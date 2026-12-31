@@ -882,7 +882,10 @@ mod model_read_tests {
 
     #[test]
     fn registry_clock_distinguishes_zero_from_no_observation() {
-        assert_eq!(registry_read_time("Registry tip", Some(0)), "Registry tip DAA 0 (genesis or missing header) · selected hash unreported");
+        assert_eq!(
+            registry_read_time("Registry tip", Some(0)),
+            "Registry tip DAA 0 (genesis or missing header) · selected hash unreported"
+        );
         assert_eq!(registry_read_time("Registry tip", None), "Registry tip DAA unknown · selected hash unreported");
     }
 }

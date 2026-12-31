@@ -2,6 +2,7 @@
 //! the earlier native close. The dedicated certificate is the only draw input
 //! that becomes known after that close. No positive vote grants mining credit.
 use super::{original::read_published_qf1_original, *};
+pub use kaspa_consensus_core::palw_tb1::panel_reply_carrier::{PublishedPanelApproval, REPLAY_SIGNATURE_DOMAIN, actor_id};
 use kaspa_consensus_core::{
     palw_native_settlement_v1::NativeSettlementSnapshotV1,
     palw_tb1::{
@@ -13,7 +14,6 @@ use kaspa_consensus_core::{
     },
 };
 use misaka_palw_tir_exec::node::qf1::LocalInstance;
-pub use kaspa_consensus_core::palw_tb1::panel_reply_carrier::{PublishedPanelApproval, REPLAY_SIGNATURE_DOMAIN, actor_id};
 
 /// Look up a signer's accepted replay approval and the first effective
 /// computational refutation on the same selected history. The replay identity
@@ -26,14 +26,18 @@ pub fn refuted_panel_approval(
 ) -> io::Result<Option<(PublishedPanelApproval, kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::Qf1RefutationReceipt)>> {
     let epoch = crate::tb1_exposure::stable_import_epoch(native)?;
     let tip = state.last_point().ok_or(io::ErrorKind::WouldBlock)?.block;
-    if native.get_sink() != tip { return Err(io::ErrorKind::WouldBlock.into()); }
+    if native.get_sink() != tip {
+        return Err(io::ErrorKind::WouldBlock.into());
+    }
     let Some(receipt) = state.qf1_first_refutation(original) else { return Ok(None) };
     let Some(approved) = state.qf1_panel_approval_block(original) else { return Ok(None) };
     let draw = state.qf1_panel_draw(original).ok_or_else(|| invalid("missing draw for accepted QF1 approval"))?;
     if draw.original != original || state.qf1_original_receipt(original) != Some((draw.original_block, draw.deadline)) {
         return Err(invalid("QF1 approval differs from the selected Original"));
     }
-    if !draw.selected.contains(&signer) { return Ok(None); }
+    if !draw.selected.contains(&signer) {
+        return Ok(None);
+    }
     let source = super::original::read_accepted_block(native, approved)?;
     let parent = native.get_ghostdag_data(approved).map_err(io::Error::other)?.selected_parent;
     let approval = draw.verify_candidate(native, parent, &source)?;
@@ -88,7 +92,6 @@ impl BranchExecInput<'_> {
         check_tip()?;
         Ok(replay_message(&draw.duty, actor))
     }
-
 }
 
 /// Uses the existing integer stake-ticket race with the frozen weights. This
@@ -389,8 +392,12 @@ impl LocalReplayDraw {
             return Err(invalid("different PANEL Original"));
         }
         let mut command = input.qf1_worker_command(native, paths, input_json)?;
-        command.arg("--verify-original").arg(body.counts[1].to_string()).arg(faster_hex::hex_string(&body.ticket))
-            .arg("--verify-trace-count").arg(body.counts[3].to_string());
+        command
+            .arg("--verify-original")
+            .arg(body.counts[1].to_string())
+            .arg(faster_hex::hex_string(&body.ticket))
+            .arg("--verify-trace-count")
+            .arg(body.counts[3].to_string());
         self.live(native)?;
         Ok(command)
     }
@@ -451,10 +458,7 @@ impl LocalReplayDraw {
             return Err(invalid("different PANEL Original"));
         }
         let len = u32::try_from(body.counts[1]).map_err(|_| invalid("answer length overflow"))?;
-        let expected = misaka_palw_tir_exec::node::qf1::OriginalExpectation {
-            ticket: body.ticket,
-            trace_count: Some(body.counts[3]),
-        };
+        let expected = misaka_palw_tir_exec::node::qf1::OriginalExpectation { ticket: body.ticket, trace_count: Some(body.counts[3]) };
         let replay = input.replay_qf1_with_expectation(native, instance, len, None, Some(expected)).map_err(io::Error::other)?;
         replay.verify(native, body, owner)?;
         self.live(native)?;

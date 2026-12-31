@@ -301,33 +301,52 @@ impl<'a> PqExecutionAuthority<'a> {
         genesis: kaspa_hashes::Hash64,
     ) -> Option<Self> {
         let fixed_contracts = std::sync::Arc::new(crate::pq_assets::reviewed_contracts(rules.contracts)?);
-        Some(Self { falcon: rules.falcon, registry, fixed_contracts, legacy_reserved: rules.legacy_reserved, slh_verify_gas: rules.slh_verify_gas, genesis })
+        Some(Self {
+            falcon: rules.falcon,
+            registry,
+            fixed_contracts,
+            legacy_reserved: rules.legacy_reserved,
+            slh_verify_gas: rules.slh_verify_gas,
+            genesis,
+        })
     }
 }
 
 pub(crate) fn decode_profile_candidate(
-    raw: &[u8], pq: Option<&PqExecutionAuthority>, chain_id: u64, daa: u64,
+    raw: &[u8],
+    pq: Option<&PqExecutionAuthority>,
+    chain_id: u64,
+    daa: u64,
 ) -> Result<Result<revm::primitives::TxEnv, crate::tx::TxDecodeError>, EvmExecError> {
     let Some(auth) = pq else { return Ok(crate::tx::decode_tx_to_env(raw)) };
     let normal_active = auth.registry.pq_normal_active(daa).map_err(|e| EvmExecError::InvariantViolation(e.to_string()))?;
     let binding = match misaka_pq_auth::evm::claimed_binding(raw) {
-        Some((owner, sender)) => auth.registry.evm_binding(owner, sender, auth.falcon)
-            .map_err(|e| EvmExecError::InvariantViolation(e.to_string()))?
-            .map(|(policy, falcon_key)| misaka_pq_auth::evm::SpendContext { falcon: auth.falcon, falcon_key, genesis: auth.genesis, chain_id, daa, sender, policy, normal_active }),
+        Some((owner, sender)) => {
+            auth.registry.evm_binding(owner, sender, auth.falcon).map_err(|e| EvmExecError::InvariantViolation(e.to_string()))?.map(
+                |(policy, falcon_key)| misaka_pq_auth::evm::SpendContext {
+                    falcon: auth.falcon,
+                    falcon_key,
+                    genesis: auth.genesis,
+                    chain_id,
+                    daa,
+                    sender,
+                    policy,
+                    normal_active,
+                },
+            )
+        }
         None => None,
     };
     Ok(crate::tx::decode_pq_tx_to_env(raw, |_, _| binding))
 }
 
-fn check_recipient(
-    db: &mut CacheDB<EmptyDB>,
-    pq: Option<&PqExecutionAuthority>,
-    address: Address,
-) -> Result<(), EvmExecError> {
+fn check_recipient(db: &mut CacheDB<EmptyDB>, pq: Option<&PqExecutionAuthority>, address: Address) -> Result<(), EvmExecError> {
     if let Some(auth) = pq {
-        let hash = db.load_account(address).map_err(|e| EvmExecError::InvalidTx(format!("protected recipient: {e:?}")))?.info.code_hash;
+        let hash =
+            db.load_account(address).map_err(|e| EvmExecError::InvalidTx(format!("protected recipient: {e:?}")))?.info.code_hash;
         if !crate::pq_assets::eligible(auth.registry, &auth.fixed_contracts, address, hash)
-            .map_err(|e| EvmExecError::InvariantViolation(e.to_string()))? {
+            .map_err(|e| EvmExecError::InvariantViolation(e.to_string()))?
+        {
             return Err(EvmExecError::InvalidTx(format!("unbound or unreviewed protected recipient {address}")));
         }
     }
@@ -2150,7 +2169,7 @@ mod tests {
 
     #[test]
     fn legacy_position_claim_uses_the_signing_account_and_never_escrows_value() {
-        use kaspa_consensus_core::evm::model_market::{send_action_claim_legacy_position_calldata, PalwEvmMarketActionKindV1};
+        use kaspa_consensus_core::evm::model_market::{PalwEvmMarketActionKindV1, send_action_claim_legacy_position_calldata};
         let line = kaspa_consensus_core::Hash64::from_u64_word(7);
         let recipient = kaspa_consensus_core::Hash64::from_bytes([0x68; 64]);
         let writer = crate::model_market::writer_address();
@@ -2489,9 +2508,11 @@ mod tests {
         let view = line_view(line);
         for (action, escrow_sompi, outcome) in [
             (PALW_EVM_ACTION_BUY, 3, PalwEvmSettlementOutcomeV1::Refused { reason: refusal::BELOW_FLOOR }),
-            (PALW_EVM_ACTION_SELL, 0, PalwEvmSettlementOutcomeV1::Filled {
-                units: 2, gross_sompi: 4, net_sompi: 3, price_after_sompi: 90,
-            }),
+            (
+                PALW_EVM_ACTION_SELL,
+                0,
+                PalwEvmSettlementOutcomeV1::Filled { units: 2, gross_sompi: 4, net_sompi: 3, price_after_sompi: 90 },
+            ),
         ] {
             for recipient in [address, [0xEE; 20]] {
                 let account = EvmAddress::from_bytes(recipient);

@@ -2,7 +2,10 @@
 use super::LocalOriginalBody;
 use std::{
     io::{self, Read},
-    os::{fd::{AsRawFd, OwnedFd}, unix::{net::UnixStream, process::CommandExt}},
+    os::{
+        fd::{AsRawFd, OwnedFd},
+        unix::{net::UnixStream, process::CommandExt},
+    },
     path::Path,
     process::{Command, Stdio},
     time::{Duration, Instant},
@@ -51,7 +54,9 @@ pub(super) fn replay_body(mut command: Command, deadline: Instant) -> io::Result
 pub(super) fn run<T: serde::de::DeserializeOwned>(mut command: Command, deadline: Instant) -> io::Result<T> {
     const MAX_BODY: usize = 4096;
     let remaining = || {
-        deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero())
+        deadline
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())
             .ok_or_else(|| io::Error::from(io::ErrorKind::TimedOut))
     };
     let (mut reader, writer) = UnixStream::pair()?;
@@ -68,10 +73,14 @@ pub(super) fn run<T: serde::de::DeserializeOwned>(mut command: Command, deadline
             let mut fd = libc::pollfd { fd: reader.as_raw_fd(), events: libc::POLLIN, revents: 0 };
             // SAFETY: the reader owns this descriptor and poll receives one entry.
             let ready = unsafe { libc::poll(&mut fd, 1, timeout) };
-            if ready == 0 { continue; }
+            if ready == 0 {
+                continue;
+            }
             if ready < 0 {
                 let error = io::Error::last_os_error();
-                if error.kind() == io::ErrorKind::Interrupted { continue; }
+                if error.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
                 return Err(error);
             }
             match reader.read(&mut buf) {
@@ -119,9 +128,7 @@ mod tests {
         std::os::unix::fs::symlink(&archive, parent.path().join("link")).unwrap();
         std::fs::File::create(parent.path().join("file")).unwrap();
         let mut response = ProducerResponse {
-            body: LocalOriginalBody {
-                counts: [1, 1, 1, 5], roots: [kaspa_consensus_core::Hash64::default(); 4], ticket: [3; 32],
-            },
+            body: LocalOriginalBody { counts: [1, 1, 1, 5], roots: [kaspa_consensus_core::Hash64::default(); 4], ticket: [3; 32] },
             generation: "archive".into(),
         };
         assert_eq!(response.sealed_generation(parent.path()).unwrap(), archive);
@@ -133,9 +140,7 @@ mod tests {
 
     #[test]
     fn process_exit_deadline_and_complete_body_are_required() {
-        let body = LocalOriginalBody {
-            counts: [1, 1, 1, 5], roots: [kaspa_consensus_core::Hash64::default(); 4], ticket: [3; 32],
-        };
+        let body = LocalOriginalBody { counts: [1, 1, 1, 5], roots: [kaspa_consensus_core::Hash64::default(); 4], ticket: [3; 32] };
         let run = |script: &str, budget| {
             let mut child = Command::new("/bin/sh");
             child.args(["-c", script, "worker"]).env("BODY", serde_json::to_string(&body).unwrap());
@@ -154,8 +159,7 @@ mod tests {
         let (mut probe, inherited) = UnixStream::pair().unwrap();
         probe.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
         let mut command = Command::new("/bin/sh");
-        command.args(["-c", "sleep 5 & printf '%5000s' ''; wait", "worker"])
-            .stderr(Stdio::from(OwnedFd::from(inherited)));
+        command.args(["-c", "sleep 5 & printf '%5000s' ''; wait", "worker"]).stderr(Stdio::from(OwnedFd::from(inherited)));
         let err = replay_body(command, Instant::now() + Duration::from_secs(5)).unwrap_err();
         assert!(err.to_string().contains("size limit"));
         assert_eq!(probe.read(&mut [0]).unwrap(), 0);
@@ -173,12 +177,16 @@ mod tests {
         let body: LocalOriginalBody = serde_json::from_value(bound["compact_response"].clone()).unwrap();
         let mut input = tempfile::NamedTempFile::new().unwrap();
         serde_json::to_writer(input.as_file_mut(), &fixture["input_ids"]).unwrap();
-        let binary = std::env::var_os("PGM1_RUNTIME_BIN").map(PathBuf::from)
-            .unwrap_or_else(|| repo.join("target/debug/palw-qf1-runtime"));
+        let binary =
+            std::env::var_os("PGM1_RUNTIME_BIN").map(PathBuf::from).unwrap_or_else(|| repo.join("target/debug/palw-qf1-runtime"));
         let bound_command = || {
             let mut command = Command::new(&binary);
-            command.arg("trace").arg(std::env::var_os("MISAKA_PRIVATE_QF1_FULL").unwrap()).arg(input.path())
-                .args(["1", "32000000", "--runtime-config"]).arg(repo.join("docs/design/palw/tir/examples/pgm1-runtime.toml"))
+            command
+                .arg("trace")
+                .arg(std::env::var_os("MISAKA_PRIVATE_QF1_FULL").unwrap())
+                .arg(input.path())
+                .args(["1", "32000000", "--runtime-config"])
+                .arg(repo.join("docs/design/palw/tir/examples/pgm1-runtime.toml"))
                 .arg("--trace-context");
             for key in ["job", "attempt", "context_digest"] {
                 command.arg(fixture[key].as_str().unwrap());
@@ -197,10 +205,14 @@ mod tests {
         assert_eq!(produced.body, body);
         use kaspa_consensus_core::palw_qf1::{TreeKind, TreeRoot, terminal::TerminalOutcome};
         let attempt: kaspa_consensus_core::Hash = fixture["attempt"].as_str().unwrap().parse().unwrap();
-        let trace = TreeRoot::from_claimed_digest(attempt.as_bytes(), TreeKind::Trace, body.counts[3], body.roots[3].as_bytes()).unwrap();
+        let trace =
+            TreeRoot::from_claimed_digest(attempt.as_bytes(), TreeKind::Trace, body.counts[3], body.roots[3].as_bytes()).unwrap();
         let archive = misaka_palw_tir_exec::node::qf1::RetainedOriginal::open(
-            &produced.sealed_generation(parent.path()).unwrap(), trace, produced.body.ticket,
-        ).unwrap();
+            &produced.sealed_generation(parent.path()).unwrap(),
+            trace,
+            produced.body.ticket,
+        )
+        .unwrap();
         let context = fixture["context_digest"].as_str().unwrap().parse().unwrap();
         let descriptor = identity["local_descriptor"].as_str().unwrap().parse().unwrap();
         archive.check_context(context, descriptor, 1).unwrap();
@@ -209,9 +221,12 @@ mod tests {
         assert!(archive.check_context(descriptor, descriptor, 1).is_err());
         assert_eq!(archive.check_terminal(1).unwrap(), [TerminalOutcome::ChallengeNotEstablished; 2]);
         let mut command = bound_command();
-        command.arg("--verify-original").arg(body.counts[1].to_string())
-            .arg(faster_hex::hex_string(&body.ticket)).arg("--verify-trace-count").arg(body.counts[3].to_string());
+        command
+            .arg("--verify-original")
+            .arg(body.counts[1].to_string())
+            .arg(faster_hex::hex_string(&body.ticket))
+            .arg("--verify-trace-count")
+            .arg(body.counts[3].to_string());
         assert_eq!(replay_body(command, Instant::now() + Duration::from_secs(300)).unwrap(), body);
     }
-
 }

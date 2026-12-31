@@ -1,55 +1,96 @@
 //! Negative restore tests do not mint a native issuer or install a fake committee.
 use super::*;
-fn h(n:u64)->Hash64{Hash64::from_u64_word(n)}
-fn empty_route()->PalwKernelRouteStateV1 {
-    PalwKernelRouteStateV1::new(crate::palw_kernel_route_v1::palw_kernel_route_policy_v1(h(41),h(42)),None,Default::default())
+fn h(n: u64) -> Hash64 {
+    Hash64::from_u64_word(n)
+}
+fn empty_route() -> PalwKernelRouteStateV1 {
+    PalwKernelRouteStateV1::new(crate::palw_kernel_route_v1::palw_kernel_route_policy_v1(h(41), h(42)), None, Default::default())
 }
 #[test]
-fn an_advertised_dual_receipt_without_native_sources_never_restores_as_approval(){
-    let mut state=PalwChainStateV2::genesis();let mut route=empty_route();
-    let accepted=PalwBlockContextV2{block:h(2),blue_score:2,daa_score:2,subsidy:0};
-    let row=ApprovalRecord {lease:h(3),clock_ms:100,receipt:MinimalProvisionalApprovalV1 {
-        version:VERSION,network:h(4),registration_id:h(5),model:h(6),
-        work:crate::palw_canonical_ccu_v1::WorkAccountingBindingV1{model_version:h(7),meter:h(8),work_profile:h(9),facts:h(10),ccu:1,job_max:2},
-        profile:h(11),original_admission:h(12),claim:h(13),original_block:h(14),work_key:h(15),execution_contract:h(16),
-        four_roots:[h(17);4],result_commitment:h(13),operators:[h(18),h(19),h(20)],allocations:[h(21),h(22)],
-        approval_ids:[h(23),h(24)],accepted}};
+fn an_advertised_dual_receipt_without_native_sources_never_restores_as_approval() {
+    let mut state = PalwChainStateV2::genesis();
+    let mut route = empty_route();
+    let accepted = PalwBlockContextV2 { block: h(2), blue_score: 2, daa_score: 2, subsidy: 0 };
+    let row = ApprovalRecord {
+        lease: h(3),
+        clock_ms: 100,
+        receipt: MinimalProvisionalApprovalV1 {
+            version: VERSION,
+            network: h(4),
+            registration_id: h(5),
+            model: h(6),
+            work: crate::palw_canonical_ccu_v1::WorkAccountingBindingV1 {
+                model_version: h(7),
+                meter: h(8),
+                work_profile: h(9),
+                facts: h(10),
+                ccu: 1,
+                job_max: 2,
+            },
+            profile: h(11),
+            original_admission: h(12),
+            claim: h(13),
+            original_block: h(14),
+            work_key: h(15),
+            execution_contract: h(16),
+            four_roots: [h(17); 4],
+            result_commitment: h(13),
+            operators: [h(18), h(19), h(20)],
+            allocations: [h(21), h(22)],
+            approval_ids: [h(23), h(24)],
+            accepted,
+        },
+    };
     let preview = |state: &PalwChainStateV2| {
         crate::palw_fast_worker_v1::minimal_review::FinalWorkV1::read_with_history(
-            &crate::config::params::TESTNET_PARAMS, state, row.receipt.claim, 10,
+            &crate::config::params::TESTNET_PARAMS,
+            state,
+            row.receipt.claim,
+            10,
             |_, _| panic!("no history reads before authenticated approval"),
         )
     };
     assert!(preview(&state).unwrap().is_none());
-    let token=VerifiedMinimalApprovalV1{receipt:row.receipt};
+    let token = VerifiedMinimalApprovalV1 { receipt: row.receipt };
     assert!(token.check_selected_state(&state).is_err(), "a retained token cannot authorize an absent selected receipt");
-    let bytes=borsh::to_vec(&row).unwrap();let k=key(APPROVED,row.receipt.claim);
-    let mut reader=NativeWireReaderV1::new(bytes.as_slice(),bytes.len() as u64);
-    scan_row(&k,&mut reader).unwrap();assert_eq!(reader.remaining(),0);
-    route.aux.insert((TABLE,k),bytes);state.kernel_route=Some(route);state.last_point=Some(accepted);
+    let bytes = borsh::to_vec(&row).unwrap();
+    let k = key(APPROVED, row.receipt.claim);
+    let mut reader = NativeWireReaderV1::new(bytes.as_slice(), bytes.len() as u64);
+    scan_row(&k, &mut reader).unwrap();
+    assert_eq!(reader.remaining(), 0);
+    route.aux.insert((TABLE, k), bytes);
+    state.kernel_route = Some(route);
+    state.last_point = Some(accepted);
     assert!(state.verified_minimal_approval(row.receipt.claim).is_err());
     assert!(preview(&state).is_err());
     assert!(token.check_selected_state(&state).is_err(), "matching advertised bytes are not native evidence");
     assert!(validate_restored_state(&state).is_err());
 }
 #[test]
-fn unknown_and_legacy_receipt_rows_cannot_be_imported_as_native_state(){
-    for k in [[LEGACY_PREFIX,h(1).as_byte_slice()].concat(),[PREFIX,b"fabricated/",h(1).as_byte_slice()].concat()] {
-        let mut state=PalwChainStateV2::genesis();let mut route=empty_route();
-        route.aux.insert((TABLE,k),vec![0]);state.kernel_route=Some(route);
+fn unknown_and_legacy_receipt_rows_cannot_be_imported_as_native_state() {
+    for k in [[LEGACY_PREFIX, h(1).as_byte_slice()].concat(), [PREFIX, b"fabricated/", h(1).as_byte_slice()].concat()] {
+        let mut state = PalwChainStateV2::genesis();
+        let mut route = empty_route();
+        route.aux.insert((TABLE, k), vec![0]);
+        state.kernel_route = Some(route);
         assert!(validate_restored_state(&state).is_err());
     }
 }
-
 
 /// Routing and persistence regression for multiple winners. These retained-row
 /// fixtures do not issue native approval: full source/lot validation is separate.
 #[test]
 fn concurrent_winners_share_a_lease_without_sharing_role_ownership() {
     let (base, template, _) = crate::palw_minimal_review_v1::test_candidate_fixture([[1; 2592], [2; 2592]]);
-    let facts = CanonicalExecutionFactsV1 { version: crate::palw_canonical_ccu_v1::VERSION,
-        input_tokens: 2, generated_tokens: 2, stop: crate::palw_canonical_ccu_v1::CanonicalStopV1::Limit,
-        last_token: 1, reused_prefix: None, routes: Vec::new() };
+    let facts = CanonicalExecutionFactsV1 {
+        version: crate::palw_canonical_ccu_v1::VERSION,
+        input_tokens: 2,
+        generated_tokens: 2,
+        stop: crate::palw_canonical_ccu_v1::CanonicalStopV1::Limit,
+        last_token: 1,
+        reused_prefix: None,
+        routes: Vec::new(),
+    };
     assert_eq!(facts.id(), base.source.work.facts);
     let mut state = PalwChainStateV2::genesis();
     let mut route = empty_route();
@@ -66,14 +107,24 @@ fn concurrent_winners_share_a_lease_without_sharing_role_ownership() {
         // several accepted jobs. Work identity remains per natural Original.
         set.validate().unwrap();
         let claim = set.source.claim;
-        let work = ReviewRecord { lease, offer: h(650 + i), snapshot: h(660 + i),
-            frozen_clock_ms: 100, set: set.clone(), facts: facts.clone(), miner_signed: Vec::new() };
+        let work = ReviewRecord {
+            lease,
+            offer: h(650 + i),
+            snapshot: h(660 + i),
+            frozen_clock_ms: 100,
+            set: set.clone(),
+            facts: facts.clone(),
+            miner_signed: Vec::new(),
+        };
         route.aux.insert((TABLE, key(WORK, claim)), borsh::to_vec(&work).unwrap());
         route.aux.insert((TABLE, key(ACTIVE, claim)), borsh::to_vec(&lease).unwrap());
-        let extent = [WORK, ACTIVE].iter().map(|prefix| {
-            let k = key(prefix, claim);
-            (9 + k.len() + route.aux[&(TABLE, k)].len()) as u64
-        }).sum::<u64>();
+        let extent = [WORK, ACTIVE]
+            .iter()
+            .map(|prefix| {
+                let k = key(prefix, claim);
+                (9 + k.len() + route.aux[&(TABLE, k)].len()) as u64
+            })
+            .sum::<u64>();
         assert_eq!(admission::work_growth(&work).unwrap(), extent);
         let mut larger = work.clone();
         larger.miner_signed.resize(100, 0);
@@ -89,8 +140,15 @@ fn concurrent_winners_share_a_lease_without_sharing_role_ownership() {
             let row = AllocationRecord { lease, allocated_ms: 200, previous: None, allocation: allocation.clone() };
             route.aux.insert((TABLE, key(ALLOCATION, id)), borsh::to_vec(&row).unwrap());
             route.aux.insert((TABLE, role_key(CURRENT, claim, allocation.role)), borsh::to_vec(&id).unwrap());
-            let replay = ReplayRecord { lease, claim, role: allocation.role, allocation: id,
-                signed: vec![i as u8 + 1, j as u8], accepted: allocation.accepted, accepted_ms: 300 };
+            let replay = ReplayRecord {
+                lease,
+                claim,
+                role: allocation.role,
+                allocation: id,
+                signed: vec![i as u8 + 1, j as u8],
+                accepted: allocation.accepted,
+                accepted_ms: 300,
+            };
             route.aux.insert((TABLE, role_key(REPLAY, claim, allocation.role)), borsh::to_vec(&replay).unwrap());
             expected.push((claim, allocation.role, id, replay.signed));
         }
@@ -129,7 +187,9 @@ fn concurrent_winners_share_a_lease_without_sharing_role_ownership() {
 #[test]
 fn replay_clock_follows_the_selected_seat_through_replacement_and_undo() {
     let (mut set, template, _) = crate::palw_minimal_review_v1::test_candidate_fixture([[1; 2592], [2; 2592]]);
-    for candidate in &mut set.candidates { candidate.role_mask = 3; }
+    for candidate in &mut set.candidates {
+        candidate.role_mask = 3;
+    }
     set.source.review_candidates = set.commitment();
     let mut first = template[0].clone();
     first.candidate_set = set.id();
@@ -156,12 +216,26 @@ fn replay_clock_follows_the_selected_seat_through_replacement_and_undo() {
     for (allocation, start) in [(&first, 200), (&next, replacement_ms), (&first, 200)] {
         state.kernel_route.as_mut().unwrap().aux.insert(current.clone(), borsh::to_vec(&allocation.id()).unwrap());
         assert_eq!(read(&state).unwrap(), Some((allocation.clone(), start)));
-        assert!(crate::palw_fast_worker_v1::minimal_review::replay_window_open(
-            allocation, start, set.policy.response_timeout_ms, allocation.accepted.daa_score, start + set.policy.response_timeout_ms - 1,
-        ).unwrap());
-        assert!(!crate::palw_fast_worker_v1::minimal_review::replay_window_open(
-            allocation, start, set.policy.response_timeout_ms, allocation.accepted.daa_score, start + set.policy.response_timeout_ms,
-        ).unwrap());
+        assert!(
+            crate::palw_fast_worker_v1::minimal_review::replay_window_open(
+                allocation,
+                start,
+                set.policy.response_timeout_ms,
+                allocation.accepted.daa_score,
+                start + set.policy.response_timeout_ms - 1,
+            )
+            .unwrap()
+        );
+        assert!(
+            !crate::palw_fast_worker_v1::minimal_review::replay_window_open(
+                allocation,
+                start,
+                set.policy.response_timeout_ms,
+                allocation.accepted.daa_score,
+                start + set.policy.response_timeout_ms,
+            )
+            .unwrap()
+        );
     }
     state.kernel_route.as_mut().unwrap().aux.remove(&(TABLE, key(ALLOCATION, first.id())));
     assert!(read(&state).is_err());
@@ -171,9 +245,15 @@ fn replay_clock_follows_the_selected_seat_through_replacement_and_undo() {
 /// counter. As in the concurrent-winners test, this grants no approval.
 pub(in crate::palw_state_v2) fn install_slot_fixture(state: &mut PalwChainStateV2, offer: Hash64, lease: Hash64) -> Hash64 {
     let (set, _, _) = crate::palw_minimal_review_v1::test_candidate_fixture([[1; 2592], [2; 2592]]);
-    let facts = CanonicalExecutionFactsV1 { version: crate::palw_canonical_ccu_v1::VERSION,
-        input_tokens: 2, generated_tokens: 2, stop: crate::palw_canonical_ccu_v1::CanonicalStopV1::Limit,
-        last_token: 1, reused_prefix: None, routes: Vec::new() };
+    let facts = CanonicalExecutionFactsV1 {
+        version: crate::palw_canonical_ccu_v1::VERSION,
+        input_tokens: 2,
+        generated_tokens: 2,
+        stop: crate::palw_canonical_ccu_v1::CanonicalStopV1::Limit,
+        last_token: 1,
+        reused_prefix: None,
+        routes: Vec::new(),
+    };
     let claim = set.source.claim;
     let work = ReviewRecord { lease, offer, snapshot: h(660), frozen_clock_ms: 100, set, facts, miner_signed: Vec::new() };
     let aux = &mut state.kernel_route.as_mut().unwrap().aux;

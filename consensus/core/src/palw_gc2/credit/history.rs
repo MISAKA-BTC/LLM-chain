@@ -40,15 +40,21 @@ impl CertifiedCreditIndex {
         let mut seen = BTreeSet::new();
         let mut remaining = max_parent_reads;
         loop {
-            if !seen.insert(cursor) { return Err(HistoryError::ParentCycle(cursor)); }
-            if cursor == bootstrap { return Ok(bootstrap); }
+            if !seen.insert(cursor) {
+                return Err(HistoryError::ParentCycle(cursor));
+            }
+            if cursor == bootstrap {
+                return Ok(bootstrap);
+            }
             let own = self.own(cursor);
             if own != Uint512::ZERO {
                 if descendants >= required_depth && descendant_work >= required_work {
                     return Ok(cursor);
                 }
                 let (sum, overflow) = descendant_work.overflowing_add(own);
-                if overflow { return Err(HistoryError::ScoreOverflow); }
+                if overflow {
+                    return Err(HistoryError::ScoreOverflow);
+                }
                 descendant_work = sum;
                 descendants = descendants.checked_add(1).ok_or(HistoryError::ScoreOverflow)?;
             }
@@ -187,8 +193,8 @@ mod tests {
                     assert_eq!(index.own(work.execution_anchor), Uint512::from(per_branch));
                 }
                 let best = head(&index);
-                let expected = batch.iter().map(|(w, _, _)| w.execution_anchor)
-                    .max_by(|a, b| a.as_byte_slice().cmp(b.as_byte_slice())).unwrap();
+                let expected =
+                    batch.iter().map(|(w, _, _)| w.execution_anchor).max_by(|a, b| a.as_byte_slice().cmp(b.as_byte_slice())).unwrap();
                 assert_eq!((best.anchor, best.score), (expected, Uint512::from(1 + per_branch)));
                 assert_eq!(head(&reverse), best);
                 assert_eq!(frontier(&index, best.anchor, per_branch, 1), common);
@@ -246,22 +252,30 @@ mod tests {
     }
     #[test]
     fn confirmation_counts_distinct_positive_anchors_and_later_work_only() {
-        let bootstrap=id(1);
-        let parents=BTreeMap::from([(id(2),bootstrap),(id(3),id(2)),(id(4),id(3)),(id(5),id(4)),(id(6),id(5))]);
-        let mut index=CertifiedCreditIndex::default();
-        for (anchor,weight) in [(2,100u64),(4,2),(6,3)] {index.own.insert(id(anchor),Uint512::from(weight));}
-        let frontier=|index:&CertifiedCreditIndex,work,depth| index.confirmation_frontier(id(6),bootstrap,Uint512::from(work),depth,5,
-            |hash| Ok::<_,()>(parents.get(&hash).copied()));
-        assert_eq!(frontier(&index,5u64,2),Ok(id(2)));
-        assert_eq!(frontier(&index,6u64,2),Ok(bootstrap)); // own work at 2 cannot confirm itself
-        assert_eq!(frontier(&index,3u64,1),Ok(id(4)));
-        assert_eq!(frontier(&index,1u64,3),Ok(bootstrap)); // zero-credit 3 and 5 add no depth
-        index.own.insert(id(6),Uint512::from(30u64));
-        assert_eq!(frontier(&index,1u64,2),Ok(id(2))); // many certificates at one anchor still one depth
-        assert_eq!(index.confirmation_frontier(id(5),bootstrap,Uint512::from(1u64),1,5,|_|Ok::<_,()>(None)),
-            Err(HistoryError::UncreditedHead(id(5))));
-        assert_eq!(index.confirmation_frontier(id(6),bootstrap,Uint512::from(1u64),2,0,|_|Ok::<_,()>(None)),
-            Err(HistoryError::ReadBudgetExceeded));
+        let bootstrap = id(1);
+        let parents = BTreeMap::from([(id(2), bootstrap), (id(3), id(2)), (id(4), id(3)), (id(5), id(4)), (id(6), id(5))]);
+        let mut index = CertifiedCreditIndex::default();
+        for (anchor, weight) in [(2, 100u64), (4, 2), (6, 3)] {
+            index.own.insert(id(anchor), Uint512::from(weight));
+        }
+        let frontier = |index: &CertifiedCreditIndex, work, depth| {
+            index.confirmation_frontier(id(6), bootstrap, Uint512::from(work), depth, 5, |hash| {
+                Ok::<_, ()>(parents.get(&hash).copied())
+            })
+        };
+        assert_eq!(frontier(&index, 5u64, 2), Ok(id(2)));
+        assert_eq!(frontier(&index, 6u64, 2), Ok(bootstrap)); // own work at 2 cannot confirm itself
+        assert_eq!(frontier(&index, 3u64, 1), Ok(id(4)));
+        assert_eq!(frontier(&index, 1u64, 3), Ok(bootstrap)); // zero-credit 3 and 5 add no depth
+        index.own.insert(id(6), Uint512::from(30u64));
+        assert_eq!(frontier(&index, 1u64, 2), Ok(id(2))); // many certificates at one anchor still one depth
+        assert_eq!(
+            index.confirmation_frontier(id(5), bootstrap, Uint512::from(1u64), 1, 5, |_| Ok::<_, ()>(None)),
+            Err(HistoryError::UncreditedHead(id(5)))
+        );
+        assert_eq!(
+            index.confirmation_frontier(id(6), bootstrap, Uint512::from(1u64), 2, 0, |_| Ok::<_, ()>(None)),
+            Err(HistoryError::ReadBudgetExceeded)
+        );
     }
-
 }

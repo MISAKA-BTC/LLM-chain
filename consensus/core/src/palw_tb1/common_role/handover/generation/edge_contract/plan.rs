@@ -90,9 +90,8 @@ impl Plan {
         self.endpoints()?;
         let mut bytes = [0; BYTES];
         bytes[..TAG.len()].copy_from_slice(TAG);
-        let words = std::iter::once(self.max_phase).chain(
-            self.windows.iter().flat_map(|w| [w.earliest, w.latest, w.width].into_iter().chain(w.load)),
-        );
+        let words = std::iter::once(self.max_phase)
+            .chain(self.windows.iter().flat_map(|w| [w.earliest, w.latest, w.width].into_iter().chain(w.load)));
         for (dst, n) in bytes[TAG.len()..].chunks_exact_mut(8).zip(words) {
             dst.copy_from_slice(&n.to_le_bytes());
         }
@@ -109,12 +108,7 @@ impl Plan {
         }
         let windows = std::array::from_fn(|i| {
             let k = 1 + 12 * i;
-            Window {
-                earliest: words[k],
-                latest: words[k + 1],
-                width: words[k + 2],
-                load: std::array::from_fn(|j| words[k + 3 + j]),
-            }
+            Window { earliest: words[k], latest: words[k + 1], width: words[k + 2], load: std::array::from_fn(|j| words[k + 3 + j]) }
         });
         let plan = Self { max_phase: words[0], windows };
         plan.endpoints()?;
@@ -145,9 +139,7 @@ impl Plan {
 
     /// Necessary static check only. Live admission still deducts selected
     /// obligations, loans, retention and the payer's actual duty slots.
-    pub fn check_capacity(
-        &self, services: &[Service; 3], partition: [u64; 6], max_mass: u64, ceiling: [u64; 9],
-    ) -> Result<(), Error> {
+    pub fn check_capacity(&self, services: &[Service; 3], partition: [u64; 6], max_mass: u64, ceiling: [u64; 9]) -> Result<(), Error> {
         let [exec, panel, role] = services;
         self.validate(exec, panel)?;
         let mut slots = Vec::with_capacity(15);
@@ -185,8 +177,8 @@ impl Plan {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::Lane;
+    use super::*;
 
     fn rule() -> Plan {
         let window = |earliest, latest| Window { earliest, latest, width: 2, load: [1, 2, 3, 4, 5, 6, 7, 8, 9] };
@@ -243,9 +235,8 @@ mod tests {
         let encoded = plan.encode().unwrap();
         let mut expected = b"TB1FPL01".to_vec();
         for word in [
-            7_u64, 269, 272, 2, 1, 2, 3, 4, 5, 6, 7, 8, 9,
-            285, 288, 2, 1, 2, 3, 4, 5, 6, 7, 8, 9,
-            288, 291, 2, 1, 2, 3, 4, 5, 6, 7, 8, 9,
+            7_u64, 269, 272, 2, 1, 2, 3, 4, 5, 6, 7, 8, 9, 285, 288, 2, 1, 2, 3, 4, 5, 6, 7, 8, 9, 288, 291, 2, 1, 2, 3, 4, 5, 6, 7,
+            8, 9,
         ] {
             expected.extend_from_slice(&word.to_le_bytes());
         }

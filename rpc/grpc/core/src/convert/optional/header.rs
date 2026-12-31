@@ -1,8 +1,8 @@
 use crate::protowire;
 use crate::{from, try_from};
+use kaspa_consensus_core::header::{GC2_HEADER_VERSION, Gc2HeaderExtension};
 use kaspa_rpc_core::{FromRpcHex, RpcError, RpcHash, RpcResult, ToRpcHex};
 use std::{convert::TryFrom, str::FromStr};
-use kaspa_consensus_core::header::{Gc2HeaderExtension, GC2_HEADER_VERSION};
 
 fn compressed_parents_to_protowire(parents: &kaspa_rpc_core::RpcCompressedParents) -> Vec<protowire::RpcBlockLevelRun> {
     parents

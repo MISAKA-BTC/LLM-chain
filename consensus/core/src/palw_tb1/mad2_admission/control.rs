@@ -68,10 +68,21 @@ impl Control {
         }
     }
 
-    pub fn scoped_message(&self, network: [u8; 64], authority: AdmissionAuthorityReceipt,
-        assignment: Hash64, scope: (Hash64, Hash64)) -> [u8; 64] {
-        Sha3_512::new().chain_update(self.scoped_domain()).chain_update(self.message(network, assignment))
-            .chain_update(authority.block.as_bytes()).chain_update(scope.0.as_bytes()).chain_update(scope.1.as_bytes()).finalize().into()
+    pub fn scoped_message(
+        &self,
+        network: [u8; 64],
+        authority: AdmissionAuthorityReceipt,
+        assignment: Hash64,
+        scope: (Hash64, Hash64),
+    ) -> [u8; 64] {
+        Sha3_512::new()
+            .chain_update(self.scoped_domain())
+            .chain_update(self.message(network, assignment))
+            .chain_update(authority.block.as_bytes())
+            .chain_update(scope.0.as_bytes())
+            .chain_update(scope.1.as_bytes())
+            .finalize()
+            .into()
     }
 
     pub fn message(&self, network: [u8; 64], assignment: Hash64) -> [u8; 64] {
@@ -108,8 +119,12 @@ pub struct AuthorizedControl {
 }
 
 pub(crate) fn verify_inner(
-    txs: &[Transaction], network: [u8; 64], authority: AdmissionAuthorityReceipt,
-    assignment_for: impl FnOnce(&Control) -> Hash64, parent: Hash64, daa: u64,
+    txs: &[Transaction],
+    network: [u8; 64],
+    authority: AdmissionAuthorityReceipt,
+    assignment_for: impl FnOnce(&Control) -> Hash64,
+    parent: Hash64,
+    daa: u64,
     scope: Option<impl FnOnce(&Control) -> Option<(Hash64, Hash64)>>,
 ) -> Option<AuthorizedControl> {
     let payload = super::carrier(txs, if scope.is_some() { SCOPED_TAG } else { TAG })?;
@@ -125,7 +140,9 @@ pub(crate) fn verify_inner(
     let assigned = assignment_for(&control);
     let (message, domain) = if let Some(scope) = scope {
         let declared = <(Hash64, Hash64)>::deserialize(&mut bytes).ok()?;
-        if declared != scope(&control)? { return None; }
+        if declared != scope(&control)? {
+            return None;
+        }
         (control.scoped_message(network, authority, assigned, declared), control.scoped_domain())
     } else {
         (control.message(network, assigned), SIGN_DOMAIN)

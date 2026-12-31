@@ -10,14 +10,17 @@ fn file_protocol_fixture() -> ManifestPair {
     next["consensusParamsId"] = serde_json::json!(next_params);
     ManifestPair {
         pins: TransitionPinsV1 {
-            activation: Hash64::from_u64_word(91), genesis: params.genesis.hash,
+            activation: Hash64::from_u64_word(91),
+            genesis: params.genesis.hash,
             prior_params: params.consensus_params_id(),
             prior_schedule: params.consensus_schedule_id(),
             prior_identity: params.consensus_identity_id(),
-            next_params, next_schedule: Hash::from_bytes([72; 32]),
+            next_params,
+            next_schedule: Hash::from_bytes([72; 32]),
             next_identity: params.consensus_identity_id(),
         },
-        prior, next,
+        prior,
+        next,
     }
 }
 

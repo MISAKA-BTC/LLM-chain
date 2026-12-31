@@ -11,8 +11,8 @@ use crate::{
     palw_native_resource_v1::NativeDecodeErrorV1,
     palw_state_v2::{
         PalwChainStateV2,
-        gc2_dealer_funding::{FreezeFundingAuthorization, FundingTerms},
         gc2_dealer_funding::consent::{CONSENT_DOMAIN_V2, FUNDING_V2_BYTES, TAG_V2},
+        gc2_dealer_funding::{FreezeFundingAuthorization, FundingTerms},
         gc2_dealer_reader::DealerGrant,
     },
     palw_tb1::{publication::gc2::freeze_consent::FREEZE_CONSENT_VERSION, verify_accepted_body},
@@ -49,9 +49,15 @@ pub struct VerifiedDealerFunding {
     source: FundingSource,
 }
 impl VerifiedDealerFunding {
-    pub fn authorization(&self) -> &FreezeFundingAuthorization { &self.authorization }
-    pub fn original_parent(&self) -> Hash64 { self.original_parent }
-    pub fn source(&self) -> FundingSource { self.source }
+    pub fn authorization(&self) -> &FreezeFundingAuthorization {
+        &self.authorization
+    }
+    pub fn original_parent(&self) -> Hash64 {
+        self.original_parent
+    }
+    pub fn source(&self) -> FundingSource {
+        self.source
+    }
 }
 
 impl Gc2DealerContext {
@@ -74,13 +80,12 @@ impl Gc2DealerContext {
         source: &Block,
     ) -> io::Result<VerifiedDealerFunding> {
         let terms = self.terms();
-        let accepting_parent=native.get_selected_parent_hash(self.authorization().accepted_block)
-            .map_err(|why|pending(why.to_string()))?;
+        let accepting_parent =
+            native.get_selected_parent_hash(self.authorization().accepted_block).map_err(|why| pending(why.to_string()))?;
         if original_parent.last_point().map(|point| point.block) != Some(accepting_parent) {
             return Err(pending("GC2 original funding parent state is unavailable"));
         }
-        let mut owners: [MLDSA87VerificationKey; 4] =
-            std::array::from_fn(|_| MLDSA87VerificationKey::new([0; MLDSA87_PUBKEY_LEN]));
+        let mut owners: [MLDSA87VerificationKey; 4] = std::array::from_fn(|_| MLDSA87VerificationKey::new([0; MLDSA87_PUBKEY_LEN]));
         let mut operators = [Hash64::default(); 4];
         for (seat, bond) in terms.bonds.iter().enumerate() {
             let row = original_parent.bond(bond).ok_or_else(|| invalid("GC2 original funding bond is absent"))?;
@@ -95,21 +100,37 @@ impl Gc2DealerContext {
                 row.pubkey.as_slice().try_into().map_err(|_| invalid("GC2 original funding owner key has invalid width"))?,
             );
         }
-        let conditional=self.plan_authorization().filter(|p|super::super::gc2_dealer_lifecycle::plan2::uses_conditional_funding(p.version));
-        if let Some(plan)=conditional {
-            if !native.palw_gc2_checked_ancestor_v1(plan.accepted_block,terms.parent)? {
+        let conditional =
+            self.plan_authorization().filter(|p| super::super::gc2_dealer_lifecycle::plan2::uses_conditional_funding(p.version));
+        if let Some(plan) = conditional {
+            if !native.palw_gc2_checked_ancestor_v1(plan.accepted_block, terms.parent)? {
                 return Err(invalid("GC2 funding original plan was not selected at its signed source parent"));
             }
-            super::super::gc2_dealer_lifecycle::source_parent::check_original_bonds(native,source.hash(),original_parent,&terms.bonds)?;
+            super::super::gc2_dealer_lifecycle::source_parent::check_original_bonds(
+                native,
+                source.hash(),
+                original_parent,
+                &terms.bonds,
+            )?;
         }
         authenticate(
-            native, conditional.is_some(), self.profile(), self.parent(), self.grant(), terms, self.authorization(),
-            acceptance, source, &owners,
+            native,
+            conditional.is_some(),
+            self.profile(),
+            self.parent(),
+            self.grant(),
+            terms,
+            self.authorization(),
+            acceptance,
+            source,
+            &owners,
         )
     }
 }
 
-fn invalid(reason: &'static str) -> io::Error { io::Error::new(io::ErrorKind::InvalidData, reason) }
+fn invalid(reason: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, reason)
+}
 fn pending(reason: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> io::Error {
     io::Error::new(io::ErrorKind::WouldBlock, reason)
 }
@@ -121,10 +142,13 @@ fn locate_source(acceptance: &AcceptanceData, transaction: Hash64, limits: Histo
     let mut remaining = limits.max_accepted_transactions as usize;
     let mut found = None;
     for group in acceptance {
-        remaining = remaining.checked_sub(group.accepted_transactions.len())
+        remaining = remaining
+            .checked_sub(group.accepted_transactions.len())
             .ok_or_else(|| pending("GC2 funding acceptance exceeds its original transaction bound"))?;
         for entry in &group.accepted_transactions {
-            if entry.transaction_id != transaction { continue; }
+            if entry.transaction_id != transaction {
+                continue;
+            }
             if found.is_some() || group.block_hash == Hash64::default() || entry.index_within_block == 0 {
                 return Err(invalid("GC2 funding has an ambiguous or non-carrier acceptance position"));
             }
@@ -137,7 +161,7 @@ fn locate_source(acceptance: &AcceptanceData, transaction: Hash64, limits: Histo
 #[allow(clippy::too_many_arguments)]
 fn authenticate(
     native: &dyn ConsensusApi,
-    conditional:bool,
+    conditional: bool,
     profile: Gc2Profile,
     selected: Hash64,
     grant: &DealerGrant,
@@ -172,16 +196,17 @@ fn authenticate(
     // GC2 sidecar cannot be replaced with a raw GHOSTDAG parent.
     let parent = native.get_selected_parent_hash(authorization.accepted_block).map_err(|why| pending(why.to_string()))?;
     let position = locate_source(acceptance, authorization.transaction, profile.manifest().history)?;
-    super::super::gc2_dealer_lifecycle::source_parent::verify(native,conditional,position.source_block,terms.parent,parent)?;
-    if !native.is_chain_ancestor_of(authorization.accepted_block, selected).map_err(|why| pending(why.to_string()))?
-    {
+    super::super::gc2_dealer_lifecycle::source_parent::verify(native, conditional, position.source_block, terms.parent, parent)?;
+    if !native.is_chain_ancestor_of(authorization.accepted_block, selected).map_err(|why| pending(why.to_string()))? {
         return Err(invalid("GC2 funding is outside its original selected history"));
     }
     verify_accepted_body(source, position.source_block).map_err(|why| match why {
         NativeDecodeErrorV1::Decode(()) => invalid("GC2 funding source body commitment differs"),
         NativeDecodeErrorV1::Resource(why) => pending(why.to_string()),
     })?;
-    let transaction = source.transactions.get(position.transaction_index as usize)
+    let transaction = source
+        .transactions
+        .get(position.transaction_index as usize)
         .filter(|tx| tx.id_is_current() && tx.id() == authorization.transaction)
         .ok_or_else(|| invalid("GC2 funding acceptance index differs from its source transaction"))?;
     if transaction.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE || transaction.inputs.is_empty() {
@@ -195,13 +220,18 @@ fn authenticate(
 // allocating another copy of the signed packet during historical recovery.
 fn packet_commitment(packet: &[u8]) -> io::Result<Hash64> {
     let length = u32::try_from(packet.len()).map_err(|_| invalid("GC2 funding payload length overflows"))?;
-    Ok(Hash64::from_bytes(Sha3_512::new().chain_update(PACKET_DOMAIN)
-        .chain_update(length.to_le_bytes()).chain_update(packet).finalize().into()))
+    Ok(Hash64::from_bytes(
+        Sha3_512::new().chain_update(PACKET_DOMAIN).chain_update(length.to_le_bytes()).chain_update(packet).finalize().into(),
+    ))
 }
 
 fn verify_packet(
-    packet: &[u8], profile: Hash64, terms: &FundingTerms, grant: &DealerGrant,
-    owners: &[MLDSA87VerificationKey; 4], expected_packet: Hash64,
+    packet: &[u8],
+    profile: Hash64,
+    terms: &FundingTerms,
+    grant: &DealerGrant,
+    owners: &[MLDSA87VerificationKey; 4],
+    expected_packet: Hash64,
 ) -> io::Result<()> {
     if packet.len() != FUNDING_V2_BYTES
         || &packet[..8] != TAG_V2
@@ -212,15 +242,18 @@ fn verify_packet(
         return Err(invalid("GC2 funding packet differs from its exact new-format commitment"));
     }
     let end = 74 + FUNDING_TERMS_BYTES;
-    let actual: FundingTerms = borsh::from_slice(&packet[74..end])
-        .map_err(|_| invalid("GC2 original funding terms have invalid extent"))?;
-    if actual != *terms { return Err(invalid("GC2 source funding changes the retained original terms")); }
+    let actual: FundingTerms =
+        borsh::from_slice(&packet[74..end]).map_err(|_| invalid("GC2 original funding terms have invalid extent"))?;
+    if actual != *terms {
+        return Err(invalid("GC2 source funding changes the retained original terms"));
+    }
     let dealers = grant.holder_verification_keys();
     let mut signatures = &packet[end..];
     for (seat, (dealer, owner)) in dealers.iter().zip(owners).enumerate() {
         let message = terms.consent_message_v2(profile, seat, dealer, owner)?;
         for key in [dealer, owner] {
-            let (signature, rest) = signatures.split_first_chunk::<MLDSA87_SIGNATURE_LEN>()
+            let (signature, rest) = signatures
+                .split_first_chunk::<MLDSA87_SIGNATURE_LEN>()
                 .ok_or_else(|| invalid("GC2 original funding consent is truncated"))?;
             signatures = rest;
             ml_dsa_87::portable::verify(key, message.as_byte_slice(), CONSENT_DOMAIN_V2, &MLDSA87Signature::new(*signature))

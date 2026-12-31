@@ -100,7 +100,8 @@ fn registration_and_rotation_follow_selected_owner_and_generation() {
     };
     tx.inputs[0].sig_op_count = 1;
     let original_digest = input_digest(&tx, domain);
-    let ordinary = sign(&old_ml.signing_key, prior.operation_message(original_digest).as_byte_slice(), native::DOMAIN, [15; 32]).unwrap();
+    let ordinary =
+        sign(&old_ml.signing_key, prior.operation_message(original_digest).as_byte_slice(), native::DOMAIN, [15; 32]).unwrap();
     let ordinary_witness = [native::MAGIC.as_slice(), &old_keys, ordinary.as_slice()].concat();
     assert!(native::verify(prior, original_digest, &ordinary_witness));
     assert!(!native::verify(restored.pq_account(owner, addr).unwrap().unwrap(), original_digest, &ordinary_witness));

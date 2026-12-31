@@ -15,14 +15,15 @@ mod admission_workspace;
 mod claim_admission_workspace;
 #[path = "palw_legacy_court_ingress_workspace_v2.rs"]
 mod legacy_ingress_workspace;
-#[path = "palw_court_capacity_sweep_workspace_v2.rs"]
-mod sweep_workspace;
 #[path = "palw_winner_service_vector_fold_v1.rs"]
 mod service_vector;
+#[path = "palw_court_capacity_sweep_workspace_v2.rs"]
+mod sweep_workspace;
 pub(in crate::palw_state_v2) use service_vector::gc2_shared_phase;
 
 pub(super) use service_vector::{
-    CLAIM_MARKER_TURN, WINNER_MARKER_TURN, WINNER_SERVICE_VECTOR, requires_service_vector, reserve_winner_service_vector, reserve_winner_service_vector_with_calendar, staged_turn_covers, validate_service_vector_snapshot,
+    CLAIM_MARKER_TURN, WINNER_MARKER_TURN, WINNER_SERVICE_VECTOR, requires_service_vector, reserve_winner_service_vector,
+    reserve_winner_service_vector_with_calendar, staged_turn_covers, validate_service_vector_snapshot,
 };
 
 fn refused(why: impl Into<String>) -> PalwStateV2Error {
@@ -329,7 +330,10 @@ fn original_cutoff_key(deadline: u64, reservation: Hash64) -> Vec<u8> {
 }
 
 pub(super) fn record_original_cutoff(
-    builder: &mut TransitionBuilder<'_>, deadline: u64, reservation: Hash64, cutoff_blue: u64,
+    builder: &mut TransitionBuilder<'_>,
+    deadline: u64,
+    reservation: Hash64,
+    cutoff_blue: u64,
 ) -> Result<(), PalwStateV2Error> {
     let key = original_cutoff_key(deadline, reservation);
     let route = builder.state.kernel_route.as_ref().ok_or_else(|| refused("missing staged Original window"))?;
@@ -380,7 +384,9 @@ fn winner_court_slot(deadline: u64, reservation: Hash64) -> Vec<u8> {
 }
 
 fn winner_slots_with_hard_deadline(state: &PalwChainStateV2, first: u64, last: u64) -> u64 {
-    if first > last { return 0; }
+    if first > last {
+        return 0;
+    }
     let Some(route) = &state.kernel_route else { return 0 };
     let table = super::qf1_terminal_court::TABLE;
     let end = winner_court_slot(last, Hash64::from_bytes([255; 64]));
@@ -414,8 +420,7 @@ fn occupied_winner_slots(state: &PalwChainStateV2, now: u64) -> Result<u64, Palw
     for ((_, key), bytes) in route.aux.range((table, WINNER_STOCK_SLOT.to_vec())..=(table, end)) {
         let owner = decode_winner_slot_owner(key, bytes).map_err(refused)?;
         let Some(claim) = owner else { continue };
-        if state.qf1_deadlines(claim).is_some_and(|clock| clock.hard_until < now)
-            && state.qf1_material_obligation_open(claim) {
+        if state.qf1_deadlines(claim).is_some_and(|clock| clock.hard_until < now) && state.qf1_material_obligation_open(claim) {
             occupied = occupied.checked_add(1).ok_or_else(|| refused("winner Court count overflow"))?;
         }
     }
@@ -424,31 +429,49 @@ fn occupied_winner_slots(state: &PalwChainStateV2, now: u64) -> Result<u64, Palw
 
 /// A winner reserves a Court session even on profiles without an outsider ingress fee.
 fn check_winner_and_open_session_capacity(
-    state: &PalwChainStateV2, params: &PalwStateParamsV2, now: u64,
+    state: &PalwChainStateV2,
+    params: &PalwStateParamsV2,
+    now: u64,
 ) -> Result<(), PalwStateV2Error> {
     let occupied = (state.court_sessions.len() as u64).saturating_add(occupied_winner_slots(state, now)?);
     let turn = params.turn_deadline_daa();
     let max = palw_max_concurrent_court_sessions_v1(turn);
     if occupied >= max {
         return Err(PalwStateV2Error::CourtSessionsAtCapacity {
-            open: occupied, max, turn_deadline_daa: turn, per_block: PALW_COURT_CLOSE_MAX_PER_BLOCK as u64,
+            open: occupied,
+            max,
+            turn_deadline_daa: turn,
+            per_block: PALW_COURT_CLOSE_MAX_PER_BLOCK as u64,
         });
     }
     Ok(())
 }
 
 fn winner_court_admission_context(
-    state: &PalwChainStateV2, params: &PalwStateParamsV2, class: Hash64, now: u64, deadline: u64,
+    state: &PalwChainStateV2,
+    params: &PalwStateParamsV2,
+    class: Hash64,
+    now: u64,
+    deadline: u64,
 ) -> Result<CourtClaimAdmissionContextV2, PalwStateV2Error> {
-    let mirror = params.court_capacity_v1().filter(|m| m.active_at(now))
+    let mirror = params
+        .court_capacity_v1()
+        .filter(|m| m.active_at(now))
         .ok_or_else(|| refused("winner has no active Court capacity policy"))?;
     let policy = mirror.policy;
     let turn = params.turn_deadline_daa();
     let width = policy.admission_bucket_daa(turn, params.window_court());
-    if width == 0 || deadline < now { return Err(refused("invalid winner Court reservation window")); }
+    if width == 0 || deadline < now {
+        return Err(refused("invalid winner Court reservation window"));
+    }
     let context = CourtClaimAdmissionContextV2 {
-        from_daa: mirror.from_daa, width, bucket: deadline / width, cap: policy.admission_claims_per_bucket(turn),
-        w_disclose: palw_da_disclose_window_daa_v1(params), class, exclude: None,
+        from_daa: mirror.from_daa,
+        width,
+        bucket: deadline / width,
+        cap: policy.admission_claims_per_bucket(turn),
+        w_disclose: palw_da_disclose_window_daa_v1(params),
+        class,
+        exclude: None,
     };
     check_shared_court_ingress_room(state, params, &class, now, None, true)?;
     Ok(context)
@@ -457,7 +480,11 @@ fn winner_court_admission_context(
 /// Check one proposed winner slot against the supplied state, without reserving a slot.
 /// Inclusion rechecks both shared ingress and the signed quote's deadline bucket.
 pub fn check_winner_court_room(
-    state: &PalwChainStateV2, params: &PalwStateParamsV2, class: Hash64, now: u64, deadline: u64,
+    state: &PalwChainStateV2,
+    params: &PalwStateParamsV2,
+    class: Hash64,
+    now: u64,
+    deadline: u64,
 ) -> Result<(), PalwStateV2Error> {
     winner_court_bucket_room(state, params, class, now, deadline).map(|_| ())
 }
@@ -474,7 +501,11 @@ pub struct WinnerCourtBucketRoom {
 
 /// Occupancy immediately before one proposed reservation, after checking shared ingress.
 pub fn winner_court_bucket_room(
-    state: &PalwChainStateV2, params: &PalwStateParamsV2, class: Hash64, now: u64, deadline: u64,
+    state: &PalwChainStateV2,
+    params: &PalwStateParamsV2,
+    class: Hash64,
+    now: u64,
+    deadline: u64,
 ) -> Result<WinnerCourtBucketRoom, PalwStateV2Error> {
     let context = winner_court_admission_context(state, params, class, now, deadline)?;
     let funded = palw_funded_court_reserve_claims_v1(state);
@@ -482,8 +513,12 @@ pub fn winner_court_bucket_room(
 }
 
 pub(super) fn reserve_winner_court_bucket(
-    builder: &mut TransitionBuilder<'_>, point: &PalwBlockContextV2,
-    class: Hash64, deadline: u64, reservation: Hash64, material_bytes: u64,
+    builder: &mut TransitionBuilder<'_>,
+    point: &PalwBlockContextV2,
+    class: Hash64,
+    deadline: u64,
+    reservation: Hash64,
+    material_bytes: u64,
 ) -> Result<(), PalwStateV2Error> {
     let now = point.daa_score;
     let context = winner_court_admission_context(&builder.state, builder.params, class, now, deadline)?;
@@ -492,12 +527,17 @@ pub(super) fn reserve_winner_court_bucket(
     let table = super::qf1_terminal_court::TABLE;
     let key = winner_court_slot(deadline, reservation);
     let material_key = public_material_key(reservation);
-    if builder.state.kernel_route.as_ref().is_some_and(|route|
-        route.aux.contains_key(&(table, key.clone())) || route.aux.contains_key(&(table, material_key.to_vec()))
-    ) {
+    if builder
+        .state
+        .kernel_route
+        .as_ref()
+        .is_some_and(|route| route.aux.contains_key(&(table, key.clone())) || route.aux.contains_key(&(table, material_key.to_vec())))
+    {
         return Err(refused("duplicate winner Court reservation"));
     }
-    if material_bytes == 0 { return Err(refused("empty winner material reservation")); }
+    if material_bytes == 0 {
+        return Err(refused("empty winner material reservation"));
+    }
     builder.write_kernel_row_encoded_v1(table, &material_key, Some(&material_bytes))?;
     builder.write_kernel_row_encoded_v1(table, &key, Some(&Option::<Hash64>::None))
 }
@@ -731,11 +771,19 @@ impl PalwChainStateV2 {
         self.kernel_route.as_ref()?.aux_row(super::qf1_terminal_court::TABLE, &public_material_key(reservation))
     }
 
-
-    fn elapsed_winner_material_retained(&self, reservation: Hash64, owner: Option<Hash64>, now: u64) -> Result<bool, PalwStateV2Error> {
+    fn elapsed_winner_material_retained(
+        &self,
+        reservation: Hash64,
+        owner: Option<Hash64>,
+        now: u64,
+    ) -> Result<bool, PalwStateV2Error> {
         if let Some((claim, until)) = self.moe3_consumed_slot(reservation)? {
-            if owner != Some(claim) { return Err(PalwStateV2Error::DeltaMismatch("winner permit and capacity owners differ")); }
-            if now <= until { return Ok(true); }
+            if owner != Some(claim) {
+                return Err(PalwStateV2Error::DeltaMismatch("winner permit and capacity owners differ"));
+            }
+            if now <= until {
+                return Ok(true);
+            }
         }
         let Some(claim) = owner else { return Ok(false) };
         self.winner_material_retained(claim, now)
@@ -748,29 +796,47 @@ impl PalwChainStateV2 {
         let Some(route) = &self.kernel_route else { return Ok((0, 0)) };
         let table = super::qf1_terminal_court::TABLE;
         let end = winner_court_slot(u64::MAX, Hash64::from_bytes([255; 64]));
-        let (mut registered,fast_assigned)=self.fast_court_reserved_stock().map_err(|_|"invalid native ms Court stock")?;
+        let (mut registered, fast_assigned) = self.fast_court_reserved_stock().map_err(|_| "invalid native ms Court stock")?;
         // The first accepted Fault has taken over one funded slot. Its
         // retained frame keeps occupying capacity after the Claim expires.
-        let mut assigned = fast_assigned + u128::from(super::gc2_fault_receipt::permanent_stock(route)
-            .map_err(|_| "invalid permanent Court stock")?) + u128::from(super::gc2_panel_v2::permanent_stock(route).map_err(|_| "invalid permanent P2 signer recovery stock")?);
+        let mut assigned = fast_assigned
+            + u128::from(super::gc2_fault_receipt::permanent_stock(route).map_err(|_| "invalid permanent Court stock")?)
+            + u128::from(super::gc2_panel_v2::permanent_stock(route).map_err(|_| "invalid permanent P2 signer recovery stock")?);
         let stock_start = [WINNER_STOCK_SLOT.as_slice(), &0u64.to_be_bytes()].concat();
         let stock_end = stock_slot(u64::MAX, Hash64::from_bytes([255; 64]));
-        for ((_, key), owner_bytes) in route.aux.range((table, winner_deadline_prefix(0))..=(table, end))
-            .chain(route.aux.range((table, stock_start)..=(table, stock_end)))
-            .chain(route.aux.range((table, WINNER_SERVICE_WINDOW.to_vec())..=(table, service_window_key(u64::MAX, Hash64::from_bytes([255;64]))))) {
-            let deadline = key.get(8..16).and_then(|bytes| bytes.try_into().ok()).map(u64::from_be_bytes)
+        for ((_, key), owner_bytes) in
+            route
+                .aux
+                .range((table, winner_deadline_prefix(0))..=(table, end))
+                .chain(route.aux.range((table, stock_start)..=(table, stock_end)))
+                .chain(route.aux.range(
+                    (table, WINNER_SERVICE_WINDOW.to_vec())..=(table, service_window_key(u64::MAX, Hash64::from_bytes([255; 64]))),
+                ))
+        {
+            let deadline = key
+                .get(8..16)
+                .and_then(|bytes| bytes.try_into().ok())
+                .map(u64::from_be_bytes)
                 .ok_or("invalid winner slot deadline")?;
             let owner = decode_winner_slot_owner(key, owner_bytes)?;
             let id = key.get(16..).and_then(|bytes| bytes.try_into().ok()).ok_or("invalid winner slot key")?;
             let reservation = Hash64::from_bytes(id);
-            if owner.is_some_and(|claim|self.fast_final_contract_exists(claim).unwrap_or(false))
-                || self.fast_court_owns_reservation(reservation).map_err(|_|"invalid prior ms Court reservation")?{continue;}
-            if deadline < now && !self.elapsed_winner_material_retained(reservation, owner, now)
-                .map_err(|_| "invalid winner material retention state")? {
+            if owner.is_some_and(|claim| self.fast_final_contract_exists(claim).unwrap_or(false))
+                || self.fast_court_owns_reservation(reservation).map_err(|_| "invalid prior ms Court reservation")?
+            {
+                continue;
+            }
+            if deadline < now
+                && !self
+                    .elapsed_winner_material_retained(reservation, owner, now)
+                    .map_err(|_| "invalid winner material retention state")?
+            {
                 continue;
             }
             let size = self.winner_work_material_bytes(reservation).ok_or("missing winner material quantity")?;
-            if size == 0 { return Err("empty winner material quantity"); }
+            if size == 0 {
+                return Err("empty winner material quantity");
+            }
             let total = if owner.is_some() { &mut assigned } else { &mut registered };
             *total = total.checked_add(u128::from(size)).ok_or("winner material total overflow")?;
         }
@@ -779,19 +845,31 @@ impl PalwChainStateV2 {
 
     /// Check the whole close before booking any slot. Both assigned and free
     /// slots retain the same canonical material entitlement until the hard DAA.
-    pub fn check_winner_material_stock(&self, now: u64, demand: impl Iterator<Item = u64>, limit: Option<u64>) -> Result<(), &'static str> {
-        if self.winner_material_shortfall(now, demand, limit)? > 0 { return Err("insufficient winner material stock"); }
+    pub fn check_winner_material_stock(
+        &self,
+        now: u64,
+        demand: impl Iterator<Item = u64>,
+        limit: Option<u64>,
+    ) -> Result<(), &'static str> {
+        if self.winner_material_shortfall(now, demand, limit)? > 0 {
+            return Err("insufficient winner material stock");
+        }
         Ok(())
     }
 
     pub(crate) fn winner_material_shortfall(
-        &self, now: u64, demand: impl Iterator<Item = u64>, limit: Option<u64>,
+        &self,
+        now: u64,
+        demand: impl Iterator<Item = u64>,
+        limit: Option<u64>,
     ) -> Result<u128, &'static str> {
         let cap = u128::from(limit.ok_or("winner material stock has no adopted capacity")?);
         let (registered, assigned) = self.winner_work_material_totals(now)?;
         let mut total = registered.checked_add(assigned).ok_or("winner material total overflow")?;
         for bytes in demand {
-            if bytes == 0 { return Err("empty winner material reservation"); }
+            if bytes == 0 {
+                return Err("empty winner material reservation");
+            }
             total = total.checked_add(u128::from(bytes)).ok_or("winner material total overflow")?;
         }
         Ok(total.saturating_sub(cap))
@@ -806,10 +884,14 @@ impl PalwChainStateV2 {
         let table = super::qf1_terminal_court::TABLE;
         let Some(route) = self.kernel_route.as_ref() else { return Ok(None) };
         let mut owner = None;
-        for key in [winner_court_slot(deadline,reservation), stock_slot(deadline,reservation), service_window_key(deadline,reservation)] {
-            if let Some(((_, key), bytes)) = route.aux.get_key_value(&(table,key)) {
-                if owner.is_some() { return Err("duplicate winner Court reservation owner"); }
-                owner = Some(decode_winner_slot_owner(key,bytes)?);
+        for key in
+            [winner_court_slot(deadline, reservation), stock_slot(deadline, reservation), service_window_key(deadline, reservation)]
+        {
+            if let Some(((_, key), bytes)) = route.aux.get_key_value(&(table, key)) {
+                if owner.is_some() {
+                    return Err("duplicate winner Court reservation owner");
+                }
+                owner = Some(decode_winner_slot_owner(key, bytes)?);
             }
         }
         Ok(owner)
@@ -836,7 +918,10 @@ impl PalwChainStateV2 {
 }
 
 pub(super) fn assign_winner_court_bucket(
-    builder: &mut TransitionBuilder<'_>, deadline: u64, reservation: Hash64, claim: Hash64,
+    builder: &mut TransitionBuilder<'_>,
+    deadline: u64,
+    reservation: Hash64,
+    claim: Hash64,
 ) -> Result<(), PalwStateV2Error> {
     let table = super::qf1_terminal_court::TABLE;
     let key = winner_court_slot(deadline, reservation);
@@ -846,9 +931,7 @@ pub(super) fn assign_winner_court_bucket(
     builder.write_kernel_row_encoded_v1(table, &key, Some(&Some(claim)))
 }
 
-fn remove_original_cutoff(
-    builder: &mut TransitionBuilder<'_>, deadline: u64, reservation: Hash64,
-) -> Result<(), PalwStateV2Error> {
+fn remove_original_cutoff(builder: &mut TransitionBuilder<'_>, deadline: u64, reservation: Hash64) -> Result<(), PalwStateV2Error> {
     let table = super::qf1_terminal_court::TABLE;
     let key = original_cutoff_key(deadline, reservation);
     if builder.state.kernel_route.as_ref().is_some_and(|route| route.aux.contains_key(&(table, key.clone()))) {
@@ -859,24 +942,28 @@ fn remove_original_cutoff(
 
 /// A staged slot that cannot accept an Original has no Claim or Court duty.
 /// Return its unused reward and capacity in the same selected-branch delta.
-pub(super) fn expire_unassigned_winner_slots(
-    builder: &mut TransitionBuilder<'_>, blue: u64,
-) -> Result<(), PalwStateV2Error> {
+pub(super) fn expire_unassigned_winner_slots(builder: &mut TransitionBuilder<'_>, blue: u64) -> Result<(), PalwStateV2Error> {
     use super::palw_bond_budget_fold_v1::PalwBudgetGrowthV1;
     use std::ops::Bound::{Excluded, Included, Unbounded};
     let table = super::qf1_terminal_court::TABLE;
     let mut start = Included((table, WINNER_ORIGINAL_CUTOFF.to_vec()));
     while let Some(route) = &builder.state.kernel_route {
         let Some(((found, key), raw)) = route.aux.range((start, Unbounded)).next() else { break };
-        if *found != table || !key.starts_with(WINNER_ORIGINAL_CUTOFF) { break; }
+        if *found != table || !key.starts_with(WINNER_ORIGINAL_CUTOFF) {
+            break;
+        }
         start = Excluded((table, key.clone()));
         let cutoff = read_original_cutoff(raw).map_err(refused)?;
-        if blue < cutoff { continue; }
+        if blue < cutoff {
+            continue;
+        }
         let (deadline, reservation) = decode_original_cutoff_key(key).map_err(refused)?;
         let window = check_staged_original_binding(route, deadline, reservation).map_err(refused)?;
-        builder.bond_budget_op(PalwBudgetGrowthV1::point(), |budget, _, journal| {
-            budget.expire_unawarded_exec_reward(&reservation, journal)
-        })?.ok_or(PalwStateV2Error::DeltaMismatch("staged Original cutoff has no bond budget"))?
+        builder
+            .bond_budget_op(PalwBudgetGrowthV1::point(), |budget, _, journal| {
+                budget.expire_unawarded_exec_reward(&reservation, journal)
+            })?
+            .ok_or(PalwStateV2Error::DeltaMismatch("staged Original cutoff has no bond budget"))?
             .map_err(|why| PalwStateV2Error::BondBudgetRefused(format!("staged Original expiry: {why:?}")))?;
         service_vector::release(builder, deadline, reservation)?;
         builder.write_kernel_row(table, public_material_key(reservation).to_vec(), None)?;
@@ -888,16 +975,19 @@ pub(super) fn expire_unassigned_winner_slots(
 
 fn read_original_cutoff(raw: &[u8]) -> Result<u64, &'static str> {
     let cutoff = borsh::from_slice(raw).map_err(|_| "malformed staged Original cutoff")?;
-    if cutoff == 0 { return Err("zero staged Original cutoff"); }
+    if cutoff == 0 {
+        return Err("zero staged Original cutoff");
+    }
     Ok(cutoff)
 }
 
 fn check_staged_original_binding(
-    route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1, deadline: u64, reservation: Hash64,
+    route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1,
+    deadline: u64,
+    reservation: Hash64,
 ) -> Result<Vec<u8>, &'static str> {
     let window = service_window_key(deadline, reservation);
-    if !route.aux.get(&(super::qf1_terminal_court::TABLE, window.clone()))
-        .is_some_and(|raw| requires_service_vector(&window, raw))
+    if !route.aux.get(&(super::qf1_terminal_court::TABLE, window.clone())).is_some_and(|raw| requires_service_vector(&window, raw))
         || !service_vector::has_staged_marker_booking(route, deadline, reservation)?
     {
         return Err("staged Original cutoff has no unassigned service window");
@@ -912,11 +1002,11 @@ fn decode_original_cutoff_key(key: &[u8]) -> Result<(u64, Hash64), &'static str>
     Ok((deadline, reservation))
 }
 
-pub(super) fn check_original_cutoff_snapshot(
-    route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1,
-) -> Result<(), &'static str> {
+pub(super) fn check_original_cutoff_snapshot(route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1) -> Result<(), &'static str> {
     let table = super::qf1_terminal_court::TABLE;
-    for ((_, key), raw) in route.aux.range((table, WINNER_ORIGINAL_CUTOFF.to_vec())..)
+    for ((_, key), raw) in route
+        .aux
+        .range((table, WINNER_ORIGINAL_CUTOFF.to_vec())..)
         .take_while(|((found, key), _)| *found == table && key.starts_with(WINNER_ORIGINAL_CUTOFF))
     {
         let (deadline, reservation) = decode_original_cutoff_key(key)?;
@@ -936,9 +1026,8 @@ pub(super) fn release_elapsed_winner_buckets(builder: &mut TransitionBuilder<'_>
         let mut start = Included((table, prefix.to_vec()));
         let end = (table, [prefix.as_slice(), &now.to_be_bytes()].concat());
         while let Some(route) = builder.state.kernel_route.as_ref() {
-            let Some(((_, key), bytes)) = route.aux.range((start, Excluded(end.clone()))).next()
-                else { break };
-            let owner = decode_winner_slot_owner(key,bytes).map_err(refused)?;
+            let Some(((_, key), bytes)) = route.aux.range((start, Excluded(end.clone()))).next() else { break };
+            let owner = decode_winner_slot_owner(key, bytes).map_err(refused)?;
             let tagged = requires_service_vector(key, bytes);
             start = Excluded((table, key.clone()));
             let key: [u8; 80] = key.as_slice().try_into().map_err(|_| refused("invalid winner Court reservation key"))?;
@@ -961,7 +1050,7 @@ pub(super) fn release_elapsed_winner_buckets(builder: &mut TransitionBuilder<'_>
             }
             if prefix == WINNER_SERVICE_WINDOW {
                 remove_original_cutoff(builder, u64::from_be_bytes(key[8..16].try_into().expect("fixed deadline")), reservation)?;
-                builder.write_kernel_row_encoded_v1::<(u64,u64)>(table, &key, None)?;
+                builder.write_kernel_row_encoded_v1::<(u64, u64)>(table, &key, None)?;
             } else {
                 builder.write_kernel_row_encoded_v1::<Option<Hash64>>(table, &key, None)?;
             }
@@ -1003,7 +1092,8 @@ fn check_court_claim_bucket_v2(
     now: u64,
 ) -> Result<WinnerCourtBucketRoom, PalwStateV2Error> {
     let legacy_claims = legacy_service_deadlines(state, params, &context, funded, now)
-        .filter(|hard| hard / context.width == context.bucket).count() as u64;
+        .filter(|hard| hard / context.width == context.bucket)
+        .count() as u64;
     let first = (context.bucket * context.width).max(now);
     let last = (context.bucket * context.width).saturating_add(context.width - 1);
     let mut winner_reservations = winner_slots_with_hard_deadline(state, first, last);
@@ -1022,7 +1112,13 @@ fn check_court_claim_bucket_v2(
             cap: context.cap,
         });
     }
-    Ok(WinnerCourtBucketRoom { bucket: context.bucket, width_daa: context.width, legacy_claims, winner_reservations, capacity: context.cap })
+    Ok(WinnerCourtBucketRoom {
+        bucket: context.bucket,
+        width_daa: context.width,
+        legacy_claims,
+        winner_reservations,
+        capacity: context.cap,
+    })
 }
 
 /// **One pool's occupancy** (round 2): its occupants' worst-case releases, its outstanding tickets, its queue — guaranteed entries
@@ -1292,8 +1388,12 @@ pub(super) fn court_ingress_claim_admits_excluding_v1(
 }
 
 fn check_shared_court_ingress_room(
-    state: &PalwChainStateV2, params: &PalwStateParamsV2, class_id: &Hash64, now: u64,
-    exclude: Option<Hash64>, new_winner_slot: bool,
+    state: &PalwChainStateV2,
+    params: &PalwStateParamsV2,
+    class_id: &Hash64,
+    now: u64,
+    exclude: Option<Hash64>,
+    new_winner_slot: bool,
 ) -> Result<(), PalwStateV2Error> {
     if court_ingress_schedule_at_v1(params, now).is_none() {
         return if new_winner_slot { check_winner_and_open_session_capacity(state, params, now) } else { Ok(()) };
@@ -1310,11 +1410,14 @@ fn check_shared_court_ingress_room(
     // place. Count a legacy claim using its own first session only once.
     if (new_winner_slot || winners != 0) && !state.court_sessions.is_empty() {
         let occupied_own = court_ingress_inflight_borrowed_v2(state, params, now)
-            .filter(|(_, id)| Some(*id) != exclude && court_ingress_outside_running_v1(state, *id)).count() as u64;
+            .filter(|(_, id)| Some(*id) != exclude && court_ingress_outside_running_v1(state, *id))
+            .count() as u64;
         let running = state.court_sessions.len() as u64;
         if running.saturating_add(admitted.saturating_sub(occupied_own)) >= cap {
             return Err(PalwStateV2Error::CourtSessionsAtCapacity {
-                open: running, max: cap, turn_deadline_daa: params.turn_deadline_daa(),
+                open: running,
+                max: cap,
+                turn_deadline_daa: params.turn_deadline_daa(),
                 per_block: PALW_COURT_CLOSE_MAX_PER_BLOCK as u64,
             });
         }
@@ -1358,8 +1461,7 @@ pub(super) fn paid_court_cap_admits_v1(
     let non_reserved_open = open_sessions.saturating_sub(reserved_in_use);
     // Registered winner slots reserve service for their own QF1 Court. They
     // never grant a legacy session to an unsubmitted slot or its beneficiary.
-    let occupied = non_reserved_open.saturating_add(reserved.len() as u64)
-        .saturating_add(occupied_winner_slots(state, now)?);
+    let occupied = non_reserved_open.saturating_add(reserved.len() as u64).saturating_add(occupied_winner_slots(state, now)?);
     if occupied >= max_sessions {
         return Err(at_capacity());
     }
@@ -1819,7 +1921,13 @@ mod winner_permit_tests {
     #[test]
     fn overlapping_service_windows_peak_without_adding_disjoint_obligations() {
         let context = CourtClaimAdmissionContextV2 {
-            from_daa: 0, width: 1, bucket: 0, cap: 8, w_disclose: 0, class: Hash64::from_u64_word(1), exclude: None,
+            from_daa: 0,
+            width: 1,
+            bucket: 0,
+            cap: 8,
+            w_disclose: 0,
+            class: Hash64::from_u64_word(1),
+            exclude: None,
         };
         let mut changes = ServiceChanges::new();
         add_service_range(&mut changes, 0, 10, u64::MAX, false);
@@ -1854,11 +1962,11 @@ mod winner_permit_tests {
 
     #[test]
     fn empty_or_overfunding_service_windows_are_invalid() {
-        let key = service_window_key(30,Hash64::from_u64_word(1));
-        for (lo,hi) in [(30u64,29u64),(29,31)] {
-            assert!(decode_service_window(&key,&borsh::to_vec(&(lo,hi)).unwrap()).is_err());
+        let key = service_window_key(30, Hash64::from_u64_word(1));
+        for (lo, hi) in [(30u64, 29u64), (29, 31)] {
+            assert!(decode_service_window(&key, &borsh::to_vec(&(lo, hi)).unwrap()).is_err());
         }
-        assert_eq!(decode_service_window(&key,&borsh::to_vec(&(30u64,30u64)).unwrap()),Ok((30,30)));
+        assert_eq!(decode_service_window(&key, &borsh::to_vec(&(30u64, 30u64)).unwrap()), Ok((30, 30)));
     }
 
     #[test]
@@ -1869,15 +1977,15 @@ mod winner_permit_tests {
         let table = super::super::qf1_terminal_court::TABLE;
         let mut state = PalwChainStateV2::genesis();
         let mut route = PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(id(3), id(4)), None, Default::default());
-        route.aux.insert((table, winner_court_slot(10,slot)), borsh::to_vec(&Some(claim)).unwrap());
+        route.aux.insert((table, winner_court_slot(10, slot)), borsh::to_vec(&Some(claim)).unwrap());
         route.aux.insert((table, public_material_key(slot).to_vec()), borsh::to_vec(&12u64).unwrap());
-        let permit = (table, super::super::moe3_award::row(b'G',slot.as_byte_slice()));
-        route.aux.insert(permit.clone(),borsh::to_vec(&(claim,20u64)).unwrap());
+        let permit = (table, super::super::moe3_award::row(b'G', slot.as_byte_slice()));
+        route.aux.insert(permit.clone(), borsh::to_vec(&(claim, 20u64)).unwrap());
         state.kernel_route = Some(route);
-        assert_eq!(state.winner_work_material_totals(20),Ok((0,12)));
-        assert_eq!(state.winner_work_material_totals(21),Ok((0,0)));
-        assert_eq!(state.moe3_consumed_slot(slot),Ok(Some((claim,20))));
-        state.kernel_route.as_mut().unwrap().aux.insert(permit,borsh::to_vec(&(id(5),20u64)).unwrap());
+        assert_eq!(state.winner_work_material_totals(20), Ok((0, 12)));
+        assert_eq!(state.winner_work_material_totals(21), Ok((0, 0)));
+        assert_eq!(state.moe3_consumed_slot(slot), Ok(Some((claim, 20))));
+        state.kernel_route.as_mut().unwrap().aux.insert(permit, borsh::to_vec(&(id(5), 20u64)).unwrap());
         assert!(state.winner_work_material_totals(21).is_err());
     }
 }

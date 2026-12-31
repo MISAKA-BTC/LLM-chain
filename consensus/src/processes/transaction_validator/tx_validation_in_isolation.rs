@@ -59,9 +59,7 @@ impl TransactionValidator {
             outer
         };
         if kaspa_consensus_core::palw_tir_funded_original_envelope_v3::recognizes_v3(payload) {
-            if !active(self.palw_protected_original_fence)
-                || !active(self.palw_tir_public_conviction_fence)
-            {
+            if !active(self.palw_protected_original_fence) || !active(self.palw_tir_public_conviction_fence) {
                 return Err(invalid());
             }
             let envelope =
@@ -270,7 +268,8 @@ impl TransactionValidator {
             return Ok(());
         }
         for (i, output) in tx.outputs.iter().enumerate() {
-            if tx.is_coinbase() && self.moe3_custody_fence.is_some()
+            if tx.is_coinbase()
+                && self.moe3_custody_fence.is_some()
                 && kaspa_consensus_core::palw_state_v2::moe3_award::is_deferred_source_script(&output.script_public_key)
             {
                 continue;
@@ -741,10 +740,17 @@ mod tests {
         let armed = dormant.clone().with_native_pq_activation(Some(100));
         let mut witness = vec![0; native::MAX_WITNESS_BYTES];
         witness[..native::MAGIC.len()].copy_from_slice(native::MAGIC);
-        let make = |script, ops| Transaction::new(
-            TX_VERSION, vec![TransactionInput::new(TransactionOutpoint::new(TransactionId::from_u64_word(17), 1), script, 0, ops)],
-            vec![TransactionOutput::new(1, p2pkh_mldsa87_spk(&[9; 64]))], 0, SUBNETWORK_ID_NATIVE, 0, vec![],
-        );
+        let make = |script, ops| {
+            Transaction::new(
+                TX_VERSION,
+                vec![TransactionInput::new(TransactionOutpoint::new(TransactionId::from_u64_word(17), 1), script, 0, ops)],
+                vec![TransactionOutput::new(1, p2pkh_mldsa87_spk(&[9; 64]))],
+                0,
+                SUBNETWORK_ID_NATIVE,
+                0,
+                vec![],
+            )
+        };
         let tx = make(witness.clone(), 2);
         let too_big = Err(TxRuleError::TooBigSignatureScript(0, cap));
         assert_eq!(dormant.validate_tx_in_isolation(&tx), too_big);
@@ -752,7 +758,7 @@ mod tests {
         assert_eq!(armed.validate_tx_in_header_context_with_args(&tx, 99, 0), too_big);
         assert_eq!(armed.validate_tx_in_header_context_with_args(&tx, 100, 0), Ok(()));
         assert_eq!(armed.validate_tx_in_isolation(&make(witness.clone(), 1)), too_big);
-        assert_eq!(armed.validate_tx_in_isolation(&make(witness[..witness.len()-1].to_vec(), 2)), too_big);
+        assert_eq!(armed.validate_tx_in_isolation(&make(witness[..witness.len() - 1].to_vec(), 2)), too_big);
         witness.push(0);
         assert_eq!(armed.validate_tx_in_isolation(&make(witness, 2)), too_big);
         assert_eq!(armed.validate_tx_in_isolation(&make(vec![0; native::MAX_WITNESS_BYTES], 2)), too_big);
@@ -2184,8 +2190,7 @@ mod pq_output_class_enforcement_tests {
     fn deferred_custody_output_requires_coinbase_and_its_own_fence() {
         use crate::processes::transaction_validator::tx_validation_in_header_context::LockTimeArg;
         use kaspa_consensus_core::{
-            Hash64, config::params::ForkActivation,
-            palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
+            Hash64, config::params::ForkActivation, palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
             palw_state_v2::moe3_award::deferred_source_script,
         };
         let h = Hash64::from_u64_word;

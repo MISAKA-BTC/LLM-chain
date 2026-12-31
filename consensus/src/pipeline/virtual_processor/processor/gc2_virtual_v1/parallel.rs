@@ -9,13 +9,16 @@ fn fits(groups: usize, txs: usize, extra: usize, group_limit: usize, tx_limit: u
 
 fn plain_transfer_body(algo: u8, txs: &[kaspa_consensus_core::tx::Transaction]) -> bool {
     matches!(algo, POW_ALGO_ID_KHEAVYHASH | POW_ALGO_ID_ARGON2ID | POW_ALGO_ID_BLAKE2B_SHA3)
-        && txs.len() > 1 && txs[0].is_coinbase()
+        && txs.len() > 1
+        && txs[0].is_coinbase()
         && txs[1..].iter().all(|tx| tx.subnetwork_id.is_native() && tx.payload.is_empty())
 }
 
 impl VirtualStateProcessor {
     pub(super) fn gc2_parallel_parents(
-        &self, profile: Gc2Profile, native: &PalwHistoricalStateV1,
+        &self,
+        profile: Gc2Profile,
+        native: &PalwHistoricalStateV1,
         candidates: impl Iterator<Item = BlockHash>,
     ) -> Result<(Vec<BlockHash>, GhostdagData), PalwLocalTransitionFaultV1> {
         let tip = native.block();
@@ -36,31 +39,50 @@ impl VirtualStateProcessor {
         let mut count = None;
         for other in candidates.filter(|h| *h != tip).take(self.max_virtual_parent_candidates(cap)) {
             self.check_shutdown_boundary()?;
-            if parents.len() >= cap { break; }
-            if self.statuses_store.read().get(other).map_err(local)? != BlockStatus::StatusUTXOValid { continue; }
+            if parents.len() >= cap {
+                break;
+            }
+            if self.statuses_store.read().get(other).map_err(local)? != BlockStatus::StatusUTXOValid {
+                continue;
+            }
             let header = self.headers_store.get_header(other).map_err(local)?;
-            if header.direct_parents() != [common] || header.gc2_extension.security_parent != common
-                || header.gc2_extension.contract_id != profile.id() { continue; }
+            if header.direct_parents() != [common]
+                || header.gc2_extension.security_parent != common
+                || header.gc2_extension.contract_id != profile.id()
+            {
+                continue;
+            }
             let body = self.block_transactions_store.get(other).map_err(local)?;
-            if !plain_transfer_body(header.pow_algo_id, &body) { continue; }
+            if !plain_transfer_body(header.pow_algo_id, &body) {
+                continue;
+            }
             // A wider merge can skip a required Blue score. Do not widen
             // during an active preparation or an outstanding early job.
             if count.is_none() {
                 if !native.state().fast_vss_active().map_err(local)?.is_empty()
-                    || !native.state().fast_cycle_pending_jobs().map_err(local)?.is_empty() {
+                    || !native.state().fast_cycle_pending_jobs().map_err(local)?.is_empty()
+                {
                     return Ok(one());
                 }
                 count = Some(self.block_transactions_store.get(tip).map_err(local)?.len());
             }
             let used = count.unwrap();
-            if !fits(parents.len(), used, body.len()-1, cap, limits.max_accepted_transactions as usize) { continue; }
-            if self.ghostdag_manager.find_selected_parent([tip, other]) != tip { continue; }
+            if !fits(parents.len(), used, body.len() - 1, cap, limits.max_accepted_transactions as usize) {
+                continue;
+            }
+            if self.ghostdag_manager.find_selected_parent([tip, other]) != tip {
+                continue;
+            }
             let link = self.gc2_accepted_link_inner_checked_v1(other).map_err(local)?;
-            if link.profile() != profile.id() || link.parent() != common { return Err(local("GC2 sibling link changed")); }
+            if link.profile() != profile.id() || link.parent() != common {
+                return Err(local("GC2 sibling link changed"));
+            }
             parents.push(other);
             count = Some(used + body.len() - 1);
         }
-        if parents.len() == 1 { return Ok(one()); }
+        if parents.len() == 1 {
+            return Ok(one());
+        }
         let point = self.pruning_point_store.read().pruning_point().map_err(local)?;
         let _guard = self.pruning_lock.blocking_read();
         let (parents, raw) = self.remove_bounded_merge_breaking_parents(parents, point);

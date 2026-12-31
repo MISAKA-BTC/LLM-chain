@@ -750,8 +750,8 @@ impl Walk<'_, '_> {
             let (ctx, node) = match self.last_hist_node {
                 Some((k, val)) if k == key => val,
                 _ => {
-                    let val = hist_row_node_v1(&self.space.program, state, layer, row_pos)
-                        .ok_or("cover history state appends nothing")?;
+                    let val =
+                        hist_row_node_v1(&self.space.program, state, layer, row_pos).ok_or("cover history state appends nothing")?;
                     self.last_hist_node = Some((key, val));
                     val
                 }

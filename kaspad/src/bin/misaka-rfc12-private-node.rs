@@ -2,12 +2,12 @@
 //! kaspad Args/presets never select this constructor. Real PoW and exact salted
 //! monetary genesis remain mandatory; private mechanics are not release approval.
 #![allow(warnings)]
-#[path="rfc12_private/gc2_bootstrap.rs"]
-mod gc2_bootstrap;
-#[path="rfc12_private/edge_preview.rs"]
+#[path = "rfc12_private/edge_preview.rs"]
 mod edge_preview;
-#[path="rfc12_private/first_listing.rs"]
+#[path = "rfc12_private/first_listing.rs"]
 mod first_listing;
+#[path = "rfc12_private/gc2_bootstrap.rs"]
+mod gc2_bootstrap;
 use kaspa_consensus_core::config::{
     Config,
     drill::{PalwDrillSaltV1, palw_chain_params_v1, palw_drill_network_v1},
@@ -247,7 +247,7 @@ fn run(raw: Vec<String>) -> Result<(), String> {
         let mut generation_input: Option<(std::path::PathBuf, String)> = None;
         let mut role_release_input: Option<(std::path::PathBuf, String)> = None;
         let mut minimal_input: Option<(std::path::PathBuf, String)> = None;
-        let mut audit_sources:Option<(std::path::PathBuf,String)>=None;
+        let mut audit_sources: Option<(std::path::PathBuf, String)> = None;
         let mut index = 0;
         while index < options.len() {
             if options[index] == "--paid-native-pq" {
@@ -287,45 +287,63 @@ fn run(raw: Vec<String>) -> Result<(), String> {
                     return Err("expected one --minimal-gc2-activation ABSOLUTE_JSON SHA256".into());
                 }
                 minimal_input = Some((options[index + 1].clone().into(), options[index + 2].clone()));
-                options.drain(index..index + 3); continue;
+                options.drain(index..index + 3);
+                continue;
             }
             if options[index] == "--gc2-capacity" {
-                if capacity_input.is_some() || options.len() < index + 3 { return Err("expected one --gc2-capacity FILE SHA256".into()); }
+                if capacity_input.is_some() || options.len() < index + 3 {
+                    return Err("expected one --gc2-capacity FILE SHA256".into());
+                }
                 capacity_input = Some((options[index + 1].clone().into(), options[index + 2].clone()));
-                options.drain(index..index + 3); continue;
+                options.drain(index..index + 3);
+                continue;
             }
-            if options[index]=="--gc2-bootstrap-sources" {
-                if audit_sources.is_some() || options.len()<index+3{return Err("expected one --gc2-bootstrap-sources FILE SHA256".into());}
-                audit_sources=Some((options[index+1].clone().into(),options[index+2].clone()));
-                options.drain(index..index+3);continue;
+            if options[index] == "--gc2-bootstrap-sources" {
+                if audit_sources.is_some() || options.len() < index + 3 {
+                    return Err("expected one --gc2-bootstrap-sources FILE SHA256".into());
+                }
+                audit_sources = Some((options[index + 1].clone().into(), options[index + 2].clone()));
+                options.drain(index..index + 3);
+                continue;
             }
-            if options[index] != "--gc2-isolated-profile" { index += 1; continue; }
+            if options[index] != "--gc2-isolated-profile" {
+                index += 1;
+                continue;
+            }
             if isolated.is_some() || options.len() < index + 3 {
                 return Err("expected one --gc2-isolated-profile FILE SHA256".into());
             }
-            isolated = Some(kaspa_consensus_core::config::gc2_isolated::load_pinned(
-                Path::new(&options[index + 1]), &options[index + 2],
-            )?);
+            isolated =
+                Some(kaspa_consensus_core::config::gc2_isolated::load_pinned(Path::new(&options[index + 1]), &options[index + 2])?);
             options.drain(index..index + 3);
         }
         if let Some((path, pin)) = native_pq_input {
-            if falcon_input.is_some() { return Err("native PQ trial excludes --paid-falcon".into()); }
+            if falcon_input.is_some() {
+                return Err("native PQ trial excludes --paid-falcon".into());
+            }
             summary["nativePqTrial"] = params.install_paid_native_pq(Path::new(&path), &pin)?;
         }
         if let Some((path, pin)) = falcon_input {
             summary["falconTrial"] = params.install_paid_falcon(Path::new(&path), &pin)?;
         }
-        if audit_sources.is_some() && isolated.is_none(){return Err("four-DB source inventory requires a pinned GC2 profile".into())}
-        if capacity_input.is_some() && isolated.is_none() { return Err("prospective capacity requires its pinned base P2 profile".into()); }
-        if minimal_input.is_some() && isolated.is_none() { return Err("MinimalGC2 activation requires its pinned base P2 profile".into()); }
+        if audit_sources.is_some() && isolated.is_none() {
+            return Err("four-DB source inventory requires a pinned GC2 profile".into());
+        }
+        if capacity_input.is_some() && isolated.is_none() {
+            return Err("prospective capacity requires its pinned base P2 profile".into());
+        }
+        if minimal_input.is_some() && isolated.is_none() {
+            return Err("MinimalGC2 activation requires its pinned base P2 profile".into());
+        }
         if let Some(manifest) = isolated {
-            if manifest.version==2 && mode=="--paid-devnet-node" && audit_sources.is_none(){
+            if manifest.version == 2 && mode == "--paid-devnet-node" && audit_sources.is_none() {
                 return Err("new isolated GC2 node requires --gc2-bootstrap-sources FILE SHA256".into());
             }
-            if let Some((path,pin))=audit_sources {
-                let profile=kaspa_consensus_core::palw_gc2::profile::Gc2Profile::adopt(&params,manifest).map_err(|e|format!("{e:?}"))?;
-                let findings=gc2_bootstrap::audit(&params,profile,&path,&pin,mode=="--paid-devnet-node")?;
-                summary["fourDbBootstrapInventory"]=serde_json::to_value(&findings).map_err(|e|e.to_string())?;
+            if let Some((path, pin)) = audit_sources {
+                let profile =
+                    kaspa_consensus_core::palw_gc2::profile::Gc2Profile::adopt(&params, manifest).map_err(|e| format!("{e:?}"))?;
+                let findings = gc2_bootstrap::audit(&params, profile, &path, &pin, mode == "--paid-devnet-node")?;
+                summary["fourDbBootstrapInventory"] = serde_json::to_value(&findings).map_err(|e| e.to_string())?;
             }
             params.install_isolated_gc2_profile(manifest)?;
             if let Some((path, pin)) = &capacity_input {
@@ -388,7 +406,8 @@ fn run(raw: Vec<String>) -> Result<(), String> {
             let daa = fence.daa_score();
             let post_final = params.palw_post_final_policy_at(daa).ok_or("missing v5 post-Final policy")?;
             let court_clock = params.palw_winner_court_clock.ok_or("missing v5 Court clock")?;
-            let marker_calendar = post_final.deferred_award.ok_or("missing v5 award settings")?.marker_calendar(&params, court_clock)?;
+            let marker_calendar =
+                post_final.deferred_award.ok_or("missing v5 award settings")?.marker_calendar(&params, court_clock)?;
             summary["v5Registration"] = serde_json::json!({
                 "fromDaa": daa,
                 "postFinalPolicy": post_final,
@@ -407,7 +426,9 @@ fn run(raw: Vec<String>) -> Result<(), String> {
             params.check_isolated_exec_annex_binding()?;
             let argv = std::iter::once(program.clone()).chain(options.iter().cloned());
             let mut args = Args::parse(argv).map_err(|e| e.to_string())?;
-            if !args.devnet || args.testnet || args.simnet { return Err("paid Devnet requires --devnet".into()); }
+            if !args.devnet || args.testnet || args.simnet {
+                return Err("paid Devnet requires --devnet".into());
+            }
             if params.isolated_gc2_profile().and_then(|profile| profile.minimal_activation()).is_some()
                 && (!args.archival || !options.iter().any(|option| option == "--archival"))
             {
@@ -421,11 +442,20 @@ fn run(raw: Vec<String>) -> Result<(), String> {
                 return Err("paid Devnet clock requires the private-integration-clock feature".into());
             }
             #[cfg(feature = "private-integration-clock")]
-            let _clock = std::env::var_os("MISAKA_PAID_DEVNET_CLOCK").map(|path| {
-                let origin = std::env::var("MISAKA_PAID_DEVNET_CLOCK_FROM_MS").map_err(|_| "missing paid Devnet clock origin")?
-                    .parse::<u64>().map_err(|_| "invalid paid Devnet clock origin")?;
-                kaspad_lib::private_integration::PrivateHistoricalClockV1::start_paid_devnet(&args, &config, Path::new(&path), origin)
-            }).transpose()?;
+            let _clock = std::env::var_os("MISAKA_PAID_DEVNET_CLOCK")
+                .map(|path| {
+                    let origin = std::env::var("MISAKA_PAID_DEVNET_CLOCK_FROM_MS")
+                        .map_err(|_| "missing paid Devnet clock origin")?
+                        .parse::<u64>()
+                        .map_err(|_| "invalid paid Devnet clock origin")?;
+                    kaspad_lib::private_integration::PrivateHistoricalClockV1::start_paid_devnet(
+                        &args,
+                        &config,
+                        Path::new(&path),
+                        origin,
+                    )
+                })
+                .transpose()?;
             let runtime = Runtime::from_args(&args);
             let (core, rpc) = create_private_integration_core_with_runtime(&runtime, &args, private_fd_budget(&args)?, config)?;
             Arc::new(kaspa_core::signals::Signals::new(&core)).init();
@@ -440,7 +470,9 @@ fn run(raw: Vec<String>) -> Result<(), String> {
                     }
                     _ => return Err("invalid isolated TB1 inspection".into()),
                 }
-            } else if !options.is_empty() { return Err("unexpected options on genesis inspection".into()); }
+            } else if !options.is_empty() {
+                return Err("unexpected options on genesis inspection".into());
+            }
             println!("{summary}");
         }
         return Ok(());
@@ -469,7 +501,10 @@ fn run(raw: Vec<String>) -> Result<(), String> {
         return Err("the second holder requires the isolated paid rehearsal".into());
     }
     let tb1_dir = flags.values.remove("--private-probe-tb1-dir");
-    let tb1_profile = matches!(profile.as_str(), "tb1-v1" | "tb1-native-v1" | "tb1-short-v1" | "fow1-public-final-v1" | "fow1-paid-qf1-v1" | "fow1-paid-qf1-fast-v1");
+    let tb1_profile = matches!(
+        profile.as_str(),
+        "tb1-v1" | "tb1-native-v1" | "tb1-short-v1" | "fow1-public-final-v1" | "fow1-paid-qf1-v1" | "fow1-paid-qf1-fast-v1"
+    );
     if tb1_profile != tb1_dir.is_some() || (tb1_profile && retirement_daa.is_some()) {
         return Err("TB1 profiles require their bootstrap directory and fixed retirement schedule".into());
     }
@@ -681,9 +716,7 @@ fn run(raw: Vec<String>) -> Result<(), String> {
     {
         return Err("the PAV3 native custody options require paid-v3 or paid-v4 node mode".into());
     }
-    if enrollment.is_some()
-        && (!tb1_profile || flags.print || bootstrap.is_some() || paid_output.is_some() || generate.is_some())
-    {
+    if enrollment.is_some() && (!tb1_profile || flags.print || bootstrap.is_some() || paid_output.is_some() || generate.is_some()) {
         return Err("TB1 enrollment requires exclusive offline TB1 profile mode".into());
     }
     if !flags.values.is_empty() {
@@ -698,7 +731,9 @@ fn run(raw: Vec<String>) -> Result<(), String> {
             || paid_output.is_some()
             || generate.is_some())
     {
-        return Err("historical clock requires the explicit private-integration-clock feature and protected-v3 or a TB1 node mode".into());
+        return Err(
+            "historical clock requires the explicit private-integration-clock feature and protected-v3 or a TB1 node mode".into()
+        );
     }
     if usize::from(flags.print) + usize::from(bootstrap.is_some()) + usize::from(paid_output.is_some()) > 1
         || paid_request.is_some() != paid_output.is_some()
@@ -724,9 +759,13 @@ fn run(raw: Vec<String>) -> Result<(), String> {
         _ => None,
     };
     let params = match profile.as_str() {
-        "fow1-paid-qf1-fast-v1" => kaspad_lib::private_integration::private_paid_qf1_fast_params(&salt, Path::new(tb1_dir.as_ref().unwrap()))?,
+        "fow1-paid-qf1-fast-v1" => {
+            kaspad_lib::private_integration::private_paid_qf1_fast_params(&salt, Path::new(tb1_dir.as_ref().unwrap()))?
+        }
         "fow1-paid-qf1-v1" => kaspad_lib::private_integration::private_paid_qf1_params(&salt, Path::new(tb1_dir.as_ref().unwrap()))?,
-        "fow1-public-final-v1" => kaspad_lib::private_integration::private_fow1_public_final_params(&salt, Path::new(tb1_dir.as_ref().unwrap()))?,
+        "fow1-public-final-v1" => {
+            kaspad_lib::private_integration::private_fow1_public_final_params(&salt, Path::new(tb1_dir.as_ref().unwrap()))?
+        }
         "tb1-short-v1" => kaspad_lib::private_integration::private_tb1_short_params(&salt, Path::new(tb1_dir.as_ref().unwrap()))?,
         "tb1-native-v1" => kaspad_lib::private_integration::private_tb1_native_params(&salt, Path::new(tb1_dir.as_ref().unwrap()))?,
         "tb1-v1" => kaspad_lib::private_integration::private_tb1_params(&salt, Path::new(tb1_dir.as_ref().unwrap()))?,

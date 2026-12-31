@@ -37,7 +37,9 @@ impl std::ops::Deref for LedgerChainPathV1 {
 
 impl VirtualStateProcessor {
     pub(super) fn prepare_gc2_accepted_link_v1(
-        &self, header: &Header, ctx: &UtxoProcessingContext<'_>,
+        &self,
+        header: &Header,
+        ctx: &UtxoProcessingContext<'_>,
         parent: Option<&kaspa_consensus_core::palw_state_v2::PalwChainStateV2>,
     ) -> Result<Option<crate::model::stores::gc2_ledger::PreparedGc2AcceptedLinkV2>, RuleError> {
         use crate::model::stores::gc2_ledger::PreparedGc2AcceptedLinkV2;
@@ -45,27 +47,36 @@ impl VirtualStateProcessor {
         ctx.require_gc2_order_v1(profile.map(|p| p.id())).map_err(RuleError::LocalNativeCapacityUnavailable)?;
         let Some(profile) = profile else { return Ok(None) };
         let order = ctx.gc2_order().ok_or_else(|| RuleError::LocalNativeCapacityUnavailable(pending("actual fold lost GC2 order")))?;
-        let adoption=self.gc2_verified_bootstrap_v1(profile).map_err(|e|RuleError::LocalNativeCapacityUnavailable(pending(e.to_string())))?;
-        if adoption.profile_id()!=profile.id() || adoption.commitments()!=&profile.manifest().bootstrap{
+        let adoption =
+            self.gc2_verified_bootstrap_v1(profile).map_err(|e| RuleError::LocalNativeCapacityUnavailable(pending(e.to_string())))?;
+        if adoption.profile_id() != profile.id() || adoption.commitments() != &profile.manifest().bootstrap {
             return Err(RuleError::LocalNativeCapacityUnavailable(pending("GC2 verified native adoption differs from manifest")));
         }
-        if !self.gc2_is_chain_ancestor_inner_checked_v1(adoption.commitments().block,order.security_parent())
-            .map_err(|why|RuleError::LocalNativeCapacityUnavailable(pending(why.to_string())))?{
+        if !self
+            .gc2_is_chain_ancestor_inner_checked_v1(adoption.commitments().block, order.security_parent())
+            .map_err(|why| RuleError::LocalNativeCapacityUnavailable(pending(why.to_string())))?
+        {
             return Err(RuleError::InvalidGc2Header("GC2 SecurityParent does not descend from adopted checkpoint".into()));
         }
         let parent = parent.ok_or_else(|| RuleError::LocalNativeCapacityUnavailable(pending("actual fold lost native parent")))?;
         if parent.last_point().map(|p| p.block) != Some(order.security_parent()) {
             return Err(RuleError::LocalNativeCapacityUnavailable(pending("actual fold parent and SecurityParent differ")));
         }
-        parent.check_gc2_configured_state(&self.native_redemption_params_v33)
+        parent
+            .check_gc2_configured_state(&self.native_redemption_params_v33)
             .map_err(|e| RuleError::LocalNativeCapacityUnavailable(pending(e.to_string())))?;
         let pinned = PinnedGc2Header::read(profile, header, header.hash).map_err(|e| RuleError::InvalidGc2Header(format!("{e:?}")))?;
-        let link = pinned.bind_accepted_fold(&SecurityParentFold {
-            order, parent_palw_commitment: self.palw_committed_root_v1(parent),
-            utxo_commitment: ctx.multiset_hash.clone().finalize(), acceptance: &ctx.mergeset_acceptance_data,
-        }).map_err(|e| RuleError::InvalidGc2Header(format!("actual GC2 acceptance differs: {e:?}")))?;
+        let link = pinned
+            .bind_accepted_fold(&SecurityParentFold {
+                order,
+                parent_palw_commitment: self.palw_committed_root_v1(parent),
+                utxo_commitment: ctx.multiset_hash.clone().finalize(),
+                acceptance: &ctx.mergeset_acceptance_data,
+            })
+            .map_err(|e| RuleError::InvalidGc2Header(format!("actual GC2 acceptance differs: {e:?}")))?;
         PreparedGc2AcceptedLinkV2::from_actual_fold(&link, parent, &self.native_redemption_params_v33)
-            .map(Some).map_err(|e| RuleError::LocalNativeCapacityUnavailable(pending(e.to_string())))
+            .map(Some)
+            .map_err(|e| RuleError::LocalNativeCapacityUnavailable(pending(e.to_string())))
     }
 
     pub(crate) fn gc2_effective_order(
@@ -113,7 +124,7 @@ impl VirtualStateProcessor {
     }
 
     fn gc2_chain_path_inner_v1(&self, from: BlockHash, to: BlockHash, candidate: bool) -> Result<LedgerChainPathV1, NativeCoverageV1> {
-        self.gc2_transition_path_v1(from,to,candidate).map_err(|error| pending(error.to_string()))
+        self.gc2_transition_path_v1(from, to, candidate).map_err(|error| pending(error.to_string()))
     }
 
     /// Storage-only resolution avoids recursively entering the PALW reader.

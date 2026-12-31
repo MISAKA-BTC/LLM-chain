@@ -71,17 +71,24 @@ fn belongs_to_original(tx: &Transaction, fast: bool, registration: Hash64, claim
 /// A unique group whose existing Original and supplier authorities were
 /// checked together against this template's selected view.
 pub struct FundedOriginalTemplatePacket {
-    conditional: Option<(Hash64,Moe2AwardReference,u64)>,
+    conditional: Option<(Hash64, Moe2AwardReference, u64)>,
     member_ids: [TransactionId; 4],
     members: [Hash64; 4],
     response: [TransactionOutpoint; 2],
 }
 
 impl FundedOriginalTemplatePacket {
-    pub fn physical_template_fits(&self,params:&Params,state:&PalwChainStateV2,blue:u64,daa:u64,transactions:&[Transaction],
-        lookup:impl FnMut(&TransactionOutpoint)->Option<UtxoEntry>)->std::io::Result<bool>{
-        let Some((id,reference,archive))=self.conditional else{return Ok(true)};
-        state.gc2_original_template_fits(params,id,reference,blue,daa,archive,transactions,lookup)
+    pub fn physical_template_fits(
+        &self,
+        params: &Params,
+        state: &PalwChainStateV2,
+        blue: u64,
+        daa: u64,
+        transactions: &[Transaction],
+        lookup: impl FnMut(&TransactionOutpoint) -> Option<UtxoEntry>,
+    ) -> std::io::Result<bool> {
+        let Some((id, reference, archive)) = self.conditional else { return Ok(true) };
+        state.gc2_original_template_fits(params, id, reference, blue, daa, archive, transactions, lookup)
     }
     pub fn member_ids(&self) -> &[TransactionId; 4] {
         &self.member_ids
@@ -148,26 +155,37 @@ pub fn has_legacy_original_contract(
     mut read_close: impl FnMut(Hash64) -> Option<Block>,
 ) -> bool {
     let chain = crate::palw_attempt_v2::palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
-    let original =
-        transactions.iter().find(|tx| local_original_template_role(tx) == Some(OriginalTemplateRole::Original)).and_then(|tx| Qf1OriginalCarrier::decode(&tx.payload).ok());
+    let original = transactions
+        .iter()
+        .find(|tx| local_original_template_role(tx) == Some(OriginalTemplateRole::Original))
+        .and_then(|tx| Qf1OriginalCarrier::decode(&tx.payload).ok());
     let Some(original) = original else {
         return false;
     };
-    transactions.iter().filter(|tx| local_original_template_role(tx) == Some(OriginalTemplateRole::Reference)).take(MAX_ROWS_PER_ROLE).any(|tx| {
-        let Ok(source) = Moe2AwardSource::from_transactions([*tx]) else {
-            return false;
-        };
-        let Some(close) = read_close(source.reference.close) else {
-            return false;
-        };
-        let Ok((_, registration, _)) = certified_registration_fields(state, source, &close) else {
-            return false;
-        };
-        registration.local_evidence_policy.is_none()
-            && super::check_signed_result(state, source.reference, &original, &registration).is_ok()
-            && super::signing_id(&chain.as_bytes(), &registration.key, source.reference.slot, &source.reference.attempt, original.body)
-                == source.reference.claim
-    })
+    transactions
+        .iter()
+        .filter(|tx| local_original_template_role(tx) == Some(OriginalTemplateRole::Reference))
+        .take(MAX_ROWS_PER_ROLE)
+        .any(|tx| {
+            let Ok(source) = Moe2AwardSource::from_transactions([*tx]) else {
+                return false;
+            };
+            let Some(close) = read_close(source.reference.close) else {
+                return false;
+            };
+            let Ok((_, registration, _)) = certified_registration_fields(state, source, &close) else {
+                return false;
+            };
+            registration.local_evidence_policy.is_none()
+                && super::check_signed_result(state, source.reference, &original, &registration).is_ok()
+                && super::signing_id(
+                    &chain.as_bytes(),
+                    &registration.key,
+                    source.reference.slot,
+                    &source.reference.attempt,
+                    original.body,
+                ) == source.reference.claim
+        })
 }
 
 /// A shortlist, not an admission decision: complete packets still pass the
@@ -184,9 +202,9 @@ fn authenticate_producer_candidates<'a>(
     let mut qualified = Vec::new();
     for &producer in producers {
         *checks = checks.checked_sub(1)?;
-        if super::super::exec_registration::original_producer(
-            std::slice::from_ref(producer), state, beneficiary, message,
-        ).is_ok_and(|bond| bond.is_some()) {
+        if super::super::exec_registration::original_producer(std::slice::from_ref(producer), state, beneficiary, message)
+            .is_ok_and(|bond| bond.is_some())
+        {
             qualified.push(producer);
         }
     }
@@ -213,20 +231,36 @@ pub fn select_funded_original_packet<'a>(
 /// full GC2 input. It is not an RPC proposal and carries no candidate hash.
 #[allow(clippy::too_many_arguments)]
 pub fn select_funded_original_packet_with_gc2<'a>(
-    transactions: impl IntoIterator<Item = &'a Transaction>, params: &Params, state: &PalwChainStateV2,
-    blue: u64, daa: u64, read_close: impl FnMut(Hash64) -> Option<Block>,
+    transactions: impl IntoIterator<Item = &'a Transaction>,
+    params: &Params,
+    state: &PalwChainStateV2,
+    blue: u64,
+    daa: u64,
+    read_close: impl FnMut(Hash64) -> Option<Block>,
     lookup_utxo: impl FnMut(&TransactionOutpoint) -> Option<UtxoEntry>,
-    verify_gc2: impl FnMut(&Block, Moe2AwardReference, &Qf1OriginalCarrier<'_>) -> Option<crate::palw_gc2::original::VerifiedOriginalPacket>,
+    verify_gc2: impl FnMut(
+        &Block,
+        Moe2AwardReference,
+        &Qf1OriginalCarrier<'_>,
+    ) -> Option<crate::palw_gc2::original::VerifiedOriginalPacket>,
 ) -> Option<FundedOriginalTemplatePacket> {
     select_with_history(transactions, params, state, blue, daa, read_close, lookup_utxo, verify_gc2, None)
 }
 
 #[allow(clippy::too_many_arguments)]
 pub fn select_with_history<'a>(
-    transactions: impl IntoIterator<Item = &'a Transaction>, params: &Params, state: &PalwChainStateV2,
-    blue: u64, daa: u64, mut read_close: impl FnMut(Hash64) -> Option<Block>,
+    transactions: impl IntoIterator<Item = &'a Transaction>,
+    params: &Params,
+    state: &PalwChainStateV2,
+    blue: u64,
+    daa: u64,
+    mut read_close: impl FnMut(Hash64) -> Option<Block>,
     mut lookup_utxo: impl FnMut(&TransactionOutpoint) -> Option<UtxoEntry>,
-    mut verify_gc2: impl FnMut(&Block, Moe2AwardReference, &Qf1OriginalCarrier<'_>) -> Option<crate::palw_gc2::original::VerifiedOriginalPacket>,
+    mut verify_gc2: impl FnMut(
+        &Block,
+        Moe2AwardReference,
+        &Qf1OriginalCarrier<'_>,
+    ) -> Option<crate::palw_gc2::original::VerifiedOriginalPacket>,
     history: Option<&dyn crate::api::ConsensusApi>,
 ) -> Option<FundedOriginalTemplatePacket> {
     let mut groups: [Vec<&Transaction>; 4] = std::array::from_fn(|_| Vec::new());
@@ -263,38 +297,48 @@ pub fn select_with_history<'a>(
             {
                 continue;
             }
-            let slot_key = Hash64::from_bytes(crate::palw_model_market_v1::moe2::settlement::Moe2ExecSlot::consent_ref(registration.key, reference.slot));
-            if registration.gc2_terms.is_some() && !state.gc2_original_marker_permits(slot_key, registration.deadline_exclusive_daa,blue,daa).ok()? { continue; }
+            let slot_key = Hash64::from_bytes(crate::palw_model_market_v1::moe2::settlement::Moe2ExecSlot::consent_ref(
+                registration.key,
+                reference.slot,
+            ));
+            if registration.gc2_terms.is_some()
+                && !state.gc2_original_marker_permits(slot_key, registration.deadline_exclusive_daa, blue, daa).ok()?
+            {
+                continue;
+            }
             let gc2 = if registration.gc2_terms.is_some() {
                 checks = checks.checked_sub(1)?;
                 let Some(packet) = verify_gc2(&close, reference, &original) else { continue };
                 Some(packet)
-            } else { None };
+            } else {
+                None
+            };
             // Consent signs the registration and slot, independently of the
             // supplier. Authenticate that side once before forming complete
             // packets so unrelated users cannot consume the full-check budget
             // through a producer/supplier Cartesian product.
-            let message = super::super::exec_registration::producer_consent_message(
-                &chain.as_bytes(), &registration.key, reference.slot,
-            );
+            let message =
+                super::super::exec_registration::producer_consent_message(&chain.as_bytes(), &registration.key, reference.slot);
             // Filter by the original signed coordinates before spending
             // limited verification turns on unrelated simultaneous winners.
-            let belongs = |tx: &&Transaction| belongs_to_original(
-                tx, registration.fast_final.is_some(), Hash64::from_bytes(registration.key), reference.claim,
-            );
+            let belongs = |tx: &&Transaction| {
+                belongs_to_original(tx, registration.fast_final.is_some(), Hash64::from_bytes(registration.key), reference.claim)
+            };
             let producers: Vec<_> = producers.iter().copied().filter(belongs).collect();
             let suppliers: Vec<_> = suppliers.iter().copied().filter(belongs).collect();
-            if producers.is_empty() || suppliers.is_empty() { continue; }
+            if producers.is_empty() || suppliers.is_empty() {
+                continue;
+            }
             let qualified_producers = if registration.ticket_qualified_panel {
-                authenticate_producer_candidates(
-                    &producers, state, registration.beneficiary, &message, &mut checks,
-                )?
+                authenticate_producer_candidates(&producers, state, registration.beneficiary, &message, &mut checks)?
             } else {
                 producers
             };
             // Reuse the same parent review only within this authenticated
             // reference. Never walk the branch for each supplier combination.
-            if qualified_producers.is_empty() || suppliers.is_empty() { continue; }
+            if qualified_producers.is_empty() || suppliers.is_empty() {
+                continue;
+            }
             let edge = match (history, gc2.as_ref()) {
                 (Some(native), None) => super::clock::check(params, state, native, &close, reference.slot, blue, daa).ok()?,
                 _ => None,
@@ -321,16 +365,34 @@ pub fn select_with_history<'a>(
                     if matched.is_some() {
                         return None;
                     }
-                    let conditional=if gc2.is_some() && let Some(id)=state.gc2_conditional_original_id(slot_key).ok()?
-                        && state.gc2_selected_service_status(id).ok()?==Some(true){
+                    let conditional = if gc2.is_some()
+                        && let Some(id) = state.gc2_conditional_original_id(slot_key).ok()?
+                        && state.gc2_selected_service_status(id).ok()? == Some(true)
+                    {
                         // During selection the new header and coinbase are still being built.
                         // Charge their full signed source-body allowance here. The candidate
                         // verifier charges the exact archived bytes of both accepted bodies.
-                        let archive=gc2.as_ref()?.storage_policy()?.source_body_bytes.checked_add(super::super::winner_clock::source_body_size(&close)?)?;
-                        if !state.gc2_original_template_fits(params,id,reference,blue,daa,archive,&native,&mut lookup_utxo).ok()?{continue;}
-                        Some((id,reference,archive))
-                    }else{None};
-                    matched = Some(FundedOriginalTemplatePacket { conditional, member_ids: rows.map(Transaction::id), members: rows.map(hash), response: funding.inputs });
+                        let archive = gc2
+                            .as_ref()?
+                            .storage_policy()?
+                            .source_body_bytes
+                            .checked_add(super::super::winner_clock::source_body_size(&close)?)?;
+                        if !state
+                            .gc2_original_template_fits(params, id, reference, blue, daa, archive, &native, &mut lookup_utxo)
+                            .ok()?
+                        {
+                            continue;
+                        }
+                        Some((id, reference, archive))
+                    } else {
+                        None
+                    };
+                    matched = Some(FundedOriginalTemplatePacket {
+                        conditional,
+                        member_ids: rows.map(Transaction::id),
+                        members: rows.map(hash),
+                        response: funding.inputs,
+                    });
                 }
             }
         }
@@ -347,20 +409,35 @@ mod tests {
 
     #[test]
     fn dag_original_template_separates_wrapped_winners_and_keeps_physical_contract() {
-        use crate::palw_tb1::fast_court_consent::{DutyRoleV1, DutyTermsV1, native_terms};
         use crate::palw_state_v2::PalwBondKeyV2;
+        use crate::palw_tb1::fast_court_consent::{DutyRoleV1, DutyTermsV1, native_terms};
         use libcrux_ml_dsa::ml_dsa_87::MLDSA87Signature;
         let id = Hash64::from_u64_word;
         for (role, expected, tag, size) in [
             (DutyRoleV1::Miner, OriginalTemplateRole::Producer, PRODUCER_TAG, 8 + 68 + 4627),
-            (DutyRoleV1::Supplier, OriginalTemplateRole::Supplier, FUNDED_TAG, crate::palw_tb1::material_supplier::FUNDED_PAYLOAD_BYTES),
+            (
+                DutyRoleV1::Supplier,
+                OriginalTemplateRole::Supplier,
+                FUNDED_TAG,
+                crate::palw_tb1::material_supplier::FUNDED_PAYLOAD_BYTES,
+            ),
         ] {
             let mut legacy = tag.to_vec();
             legacy.resize(size, 1);
             let terms = DutyTermsV1 {
-                version: 1, network: id(1), profile: id(2), cycle_terms: id(3), registration: id(4),
-                claim: id(5), role, actor: id(6), bond: PalwBondKeyV2(TransactionOutpoint::new(id(7), 0)),
-                lot: 1, principal: 2, native_terms: native_terms(&legacy), public_window_ms: 21_600_000,
+                version: 1,
+                network: id(1),
+                profile: id(2),
+                cycle_terms: id(3),
+                registration: id(4),
+                claim: id(5),
+                role,
+                actor: id(6),
+                bond: PalwBondKeyV2(TransactionOutpoint::new(id(7), 0)),
+                lot: 1,
+                principal: 2,
+                native_terms: native_terms(&legacy),
+                public_window_ms: 21_600_000,
                 preserve_unresolved: true,
             };
             let make = |payload| Transaction::new(0, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, payload);
@@ -390,12 +467,10 @@ mod tests {
     #[test]
     fn producer_shortlist_authenticates_slot_without_exhausting_supplier_search() {
         use crate::palw_state_v2::{
-            PalwBondKeyV2, PalwBondStateV2, PalwBondStatusV2, PalwStateCarriageV2,
-            PalwStateParamsV2, palw_operator_id_v2,
+            PalwBondKeyV2, PalwBondStateV2, PalwBondStatusV2, PalwStateCarriageV2, PalwStateParamsV2, palw_operator_id_v2,
         };
         use crate::palw_tb1::exec_registration::{
-            PRODUCER_CONSENT_DOMAIN, bonded_beneficiary, producer_consent_message,
-            producer_consent_payload,
+            PRODUCER_CONSENT_DOMAIN, bonded_beneficiary, producer_consent_message, producer_consent_payload,
         };
         use libcrux_ml_dsa::ml_dsa_87;
 
@@ -406,26 +481,31 @@ mod tests {
         let bond = PalwBondKeyV2(TransactionOutpoint::new(Hash64::from_u64_word(1), 0));
         let payout = Hash64::from_u64_word(2);
         let mut carriage = PalwStateCarriageV2::from_state(&PalwChainStateV2::genesis());
-        carriage.bonds.insert(bond, PalwBondStateV2 {
-            operator_id: palw_operator_id_v2(&pubkey), pubkey, collateral: 1000, slashed: 0,
-            status: PalwBondStatusV2::Active, registered_daa: 0, payout_payload: payout,
-            capable_classes: Default::default(),
-        });
-        let params = PalwStateParamsV2::new(
-            100, 10, 10, 20, 500, 1000, Hash64::from_u64_word(3), 4, 1000, 100, 1000, 0,
-        ).unwrap();
+        carriage.bonds.insert(
+            bond,
+            PalwBondStateV2 {
+                operator_id: palw_operator_id_v2(&pubkey),
+                pubkey,
+                collateral: 1000,
+                slashed: 0,
+                status: PalwBondStatusV2::Active,
+                registered_daa: 0,
+                payout_payload: payout,
+                capable_classes: Default::default(),
+            },
+        );
+        let params = PalwStateParamsV2::new(100, 10, 10, 20, 500, 1000, Hash64::from_u64_word(3), 4, 1000, 100, 1000, 0).unwrap();
         let state = carriage.into_state(&params, None).unwrap();
         let chain = [4; 64];
         let registration = [5; 64];
         let beneficiary = bonded_beneficiary(&bond, payout);
-        let producers: Vec<_> = (0..MAX_ROWS_PER_ROLE as u64).map(|slot| {
-            let message = producer_consent_message(&chain, &registration, slot);
-            let signature = ml_dsa_87::sign(
-                &keypair.signing_key, &message, PRODUCER_CONSENT_DOMAIN, [0x64; 32],
-            ).unwrap();
-            Transaction::new(0, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0,
-                producer_consent_payload(&bond, &signature))
-        }).collect();
+        let producers: Vec<_> = (0..MAX_ROWS_PER_ROLE as u64)
+            .map(|slot| {
+                let message = producer_consent_message(&chain, &registration, slot);
+                let signature = ml_dsa_87::sign(&keypair.signing_key, &message, PRODUCER_CONSENT_DOMAIN, [0x64; 32]).unwrap();
+                Transaction::new(0, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, producer_consent_payload(&bond, &signature))
+            })
+            .collect();
         let rows: Vec<_> = producers.iter().collect();
         let message = producer_consent_message(&chain, &registration, (MAX_ROWS_PER_ROLE - 1) as u64);
         let mut checks = MAX_FULL_CHECKS;
@@ -456,7 +536,12 @@ mod tests {
         let group = [tx(TAG, 1), tx(b"MOE2REF2", 1), tx(PRODUCER_TAG, 1), tx(FUNDED_TAG, 1)];
         let extra = [tx(b"MOE2REF2", 2), tx(PRODUCER_TAG, 2), tx(FUNDED_TAG, 2)];
         let outpoint = |nonce| TransactionOutpoint::new(Hash64::from_u64_word(nonce), 0);
-        let packet = FundedOriginalTemplatePacket { conditional:None, member_ids: group.each_ref().map(Transaction::id), members: group.each_ref().map(hash), response: [outpoint(1), outpoint(2)] };
+        let packet = FundedOriginalTemplatePacket {
+            conditional: None,
+            member_ids: group.each_ref().map(Transaction::id),
+            members: group.each_ref().map(hash),
+            response: [outpoint(1), outpoint(2)],
+        };
         let clean: Vec<_> =
             group.iter().chain(&extra).filter(|tx| FundedOriginalTemplatePacket::permits(Some(&packet), tx)).cloned().collect();
         assert!(packet.complete(&clean));

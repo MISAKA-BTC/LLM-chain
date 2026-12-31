@@ -1215,12 +1215,24 @@ fn tir_catalog_tier_reaches_a_class_through_its_bound_container_root_only() {
 
 /// A fork edition can name the authenticated container. A live additional market
 /// must block new reservations when the catalog starts designating that model.
-fn check_fork_catalog_quote(state: &PalwChainStateV2, mut fork: PalwChainStateV2, params: &PalwStateParamsV2, class: Hash64, container: Hash64, inventory: Hash64) {
+fn check_fork_catalog_quote(
+    state: &PalwChainStateV2,
+    mut fork: PalwChainStateV2,
+    params: &PalwStateParamsV2,
+    class: Hash64,
+    container: Hash64,
+    inventory: Hash64,
+) {
     use crate::{
         palw_annual_catalog_v1::{ApprovedModelV1, PalwAnnualCatalogChainV1},
         palw_bond_budget_v1::{PalwBondBudgetMirrorV1, PalwBondBudgetPolicyV1, PalwBondBudgetStateV1},
-        palw_model_market_v1::{PalwModelMarketV1, moe2::{Moe2PriceLimits, Moe2QuantityLimits, Moe2WorkerPlan,
-            settlement::{Moe2PreDrawQuote, Moe2SettlementError}}},
+        palw_model_market_v1::{
+            PalwModelMarketV1,
+            moe2::{
+                Moe2PriceLimits, Moe2QuantityLimits, Moe2WorkerPlan,
+                settlement::{Moe2PreDrawQuote, Moe2SettlementError},
+            },
+        },
     };
     let activation = AT_DAA + 1;
     let mut params = params.clone();
@@ -1230,13 +1242,29 @@ fn check_fork_catalog_quote(state: &PalwChainStateV2, mut fork: PalwChainStateV2
     let mut selected = state.clone();
     selected.bond_budget = Some(PalwBondBudgetStateV1::new(0, &policy));
     let quote = Moe2PreDrawQuote {
-        model: class, artifact_root: inventory, funding_bond: bond_key(PRODUCER), policy: policy.digest(),
-        quote_anchor: selected.last_point().unwrap().block, valid_from: AT_DAA, deadline: activation + 1,
-        limits: Moe2QuantityLimits { max_reward: 1000, max_purchase_sompi: 300, min_out: 1, max_purchase_units: u64::MAX,
-            max_lp_sompi: 200, max_lp_units: u64::MAX },
-        plan: Moe2WorkerPlan::Miner, price_limits: Moe2PriceLimits { max_output_slippage_bps: 0, max_purchase_impact_bps: 0 },
+        model: class,
+        artifact_root: inventory,
+        funding_bond: bond_key(PRODUCER),
+        policy: policy.digest(),
+        quote_anchor: selected.last_point().unwrap().block,
+        valid_from: AT_DAA,
+        deadline: activation + 1,
+        limits: Moe2QuantityLimits {
+            max_reward: 1000,
+            max_purchase_sompi: 300,
+            min_out: 1,
+            max_purchase_units: u64::MAX,
+            max_lp_sompi: 200,
+            max_lp_units: u64::MAX,
+        },
+        plan: Moe2WorkerPlan::Miner,
+        price_limits: Moe2PriceLimits { max_output_slippage_bps: 0, max_purchase_impact_bps: 0 },
     };
-    use crate::{config::params::{ForkActivation, Params}, network::{NetworkId, NetworkType}, palw_mode_v2::PalwConsensusMode};
+    use crate::{
+        config::params::{ForkActivation, Params},
+        network::{NetworkId, NetworkType},
+        palw_mode_v2::PalwConsensusMode,
+    };
     let mut config = Params::from(NetworkId::with_suffix(NetworkType::Testnet, 12));
     config.genesis = crate::palw_g14_gates_v1::palw_private_moe2_genesis(&config.genesis, h64(77)).unwrap();
     config.palw_model_market = Some(ForkActivation::always());
@@ -1251,8 +1279,11 @@ fn check_fork_catalog_quote(state: &PalwChainStateV2, mut fork: PalwChainStateV2
     let market = PalwModelMarketV1::open_virtual_v2(0, 100_000);
     selected.model_markets.insert(class, market);
     let ballot = crate::palw_qf1::readout_court::ReadoutRegistration {
-        class, artifact: inventory, tokenizer: selected.tir_class_v1(&class).unwrap().tokenizer_id,
-        descriptor: Hash64::default(), max_leaves: 1,
+        class,
+        artifact: inventory,
+        tokenizer: selected.tir_class_v1(&class).unwrap().tokenizer_id,
+        descriptor: Hash64::default(),
+        max_leaves: 1,
     };
     assert_eq!(ballot.additional_kernel_contract(&selected, &config, &[]), Err("missing QF1 Readout layout length"));
     assert_eq!(
@@ -1272,7 +1303,6 @@ fn check_fork_catalog_quote(state: &PalwChainStateV2, mut fork: PalwChainStateV2
     fork.model_markets.insert(class, market);
     assert_eq!(post.preview_at_position(&config, &fork, &fork, activation, 1000), Err(Moe2SettlementError::UnknownRegistration));
 }
-
 
 /// **Audit C-04 (fold half): a TIR class's first semantic statement names its registered TIR tokenizer.** The first declaration
 /// sets every field, so a tokenizer other than the TIR record's (the one its container binding and every TIR court read) is

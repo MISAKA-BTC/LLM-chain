@@ -9,11 +9,11 @@ use crate::{
     palw_tb1::qf1_original_carrier::QF1_ORIGINAL_BODY_BYTES,
 };
 
-mod local_evidence;
-mod deadline_calendar;
-pub mod gc2_budget;
 pub mod court_packing;
+mod deadline_calendar;
 pub mod fast_court;
+pub mod gc2_budget;
+mod local_evidence;
 pub(super) use deadline_calendar::check_periodic_deadlines;
 pub use local_evidence::LocalEvidencePolicy;
 
@@ -46,23 +46,28 @@ crate::palw_native_resource_v1::wire::wire_struct!(SplitFilingPolicy;u64,u32,u32
 impl SplitFilingPolicy {
     pub const WIRE_BYTES: usize = 8 + 3 * 4 + 8;
     pub fn reserved_bytes(self) -> Result<u64, &'static str> {
-        if !self.valid() { return Err("invalid independent witness policy"); }
+        if !self.valid() {
+            return Err("invalid independent witness policy");
+        }
         crate::palw_state_v2::split_case_stock_bytes(self.witness_bytes, self.chunk_bytes)
             .and_then(|n| n.checked_mul(u64::from(self.cases_per_claim)))
             .ok_or("independent witness reservations overflow")
     }
 
     pub fn valid(self) -> bool {
-        self.from_daa != u64::MAX && self.cases_per_claim > 0 && self.min_fee_per_part > 0
-            && self.chunk_bytes > 0 && self.chunk_bytes <= self.witness_bytes
+        self.from_daa != u64::MAX
+            && self.cases_per_claim > 0
+            && self.min_fee_per_part > 0
+            && self.chunk_bytes > 0
+            && self.chunk_bytes <= self.witness_bytes
             && self.witness_bytes as usize <= crate::palw_qf1::hex64_history::MAX_LOCAL_FILING_BYTES
             && self.chunk_bytes as usize <= crate::palw_qf1::hex64_history::PARAM_FRAGMENT_BYTES
             && self.min_fee_per_part.checked_mul(u64::from(self.witness_bytes.div_ceil(self.chunk_bytes))).is_some()
     }
 }
 mod service_rate;
-pub use service_rate::{ServiceVector, winner_service_rate, winner_service_rate_gc2};
 pub(super) use service_rate::covered_filing_fits;
+pub use service_rate::{ServiceVector, winner_service_rate, winner_service_rate_gc2};
 
 /// One funded lifecycle transaction, one ML-DSA-87 input and one change output.
 pub(crate) fn funded_control_envelope() -> NativeCarrierEnvelopeV22 {
@@ -80,7 +85,12 @@ pub(crate) fn funded_control_envelope() -> NativeCarrierEnvelopeV22 {
     }
 }
 
-fn carrier_stage(params: &Params, name: &'static str, payloads: &[u64], require_standard: bool) -> Result<(&'static str, u64, u64), &'static str> {
+fn carrier_stage(
+    params: &Params,
+    name: &'static str,
+    payloads: &[u64],
+    require_standard: bool,
+) -> Result<(&'static str, u64, u64), &'static str> {
     let native = NativeCarriageMassParamsV22::from_consensus_params(params);
     let envelope = funded_control_envelope();
     let mut compute = 0u64;
@@ -103,15 +113,29 @@ fn carrier_stage(params: &Params, name: &'static str, payloads: &[u64], require_
 
 /// Worst reply and its native reference, spending the two named inputs with
 /// change to their authenticated P2PKH script. Check all three block Mass axes.
-pub(super) fn supplier_pair_fits(params: &Params, amounts: [u64; 2], fees: [u64; 2],
-    policy: super::material_supplier::AttributionPolicy) -> bool {
+pub(super) fn supplier_pair_fits(
+    params: &Params,
+    amounts: [u64; 2],
+    fees: [u64; 2],
+    policy: super::material_supplier::AttributionPolicy,
+) -> bool {
     supplier_pair_turns_fit(params, amounts, fees, policy, 1)
 }
 
-pub(super) fn supplier_pair_turns_fit(params: &Params, amounts: [u64; 2], fees: [u64; 2],
-    policy: super::material_supplier::AttributionPolicy, turns: u64) -> bool {
-    use crate::{mass::{calc_storage_mass, UtxoCell}, tx::TransactionOutput};
-    if turns == 0 || !policy.valid(params.max_block_mass) { return false; }
+pub(super) fn supplier_pair_turns_fit(
+    params: &Params,
+    amounts: [u64; 2],
+    fees: [u64; 2],
+    policy: super::material_supplier::AttributionPolicy,
+    turns: u64,
+) -> bool {
+    use crate::{
+        mass::{UtxoCell, calc_storage_mass},
+        tx::TransactionOutput,
+    };
+    if turns == 0 || !policy.valid(params.max_block_mass) {
+        return false;
+    }
     let reply = super::panel_material::material_reply_max_bytes(super::panel_material::MAX_TRACE_PATH_DEPTH) as u64;
     let script = p2pkh_mldsa87_spk(&[0; 64]);
     let total = [reply, LENGTH as u64].into_iter().enumerate().try_fold(0u64, |sum, (i, bytes)| {
@@ -121,20 +145,31 @@ pub(super) fn supplier_pair_turns_fit(params: &Params, amounts: [u64; 2], fees: 
         let output = TransactionOutput::new(change, script.clone());
         let output_cell = UtxoCell::from(&output);
         let storage = if turns == 1 {
-            calc_storage_mass(false, std::iter::once(UtxoCell::from(&source)), std::iter::once(output_cell), params.storage_mass_parameter)?
+            calc_storage_mass(
+                false,
+                std::iter::once(UtxoCell::from(&source)),
+                std::iter::once(output_cell),
+                params.storage_mass_parameter,
+            )?
         } else {
             // Every intermediate payer change is >= the final change. The harmonic
             // output term bounds contextual Mass independently of input credit and
             // native integer rounding. No loop over a potentially large signed quota.
             let p = output_cell.plurality;
-            if change.checked_add(fee)? < p { return None; }
+            if change.checked_add(fee)? < p {
+                return None;
+            }
             params.storage_mass_parameter.checked_mul(p)?.checked_mul(p)?.checked_div(change)?
         };
         let (_, compute, transient) = carrier_stage(params, "supplierResponse", &[bytes], true).ok()?;
         let mass = compute.max(transient).max(storage);
-        if mass > crate::palw_mode_v2::PALW_MIRRORED_STANDARD_TX_MASS { return None; }
+        if mass > crate::palw_mode_v2::PALW_MIRRORED_STANDARD_TX_MASS {
+            return None;
+        }
         let required = (u128::from(mass) * u128::from(policy.relay_sompi_per_kg)).div_ceil(1000);
-        if u128::from(fee) < required { return None; }
+        if u128::from(fee) < required {
+            return None;
+        }
         sum.checked_add(mass)
     });
     total.is_some_and(|mass| mass <= policy.protected_pair_mass)
@@ -142,8 +177,13 @@ pub(super) fn supplier_pair_turns_fit(params: &Params, amounts: [u64; 2], fees: 
 
 pub fn direct_history_fits(params: &Params, disclosure_bytes: usize) -> bool {
     disclosure_bytes <= crate::palw_qf1::hex64_history::MAX_FILING_BYTES
-        && carrier_stage(params, "historyFiling", &[super::qf1_terminal_carrier::TAG.len() as u64 + 65 + disclosure_bytes as u64,
-            LENGTH as u64], true).is_ok()
+        && carrier_stage(
+            params,
+            "historyFiling",
+            &[super::qf1_terminal_carrier::TAG.len() as u64 + 65 + disclosure_bytes as u64, LENGTH as u64],
+            true,
+        )
+        .is_ok()
 }
 
 pub fn check_supplier_original_mass(params: &Params, context_bytes: usize, close_daa: u64) -> Result<(), &'static str> {
@@ -152,7 +192,12 @@ pub fn check_supplier_original_mass(params: &Params, context_bytes: usize, close
 }
 
 /// The GC2 annex is on the Original transaction, never its reference packet.
-pub fn check_supplier_original_mass_gc2(params: &Params, context_bytes: usize, job_tokens: u32, close_daa: u64) -> Result<(), &'static str> {
+pub fn check_supplier_original_mass_gc2(
+    params: &Params,
+    context_bytes: usize,
+    job_tokens: u32,
+    close_daa: u64,
+) -> Result<(), &'static str> {
     let funded = params.palw_qf1_supplier_attribution.is_some_and(|policy| close_daa >= policy.from_daa);
     supplier_original_stage_for(params, context_bytes, funded, Some(job_tokens)).map(|_| ())
 }
@@ -162,7 +207,8 @@ fn original_payloads(context_bytes: usize) -> Result<[u64; 3], &'static str> {
 }
 
 fn original_payloads_for(context_bytes: usize, gc2_job_tokens: Option<u32>) -> Result<[u64; 3], &'static str> {
-    let reference = (LENGTH as u64).checked_add(u64::try_from(context_bytes).map_err(|_| "winner reference overflow")?)
+    let reference = (LENGTH as u64)
+        .checked_add(u64::try_from(context_bytes).map_err(|_| "winner reference overflow")?)
         .ok_or("winner reference overflow")?;
     let signature = MLDSA87_SIGNATURE_LEN as u64;
     let annex = gc2_job_tokens.map(crate::palw_gc2::original::annex_bytes_for_job).transpose()?.unwrap_or(0) as u64;
@@ -170,33 +216,52 @@ fn original_payloads_for(context_bytes: usize, gc2_job_tokens: Option<u32>) -> R
 }
 
 /// Fixed funded carrier sizes in the order used by the normal miner.
-pub fn miner_original_carrier_masses(params: &Params, context_bytes: usize, supplier: bool)
-    -> Result<Vec<crate::mass::NonContextualMasses>, &'static str> {
+pub fn miner_original_carrier_masses(
+    params: &Params,
+    context_bytes: usize,
+    supplier: bool,
+) -> Result<Vec<crate::mass::NonContextualMasses>, &'static str> {
     miner_original_carrier_masses_for(params, context_bytes, supplier, None)
 }
 
-pub fn miner_original_carrier_masses_gc2(params: &Params, context_bytes: usize, job_tokens: u32, supplier: bool)
-    -> Result<Vec<crate::mass::NonContextualMasses>, &'static str> {
+pub fn miner_original_carrier_masses_gc2(
+    params: &Params,
+    context_bytes: usize,
+    job_tokens: u32,
+    supplier: bool,
+) -> Result<Vec<crate::mass::NonContextualMasses>, &'static str> {
     miner_original_carrier_masses_for(params, context_bytes, supplier, Some(job_tokens))
 }
 
-fn miner_original_carrier_masses_for(params: &Params, context_bytes: usize, supplier: bool, gc2_job_tokens: Option<u32>)
-    -> Result<Vec<crate::mass::NonContextualMasses>, &'static str> {
-    original_payloads_for(context_bytes, gc2_job_tokens)?.into_iter().chain(supplier.then_some(super::material_supplier::FUNDED_PAYLOAD_BYTES as u64))
-        .map(|size| carrier_stage(params, "original", &[size], true)
-            .map(|(_, compute, transient)| crate::mass::NonContextualMasses::new(compute, transient))).collect()
+fn miner_original_carrier_masses_for(
+    params: &Params,
+    context_bytes: usize,
+    supplier: bool,
+    gc2_job_tokens: Option<u32>,
+) -> Result<Vec<crate::mass::NonContextualMasses>, &'static str> {
+    original_payloads_for(context_bytes, gc2_job_tokens)?
+        .into_iter()
+        .chain(supplier.then_some(super::material_supplier::FUNDED_PAYLOAD_BYTES as u64))
+        .map(|size| {
+            carrier_stage(params, "original", &[size], true)
+                .map(|(_, compute, transient)| crate::mass::NonContextualMasses::new(compute, transient))
+        })
+        .collect()
 }
 
 fn supplier_original_stage(params: &Params, context_bytes: usize, funded: bool) -> Result<(&'static str, u64, u64), &'static str> {
     supplier_original_stage_for(params, context_bytes, funded, None)
 }
 
-fn supplier_original_stage_for(params: &Params, context_bytes: usize, funded: bool, gc2_job_tokens: Option<u32>) -> Result<(&'static str, u64, u64), &'static str> {
+fn supplier_original_stage_for(
+    params: &Params,
+    context_bytes: usize,
+    funded: bool,
+    gc2_job_tokens: Option<u32>,
+) -> Result<(&'static str, u64, u64), &'static str> {
     let [original, reference, producer] = original_payloads_for(context_bytes, gc2_job_tokens)?;
     let consent = if funded { super::material_supplier::FUNDED_PAYLOAD_BYTES } else { super::material_supplier::PAYLOAD_BYTES };
-    carrier_stage(params, "supplierOriginal", &[
-        original, reference, producer, consent as u64,
-    ], true)
+    carrier_stage(params, "supplierOriginal", &[original, reference, producer, consent as u64], true)
 }
 
 pub fn winner_stage_masses(
@@ -221,13 +286,22 @@ pub fn winner_contract_stage_masses(
 }
 
 pub fn winner_contract_stage_masses_gc2(
-    params: &Params, context_bytes: usize, job_tokens: u32, trace_leaves: u64, clocked: bool,
+    params: &Params,
+    context_bytes: usize,
+    job_tokens: u32,
+    trace_leaves: u64,
+    clocked: bool,
 ) -> Result<[(&'static str, u64, u64); 10], &'static str> {
     winner_contract_stage_masses_for(params, context_bytes, job_tokens, trace_leaves, clocked, true)
 }
 
 fn winner_contract_stage_masses_for(
-    params: &Params, context_bytes: usize, job_tokens: u32, trace_leaves: u64, clocked: bool, gc2: bool,
+    params: &Params,
+    context_bytes: usize,
+    job_tokens: u32,
+    trace_leaves: u64,
+    clocked: bool,
+    gc2: bool,
 ) -> Result<[(&'static str, u64, u64); 10], &'static str> {
     if trace_leaves == 0 {
         return Err("empty winner Trace");
@@ -253,9 +327,22 @@ fn winner_contract_stage_masses_for(
         stage("materialReply", &reply)?,
         stage("final", &final_packets)?,
         stage("panelMismatch", &[super::panel_mismatch::TAG.len() as u64 + 1 + 64 + key + signature, reference])?,
-        stage("indexedMaterialRequest", &[indexed_request.max(11 + super::panel_material::material_reply_max_bytes(super::panel_material::MAX_TRACE_PATH_DEPTH) as u64), reference])?,
-        stage("indexedMaterialReply", &[super::panel_material::material_reply_max_bytes(super::panel_material::MAX_TRACE_PATH_DEPTH) as u64, reference])?,
-        stage("historyParameter", &[super::qf1_terminal_carrier::PARAMETER_TAG.len() as u64 + PARAM_FRAGMENT_BYTES as u64, reference])?,
+        stage(
+            "indexedMaterialRequest",
+            &[
+                indexed_request
+                    .max(11 + super::panel_material::material_reply_max_bytes(super::panel_material::MAX_TRACE_PATH_DEPTH) as u64),
+                reference,
+            ],
+        )?,
+        stage(
+            "indexedMaterialReply",
+            &[super::panel_material::material_reply_max_bytes(super::panel_material::MAX_TRACE_PATH_DEPTH) as u64, reference],
+        )?,
+        stage(
+            "historyParameter",
+            &[super::qf1_terminal_carrier::PARAMETER_TAG.len() as u64 + PARAM_FRAGMENT_BYTES as u64, reference],
+        )?,
         stage("historyFiling", &[super::qf1_terminal_carrier::TAG.len() as u64 + 65 + PARAM_FRAGMENT_BYTES as u64, reference])?,
     ])
 }
@@ -263,9 +350,14 @@ fn winner_contract_stage_masses_for(
 /// Use the signed disclosure, registered TIR program and job length at both
 /// wallet preparation and native EXEC intake to price the same Court service.
 pub fn check_registered_winner(
-    params: &Params, decoder: &crate::palw_qf1::decoder_spec::RegisteredDecoder, job: u32,
-    disclosure: &[u8], program: &[u8], policy: Option<super::winner_clock::Policy>,
-    local: Option<LocalEvidencePolicy>, split: Option<SplitFilingPolicy>,
+    params: &Params,
+    decoder: &crate::palw_qf1::decoder_spec::RegisteredDecoder,
+    job: u32,
+    disclosure: &[u8],
+    program: &[u8],
+    policy: Option<super::winner_clock::Policy>,
+    local: Option<LocalEvidencePolicy>,
+    split: Option<SplitFilingPolicy>,
 ) -> Result<(u64, (u64, u64)), &'static str> {
     let direct = check_direct_disclosures(params, decoder, job, disclosure, policy.is_some())?;
     if let Some(clock) = policy {
@@ -276,8 +368,13 @@ pub fn check_registered_winner(
 
 /// Bound the direct refutations whose descriptor or Merkle depth depends on the signed
 /// execution. The fee-paying filing and its award reference must fit the same block.
-pub fn check_direct_disclosures(params: &Params, decoder: &crate::palw_qf1::decoder_spec::RegisteredDecoder,
-    job: u32, program: &[u8], clocked: bool) -> Result<(u64, u64), &'static str> {
+pub fn check_direct_disclosures(
+    params: &Params,
+    decoder: &crate::palw_qf1::decoder_spec::RegisteredDecoder,
+    job: u32,
+    program: &[u8],
+    clocked: bool,
+) -> Result<(u64, u64), &'static str> {
     use super::qf1_terminal_carrier::{Qf1TerminalRelation as Relation, TAG};
     use crate::palw_qf1::hex64_tiles::MAX_TICKET_TILE_BYTES;
     let (_, base, frame) = super::mad2_admission::registration::split_hex64_program(program).ok_or("missing decoder preimages")?;
@@ -287,7 +384,9 @@ pub fn check_direct_disclosures(params: &Params, decoder: &crate::palw_qf1::deco
     let readout = answers * u64::from(decoder.spec.width.div_ceil(64));
     let path = |count: u64| -> Result<u64, &'static str> {
         let n = u32::try_from(count).map_err(|_| "work tree exceeds indexed Court transport")?;
-        if n == 0 { return Err("empty work tree"); }
+        if n == 0 {
+            return Err("empty work tree");
+        }
         Ok(u64::from(u32::BITS - (n - 1).leading_zeros()) * 64)
     };
     let answer_path = path(answers)?;
@@ -300,10 +399,16 @@ pub fn check_direct_disclosures(params: &Params, decoder: &crate::palw_qf1::deco
         (Relation::EarlyEos, 8 + headers + descriptor + 4 + 4 + answer_path),
         (Relation::DecodeDecision, 12 + 2 * (4 + tile) + answer_path),
         (Relation::ReadoutChunk, 12 + tile + 8 + descriptor + 4 * u64::from(decoder.spec.width.min(64)) + path(readout)?),
-        (Relation::TraceGeometry, (15 + crate::palw_qf1::hex64_tiles::MAX_GEOMETRY_TILE_BYTES as u64).max(12 + headers + 4096 + trace_path.max(answer_path).max(path(readout)?))),
+        (
+            Relation::TraceGeometry,
+            (15 + crate::palw_qf1::hex64_tiles::MAX_GEOMETRY_TILE_BYTES as u64)
+                .max(12 + headers + 4096 + trace_path.max(answer_path).max(path(readout)?)),
+        ),
         (Relation::ExecInput, 4 * u64::from(job)),
     ] {
-        if size > relation.max_disclosure_bytes() as u64 { return Err("direct Court relation exceeds its disclosure codec"); }
+        if size > relation.max_disclosure_bytes() as u64 {
+            return Err("direct Court relation exceeds its disclosure codec");
+        }
         let (_, compute, transient) = carrier_stage(params, "directCourt", &[TAG.len() as u64 + 65 + size, LENGTH as u64], clocked)?;
         peak = (peak.0.max(compute), peak.1.max(transient));
     }
@@ -311,9 +416,13 @@ pub fn check_direct_disclosures(params: &Params, decoder: &crate::palw_qf1::deco
 }
 
 fn opening_depth(count: u64) -> Result<usize, &'static str> {
-    if count == 0 { return Err("empty winner work tree"); }
+    if count == 0 {
+        return Err("empty winner work tree");
+    }
     let depth = (u64::BITS - (count - 1).leading_zeros()) as usize;
-    if depth > super::panel_material::MAX_TRACE_PATH_DEPTH { return Err("winner tree exceeds opening depth"); }
+    if depth > super::panel_material::MAX_TRACE_PATH_DEPTH {
+        return Err("winner tree exceeds opening depth");
+    }
     Ok(depth)
 }
 
@@ -333,19 +442,31 @@ fn trace_opening_stock(positions: u64, max_tiles: u32) -> Result<u128, &'static 
 }
 
 /// Protect enough stock even if different requesters select disjoint coordinates.
-pub fn check_evidence_stock(policy: super::winner_clock::Policy, decoder: &crate::palw_qf1::decoder_spec::RegisteredDecoder,
-    job: u32, program: &[u8], descriptor_bytes: usize, local: Option<LocalEvidencePolicy>, split: Option<SplitFilingPolicy>) -> Result<(), &'static str> {
+pub fn check_evidence_stock(
+    policy: super::winner_clock::Policy,
+    decoder: &crate::palw_qf1::decoder_spec::RegisteredDecoder,
+    job: u32,
+    program: &[u8],
+    descriptor_bytes: usize,
+    local: Option<LocalEvidencePolicy>,
+    split: Option<SplitFilingPolicy>,
+) -> Result<(), &'static str> {
     use crate::palw_qf1::hex64_tiles::greedy::DecisionLogits;
     let p = misaka_palw_tir::TirProgramV1::decode_canonical(program).map_err(|_| "invalid Court program")?;
     let info = misaka_palw_tir::validate::validate(&p).map_err(|_| "invalid Court program layout")?;
     let positions = decoder.required_trace_capacity(job, true).checked_sub(1).ok_or("empty decoder execution")?;
     let last = u32::try_from(positions.checked_sub(1).ok_or("empty work")?).map_err(|_| "position overflow")?;
-    let logits = DecisionLogits::for_node(&[0; 64], last, &p, &info, p.schedule.layers.len()+1, p.logits)
+    let logits = DecisionLogits::for_node(&[0; 64], last, &p, &info, p.schedule.layers.len() + 1, p.logits)
         .map_err(|_| "maximum position cannot be opened")?;
-    if logits.position_layout().0 > u64::from(policy.max_position_tiles) { return Err("position exceeds adopted Court service"); }
+    if logits.position_layout().0 > u64::from(policy.max_position_tiles) {
+        return Err("position exceeds adopted Court service");
+    }
     let inventory = crate::palw_tir_court_v1::PalwTirInventoryIndexV1::new(&p).ok_or("missing weight inventory")?;
-    let headers = 8usize.checked_add(3 * 4 + 1).and_then(|n| n.checked_add(descriptor_bytes))
-        .and_then(|n| n.checked_add(program.len())).ok_or("Court header size overflows")?;
+    let headers = 8usize
+        .checked_add(3 * 4 + 1)
+        .and_then(|n| n.checked_add(descriptor_bytes))
+        .and_then(|n| n.checked_add(program.len()))
+        .ok_or("Court header size overflows")?;
 
     let answers = u64::from(decoder.spec.max_new_tokens);
     let trees = [positions + 1 - answers, answers, answers * u64::from(decoder.spec.width.div_ceil(64)), positions + 1];
@@ -355,14 +476,15 @@ pub fn check_evidence_stock(policy: super::winner_clock::Policy, decoder: &crate
     let inner = opening_depth(u64::from(policy.max_position_tiles))?.min(32);
     let operand_bytes = crate::palw_qf1::hex64_tiles::MAX_TICKET_TILE_BYTES - (64 - outer - inner) * 64;
     let bounds = crate::palw_qf1::hex64_history_bounds::check(&p, &info, last, inventory.leaf_count(), headers, operand_bytes as u64)?;
-    if split.is_some() && local.is_none() { return Err("independent witness requires local Court terms"); }
+    if split.is_some() && local.is_none() {
+        return Err("independent witness requires local Court terms");
+    }
     if let Some(local) = local {
         return local_evidence::check(policy, local, trees, bounds, split);
     }
     let full_replay = bounds.full_replay;
     let mut bytes = inventory.parameter_fragment_stock_bytes() + trace_opening_stock(positions, policy.max_position_tiles)?;
-    let records = u128::from(positions) * u128::from(policy.max_position_tiles)
-        + trees.iter().copied().map(u128::from).sum::<u128>();
+    let records = u128::from(positions) * u128::from(policy.max_position_tiles) + trees.iter().copied().map(u128::from).sum::<u128>();
     for count in &trees[..3] {
         let charge = super::panel_material::material_reply_max_bytes(opening_depth(*count)?) as u128;
         bytes += u128::from(*count) * charge;
@@ -370,15 +492,18 @@ pub fn check_evidence_stock(policy: super::winner_clock::Policy, decoder: &crate
     let delay = u128::from(policy.daa_per_service_unit);
     let data_turns = records.checked_mul(2).and_then(|n| n.checked_mul(delay)).ok_or("winner service time overflow")?;
     // The independent worker may replay to a requested tile after each acquisition.
-    let replay = full_replay.checked_mul(records + 1)
-        .ok_or("winner replay time overflow")?;
+    let replay = full_replay.checked_mul(records + 1).ok_or("winner replay time overflow")?;
     if data_turns > u128::from(policy.data)
         || replay > u128::from(policy.reexecution) * u128::from(policy.replay_units_per_daa)
-        || (1 + u128::from(inventory.leaf_count().min(crate::palw_qf1::hex64_history::MAX_PIECES as u32))) * delay > u128::from(policy.filing)
-        || delay > u128::from(policy.adjudication) {
+        || (1 + u128::from(inventory.leaf_count().min(crate::palw_qf1::hex64_history::MAX_PIECES as u32))) * delay
+            > u128::from(policy.filing)
+        || delay > u128::from(policy.adjudication)
+    {
         return Err("maximum winner work cannot finish inside the adopted Court clocks");
     }
-    if bytes > u128::from(policy.evidence_bytes) { return Err("reserved stock cannot serve all bounded winner openings"); }
+    if bytes > u128::from(policy.evidence_bytes) {
+        return Err("reserved stock cannot serve all bounded winner openings");
+    }
     Ok(())
 }
 
@@ -404,15 +529,19 @@ mod tests {
         let params = crate::config::params::TESTNET_PARAMS.clone();
         let envelope = funded_control_envelope();
         let native = NativeCarriageMassParamsV22::from_consensus_params(&params);
-        let packet_mass = |payload| native.non_contextual_envelope(
-            &NativeCarrierEnvelopeV22 { max_payload_bytes: payload, ..envelope }
-        ).unwrap().max();
+        let packet_mass = |payload| {
+            native.non_contextual_envelope(&NativeCarrierEnvelopeV22 { max_payload_bytes: payload, ..envelope }).unwrap().max()
+        };
         let limit = crate::palw_mode_v2::PALW_MIRRORED_STANDARD_TX_MASS;
         let mut low = 0;
         let mut high = limit;
         while low < high {
             let mid = low + (high - low).div_ceil(2);
-            if packet_mass(mid) <= limit { low = mid; } else { high = mid - 1; }
+            if packet_mass(mid) <= limit {
+                low = mid;
+            } else {
+                high = mid - 1;
+            }
         }
         assert!(carrier_stage(&params, "court", &[low], true).is_ok());
         assert!(carrier_stage(&params, "court", &[low + 1], false).is_ok());
@@ -434,8 +563,7 @@ mod tests {
         // record can exceed the honest End size while still requiring service.
         let max_reply = 8 + 64 + 2 + 4096 + 7 * 64;
         let reply_bytes = max_reply + LENGTH as u64;
-        assert_eq!(stages[3], ("materialReply", 2 * (37_575 - 19_374) + reply_bytes,
-            2 * (107_460 - 4 * 19_374) + 4 * reply_bytes));
+        assert_eq!(stages[3], ("materialReply", 2 * (37_575 - 19_374) + reply_bytes, 2 * (107_460 - 4 * 19_374) + 4 * reply_bytes));
         assert_eq!(stages[5].1 - stages[1].1, 65);
         assert_eq!(stages[5].2 - stages[1].2, 4 * 65);
         let peak = stages.iter().map(|&(_, c, t)| c.max(t)).max().unwrap();
@@ -445,7 +573,6 @@ mod tests {
         assert!(winner_stage_masses(&params, 4000, 100, 102).is_err());
     }
 }
-
 
 #[cfg(test)]
 mod gc2_mass_tests {

@@ -1296,7 +1296,10 @@ fn panel_expected_root_in_an_error_does_not_prove_mismatch() {
     let missing = format!("this node holds no artifact whose digest is the registered root {} — fetch the class's artifact", h(2));
     assert_eq!(status(&unsupported, &[]), "BACKEND_UNAVAILABLE");
     assert_eq!(status(&missing, &[(h(9), h(3))]), "NO_ARTIFACT");
-    assert_eq!(status("the chain names the A16 class and this node holds no artifact whose registered root form is x", &[]), "NO_ARTIFACT");
+    assert_eq!(
+        status("the chain names the A16 class and this node holds no artifact whose registered root form is x", &[]),
+        "NO_ARTIFACT"
+    );
     assert_eq!(status("root lookup failed", &[]), "BACKEND_UNAVAILABLE");
     assert_eq!(status(&missing, &[(h(1), h(3))]), "ARTIFACT_ROOT_MISMATCH");
     assert_eq!(status(&unsupported, &[(h(1), h(3)), (h(1), h(2))]), "BACKEND_UNAVAILABLE");
@@ -3161,10 +3164,7 @@ fn fp_verify_capture_under_job_v1(
     })
 }
 
-fn fp_capture_view(
-    bytes: &[u8],
-    prompt_ids_form: kaspa_consensus_core::palw_prompt_ids_v1::PalwPromptIdsFormV1,
-) -> &[u8] {
+fn fp_capture_view(bytes: &[u8], prompt_ids_form: kaspa_consensus_core::palw_prompt_ids_v1::PalwPromptIdsFormV1) -> &[u8] {
     kaspa_consensus_core::palw_freeprompt_v3::palw_fp_capture_parts_v1(bytes, prompt_ids_form).map_or(bytes, |(_, capture)| capture)
 }
 
@@ -3182,9 +3182,9 @@ fn fp_capture_view(
 /// and each rebuild spends a fee. Long enough that a retry means the object really was dropped.
 const CLASS_REGISTRATION_RETRY_DAA: u64 = 200;
 
+mod canonical_capture;
 /// Physical predecessor capture verification used by normal and isolated bootstrap audits.
 pub mod gc2_predecessor_capture;
-mod canonical_capture;
 mod signed_registration;
 
 /// **How long a class-registration carrier that has LEFT this node's mempool gets before the panel
@@ -5149,9 +5149,15 @@ impl PalwPanelService {
         } else {
             None
         };
-        let strict_carrier = strict_carrier::Ledger::open(&config.state_dir, config.strict_carrier_policy.as_deref(),
-            config.fee_outpoint.as_deref(), consensus_config.params.genesis.hash, keypair.as_deref())
-            .unwrap_or_else(|e| panic!("strict carrier policy: {e}")).map(std::sync::Mutex::new);
+        let strict_carrier = strict_carrier::Ledger::open(
+            &config.state_dir,
+            config.strict_carrier_policy.as_deref(),
+            config.fee_outpoint.as_deref(),
+            consensus_config.params.genesis.hash,
+            keypair.as_deref(),
+        )
+        .unwrap_or_else(|e| panic!("strict carrier policy: {e}"))
+        .map(std::sync::Mutex::new);
         Self {
             strict_carrier,
             worker_running: std::sync::atomic::AtomicBool::new(false),
@@ -6144,7 +6150,9 @@ impl PalwPanelService {
         session: &kaspa_consensusmanager::ConsensusProxy,
         main: &[TransactionOutpoint],
     ) -> Option<(TransactionOutpoint, UtxoEntry)> {
-        if self.strict_carrier.is_some() { return None; }
+        if self.strict_carrier.is_some() {
+            return None;
+        }
         self.config.fee_outpoint.as_ref()?;
         let script = self.fee_script(session)?;
         let pov_daa = session.get_virtual_daa_score();
@@ -6772,12 +6780,18 @@ impl PalwPanelService {
             // A crash after signing or a reorg may restore an earlier input. Reoffer only the
             // original retained packet. Never replace it or charge the grant a second time.
             let ledger = policy.lock().ok()?;
-            let point = ledger.restored_input(pov_daa, |point| is_free(&point)
-                && session.get_virtual_utxo_entry(point).is_some_and(|entry| usable(&point, &entry)))
+            let point = ledger
+                .restored_input(pov_daa, |point| {
+                    is_free(&point) && session.get_virtual_utxo_entry(point).is_some_and(|entry| usable(&point, &entry))
+                })
                 .or_else(|| ledger.next(pov_daa))?;
             drop(ledger);
             let entry = session.get_virtual_utxo_entry(point)?;
-            if !is_free(&point) || !usable(&point, &entry) || entry.amount < minimum || funding_is_foreign(script.as_ref(), &entry.script_public_key) {
+            if !is_free(&point)
+                || !usable(&point, &entry)
+                || entry.amount < minimum
+                || funding_is_foreign(script.as_ref(), &entry.script_public_key)
+            {
                 return None;
             }
             self.flow_context.palw_reserve_outpoint(point);
@@ -7847,14 +7861,23 @@ impl PalwPanelService {
         let replaces_feerate = replaces_feerate
             .or_else(|| self.carrier_replacement.lock().unwrap().as_ref().and_then(|opening| opening.floor_for(&funding_outpoint)));
         if let Some(policy) = &self.strict_carrier {
-            if !extra_outputs.is_empty() || replaces_feerate.is_some() { return Err("strict carrier cannot lock principal or replace a pending payment".into()); }
+            if !extra_outputs.is_empty() || replaces_feerate.is_some() {
+                return Err("strict carrier cannot lock principal or replace a pending payment".into());
+            }
             let session = self.consensus_manager.consensus().unguarded_session();
             let authorize = || {
                 let at = session.get_virtual_daa_score();
                 if session.get_virtual_utxo_entry(funding_outpoint).as_ref() != Some(funding)
                     || self.flow_context.mining_manager().outpoint_is_spent_in_mempool(&funding_outpoint)
-                    || !palw_fee_funding_usable_v1(&funding_outpoint, funding, at, self.consensus_config.params.coinbase_spend_maturity(),
-                        self.bond, &session.palw_locked_bond_outpoints_checked_v3().map_err(|e| e.to_string())?.into_iter().collect()) {
+                    || !palw_fee_funding_usable_v1(
+                        &funding_outpoint,
+                        funding,
+                        at,
+                        self.consensus_config.params.coinbase_spend_maturity(),
+                        self.bond,
+                        &session.palw_locked_bond_outpoints_checked_v3().map_err(|e| e.to_string())?.into_iter().collect(),
+                    )
+                {
                     return Err("strict carrier requires a confirmed unreserved original or its change".to_string());
                 }
                 Ok(at)
@@ -7863,8 +7886,14 @@ impl PalwPanelService {
             let at = authorize()?;
             let payload = borsh::to_vec(&(PALW_LIFECYCLE_TX_VERSION_V2, object)).map_err(|e| e.to_string())?;
             let rent = palw_carrier_fees::palw_lifecycle_carrier_rent_v2(&self.consensus_config.params, object, at);
-            let prepared = kaspa_pq_validator_core::palw_carrier::prepare_lifecycle_fee_only(&self.consensus_config, &kp.verification_key,
-                payload, rent, funding_outpoint, funding)?;
+            let prepared = kaspa_pq_validator_core::palw_carrier::prepare_lifecycle_fee_only(
+                &self.consensus_config,
+                &kp.verification_key,
+                payload,
+                rent,
+                funding_outpoint,
+                funding,
+            )?;
             return ledger.sign(kp, funding, &prepared, || {
                 let now = authorize()?;
                 if palw_carrier_fees::palw_lifecycle_carrier_rent_v2(&self.consensus_config.params, object, now) != rent {
@@ -8491,8 +8520,12 @@ impl PalwPanelService {
         // under what the mempool asks for. Found by the Qwen3.5-2B add-model rehearsal
         // (2026-09-02): every canonical claim on the new class was refused with "transaction has
         // 250000 fees which is under the required amount of 262870", and the lane never opened.
-        let capture_slot = self.config.canonical_capture_dir.as_deref()
-            .map(|dir| canonical_capture::next_slot(dir, session, &self.consensus_config.params)).transpose()?;
+        let capture_slot = self
+            .config
+            .canonical_capture_dir
+            .as_deref()
+            .map(|dir| canonical_capture::next_slot(dir, session, &self.consensus_config.params))
+            .transpose()?;
         const CANONICAL_CLAIM_FEE_FLOOR_SOMPI: u64 = 250_000;
         let answer_accounting_active =
             self.consensus_config.params.palw_fp_answer_accounting_v1_fence().is_some_and(|f| f.is_active(current_daa));
@@ -8922,7 +8955,8 @@ impl PalwPanelService {
         crate::palw_native_routing_work_v2::refresh_v2(session, routing_work.as_ref()).map_err(|why| why.to_string())?;
         let (tx, answer_lease) = build(fee)?;
         if let Some(slot) = capture_slot {
-            canonical_capture::stage(&slot, &self.config.retention_dir, claim_id, &tx, &material).map_err(|error| error.to_string())?;
+            canonical_capture::stage(&slot, &self.config.retention_dir, claim_id, &tx, &material)
+                .map_err(|error| error.to_string())?;
         }
         if let Some(projection) = unpublished_projection.as_mut() {
             projection.keep();
@@ -8935,7 +8969,8 @@ impl PalwPanelService {
     fn retain_own_material(&self, claim: &Hash64, bytes: &[u8]) {
         let _publication = crate::palw_retention::pin_attempt_publication(*claim);
         let path = crate::palw_producer::palw_retained_material_path(&self.config.retention_dir, claim);
-        let mode = if self.config.canonical_capture_dir.is_some() { RetainedPublication::KeepExisting } else { RetainedPublication::Replace };
+        let mode =
+            if self.config.canonical_capture_dir.is_some() { RetainedPublication::KeepExisting } else { RetainedPublication::Replace };
         if let Err(e) = publish_retained_file(&path, bytes, mode) {
             warn!("[{PALW_PANEL}] cannot retain the material for claim {claim}: {e}");
         }
@@ -9692,7 +9727,12 @@ impl PalwPanelService {
                 continue;
             }
             if let Some(dir) = recover_capture_dir {
-                match canonical_capture::recover_serving_links(dir, &self.config.retention_dir, &session, crate::palw_producer::free_prompt_horizon(&self.consensus_config.params)) {
+                match canonical_capture::recover_serving_links(
+                    dir,
+                    &self.config.retention_dir,
+                    &session,
+                    crate::palw_producer::free_prompt_horizon(&self.consensus_config.params),
+                ) {
                     Ok(()) => recover_capture_dir = None,
                     Err(why) => debug!("[{PALW_PANEL}] canonical capture recovery pending: {why}"),
                 }
@@ -12425,11 +12465,9 @@ impl PalwPanelService {
         let Some((job, output_ids)) = answer else {
             return Err(CloseFromServedV1::RequestMaterial);
         };
-        let Some(prompt_ids) = Self::fp_prompt_for_job(
-            kaspa_consensus_core::palw_backend::PalwExecutionOpsV1::new(backend),
-            job,
-            form,
-        ) else {
+        let Some(prompt_ids) =
+            Self::fp_prompt_for_job(kaspa_consensus_core::palw_backend::PalwExecutionOpsV1::new(backend), job, form)
+        else {
             return Err(CloseFromServedV1::Refused("a canonical claim whose material is not its own prompt".to_string()));
         };
         // **The context is the run's, so the interval that owns the disputed leaf is the one that
@@ -12754,7 +12792,9 @@ impl PalwPanelService {
         path: &std::path::Path,
         form: impl FnOnce(&[u8]) -> kaspa_consensus_core::palw_prompt_ids_v1::PalwPromptIdsFormV1,
     ) -> Option<Vec<u8>> {
-        use kaspa_consensus_core::palw_freeprompt_v3::{PALW_FP_PRIVACY_PANEL_DA, PALW_FP_PRIVACY_PUBLIC_DA, palw_fp_answer_decode_v1};
+        use kaspa_consensus_core::palw_freeprompt_v3::{
+            PALW_FP_PRIVACY_PANEL_DA, PALW_FP_PRIVACY_PUBLIC_DA, palw_fp_answer_decode_v1,
+        };
         use kaspa_p2p_flows::palw_gossip::PALW_MATERIAL_MAX_BYTES;
         use std::io::Read;
         let file = std::fs::File::open(path).ok()?;
@@ -12769,9 +12809,8 @@ impl PalwPanelService {
         let valid = if bytes.starts_with(&kaspa_consensus_core::palw_attempt_v2::PALW_ATTEMPT_ANSWER_V1_MAGIC) {
             kaspa_consensus_core::palw_attempt_v2::palw_attempt_answer_decode_v1(&bytes).is_some()
         } else {
-            palw_fp_answer_decode_v1(&bytes, form(&bytes)).is_some_and(|answer| {
-                matches!(answer.material.job.privacy_mode, PALW_FP_PRIVACY_PANEL_DA | PALW_FP_PRIVACY_PUBLIC_DA)
-            })
+            palw_fp_answer_decode_v1(&bytes, form(&bytes))
+                .is_some_and(|answer| matches!(answer.material.job.privacy_mode, PALW_FP_PRIVACY_PANEL_DA | PALW_FP_PRIVACY_PUBLIC_DA))
         };
         valid.then_some(bytes)
     }
@@ -16127,16 +16166,20 @@ mod held_class_form_pin {
 
         let reader = method_source(source, "fp_answer_for_claim_v1");
         let form = reader.find_code("let form = self.class_prompt_ids_form(class);").expect("the claim supplies the class");
-        let decode = reader.find_code("Self::fp_bound_answer_v1(backend, bytes, form, class, output_root, job_pin)?")
+        let decode = reader
+            .find_code("Self::fp_bound_answer_v1(backend, bytes, form, class, output_root, job_pin)?")
             .expect("the selected class supplies the decoder form");
         assert!(form < decode, "resolve the class's form before decoding either answer payload");
 
         let bound = method_source(source, "fp_bound_answer_v1");
         assert!(bound.contains_code("palw_fp_answer_decode_v1(bytes, form)"), "the FPA1 reader uses the claim's form");
         assert!(bound.contains_code("palw_fp_capture_parts_v1(bytes, form)?"), "the FPC1 reader uses the claim's form");
-        let class_check = bound.find_code("material.job.class_id != class || ids.is_empty()").expect("bind class and require answer IDs");
-        let job_check = bound.find_code("palw_fp_job_pin_of_context_v1(&ctx) != pin").expect("bind the job when the duty carries a pin");
-        let output_check = bound.find_code("backend.output_root_for_context_v1(&ctx, &ids)? != output_root").expect("bind the output root");
+        let class_check =
+            bound.find_code("material.job.class_id != class || ids.is_empty()").expect("bind class and require answer IDs");
+        let job_check =
+            bound.find_code("palw_fp_job_pin_of_context_v1(&ctx) != pin").expect("bind the job when the duty carries a pin");
+        let output_check =
+            bound.find_code("backend.output_root_for_context_v1(&ctx, &ids)? != output_root").expect("bind the output root");
         let returned = bound.find_code("Some((material, ids))").expect("return the bound material");
         assert!(class_check < job_check && job_check < output_check && output_check < returned);
     }
@@ -16332,7 +16375,10 @@ mod fp_job_v4_material_tests {
                 PalwMaterialVerdictV1::Matches
             );
             let (verdict, capture) = fp_checked_capture_v1(
-                kaspa_consensus_core::palw_backend::PalwReplayOpsV1::new(&backend), &bytes, PalwPromptIdsFormV1::Flat, roots,
+                kaspa_consensus_core::palw_backend::PalwReplayOpsV1::new(&backend),
+                &bytes,
+                PalwPromptIdsFormV1::Flat,
+                roots,
             );
             assert_eq!(verdict, PalwMaterialVerdictV1::Matches);
             assert_eq!(capture, run.outcome.material);

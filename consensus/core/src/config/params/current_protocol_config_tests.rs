@@ -8,37 +8,86 @@ fn service_capacity() -> crate::palw_tb1::winner_capacity::ServiceVector {
 
 fn court_clock(from_daa: u64) -> crate::palw_tb1::winner_clock::Policy {
     crate::palw_tb1::winner_clock::Policy {
-        from_daa, notice: 1, hard: 6, material: 7, liability: 8, data: 1, reexecution: 1,
-        filing: 1, adjudication: 1, inclusion: 1, daa_per_service_unit: 1, replay_units_per_daa: 1,
-        network_stock_bytes: 1234, evidence_bytes: 10, source_body_bytes: 10, max_position_tiles: 1,
+        from_daa,
+        notice: 1,
+        hard: 6,
+        material: 7,
+        liability: 8,
+        data: 1,
+        reexecution: 1,
+        filing: 1,
+        adjudication: 1,
+        inclusion: 1,
+        daa_per_service_unit: 1,
+        replay_units_per_daa: 1,
+        network_stock_bytes: 1234,
+        evidence_bytes: 10,
+        source_body_bytes: 10,
+        max_position_tiles: 1,
     }
 }
 
 /// Small synthetic terms for startup and fork negotiation. No published preset uses these values.
 pub(crate) fn funded_court_fixture(cut: u64) -> super::CommonDutySettings {
-    use crate::palw_tb1::{exec_registration::PostFinalPolicy, material_supplier::AttributionPolicy,
-        winner_capacity::{LocalEvidencePolicy, SplitFilingPolicy}};
+    use crate::palw_tb1::{
+        exec_registration::PostFinalPolicy,
+        material_supplier::AttributionPolicy,
+        winner_capacity::{LocalEvidencePolicy, SplitFilingPolicy},
+    };
     let target = crate::palw_qf1::private_paid::TARGET;
     super::CommonDutySettings {
         common_role_release_v2: None,
-        recovery_daa: cut, winner_registration_daa: cut, difficulty_snapshot: crate::Hash64::from_u64_word(17),
-        target_high: target[0], target_low: target[1..].try_into().unwrap(),
+        recovery_daa: cut,
+        winner_registration_daa: cut,
+        difficulty_snapshot: crate::Hash64::from_u64_word(17),
+        target_high: target[0],
+        target_low: target[1..].try_into().unwrap(),
         court_clock: crate::palw_tb1::winner_clock::Policy {
-            notice: 8, hard: 20, material: 21, liability: 22, daa_per_service_unit: 2, ..court_clock(cut)
+            notice: 8,
+            hard: 20,
+            material: 21,
+            liability: 22,
+            daa_per_service_unit: 2,
+            ..court_clock(cut)
         },
         bond_policy: crate::palw_bmr1_consent::Policy {
-            from_daa: cut, panel_principal: 4, registrant_principal: 1, miner_cap: 5,
-            max_review_daa: 2, unwind_units: 2, service_period_daa: 32,
+            from_daa: cut,
+            panel_principal: 4,
+            registrant_principal: 1,
+            miner_cap: 5,
+            max_review_daa: 2,
+            unwind_units: 2,
+            service_period_daa: 32,
         },
-        post_final: Some(PostFinalPolicy { deferred_award: None, from_daa: cut, notice_width_daa: 7,
-            miner_liability_sompi: 5, panel_liability_sompi: 4, max_reward_sompi: 1 }),
+        post_final: Some(PostFinalPolicy {
+            deferred_award: None,
+            from_daa: cut,
+            notice_width_daa: 7,
+            miner_liability_sompi: 5,
+            panel_liability_sompi: 4,
+            max_reward_sompi: 1,
+        }),
         service_capacity: Some(service_capacity()),
-        split_filing: Some(SplitFilingPolicy { from_daa: cut, cases_per_claim: 1, witness_bytes: 2,
-            chunk_bytes: 1, min_fee_per_part: 1 }),
-        local_evidence: Some(LocalEvidencePolicy { from_daa: cut, concurrent_cases: 1,
-            openings_per_case: 1, parameter_pieces_per_case: 1, parallel_openings: 1 }),
-        supplier_attribution: Some(AttributionPolicy { from_daa: cut, inclusion_delay_daa: 1,
-            protected_pair_mass: 1, relay_sompi_per_kg: 1 }),
+        split_filing: Some(SplitFilingPolicy {
+            from_daa: cut,
+            cases_per_claim: 1,
+            witness_bytes: 2,
+            chunk_bytes: 1,
+            min_fee_per_part: 1,
+        }),
+        local_evidence: Some(LocalEvidencePolicy {
+            from_daa: cut,
+            concurrent_cases: 1,
+            openings_per_case: 1,
+            parameter_pieces_per_case: 1,
+            parallel_openings: 1,
+        }),
+        supplier_attribution: Some(AttributionPolicy {
+            from_daa: cut,
+            inclusion_delay_daa: 1,
+            protected_pair_mass: 1,
+            relay_sompi_per_kg: 1,
+        }),
         model_governance: None,
     }
 }
@@ -285,29 +334,46 @@ fn zero_schedule_lead_preserves_separate_signed_slots() {
     params.palw_t12_initial_recovery_v1 = params.palw_current_protocol_v1;
     params.palw_tb1_common_roles_v1 = params.palw_current_protocol_v1;
     params.palw_bmr1_policy = Some(crate::palw_bmr1_consent::Policy {
-        from_daa: cut, panel_principal: 1, registrant_principal: 1, miner_cap: 1,
-        max_review_daa: 1, unwind_units: 2, service_period_daa: 1,
+        from_daa: cut,
+        panel_principal: 1,
+        registrant_principal: 1,
+        miner_cap: 1,
+        max_review_daa: 1,
+        unwind_units: 2,
+        service_period_daa: 1,
     });
     let policy = SchedulePolicy {
-        history_blocks: 2, history_bytes_per_block: 8192,
-            rate_clock: crate::palw_unified_carrier_and_eligibility_v1::schedule::NativeRateClockPolicy::SelectedParentTimestampV1 { origin_ms: 0 },
-        activation_daa: cut, generation: 1, purpose_domain: crate::Hash64::from_u64_word(18),
+        history_blocks: 2,
+        history_bytes_per_block: 8192,
+        rate_clock: crate::palw_unified_carrier_and_eligibility_v1::schedule::NativeRateClockPolicy::SelectedParentTimestampV1 {
+            origin_ms: 0,
+        },
+        activation_daa: cut,
+        generation: 1,
+        purpose_domain: crate::Hash64::from_u64_word(18),
         allocation_policy: crate::palw_unified_carrier_and_eligibility_v1::schedule::allocation::rank_pair_policy_id(),
-        plan_anchor: crate::Hash64::from_u64_word(19), max_plan_entries: 8,
-        schedule_partition: crate::palw_tb1::stage_capacity::Resources([1, 1, 1, 1, 1, 1_048_576]), credit_lifetime_daa: 10,
-        permit_lifetime_slots: 2, publication_lead_slots: 0, exec_slot_mask: 0x5555_5555_5555_5555, max_schedule_slots: 3,
-        max_reservation_changes: 1, carrier_network: [1; 32], flow_cap: crate::palw_claim_admission_difficulty_v1::Cad1FlowVectorV1::from_array([100_000; 10]),
-            carrier_meter: crate::palw_unified_carrier_and_eligibility_v1::schedule::meter::CarrierMeter::fixture(),
+        plan_anchor: crate::Hash64::from_u64_word(19),
+        max_plan_entries: 8,
+        schedule_partition: crate::palw_tb1::stage_capacity::Resources([1, 1, 1, 1, 1, 1_048_576]),
+        credit_lifetime_daa: 10,
+        permit_lifetime_slots: 2,
+        publication_lead_slots: 0,
+        exec_slot_mask: 0x5555_5555_5555_5555,
+        max_schedule_slots: 3,
+        max_reservation_changes: 1,
+        carrier_network: [1; 32],
+        flow_cap: crate::palw_claim_admission_difficulty_v1::Cad1FlowVectorV1::from_array([100_000; 10]),
+        carrier_meter: crate::palw_unified_carrier_and_eligibility_v1::schedule::meter::CarrierMeter::fixture(),
     };
     // Native parent clock 20 exposes protected slot 19. Its next child
     // opens both protected 21 and EXEC 22, allowing the previous anchor's
     // slot 20 to be signed and merged while Court/control keeps progressing.
     assert_eq!(policy.control_slot(20_000), Some(19));
     assert_eq!(policy.next_control_timestamp(19), Some(22_000));
-    assert_eq!(policy.signing_rounds(0,20_000,22_000,Some(19)), Some(vec![20]));
-    assert_eq!(policy.signing_rounds(0,20_000,22_000,Some(20)), Some(vec![]));
-    assert_eq!(policy.signing_rounds(0,20_000,24_000,Some(19)), Some(vec![]));
-    assert!(!SchedulePolicy {permit_lifetime_slots:1,..policy}.calendar_can_progress());
+    assert_eq!(policy.signing_rounds(0, 20_000, 22_000, Some(19)), Some(vec![20]));
+    assert_eq!(policy.signing_rounds(0, 20_000, 22_000, Some(20)), Some(vec![]));
+    assert_eq!(policy.signing_rounds(0, 20_000, 24_000, Some(19)), Some(vec![]));
+    assert!(!SchedulePolicy { permit_lifetime_slots: 1, ..policy }.calendar_can_progress());
     check_schedule_plan_window_and_stock(policy);
     check_reservation_opening(policy);
     params.palw_exec_schedule = Some(policy);
@@ -357,9 +423,20 @@ fn check_reservation_opening(policy: crate::palw_unified_carrier_and_eligibility
     use crate::palw_state_v2::exec_carrier::control::ReserveOpening;
     use crate::palw_unified_carrier_and_eligibility_v1::schedule::{ExecPurpose, ScheduleFreeze};
     let id = crate::Hash64::from_u64_word;
-    let freeze = ScheduleFreeze { network: id(51), carrier_network: policy.carrier_network, policy_generation: policy.generation,
-        generation: 1, round: 2, roster: id(52), purpose_domain: policy.purpose_domain, credit_set: id(0), reservation: id(53),
-        allocation_policy: policy.allocation_policy, first_slot: 101, end_slot_exclusive: 103 };
+    let freeze = ScheduleFreeze {
+        network: id(51),
+        carrier_network: policy.carrier_network,
+        policy_generation: policy.generation,
+        generation: 1,
+        round: 2,
+        roster: id(52),
+        purpose_domain: policy.purpose_domain,
+        credit_set: id(0),
+        reservation: id(53),
+        allocation_policy: policy.allocation_policy,
+        first_slot: 101,
+        end_slot_exclusive: 103,
+    };
     let opening = ReserveOpening::new(freeze.clone(), [(id(54), ExecPurpose::Slice)].into_iter().collect());
     let packet = opening.payload().unwrap();
     assert_eq!(ReserveOpening::decode(&packet, &policy).unwrap(), opening);
@@ -385,12 +462,27 @@ fn check_schedule_plan_window_and_stock(base: crate::palw_unified_carrier_and_el
     let mass = NativeCarriageMassParamsV22::from_consensus_params(&palw_t12_shipped_params());
     let mut phases = TESTNET12_INITIAL_POLICY.phases[0];
     phases[5] = phases[7]; // SCHEDULE carries three full freeze signatures in this phase.
-    let policy = SchedulePolicy { history_blocks: 125, history_bytes_per_block: 21 * 1024, schedule_partition: Resources([80_000, 220_000, 16_384, 120 << 20, 3 << 20, 4 << 20]), ..base };
+    let policy = SchedulePolicy {
+        history_blocks: 125,
+        history_bytes_per_block: 21 * 1024,
+        schedule_partition: Resources([80_000, 220_000, 16_384, 120 << 20, 3 << 20, 4 << 20]),
+        ..base
+    };
     let plan = SchedulePlanBody {
-        network: id(1), carrier_network: base.carrier_network, policy_generation: base.generation,
-        suite: id(2), generation: 1, round: 3, assignment: id(4), cohort_authority: id(5), roster: id(6),
-        reservation_intent: id(7), cuts: [10, 60, 80, 100, 120, 127, 135], channel_keys: std::array::from_fn(|i| [i as u8 + 1; 2592]),
-        evidence_until_exclusive_daa: base.activation_daa + 100, phases,
+        network: id(1),
+        carrier_network: base.carrier_network,
+        policy_generation: base.generation,
+        suite: id(2),
+        generation: 1,
+        round: 3,
+        assignment: id(4),
+        cohort_authority: id(5),
+        roster: id(6),
+        reservation_intent: id(7),
+        cuts: [10, 60, 80, 100, 120, 127, 135],
+        channel_keys: std::array::from_fn(|i| [i as u8 + 1; 2592]),
+        evidence_until_exclusive_daa: base.activation_daa + 100,
+        phases,
         limits: ScheduleLimits { max_span: 140, max_entries: 512, max_ready: 16, max_release_message: 500, max_matrix_cells: 80 },
     };
     assert!(plan.check_candidate(&policy, 1, &mass).is_ok());
@@ -433,16 +525,19 @@ fn initial_tb1_recovery_has_its_own_advertised_boundary() {
     assert!(scheduled.validate_palw_current_protocol_v1().is_err());
     scheduled.palw_tb1_common_roles_v1 = Some(ForkActivation::new(cut));
     scheduled.palw_current_protocol_v1 = Some(ForkActivation::new(cut));
-    scheduled.palw_t12_model_governance = Some(crate::palw_tb1::mad2_profile::test_profile(
-        cut, scheduled.palw_full_protocol_v1_fence().unwrap().daa_score(),
-    ));
+    scheduled.palw_t12_model_governance =
+        Some(crate::palw_tb1::mad2_profile::test_profile(cut, scheduled.palw_full_protocol_v1_fence().unwrap().daa_score()));
     assert!(!scheduled.palw_tb1_common_roles_active_at(cut - 1));
     assert!(scheduled.palw_tb1_common_roles_active_at(cut));
     assert!(scheduled.validate_palw_current_protocol_v1().is_err());
     use crate::palw_tb1::stage_capacity::{Policy, Resources};
     const TEST_POLICY: Policy = Policy {
-        partition: Resources([200_000, 200_000, 32, 32, 32, 2_000_000]), phases: [[Resources([1, 1, 1, 1, 1, 606_539]); 9]; 3],
-        max_open_assignments: 2, short_freeze: true, authenticated_handover: true, original_window: false,
+        partition: Resources([200_000, 200_000, 32, 32, 32, 2_000_000]),
+        phases: [[Resources([1, 1, 1, 1, 1, 606_539]); 9]; 3],
+        max_open_assignments: 2,
+        short_freeze: true,
+        authenticated_handover: true,
+        original_window: false,
     };
     for purpose in 0..3 {
         let mut policy = TEST_POLICY;
@@ -474,8 +569,10 @@ fn initial_tb1_recovery_has_its_own_advertised_boundary() {
     scheduled.palw_tb1_common_capacity = Some((base, &TEST_POLICY));
     assert!(scheduled.validate_palw_current_protocol_v1().is_err());
     use crate::palw_tb1::stage_capacity::TESTNET12_INITIAL_POLICY;
-    assert_eq!(TESTNET12_INITIAL_POLICY.id().to_string(),
-        "c1667795e9b7244945c5b42ec80a86d42800b05a661d6b19572bd44939609774a78cd8399158210039bb7891fefef4c32dbc4bc8a3a8ebf31236b84b0501b830");
+    assert_eq!(
+        TESTNET12_INITIAL_POLICY.id().to_string(),
+        "c1667795e9b7244945c5b42ec80a86d42800b05a661d6b19572bd44939609774a78cd8399158210039bb7891fefef4c32dbc4bc8a3a8ebf31236b84b0501b830"
+    );
     scheduled.palw_tb1_common_capacity = Some((base, &TESTNET12_INITIAL_POLICY));
     assert!(crate::palw_tb1::common_rebootstrap::authorized_ruleset(&scheduled).is_some());
     let mut other = scheduled.clone();
@@ -519,9 +616,13 @@ fn mainnet_paid_profile_uses_its_own_capacity_target_and_committee() {
 }
 
 fn check_paid_mainnet_genesis(original_window: bool) {
-    use crate::{Hash, Hash64, palw_tb1::{mad2_profile::test_profile, paid_profile::PaidTb1Profile, panel_policy, stage_capacity}};
+    use crate::{
+        Hash, Hash64,
+        palw_tb1::{mad2_profile::test_profile, paid_profile::PaidTb1Profile, panel_policy, stage_capacity},
+    };
     let cut = 100;
-    let governance = crate::palw_tb1::mad2_profile::ModelGovernanceProfile { pause_sompi: 7, resume_sompi: 9, ..test_profile(cut, cut) };
+    let governance =
+        crate::palw_tb1::mad2_profile::ModelGovernanceProfile { pause_sompi: 7, resume_sompi: 9, ..test_profile(cut, cut) };
     let mut params = super::MAINNET_PARAMS;
     params.palw_current_protocol_v1 = Some(ForkActivation::new(cut));
     params.palw_full_protocol_v1 = params.palw_current_protocol_v1;
@@ -540,10 +641,23 @@ fn check_paid_mainnet_genesis(original_window: bool) {
     let mut target = [0; 33];
     target[1] = 127;
     let card = PaidTb1Profile {
-        predecessor_plan: Hash64::from_u64_word(55), predecessor_params: Hash::from_u64_word(56), stage_capacity: stage,
-        activation_daa: cut, difficulty: Hash64::from_u64_word(33), target, court: court_clock(cut),
-        bmr1: crate::palw_bmr1_consent::Policy { from_daa: cut, panel_principal: 1, registrant_principal: 1, miner_cap: 1,
-            max_review_daa: governance.max_retirement_review_daa, unwind_units: 2, service_period_daa: 1 }, panel,
+        predecessor_plan: Hash64::from_u64_word(55),
+        predecessor_params: Hash::from_u64_word(56),
+        stage_capacity: stage,
+        activation_daa: cut,
+        difficulty: Hash64::from_u64_word(33),
+        target,
+        court: court_clock(cut),
+        bmr1: crate::palw_bmr1_consent::Policy {
+            from_daa: cut,
+            panel_principal: 1,
+            registrant_principal: 1,
+            miner_cap: 1,
+            max_review_daa: governance.max_retirement_review_daa,
+            unwind_units: 2,
+            service_period_daa: 1,
+        },
+        panel,
     };
     let mut payload = params.genesis.coinbase_payload.to_vec();
     payload.extend(card.genesis_trailer().unwrap());

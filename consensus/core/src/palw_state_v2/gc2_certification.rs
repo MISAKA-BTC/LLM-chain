@@ -2,10 +2,8 @@
 //! global security index separately consumes authenticated certificates
 //! from bounded gossip or history with their original execution context.
 use super::{
-    PalwBlockContextV2, PalwChainStateV2, PalwDeltaEntryV2, PalwStateV2Error, TransitionBuilder,
-    gc2_protocol_profile,
-    gc2_original_receipt::read_opening,
-    qf1_terminal_court::TABLE,
+    PalwBlockContextV2, PalwChainStateV2, PalwDeltaEntryV2, PalwStateV2Error, TransitionBuilder, gc2_original_receipt::read_opening,
+    gc2_protocol_profile, qf1_terminal_court::TABLE,
 };
 use crate::{
     Hash64,
@@ -73,8 +71,7 @@ impl StoredReceipt {
             384 => Ok(Self::Legacy(borsh::from_slice(raw)?)),
             DATED_CERTIFICATE_BYTES => {
                 let point: DatedReceipt = borsh::from_slice(raw)?;
-                if !matches!(point.version, TRACE_RETENTION_VERSION | MINIMAL_RECEIPT_VERSION)
-                    || point.accepted == Hash64::default() {
+                if !matches!(point.version, TRACE_RETENTION_VERSION | MINIMAL_RECEIPT_VERSION) || point.accepted == Hash64::default() {
                     return Err(invalid());
                 }
                 Ok(Self::Dated(point))
@@ -91,21 +88,25 @@ impl StoredReceipt {
     }
 }
 
-pub(super) fn trace_contract_source(route: &PalwKernelRouteStateV1, claim: Hash64)
-    -> io::Result<Option<super::gc2_original_receipt::OriginalSource>>
-{
-    use crate::palw_gc2::registration::TRACE_RETENTION_VERSION;
+pub(super) fn trace_contract_source(
+    route: &PalwKernelRouteStateV1,
+    claim: Hash64,
+) -> io::Result<Option<super::gc2_original_receipt::OriginalSource>> {
     use super::gc2_original_receipt::{SOURCE_PREFIX, read_source};
+    use crate::palw_gc2::registration::TRACE_RETENTION_VERSION;
     // Existing contracts need no new authorization reads or signature checks.
     let Some(raw) = route.aux.get(&(TABLE, key(SOURCE_PREFIX, claim))) else { return Ok(None) };
     let (version, _) = raw.split_first_chunk::<2>().ok_or_else(invalid)?;
-    if u16::from_le_bytes(*version) != TRACE_RETENTION_VERSION { return Ok(None); }
+    if u16::from_le_bytes(*version) != TRACE_RETENTION_VERSION {
+        return Ok(None);
+    }
     read_source(route, claim)
 }
 
-pub(super) fn work_with_point(route: &PalwKernelRouteStateV1, work: Hash64)
-    -> io::Result<Option<(SelectedCertificationReceipt, Option<AcceptedPoint>)>>
-{
+pub(super) fn work_with_point(
+    route: &PalwKernelRouteStateV1,
+    work: Hash64,
+) -> io::Result<Option<(SelectedCertificationReceipt, Option<AcceptedPoint>)>> {
     let Some(raw) = route.aux.get(&(TABLE, key(WORK, work))) else { return Ok(None) };
     let stored = StoredReceipt::decode(raw)?;
     if let StoredReceipt::Dated(row) = &stored {
@@ -122,11 +123,17 @@ pub(super) fn work_with_point(route: &PalwKernelRouteStateV1, work: Hash64)
     let weight = work_weight(&opening.work.ticket_target, &opening.subject.ticket).map_err(|_| invalid())?.to_le_bytes();
     let (receipt, point) = match stored {
         StoredReceipt::Legacy(receipt) => (receipt, None),
-        StoredReceipt::Dated(r) => (SelectedCertificationReceipt{
-            original: r.original, attempt: r.attempt, selection: r.selection,
-            certificate: opening.subject.certificate_id(r.selection).map_err(|_| invalid())?,
-            execution_anchor: opening.work.execution_anchor, weight_le: weight,
-        }, Some((r.accepted, r.daa))),
+        StoredReceipt::Dated(r) => (
+            SelectedCertificationReceipt {
+                original: r.original,
+                attempt: r.attempt,
+                selection: r.selection,
+                certificate: opening.subject.certificate_id(r.selection).map_err(|_| invalid())?,
+                execution_anchor: opening.work.execution_anchor,
+                weight_le: weight,
+            },
+            Some((r.accepted, r.daa)),
+        ),
     };
     if !profile.matches_work(&opening.work)?
         || opening.subject.work_key != work
@@ -139,8 +146,9 @@ pub(super) fn work_with_point(route: &PalwKernelRouteStateV1, work: Hash64)
         return Err(invalid());
     }
     let source = trace_contract_source(route, receipt.original)?;
-    if source.is_some() != point.is_some() || point.is_some_and(|(_, daa)|
-        source.is_none_or(|s| !(s.open_daa..s.deadline).contains(&daa))) {
+    if source.is_some() != point.is_some()
+        || point.is_some_and(|(_, daa)| source.is_none_or(|s| !(s.open_daa..s.deadline).contains(&daa)))
+    {
         return Err(invalid());
     }
     Ok(Some((receipt, point)))
@@ -171,44 +179,70 @@ pub(super) fn validate_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()
 
 /// Reversible journals carry an immutable pair. Verify this before replay so
 /// a truncated journal cannot install one side of the uniqueness index.
-pub(super) fn delta_receipts(state:&PalwChainStateV2,entries:&[PalwDeltaEntryV2])
-    -> Result<crate::palw_native_resource_v1::NativeRetainedV1<Vec<(Hash64,Hash64)>>,PalwStateV2Error> {
-    use crate::palw_native_resource_v1::{NativeRetainedV1,reserve_native_pending_requests_v1};
-    let bad=||PalwStateV2Error::DeltaMismatch("invalid GC2 selected certificate journal pair");
-    let is_work=|entry:&&PalwDeltaEntryV2| matches!(entry,PalwDeltaEntryV2::KernelRouteRow{table:TABLE,key,..} if key.starts_with(WORK));
-    let n=entries.iter().filter(is_work).count();
-    let attempts=entries.iter().filter(|entry|matches!(entry,PalwDeltaEntryV2::KernelRouteRow{table:TABLE,key,..} if key.starts_with(ATTEMPT))).count();
-    if n!=attempts {return Err(bad());}
-    if n==0 {return Ok(NativeRetainedV1::from_owner_reserved_v1(Vec::new(),None));}
-    let manifest=state.gc2_protocol_manifest().map_err(|_|bad())?.ok_or_else(bad)?;
-    if n>usize::from(manifest.certification.max_certificates_per_block){return Err(bad());}
-    let bytes=n.checked_mul(320).ok_or_else(bad)?;
-    let owner=reserve_native_pending_requests_v1(bytes as u64).map_err(PalwStateV2Error::NativeResource)?;
-    let mut works=Vec::with_capacity(n); let mut indices=Vec::with_capacity(n);
-    for entry in entries {
-        let PalwDeltaEntryV2::KernelRouteRow{table:TABLE,key,old,new}=entry else {continue;};
-        if let Some(raw_work)=key.strip_prefix(WORK){
-            let (None,Some(raw))=(old,new) else{return Err(bad());};
-            let work=Hash64::from_bytes(raw_work.try_into().map_err(|_|bad())?);
-            let stored = StoredReceipt::decode(raw).map_err(|_|bad())?;
-            let (original, attempt) = stored.owners();
-            works.push((work, attempt, original));
-        } else if let Some(raw_attempt)=key.strip_prefix(ATTEMPT){
-            let (None,Some(raw))=(old,new) else{return Err(bad());};
-            let attempt=Hash64::from_bytes(raw_attempt.try_into().map_err(|_|bad())?);
-            let work:Hash64=borsh::from_slice(raw).map_err(|_|bad())?;
-            indices.push((work,attempt));
-        }
-    }
-    works.sort_unstable();indices.sort_unstable();
-    if works.windows(2).any(|w|w[0].0==w[1].0) || !works.iter().map(|&(work,attempt,_)|(work,attempt)).eq(indices.iter().copied()){
+pub(super) fn delta_receipts(
+    state: &PalwChainStateV2,
+    entries: &[PalwDeltaEntryV2],
+) -> Result<crate::palw_native_resource_v1::NativeRetainedV1<Vec<(Hash64, Hash64)>>, PalwStateV2Error> {
+    use crate::palw_native_resource_v1::{NativeRetainedV1, reserve_native_pending_requests_v1};
+    let bad = || PalwStateV2Error::DeltaMismatch("invalid GC2 selected certificate journal pair");
+    let is_work =
+        |entry: &&PalwDeltaEntryV2| matches!(entry,PalwDeltaEntryV2::KernelRouteRow{table:TABLE,key,..} if key.starts_with(WORK));
+    let n = entries.iter().filter(is_work).count();
+    let attempts = entries
+        .iter()
+        .filter(|entry| matches!(entry,PalwDeltaEntryV2::KernelRouteRow{table:TABLE,key,..} if key.starts_with(ATTEMPT)))
+        .count();
+    if n != attempts {
         return Err(bad());
     }
-    indices.sort_unstable_by_key(|(_,attempt)|*attempt);
-    if indices.windows(2).any(|rows|rows[0].1==rows[1].1) {return Err(bad());}
+    if n == 0 {
+        return Ok(NativeRetainedV1::from_owner_reserved_v1(Vec::new(), None));
+    }
+    let manifest = state.gc2_protocol_manifest().map_err(|_| bad())?.ok_or_else(bad)?;
+    if n > usize::from(manifest.certification.max_certificates_per_block) {
+        return Err(bad());
+    }
+    let bytes = n.checked_mul(320).ok_or_else(bad)?;
+    let owner = reserve_native_pending_requests_v1(bytes as u64).map_err(PalwStateV2Error::NativeResource)?;
+    let mut works = Vec::with_capacity(n);
+    let mut indices = Vec::with_capacity(n);
+    for entry in entries {
+        let PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key, old, new } = entry else {
+            continue;
+        };
+        if let Some(raw_work) = key.strip_prefix(WORK) {
+            let (None, Some(raw)) = (old, new) else {
+                return Err(bad());
+            };
+            let work = Hash64::from_bytes(raw_work.try_into().map_err(|_| bad())?);
+            let stored = StoredReceipt::decode(raw).map_err(|_| bad())?;
+            let (original, attempt) = stored.owners();
+            works.push((work, attempt, original));
+        } else if let Some(raw_attempt) = key.strip_prefix(ATTEMPT) {
+            let (None, Some(raw)) = (old, new) else {
+                return Err(bad());
+            };
+            let attempt = Hash64::from_bytes(raw_attempt.try_into().map_err(|_| bad())?);
+            let work: Hash64 = borsh::from_slice(raw).map_err(|_| bad())?;
+            indices.push((work, attempt));
+        }
+    }
+    works.sort_unstable();
+    indices.sort_unstable();
+    if works.windows(2).any(|w| w[0].0 == w[1].0)
+        || !works.iter().map(|&(work, attempt, _)| (work, attempt)).eq(indices.iter().copied())
+    {
+        return Err(bad());
+    }
+    indices.sort_unstable_by_key(|(_, attempt)| *attempt);
+    if indices.windows(2).any(|rows| rows[0].1 == rows[1].1) {
+        return Err(bad());
+    }
     // Reuse the second vector's accounted storage for the replay dispatch.
-    for (pair,(work,_,original)) in indices.iter_mut().zip(works) { *pair=(work,original); }
-    Ok(NativeRetainedV1::from_owner_reserved_v1(indices,owner))
+    for (pair, (work, _, original)) in indices.iter_mut().zip(works) {
+        *pair = (work, original);
+    }
+    Ok(NativeRetainedV1::from_owner_reserved_v1(indices, owner))
 }
 
 pub(super) fn verify_replay_parent(state: &PalwChainStateV2, original: Hash64) -> Result<(), PalwStateV2Error> {
@@ -227,15 +261,22 @@ pub(super) fn verify_replay_parent(state: &PalwChainStateV2, original: Hash64) -
     Ok(())
 }
 
-pub(super) fn verify_replayed_receipt(state: &PalwChainStateV2, work: Hash64, point: PalwBlockContextV2) -> Result<(), PalwStateV2Error> {
+pub(super) fn verify_replayed_receipt(
+    state: &PalwChainStateV2,
+    work: Hash64,
+    point: PalwBlockContextV2,
+) -> Result<(), PalwStateV2Error> {
     let invalid = || PalwStateV2Error::DeltaMismatch("GC2 selected certification violates branch state");
     let route = state.kernel_route.as_ref().ok_or_else(invalid)?;
     let (receipt, first) = work_with_point(route, work).map_err(|_| invalid())?.ok_or_else(invalid)?;
-    if first.is_some_and(|at| at != (point.block, point.daa_score)) { return Err(invalid()); }
+    if first.is_some_and(|at| at != (point.block, point.daa_score)) {
+        return Err(invalid());
+    }
     super::court6h::check_replayed_certification(state, receipt.original).map_err(|_| invalid())?;
     let daa = point.daa_score;
     let profile = gc2_protocol_profile::read(route).map_err(|_| invalid())?.ok_or_else(invalid)?;
-    if daa < profile.manifest.activation_daa || state.qf1_has_valid_refutation(receipt.original)
+    if daa < profile.manifest.activation_daa
+        || state.qf1_has_valid_refutation(receipt.original)
         || state.gc2_consensus_fault_receipt(profile.id().map_err(|_| invalid())?).map_err(|_| invalid())?.is_some()
     {
         return Err(invalid());
@@ -263,7 +304,9 @@ impl PalwChainStateV2 {
         use crate::palw_gc2::registration::trace_retention_policy;
         // New minimal contracts retain material under their authenticated public
         // window and unresolved duties, never the earlier P2 certificate clock.
-        if self.fast_final_contract_exists(claim)? { return Ok(None); }
+        if self.fast_final_contract_exists(claim)? {
+            return Ok(None);
+        }
         let Some(route) = self.kernel_route.as_ref() else { return Ok(None) };
         let Some(source) = trace_contract_source(route, claim)? else { return Ok(None) };
         let policy = trace_retention_policy(source.work.protocol_profile, source.open_daa).ok_or_else(invalid)?;
@@ -273,31 +316,42 @@ impl PalwChainStateV2 {
                     return Err(invalid());
                 }
                 at.ok_or_else(invalid)
-            }).transpose()?;
+            })
+            .transpose()?;
         let until = certified.map(|(_, daa)| policy.until_exclusive(daa).ok_or_else(invalid)).transpose()?;
         // Absence before the original Gate C deadline is pending. After expiry
         // the existing Court, responsible lot, outstanding award and supply
         // readers still decide whether the material can actually be released.
         let holds = now < until.unwrap_or(source.deadline);
         Ok(Some(Gc2TraceRetention {
-            registration_version: source.version, activation_daa: policy.from_daa,
-            width_daa: policy.width_daa, certified_block: certified.map(|p| p.0),
-            certified_daa: certified.map(|p| p.1), until_exclusive_daa: until,
-            original_deadline_exclusive_daa: source.deadline, clock_holds: holds,
+            registration_version: source.version,
+            activation_daa: policy.from_daa,
+            width_daa: policy.width_daa,
+            certified_block: certified.map(|p| p.0),
+            certified_daa: certified.map(|p| p.1),
+            until_exclusive_daa: until,
+            original_deadline_exclusive_daa: source.deadline,
+            clock_holds: holds,
         }))
     }
 
     /// A bounded lower bound on protected work for deterministic coinbase
     /// admission. Missing rows can only delay a release. Never consult the
     /// local certificate archive while validating a historical transaction.
-    pub fn market_selected_weights_v1(&self, profile: crate::palw_gc2::profile::Gc2Profile)
-        -> io::Result<Option<std::collections::BTreeMap<Hash64, kaspa_math::Uint512>>> {
+    pub fn market_selected_weights_v1(
+        &self,
+        profile: crate::palw_gc2::profile::Gc2Profile,
+    ) -> io::Result<Option<std::collections::BTreeMap<Hash64, kaspa_math::Uint512>>> {
         use kaspa_math::Uint512;
         self.check_gc2_protocol_profile(Some(profile))?;
-        if self.gc2_consensus_fault_receipt(profile.id())?.is_some() { return Ok(None); }
+        if self.gc2_consensus_fault_receipt(profile.id())?.is_some() {
+            return Ok(None);
+        }
         let Some(route) = &self.kernel_route else { return Ok(None) };
         let mut weights = std::collections::BTreeMap::new();
-        let rows = route.aux.range((TABLE, WORK.to_vec())..)
+        let rows = route
+            .aux
+            .range((TABLE, WORK.to_vec())..)
             .take_while(|((table, row), _)| *table == TABLE && row.starts_with(WORK))
             .take(profile.manifest().history.max_parent_reads as usize);
         for ((_, key), _) in rows {
@@ -307,10 +361,14 @@ impl PalwChainStateV2 {
                 continue;
             }
             let weight = Uint512::from_le_bytes(receipt.weight_le);
-            if weight == Uint512::ZERO { continue; }
+            if weight == Uint512::ZERO {
+                continue;
+            }
             let total = weights.entry(receipt.execution_anchor).or_insert(Uint512::ZERO);
             let (sum, overflow) = total.overflowing_add(weight);
-            if overflow { return Err(invalid()); }
+            if overflow {
+                return Err(invalid());
+            }
             *total = sum;
         }
         Ok(Some(weights))
@@ -331,7 +389,8 @@ pub(super) fn fold(
     point: PalwBlockContextV2,
     accepted: &VerifiedSelectedReceipt,
 ) -> Result<(), PalwStateV2Error> {
-    let mismatch = || PalwStateV2Error::DeltaMismatch("GC2 selected certificate disagrees with selected Original, profile or transition");
+    let mismatch =
+        || PalwStateV2Error::DeltaMismatch("GC2 selected certificate disagrees with selected Original, profile or transition");
     let (selected_parent, accepted_daa) = accepted.transition();
     let original = accepted.original();
     let certificate = accepted.certificate();
@@ -384,8 +443,14 @@ pub(super) fn fold(
     if source.version == crate::palw_gc2::registration::TRACE_RETENTION_VERSION {
         // Only the first verified threshold certificate writes this clock. The
         // duplicate path above preserves it across other valid signer subsets.
-        let dated = DatedReceipt { version: source.version, original, attempt: receipt.attempt,
-            selection: receipt.selection, accepted: point.block, daa: point.daa_score };
+        let dated = DatedReceipt {
+            version: source.version,
+            original,
+            attempt: receipt.attempt,
+            selection: receipt.selection,
+            accepted: point.block,
+            daa: point.daa_score,
+        };
         builder.write_kernel_row_encoded_v1(TABLE, &key(WORK, work), Some(&dated))?;
     } else {
         builder.write_kernel_row_encoded_v1(TABLE, &key(WORK, work), Some(&receipt))?;
@@ -399,18 +464,20 @@ mod tests {
     use crate::{
         config::params::palw_t12_shipped_params,
         palw_gc2::{attestation::tests::verified_selected_receipt_from_original, profile::fixture_profile},
-        palw_state_v2::gc2_dealer_reader::{DealerProfile, PROFILE_KEY},
         palw_kernel_route_v1::palw_kernel_route_policy_v1,
         palw_mode_v2::PalwConsensusMode,
-        palw_state_v2::{PalwStateDeltaV2, PalwTransitionExtrasV1, apply_delta_v2, gc2_original_receipt::OriginalOpening, revert_delta_v2},
+        palw_state_v2::gc2_dealer_reader::{DealerProfile, PROFILE_KEY},
+        palw_state_v2::{
+            PalwStateDeltaV2, PalwTransitionExtrasV1, apply_delta_v2, gc2_original_receipt::OriginalOpening, revert_delta_v2,
+        },
     };
 
     #[test]
     fn compact_trace_clock_has_exact_wire_extent_and_keeps_original_owners() {
-        use crate::palw_gc2::registration::{TRACE_RETENTION_VERSION, DATED_CERTIFICATE_BYTES};
+        use crate::palw_gc2::registration::{DATED_CERTIFICATE_BYTES, TRACE_RETENTION_VERSION};
         let h = Hash64::from_u64_word;
-        let dated = DatedReceipt { version: TRACE_RETENTION_VERSION, original: h(1), attempt: h(2),
-            selection: h(3), accepted: h(4), daa: 98 };
+        let dated =
+            DatedReceipt { version: TRACE_RETENTION_VERSION, original: h(1), attempt: h(2), selection: h(3), accepted: h(4), daa: 98 };
         let raw = borsh::to_vec(&dated).unwrap();
         assert_eq!(raw.len(), DATED_CERTIFICATE_BYTES);
         assert!(DATED_CERTIFICATE_BYTES < 384);
@@ -436,122 +503,191 @@ mod tests {
     }
 
     fn publication_reorg(bootstrap: Hash64, dated: bool) {
-        use crate::palw_gc2::{certificate::CertificateEnvelope,
-            credit::observed::ObservedCreditIndex,header::{PinnedGc2Header,SecurityParentFold,finalize_template,select_certified_head},
-            order::effective_acceptance_order,profile::fixture_profile_p2};
-        use crate::{acceptance_data::{AcceptedTxEntry,MergesetBlockAcceptanceData},header::{Header,GC2_HEADER_VERSION}};
-        let h=Hash64::from_u64_word;
-        let p=fixture_profile_p2(bootstrap);
-        let order=effective_acceptance_order(p,bootstrap,&[bootstrap],|_|Ok::<_,()>(None),|_,_|Ok(Some(false))).unwrap();
-        let acceptance=[MergesetBlockAcceptanceData{block_hash:bootstrap,accepted_transactions:vec![
-            AcceptedTxEntry{transaction_id:h(43),index_within_block:0},
-        ]}];
-        let fold_source=SecurityParentFold{order:&order,parent_palw_commitment:h(8),utxo_commitment:h(12),acceptance:&acceptance};
-        let mut header=Header::new_finalized(GC2_HEADER_VERSION,vec![vec![bootstrap]].try_into().unwrap(),
-            h(10),h(11),h(12),100,0x207fffff,3,crate::palw_heartbeat_v1::PALW_HEARTBEAT_ALGO_ID,20,0u64.into(),20,h(13)).with_palw_state_root(h(8));
-        finalize_template(p,&mut header,&fold_source).unwrap();
-        let link=PinnedGc2Header::read(p,&header,header.hash).unwrap().bind_accepted_fold(&fold_source).unwrap();
-        let read=|id|Ok::<_,()>((id==link.block()).then_some(link));
-        let (mut parent,source,opening)=selected_opening(p,link.block(),link.effective_order());
-        let claim=source.subject.original_id;
-        let original_key=[super::super::gc2_original_receipt::PREFIX,claim.as_byte_slice()].concat();
-        parent.kernel_route.as_mut().unwrap().aux.insert((TABLE,original_key),borsh::to_vec(&opening).unwrap());
-        let params=palw_t12_shipped_params();
-        let PalwConsensusMode::ConsensusV2(bundle)=&params.palw_consensus_mode else{panic!("expected consensus v2")};
-        let point=PalwBlockContextV2{block:h(900),daa_score:110,blue_score:110,subsidy:0};
-        let mut observed=ObservedCreditIndex::new(p).unwrap();
-        assert_eq!(select_certified_head(p,observed.checked_index().unwrap(),read).unwrap().anchor,bootstrap);
-        super::super::gc2_panel_v2::signed_fixture::selected(&parent,&bundle.state,&source,opening.g14_approval,point,
-          |booked,child,delta,_,assignment,saved|{
-            let parent_id=booked.last_point().unwrap().block;
-            for (i,raw) in saved.iter().enumerate(){
-                let wire=CertificateEnvelope::read(p,raw).unwrap();
-                assert!(wire.selected_publication_v1(p,assignment,parent_id,122).is_err());
-                let (selected,panel,archived)=wire.selected_publication_v1(p,assignment,parent_id,110).unwrap();
-                assert!(panel.is_some());assert_eq!(archived.bytes(),raw.as_slice());
-                assert_eq!(selected.certificate().certificate_id(),archived.certificate().certificate_id());
-                assert_eq!(observed.observe(&archived).unwrap(),i==0);
-            }
-            assert_eq!(apply_delta_v2(booked,delta,&bundle.state).unwrap().state_root(),child.state_root());
-            let work=source.subject.work_key;
-            let receipt=child.gc2_selected_certification_receipt(work).unwrap().unwrap();
-            if dated {
-                let waiting = booked.gc2_trace_retention(claim, 109).unwrap().unwrap();
-                assert!(waiting.clock_holds && waiting.certified_block.is_none());
-                let window = child.gc2_trace_retention(claim, 121).unwrap().unwrap();
-                assert_eq!((window.certified_block, window.certified_daa), (Some(point.block), Some(110)));
-                assert_eq!(window.until_exclusive_daa, Some(122));
-                assert!(window.clock_holds);
-                assert!(!child.gc2_trace_retention(claim, 122).unwrap().unwrap().clock_holds);
-                let later = PalwBlockContextV2 { block: h(901), daa_score: 111, blue_score: 111, subsidy: 0 };
-                let (repeat, votes, _) = CertificateEnvelope::read(p, &saved[0]).unwrap()
-                    .selected_publication_v1(p, assignment, point.block, later.daa_score).unwrap();
-                let extras = PalwTransitionExtrasV1::default();
-                let mut replay = TransitionBuilder::new(child, &bundle.state, false, false, false, false, &extras);
-                fold(&mut replay, child, later, &repeat).unwrap();
-                super::super::gc2_panel_v2::fold_evidence(&mut replay, child, later, &repeat, votes.as_ref()).unwrap();
-                assert!(replay.entries.is_empty());
-                assert_eq!(replay.state.gc2_trace_retention(claim, 121).unwrap(), Some(window));
-                let raw = borsh::to_vec(child.kernel_route.as_ref().unwrap()).unwrap();
-                let mut reopened: PalwKernelRouteStateV1 = borsh::from_slice(&raw).unwrap();
-                validate_snapshot(&reopened).unwrap();
-                super::super::gc2_panel_v2::validate_snapshot(&reopened).unwrap();
-                let row = reopened.aux.get_mut(&(TABLE, key(WORK, work))).unwrap();
-                let mut changed: DatedReceipt = borsh::from_slice(row).unwrap();
-                changed.daa += 1;
-                *row = borsh::to_vec(&changed).unwrap();
-                assert!(super::super::gc2_panel_v2::validate_snapshot(&reopened).is_err());
-            } else {
-                assert!(child.gc2_trace_retention(claim, 110).unwrap().is_none());
-            }
-            for raw in saved {
-                let wire=CertificateEnvelope::read(p,raw).unwrap();
-                assert!(booked.gc2_c1_carrier_needed_v2(booked.last_point().unwrap().block,&wire).unwrap());
-                assert!(!child.gc2_c1_carrier_needed_v2(child.last_point().unwrap().block,&wire).unwrap());
-            }
-            let index=observed.checked_index().unwrap();
-            let head=select_certified_head(p,index,read).unwrap();
-            assert_eq!(head.anchor,receipt.execution_anchor);
-            assert_eq!(index.own(head.anchor).to_le_bytes(),receipt.weight_le);
-            assert_eq!(index.confirmation_frontier(head.anchor,bootstrap,p.confirmation_work(),p.manifest().confirmation_depth,128,
-                |id|read(id).map(|l|l.map(|l|l.parent()))).unwrap(),bootstrap);
-            let detached=revert_delta_v2(child,delta,&bundle.state).unwrap();
-            assert!(detached.gc2_selected_certification_receipt(work).unwrap().is_none());
-            if dated {
-                assert_eq!(detached.gc2_trace_retention(claim, 110).unwrap().unwrap().certified_daa, None);
-                let restored = apply_delta_v2(&detached, delta, &bundle.state).unwrap();
-                assert_eq!(restored.gc2_trace_retention(claim, 110).unwrap().unwrap().certified_daa, Some(110));
-            }
-            assert_eq!(apply_delta_v2(&detached,delta,&bundle.state).unwrap().state_root(),child.state_root());
-            // Rebuild from saved signed frames after the selected branch is gone.
-            let mut restored=ObservedCreditIndex::new(p).unwrap();
-            for raw in saved.iter().rev(){
-                let wire=CertificateEnvelope::read(p,raw).unwrap();
-                assert!(detached.gc2_c1_carrier_needed_v2(detached.last_point().unwrap().block,&wire).unwrap());
-                restored.observe(&wire.authenticate_observed(p,assignment).unwrap()).unwrap();
-            }
-            assert_eq!(restored.len(),1);
-            assert_eq!(restored.checked_index().unwrap().root().unwrap(),index.root().unwrap());
-            assert_eq!(select_certified_head(p,restored.checked_index().unwrap(),read).unwrap(),head);
-        });
+        use crate::palw_gc2::{
+            certificate::CertificateEnvelope,
+            credit::observed::ObservedCreditIndex,
+            header::{PinnedGc2Header, SecurityParentFold, finalize_template, select_certified_head},
+            order::effective_acceptance_order,
+            profile::fixture_profile_p2,
+        };
+        use crate::{
+            acceptance_data::{AcceptedTxEntry, MergesetBlockAcceptanceData},
+            header::{GC2_HEADER_VERSION, Header},
+        };
+        let h = Hash64::from_u64_word;
+        let p = fixture_profile_p2(bootstrap);
+        let order = effective_acceptance_order(p, bootstrap, &[bootstrap], |_| Ok::<_, ()>(None), |_, _| Ok(Some(false))).unwrap();
+        let acceptance = [MergesetBlockAcceptanceData {
+            block_hash: bootstrap,
+            accepted_transactions: vec![AcceptedTxEntry { transaction_id: h(43), index_within_block: 0 }],
+        }];
+        let fold_source =
+            SecurityParentFold { order: &order, parent_palw_commitment: h(8), utxo_commitment: h(12), acceptance: &acceptance };
+        let mut header = Header::new_finalized(
+            GC2_HEADER_VERSION,
+            vec![vec![bootstrap]].try_into().unwrap(),
+            h(10),
+            h(11),
+            h(12),
+            100,
+            0x207fffff,
+            3,
+            crate::palw_heartbeat_v1::PALW_HEARTBEAT_ALGO_ID,
+            20,
+            0u64.into(),
+            20,
+            h(13),
+        )
+        .with_palw_state_root(h(8));
+        finalize_template(p, &mut header, &fold_source).unwrap();
+        let link = PinnedGc2Header::read(p, &header, header.hash).unwrap().bind_accepted_fold(&fold_source).unwrap();
+        let read = |id| Ok::<_, ()>((id == link.block()).then_some(link));
+        let (mut parent, source, opening) = selected_opening(p, link.block(), link.effective_order());
+        let claim = source.subject.original_id;
+        let original_key = [super::super::gc2_original_receipt::PREFIX, claim.as_byte_slice()].concat();
+        parent.kernel_route.as_mut().unwrap().aux.insert((TABLE, original_key), borsh::to_vec(&opening).unwrap());
+        let params = palw_t12_shipped_params();
+        let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else { panic!("expected consensus v2") };
+        let point = PalwBlockContextV2 { block: h(900), daa_score: 110, blue_score: 110, subsidy: 0 };
+        let mut observed = ObservedCreditIndex::new(p).unwrap();
+        assert_eq!(select_certified_head(p, observed.checked_index().unwrap(), read).unwrap().anchor, bootstrap);
+        super::super::gc2_panel_v2::signed_fixture::selected(
+            &parent,
+            &bundle.state,
+            &source,
+            opening.g14_approval,
+            point,
+            |booked, child, delta, _, assignment, saved| {
+                let parent_id = booked.last_point().unwrap().block;
+                for (i, raw) in saved.iter().enumerate() {
+                    let wire = CertificateEnvelope::read(p, raw).unwrap();
+                    assert!(wire.selected_publication_v1(p, assignment, parent_id, 122).is_err());
+                    let (selected, panel, archived) = wire.selected_publication_v1(p, assignment, parent_id, 110).unwrap();
+                    assert!(panel.is_some());
+                    assert_eq!(archived.bytes(), raw.as_slice());
+                    assert_eq!(selected.certificate().certificate_id(), archived.certificate().certificate_id());
+                    assert_eq!(observed.observe(&archived).unwrap(), i == 0);
+                }
+                assert_eq!(apply_delta_v2(booked, delta, &bundle.state).unwrap().state_root(), child.state_root());
+                let work = source.subject.work_key;
+                let receipt = child.gc2_selected_certification_receipt(work).unwrap().unwrap();
+                if dated {
+                    let waiting = booked.gc2_trace_retention(claim, 109).unwrap().unwrap();
+                    assert!(waiting.clock_holds && waiting.certified_block.is_none());
+                    let window = child.gc2_trace_retention(claim, 121).unwrap().unwrap();
+                    assert_eq!((window.certified_block, window.certified_daa), (Some(point.block), Some(110)));
+                    assert_eq!(window.until_exclusive_daa, Some(122));
+                    assert!(window.clock_holds);
+                    assert!(!child.gc2_trace_retention(claim, 122).unwrap().unwrap().clock_holds);
+                    let later = PalwBlockContextV2 { block: h(901), daa_score: 111, blue_score: 111, subsidy: 0 };
+                    let (repeat, votes, _) = CertificateEnvelope::read(p, &saved[0])
+                        .unwrap()
+                        .selected_publication_v1(p, assignment, point.block, later.daa_score)
+                        .unwrap();
+                    let extras = PalwTransitionExtrasV1::default();
+                    let mut replay = TransitionBuilder::new(child, &bundle.state, false, false, false, false, &extras);
+                    fold(&mut replay, child, later, &repeat).unwrap();
+                    super::super::gc2_panel_v2::fold_evidence(&mut replay, child, later, &repeat, votes.as_ref()).unwrap();
+                    assert!(replay.entries.is_empty());
+                    assert_eq!(replay.state.gc2_trace_retention(claim, 121).unwrap(), Some(window));
+                    let raw = borsh::to_vec(child.kernel_route.as_ref().unwrap()).unwrap();
+                    let mut reopened: PalwKernelRouteStateV1 = borsh::from_slice(&raw).unwrap();
+                    validate_snapshot(&reopened).unwrap();
+                    super::super::gc2_panel_v2::validate_snapshot(&reopened).unwrap();
+                    let row = reopened.aux.get_mut(&(TABLE, key(WORK, work))).unwrap();
+                    let mut changed: DatedReceipt = borsh::from_slice(row).unwrap();
+                    changed.daa += 1;
+                    *row = borsh::to_vec(&changed).unwrap();
+                    assert!(super::super::gc2_panel_v2::validate_snapshot(&reopened).is_err());
+                } else {
+                    assert!(child.gc2_trace_retention(claim, 110).unwrap().is_none());
+                }
+                for raw in saved {
+                    let wire = CertificateEnvelope::read(p, raw).unwrap();
+                    assert!(booked.gc2_c1_carrier_needed_v2(booked.last_point().unwrap().block, &wire).unwrap());
+                    assert!(!child.gc2_c1_carrier_needed_v2(child.last_point().unwrap().block, &wire).unwrap());
+                }
+                let index = observed.checked_index().unwrap();
+                let head = select_certified_head(p, index, read).unwrap();
+                assert_eq!(head.anchor, receipt.execution_anchor);
+                assert_eq!(index.own(head.anchor).to_le_bytes(), receipt.weight_le);
+                assert_eq!(
+                    index
+                        .confirmation_frontier(
+                            head.anchor,
+                            bootstrap,
+                            p.confirmation_work(),
+                            p.manifest().confirmation_depth,
+                            128,
+                            |id| read(id).map(|l| l.map(|l| l.parent()))
+                        )
+                        .unwrap(),
+                    bootstrap
+                );
+                let detached = revert_delta_v2(child, delta, &bundle.state).unwrap();
+                assert!(detached.gc2_selected_certification_receipt(work).unwrap().is_none());
+                if dated {
+                    assert_eq!(detached.gc2_trace_retention(claim, 110).unwrap().unwrap().certified_daa, None);
+                    let restored = apply_delta_v2(&detached, delta, &bundle.state).unwrap();
+                    assert_eq!(restored.gc2_trace_retention(claim, 110).unwrap().unwrap().certified_daa, Some(110));
+                }
+                assert_eq!(apply_delta_v2(&detached, delta, &bundle.state).unwrap().state_root(), child.state_root());
+                // Rebuild from saved signed frames after the selected branch is gone.
+                let mut restored = ObservedCreditIndex::new(p).unwrap();
+                for raw in saved.iter().rev() {
+                    let wire = CertificateEnvelope::read(p, raw).unwrap();
+                    assert!(detached.gc2_c1_carrier_needed_v2(detached.last_point().unwrap().block, &wire).unwrap());
+                    restored.observe(&wire.authenticate_observed(p, assignment).unwrap()).unwrap();
+                }
+                assert_eq!(restored.len(), 1);
+                assert_eq!(restored.checked_index().unwrap().root().unwrap(), index.root().unwrap());
+                assert_eq!(select_certified_head(p, restored.checked_index().unwrap(), read).unwrap(), head);
+            },
+        );
     }
 
-    fn selected_opening(full_profile:crate::palw_gc2::profile::Gc2Profile,anchor:Hash64,order:Hash64)
-        ->(PalwChainStateV2,super::super::gc2_original_receipt::OriginalSource, OriginalOpening) {
+    fn selected_opening(
+        full_profile: crate::palw_gc2::profile::Gc2Profile,
+        anchor: Hash64,
+        order: Hash64,
+    ) -> (PalwChainStateV2, super::super::gc2_original_receipt::OriginalSource, OriginalOpening) {
         let h = Hash64::from_u64_word;
         let parent_block = h(1);
         let mut route = PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(h(41), h(42)), None, Default::default());
-        let claim=if full_profile.manifest().version==2 {
-            super::super::gc2_panel_v2::signed_fixture::install_original(&mut route,full_profile.manifest(),anchor,8,h(81),h(2),50,order)
+        let claim = if full_profile.manifest().version == 2 {
+            super::super::gc2_panel_v2::signed_fixture::install_original(
+                &mut route,
+                full_profile.manifest(),
+                anchor,
+                8,
+                h(81),
+                h(2),
+                50,
+                order,
+            )
         } else {
-            super::super::gc2_original_receipt::tests::install_forfeiture_source(&mut route,full_profile.manifest(),anchor,8,h(81),h(2),h(5),50)
+            super::super::gc2_original_receipt::tests::install_forfeiture_source(
+                &mut route,
+                full_profile.manifest(),
+                anchor,
+                8,
+                h(81),
+                h(2),
+                h(5),
+                50,
+            )
         };
         let source = super::super::gc2_original_receipt::read_source(&route, claim).unwrap().unwrap();
         let work = source.work;
         let subject = source.subject;
         let draw = crate::palw_tb1::panel_reply_carrier::PanelReplayDuty {
-            chain: work.network_id.as_bytes(), original: claim, original_block: source.original_block,
-            certificate: h(30), deadline: source.deadline, duty: h(31).as_bytes(), selected: vec![h(32)],
+            chain: work.network_id.as_bytes(),
+            original: claim,
+            original_block: source.original_block,
+            certificate: h(30),
+            deadline: source.deadline,
+            duty: h(31).as_bytes(),
+            selected: vec![h(32)],
         };
         route.aux.insert((TABLE, key(b"D", claim)), borsh::to_vec(&draw).unwrap());
         let g14 = super::super::gc2_original_receipt::g14_approval(&source, &draw).unwrap();
@@ -566,31 +702,32 @@ mod tests {
 
         route.aux.insert((TABLE, key(b"A", subject.original_id)), borsh::to_vec(&opening.g14_block).unwrap());
         route.aux.insert((TABLE, PROFILE_KEY.to_vec()), borsh::to_vec(&profile).unwrap());
-        route.aux.insert((TABLE, gc2_protocol_profile::PROFILE_KEY.to_vec()), borsh::to_vec(&gc2_protocol_profile::ProtocolProfileRow {
-            version: 1, manifest: *full_profile.manifest(),
-        }).unwrap());
+        route.aux.insert(
+            (TABLE, gc2_protocol_profile::PROFILE_KEY.to_vec()),
+            borsh::to_vec(&gc2_protocol_profile::ProtocolProfileRow { version: 1, manifest: *full_profile.manifest() }).unwrap(),
+        );
         let mut parent = PalwChainStateV2::genesis();
         parent.last_point = Some(PalwBlockContextV2 { block: parent_block, daa_score: 109, blue_score: 109, subsidy: 0 });
         parent.kernel_route = Some(route);
 
-        (parent,source,opening)
+        (parent, source, opening)
     }
     #[test]
     fn gc2_selected_certificate_receipt_round_trips_and_undoes_exactly() {
-        let h=Hash64::from_u64_word;
-        let full_profile=fixture_profile(h(42));
-        let (mut parent,source,opening)=selected_opening(full_profile,h(7),h(9));
-        let work=source.work;
-        let subject=source.subject;
-        let g14=opening.g14_approval;
-        let parent_block=parent.last_point().unwrap().block;
-        let params=palw_t12_shipped_params();
-        let PalwConsensusMode::ConsensusV2(bundle)=&params.palw_consensus_mode else{panic!("expected consensus v2")};
-        let extras=PalwTransitionExtrasV1::default();
-        let point=PalwBlockContextV2{block:h(4),daa_score:110,blue_score:110,subsidy:0};
-        let accepted=verified_selected_receipt_from_original(&source,g14,parent_block,false);
-        let repeated=verified_selected_receipt_from_original(&source,g14,parent_block,true);
-        let other_parent=verified_selected_receipt_from_original(&source,g14,h(2),false);
+        let h = Hash64::from_u64_word;
+        let full_profile = fixture_profile(h(42));
+        let (mut parent, source, opening) = selected_opening(full_profile, h(7), h(9));
+        let work = source.work;
+        let subject = source.subject;
+        let g14 = opening.g14_approval;
+        let parent_block = parent.last_point().unwrap().block;
+        let params = palw_t12_shipped_params();
+        let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else { panic!("expected consensus v2") };
+        let extras = PalwTransitionExtrasV1::default();
+        let point = PalwBlockContextV2 { block: h(4), daa_score: 110, blue_score: 110, subsidy: 0 };
+        let accepted = verified_selected_receipt_from_original(&source, g14, parent_block, false);
+        let repeated = verified_selected_receipt_from_original(&source, g14, parent_block, true);
+        let other_parent = verified_selected_receipt_from_original(&source, g14, h(2), false);
 
         let mut builder = TransitionBuilder::new(&parent, &bundle.state, false, false, false, false, &extras);
         assert!(fold(&mut builder, &parent, point, &accepted).is_err());

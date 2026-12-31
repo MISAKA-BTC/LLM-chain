@@ -1,10 +1,12 @@
 //! Archive handoff for a remote paid miner and the selected PANEL provider.
 mod follow;
 pub(super) mod tcp_meter;
-pub(super) fn inspect_authority(path: &Path, genesis: Hash64) -> CliResult { follow::inspect_authority(path, genesis) }
+pub(super) fn inspect_authority(path: &Path, genesis: Hash64) -> CliResult {
+    follow::inspect_authority(path, genesis)
+}
 use super::{
-    PaidCheckpointPin, SignedStage, accepted_panel_policy_context, check_paid_profile, error,
-    qf1_source_body, selected_carriage, worker_sink,
+    PaidCheckpointPin, SignedStage, accepted_panel_policy_context, check_paid_profile, error, qf1_source_body, selected_carriage,
+    worker_sink,
 };
 use crate::{
     CliError, CliResult,
@@ -14,10 +16,7 @@ use crate::{
 use kaspa_consensus_core::{
     Hash64,
     palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
-    palw_tb1::{
-        exec_close_carrier::ExecCloseCarrier, panel_policy::public_panel_policy_by_id,
-        qf1_terminal_carrier::HistoryWork,
-    },
+    palw_tb1::{exec_close_carrier::ExecCloseCarrier, panel_policy::public_panel_policy_by_id, qf1_terminal_carrier::HistoryWork},
     tx::Transaction,
 };
 use libcrux_ml_dsa::ml_dsa_87;
@@ -33,7 +32,10 @@ use std::{
     net::{SocketAddr, TcpListener, TcpStream},
     os::unix::fs::PermissionsExt,
     path::Path,
-    sync::{Arc, atomic::{AtomicBool, Ordering}},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -67,10 +69,8 @@ async fn selection(
         return Err(error("archive belongs to another genesis"));
     }
     let (view, header) = selected_carriage(node, tip).await?;
-    let (receipt, _) = view
-        .state
-        .read_certified_exec(view.parent, close)
-        .map_err(|e| error(format!("archive close is not certified: {e:?}")))?;
+    let (receipt, _) =
+        view.state.read_certified_exec(view.parent, close).map_err(|e| error(format!("archive close is not certified: {e:?}")))?;
     let rounds = view
         .state
         .tb1_prepared_mining_pair(receipt.preparation, view.parent)
@@ -78,25 +78,26 @@ async fn selection(
         .ok_or_else(|| error("archive has no qualified PANEL round"))?;
     let panel = rounds.panel();
     if header.blue_score >= panel.close_blue_score || header.daa_score >= panel.release_from_daa {
-        return Err(super::expired_mining_window("panel_archive", serde_json::json!({
-            "close":close, "slot":slot, "claim":claim, "original":original
-        }), &header, view.parent, Some(panel.close_blue_score), Some(panel.release_from_daa)));
+        return Err(super::expired_mining_window(
+            "panel_archive",
+            serde_json::json!({
+                "close":close, "slot":slot, "claim":claim, "original":original
+            }),
+            &header,
+            view.parent,
+            Some(panel.close_blue_score),
+            Some(panel.release_from_daa),
+        ));
     }
-    if !view
-        .state
-        .qf1_panel_intake_slot_matches(close, slot, claim, original)
-    {
+    if !view.state.qf1_panel_intake_slot_matches(close, slot, claim, original) {
         return Err(error("archive differs from the selected PANEL Original"));
     }
     // Both block hashes are fixed by this view. Overlap the independent
     // reads when the node has to supply their authenticated bodies.
-    let (close_body, original_body) = read_archive_bodies(
-        qf1_source_body(node, &view.state, close),
-        qf1_source_body(node, &view.state, original),
-    ).await?;
-    let (_, registration, _) =
-        ExecCloseCarrier::read_accepted_registration(&close_body, &receipt, slot)
-            .map_err(|e| error(format!("archive registration is unavailable: {e:?}")))?;
+    let (close_body, original_body) =
+        read_archive_bodies(qf1_source_body(node, &view.state, close), qf1_source_body(node, &view.state, original)).await?;
+    let (_, registration, _) = ExecCloseCarrier::read_accepted_registration(&close_body, &receipt, slot)
+        .map_err(|e| error(format!("archive registration is unavailable: {e:?}")))?;
     let (policy, chain) = accepted_panel_policy_context(&node.params, &view.state, close, header.daa_score)?;
     let provider = public_panel_policy_by_id(&node.params, policy).map_err(error)?;
     let work = HistoryWork::from_original(chain, &view.state, claim, &original_body, &close_body)
@@ -124,52 +125,32 @@ pub(super) async fn upload(
         Some(pin) => Some(pin.open(&node).await?),
         None => None,
     };
-    let native = stage
-        .transactions
-        .into_iter()
-        .map(Transaction::try_from)
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(error)?;
+    let native = stage.transactions.into_iter().map(Transaction::try_from).collect::<Result<Vec<_>, _>>().map_err(error)?;
     let job = Moe2AwardReference::from_transactions(&native).map_err(|e| error(e.reason()))?;
     let tip = worker_sink(&node).await?;
     if let Some(anchor) = checkpoint {
         anchor.check(&node).await?;
     }
     let (view, _) = selected_carriage(&node, tip).await?;
-    let (original, _) = view
-        .state
-        .qf1_original_receipt(job.claim)
-        .ok_or_else(|| error("signed Original is no longer on the selected branch"))?;
-    let chosen = selection(
-        &node,
-        tip,
-        stage.genesis,
-        job.close,
-        job.slot,
-        job.claim,
-        original,
-    )
-    .await?;
+    let (original, _) =
+        view.state.qf1_original_receipt(job.claim).ok_or_else(|| error("signed Original is no longer on the selected branch"))?;
+    let chosen = selection(&node, tip, stage.genesis, job.close, job.slot, job.claim, original).await?;
     let auth = MinerAuthorization::load(mine_request).map_err(error)?;
     let signer = ml_dsa_87::generate_key_pair(auth.archive_owner_seed().map_err(error)?);
-    if signer.verification_key.as_slice() != chosen.owner_key.as_slice() || auth.slot() != job.slot
-    {
-        return Err(error(
-            "local archive signer differs from the certified EXEC registration",
-        ));
+    if signer.verification_key.as_slice() != chosen.owner_key.as_slice() || auth.slot() != job.slot {
+        return Err(error("local archive signer differs from the certified EXEC registration"));
     }
-    let directory = mine_request
-        .parent()
-        .filter(|d| !d.as_os_str().is_empty())
-        .unwrap_or(Path::new("."))
-        .to_path_buf();
+    let directory = mine_request.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new(".")).to_path_buf();
     let chain = chosen.chain;
     let provider_key = chosen.provider_key;
     let owner_key = chosen.owner_key;
     let local = directory.clone();
-    let manifest = tokio::task::spawn_blocking(move || ProviderArchiveV1::from_local(
-        &local, stage.genesis, job.close, job.slot, job.claim, &chosen.work,
-    )).await.map_err(error)?.map_err(error)?;
+    let manifest = tokio::task::spawn_blocking(move || {
+        ProviderArchiveV1::from_local(&local, stage.genesis, job.close, job.slot, job.claim, &chosen.work)
+    })
+    .await
+    .map_err(error)?
+    .map_err(error)?;
     let signer = Arc::new(signer);
     loop {
         let local = directory.clone();
@@ -182,14 +163,23 @@ pub(super) async fn upload(
                     .map(|sig| sig.as_slice().to_vec())
                     .map_err(|_| io_error("owner archive signature failed"))
             };
-            tcp_meter::observe("miner-provider-upload", archive.genesis, archive.claim, address, configure_stream, |stream, initial| {
-                exchange::send_with_initial_receipt(stream, &local, &archive, chain, &provider, &sign, |receipt| {
-                    *initial = Some(serde_json::json!({
-                        "journalOffset":receipt.journal_offset, "tilesOffset":receipt.tiles_offset, "complete":receipt.complete,
-                    }));
-                })
-            })
-        }).await.map_err(error)?;
+            tcp_meter::observe(
+                "miner-provider-upload",
+                archive.genesis,
+                archive.claim,
+                address,
+                configure_stream,
+                |stream, initial| {
+                    exchange::send_with_initial_receipt(stream, &local, &archive, chain, &provider, &sign, |receipt| {
+                        *initial = Some(serde_json::json!({
+                            "journalOffset":receipt.journal_offset, "tilesOffset":receipt.tiles_offset, "complete":receipt.complete,
+                        }));
+                    })
+                },
+            )
+        })
+        .await
+        .map_err(error)?;
         match transfer {
             Err(why) if retryable_transport(&why) => (),
             result => return result.map_err(error),
@@ -203,9 +193,11 @@ pub(super) async fn upload(
             }
             Err(why) => return Err(why),
         };
-        if let Some(anchor) = checkpoint { anchor.check(&node).await?; }
-        let current = selection(&node, tip, manifest.genesis, manifest.close, manifest.slot,
-                                manifest.claim, manifest.original_block).await?;
+        if let Some(anchor) = checkpoint {
+            anchor.check(&node).await?;
+        }
+        let current =
+            selection(&node, tip, manifest.genesis, manifest.close, manifest.slot, manifest.claim, manifest.original_block).await?;
         if current.chain != chain || current.provider_key != provider_key || current.owner_key != owner_key {
             return Err(error("archive retry differs from original selected authority"));
         }
@@ -220,9 +212,7 @@ pub(crate) async fn serve(
     close_authority: Option<&Path>,
 ) -> CliResult {
     if listen.port() == 0 || (ctx.paid_devnet.is_some() && !listen.ip().is_loopback()) {
-        return Err(error(
-            "isolated PANEL archive listener requires a numeric loopback address and nonzero port",
-        ));
+        return Err(error("isolated PANEL archive listener requires a numeric loopback address and nonzero port"));
     }
     let node = wallet::connect(ctx).await?;
     check_paid_profile(&node).await?;
@@ -231,13 +221,8 @@ pub(crate) async fn serve(
     if !metadata.is_dir() || metadata.permissions().mode() & 0o077 != 0 {
         return Err(error("PANEL archive root must be private to the provider"));
     }
-    let reserve_floor = if ctx.paid_devnet.is_some() {
-        12 << 30
-    } else {
-        0
-    };
-    let mut close_worker = close_authority
-        .map(|path| follow::Worker::open(path, &root, node.params.genesis.hash)).transpose()?;
+    let reserve_floor = if ctx.paid_devnet.is_some() { 12 << 30 } else { 0 };
+    let mut close_worker = close_authority.map(|path| follow::Worker::open(path, &root, node.params.genesis.hash)).transpose()?;
     let close_root = root.clone();
     let signer = ml_dsa_87::generate_key_pair(seed(provider_seed).map_err(error)?);
     let listener = TcpListener::bind(listen).map_err(error)?;
@@ -267,12 +252,15 @@ pub(crate) async fn serve(
                 // A restarted Node can leave the receiver holding a disconnected client.
                 // Reopen its original endpoint and verify the profile before signing a challenge.
                 if let Err(why) = runtime.block_on(worker_sink(&node)) {
-                    if why.code != crate::exit::CONNECTION { return Err(io_error(why.msg)); }
+                    if why.code != crate::exit::CONNECTION {
+                        return Err(io_error(why.msg));
+                    }
                     let replacement = runtime.block_on(wallet::connect(&receiver_ctx)).map_err(|e| io_error(e.msg))?;
                     runtime.block_on(check_paid_profile(&replacement)).map_err(|e| io_error(e.msg))?;
                     if replacement.params.genesis.hash != node.params.genesis.hash
                         || replacement.params.consensus_params_id() != node.params.consensus_params_id()
-                        || replacement.params.consensus_schedule_id() != node.params.consensus_schedule_id() {
+                        || replacement.params.consensus_schedule_id() != node.params.consensus_schedule_id()
+                    {
                         return Err(io_error("reconnected archive provider profile changed"));
                     }
                     node = replacement;
@@ -379,9 +367,7 @@ mod tests {
         let mut cx = Context::from_waker(Waker::noop());
         let close_ready = Cell::new(false);
         let original_read = Cell::new(false);
-        let close = || poll_fn(|_| {
-            if close_ready.get() { Poll::Ready(Ok::<_, &str>(1)) } else { Poll::Pending }
-        });
+        let close = || poll_fn(|_| if close_ready.get() { Poll::Ready(Ok::<_, &str>(1)) } else { Poll::Pending });
         let original = || async {
             original_read.set(true);
             Ok(2)
@@ -404,9 +390,7 @@ mod tests {
     async fn archive_close_error_takes_precedence_and_cancels_pending_original() {
         let mut cx = Context::from_waker(Waker::noop());
         let fail_close = Cell::new(false);
-        let close = || poll_fn(|_| {
-            if fail_close.get() { Poll::Ready(Err::<u8, _>("close")) } else { Poll::Pending }
-        });
+        let close = || poll_fn(|_| if fail_close.get() { Poll::Ready(Err::<u8, _>("close")) } else { Poll::Pending });
         let mut both_fail = std::pin::pin!(read_archive_bodies(close(), ready(Err("original"))));
         assert_eq!(both_fail.as_mut().poll(&mut cx), Poll::Pending);
         fail_close.set(true);
@@ -415,7 +399,9 @@ mod tests {
 
         struct DropRead<'a>(&'a Cell<bool>);
         impl Drop for DropRead<'_> {
-            fn drop(&mut self) { self.0.set(true); }
+            fn drop(&mut self) {
+                self.0.set(true);
+            }
         }
         fail_close.set(false);
         let dropped = Cell::new(false);

@@ -465,11 +465,7 @@ pub(super) async fn check_exec_settlement_rewind(
     {
         use crate::pipeline::virtual_processor::tests::new_miner_data;
         use kaspa_consensus_core::{
-            palw_qf1::{
-                TreeBuilder, TreeKind, TreeRoot,
-                readout_chunks::record_count,
-                ticket,
-            },
+            palw_qf1::{TreeBuilder, TreeKind, TreeRoot, readout_chunks::record_count, ticket},
             palw_state_v2::{Qf1OriginalVerification, Qf1TerminalUpdate},
             palw_tb1::{
                 panel_reply_carrier::{
@@ -498,7 +494,8 @@ pub(super) async fn check_exec_settlement_rewind(
         stop[13..17].copy_from_slice(&token);
         stop[17] = 1; // contradicts the committed EOS token
         let (chunk, end) = crate::pipeline::virtual_processor::tests::qf1_terminal_records::single_token_end(
-            [&input_root, &answer_root, &readout_root], &readout,
+            [&input_root, &answer_root, &readout_root],
+            &readout,
         );
         let mut trace = TreeBuilder::with_openings(
             attempt,
@@ -535,8 +532,10 @@ pub(super) async fn check_exec_settlement_rewind(
             [32; 32],
         )
         .unwrap();
-        let original_tx =
-            funded_carrier(Qf1OriginalCarrier { gc2: None, body: &body, signature: signature.as_slice().try_into().unwrap() }.encode(), 1);
+        let original_tx = funded_carrier(
+            Qf1OriginalCarrier { gc2: None, body: &body, signature: signature.as_slice().try_into().unwrap() }.encode(),
+            1,
+        );
         let source = Moe2AwardReference::for_slot(original, attempt, &slot);
         let original_reference = funded_carrier(source.encode_with_registration(&court_registration).unwrap(), 5);
 
@@ -774,8 +773,18 @@ pub(super) async fn check_exec_settlement_rewind(
         fence.catalogs = fence.catalogs.clone().with_edition(position.point.daa_score, vec![entry]);
         fork_config.sync_palw_model_tier_v1();
         assert_eq!(
-            old_state.settle_private_moe2_exec_slot(&fork_config, &mut old_book, &mut old_delta, claim,
-                position, release, &slot, payees, &award_block, worker_start),
+            old_state.settle_private_moe2_exec_slot(
+                &fork_config,
+                &mut old_book,
+                &mut old_delta,
+                claim,
+                position,
+                release,
+                &slot,
+                payees,
+                &award_block,
+                worker_start
+            ),
             Err(Moe2SettlementError::UnknownRegistration),
         );
         assert_eq!((old_state.state_root(), &old_book, &old_delta), (before, &book, &award_delta));
@@ -1186,7 +1195,8 @@ pub(super) async fn check_exec_settlement_rewind(
     let saved: PalwStateCarriageV2 = borsh::from_slice(&carriage_bytes).unwrap();
     let recovered = saved.into_state(params, Some(retained_child.state_root())).unwrap();
     assert_eq!(recovered.private_moe2_attempt_work(&attempt), Some(&work));
-    let original_outputs = recovered.recover_private_moe2_worker_outputs(config, selected_parent, &award_block, attempt, &input()).unwrap();
+    let original_outputs =
+        recovered.recover_private_moe2_worker_outputs(config, selected_parent, &award_block, attempt, &input()).unwrap();
     assert_eq!(original_outputs.len(), outputs.len());
     for (offset, ((outpoint, actual), expected)) in original_outputs.iter().zip(&outputs).enumerate() {
         assert_eq!(outpoint.transaction_id, award_block.transactions[0].id());
@@ -1194,9 +1204,20 @@ pub(super) async fn check_exec_settlement_rewind(
         assert_eq!(actual, expected);
     }
     assert!(recovered.recover_private_moe2_worker_outputs(config, selected_parent, &award_block, [44; 32], &input()).is_err());
-    assert!(recovered.recover_private_moe2_worker_outputs(config, selected_parent, &award_block, attempt, &Moe2ExecAwardV1 {
-        release: Moe2WorkerRelease { material_ttl_until: release.material_ttl_until - 1, ..release }, ..input()
-    }).is_err());
+    assert!(
+        recovered
+            .recover_private_moe2_worker_outputs(
+                config,
+                selected_parent,
+                &award_block,
+                attempt,
+                &Moe2ExecAwardV1 {
+                    release: Moe2WorkerRelease { material_ttl_until: release.material_ttl_until - 1, ..release },
+                    ..input()
+                }
+            )
+            .is_err()
+    );
     let reversed = revert_delta_v2(&recovered, &retained_delta, params).unwrap();
     assert_eq!(reversed.state_root(), restored.state_root());
     assert!(reversed.private_moe2_attempt_work(&attempt).is_none());

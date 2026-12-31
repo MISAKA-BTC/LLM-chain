@@ -23,7 +23,8 @@ fn main() -> Result<(), String> {
     }
     summary["consensusParamsId"] = params.consensus_params_id().to_string().into();
     summary["consensusScheduleId"] = params.consensus_schedule_id().to_string().into();
-    let base = params.paid_devnet_manifest()
+    let base = params
+        .paid_devnet_manifest()
         .and_then(|manifest| manifest.predecessor_params())
         .ok_or("missing authenticated recovery terms")?;
     summary["predecessorParamsId"] = base.to_string().into();

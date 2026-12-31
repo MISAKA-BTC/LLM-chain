@@ -7,10 +7,15 @@ use crate::{
 use libcrux_ml_dsa::ml_dsa_87;
 
 fn row(tag: &[u8], nonce: u64) -> Transaction {
-    Transaction::new(0,
+    Transaction::new(
+        0,
         vec![TransactionInput::new(TransactionOutpoint::new(Hash64::from_u64_word(nonce), 0), vec![nonce as u8], 0, 0)],
         vec![TransactionOutput::new(1000, ScriptPublicKey::from_vec(0, vec![0x51]))],
-        nonce, SUBNETWORK_ID_PALW_LIFECYCLE, 0, tag.to_vec())
+        nonce,
+        SUBNETWORK_ID_PALW_LIFECYCLE,
+        0,
+        tag.to_vec(),
+    )
 }
 
 fn utxo(_: &TransactionOutpoint) -> Option<UtxoEntry> {
@@ -19,8 +24,13 @@ fn utxo(_: &TransactionOutpoint) -> Option<UtxoEntry> {
 
 #[test]
 fn exec_packet_removes_every_incomplete_member_and_preserves_fees() {
-    let group = vec![row(EXEC_CLOSE_CARRIER_TAG, 1), row(BALLOT_PROGRAM_TAG, 2),
-        row(panel_payee::TAG, 3), row(panel_payee::TAG, 4), row(panel_payee::TAG, 5)];
+    let group = vec![
+        row(EXEC_CLOSE_CARRIER_TAG, 1),
+        row(BALLOT_PROGRAM_TAG, 2),
+        row(panel_payee::TAG, 3),
+        row(panel_payee::TAG, 4),
+        row(panel_payee::TAG, 5),
+    ];
     let references: Vec<_> = group.iter().collect();
     let packet = PaidExecTemplatePacket::from_members(&references, HashSet::new());
     let ordinary = row(b"ordinary", 9);
@@ -77,7 +87,8 @@ fn exec_native_group_checks_every_mass_axis_utxo_and_duplicate_input() {
     params.mass_per_tx_byte = 0;
     params.mass_per_script_pub_key_byte = 0;
     params.mass_per_sig_op = 0;
-    let transient = calculator.calc_non_contextual_masses(&a).transient_mass + calculator.calc_non_contextual_masses(&b).transient_mass;
+    let transient =
+        calculator.calc_non_contextual_masses(&a).transient_mass + calculator.calc_non_contextual_masses(&b).transient_mass;
     params.max_block_mass = transient - 1;
     assert!(!native_group_fits(&rows, &params, &HashSet::new(), &mut utxo));
     params.max_block_mass = transient + 10;
@@ -98,10 +109,19 @@ fn signed_payees() -> (PalwChainStateV2, Vec<Hash64>, Vec<Transaction>) {
         let public = bond_key.verification_key.as_ref().to_vec();
         let bond = PalwBondKeyV2(TransactionOutpoint::new(Hash64::from_u64_word(100 + u64::from(index)), 0));
         let payout = Hash64::from_u64_word(200 + u64::from(index));
-        carriage.bonds.insert(bond, PalwBondStateV2 {
-            operator_id: palw_operator_id_v2(&public), pubkey: public, collateral: 1000, slashed: 0,
-            status: PalwBondStatusV2::Active, registered_daa: 0, payout_payload: payout, capable_classes: Default::default(),
-        });
+        carriage.bonds.insert(
+            bond,
+            PalwBondStateV2 {
+                operator_id: palw_operator_id_v2(&public),
+                pubkey: public,
+                collateral: 1000,
+                slashed: 0,
+                status: PalwBondStatusV2::Active,
+                registered_daa: 0,
+                payout_payload: payout,
+                capable_classes: Default::default(),
+            },
+        );
         let id = actor_id(&actor.verification_key);
         let message = panel_payee::message(&chain, &freeze, id, bond, payout);
         let replay = ml_dsa_87::sign(&actor.signing_key, &message, panel_payee::DOMAIN, [0x51; 32]).unwrap();
@@ -162,20 +182,31 @@ fn legacy_nonpaid_close_keeps_its_original_producer_path() {
     let mut target = [0; 33];
     target[32] = 1;
     context.extend(target);
-    for number in [1u32, 259, 130, 2] { context.extend(number.to_be_bytes()); }
-    for number in [1u64, 1, 2] { context.extend(number.to_be_bytes()); }
+    for number in [1u32, 259, 130, 2] {
+        context.extend(number.to_be_bytes());
+    }
+    for number in [1u64, 1, 2] {
+        context.extend(number.to_be_bytes());
+    }
     let closure = Tb1MiningClosure {
         round: Tb1MiningRound {
-            chain_id: [0; 64], roster_root: [0; 64], role_epoch: 1, logical_round: 1,
-            purpose: Tb1MiningPurpose::Exec, schedule_id: [0; 64], close_blue_score: 12,
-            release_from_daa: 10, deadline_exclusive_daa: 15,
+            chain_id: [0; 64],
+            roster_root: [0; 64],
+            role_epoch: 1,
+            logical_round: 1,
+            purpose: Tb1MiningPurpose::Exec,
+            schedule_id: [0; 64],
+            close_blue_score: 12,
+            release_from_daa: 10,
+            deadline_exclusive_daa: 15,
         },
-        qual_root: [0; 64], consumer_set_root: [0; 64], policy_root: [0; 64],
+        qual_root: [0; 64],
+        consumer_set_root: [0; 64],
+        policy_root: [0; 64],
     };
     let signature = MLDSA87Signature::new([0; crate::mldsa87_primitives::MLDSA87_SIGNATURE_LEN]);
-    let registration = SignedExecRegistration {
-        context: &context, owner_signature: &signature, slot: 0, funding_ref: [0; 64], quote_consent: None,
-    };
+    let registration =
+        SignedExecRegistration { context: &context, owner_signature: &signature, slot: 0, funding_ref: [0; 64], quote_consent: None };
     let payload = ExecCloseCarrier::encode(&closure, Hash64::default(), Hash64::default(), &[registration], 1, 100_000).unwrap();
     let tx = row(&payload, 1);
     assert!(has_legacy_nonpaid_exec(&tx, &palw_t12_shipped_params()));

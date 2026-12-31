@@ -772,9 +772,9 @@ pub trait DerivationCapableAccount: Account {
                 if sweep {
                     let processor = self.utxo_context().processor();
                     let locks = processor.refresh_palw_locks().await?;
-                    let utxos = utxos.into_iter().filter(move |entry| {
-                        locks.as_ref().is_none_or(|locks| !locks.contains(&entry.outpoint().into()))
-                    });
+                    let utxos = utxos
+                        .into_iter()
+                        .filter(move |entry| locks.as_ref().is_none_or(|locks| !locks.contains(&entry.outpoint().into())));
                     let settings = GeneratorSettings::try_new_with_iterator(
                         self.wallet().network_id()?,
                         Box::new(utxos),

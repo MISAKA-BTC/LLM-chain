@@ -243,7 +243,8 @@ impl HeaderProcessor {
         // hash-INVISIBLE, so a non-zero value there is block-hash malleability (two serialized
         // headers, one identity) and is refused at the door. This also closes the pre-ADR-0060
         // gap: nothing previously refused a stuffed root on an algo-1..5 header at all.
-        let root_committing_lane = kaspa_consensus_core::pow_layer0::is_palw_v2_algo_id(header.pow_algo_id) || heartbeat_open
+        let root_committing_lane = kaspa_consensus_core::pow_layer0::is_palw_v2_algo_id(header.pow_algo_id)
+            || heartbeat_open
             || (header.pow_algo_id == kaspa_consensus_core::pow_layer0::POW_ALGO_ID_PALW_ROUND_V1
                 && self.isolated_gc2_profile.is_some_and(|p| p.exec_annex_at(header.daa_score)));
         if !root_committing_lane && header.palw_state_root != kaspa_hashes::ZERO_HASH64 {
@@ -695,8 +696,13 @@ impl HeaderProcessor {
         // `check_pow_algo_id` is — and a header that lies about its score to reach this arm is
         // refused by `check_daa_score` on the same block.
         let single_lottery = self.palw_single_lottery.is_some_and(|fence| fence.is_active(header.daa_score));
-        let (level, passed) =
-            kaspa_pow::calc_block_level_check_pow_with_heartbeat(header, &self.network_id, self.max_block_level, single_lottery, self.heartbeat_work_log2);
+        let (level, passed) = kaspa_pow::calc_block_level_check_pow_with_heartbeat(
+            header,
+            &self.network_id,
+            self.max_block_level,
+            single_lottery,
+            self.heartbeat_work_log2,
+        );
         if passed || self.skip_proof_of_work { Ok(level) } else { Err(RuleError::InvalidPoW) }
     }
 }

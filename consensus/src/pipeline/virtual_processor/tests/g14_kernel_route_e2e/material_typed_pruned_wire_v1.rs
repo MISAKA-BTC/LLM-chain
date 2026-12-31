@@ -898,9 +898,7 @@ fn storage_boundary(name: &str) {
     }
 }
 
-fn measure_retention_expiry(
-    target: &WireNode, root: &std::path::Path, required: Hash64, displaced: Hash64, cfg: &Config,
-) {
+fn measure_retention_expiry(target: &WireNode, root: &std::path::Path, required: Hash64, displaced: Hash64, cfg: &Config) {
     use std::io::Write;
     let dir = root.join("palw-retention");
     std::fs::create_dir(&dir).unwrap();
@@ -927,7 +925,10 @@ fn measure_retention_expiry(
         assert_eq!(point, Some((native.get_sink(), native.get_virtual_daa_score())));
     }
     let janitor = kaspad_lib::palw_retention::PalwRetentionJanitor::new(
-        target.manager.clone(), dir.clone(), horizon, cfg.params.palw_rcore_plus_fence(),
+        target.manager.clone(),
+        dir.clone(),
+        horizon,
+        cfg.params.palw_rcore_plus_fence(),
     );
     storage_boundary("gc-start");
     let reclaimed = janitor.reclaim_for_budget(kaspa_utils::storage_budget::ReclaimMode::Obsolete);
@@ -964,7 +965,8 @@ async fn registered_market_pruned_node_catches_up_over_tcp() {
         (management, root, db)
     };
     let (source_management, source_root, source_path) = setup("archive");
-    let (mut cfg, bundle, premine, floats, [class, branch_class], [claim, branch_claim], branches) = market_wire_source(&source_path).await;
+    let (mut cfg, bundle, premine, floats, [class, branch_class], [claim, branch_claim], branches) =
+        market_wire_source(&source_path).await;
     let genesis = cfg.params.genesis.hash;
     let (target_management, target_root, target_path) = setup("pruned");
     let (source_tx, _source_rx) = async_channel::unbounded();
@@ -1107,13 +1109,16 @@ async fn registered_market_pruned_node_catches_up_over_tcp() {
             use sha3::{Digest, Sha3_512};
             let encoded = borsh::to_vec(&rows).unwrap();
             let digest = Hash64::from_bytes(Sha3_512::digest(&encoded).into());
-            eprintln!("market comparison {}", serde_json::json!({
-                "tip": tip, "pruningPoint": point, "stateRoot": left.state_root(), "utxoRows": rows.len(),
-                "allUtxoRowsSha3_512": digest, "retainedClaim": claim, "acceptedBlock": active_claim.accepted_block,
-                "traceRetentionDaa": active_claim.trace_retention_daa, "traceRoot": active_claim.trace_root,
-                "executionRoot": active_claim.execution_root, "branchClaimSelected": branch_claim_selected,
-                "archiveJournal": market_journal_usage(&a), "prunedJournal": market_journal_usage(&b),
-            }));
+            eprintln!(
+                "market comparison {}",
+                serde_json::json!({
+                    "tip": tip, "pruningPoint": point, "stateRoot": left.state_root(), "utxoRows": rows.len(),
+                    "allUtxoRowsSha3_512": digest, "retainedClaim": claim, "acceptedBlock": active_claim.accepted_block,
+                    "traceRetentionDaa": active_claim.trace_retention_daa, "traceRoot": active_claim.trace_root,
+                    "executionRoot": active_claim.execution_root, "branchClaimSelected": branch_claim_selected,
+                    "archiveJournal": market_journal_usage(&a), "prunedJournal": market_journal_usage(&b),
+                })
+            );
         }
         eprintln!(
             "market TCP tip={tip} daa={} point={point} pp_daa={} root={} utxos={} staging={}",
@@ -1133,7 +1138,10 @@ async fn registered_market_pruned_node_catches_up_over_tcp() {
                 let measured = consensus.snapshot();
                 let allocated = measured.scanned.iter().sum::<u64>();
                 assert!(measured.usage_known && allocated > 0);
-                eprintln!("market budget role={role} tip={tip} consensus_allocated={allocated} combined_charge={}", combined.charge_total);
+                eprintln!(
+                    "market budget role={role} tip={tip} consensus_allocated={allocated} combined_charge={}",
+                    combined.charge_total
+                );
             }
         }
         left.state_root()
@@ -1272,21 +1280,33 @@ async fn registered_market_pruned_node_catches_up_over_tcp() {
 }
 
 async fn qf1_heartbeat_suffix(
-    node: &crate::consensus::Consensus, clock: &FixtureClockV1, step: u64, nonce: u64,
+    node: &crate::consensus::Consensus,
+    clock: &FixtureClockV1,
+    step: u64,
+    nonce: u64,
 ) -> Vec<kaspa_consensus_core::block::Block> {
     launch_heartbeat_blocks(node, clock, step, nonce, 2, None).await
 }
 
 async fn launch_heartbeat_blocks(
-    node: &crate::consensus::Consensus, clock: &FixtureClockV1, step: u64, nonce: u64, count: u64,
+    node: &crate::consensus::Consensus,
+    clock: &FixtureClockV1,
+    step: u64,
+    nonce: u64,
+    count: u64,
     pow: Option<(&str, u32)>,
 ) -> Vec<kaspa_consensus_core::block::Block> {
     launch_heartbeat_with_carriers(node, clock, step, nonce, count, pow, &[]).await
 }
 
 async fn launch_heartbeat_with_carriers(
-    node: &crate::consensus::Consensus, clock: &FixtureClockV1, step: u64, nonce: u64, count: u64,
-    pow: Option<(&str, u32)>, first: &[kaspa_consensus_core::tx::Transaction],
+    node: &crate::consensus::Consensus,
+    clock: &FixtureClockV1,
+    step: u64,
+    nonce: u64,
+    count: u64,
+    pow: Option<(&str, u32)>,
+    first: &[kaspa_consensus_core::tx::Transaction],
 ) -> Vec<kaspa_consensus_core::block::Block> {
     let mut suffix = Vec::new();
     for offset in 0..count {
@@ -1296,7 +1316,11 @@ async fn launch_heartbeat_with_carriers(
         // reader may temporarily decline while that writer owns its generation.
         let mut template = tokio::time::timeout(Duration::from_secs(3), async {
             loop {
-                match node.build_block_template(new_miner_data(), Box::new(OnetimeTxSelector::new(if offset == 0 { first.to_vec() } else { vec![] })), TemplateBuildMode::Standard) {
+                match node.build_block_template(
+                    new_miner_data(),
+                    Box::new(OnetimeTxSelector::new(if offset == 0 { first.to_vec() } else { vec![] })),
+                    TemplateBuildMode::Standard,
+                ) {
                     Ok(template) => break template,
                     Err(kaspa_consensus_core::errors::block::RuleError::LocalNativeStateContextUnavailable(
                         kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable,
@@ -1304,7 +1328,9 @@ async fn launch_heartbeat_with_carriers(
                     Err(why) => panic!("QF1 fork {nonce:x} template {offset}: {why}"),
                 }
             }
-        }).await.unwrap_or_else(|_| panic!("QF1 fork {nonce:x} template {offset} history unavailable at {parent}"));
+        })
+        .await
+        .unwrap_or_else(|_| panic!("QF1 fork {nonce:x} template {offset} history unavailable at {parent}"));
         template.block.header.nonce = nonce + offset;
         template.block.header.finalize();
         let (mut template, _) = node.heartbeat_adapt_block_template(template).unwrap();
@@ -1313,9 +1339,12 @@ async fn launch_heartbeat_with_carriers(
             let network = network.to_owned();
             template.block.header.nonce = tokio::task::spawn_blocking(move || {
                 let state = kaspa_pow::StateLayer0::with_heartbeat_work(&header, network.as_bytes(), work);
-                (header.nonce..=u64::MAX).find(|&n| state.check_pow_layer0(n).expect("configured heartbeat algorithm").0)
+                (header.nonce..=u64::MAX)
+                    .find(|&n| state.check_pow_layer0(n).expect("configured heartbeat algorithm").0)
                     .expect("nonce space exhausted")
-            }).await.unwrap();
+            })
+            .await
+            .unwrap();
             template.block.header.finalize();
         }
         let block = template.block.to_immutable();
@@ -1335,8 +1364,16 @@ fn holder_wire_peer(prefix: &TestConsensus, cfg: &Config, root: &std::path::Path
     let (tx, _rx) = async_channel::unbounded();
     let notifications = Arc::new(ConsensusNotificationRoot::new(tx));
     let time = prefix.get_header(prefix.get_sink()).unwrap().timestamp + cfg.params.target_time_per_block();
-    let factory = Factory::retained_wire_fixture_v1(management, cfg, root.to_owned(), notifications.clone(),
-        &premine, cfg.params.genesis.hash, &cfg.params.consensus_params_id().to_string(), FixtureClockV1::new(time));
+    let factory = Factory::retained_wire_fixture_v1(
+        management,
+        cfg,
+        root.to_owned(),
+        notifications.clone(),
+        &premine,
+        cfg.params.genesis.hash,
+        &cfg.params.consensus_params_id().to_string(),
+        FixtureClockV1::new(time),
+    );
     WireNode::start(factory, cfg, notifications, root.join("addresses"), listen)
 }
 
@@ -1479,7 +1516,9 @@ pub(in crate::pipeline::virtual_processor::tests) async fn relay_material_pair(
     let answering = prefix.palw_qf1_pending_material_case(tip, original, actor).unwrap().is_some();
     assert_eq!(request.is_none(), answering);
     let measure = |role: &str, phase: &str, factory: &Factory| {
-        if std::env::var_os("MISAKA_PRIVATE_QF1_STORAGE_CAP").is_none() { return None; }
+        if std::env::var_os("MISAKA_PRIVATE_QF1_STORAGE_CAP").is_none() {
+            return None;
+        }
         use kaspa_utils::storage_budget::{StorageBudget, StorageBudgetConfig, StorageCategory};
         let path = dir.path().join(role);
         let cap = 30_000_000_000;
@@ -1495,7 +1534,9 @@ pub(in crate::pipeline::virtual_processor::tests) async fn relay_material_pair(
         assert!(snapshot.usage_known && active > 0 && allocated <= cap && !snapshot.paused);
         assert!(free >= 12 * 1024_u64.pow(3), "physical free space below fixture floor");
         if phase != "sampling" {
-            eprintln!("QF1 storage answer={answering} role={role} phase={phase} allocated={allocated} active={active} wal_and_logs={wal} free={free}");
+            eprintln!(
+                "QF1 storage answer={answering} role={role} phase={phase} allocated={allocated} active={active} wal_and_logs={wal} free={free}"
+            );
         }
         Some(allocated)
     };
@@ -1566,7 +1607,11 @@ pub(in crate::pipeline::virtual_processor::tests) async fn relay_material_pair(
             }
             if answering {
                 // Resume with the reply already admitted locally, before its reference was submitted.
-                source.flow.submit_rpc_transaction(&session, pair[0].clone(), kaspa_mining::mempool::tx::Orphan::Forbidden).await.unwrap();
+                source
+                    .flow
+                    .submit_rpc_transaction(&session, pair[0].clone(), kaspa_mining::mempool::tx::Orphan::Forbidden)
+                    .await
+                    .unwrap();
                 assert!(!source.flow.mining_manager().clone().has_transaction(pair[1].id(), TransactionQuery::TransactionsOnly).await);
             }
             source.flow.submit_qf1_material_pair(&session, tip, epoch, carriers()).await.unwrap();
@@ -1680,8 +1725,12 @@ pub(in crate::pipeline::virtual_processor::tests) async fn relay_material_pair(
             let origin = payer.palw_qf1_original_block(hash, original).unwrap().unwrap();
             assert!(imported.get_block(origin).is_err(), "auxiliary import must preserve historical block status");
             let original_header = imported.get_header(origin).unwrap();
-            let wrong_body = kaspa_consensus_core::block::Block::from_arcs(original_header, payer.get_block(hash).unwrap().transactions);
-            assert_eq!(imported.palw_qf1_import_original(hash, original, wrong_body).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+            let wrong_body =
+                kaspa_consensus_core::block::Block::from_arcs(original_header, payer.get_block(hash).unwrap().transactions);
+            assert_eq!(
+                imported.palw_qf1_import_original(hash, original, wrong_body).unwrap_err().kind(),
+                std::io::ErrorKind::InvalidData
+            );
             imported.palw_qf1_import_original(hash, original, payer.get_block(origin).unwrap()).unwrap();
             compare(&imported);
         }
@@ -1691,8 +1740,12 @@ pub(in crate::pipeline::virtual_processor::tests) async fn relay_material_pair(
         drop(imported);
         fresh.stop().await;
         let cold_root = dir.path().join("fresh");
-        let management = ConnBuilder::default().with_files_limit(20).with_db_path(cold_root.join("management"))
-            .with_create_if_missing(false).build().unwrap();
+        let management = ConnBuilder::default()
+            .with_files_limit(20)
+            .with_db_path(cold_root.join("management"))
+            .with_create_if_missing(false)
+            .build()
+            .unwrap();
         let (cold, _notifications) = open(cold_root, management, false, &pruned);
         assert_eq!(cold.factory.retained_fixture_active_directory_v1(), directory);
         let reopened = cold.factory.retained_fixture_active_consensus_v1();
@@ -1704,19 +1757,28 @@ pub(in crate::pipeline::virtual_processor::tests) async fn relay_material_pair(
             assert!(missing(), "cold node must recover an actual missing Original");
             let (short_source, _short_notifications) = start("short-source", true, cfg, true);
             assert!(short_source.factory.retained_fixture_active_consensus_v1().get_block(origin).is_err());
-            cold.adaptor.connect_peer_with_retries(short_source.address.unwrap().to_string(), 10, Duration::from_millis(20)).await.unwrap();
+            cold.adaptor
+                .connect_peer_with_retries(short_source.address.unwrap().to_string(), 10, Duration::from_millis(20))
+                .await
+                .unwrap();
             tokio::time::timeout(Duration::from_secs(10), async {
                 while cold.flow.hub().has_peers() || short_source.flow.hub().has_peers() {
                     tokio::time::sleep(Duration::from_millis(20)).await;
                 }
-            }).await.expect("unavailable IBD body closes the unsuccessful source connection");
+            })
+            .await
+            .expect("unavailable IBD body closes the unsuccessful source connection");
             assert!(missing());
             assert_eq!(reopened.get_sink(), hash);
             short_source.stop().await;
             cold.adaptor.connect_peer_with_retries(source.address.unwrap().to_string(), 10, Duration::from_millis(20)).await.unwrap();
             tokio::time::timeout(Duration::from_secs(10), async {
-                while missing() { tokio::time::sleep(Duration::from_millis(20)).await; }
-            }).await.expect("a peer at the same sink must resupply the Original without another block announcement");
+                while missing() {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("a peer at the same sink must resupply the Original without another block announcement");
             assert!(reopened.get_block(origin).is_err());
             assert_eq!(reopened.get_sink(), hash);
             compare(&reopened);
@@ -1724,7 +1786,10 @@ pub(in crate::pipeline::virtual_processor::tests) async fn relay_material_pair(
         measure("fresh", "reopened", &cold.factory);
         if std::env::var("MISAKA_PRIVATE_QF1_MATERIAL_REORG").as_deref() == Ok("within-window") {
             if answering {
-                cold.adaptor.connect_peer_with_retries(source.address.unwrap().to_string(), 10, Duration::from_millis(20)).await.unwrap();
+                cold.adaptor
+                    .connect_peer_with_retries(source.address.unwrap().to_string(), 10, Duration::from_millis(20))
+                    .await
+                    .unwrap();
             }
             // A already contains the paid pair. B starts one block earlier, before that pair.
             let (fork, _fork_notifications) = start("fork", false, cfg, false);
@@ -1751,7 +1816,9 @@ pub(in crate::pipeline::virtual_processor::tests) async fn relay_material_pair(
                         assert!(cold.flow.hub().has_peers());
                         tokio::time::sleep(Duration::from_millis(20)).await;
                     }
-                }).await.expect("cold Pruned node must select the competing suffix over TCP");
+                })
+                .await
+                .expect("cold Pruned node must select the competing suffix over TCP");
                 let path = reopened.get_virtual_chain_from_block(previous, None).unwrap();
                 assert!(path.removed.contains(&previous) && path.added.contains(&end));
                 let load = |node: &crate::consensus::Consensus| {
@@ -1760,11 +1827,16 @@ pub(in crate::pipeline::virtual_processor::tests) async fn relay_material_pair(
                     let pending = state.qf1_pending_material_case(original, actor).unwrap();
                     assert_eq!(state.qf1_panel_material_pending(original), on_a != answering);
                     assert_eq!(pending.is_some(), on_a != answering);
-                    assert_eq!(node.palw_qf1_pending_material_page(end, actor, None).unwrap().0.contains(&original), pending.is_some());
+                    assert_eq!(
+                        node.palw_qf1_pending_material_page(end, actor, None).unwrap().0.contains(&original),
+                        pending.is_some()
+                    );
                     if let Some(case) = pending {
                         let expected = if answering {
                             prefix.palw_qf1_pending_material_case(tip, original, actor).unwrap().unwrap().request_block()
-                        } else { hash };
+                        } else {
+                            hash
+                        };
                         assert_eq!(case.request_block(), expected);
                     }
                     if answering {
@@ -1774,16 +1846,19 @@ pub(in crate::pipeline::virtual_processor::tests) async fn relay_material_pair(
                     state
                 };
                 if let Some((opening, entropy)) = request {
-                    use misaka_palw_remote::tb1_exposure::exec_input::material_request::end_material_request;
                     use kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference;
+                    use misaka_palw_remote::tb1_exposure::exec_input::material_request::end_material_request;
                     let reference = Moe2AwardReference::from_transactions(pair.iter()).unwrap();
-                    let sign = |api: &dyn ConsensusApi| end_material_request(api, reference.close, reference.slot,
-                        opening, seat, [entropy; 32]).unwrap();
+                    let sign = |api: &dyn ConsensusApi| {
+                        end_material_request(api, reference.close, reference.slot, opening, seat, [entropy; 32]).unwrap()
+                    };
                     let origin = reopened.palw_qf1_original_block(end, original).unwrap().unwrap();
                     assert!(reopened.get_block(origin).is_err());
                     let signed = sign(reopened.as_ref());
                     assert_eq!(signed, sign(payer.as_ref()));
-                    if on_a { assert!(signed.is_none()); } else {
+                    if on_a {
+                        assert!(signed.is_none());
+                    } else {
                         assert_eq!(signed.unwrap(), (pair[0].payload.clone(), reference));
                     }
                 }
@@ -1793,7 +1868,12 @@ pub(in crate::pipeline::virtual_processor::tests) async fn relay_material_pair(
                 assert!(archived == pruned);
                 let rows = wire_rows(&payer);
                 assert_eq!(rows, wire_rows(&reopened));
-                eprintln!("QF1 reorg answer={answering} on_a={on_a} removed={} added={} utxos={}", path.removed.len(), path.added.len(), rows.len());
+                eprintln!(
+                    "QF1 reorg answer={answering} on_a={on_a} removed={} added={} utxos={}",
+                    path.removed.len(),
+                    path.added.len(),
+                    rows.len()
+                );
                 previous = end;
             }
             drop(fork_miner);

@@ -87,13 +87,7 @@ fn partition_book(partition: [u64; 6], max_mass: u64) -> Result<Book, Error> {
 // The branch book also contains non-TB1 work. Its aggregate ceiling cannot
 // authorize borrowing the schedule partition for a new set of VSS lanes.
 // Check the new service intervals together, without charging the branch twice.
-fn service_partition(
-    base: u64,
-    partition: [u64; 6],
-    max_mass: u64,
-    role: &Service,
-    paid: Option<&Paid<'_>>,
-) -> Result<bool, Error> {
+fn service_partition(base: u64, partition: [u64; 6], max_mass: u64, role: &Service, paid: Option<&Paid<'_>>) -> Result<bool, Error> {
     let mut trial = partition_book(partition, max_mass)?;
     let mut slots = Vec::with_capacity(10);
     service_slots(base, role, &mut slots)?;
@@ -131,7 +125,12 @@ fn check_paid_windows(base: u64, paid: &Paid<'_>, exec_ready: u64, panel_ready: 
 }
 
 fn check_service_windows(
-    base: u64, exec: &Service, panel: &Service, follow_on: [Slot; 3], exec_ready: u64, panel_ready: u64,
+    base: u64,
+    exec: &Service,
+    panel: &Service,
+    follow_on: [Slot; 3],
+    exec_ready: u64,
+    panel_ready: u64,
 ) -> Result<(), Error> {
     let [original, reply, final_slot] = follow_on;
     let exec_last = plus(base, exec.lane.max_edges)?;
@@ -180,11 +179,15 @@ fn storage_room(
     let sized = |owners, slots, coins| {
         // TB1EBL03 outer tag, u16 count and one exact transaction ID for
         // every new or retained outpoint, including prior generations.
-        let Some(grant_bytes) = book.locked_inputs().len().checked_add(coins)
-            .and_then(|n| n.checked_mul(64)).and_then(|n| n.checked_add(10)) else { return false; };
+        let Some(grant_bytes) =
+            book.locked_inputs().len().checked_add(coins).and_then(|n| n.checked_mul(64)).and_then(|n| n.checked_add(10))
+        else {
+            return false;
+        };
         book.projected_len(owners, slots, coins)
             .and_then(|n| n.checked_add(book::reopen::Terms::encoded_len(owners == 2)))
-            .and_then(|n| n.checked_add(if with_grants { grant_bytes } else { 0 })).is_some_and(&fits)
+            .and_then(|n| n.checked_add(if with_grants { grant_bytes } else { 0 }))
+            .is_some_and(&fits)
     };
     if !sized(1, slots, coins) {
         return Err(Error::Invalid);
@@ -278,24 +281,29 @@ impl Progress {
     // Never retime a missed, occupied or already consumed freeze. Both
     // phase transcripts must still lead to the cuts retained by Joint.
     fn exec_slot(&self, edges: u64, parent: Id, blue: u64, daa: u64, ready: [Id; 2]) -> Result<(), Error> {
-        let [Some(Status::TimingOnly), Some(Status::Pending), role] = self.preview(edges, parent, blue, daa)?
-            else { return Err(Error::Invalid) };
-        if role == Some(Status::TimingOnly) { return Err(Error::Invalid); }
+        let [Some(Status::TimingOnly), Some(Status::Pending), role] = self.preview(edges, parent, blue, daa)? else {
+            return Err(Error::Invalid);
+        };
+        if role == Some(Status::TimingOnly) {
+            return Err(Error::Invalid);
+        }
         let lanes = self.paid.as_ref().map_err(|_| Error::Invalid)?.as_ref().ok_or(Error::Invalid)?;
         for (lane, expected) in lanes.iter().zip(ready) {
-            if lane.phase_positions()[4].is_none_or(|h| h.block != expected) { return Err(Error::Invalid); }
+            if lane.phase_positions()[4].is_none_or(|h| h.block != expected) {
+                return Err(Error::Invalid);
+            }
         }
         Ok(())
     }
 
     fn panel_slot(&self, edges: u64, parent: Id, blue: u64, daa: u64, ready: [Id; 2], exec: Id) -> Result<(), Error> {
-        let [None, Some(Status::TimingOnly), role] = self.preview(edges, parent, blue, daa)?
-            else { return Err(Error::Invalid) };
-        if role == Some(Status::TimingOnly) { return Err(Error::Invalid); }
+        let [None, Some(Status::TimingOnly), role] = self.preview(edges, parent, blue, daa)? else { return Err(Error::Invalid) };
+        if role == Some(Status::TimingOnly) {
+            return Err(Error::Invalid);
+        }
         let [prior, panel] = self.paid.as_ref().map_err(|_| Error::Invalid)?.as_ref().ok_or(Error::Invalid)?;
         let frozen = prior.positions().ok_or(Error::Invalid)?;
-        if frozen[5].block != exec || frozen[4].block != ready[0]
-            || panel.phase_positions()[4].is_none_or(|h| h.block != ready[1]) {
+        if frozen[5].block != exec || frozen[4].block != ready[0] || panel.phase_positions()[4].is_none_or(|h| h.block != ready[1]) {
             return Err(Error::Invalid);
         }
         Ok(())

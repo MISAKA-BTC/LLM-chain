@@ -3,8 +3,7 @@ use super::HistoryWork;
 use crate::{
     Hash64,
     palw_native_resource_v1::{
-        NativeCoverageV1, NativeDecodeErrorV1, NativeDemandLeaseV1, TirNativeRequestsV1,
-        reserve_native_pending_requests_v1,
+        NativeCoverageV1, NativeDecodeErrorV1, NativeDemandLeaseV1, TirNativeRequestsV1, reserve_native_pending_requests_v1,
     },
 };
 use std::{io, ops::Deref};
@@ -19,7 +18,9 @@ pub struct HistoryInputTokens {
 
 impl Deref for HistoryInputTokens {
     type Target = [u32];
-    fn deref(&self) -> &Self::Target { &self.tokens }
+    fn deref(&self) -> &Self::Target {
+        &self.tokens
+    }
 }
 
 fn invalid(why: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> io::Error {
@@ -39,37 +40,42 @@ impl HistoryInputTokens {
         for count in [tiles, tiles, tiles.div_ceil(2)] {
             requests.exact_v1::<Hash64>(count).map_err(|why| capacity(why.to_string()))?;
         }
-        requests.exact_v1::<u8>(4 * u64::from(crate::palw_prompt_ids_v1::PALW_PROMPT_IDS_TILE_LEN))
+        requests
+            .exact_v1::<u8>(4 * u64::from(crate::palw_prompt_ids_v1::PALW_PROMPT_IDS_TILE_LEN))
             .map_err(|why| capacity(why.to_string()))?;
         let mut native = reserve_native_pending_requests_v1(requests.bytes_v1()).map_err(|why| capacity(why.to_string()))?;
-        let tokens = build().map_err(|why| if why == "HEX64 input allocation" || why == "GC2 replay token allocation" {
-            capacity(why)
-        } else { invalid(why) })?;
-        if u64::try_from(tokens.len()).ok() != Some(length) { return Err(invalid("replay input length changed during construction")); }
-        if let Some(owner) = &mut native { owner.materialized_v1(); }
+        let tokens = build().map_err(|why| {
+            if why == "HEX64 input allocation" || why == "GC2 replay token allocation" { capacity(why) } else { invalid(why) }
+        })?;
+        if u64::try_from(tokens.len()).ok() != Some(length) {
+            return Err(invalid("replay input length changed during construction"));
+        }
+        if let Some(owner) = &mut native {
+            owner.materialized_v1();
+        }
         Ok(Self { tokens, _native: native })
     }
 }
 
 impl HistoryWork {
-
     /// Extend a local numerical replay with its already computed answer prefix.
     /// This grants no signed-input authority. The replacement allocation is
     /// reserved while the original buffer and its lease are still alive.
-    pub fn append_replay_generated_prefix(
-        &self, tokens: &mut HistoryInputTokens, prefix: &[u32],
-    ) -> io::Result<()> {
-        let original = self.decoder.frame_tokens.checked_add(self.job_tokens)
-            .ok_or_else(|| invalid("replay original length overflow"))? as usize;
+    pub fn append_replay_generated_prefix(&self, tokens: &mut HistoryInputTokens, prefix: &[u32]) -> io::Result<()> {
+        let original =
+            self.decoder.frame_tokens.checked_add(self.job_tokens).ok_or_else(|| invalid("replay original length overflow"))? as usize;
         let length = original.checked_add(prefix.len()).ok_or_else(|| invalid("replay prefix length overflow"))?;
-        if tokens.len() != original || prefix.len() >= self.limit as usize
+        if tokens.len() != original
+            || prefix.len() >= self.limit as usize
             || length > self.decoder.max_positions as usize
             || prefix.iter().any(|token| *token >= self.decoder.vocab)
             || self.gc2_input.as_ref().is_some_and(|selected| tokens.tokens.as_slice() != selected.tokens())
         {
             return Err(invalid("numerical replay prefix differs from its original geometry"));
         }
-        if prefix.is_empty() { return Ok(()); }
+        if prefix.is_empty() {
+            return Ok(());
+        }
         let mut requests = TirNativeRequestsV1::new();
         requests.exact_v1::<u32>(length as u64).map_err(|why| capacity(why.to_string()))?;
         let mut native = reserve_native_pending_requests_v1(requests.bytes_v1()).map_err(|why| capacity(why.to_string()))?;
@@ -77,7 +83,9 @@ impl HistoryWork {
         replacement.try_reserve_exact(length).map_err(|_| capacity("replay prefix allocation unavailable"))?;
         replacement.extend_from_slice(&tokens.tokens);
         replacement.extend_from_slice(prefix);
-        if let Some(owner) = &mut native { owner.materialized_v1(); }
+        if let Some(owner) = &mut native {
+            owner.materialized_v1();
+        }
         // Drop the old allocation before releasing its old reservation.
         tokens.tokens = replacement;
         tokens._native = native;
@@ -87,12 +95,16 @@ impl HistoryWork {
     /// attempt/work identities and signed job tokens at the selected Original.
     pub fn selected_gc2_replay_tokens(&self, attempt: Hash64, work_key: Hash64) -> io::Result<HistoryInputTokens> {
         let selected = self.gc2_input.as_ref().ok_or_else(|| invalid("P2 requires selected GC2 input"))?;
-        if selected.canonical_attempt() != attempt || selected.work_key() != work_key
+        if selected.canonical_attempt() != attempt
+            || selected.work_key() != work_key
             || crate::palw_gc2::container_attempt_label(attempt) != self.attempt
-            || selected.commitment(&self.attempt).map_err(invalid)? != (self.counts[0], self.roots[0]) {
+            || selected.commitment(&self.attempt).map_err(invalid)? != (self.counts[0], self.roots[0])
+        {
             return Err(invalid("P2 numerical replay differs from the selected accepted work or token commitment"));
         }
-        let job = selected.tokens().get(crate::palw_gc2::runtime::SEED_TOKENS as usize..)
+        let job = selected
+            .tokens()
+            .get(crate::palw_gc2::runtime::SEED_TOKENS as usize..)
             .ok_or_else(|| invalid("incomplete P2 original seed tokens"))?;
         self.replay_input_tokens(job)
     }
@@ -136,10 +148,13 @@ pub(super) fn clone_gc2_frame(frame: &[u8]) -> Result<(Vec<u8>, Option<NativeDem
     requests.exact_v1::<u8>(frame.len() as u64).map_err(Resource)?;
     let mut native = reserve_native_pending_requests_v1(requests.bytes_v1()).map_err(Resource)?;
     let mut bytes = Vec::new();
-    bytes.try_reserve_exact(frame.len()).map_err(|_| Resource(NativeCoverageV1::unsupported::<HistoryWork>(
-        "selected GC2 Court frame", "frame allocation unavailable")))?;
+    bytes.try_reserve_exact(frame.len()).map_err(|_| {
+        Resource(NativeCoverageV1::unsupported::<HistoryWork>("selected GC2 Court frame", "frame allocation unavailable"))
+    })?;
     bytes.extend_from_slice(frame);
-    if let Some(owner) = &mut native { owner.materialized_v1(); }
+    if let Some(owner) = &mut native {
+        owner.materialized_v1();
+    }
     Ok((bytes, native))
 }
 
@@ -161,13 +176,19 @@ pub(super) fn history_failure(error: NativeDecodeErrorV1<String>, invalid: &'sta
 // implementing conversion traits on the shared native error type.
 pub(super) struct ReplayFailure(pub(super) NativeDecodeErrorV1<&'static str>);
 impl From<&'static str> for ReplayFailure {
-    fn from(why: &'static str) -> Self { Self(NativeDecodeErrorV1::Decode(why)) }
+    fn from(why: &'static str) -> Self {
+        Self(NativeDecodeErrorV1::Decode(why))
+    }
 }
 impl From<NativeDecodeErrorV1<&'static str>> for ReplayFailure {
-    fn from(why: NativeDecodeErrorV1<&'static str>) -> Self { Self(why) }
+    fn from(why: NativeDecodeErrorV1<&'static str>) -> Self {
+        Self(why)
+    }
 }
 impl ReplayFailure {
-    pub(super) fn into_native(self) -> NativeDecodeErrorV1<&'static str> { self.0 }
+    pub(super) fn into_native(self) -> NativeDecodeErrorV1<&'static str> {
+        self.0
+    }
 }
 
 #[cfg(test)]
@@ -182,7 +203,8 @@ mod tests {
         let why = checker.reserve_requests_v1(1, 0).err().expect("zero local capacity");
         let actual = history_failure(NativeDecodeErrorV1::Resource(why), "invalid history").into_native();
         assert!(matches!(actual, NativeDecodeErrorV1::Resource(_)));
-        let invalid = history_failure(NativeDecodeErrorV1::Decode("local capacity unavailable".to_owned()), "invalid history").into_native();
+        let invalid =
+            history_failure(NativeDecodeErrorV1::Decode("local capacity unavailable".to_owned()), "invalid history").into_native();
         assert!(matches!(invalid, NativeDecodeErrorV1::Decode("invalid history")));
     }
 
@@ -193,12 +215,22 @@ mod tests {
         let attempt = crate::palw_gc2::container_attempt_label(input.canonical_attempt());
         let (count, root) = input.commitment(&attempt).unwrap();
         HistoryWork {
-            local_cache_until: None, original_block: Hash64::from_u64_word(40),
-            job: crate::palw_prompt_ids_v1::prompt_token_ids_root_v1(job).unwrap(), job_tokens: job.len() as u32,
-            descriptor: decoder.descriptor, attempt, ticket: [0; 32], limit: decoder.spec.max_new_tokens,
-            eos: decoder.spec.eos, service_policy: None, counts: [count, 4, 8, count+4],
+            local_cache_until: None,
+            original_block: Hash64::from_u64_word(40),
+            job: crate::palw_prompt_ids_v1::prompt_token_ids_root_v1(job).unwrap(),
+            job_tokens: job.len() as u32,
+            descriptor: decoder.descriptor,
+            attempt,
+            ticket: [0; 32],
+            limit: decoder.spec.max_new_tokens,
+            eos: decoder.spec.eos,
+            service_policy: None,
+            counts: [count, 4, 8, count + 4],
             roots: [root, Hash64::default(), Hash64::default(), Hash64::default()],
-            decoder, frame: b"deliberately not a legacy frame".to_vec(), gc2_input: Some(input), _frame_native: None,
+            decoder,
+            frame: b"deliberately not a legacy frame".to_vec(),
+            gc2_input: Some(input),
+            _frame_native: None,
         }
     }
 
@@ -226,9 +258,9 @@ mod tests {
         assert_eq!(&*work.selected_gc2_replay_tokens(attempt, key).unwrap(), selected.tokens());
         assert!(work.selected_gc2_replay_tokens(key, attempt).is_err());
         work.roots[0] = Hash64::default();
-        assert!(work.selected_gc2_replay_tokens(attempt,key).is_err());
-        work.gc2_input=None;
-        assert!(work.selected_gc2_replay_tokens(attempt,key).is_err());
+        assert!(work.selected_gc2_replay_tokens(attempt, key).is_err());
+        work.gc2_input = None;
+        assert!(work.selected_gc2_replay_tokens(attempt, key).is_err());
     }
 
     #[test]
@@ -246,10 +278,12 @@ mod tests {
         let mut frame = vec![0; 64];
         for segment in [vec![100u32], (3..19).collect(), vec![101u32], vec![102u32]] {
             frame.extend((segment.len() as u32).to_le_bytes());
-            for token in segment { frame.extend(token.to_le_bytes()); }
+            for token in segment {
+                frame.extend(token.to_le_bytes());
+            }
         }
-        work.descriptor = Hash64::from_bytes(*blake2b_simd::Params::new()
-            .key(b"MISAKA/PALW/TIR/hex64-decoder-frame/v1").hash(&frame).as_array());
+        work.descriptor =
+            Hash64::from_bytes(*blake2b_simd::Params::new().key(b"MISAKA/PALW/TIR/hex64-decoder-frame/v1").hash(&frame).as_array());
         work.decoder.descriptor = work.descriptor;
         work.decoder.frame_tokens = 67;
         work.frame = frame;
@@ -263,7 +297,6 @@ mod tests {
         assert_eq!(&expected[66..69], &job);
         assert_eq!(expected.last(), Some(&102));
     }
-
 
     #[test]
     fn numerical_replay_prefix_keeps_original_and_rejects_invalid_growth_before_mutation() {
@@ -290,7 +323,9 @@ mod tests {
         let error = HistoryInputTokens::build(u64::MAX, 3, || {
             called.set(true);
             Ok(Vec::new())
-        }).err().unwrap();
+        })
+        .err()
+        .unwrap();
         assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
         assert!(!called.get());
     }

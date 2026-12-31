@@ -4,13 +4,15 @@
 //! This private runtime requires explicit archival retention. Pruned import or
 //! restore cannot synthesize a missing adopted native root/accepted-link owner.
 use super::{capacity_v1::CapacityAnchorV1, profile::IsolatedGc2Manifest};
+use crate::palw_tx_profile::TxProfile;
 use crate::{
-    Hash64, config::params::Params, palw_fast_final600::FastFinalProfileV1,
+    Hash64,
+    config::params::Params,
+    palw_fast_final600::FastFinalProfileV1,
+    palw_native_resource_v1::{NativeCoverageV1, NativeHeapV1},
     palw_state_v2::PalwChainStateV2,
     palw_unified_carrier_and_eligibility_v1::schedule::{NativeRateClockPolicy, SchedulePolicy},
-    palw_native_resource_v1::{NativeCoverageV1, NativeHeapV1},
 };
-use crate::palw_tx_profile::TxProfile;
 use borsh::{BorshDeserialize, BorshSerialize};
 use serde::{Deserialize, Serialize};
 use std::{io, path::Path};
@@ -50,8 +52,12 @@ pub(super) fn known_json_fields(raw: &serde_json::Value, canonical: &serde_json:
             }
         }
         (serde_json::Value::Array(input), serde_json::Value::Array(expected)) => {
-            if input.len() != expected.len() { return Err(invalid("JSON array extent differs")); }
-            for (value, target) in input.iter().zip(expected) { known_json_fields(value, target)?; }
+            if input.len() != expected.len() {
+                return Err(invalid("JSON array extent differs"));
+            }
+            for (value, target) in input.iter().zip(expected) {
+                known_json_fields(value, target)?;
+            }
         }
         _ => (),
     }
@@ -74,7 +80,9 @@ pub fn load_isolated_policy(path: &Path, pin: &str) -> Result<(IsolatedMinimalAc
 }
 
 fn parse_policy(bytes: &[u8]) -> io::Result<(IsolatedMinimalActivationV1, Option<TxProfile>)> {
-    if bytes.is_empty() || bytes.len() > MAX_BYTES { return Err(invalid("policy size")); }
+    if bytes.is_empty() || bytes.len() > MAX_BYTES {
+        return Err(invalid("policy size"));
+    }
     let raw: serde_json::Value = serde_json::from_slice(bytes).map_err(invalid)?;
     if matches!(raw.get("version").and_then(|v| v.as_u64()), Some(2 | 3)) {
         let file: TxEnvelope = serde_json::from_slice(bytes).map_err(invalid)?;
@@ -84,13 +92,15 @@ fn parse_policy(bytes: &[u8]) -> io::Result<(IsolatedMinimalActivationV1, Option
         if (file.version == 3) != file.tx.external_payout.is_some()
             || file.tx.external_payout.is_some_and(|p| p.network != file.minimal.network || p.genesis != file.minimal.genesis)
             || !file.tx.matches_schedule(&file.minimal.schedule)
-            || file.tx.external_lock.is_some_and(|l| l.network != file.minimal.network || l.genesis != file.minimal.genesis) {
+            || file.tx.external_lock.is_some_and(|l| l.network != file.minimal.network || l.genesis != file.minimal.genesis)
+        {
             return Err(invalid("TX policy differs from the committed schedule"));
         }
         Ok((file.minimal, Some(file.tx)))
     } else {
         let value = IsolatedMinimalActivationV1::from_json(bytes)?;
-        if crate::palw_unified_carrier_and_eligibility_v1::schedule::allocation::tx_policy(value.schedule.allocation_policy).is_some() {
+        if crate::palw_unified_carrier_and_eligibility_v1::schedule::allocation::tx_policy(value.schedule.allocation_policy).is_some()
+        {
             return Err(invalid("missing TX profile"));
         }
         Ok((value, None))
@@ -101,13 +111,15 @@ impl IsolatedMinimalActivationV1 {
     pub fn validate(&self) -> io::Result<()> {
         self.profile.validate_native_activation().map_err(invalid)?;
         if self.version != VERSION
-            || [self.network, self.genesis, self.base_profile_id, self.adoption_anchor.block,
-                self.adoption_anchor.palw_state].contains(&Hash64::default())
+            || [self.network, self.genesis, self.base_profile_id, self.adoption_anchor.block, self.adoption_anchor.palw_state]
+                .contains(&Hash64::default())
             || [self.prior_params_id, self.prior_schedule_id, self.prior_identity_id].contains(&kaspa_hashes::Hash::default())
             || self.genesis == crate::config::genesis::PALW_T12_GENESIS.hash
-            || self.activation_daa == u64::MAX || self.adoption_anchor.daa_score >= self.activation_daa
+            || self.activation_daa == u64::MAX
+            || self.adoption_anchor.daa_score >= self.activation_daa
             || self.adoption_anchor.blue_score == u64::MAX
-            || self.profile.activation_daa != self.activation_daa || self.profile.network != self.network
+            || self.profile.activation_daa != self.activation_daa
+            || self.profile.network != self.network
             || self.schedule.activation_daa != self.activation_daa
             || self.profile.carrier_policy != Params::fast_final600_schedule_id(&self.schedule)
             || !matches!(self.schedule.rate_clock, NativeRateClockPolicy::SelectedPrefixMonotonicV2 { origin_ms }
@@ -121,28 +133,34 @@ impl IsolatedMinimalActivationV1 {
     pub fn validate_for_profile(&self, manifest: &IsolatedGc2Manifest) -> io::Result<()> {
         self.validate()?;
         manifest.validate().map_err(|e| invalid(format!("{e:?}")))?;
-        if manifest.exec_annex.is_some_and(|a| a.activation_daa != self.activation_daa
-            || a.tx_profile != self.schedule.purpose_domain || a.schedule_id != self.profile.carrier_policy
-            || crate::palw_unified_carrier_and_eligibility_v1::schedule::allocation::tx_policy(self.schedule.allocation_policy).is_none())
-        {
+        if manifest.exec_annex.is_some_and(|a| {
+            a.activation_daa != self.activation_daa
+                || a.tx_profile != self.schedule.purpose_domain
+                || a.schedule_id != self.profile.carrier_policy
+                || crate::palw_unified_carrier_and_eligibility_v1::schedule::allocation::tx_policy(self.schedule.allocation_policy)
+                    .is_none()
+        }) {
             return Err(invalid("EXEC annex differs from the initial Minimal TX profile or SCHEDULE"));
         }
-        if manifest.version != 2 || manifest.genesis != self.genesis || manifest.network != self.network
+        if manifest.version != 2
+            || manifest.genesis != self.genesis
+            || manifest.network != self.network
             || manifest.contract_id().map_err(|e| invalid(format!("{e:?}")))? != self.base_profile_id
             || self.adoption_anchor.daa_score < manifest.activation_daa
             || self.activation_daa >= manifest.dealer.enroll_until_daa
         {
             return Err(invalid("independent base P2 capability or original dealer lifetime"));
         }
-        crate::palw_state_v2::moe3_award::gc2_confirmation::validate_minimal_source_activation_v1(
-            manifest, self.activation_daa,
-        )?;
+        crate::palw_state_v2::moe3_award::gc2_confirmation::validate_minimal_source_activation_v1(manifest, self.activation_daa)?;
         Ok(())
     }
 
     fn check_predecessor_fingerprints(&self, prior: &Params) -> Result<(), String> {
-        if prior.palw_fast_final600.is_some() || prior.palw_exec_schedule.is_some() || prior.palw_tx_profile.is_some()
-            || prior.genesis.hash != self.genesis || prior.consensus_params_id() != self.prior_params_id
+        if prior.palw_fast_final600.is_some()
+            || prior.palw_exec_schedule.is_some()
+            || prior.palw_tx_profile.is_some()
+            || prior.genesis.hash != self.genesis
+            || prior.consensus_params_id() != self.prior_params_id
             || prior.consensus_schedule_id() != self.prior_schedule_id
             || prior.consensus_identity_id() != self.prior_identity_id
         {
@@ -158,7 +176,8 @@ impl IsolatedMinimalActivationV1 {
     fn validate_candidate(&self, prior: &Params, tx: Option<TxProfile>) -> Result<(), String> {
         let base = prior.isolated_gc2_profile().ok_or("MinimalGC2 requires the installed isolated P2 capability")?;
         self.validate_for_profile(base.manifest()).map_err(|e| e.to_string())?;
-        if base.manifest().exec_annex.is_some_and(|a| tx.is_none_or(|p| p.id() != a.tx_profile || !p.matches_schedule(&self.schedule))) {
+        if base.manifest().exec_annex.is_some_and(|a| tx.is_none_or(|p| p.id() != a.tx_profile || !p.matches_schedule(&self.schedule)))
+        {
             return Err("EXEC annex requires its pinned TX policy at first adoption".into());
         }
         self.check_predecessor_fingerprints(prior)?;
@@ -167,7 +186,9 @@ impl IsolatedMinimalActivationV1 {
         let mut candidate = prior.clone();
         candidate.palw_tx_profile = tx;
         candidate.palw_fast_final600 = Some(self.profile);
-        if !prior.is_paid_devnet() || base.public_activation().is_some() || base.minimal_activation().is_some()
+        if !prior.is_paid_devnet()
+            || base.public_activation().is_some()
+            || base.minimal_activation().is_some()
             || self.activation_daa - self.adoption_anchor.daa_score > prior.mergeset_size_limit_history().upper_bound()
             || !candidate.palw_schedule_candidate_valid(&self.schedule)
         {
@@ -181,9 +202,13 @@ impl IsolatedMinimalActivationV1 {
     pub fn check_adoption_parent(&self, state: &PalwChainStateV2) -> io::Result<()> {
         self.validate()?;
         let at = state.last_point().ok_or_else(|| invalid("missing selected adoption parent"))?;
-        if (at.block, at.daa_score, at.blue_score, state.state_root()) !=
-            (self.adoption_anchor.block, self.adoption_anchor.daa_score,
-                self.adoption_anchor.blue_score, self.adoption_anchor.palw_state)
+        if (at.block, at.daa_score, at.blue_score, state.state_root())
+            != (
+                self.adoption_anchor.block,
+                self.adoption_anchor.daa_score,
+                self.adoption_anchor.blue_score,
+                self.adoption_anchor.palw_state,
+            )
         {
             return Err(invalid("selected activation parent does not match its exact native state"));
         }
@@ -197,7 +222,9 @@ impl IsolatedMinimalActivationV1 {
     }
 
     pub fn from_json(bytes: &[u8]) -> io::Result<Self> {
-        if bytes.is_empty() || bytes.len() > MAX_BYTES { return Err(invalid("empty or excessive JSON descriptor")); }
+        if bytes.is_empty() || bytes.len() > MAX_BYTES {
+            return Err(invalid("empty or excessive JSON descriptor"));
+        }
         let value: Self = serde_json::from_slice(bytes).map_err(invalid)?;
         let raw: serde_json::Value = serde_json::from_slice(bytes).map_err(invalid)?;
         // Parsing serialized text, instead of to_value, preserves acceptance
@@ -240,9 +267,11 @@ struct MarketTrialFile {
 }
 
 impl Params {
-    pub fn install_isolated_policy_file(&mut self, path: &Path, pin: &str)
-        -> Result<(IsolatedMinimalActivationV1, Option<TxProfile>), String>
-    {
+    pub fn install_isolated_policy_file(
+        &mut self,
+        path: &Path,
+        pin: &str,
+    ) -> Result<(IsolatedMinimalActivationV1, Option<TxProfile>), String> {
         let bytes = crate::config::gc2_input::read_pinned_bytes(path, pin, MAX_BYTES)?;
         let raw: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
         if !matches!(raw.get("version").and_then(|v| v.as_u64()), Some(4 | 5 | 6)) {
@@ -256,8 +285,7 @@ impl Params {
         let trial: MarketTrialFile = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
         let canonical = serde_json::to_value(&trial).map_err(|e| e.to_string())?;
         known_json_fields(&raw, &canonical).map_err(|e| e.to_string())?;
-        let (value, tx) = parse_policy(&serde_json::to_vec(&trial.release).map_err(|e|e.to_string())?)
-            .map_err(|e| e.to_string())?;
+        let (value, tx) = parse_policy(&serde_json::to_vec(&trial.release).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
         let market = trial.market;
         if (trial.version == 6) != market.listing.is_some() {
             return Err("only v6 admits and requires the two-stage listing contract".into());
@@ -265,9 +293,10 @@ impl Params {
         if trial.version != 6 && (trial.version == 5) != market.mdc.is_some_and(|m| m.rolling()) {
             return Err("v5 requires rolling MDC, v4 retains the original event journal".into());
         }
-        if !self.is_paid_devnet() || !market.valid() || market.activation_daa != value.activation_daa
-            || !tx.is_some_and(|p| p.provisional && p.activation_daa == market.activation_daa
-                && market.fits(p.market))
+        if !self.is_paid_devnet()
+            || !market.valid()
+            || market.activation_daa != value.activation_daa
+            || !tx.is_some_and(|p| p.provisional && p.activation_daa == market.activation_daa && market.fits(p.market))
         {
             return Err("market trial requires a fresh paid Devnet and the matching provisional TX cut".into());
         }
@@ -316,7 +345,9 @@ impl Params {
 
     pub(crate) fn validate_isolated_minimal_activation(&self) -> Result<(), String> {
         let Some(value) = self.isolated_gc2_profile().and_then(|p| p.minimal_activation()) else {
-            if self.palw_tx_profile.is_some() { return Err("EXEC_TX requires a pinned isolated MinimalGC2 descriptor".into()); }
+            if self.palw_tx_profile.is_some() {
+                return Err("EXEC_TX requires a pinned isolated MinimalGC2 descriptor".into());
+            }
             return Ok(());
         };
         if self.palw_fast_final600 != Some(value.profile) || self.palw_exec_schedule != Some(value.schedule) {
@@ -343,9 +374,12 @@ impl Params {
         let Some(profile) = self.isolated_gc2_profile() else { return Ok(()) };
         let Some(annex) = profile.manifest().exec_annex else { return Ok(()) };
         if !profile.exec_annex_at(annex.activation_daa)
-            || !self.palw_tx_profile_at(annex.activation_daa).is_some_and(|tx|
-                tx.id() == annex.tx_profile && self.palw_exec_schedule.is_some_and(|schedule|
-                    tx.matches_schedule(&schedule) && Params::fast_final600_schedule_id(&schedule) == annex.schedule_id))
+            || !self.palw_tx_profile_at(annex.activation_daa).is_some_and(|tx| {
+                tx.id() == annex.tx_profile
+                    && self.palw_exec_schedule.is_some_and(|schedule| {
+                        tx.matches_schedule(&schedule) && Params::fast_final600_schedule_id(&schedule) == annex.schedule_id
+                    })
+            })
         {
             return Err("GC2 EXEC annex requires the pinned initial MinimalGC2 TX activation".into());
         }
@@ -356,14 +390,23 @@ impl Params {
         self.install_isolated_minimal_with_tx(value, None)
     }
 
-    pub fn install_isolated_minimal_with_tx(&mut self, value: IsolatedMinimalActivationV1, tx: Option<TxProfile>) -> Result<(), String> {
+    pub fn install_isolated_minimal_with_tx(
+        &mut self,
+        value: IsolatedMinimalActivationV1,
+        tx: Option<TxProfile>,
+    ) -> Result<(), String> {
         #[cfg(not(feature = "private-integration-config"))]
-        { let _ = (value, tx); Err("isolated MinimalGC2 activation requires the private integration capability".into()) }
+        {
+            let _ = (value, tx);
+            Err("isolated MinimalGC2 activation requires the private integration capability".into())
+        }
         #[cfg(feature = "private-integration-config")]
         {
             let base = self.isolated_gc2.ok_or("MinimalGC2 requires an installed isolated P2 capability")?;
             if let Some(existing) = base.minimal_activation() {
-                if existing != value || self.palw_tx_profile != tx { return Err("an installed MinimalGC2 activation cannot be replaced".into()); }
+                if existing != value || self.palw_tx_profile != tx {
+                    return Err("an installed MinimalGC2 activation cannot be replaced".into());
+                }
                 return self.validate_palw_v2().map_err(|e| e.to_string());
             }
             self.validate_palw_v2().map_err(|e| format!("invalid MinimalGC2 predecessor: {e}"))?;
@@ -394,22 +437,39 @@ pub(crate) fn fixture() -> (super::profile::Gc2Profile, IsolatedMinimalActivatio
     let schedule = SchedulePolicy {
         carrier_meter: crate::palw_unified_carrier_and_eligibility_v1::schedule::meter::CarrierMeter::fixture(),
         rate_clock: NativeRateClockPolicy::SelectedPrefixMonotonicV2 { origin_ms: profile.origin_ms },
-        history_blocks: 2, history_bytes_per_block: 8192, activation_daa: profile.activation_daa, generation: 1,
-        purpose_domain: h(990), allocation_policy: crate::palw_unified_carrier_and_eligibility_v1::schedule::allocation::rank_pair_policy_id(),
-        plan_anchor: h(991), max_plan_entries: 8, schedule_partition: Resources([1, 1, 1, 1, 1, 1_048_576]),
-        credit_lifetime_daa: 10, permit_lifetime_slots: 2, publication_lead_slots: 0,
-        exec_slot_mask: 0x5555_5555_5555_5555, max_schedule_slots: 3, max_reservation_changes: 1,
-        carrier_network: [1;32], flow_cap: crate::palw_claim_admission_difficulty_v1::Cad1FlowVectorV1::from_array([100_000;10]),
+        history_blocks: 2,
+        history_bytes_per_block: 8192,
+        activation_daa: profile.activation_daa,
+        generation: 1,
+        purpose_domain: h(990),
+        allocation_policy: crate::palw_unified_carrier_and_eligibility_v1::schedule::allocation::rank_pair_policy_id(),
+        plan_anchor: h(991),
+        max_plan_entries: 8,
+        schedule_partition: Resources([1, 1, 1, 1, 1, 1_048_576]),
+        credit_lifetime_daa: 10,
+        permit_lifetime_slots: 2,
+        publication_lead_slots: 0,
+        exec_slot_mask: 0x5555_5555_5555_5555,
+        max_schedule_slots: 3,
+        max_reservation_changes: 1,
+        carrier_network: [1; 32],
+        flow_cap: crate::palw_claim_admission_difficulty_v1::Cad1FlowVectorV1::from_array([100_000; 10]),
     };
     profile.carrier_policy = Params::fast_final600_schedule_id(&schedule);
     profile.review.as_mut().unwrap().clock_policy = profile.carrier_policy;
     profile.retarget.as_mut().unwrap().clock_policy = profile.carrier_policy;
     let value = IsolatedMinimalActivationV1 {
-        version: VERSION, network: base.manifest().network, genesis: base.manifest().genesis,
-        base_profile_id: base.id(), activation_daa: profile.activation_daa,
+        version: VERSION,
+        network: base.manifest().network,
+        genesis: base.manifest().genesis,
+        base_profile_id: base.id(),
+        activation_daa: profile.activation_daa,
         adoption_anchor: CapacityAnchorV1 { block: h(50), daa_score: 100, blue_score: 100, palw_state: h(51) },
-        prior_params_id: kaspa_hashes::Hash::from_bytes([1;32]), prior_schedule_id: kaspa_hashes::Hash::from_bytes([2;32]),
-        prior_identity_id: kaspa_hashes::Hash::from_bytes([3;32]), profile, schedule,
+        prior_params_id: kaspa_hashes::Hash::from_bytes([1; 32]),
+        prior_schedule_id: kaspa_hashes::Hash::from_bytes([2; 32]),
+        prior_identity_id: kaspa_hashes::Hash::from_bytes([3; 32]),
+        profile,
+        schedule,
     };
     (base, value)
 }

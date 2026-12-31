@@ -132,21 +132,30 @@ pub(crate) fn allocate(
     }
     let request = Request { registration_order: 0, slot: slot.as_bytes(), stages: demands };
     let mut stock = calendar.retained_bytes_available;
-    let reserved = reserve_batch_with_stock(&mut positions, &mut stock, std::slice::from_ref(&request), &[retained_bytes]).map_err(invalid)?;
-    reserved.into_iter().map(|stage| {
-        let daa_windows = stage.ordinals.iter().map(|ordinal| {
-            let index = positions.binary_search_by_key(ordinal, |position| position.ordinal)
-                .map_err(|_| invalid("GC2 reserved ordinal outside its calendar"))?;
-            Ok([positions[index].daa_min, positions[index].daa_max])
-        }).collect::<io::Result<Vec<_>>>()?;
-        Ok(ReservedStage {
-            positions: stage.ordinals,
-            daa_windows,
-            demand: request.stages[stage.stage].demand,
-            io: stages[stage.stage].io,
-            transport: stages[stage.stage].transport,
+    let reserved =
+        reserve_batch_with_stock(&mut positions, &mut stock, std::slice::from_ref(&request), &[retained_bytes]).map_err(invalid)?;
+    reserved
+        .into_iter()
+        .map(|stage| {
+            let daa_windows = stage
+                .ordinals
+                .iter()
+                .map(|ordinal| {
+                    let index = positions
+                        .binary_search_by_key(ordinal, |position| position.ordinal)
+                        .map_err(|_| invalid("GC2 reserved ordinal outside its calendar"))?;
+                    Ok([positions[index].daa_min, positions[index].daa_max])
+                })
+                .collect::<io::Result<Vec<_>>>()?;
+            Ok(ReservedStage {
+                positions: stage.ordinals,
+                daa_windows,
+                demand: request.stages[stage.stage].demand,
+                io: stages[stage.stage].io,
+                transport: stages[stage.stage].transport,
+            })
         })
-    }).collect()
+        .collect()
 }
 
 fn invalid(reason: &'static str) -> io::Error {

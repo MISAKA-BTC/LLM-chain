@@ -245,7 +245,16 @@ impl MiningManager {
         // by `evm_tx_admission_receiver()`. Dropping the initial receiver is fine —
         // `send` with no receivers is a harmless `Err` we ignore at the fire site.
         let (evm_tx_admission_tx, _) = broadcast::channel(EVM_TX_ADMISSION_CHANNEL_CAP);
-        Self { original_turn: Default::default(), config, block_template_cache, mempool, evm_mempool, evm_fee_recipient, counters, evm_tx_admission_tx }
+        Self {
+            original_turn: Default::default(),
+            config,
+            block_template_cache,
+            mempool,
+            evm_mempool,
+            evm_fee_recipient,
+            counters,
+            evm_tx_admission_tx,
+        }
     }
 
     /// kaspa-pq EVM Lane v0.4 (§16): admit a raw EIP-2718 EVM transaction into
@@ -302,7 +311,10 @@ impl MiningManager {
 
     #[cfg(feature = "evm")]
     fn insert_evm(
-        &self, raw: Vec<u8>, info: kaspa_evm::tx::AdmittedEvmTx, sender_state: Option<(u64, u128)>,
+        &self,
+        raw: Vec<u8>,
+        info: kaspa_evm::tx::AdmittedEvmTx,
+        sender_state: Option<(u64, u128)>,
     ) -> Result<kaspa_hashes::EvmH256, crate::evm_mempool::EvmMempoolError> {
         // Local policy only: payload consensus keeps its existing fixed-floor
         // rule, while new RPC and peer-relayed txs cannot enter the pool only
@@ -1747,12 +1759,18 @@ impl MiningManagerProxy {
         transactions: Vec<Transaction>,
     ) -> Result<BlockTemplate, BlockRuleError> {
         use crate::mempool::model::frontier::selectors::TakeAllSelector;
-        consensus.clone().spawn_blocking(move |c| {
-            let selector = TakeAllSelector::new(transactions.into_iter().map(Arc::new).collect());
-            c.build_block_template_with_evm(
-                miner_data, Box::new(selector), TemplateBuildMode::Standard, self.inner.build_evm_template_data(c),
-            )
-        }).await
+        consensus
+            .clone()
+            .spawn_blocking(move |c| {
+                let selector = TakeAllSelector::new(transactions.into_iter().map(Arc::new).collect());
+                c.build_block_template_with_evm(
+                    miner_data,
+                    Box::new(selector),
+                    TemplateBuildMode::Standard,
+                    self.inner.build_evm_template_data(c),
+                )
+            })
+            .await
     }
 
     /// Refresh a template after out-of-band submission to a controlled miner.
@@ -1770,7 +1788,10 @@ impl MiningManagerProxy {
     /// Verify bytes using the branch policy obtained by the consensus session.
     #[cfg(feature = "evm")]
     pub fn submit_pq_evm_transaction(
-        &self, raw: Vec<u8>, context: kaspa_consensus_core::pq_accounts::SpendContext, sender_state: Option<(u64,u128)>,
+        &self,
+        raw: Vec<u8>,
+        context: kaspa_consensus_core::pq_accounts::SpendContext,
+        sender_state: Option<(u64, u128)>,
     ) -> Result<kaspa_hashes::EvmH256, crate::evm_mempool::EvmMempoolError> {
         let info = kaspa_evm::tx::admit_pq_tx_info(&raw, |_, _| Some(context))
             .map_err(|e| crate::evm_mempool::EvmMempoolError::Inadmissible(e.to_string()))?;
@@ -2001,11 +2022,7 @@ impl MiningManagerProxy {
 
     /// Check the owner and the full transaction under a single read lock.
     /// This is only for reusing an existing signature, never for funding a new spend.
-    pub fn conflicts_with_saved_spend(
-        &self,
-        outpoint: &kaspa_consensus_core::tx::TransactionOutpoint,
-        saved: &Transaction,
-    ) -> bool {
+    pub fn conflicts_with_saved_spend(&self, outpoint: &kaspa_consensus_core::tx::TransactionOutpoint, saved: &Transaction) -> bool {
         self.inner.mempool.read().conflicts_with_saved_spend(outpoint, saved)
     }
 
@@ -2158,9 +2175,7 @@ mod tests {
         assert_eq!(warmed.miner_data, custom);
         assert!(warmed.block.transactions[0].payload.ends_with(&custom.extra_data));
 
-        assert!(
-            manager.block_template_cache.lock(consensus.get_virtual_state_approx_id()).get_immutable_cached_template().is_some()
-        );
+        assert!(manager.block_template_cache.lock(consensus.get_virtual_state_approx_id()).get_immutable_cached_template().is_some());
 
         for request in [&first, &first, &second] {
             let template = manager.get_block_template(&consensus, request).unwrap();

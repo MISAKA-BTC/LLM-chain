@@ -545,8 +545,8 @@ pub struct VirtualStateProcessor {
 
     // DB
     pub(super) db: Arc<DB>,
-    gc2_transition_paths:[parking_lot::Mutex<Option<gc2_history_checked_v1::TransitionWalkV1>>;2],
-    gc2_ancestry:parking_lot::Mutex<gc2_ancestry_v1::Gc2Walks>,
+    gc2_transition_paths: [parking_lot::Mutex<Option<gc2_history_checked_v1::TransitionWalkV1>>; 2],
+    gc2_ancestry: parking_lot::Mutex<gc2_ancestry_v1::Gc2Walks>,
     gc2_maturity_rewinds: parking_lot::Mutex<gc2_maturity_rewind_v1::Gc2MaturityRewindsV1>,
     gc2_certificate_archive: parking_lot::Mutex<crate::model::stores::gc2_certificates::DbGc2CertificateArchive>,
     gc2_resolve_sender: CrossbeamSender<VirtualStateProcessingMessage>,
@@ -756,7 +756,8 @@ pub struct VirtualStateProcessor {
     pub(super) private_mad2_plan: Option<Hash64>,
     pub(super) qf1_template_verdict_cursor: parking_lot::Mutex<Option<[u8; 64]>>,
     pub(crate) qf1_source_bodies: RwLock<BTreeMap<BlockHash, (u64, u64, kaspa_consensus_core::block::BlockTransactionsV3)>>,
-    pub(crate) qf1_imported_material: RwLock<BTreeMap<BlockHash, (u64, kaspa_consensus_core::palw_tb1::panel_material::OriginalMaterial)>>,
+    pub(crate) qf1_imported_material:
+        RwLock<BTreeMap<BlockHash, (u64, kaspa_consensus_core::palw_tb1::panel_material::OriginalMaterial)>>,
     pub(super) private_tb1_panel_policy: Option<Hash64>,
     pub(super) private_tb1_bootstrap_plan: Option<Hash64>,
     pub(super) private_moe2_exec_rules: Option<kaspa_consensus_core::palw_tb1::moe2_exec_close::Moe2ExecCloseRules>,
@@ -1463,20 +1464,20 @@ pub(super) enum PalwMergedOwnedWorkV1 {
 mod class_carriage_commit_v1;
 mod dns;
 mod evm;
+mod gc2_ancestry_v1;
+mod gc2_certificate_relay_v1;
+mod gc2_exec_annex;
+mod gc2_history_v1;
+mod gc2_maturity_rewind_v1;
+mod gc2_virtual_v1;
 mod manifest_candidate_driver_v3;
+mod minimal_reward_source_v1;
 mod moe3_maturity;
 mod moe3_maturity_restore;
-mod gc2_history_v1;
-mod gc2_certificate_relay_v1;
-mod gc2_virtual_v1;
-mod gc2_exec_annex;
-mod gc2_ancestry_v1;
-mod gc2_maturity_rewind_v1;
-mod minimal_reward_source_v1;
 pub(super) use minimal_reward_source_v1::MinimalSourceBlocksV1;
 mod gc2_history_checked_v1;
-mod palw_historical_state_v1;
 mod minimal_gc2_activation_history_v1;
+mod palw_historical_state_v1;
 mod palw_schedule_history_v2;
 pub(crate) use palw_historical_state_v1::PalwHistoricalStateV1;
 pub(super) mod gc2_original_input_v1;
@@ -1485,24 +1486,24 @@ pub(super) mod manifest_requests_v3;
 mod native_original_input_v19;
 mod native_reserve_v1;
 mod palw;
-mod tx_recovery;
 pub(in crate::pipeline::virtual_processor) mod palw_accept;
 mod palw_candidate_v3;
-mod pq_enrollment;
 mod palw_evm_asof_v2;
 pub(crate) mod palw_h1_guard;
 mod palw_pruning_capture_v1;
 mod palw_validate;
 pub(super) mod positive_assignment_archive;
 mod positive_source_read;
+mod pq_enrollment;
 mod receipt_template_v3;
-mod template_projection_v1;
+mod tb1_template_cuts;
 mod template;
 mod template_parent_snapshot_v1;
-mod tb1_template_cuts;
+mod template_projection_v1;
 mod tokenizer_registration_admission_v1;
 mod tokenizer_registration_read_v1;
 pub(super) mod tokenizer_registration_v1;
+mod tx_recovery;
 mod utxo_commitment_v2;
 pub(crate) use palw_evm_asof_v2::NativeEvmAsOfFaultV2;
 pub use palw_pruning_capture_v1::PalwPruningCaptureFaultV1;
@@ -1515,8 +1516,10 @@ enum VirtualEvmHeads {
 impl VirtualStateProcessor {
     /// Install the process-local common TB1 verifier during consensus construction.
     /// It resolves branch data on each call and is never replaced on reorg.
-    pub fn install_exec_carrier_source(&self, source: Arc<dyn kaspa_consensus_core::palw_state_v2::exec_carrier::CarrierSource>)
-        -> Result<(), &'static str> {
+    pub fn install_exec_carrier_source(
+        &self,
+        source: Arc<dyn kaspa_consensus_core::palw_state_v2::exec_carrier::CarrierSource>,
+    ) -> Result<(), &'static str> {
         self.exec_carrier_source.set(source).map_err(|_| "common carrier source already installed")
     }
 
@@ -1590,10 +1593,12 @@ impl VirtualStateProcessor {
         }
         Self {
             receiver,
-            gc2_transition_paths:Default::default(),
-            gc2_ancestry:Default::default(),
+            gc2_transition_paths: Default::default(),
+            gc2_ancestry: Default::default(),
             gc2_maturity_rewinds: Default::default(),
-            gc2_certificate_archive:parking_lot::Mutex::new(crate::model::stores::gc2_certificates::DbGc2CertificateArchive::new(db.clone())),
+            gc2_certificate_archive: parking_lot::Mutex::new(crate::model::stores::gc2_certificates::DbGc2CertificateArchive::new(
+                db.clone(),
+            )),
             gc2_resolve_sender,
             is_consensus_exiting,
             pruning_sender,
@@ -1679,14 +1684,21 @@ impl VirtualStateProcessor {
             tfo3_short_award: params.has_tfo3_short_award_genesis(),
             autonomous_genesis_models: match &params.palw_consensus_mode {
                 kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle)
-                    if params.autonomous_model_governance_at(u64::MAX) => {
+                    if params.autonomous_model_governance_at(u64::MAX) =>
+                {
                     use kaspa_consensus_core::palw_state_v2::PalwConsensusObjectV2 as Object;
-                    Some(std::sync::Arc::new(bundle.genesis_objects.iter().filter_map(|object| match object {
-                        Object::ClassRegistered { class_id, artifact_root, .. }
-                        | Object::ClassRegisteredTirV1 { class_id, artifact_root, .. }
-                        | Object::ClassRegisteredGenV1 { class_id, artifact_root, .. } => Some((*class_id, *artifact_root)),
-                        _ => None,
-                    }).collect()))
+                    Some(std::sync::Arc::new(
+                        bundle
+                            .genesis_objects
+                            .iter()
+                            .filter_map(|object| match object {
+                                Object::ClassRegistered { class_id, artifact_root, .. }
+                                | Object::ClassRegisteredTirV1 { class_id, artifact_root, .. }
+                                | Object::ClassRegisteredGenV1 { class_id, artifact_root, .. } => Some((*class_id, *artifact_root)),
+                                _ => None,
+                            })
+                            .collect(),
+                    ))
                 }
                 _ => None,
             },
@@ -1974,7 +1986,11 @@ impl VirtualStateProcessor {
             let safe = heads.filter(|h| h.latest_head() == Some(sink)).and_then(|h| h.safe_head());
             return safe.zip(self.headers_store.get_blue_score(sink).ok()).is_some_and(|(safe, blue)| {
                 kaspa_consensus_core::dns_finality::dns_finality_fresh_for_bridge(
-                    true, safe, self.headers_store.get_blue_score(safe).ok(), blue, dns_params,
+                    true,
+                    safe,
+                    self.headers_store.get_blue_score(safe).ok(),
+                    blue,
+                    dns_params,
                 )
             });
         }
@@ -2068,7 +2084,9 @@ impl VirtualStateProcessor {
     /// Called once by the virtual worker after startup pruning recovery.
     pub(crate) fn resume_stored_bodies(self: &Arc<Self>) {
         let Ok((session, true)) = self.pruning_import_status() else { return };
-        if session.active.is_some() || session.utxos_started || session.utxos_imported
+        if session.active.is_some()
+            || session.utxos_started
+            || session.utxos_imported
             || !self.pruning_meta_stores.read().is_anticone_fully_synced()
         {
             return;
@@ -2077,7 +2095,8 @@ impl VirtualStateProcessor {
             let Ok(state) = self.virtual_stores.read().state.get() else { return };
             let Ok(tips) = self.body_tips_store.read().get() else { return };
             let tips = tips.read();
-            if tips.is_empty() || state.parents.is_empty()
+            if tips.is_empty()
+                || state.parents.is_empty()
                 || (tips.len() == state.parents.len() && state.parents.iter().all(|parent| tips.contains(parent)))
             {
                 return;
@@ -2147,29 +2166,37 @@ impl VirtualStateProcessor {
         let pruning_point = self.pruning_point_store.read().pruning_point().unwrap();
         let virtual_read = self.virtual_stores.upgradable_read();
         let prev_state = virtual_read.state.get().unwrap();
-        if let Some(profile)=self.native_redemption_params_v33.isolated_gc2_profile() {
-            let previous=profile.active_at(prev_state.daa_score);
+        if let Some(profile) = self.native_redemption_params_v33.isolated_gc2_profile() {
+            let previous = profile.active_at(prev_state.daa_score);
             // The next ordinary virtual DAA can cross activation with a still-legacy
             // sink. Probe the active fence before any blue-work sink walk writes a tip.
-            let tips=self.body_tips_store.read().get().map_err(gc2_virtual_v1::local)?;
-            let tips=tips.read();
-            let mut active=previous;
+            let tips = self.body_tips_store.read().get().map_err(gc2_virtual_v1::local)?;
+            let tips = tips.read();
+            let mut active = previous;
             if !previous {
                 for &tip in tips.iter() {
-                    let raw=self.ghostdag_manager.ghostdag(&[tip]);
-                    let daa=self.window_manager.block_daa_window(&raw)
-                        .map_err(|why|gc2_virtual_v1::local(why.to_string()))?.daa_score;
-                    if profile.active_at(daa){active=true;break;}
+                    let raw = self.ghostdag_manager.ghostdag(&[tip]);
+                    let daa =
+                        self.window_manager.block_daa_window(&raw).map_err(|why| gc2_virtual_v1::local(why.to_string()))?.daa_score;
+                    if profile.active_at(daa) {
+                        active = true;
+                        break;
+                    }
                 }
             }
             if active {
-                let limit=usize::try_from(profile.manifest().history.max_parent_edges).map_err(|_|gc2_virtual_v1::local("GC2 tip cap"))?;
-                if tips.len()>limit {return Err(gc2_virtual_v1::local("GC2 body tip set exceeds bounded complete scan"));}
-                let mem=kaspa_consensus_core::palw_native_resource_v1::reserve_native_pending_requests_v1((tips.len() as u64+1)*192)?;
-                let candidates=tips.iter().copied().collect::<Vec<_>>();
+                let limit =
+                    usize::try_from(profile.manifest().history.max_parent_edges).map_err(|_| gc2_virtual_v1::local("GC2 tip cap"))?;
+                if tips.len() > limit {
+                    return Err(gc2_virtual_v1::local("GC2 body tip set exceeds bounded complete scan"));
+                }
+                let mem =
+                    kaspa_consensus_core::palw_native_resource_v1::reserve_native_pending_requests_v1((tips.len() as u64 + 1) * 192)?;
+                let candidates = tips.iter().copied().collect::<Vec<_>>();
                 drop(tips);
-                let result=self.resolve_gc2_virtual_v1(virtual_read,prev_state,profile,candidates);
-                drop(mem);return result;
+                let result = self.resolve_gc2_virtual_v1(virtual_read, prev_state, profile, candidates);
+                drop(mem);
+                return result;
             }
         }
         let finality_point = self.virtual_finality_point(&prev_state.ghostdag_data, pruning_point);
@@ -2354,10 +2381,17 @@ impl VirtualStateProcessor {
         from: BlockHash,
         to: BlockHash,
     ) -> Result<BlockHash, PalwLocalTransitionFaultV1> {
-        self.calculate_utxo_state_relatively_inner_v1(stores,diff,bond_view,from,to,false)
+        self.calculate_utxo_state_relatively_inner_v1(stores, diff, bond_view, from, to, false)
     }
-    fn calculate_utxo_state_relatively_inner_v1(&self,stores:&VirtualStores,diff:&mut UtxoDiff,
-        bond_view:&mut ActiveBondView,from:BlockHash,to:BlockHash,gc2_virtual:bool) -> Result<BlockHash,PalwLocalTransitionFaultV1> {
+    fn calculate_utxo_state_relatively_inner_v1(
+        &self,
+        stores: &VirtualStores,
+        diff: &mut UtxoDiff,
+        bond_view: &mut ActiveBondView,
+        from: BlockHash,
+        to: BlockHash,
+        gc2_virtual: bool,
+    ) -> Result<BlockHash, PalwLocalTransitionFaultV1> {
         self.check_shutdown_boundary()?;
         // kaspa-pq Phase 10/11 (ADR-0009 Addendum B §B.1): walk the active-bond
         // view in lockstep with `diff` so it always equals the bond set as-of
@@ -2627,10 +2661,15 @@ impl VirtualStateProcessor {
         self.check_shutdown_boundary()?;
         // The existing asynchronous worker captures a raw selected chain.
         // GC2 uses the ordinary synchronous EVM fold with this same ctx/order.
-        let gc2_path = self.native_redemption_params_v33.isolated_gc2_profile_at(
-            self.headers_store.get_daa_score(from).map_err(native_store_capacity_v1)?
-                .max(self.headers_store.get_daa_score(to).map_err(native_store_capacity_v1)?)
-        ).is_some();
+        let gc2_path = self
+            .native_redemption_params_v33
+            .isolated_gc2_profile_at(
+                self.headers_store
+                    .get_daa_score(from)
+                    .map_err(native_store_capacity_v1)?
+                    .max(self.headers_store.get_daa_score(to).map_err(native_store_capacity_v1)?),
+            )
+            .is_some();
         let evm_pipeline = if gc2_path { None } else { self.maybe_spawn_evm_pipeline(split_point, to) };
 
         // A variable holding the most recent UTXO-valid block on `chain(to)` (note that it's maintained such
@@ -2654,13 +2693,18 @@ impl VirtualStateProcessor {
 
             match self.utxo_diffs_store.get(current) {
                 Ok(mergeset_diff) => {
-                    if self.native_redemption_params_v33.isolated_gc2_profile_at(
-                        self.headers_store.get_daa_score(current).map_err(native_store_capacity_v1)?
-                    ).is_some() {
+                    if self
+                        .native_redemption_params_v33
+                        .isolated_gc2_profile_at(self.headers_store.get_daa_score(current).map_err(native_store_capacity_v1)?)
+                        .is_some()
+                    {
                         let accepted = self.gc2_accepted_link_at_v1(current)?;
                         if accepted.parent() != selected_parent {
                             return Err(kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>(
-                                "GC2 stored forward fold", "stored link is not this actual ledger parent").into());
+                                "GC2 stored forward fold",
+                                "stored link is not this actual ledger parent",
+                            )
+                            .into());
                         }
                     }
                     // Unit C, forward leg: this block was validated before, so its delta is on
@@ -2782,7 +2826,9 @@ impl VirtualStateProcessor {
                     // Keep the exact converted parent for fee/Manifest replay;
                     // a boundary rehash scans the full set only once per candidate.
                     let mut ctx = match gc2_order {
-                        Some(order) => UtxoProcessingContext::new_gc2(mergeset_data.into(), selected_parent_multiset_hash.clone(), order),
+                        Some(order) => {
+                            UtxoProcessingContext::new_gc2(mergeset_data.into(), selected_parent_multiset_hash.clone(), order)
+                        }
                         None => UtxoProcessingContext::new(mergeset_data.into(), selected_parent_multiset_hash.clone()),
                     };
 
@@ -2974,12 +3020,16 @@ impl VirtualStateProcessor {
                         )? {
                             PalwCandidateResultV3::Prepared(prepared) => Some(prepared),
                             PalwCandidateResultV3::Refused { stage, why } => {
-                                info!("Block {current} is disqualified from virtual chain (Manifest {stage}): {why} scope=candidate origin=own-block parent={selected_parent} daa={pov_daa_score}");
+                                info!(
+                                    "Block {current} is disqualified from virtual chain (Manifest {stage}): {why} scope=candidate origin=own-block parent={selected_parent} daa={pov_daa_score}"
+                                );
                                 self.statuses_store.write().set(current, StatusDisqualifiedFromChain).unwrap();
                                 chain_disqualified_counter += 1;
                                 continue;
                             }
-                            PalwCandidateResultV3::Projected { .. } | PalwCandidateResultV3::TemplateReady { .. } | PalwCandidateResultV3::TemplateProjected => {
+                            PalwCandidateResultV3::Projected { .. }
+                            | PalwCandidateResultV3::TemplateReady { .. }
+                            | PalwCandidateResultV3::TemplateProjected => {
                                 return Err(unavailable("driver returned a provisional fee projection").into());
                             }
                         }
@@ -3060,7 +3110,11 @@ impl VirtualStateProcessor {
                         Ok(())
                     } else if maturity_commitment_pending {
                         self.verify_expected_utxo_rules_with_parent_v3(
-                            &mut ctx, &selected_parent_utxo_view, &*bond_view, &header, palw_state.as_deref(),
+                            &mut ctx,
+                            &selected_parent_utxo_view,
+                            &*bond_view,
+                            &header,
+                            palw_state.as_deref(),
                         )
                     } else {
                         self.verify_expected_utxo_state(
@@ -3129,7 +3183,9 @@ impl VirtualStateProcessor {
                                         .into());
                                     }
                                     palw_candidate_v3::PalwCandidateResultV3::Refused { stage, why } => {
-                                        info!("Block {current} is disqualified from virtual chain (PALW {stage}): {why} scope=candidate origin=own-block parent={selected_parent} daa={pov_daa_score}");
+                                        info!(
+                                            "Block {current} is disqualified from virtual chain (PALW {stage}): {why} scope=candidate origin=own-block parent={selected_parent} daa={pov_daa_score}"
+                                        );
                                         self.statuses_store.write().set(current, StatusDisqualifiedFromChain).unwrap();
                                         chain_disqualified_counter += 1;
                                         continue;
@@ -3161,7 +3217,9 @@ impl VirtualStateProcessor {
                         let gc2_link = match self.prepare_gc2_accepted_link_v1(&header, &ctx, palw_state.as_deref()) {
                             Ok(link) => link,
                             Err(RuleError::LocalNativeCapacityUnavailable(why)) => return Err(why.into()),
-                            Err(RuleError::LocalNativeStateContextUnavailable(why)) => return Err(PalwLocalTransitionFaultV1::Context(why)),
+                            Err(RuleError::LocalNativeStateContextUnavailable(why)) => {
+                                return Err(PalwLocalTransitionFaultV1::Context(why));
+                            }
                             Err(why) => {
                                 info!("Block {current} is disqualified from virtual chain (GC2 actual fold): {why}");
                                 self.statuses_store.write().set(current, StatusDisqualifiedFromChain).unwrap();
@@ -3232,7 +3290,9 @@ impl VirtualStateProcessor {
                             ctx.reserve_balance_after,
                             ctx.evm_staged,
                             palw_v2_staged,
-                            gc2_link, ctx.gc2_observed_frames, ctx.gc2_stage_debits,
+                            gc2_link,
+                            ctx.gc2_observed_frames,
+                            ctx.gc2_stage_debits,
                         )?;
                         if let Some(observation) = committed_evm {
                             self.evm_lane_kpi.record(
@@ -3283,8 +3343,14 @@ impl VirtualStateProcessor {
         // every chain block. The crash window that ordering opens — this write landing while the
         // virtual state commit does not — is closed at the READ above, which derives the state at
         // the walk's own starting point instead of trusting the tip to stand there.
-        if !gc2_virtual && !self.headers_store.get_daa_score(diff_point).map_err(gc2_virtual_v1::local)
-            .map(|daa|self.native_redemption_params_v33.isolated_gc2_profile_at(daa).is_some())? && let Some(state) = palw_state.as_ref() {
+        if !gc2_virtual
+            && !self
+                .headers_store
+                .get_daa_score(diff_point)
+                .map_err(gc2_virtual_v1::local)
+                .map(|daa| self.native_redemption_params_v33.isolated_gc2_profile_at(daa).is_some())?
+            && let Some(state) = palw_state.as_ref()
+        {
             let mut batch = WriteBatch::default();
             let mut store = self.palw_state_v2_store.write();
             let _native_tip_write = store.set_tip_batch_tracked_v1(&mut batch, diff_point, state).map_err(native_store_capacity_v1)?;
@@ -3590,16 +3656,19 @@ impl VirtualStateProcessor {
             let latest = executed(sink).then_some(sink);
             let safe = latest.and_then(|_| {
                 let state = self.palw_candidate_state_v2_checked(sink).ok()?;
-                if state.last_point()?.block != sink { return None; }
+                if state.last_point()?.block != sink {
+                    return None;
+                }
                 let (_, frontier) = state.safe_frontier();
                 (frontier != BlockHash::default()
                     && self.reachability_service.try_is_chain_ancestor_of(frontier, sink).unwrap_or(false)
-                    && executed(frontier)).then_some(frontier)
+                    && executed(frontier))
+                .then_some(frontier)
             });
             let finalized = safe.and_then(|frontier| {
                 let pruning = self.pruning_point_store.read().pruning_point().ok()?;
-                (self.reachability_service.try_is_chain_ancestor_of(pruning, frontier).unwrap_or(false)
-                    && executed(pruning)).then_some(pruning)
+                (self.reachability_service.try_is_chain_ancestor_of(pruning, frontier).unwrap_or(false) && executed(pruning))
+                    .then_some(pruning)
             });
             let heads = kaspa_consensus_core::evm::CanonicalEvmHeads {
                 latest: latest.unwrap_or_default(),
@@ -3707,29 +3776,40 @@ impl VirtualStateProcessor {
         // network whose mode is not `ConsensusV2`, which is every shipped preset.
         mut palw_v2_staged: Option<PalwUtxoCommitV2>,
         gc2_link: Option<crate::model::stores::gc2_ledger::PreparedGc2AcceptedLinkV2>,
-        gc2_observed:Vec<crate::model::stores::gc2_certificates::PreparedSelectedGc2Frame>,
-        gc2_debits:Vec<kaspa_consensus_core::palw_state_v2::gc2_dealer_publication::Gc2StageDebit>,
+        gc2_observed: Vec<crate::model::stores::gc2_certificates::PreparedSelectedGc2Frame>,
+        gc2_debits: Vec<kaspa_consensus_core::palw_state_v2::gc2_dealer_publication::Gc2StageDebit>,
     ) -> Result<Option<evm::CommittedEvmObservationV3>, kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1> {
         // Carriage source/serialization storage stays reserved until the batch
         // commit even though the staged records move into their store writer.
         let _native_class_carriages = palw_v2_staged.as_mut().and_then(|staged| staged.class_carriages.lease.take());
         let mut batch = WriteBatch::default();
-        let paid_certificate=gc2_debits.iter().any(|d|d.paid_certificate_locator().is_some());
-        let mut gc2_archive=(!gc2_observed.is_empty() || paid_certificate).then(||self.gc2_certificate_archive.lock());
-        let _gc2_archive_ticket=if let Some(archive)=gc2_archive.as_mut(){
-            let daa=self.headers_store.get_daa_score(current).map_err(native_store_capacity_v1)?;
-            let profile=self.native_redemption_params_v33.isolated_gc2_profile_at(daa).ok_or_else(||
-                kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>("GC2 selected frame archive","profile unavailable"))?;
-            (archive.stage_selected(&mut batch,profile,&gc2_observed).map_err(native_store_capacity_v1)?,
-                archive.stage_paid_release_locations(&mut batch,profile,current,&gc2_debits).map_err(native_store_capacity_v1)?)
-        }else{(None,None)};
+        let paid_certificate = gc2_debits.iter().any(|d| d.paid_certificate_locator().is_some());
+        let mut gc2_archive = (!gc2_observed.is_empty() || paid_certificate).then(|| self.gc2_certificate_archive.lock());
+        let _gc2_archive_ticket = if let Some(archive) = gc2_archive.as_mut() {
+            let daa = self.headers_store.get_daa_score(current).map_err(native_store_capacity_v1)?;
+            let profile = self.native_redemption_params_v33.isolated_gc2_profile_at(daa).ok_or_else(|| {
+                kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>(
+                    "GC2 selected frame archive",
+                    "profile unavailable",
+                )
+            })?;
+            (
+                archive.stage_selected(&mut batch, profile, &gc2_observed).map_err(native_store_capacity_v1)?,
+                archive.stage_paid_release_locations(&mut batch, profile, current, &gc2_debits).map_err(native_store_capacity_v1)?,
+            )
+        } else {
+            (None, None)
+        };
         if let Some(link) = gc2_link {
             if link.block() != current {
                 return Err(kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>(
-                    "GC2 atomic accepted link", "staging capability belongs to another actual block"));
+                    "GC2 atomic accepted link",
+                    "staging capability belongs to another actual block",
+                ));
             }
             crate::model::stores::gc2_ledger::DbGc2LedgerStore::new(self.db.clone())
-                .stage_prepared_link(&mut batch, link).map_err(native_store_capacity_v1)?;
+                .stage_prepared_link(&mut batch, link)
+                .map_err(native_store_capacity_v1)?;
         }
         // Pruning -> PALW matches pruning/import lock order. A long-running
         // candidate must recheck irreversible ancestry at its actual commit.
@@ -3981,9 +4061,15 @@ impl VirtualStateProcessor {
         // Note we call idempotent since this field can be populated during IBD with headers proof
         self.pruning_samples_store.insert_batch(&mut batch, current, pruning_sample_from_pov).idempotent().unwrap();
         let write_guard = self.statuses_store.set_batch(&mut batch, current, StatusUTXOValid).unwrap();
-        if gc2_archive.is_some(){self.write_pruning_import_barrier(batch);}else{self.db.write(batch).unwrap();}
+        if gc2_archive.is_some() {
+            self.write_pruning_import_barrier(batch);
+        } else {
+            self.db.write(batch).unwrap();
+        }
         drop(gc2_archive);
-        if !gc2_observed.is_empty(){let _=self.gc2_resolve_sender.try_send(VirtualStateProcessingMessage::ReevaluateGc2);}
+        if !gc2_observed.is_empty() {
+            let _ = self.gc2_resolve_sender.try_send(VirtualStateProcessingMessage::ReevaluateGc2);
+        }
         drop(native_delta_write);
         drop(native_assignment_write);
         drop(native_case_material_write);
@@ -4187,8 +4273,16 @@ impl VirtualStateProcessor {
         // for the slashing side-effect; inert until PR-16.4-b2 consumes it.
         selected_parent_bond_view: &ActiveBondView,
     ) -> Result<Arc<VirtualState>, RuleError> {
-        self.calculate_virtual_fold_v1(virtual_stores,virtual_parents,virtual_ghostdag_data,selected_parent_multiset,
-            accumulated_diff,selected_parent_bond_view,None).map(|(state,_)|state)
+        self.calculate_virtual_fold_v1(
+            virtual_stores,
+            virtual_parents,
+            virtual_ghostdag_data,
+            selected_parent_multiset,
+            accumulated_diff,
+            selected_parent_bond_view,
+            None,
+        )
+        .map(|(state, _)| state)
     }
 
     fn calculate_virtual_fold_v1(
@@ -4202,8 +4296,8 @@ impl VirtualStateProcessor {
         // selected parent (= the new sink). Forwarded to `calculate_utxo_state`
         // for the slashing side-effect; inert until PR-16.4-b2 consumes it.
         selected_parent_bond_view: &ActiveBondView,
-        gc2_parent:Option<&palw_historical_state_v1::PalwHistoricalStateV1>,
-    ) -> Result<(Arc<VirtualState>,Option<Hash64>), RuleError> {
+        gc2_parent: Option<&palw_historical_state_v1::PalwHistoricalStateV1>,
+    ) -> Result<(Arc<VirtualState>, Option<Hash64>), RuleError> {
         let selected_parent_utxo_view = (&virtual_stores.utxo_set).compose(&*accumulated_diff);
 
         // Calc virtual DAA score, difficulty bits and past median time
@@ -4213,11 +4307,13 @@ impl VirtualStateProcessor {
             self.palw_lifecycle_kind_fences.positive_court_reserved_active_at_v2(daa)
                 && params.palw_positive_assignment_v2_at(daa).is_some()
         });
-        let gc2_profile=self.native_redemption_params_v33.isolated_gc2_profile_at(daa);
-        if gc2_profile.is_some()!=gc2_parent.is_some(){
-            return Err(RuleError::LocalNativeStateContextUnavailable(kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable));
+        let gc2_profile = self.native_redemption_params_v33.isolated_gc2_profile_at(daa);
+        if gc2_profile.is_some() != gc2_parent.is_some() {
+            return Err(RuleError::LocalNativeStateContextUnavailable(
+                kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable,
+            ));
         }
-        let virtual_palw_state = if let Some(owner)=gc2_parent {
+        let virtual_palw_state = if let Some(owner) = gc2_parent {
             Some(owner.state().try_clone_v1().map_err(RuleError::LocalNativeCapacityUnavailable)?)
         } else if let Some(params) = self.palw_state_params_v2.as_ref() {
             let parent = virtual_ghostdag_data.selected_parent;
@@ -4229,8 +4325,13 @@ impl VirtualStateProcessor {
                     // reconstruct the actual virtual parent from authenticated deltas.
                     let path = self.dag_traversal_manager.calculate_chain_path(tip, parent, None);
                     let restored = crate::processes::palw_state_walk::walk_chain_path_retained_v1(
-                        &store, params, state, &path.removed, &path.added,
-                    ).map_err(|error| {
+                        &store,
+                        params,
+                        state,
+                        &path.removed,
+                        &path.added,
+                    )
+                    .map_err(|error| {
                         if let Some(capacity) = error.native_capacity_v1() {
                             RuleError::LocalNativeCapacityUnavailable(capacity)
                         } else {
@@ -4239,9 +4340,11 @@ impl VirtualStateProcessor {
                             ))
                         }
                     })?;
-                    let root = store.state_root_of(parent).map_err(|_| RuleError::LocalNativeStateContextUnavailable(
-                        kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::StoreUnreadable,
-                    ))?;
+                    let root = store.state_root_of(parent).map_err(|_| {
+                        RuleError::LocalNativeStateContextUnavailable(
+                            kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::StoreUnreadable,
+                        )
+                    })?;
                     if restored.last_point().is_none_or(|point| point.block != parent) || restored.state_root() != root {
                         return Err(RuleError::LocalNativeStateContextUnavailable(
                             kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::StoreUnreadable,
@@ -4251,14 +4354,17 @@ impl VirtualStateProcessor {
                 }
                 other => virtual_palw_parent_from_tip_v2(other, parent, true)?,
             }
-        } else { None };
+        } else {
+            None
+        };
 
         self.check_t12_pq_retained_state(virtual_ghostdag_data.selected_parent, virtual_palw_state.as_deref())
             .map_err(PalwLocalTransitionFaultV1::into_rule_error_v1)?;
 
         // Consider an exact TB1 boundary only on the ordinary local path.
         // A replacement has the identical sink, DAA and clock decision.
-        let (virtual_parents, virtual_ghostdag_data, virtual_daa_window) = if virtual_parents.len() > 1 && gc2_profile.is_none()
+        let (virtual_parents, virtual_ghostdag_data, virtual_daa_window) = if virtual_parents.len() > 1
+            && gc2_profile.is_none()
             && let Some(state) = virtual_palw_state.as_deref()
             && let Some(narrow) = self.tb1_cut_template(state, &virtual_ghostdag_data, &virtual_daa_window)
         {
@@ -4283,25 +4389,50 @@ impl VirtualStateProcessor {
         let selected_parent_multiset = self
             .multiset_for_utxo_view_v2(selected_parent_multiset, &virtual_stores.utxo_set, &*accumulated_diff, daa)
             .map_err(RuleError::LocalNativeCapacityUnavailable)?;
-        let mut ctx = if let (Some(profile),Some(owner))=(gc2_profile,gc2_parent) {
-            let order=self.gc2_effective_order(profile,owner.block(),&virtual_parents).map_err(RuleError::LocalNativeCapacityUnavailable)?;
-            UtxoProcessingContext::new_gc2((&virtual_ghostdag_data).into(),selected_parent_multiset,order)
-        }else{UtxoProcessingContext::new((&virtual_ghostdag_data).into(), selected_parent_multiset)};
+        let mut ctx = if let (Some(profile), Some(owner)) = (gc2_profile, gc2_parent) {
+            let order = self
+                .gc2_effective_order(profile, owner.block(), &virtual_parents)
+                .map_err(RuleError::LocalNativeCapacityUnavailable)?;
+            UtxoProcessingContext::new_gc2((&virtual_ghostdag_data).into(), selected_parent_multiset, order)
+        } else {
+            UtxoProcessingContext::new((&virtual_ghostdag_data).into(), selected_parent_multiset)
+        };
         let virtual_bits = self.window_manager.calculate_difficulty_bits(&virtual_ghostdag_data, &virtual_daa_window);
         let virtual_past_median_time = self.window_manager.calc_past_median_time(&virtual_ghostdag_data)?.0;
 
-        ctx.moe3_reserve_debits = virtual_palw_state.as_ref().map(|s| s.moe3_due_reserve_debits()).transpose()
-            .map_err(|why| PalwLocalTransitionFaultV1::Resource(
-                kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>("MOE3 reserve parent", why))
-                .into_rule_error_v1())?.unwrap_or_default();
-        ctx.moe3_service_debit = virtual_palw_state.as_ref().map(|s| s.moe3_due_service_debit()).transpose()
-            .map_err(|why| PalwLocalTransitionFaultV1::Resource(
-                kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>("MOE3 service parent", why))
-                .into_rule_error_v1())?.flatten();
-        ctx.moe3_market_burn = virtual_palw_state.as_ref().map(|s| s.moe3_due_market_burn(daa)).transpose()
-            .map_err(|why| PalwLocalTransitionFaultV1::Resource(
-                kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>("MOE3 expiry parent", why))
-                .into_rule_error_v1())?.flatten();
+        ctx.moe3_reserve_debits = virtual_palw_state
+            .as_ref()
+            .map(|s| s.moe3_due_reserve_debits())
+            .transpose()
+            .map_err(|why| {
+                PalwLocalTransitionFaultV1::Resource(kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<
+                    Self,
+                >("MOE3 reserve parent", why))
+                .into_rule_error_v1()
+            })?
+            .unwrap_or_default();
+        ctx.moe3_service_debit = virtual_palw_state
+            .as_ref()
+            .map(|s| s.moe3_due_service_debit())
+            .transpose()
+            .map_err(|why| {
+                PalwLocalTransitionFaultV1::Resource(kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<
+                    Self,
+                >("MOE3 service parent", why))
+                .into_rule_error_v1()
+            })?
+            .flatten();
+        ctx.moe3_market_burn = virtual_palw_state
+            .as_ref()
+            .map(|s| s.moe3_due_market_burn(daa))
+            .transpose()
+            .map_err(|why| {
+                PalwLocalTransitionFaultV1::Resource(kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<
+                    Self,
+                >("MOE3 expiry parent", why))
+                .into_rule_error_v1()
+            })?
+            .flatten();
         let (locked, tb1_inputs) = virtual_palw_state
             .as_ref()
             .map(|state| self.palw_v2_locks_and_tb1_inputs(state, virtual_daa_window.daa_score))
@@ -4315,12 +4446,15 @@ impl VirtualStateProcessor {
         // from the smaller set includes a spend every validating node refuses, so the block this
         // node mines is invalid on arrival and the work is thrown away.
         if let Some(state) = virtual_palw_state.as_ref() {
-            let (declared, grants) = self.palw_v2_mergeset_spend_scope(&ctx, state, virtual_daa_window.daa_score)
+            let (declared, grants) = self
+                .palw_v2_mergeset_spend_scope(&ctx, state, virtual_daa_window.daa_score)
                 .map_err(PalwLocalTransitionFaultV1::into_rule_error_v1)?;
             ctx.tb1_fees = grants;
             ctx.tb1_fees.exclude(&declared);
             ctx.palw_v2_locked_bonds.extend(declared.iter().copied());
-            if gc2_profile.is_some_and(|p|p.manifest().version==2) {ctx.gc2_declared_principal=declared;}
+            if gc2_profile.is_some_and(|p| p.manifest().version == 2) {
+                ctx.gc2_declared_principal = declared;
+            }
         }
         ctx.gc2_declared_principal.extend(tb1_inputs);
         ctx.palw_v2_bond_burns = virtual_palw_state
@@ -4463,24 +4597,30 @@ impl VirtualStateProcessor {
         // Update the accumulated diff
         accumulated_diff.with_diff_in_place(&ctx.mergeset_diff).unwrap();
 
-        let commitment=match (gc2_profile,ctx.gc2_order()) {
-            (Some(profile),Some(order))=>Some(order.commitment(profile,virtual_daa_window.daa_score,&ctx.mergeset_acceptance_data)
-                .map_err(|err|gc2_virtual_v1::local(format!("GC2 virtual acceptance: {err:?}")).into_rule_error_v1())?),
-            (None,None)=>None,
-            _=>return Err(gc2_virtual_v1::local("GC2 virtual context lost its explicit order").into_rule_error_v1())
+        let commitment = match (gc2_profile, ctx.gc2_order()) {
+            (Some(profile), Some(order)) => Some(
+                order
+                    .commitment(profile, virtual_daa_window.daa_score, &ctx.mergeset_acceptance_data)
+                    .map_err(|err| gc2_virtual_v1::local(format!("GC2 virtual acceptance: {err:?}")).into_rule_error_v1())?,
+            ),
+            (None, None) => None,
+            _ => return Err(gc2_virtual_v1::local("GC2 virtual context lost its explicit order").into_rule_error_v1()),
         };
-        Ok((Arc::new(VirtualState::new(
-            virtual_parents,
-            virtual_daa_window.daa_score,
-            virtual_bits,
-            virtual_past_median_time,
-            ctx.multiset_hash,
-            ctx.mergeset_diff,
-            ctx.accepted_tx_ids,
-            ctx.mergeset_rewards,
-            virtual_non_daa,
-            virtual_ghostdag_data,
-        )),commitment))
+        Ok((
+            Arc::new(VirtualState::new(
+                virtual_parents,
+                virtual_daa_window.daa_score,
+                virtual_bits,
+                virtual_past_median_time,
+                ctx.multiset_hash,
+                ctx.mergeset_diff,
+                ctx.accepted_tx_ids,
+                ctx.mergeset_rewards,
+                virtual_non_daa,
+                virtual_ghostdag_data,
+            )),
+            commitment,
+        ))
     }
 
     fn commit_virtual_state(
@@ -4515,7 +4655,9 @@ impl VirtualStateProcessor {
         }
 
         // Publish the owner diff only after the batch succeeds, with both write guards held.
-        if self.native_redemption_params_v33.native_pq_launch().is_some() && let Some(owners) = self.pq_deposit_owners.lock().as_mut() {
+        if self.native_redemption_params_v33.native_pq_launch().is_some()
+            && let Some(owners) = self.pq_deposit_owners.lock().as_mut()
+        {
             owners.apply(accumulated_diff);
         }
 
@@ -5275,10 +5417,11 @@ impl VirtualStateProcessor {
         // ADR-0128 Decision 5: past the BFT fence (at the sink) the confirmed anchor is the newest
         // DNS-final one instead of the depth rule's; every other field above is kept as computed.
         // Below the fence, and wherever the fence is unset, the depth rule's state is written as is.
-        let new_state = match self.dns_bft_gate.filter(|gate| gate.activation.is_active(sink_daa) && !self.dns_voting_retired_at(sink_daa)) {
-            Some(gate) => self.dns_bft_confirmed_state(depth_state, prev_dns_state.as_ref(), sink, &bonds, dns_params, &gate),
-            None => depth_state,
-        };
+        let new_state =
+            match self.dns_bft_gate.filter(|gate| gate.activation.is_active(sink_daa) && !self.dns_voting_retired_at(sink_daa)) {
+                Some(gate) => self.dns_bft_confirmed_state(depth_state, prev_dns_state.as_ref(), sink, &bonds, dns_params, &gate),
+                None => depth_state,
+            };
         self.dns_state_store.write().set_batch(batch, new_state).unwrap();
     }
 
@@ -6322,33 +6465,58 @@ impl VirtualStateProcessor {
         (virtual_parents, ghostdag_data)
     }
 
-    fn check_gc2_relay_lock(&self,tx:&Transaction,view:&impl UtxoView,blue:u64,daa:u64,parent:BlockHash,gate:&PalwMempoolBondGate)->TxResult<()> {
-        use kaspa_consensus_core::{errors::tx::TxRuleError,palw_state_v2::gc2_dealer_publication as publication,tx::PopulatedTransaction};
-        let Some(outpoint)=first_locked_input(tx,&gate.locked) else{return Ok(())};
-        let refused=||TxRuleError::SpendsNonReleasableBond(outpoint);
-        if gate.tb1_fees.0 == parent && gate.tb1_fees.1.permits(tx) { return Ok(()); }
+    fn check_gc2_relay_lock(
+        &self,
+        tx: &Transaction,
+        view: &impl UtxoView,
+        blue: u64,
+        daa: u64,
+        parent: BlockHash,
+        gate: &PalwMempoolBondGate,
+    ) -> TxResult<()> {
+        use kaspa_consensus_core::{
+            errors::tx::TxRuleError, palw_state_v2::gc2_dealer_publication as publication, tx::PopulatedTransaction,
+        };
+        let Some(outpoint) = first_locked_input(tx, &gate.locked) else { return Ok(()) };
+        let refused = || TxRuleError::SpendsNonReleasableBond(outpoint);
+        if gate.tb1_fees.0 == parent && gate.tb1_fees.1.permits(tx) {
+            return Ok(());
+        }
         if tx.payload.starts_with(kaspa_consensus_core::palw_minimal_review_v1::fees::TAG) {
-            let (_,state)=gate.case_source_parent.as_ref().filter(|(p,_)|*p==parent).ok_or_else(refused)?;
-            let entries=tx.inputs.iter().map(|i|view.get(&i.previous_outpoint)).collect::<Option<Vec<_>>>().ok_or_else(refused)?;
-            let carrier=PopulatedTransaction::new(tx,entries);
+            let (_, state) = gate.case_source_parent.as_ref().filter(|(p, _)| *p == parent).ok_or_else(refused)?;
+            let entries = tx.inputs.iter().map(|i| view.get(&i.previous_outpoint)).collect::<Option<Vec<_>>>().ok_or_else(refused)?;
+            let carrier = PopulatedTransaction::new(tx, entries);
             return match kaspa_consensus_core::palw_state_v2::minimal_review_fee::verify_live_payment(
-                &self.native_redemption_params_v33,state,&carrier) {
-                Ok(Some(quote)) if quote.input==outpoint && quote.parent==parent=>Ok(()),
-                _=>Err(refused()),
+                &self.native_redemption_params_v33,
+                state,
+                &carrier,
+            ) {
+                Ok(Some(quote)) if quote.input == outpoint && quote.parent == parent => Ok(()),
+                _ => Err(refused()),
             };
         }
-        if !self.native_redemption_params_v33.isolated_gc2_profile_at(daa).is_some_and(|p|p.manifest().version==2)
-            || !publication::may_contain_gc2_stage(&tx.payload) {return Err(refused());}
-        let (scope,state)=gate.case_source_parent.as_ref().filter(|(p,_)|*p==parent).ok_or_else(refused)?;
-        let entries=tx.inputs.iter().map(|i|view.get(&i.previous_outpoint)).collect::<Option<Vec<_>>>().ok_or_else(refused)?;
-        let carrier=PopulatedTransaction::new(tx,entries);
-        let result=self.gc2_checked_history_read_v1(||self.with_carrier_history(state,|native|
-            publication::relay_funded_stage(&self.native_redemption_params_v33,native,state,*scope,blue,daa,&carrier)));
+        if !self.native_redemption_params_v33.isolated_gc2_profile_at(daa).is_some_and(|p| p.manifest().version == 2)
+            || !publication::may_contain_gc2_stage(&tx.payload)
+        {
+            return Err(refused());
+        }
+        let (scope, state) = gate.case_source_parent.as_ref().filter(|(p, _)| *p == parent).ok_or_else(refused)?;
+        let entries = tx.inputs.iter().map(|i| view.get(&i.previous_outpoint)).collect::<Option<Vec<_>>>().ok_or_else(refused)?;
+        let carrier = PopulatedTransaction::new(tx, entries);
+        let result = self.gc2_checked_history_read_v1(|| {
+            self.with_carrier_history(state, |native| {
+                publication::relay_funded_stage(&self.native_redemption_params_v33, native, state, *scope, blue, daa, &carrier)
+            })
+        });
         match result {
-            Ok(true)=>Ok(()),
-            Err(why) if why.kind()==std::io::ErrorKind::WouldBlock=>Err(TxRuleError::LocalNativeCapacityUnavailable(
-                kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>("GC2 relay funding history",&why.to_string()))),
-            _=>Err(refused()),
+            Ok(true) => Ok(()),
+            Err(why) if why.kind() == std::io::ErrorKind::WouldBlock => Err(TxRuleError::LocalNativeCapacityUnavailable(
+                kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>(
+                    "GC2 relay funding history",
+                    &why.to_string(),
+                ),
+            )),
+            _ => Err(refused()),
         }
     }
 
@@ -6356,7 +6524,7 @@ impl VirtualStateProcessor {
         &self,
         mutable_tx: &mut MutableTransaction,
         virtual_utxo_view: &impl UtxoView,
-        virtual_blue_score:u64,
+        virtual_blue_score: u64,
         virtual_daa_score: u64,
         virtual_past_median_time: u64,
         selected_parent: BlockHash,
@@ -6377,7 +6545,14 @@ impl VirtualStateProcessor {
         // block path's own rule (`palw_bond_burn_paid`).
         let bond_gate = self.palw_mempool_bond_gate(virtual_daa_score).map_err(PalwLocalTransitionFaultV1::into_tx_rule_error_v1)?;
         if let Some(gate) = bond_gate.as_ref() {
-            self.check_gc2_relay_lock(&mutable_tx.tx,virtual_utxo_view,virtual_blue_score,virtual_daa_score,selected_parent,gate)?;
+            self.check_gc2_relay_lock(
+                &mutable_tx.tx,
+                virtual_utxo_view,
+                virtual_blue_score,
+                virtual_daa_score,
+                selected_parent,
+                gate,
+            )?;
         }
         // **The 2026-09-23 Position route matrix, P-B3:** a seed or a buy the fold would refuse on its
         // class's registry lifecycle is refused here, before it relays; the template asks again
@@ -6393,14 +6568,20 @@ impl VirtualStateProcessor {
         }
         let case_source = bond_gate.as_ref().and_then(|gate| gate.case_source_parent.as_ref());
         if self.native_redemption_params_v33.native_pq_launch().is_some_and(|p| virtual_daa_score >= p.activation_daa)
-            && !case_source.is_some_and(|(hash, _)| *hash == selected_parent) {
-            return Err(kaspa_consensus_core::errors::tx::TxRuleError::LocalNativeCapacityUnavailable(kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>(
-                "mempool PQ registry", "registry tip differs from the guarded virtual parent")));
+            && !case_source.is_some_and(|(hash, _)| *hash == selected_parent)
+        {
+            return Err(kaspa_consensus_core::errors::tx::TxRuleError::LocalNativeCapacityUnavailable(
+                kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>(
+                    "mempool PQ registry",
+                    "registry tip differs from the guarded virtual parent",
+                ),
+            ));
         }
         self.check_t12_pq_preview_parent(
             virtual_daa_score,
             case_source.filter(|(hash, _)| *hash == selected_parent).map(|(hash, state)| (*hash, &***state)),
-        ).map_err(PalwLocalTransitionFaultV1::into_tx_rule_error_v1)?;
+        )
+        .map_err(PalwLocalTransitionFaultV1::into_tx_rule_error_v1)?;
         self.validate_mempool_transaction_in_utxo_context(
             mutable_tx,
             virtual_utxo_view,
@@ -6467,10 +6648,20 @@ impl VirtualStateProcessor {
         let virtual_utxo_view = &virtual_read.utxo_set;
         let virtual_daa_score = virtual_state.daa_score;
         let virtual_past_median_time = virtual_state.past_median_time;
-        let selected_parent=self.gc2_virtual_ledger_tip_v1(&virtual_state).map_err(kaspa_consensus_core::errors::tx::TxRuleError::LocalNativeCapacityUnavailable)?;
+        let selected_parent = self
+            .gc2_virtual_ledger_tip_v1(&virtual_state)
+            .map_err(kaspa_consensus_core::errors::tx::TxRuleError::LocalNativeCapacityUnavailable)?;
         // Run within the thread pool since par_iter might be internally applied to inputs
         let mut result = self.thread_pool.install(|| {
-            self.validate_mempool_transaction_impl(mutable_tx, virtual_utxo_view, virtual_state.ghostdag_data.blue_score,virtual_daa_score, virtual_past_median_time, selected_parent, args)
+            self.validate_mempool_transaction_impl(
+                mutable_tx,
+                virtual_utxo_view,
+                virtual_state.ghostdag_data.blue_score,
+                virtual_daa_score,
+                virtual_past_median_time,
+                selected_parent,
+                args,
+            )
         });
         drop(virtual_read);
         self.admit_market_mempool_v1(&virtual_state, std::slice::from_ref(mutable_tx), std::slice::from_mut(&mut result));
@@ -6487,8 +6678,7 @@ impl VirtualStateProcessor {
         let virtual_utxo_view = &virtual_read.utxo_set;
         let virtual_daa_score = virtual_state.daa_score;
         let virtual_past_median_time = virtual_state.past_median_time;
-        let selected_parent=self.gc2_virtual_ledger_tip_v1(&virtual_state);
-
+        let selected_parent = self.gc2_virtual_ledger_tip_v1(&virtual_state);
 
         let mut results = self.thread_pool.install(|| {
             mutable_txs
@@ -6500,7 +6690,9 @@ impl VirtualStateProcessor {
                         virtual_state.ghostdag_data.blue_score,
                         virtual_daa_score,
                         virtual_past_median_time,
-                        *selected_parent.as_ref().map_err(|why|kaspa_consensus_core::errors::tx::TxRuleError::LocalNativeCapacityUnavailable(why.clone()))?,
+                        *selected_parent.as_ref().map_err(|why| {
+                            kaspa_consensus_core::errors::tx::TxRuleError::LocalNativeCapacityUnavailable(why.clone())
+                        })?,
                         args.get(&mtx.id()),
                     )
                 })
@@ -6848,7 +7040,8 @@ impl VirtualStateProcessor {
             None, // kaspa-pq ADR-0020 v0.4: genesis is EVM-inert (v0 header).
             palw_genesis,
             None, // Genesis is an explicit legacy bootstrap, never a fabricated GC2 link.
-            Vec::new(), Vec::new(),
+            Vec::new(),
+            Vec::new(),
         )?;
 
         // Init the virtual selected chain store
@@ -6937,9 +7130,12 @@ impl VirtualStateProcessor {
         let header = self.headers_store.get_header(target).map_err(|why| unavailable(why.to_string()))?;
         if let Some(profile) = profile {
             let stored = crate::model::stores::gc2_ledger::DbGc2LedgerStore::new(self.db.clone())
-                .virtual_record().map_err(|why| unavailable(why.to_string()))?;
+                .virtual_record()
+                .map_err(|why| unavailable(why.to_string()))?;
             if gc2_history_checked_v1::gc2_import_would_replace_active_v1(
-                profile.manifest().activation_daa, self.lkg_virtual_state.load().daa_score, stored.is_some(),
+                profile.manifest().activation_daa,
+                self.lkg_virtual_state.load().daa_score,
+                stored.is_some(),
             ) {
                 return Err(unavailable("intrusive import would replace an active GC2 ledger".to_owned()));
             }
@@ -6947,22 +7143,28 @@ impl VirtualStateProcessor {
         self.check_pruning_import_target_v1(&header)
     }
 
-    fn check_pruning_import_target_v1(&self, header:&Header)->PruningImportResult<()> {
+    fn check_pruning_import_target_v1(&self, header: &Header) -> PruningImportResult<()> {
         self.check_t12_pq_pruning_target(header)
             .map_err(|fault| PruningImportError::PruningImportRuleError(fault.into_rule_error_v1()))?;
-        let Some(profile)=self.native_redemption_params_v33.isolated_gc2_profile() else{return Ok(())};
-        let unavailable=|why:&str|PruningImportError::PruningPointImportContextUnavailable(header.hash,why.to_owned());
-        let replay="GC2 requires ordinary retained block and certificate history from the original adopted checkpoint";
-        if header.version==kaspa_consensus_core::header::GC2_HEADER_VERSION || profile.active_at(header.daa_score){
+        let Some(profile) = self.native_redemption_params_v33.isolated_gc2_profile() else { return Ok(()) };
+        let unavailable = |why: &str| PruningImportError::PruningPointImportContextUnavailable(header.hash, why.to_owned());
+        let replay = "GC2 requires ordinary retained block and certificate history from the original adopted checkpoint";
+        if header.version == kaspa_consensus_core::header::GC2_HEADER_VERSION || profile.active_at(header.daa_score) {
             return Err(unavailable(replay));
         }
         // The import would also publish a virtual state above this point. Check
         // that state's actual DAA if an ordinary one-parent step can cross the fence.
-        if header.daa_score.checked_add(1).is_none_or(|n|profile.active_at(n)){
-            self.ghostdag_store.get_data(header.hash).map_err(|err|unavailable(&format!("GC2 import parent: {err}")))?;
-            let raw=self.ghostdag_manager.ghostdag(&[header.hash]);
-            let daa=self.window_manager.block_daa_window(&raw).map_err(|err|unavailable(&format!("GC2 import virtual DAA: {err}")))?.daa_score;
-            if profile.active_at(daa){return Err(unavailable(replay));}
+        if header.daa_score.checked_add(1).is_none_or(|n| profile.active_at(n)) {
+            self.ghostdag_store.get_data(header.hash).map_err(|err| unavailable(&format!("GC2 import parent: {err}")))?;
+            let raw = self.ghostdag_manager.ghostdag(&[header.hash]);
+            let daa = self
+                .window_manager
+                .block_daa_window(&raw)
+                .map_err(|err| unavailable(&format!("GC2 import virtual DAA: {err}")))?
+                .daa_score;
+            if profile.active_at(daa) {
+                return Err(unavailable(replay));
+            }
         }
         Ok(())
     }
@@ -6983,7 +7185,7 @@ impl VirtualStateProcessor {
                 reason: "target is not the established pruning point".into(),
             });
         }
-        let target=self.headers_store.get_header(point).map_err(unavailable)?;
+        let target = self.headers_store.get_header(point).map_err(unavailable)?;
         self.check_pruning_import_target_v1(&target)?;
         let mut meta = self.pruning_meta_stores.write();
         let old = meta.import_session().map_err(unavailable)?;
@@ -7092,17 +7294,16 @@ impl VirtualStateProcessor {
         drop(pruning);
         let inner = self.install(|| utxo_commitment_v2::import_commitment(chunk, scheme));
         let pruning = self.pruning_point_store.read();
-        let current = pruning.pruning_point().map_err(|e| {
-            PruningImportError::PruningPointImportContextUnavailable(target, e.to_string())
-        })?;
+        let current =
+            pruning.pruning_point().map_err(|e| PruningImportError::PruningPointImportContextUnavailable(target, e.to_string()))?;
         if current != target {
             return Err(PruningImportError::ImportedUtxoPruningPointMismatch(target, current));
         }
         self.check_pruning_import_target_v1(&header)?;
         let mut meta = self.pruning_meta_stores.write();
-        meta.utxo_set.write_many(chunk).map_err(|e| {
-            PruningImportError::PruningPointImportContextUnavailable(target, format!("writing staged UTXOs: {e}"))
-        })?;
+        meta.utxo_set
+            .write_many(chunk)
+            .map_err(|e| PruningImportError::PruningPointImportContextUnavailable(target, format!("writing staged UTXOs: {e}")))?;
         multiset.try_combine(&inner).map_err(|why| {
             PruningImportError::PruningPointImportContextUnavailable(target, format!("UTXO import accumulation: {why}"))
         })?;
@@ -7127,9 +7328,13 @@ impl VirtualStateProcessor {
             });
         }
         if self.native_redemption_params_v33.isolated_gc2_profile().is_some() || !matches!(&self.t12_pq_fence, Ok(None)) {
-            let target=pruning.pruning_point().map_err(|why|PruningImportError::PruningPointImportContextUnavailable(
-                BlockHash::default(),format!("import target: {why}")))?;
-            let header=self.headers_store.get_header(target).map_err(|why|PruningImportError::PruningPointImportContextUnavailable(target,why.to_string()))?;
+            let target = pruning.pruning_point().map_err(|why| {
+                PruningImportError::PruningPointImportContextUnavailable(BlockHash::default(), format!("import target: {why}"))
+            })?;
+            let header = self
+                .headers_store
+                .get_header(target)
+                .map_err(|why| PruningImportError::PruningPointImportContextUnavailable(target, why.to_string()))?;
             self.check_pruning_import_target_v1(&header)?;
         }
         let mut meta = self.pruning_meta_stores.write();
@@ -7165,22 +7370,33 @@ impl VirtualStateProcessor {
                 None
             }
         };
-        let (block, state) = snapshot.map(|(id, state)| (id, Arc::new(state)))
+        let (block, state) = snapshot
+            .map(|(id, state)| (id, Arc::new(state)))
             .or_else(|| self.palw_v2_state_at(parent))
             .ok_or(PruningImportError::MissingPqPruningParent(point, parent))?;
         if block != parent || self.palw_committed_root_v1(&state) != expected_root {
             return Err(PruningImportError::ImportedPalwStateInvalid(
-                point, expected_root, format!("PQ predecessor does not match selected parent {parent} and its header commitment"),
+                point,
+                expected_root,
+                format!("PQ predecessor does not match selected parent {parent} and its header commitment"),
             ));
         }
         Ok(state)
     }
 
     pub(super) fn restore_pq_pruning_parent(
-        &self, point: BlockHash, carriage: kaspa_consensus_core::palw_state_v2::PalwStateCarriageV2,
+        &self,
+        point: BlockHash,
+        carriage: kaspa_consensus_core::palw_state_v2::PalwStateCarriageV2,
     ) -> PruningImportResult<kaspa_consensus_core::palw_native_resource_v1::NativeChainStateV1> {
-        let header = self.headers_store.get_header(point).map_err(|e| PruningImportError::PruningPointImportContextUnavailable(point, e.to_string()))?;
-        let parent = self.ghostdag_store.get_selected_parent(point).map_err(|e| PruningImportError::PruningPointImportContextUnavailable(point, e.to_string()))?;
+        let header = self
+            .headers_store
+            .get_header(point)
+            .map_err(|e| PruningImportError::PruningPointImportContextUnavailable(point, e.to_string()))?;
+        let parent = self
+            .ghostdag_store
+            .get_selected_parent(point)
+            .map_err(|e| PruningImportError::PruningPointImportContextUnavailable(point, e.to_string()))?;
         let root = header.palw_state_root;
         let invalid = |why: String| PruningImportError::ImportedPalwStateInvalid(point, root, why);
         if carriage.last_point.as_ref().map(|ctx| ctx.block) != Some(parent) {
@@ -7188,11 +7404,19 @@ impl VirtualStateProcessor {
         }
         let params = self.palw_state_params_v2.as_ref().ok_or_else(|| invalid("missing PALW rules".into()))?;
         let state = kaspa_consensus_core::palw_native_resource_v1::restore_native_carriage_v1(
-            parent, carriage, params, self.palw_fork_choice_commitment_v1.is_none().then_some(root),
-            self.palw_uncertified_weightless_at(header.daa_score), self.palw_canonical_work_daa,
-        ).map_err(|why| match why {
-            kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1::Resource(why) =>
-                PruningImportError::PruningImportRuleError(kaspa_consensus_core::errors::block::RuleError::LocalNativeCapacityUnavailable(why)),
+            parent,
+            carriage,
+            params,
+            self.palw_fork_choice_commitment_v1.is_none().then_some(root),
+            self.palw_uncertified_weightless_at(header.daa_score),
+            self.palw_canonical_work_daa,
+        )
+        .map_err(|why| match why {
+            kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1::Resource(why) => {
+                PruningImportError::PruningImportRuleError(
+                    kaspa_consensus_core::errors::block::RuleError::LocalNativeCapacityUnavailable(why),
+                )
+            }
             kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1::Decode(why) => invalid(why.to_string()),
         })?;
         if self.palw_fork_choice_commitment_v1.is_some() && self.palw_committed_root_v1(&state) != root {
@@ -7201,26 +7425,42 @@ impl VirtualStateProcessor {
         Ok(state)
     }
 
-    pub(crate) fn pq_pruning_parent_for_serve(&self, requested: BlockHash) -> Result<Option<(
-        kaspa_consensus_core::palw_native_resource_v1::NativeStateCarriageV1,
-        Option<kaspa_consensus_core::palw_native_resource_v1::NativeDemandLeaseV1>,
-    )>, String> {
+    pub(crate) fn pq_pruning_parent_for_serve(
+        &self,
+        requested: BlockHash,
+    ) -> Result<
+        Option<(
+            kaspa_consensus_core::palw_native_resource_v1::NativeStateCarriageV1,
+            Option<kaspa_consensus_core::palw_native_resource_v1::NativeDemandLeaseV1>,
+        )>,
+        String,
+    > {
         let Some(profile) = self.native_redemption_params_v33.native_pq_launch() else { return Ok(None) };
         let point = self.pruning_point_store.read().pruning_point().map_err(|e| e.to_string())?;
-        if requested == point { return Ok(None); }
+        if requested == point {
+            return Ok(None);
+        }
         let header = self.headers_store.get_header(point).map_err(|e| e.to_string())?;
         if header.daa_score < profile.activation_daa
             || self.ghostdag_store.get_selected_parent(point).map_err(|e| e.to_string())? != requested
-            || self.block_transactions_store.get(point).map_err(|e| e.to_string())?.len() <= 1 {
+            || self.block_transactions_store.get(point).map_err(|e| e.to_string())?.len() <= 1
+        {
             return Ok(None);
         }
         self.export_pq_pruning_parent(point, requested)
     }
 
-    pub(super) fn export_pq_pruning_parent(&self, point: BlockHash, requested: BlockHash) -> Result<Option<(
-        kaspa_consensus_core::palw_native_resource_v1::NativeStateCarriageV1,
-        Option<kaspa_consensus_core::palw_native_resource_v1::NativeDemandLeaseV1>,
-    )>, String> {
+    pub(super) fn export_pq_pruning_parent(
+        &self,
+        point: BlockHash,
+        requested: BlockHash,
+    ) -> Result<
+        Option<(
+            kaspa_consensus_core::palw_native_resource_v1::NativeStateCarriageV1,
+            Option<kaspa_consensus_core::palw_native_resource_v1::NativeDemandLeaseV1>,
+        )>,
+        String,
+    > {
         use kaspa_consensus_core::palw_native_resource_v1::*;
         let header = self.headers_store.get_header(point).map_err(|e| e.to_string())?;
         let params = self.palw_state_params_v2.as_ref().ok_or("missing PALW rules")?;
@@ -7228,14 +7468,22 @@ impl VirtualStateProcessor {
         // requests cannot select arbitrary historical walks or displace the tip.
         let (state, delta) = {
             let store = self.palw_state_v2_store.read();
-            if store.pruning_snapshot_key().map_err(|e| e.to_string())?.map(|(id, _)| id) != Some(point) { return Ok(None); }
-            let Some((_, state)) = store.load_pruning_snapshot_retained_v1(params).map_err(|e| e.to_string())? else { return Ok(None) };
+            if store.pruning_snapshot_key().map_err(|e| e.to_string())?.map(|(id, _)| id) != Some(point) {
+                return Ok(None);
+            }
+            let Some((_, state)) = store.load_pruning_snapshot_retained_v1(params).map_err(|e| e.to_string())? else {
+                return Ok(None);
+            };
             let (root, delta) = store.delta_of_retained_v1(point).map_err(|e| e.to_string())?;
-            if state.state_root() != root || delta.point.block != point { return Err("pruning delta does not match snapshot".into()); }
+            if state.state_root() != root || delta.point.block != point {
+                return Err("pruning delta does not match snapshot".into());
+            }
             (state, delta)
         };
         let parent = state.try_delta_v1(&delta, params, true).map_err(|e| format!("{e:?}"))?;
-        if parent.last_point().map(|ctx| ctx.block) != Some(requested) || self.palw_committed_root_v1(&parent) != header.palw_state_root {
+        if parent.last_point().map(|ctx| ctx.block) != Some(requested)
+            || self.palw_committed_root_v1(&parent) != header.palw_state_root
+        {
             return Err("reconstructed predecessor differs from pruning-point header".into());
         }
         let carriage = parent.try_carriage_v1().map_err(|e| e.to_string())?;
@@ -7255,12 +7503,17 @@ impl VirtualStateProcessor {
     }
 
     pub(crate) fn finish_pruning_utxos_for_session(
-        &self, session: kaspa_consensus_core::pruning::PruningImportSessionV1, multiset: MuHash, supplied: Option<kaspa_consensus_core::palw_state_v2::PalwStateCarriageV2>,
+        &self,
+        session: kaspa_consensus_core::pruning::PruningImportSessionV1,
+        multiset: MuHash,
+        supplied: Option<kaspa_consensus_core::palw_state_v2::PalwStateCarriageV2>,
     ) -> PruningImportResult<()> {
         self.with_pruning_import_session(Some(session), |state| {
             if !state.utxos_started || state.utxos_imported {
                 return Err(PruningImportError::PruningImportSessionRefused {
-                    point: session.point, epoch: session.epoch, reason: "UTXO finalize is outside the active stream phase".into(),
+                    point: session.point,
+                    epoch: session.epoch,
+                    reason: "UTXO finalize is outside the active stream phase".into(),
                 });
             }
             self.import_pruning_utxos_with_optional_parent(session.point, multiset, supplied)?;
@@ -7271,7 +7524,9 @@ impl VirtualStateProcessor {
     }
 
     fn import_pruning_utxos_with_optional_parent(
-        &self, new_pruning_point: BlockHash, mut imported_utxo_multiset: MuHash,
+        &self,
+        new_pruning_point: BlockHash,
+        mut imported_utxo_multiset: MuHash,
         supplied: Option<kaspa_consensus_core::palw_state_v2::PalwStateCarriageV2>,
     ) -> PruningImportResult<()> {
         info!("Importing the UTXO set of the pruning point {}", new_pruning_point);
@@ -7311,10 +7566,16 @@ impl VirtualStateProcessor {
         // Coinbase has no spending authority to verify. A pruned coinbase-only point
         // can be imported before any predecessor registry is available locally.
         let needs_registry = new_pruning_point_transactions.len() > 1
-            && self.native_redemption_params_v33.native_pq_launch().is_some_and(|p| new_pruning_point_header.daa_score >= p.activation_daa);
+            && self
+                .native_redemption_params_v33
+                .native_pq_launch()
+                .is_some_and(|p| new_pruning_point_header.daa_score >= p.activation_daa);
         let parent_state = if let Some(carriage) = supplied {
             if !needs_registry {
-                return Err(PruningImportError::PruningPointImportContextUnavailable(new_pruning_point, "unsolicited PQ predecessor".into()));
+                return Err(PruningImportError::PruningPointImportContextUnavailable(
+                    new_pruning_point,
+                    "unsolicited PQ predecessor".into(),
+                ));
             }
             Some(Arc::new(self.restore_pq_pruning_parent(new_pruning_point, carriage)?))
         } else if needs_registry {
@@ -7477,7 +7738,7 @@ impl VirtualStateProcessor {
             PruningImportError::PruningPointImportContextUnavailable(point, format!("completion {where_}: {e}"))
         };
         if self.native_redemption_params_v33.isolated_gc2_profile().is_some() || !matches!(&self.t12_pq_fence, Ok(None)) {
-            let header=self.headers_store.get_header(point).map_err(|e|unavailable("target header",e))?;
+            let header = self.headers_store.get_header(point).map_err(|e| unavailable("target header", e))?;
             self.check_pruning_import_target_v1(&header)?;
         }
         let mismatch = |what: &str| PruningImportError::PruningPointImportGenerationMismatch(point, what.into());
@@ -7978,14 +8239,15 @@ impl VirtualStateProcessor {
             other => PruningImportError::ImportedPalwStateInvalid(pruning_point, expected_root, other.to_string()),
         })?;
         self.validate_minimal_gc2_activation_restore_v1(&state)
-            .and_then(|()| self.validate_native_checkpoint_headers_v1(&state, point_blue_score)).map_err(|why| match why {
-            kaspa_consensus_core::palw_state_v2::PalwStateV2Error::NativeResource(resource) => {
-                PruningImportError::PruningImportRuleError(
-                    kaspa_consensus_core::errors::block::RuleError::LocalNativeCapacityUnavailable(resource),
-                )
-            }
-            other => PruningImportError::ImportedPalwStateInvalid(pruning_point, expected_root, other.to_string()),
-        })?;
+            .and_then(|()| self.validate_native_checkpoint_headers_v1(&state, point_blue_score))
+            .map_err(|why| match why {
+                kaspa_consensus_core::palw_state_v2::PalwStateV2Error::NativeResource(resource) => {
+                    PruningImportError::PruningImportRuleError(
+                        kaspa_consensus_core::errors::block::RuleError::LocalNativeCapacityUnavailable(resource),
+                    )
+                }
+                other => PruningImportError::ImportedPalwStateInvalid(pruning_point, expected_root, other.to_string()),
+            })?;
         if flat_check.is_none() {
             let got = self.palw_committed_root_v1(&state);
             if got != expected_root {

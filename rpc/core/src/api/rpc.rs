@@ -210,7 +210,9 @@ pub trait RpcApi: Sync + Send + AnySync {
     }
 
     async fn submit_paid_exec_draft_call(
-        &self, _connection: Option<&DynRpcConnection>, _request: SubmitPaidExecDraftRequest,
+        &self,
+        _connection: Option<&DynRpcConnection>,
+        _request: SubmitPaidExecDraftRequest,
     ) -> RpcResult<SubmitPaidExecDraftResponse> {
         Err(RpcError::General("shared EXEC draft staging is unavailable on this transport".into()))
     }
@@ -614,7 +616,9 @@ pub trait RpcApi: Sync + Send + AnySync {
     }
 
     async fn get_moe3_position_call(
-        &self, _connection: Option<&DynRpcConnection>, _request: GetMoe3PositionRequest,
+        &self,
+        _connection: Option<&DynRpcConnection>,
+        _request: GetMoe3PositionRequest,
     ) -> RpcResult<GetMoe3PositionResponse> {
         Err(RpcError::NotImplemented)
     }

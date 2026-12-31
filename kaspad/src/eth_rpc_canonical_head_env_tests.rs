@@ -39,7 +39,11 @@ impl Reader {
     }
 }
 impl ConsensusApi for Reader {
-    fn pq_evm_simulation_state(&self, target: BlockHash, daa: u64) -> std::io::Result<Option<kaspa_consensus_core::pq_accounts::SimulationState>> {
+    fn pq_evm_simulation_state(
+        &self,
+        target: BlockHash,
+        daa: u64,
+    ) -> std::io::Result<Option<kaspa_consensus_core::pq_accounts::SimulationState>> {
         assert_eq!(daa, 0);
         self.record("pq", target);
         Ok(None)
@@ -95,7 +99,14 @@ fn canonical_head_env_exact_head_differs_from_tip_and_real_sim_retains_owner() {
     assert!(env.f003_active && env.market_fences.evm_active);
     assert_eq!(
         *reader.calls.lock().unwrap(),
-        [("heads", BlockHash::default()), ("daa", head()), ("snapshot", head()), ("execution", head()), ("view", head()), ("pq", head())]
+        [
+            ("heads", BlockHash::default()),
+            ("daa", head()),
+            ("snapshot", head()),
+            ("execution", head()),
+            ("view", head()),
+            ("pq", head())
+        ]
     );
     drop(reader);
     let clone = env.clone();

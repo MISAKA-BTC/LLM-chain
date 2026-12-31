@@ -21,7 +21,8 @@ use zeroize::Zeroizing;
 mod inbox;
 pub use inbox::common;
 pub use inbox::{
-    check_ready_custody, complaint_messages, consistency_message, cross_check_matches, received_pair, restore_joint_custody, retained_ready_message,
+    check_ready_custody, complaint_messages, consistency_message, cross_check_matches, received_pair, restore_joint_custody,
+    retained_ready_message,
 };
 
 const PLAIN: usize = 4 * 66;
@@ -46,7 +47,10 @@ pub struct SuccessorReleaseJournals {
 
 impl SuccessorReleaseJournals {
     pub fn observe(
-        &mut self, native: &dyn kaspa_consensus_core::api::ConsensusApi, root: &Path, seat: usize,
+        &mut self,
+        native: &dyn kaspa_consensus_core::api::ConsensusApi,
+        root: &Path,
+        seat: usize,
         local_key: impl FnOnce() -> io::Result<MLDSA65VerificationKey>,
     ) -> io::Result<()> {
         let discovery = if self.discovered { Ok(()) } else { self.resume_existing(root, seat, local_key) };
@@ -60,7 +64,10 @@ impl SuccessorReleaseJournals {
     }
 
     fn resume_existing(
-        &mut self, root: &Path, seat: usize, local_key: impl FnOnce() -> io::Result<MLDSA65VerificationKey>,
+        &mut self,
+        root: &Path,
+        seat: usize,
+        local_key: impl FnOnce() -> io::Result<MLDSA65VerificationKey>,
     ) -> io::Result<()> {
         let dir = root.join("testnet12-successor-custody");
         let entries = match std::fs::read_dir(&dir) {
@@ -73,7 +80,9 @@ impl SuccessorReleaseJournals {
         let mut result = Ok(());
         for entry in entries {
             let path = entry?.path();
-            if path.extension() != Some(std::ffi::OsStr::new("tb1-exposure")) { continue; }
+            if path.extension() != Some(std::ffi::OsStr::new("tb1-exposure")) {
+                continue;
+            }
             count += 1;
             result = result.and(self.open_record(&dir, &path, &key, seat));
         }
@@ -81,7 +90,9 @@ impl SuccessorReleaseJournals {
         // installations keep their EXEC/PANEL duties; a missing ROLE journal
         // is never synthesized on resume.
         let (expected, _) = custody_format(&mut open_file(root)?)?;
-        if count != expected { return result.and(Err(invalid("incomplete successor exposure journal set"))); }
+        if count != expected {
+            return result.and(Err(invalid("incomplete successor exposure journal set")));
+        }
         self.discovered = result.is_ok() && self.open.len() == expected;
         result
     }
@@ -89,17 +100,19 @@ impl SuccessorReleaseJournals {
     fn open_record(&mut self, dir: &Path, path: &Path, key: &MLDSA65VerificationKey, seat: usize) -> io::Result<()> {
         let mut id = [0; 64];
         let name = path.file_stem().and_then(|n| n.to_str()).ok_or_else(|| invalid("invalid exposure journal name"))?;
-        if name.len() != id.len() * 2 { return Err(invalid("invalid exposure journal name")); }
+        if name.len() != id.len() * 2 {
+            return Err(invalid("invalid exposure journal name"));
+        }
         faster_hex::hex_decode(name.as_bytes(), &mut id).map_err(|_| invalid("invalid exposure journal name"))?;
-        if super::location(dir, &id) != path { return Err(invalid("noncanonical exposure journal name")); }
+        if super::location(dir, &id) != path {
+            return Err(invalid("noncanonical exposure journal name"));
+        }
         if let std::collections::btree_map::Entry::Vacant(entry) = self.open.entry(id) {
             let (journal, _) = super::SuccessorExposureJournal::resume_bound(dir, id, key.clone(), seat as u32)?;
             entry.insert(journal);
         }
         Ok(())
     }
-
-
 }
 
 const CUSTODY_V2: &[u8; 8] = b"TB1CUST2";
@@ -111,8 +124,12 @@ fn custody_format(file: &mut File) -> io::Result<(usize, u64)> {
     file.seek(SeekFrom::Start(0))?;
     let mut first = [0; 8];
     file.read_exact(&mut first)?;
-    if &first == CUSTODY_V2 && len == (3 * ROW + 8) as u64 { return Ok((3, 8)); }
-    if &first != CUSTODY_V2 && len == (3 * ROW) as u64 { return Ok((2, 0)); }
+    if &first == CUSTODY_V2 && len == (3 * ROW + 8) as u64 {
+        return Ok((3, 8));
+    }
+    if &first != CUSTODY_V2 && len == (3 * ROW) as u64 {
+        return Ok((2, 0));
+    }
     Err(invalid("invalid successor custody generation or length"))
 }
 
@@ -175,15 +192,27 @@ fn cross_values((row, column): ([Tb1Field; 2], [Tb1Field; 2]), peer: usize) -> [
 
 /// Reopen a dealer correction covered by the locally retained complaint cut.
 pub fn holder_correction(
-    root: &Path, receipt: &RecoveryReceipt, purpose: RecoveryPurpose, dealer: usize, holder: usize,
-    storage: &[u8; 32], cut: kaspa_consensus_core::Hash64, allowed: &[Vec<u8>],
+    root: &Path,
+    receipt: &RecoveryReceipt,
+    purpose: RecoveryPurpose,
+    dealer: usize,
+    holder: usize,
+    storage: &[u8; 32],
+    cut: kaspa_consensus_core::Hash64,
+    allowed: &[Vec<u8>],
 ) -> io::Result<Vec<u8>> {
     use kaspa_consensus_core::palw_tb1::vss_public::{VssBroadcast, successor_broadcast_message};
     let coordinate = *Tb1BootstrapPlan::coordinates().get(holder).ok_or_else(|| invalid("unknown correction holder"))?;
     let coeffs = coefficients(&mut open_file(root)?, receipt, dealer, purpose, storage)?;
     let (row, column) = bootstrap_dealer_pair(coeffs, coordinate);
-    let body = successor_broadcast_message(receipt, purpose, dealer as u32, dealer as u32, cut,
-        VssBroadcast::Reveal { holder: holder as u32, row: &row, column: &column });
+    let body = successor_broadcast_message(
+        receipt,
+        purpose,
+        dealer as u32,
+        dealer as u32,
+        cut,
+        VssBroadcast::Reveal { holder: holder as u32, row: &row, column: &column },
+    );
     let digest = blake2b_simd::blake2b(&body);
     if !allowed.iter().any(|entry| entry.as_slice() == digest.as_bytes()) {
         return Err(invalid("no verified correction for this holder at the complaint deadline"));

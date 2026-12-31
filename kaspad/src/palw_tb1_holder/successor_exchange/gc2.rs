@@ -58,7 +58,7 @@ impl Worker {
             profile,
             view: None,
             retry_funding: false,
-            c1_params: (enabled && profile.is_some_and(|p| p.manifest().version==2)).then(||params.clone()),
+            c1_params: (enabled && profile.is_some_and(|p| p.manifest().version == 2)).then(|| params.clone()),
             c1_after: None,
             c1_cycle: 0,
             c1_authority: None,
@@ -97,11 +97,13 @@ impl Worker {
         }
         handover_votes::current(native, view.0, view.1)?;
         let mut selected = None;
-        super::timing::timed("gc2_schedule_read_us", || native.palw_tb1_read_schedule_state(view.0, view.0, &mut |state| {
-            state.check_gc2_protocol_profile(Some(profile))?;
-            selected = Some(state.selected_gc2_worker_grants(genesis, network, view.0)?);
-            Ok(())
-        }))?;
+        super::timing::timed("gc2_schedule_read_us", || {
+            native.palw_tb1_read_schedule_state(view.0, view.0, &mut |state| {
+                state.check_gc2_protocol_profile(Some(profile))?;
+                selected = Some(state.selected_gc2_worker_grants(genesis, network, view.0)?);
+                Ok(())
+            })
+        })?;
         let grants = selected.ok_or_else(|| io::Error::other("missing GC2 selected state"))?;
         let ids = grants.iter().map(|grant| grant.round.round_ref()).collect::<io::Result<BTreeSet<_>>>()?;
         let (grants, deferred) = funded_grants(grants, |grant| {

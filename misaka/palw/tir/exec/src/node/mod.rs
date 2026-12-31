@@ -13,12 +13,15 @@ pub mod cell_ipc_v2;
 pub mod conformance;
 mod copies;
 pub mod cost;
+pub mod decoder_court;
+pub mod decoder_spec;
+pub mod decoder_trace;
+pub mod decoder_work;
 pub mod drill;
 pub mod evidence;
 pub mod inventory;
 pub mod mapped;
 pub mod memory;
-pub mod process_memory;
 mod own_source;
 /// Opt-in owned parameter source; no native/backend activation.
 pub mod owned_artifact_params_v2;
@@ -34,13 +37,9 @@ pub mod positive_panel;
 pub mod positive_typed_adapter;
 #[cfg(feature = "positive-panel")]
 pub mod positive_typed_capture;
-mod public_source;
+pub mod process_memory;
 pub mod protected_original_material;
-pub mod decoder_court;
-pub mod decoder_spec;
-pub mod decoder_trace;
-pub mod decoder_work;
-pub mod work_target;
+mod public_source;
 pub mod qf1;
 pub mod residency;
 pub mod run;
@@ -50,6 +49,7 @@ mod sparse_tree;
 pub mod tree;
 pub mod wide_capture_v2;
 mod wide_q24;
+pub mod work_target;
 
 pub use crate::cellstep::{CpuCellStepperV1, TirCellStepperV1, TirDeviceV1, buf_lanes_le_v1};
 pub use annex::{

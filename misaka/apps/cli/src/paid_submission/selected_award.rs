@@ -1,6 +1,8 @@
 //! Builder handoff from an accepted Final to the funded source and award child.
-use super::{SignedStage, worker_sink, checked_source_template, contains_signed_group, error, qf1_source_body, save, submit_selected_claim};
 use super::selected_replay::SignedRetry;
+use super::{
+    SignedStage, checked_source_template, contains_signed_group, error, qf1_source_body, save, submit_selected_claim, worker_sink,
+};
 use crate::{CliError, CliResult, node::Ctx, wallet};
 use kaspa_consensus_core::{
     Hash64, palw_model_market_v1::moe2::award_reference::Moe2AwardReference, palw_state_carriage_rpc_v1::PalwStateCarriageVerifiedV1,
@@ -31,9 +33,7 @@ fn install(directory: &Path, path: &Path, request: &serde_json::Value) -> Result
     file.as_file().sync_all().map_err(error)?;
     let matches = match file.persist_noclobber(path) {
         Ok(_) => true,
-        Err(e) if e.error.kind() == ErrorKind::AlreadyExists => {
-            matches_request(File::open(path).map_err(error)?, request)?
-        }
+        Err(e) if e.error.kind() == ErrorKind::AlreadyExists => matches_request(File::open(path).map_err(error)?, request)?,
         Err(e) => return Err(error(e)),
     };
     File::open(directory).and_then(|dir| dir.sync_all()).map_err(error)?;
@@ -83,14 +83,14 @@ enum GrantSlot {
 
 // Inspect both limits under the same lock before writing either journal.
 // A retained reservation counts even if publication was interrupted.
-fn grant_slot(
-    directory: &Path, limit: u16, name: impl Fn(u16) -> String, request: &serde_json::Value,
-) -> Result<GrantSlot, CliError> {
+fn grant_slot(directory: &Path, limit: u16, name: impl Fn(u16) -> String, request: &serde_json::Value) -> Result<GrantSlot, CliError> {
     for index in 0..limit {
         let grant = directory.join(name(index));
         match File::open(&grant) {
             Ok(file) => {
-                if matches_request(file, request)? { return Ok(GrantSlot::Retained); }
+                if matches_request(file, request)? {
+                    return Ok(GrantSlot::Retained);
+                }
             }
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(GrantSlot::Free(grant)),
             Err(e) => return Err(error(e)),
@@ -102,37 +102,56 @@ fn grant_slot(
 // None means the lock is busy. Never queue a publication behind another
 // writer using the producer and parent observed before that wait.
 fn try_offer(
-    authority: &SourceAuthority, genesis: Hash64, reservation: Hash64, parent: Hash64, request: &serde_json::Value,
+    authority: &SourceAuthority,
+    genesis: Hash64,
+    reservation: Hash64,
+    parent: Hash64,
+    request: &serde_json::Value,
 ) -> Result<Option<Offer>, CliError> {
     let directory = File::open(&authority.directory).map_err(error)?;
     loop {
         // SAFETY: directory owns this descriptor until all writes finish.
-        if unsafe { libc::flock(directory.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 { break; }
+        if unsafe { libc::flock(directory.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            break;
+        }
         let why = std::io::Error::last_os_error();
-        if why.kind() == ErrorKind::WouldBlock { return Ok(None); }
-        if why.kind() != ErrorKind::Interrupted { return Err(error(why)); }
+        if why.kind() == ErrorKind::WouldBlock {
+            return Ok(None);
+        }
+        if why.kind() != ErrorKind::Interrupted {
+            return Err(error(why));
+        }
     }
     let path = authority.directory.join(format!("{parent}.json"));
     match File::open(&path) {
         Ok(file) => {
-            if !matches_request(file, request)? { return Ok(Some(Offer::Occupied)); }
+            if !matches_request(file, request)? {
+                return Ok(Some(Offer::Occupied));
+            }
             directory.sync_all().map_err(error)?;
             return Ok(Some(Offer::AlreadyPublished));
         }
         Err(e) if e.kind() == ErrorKind::NotFound => (),
         Err(e) => return Err(error(e)),
     }
-    let session = authority.session_max_requests.map(|limit|
-        grant_slot(&authority.directory, limit, |i| format!(".session-{genesis}-{i}.json"), request)
-    ).transpose()?;
-    if matches!(session, Some(GrantSlot::Exhausted)) { return Ok(Some(Offer::Exhausted)); }
+    let session = authority
+        .session_max_requests
+        .map(|limit| grant_slot(&authority.directory, limit, |i| format!(".session-{genesis}-{i}.json"), request))
+        .transpose()?;
+    if matches!(session, Some(GrantSlot::Exhausted)) {
+        return Ok(Some(Offer::Exhausted));
+    }
     let job = grant_slot(&authority.directory, authority.max_requests, |i| source_grant_name(genesis, reservation, i), request)?;
-    if matches!(job, GrantSlot::Exhausted) { return Ok(Some(Offer::Exhausted)); }
+    if matches!(job, GrantSlot::Exhausted) {
+        return Ok(Some(Offer::Exhausted));
+    }
     for slot in session.into_iter().chain([job]) {
         match slot {
             GrantSlot::Retained => directory.sync_all().map_err(error)?,
             GrantSlot::Free(grant) => {
-                if !install(&authority.directory, &grant, request)? { return Ok(Some(Offer::Exhausted)); }
+                if !install(&authority.directory, &grant, request)? {
+                    return Ok(Some(Offer::Exhausted));
+                }
             }
             GrantSlot::Exhausted => return Ok(Some(Offer::Exhausted)),
         }
@@ -143,16 +162,25 @@ fn try_offer(
 /// Template construction can outlive the selected parent. Recheck even
 /// on a template error so stale results cannot consume an allowance.
 async fn review_and_offer<F, T>(
-    authority: &SourceAuthority, genesis: Hash64, reservation: Hash64, parent: Hash64, claim: Hash64,
-    available: impl Fn(bool) -> F, template: T,
+    authority: &SourceAuthority,
+    genesis: Hash64,
+    reservation: Hash64,
+    parent: Hash64,
+    claim: Hash64,
+    available: impl Fn(bool) -> F,
+    template: T,
 ) -> Result<Option<Offer>, CliError>
 where
     F: std::future::Future<Output = Result<bool, CliError>>,
     T: std::future::Future<Output = Result<(serde_json::Value, Hash64), CliError>>,
 {
-    if !available(false).await? { return Ok(None); }
+    if !available(false).await? {
+        return Ok(None);
+    }
     let result = template.await;
-    if !available(true).await? { return Ok(None); }
+    if !available(true).await? {
+        return Ok(None);
+    }
     let (request, expected) = result?;
     if expected != claim {
         return Err(error("subsidy template belongs to another claim"));
@@ -163,20 +191,22 @@ where
     loop {
         let grant = authority.clone();
         let packet = request.clone();
-        let result = tokio::task::spawn_blocking(move || try_offer(&grant, genesis, reservation, parent, &packet))
-            .await.map_err(error)??;
-        if result.is_some() { return Ok(result); }
+        let result =
+            tokio::task::spawn_blocking(move || try_offer(&grant, genesis, reservation, parent, &packet)).await.map_err(error)??;
+        if result.is_some() {
+            return Ok(result);
+        }
         let Some(ms) = delays.next() else { return Ok(None) };
         tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
-        if !available(true).await? { return Ok(None); }
+        if !available(true).await? {
+            return Ok(None);
+        }
     }
 }
 
 // Expiry is a selected release receipt, never an inference from the
 // current clock or the absence of an Award. Legacy jobs can have no row.
-pub(super) fn selected_release(
-    view: &PalwStateCarriageVerifiedV1, job: &Moe2AwardReference,
-) -> Result<Option<(u64, u64)>, CliError> {
+pub(super) fn selected_release(view: &PalwStateCarriageVerifiedV1, job: &Moe2AwardReference) -> Result<Option<(u64, u64)>, CliError> {
     let state = &view.state;
     checked_release(state.qf1_expired_award(job.claim), job.reservation, view.parent_daa, || {
         Ok(state.moe3_award_receipt(job.claim).is_some()
@@ -186,7 +216,9 @@ pub(super) fn selected_release(
 }
 
 fn checked_release(
-    receipt: Option<(Hash64, u64, u64)>, reservation: Hash64, parent_daa: u64,
+    receipt: Option<(Hash64, u64, u64)>,
+    reservation: Hash64,
+    parent_daa: u64,
     consumed: impl FnOnce() -> Result<bool, CliError>,
 ) -> Result<Option<(u64, u64)>, CliError> {
     let Some((owner, expires_at, released)) = receipt else { return Ok(None) };
@@ -317,9 +349,14 @@ pub(super) async fn follow_tip(
         // contains the release receipt. Wait for that receipt to report release.
         Err(moe3_award::FundingError::Reservation(ErrorKind::TimedOut, _)) if state.qf1_has_deferred_award(claim) => return Ok(false),
         Err(moe3_award::FundingError::Refuted(case)) => {
-            if worker_sink(node).await? != head.hash { return Ok(false); }
-            println!("{}", serde_json::json!({"outcome":"claim_refuted","claim":claim,"case":case,
-                "reservation":job.reservation,"sink":head.hash,"stateAt":view.parent,"stateRoot":view.committed_root}));
+            if worker_sink(node).await? != head.hash {
+                return Ok(false);
+            }
+            println!(
+                "{}",
+                serde_json::json!({"outcome":"claim_refuted","claim":claim,"case":case,
+                "reservation":job.reservation,"sink":head.hash,"stateAt":view.parent,"stateRoot":view.committed_root})
+            );
             return Ok(true);
         }
         Err(e) => return Err(error(e)),
@@ -337,7 +374,8 @@ pub(super) async fn follow_tip(
                 let (request, _, expected) = checked_source_template(node, parent, original).await?;
                 Ok((request, expected))
             };
-            let result = review_and_offer(authority, node.params.genesis.hash, job.reservation, parent, claim, available, template).await?;
+            let result =
+                review_and_offer(authority, node.params.genesis.hash, job.reservation, parent, claim, available, template).await?;
             let outcome = match result {
                 Some(Offer::Published) => Some("source_request_published"),
                 Some(Offer::Occupied) => Some("source_request_parent_occupied"),
@@ -345,9 +383,12 @@ pub(super) async fn follow_tip(
                 None | Some(Offer::AlreadyPublished) => None,
             };
             if let Some(outcome) = outcome {
-                println!("{}", serde_json::json!({"outcome":outcome,"claim":claim,
+                println!(
+                    "{}",
+                    serde_json::json!({"outcome":outcome,"claim":claim,
                     "reservation":job.reservation,"sink":parent,"stateAt":view.parent,"headerDaa":head.daa_score,
-                    "nextAction":"watch_for_funded_source"}));
+                    "nextAction":"watch_for_funded_source"})
+                );
             }
         }
         return Ok(false);
@@ -377,7 +418,11 @@ mod source_grant_tests {
     use super::*;
 
     fn offer(
-        authority: &SourceAuthority, genesis: Hash64, reservation: Hash64, parent: Hash64, request: &serde_json::Value,
+        authority: &SourceAuthority,
+        genesis: Hash64,
+        reservation: Hash64,
+        parent: Hash64,
+        request: &serde_json::Value,
     ) -> Result<Offer, CliError> {
         try_offer(authority, genesis, reservation, parent, request)?.ok_or_else(|| error("unexpected lock contention"))
     }
@@ -385,7 +430,12 @@ mod source_grant_tests {
     #[test]
     fn occupied_grants_preserve_contents_and_stop_at_the_first_invalid_record() {
         let dir = tempfile::tempdir().unwrap();
-        let authority = SourceAuthority { directory: dir.path().to_owned(), expected_producer_peer: None, session_max_requests: None, max_requests: 3 };
+        let authority = SourceAuthority {
+            directory: dir.path().to_owned(),
+            expected_producer_peer: None,
+            session_max_requests: None,
+            max_requests: 3,
+        };
         let [genesis, job, parent, old_parent] = [1, 2, 3, 4].map(Hash64::from_u64_word);
         let grant = |index| dir.path().join(source_grant_name(genesis, job, index));
         let first = serde_json::to_vec(&serde_json::json!({"parent":old_parent})).unwrap();
@@ -405,7 +455,12 @@ mod source_grant_tests {
     #[test]
     fn competing_builders_keep_the_losing_jobs_allowance() {
         let dir = tempfile::tempdir().unwrap();
-        let authority = SourceAuthority { directory: dir.path().to_owned(), expected_producer_peer: None, session_max_requests: None, max_requests: 1 };
+        let authority = SourceAuthority {
+            directory: dir.path().to_owned(),
+            expected_producer_peer: None,
+            session_max_requests: None,
+            max_requests: 1,
+        };
         let [genesis, first, second, parent, next] = [1, 2, 3, 4, 5].map(Hash64::from_u64_word);
         let barrier = std::sync::Barrier::new(2);
         std::thread::scope(|threads| {
@@ -426,13 +481,21 @@ mod source_grant_tests {
         let loser = if winner == first { second } else { first };
         assert!(dir.path().join(source_grant_name(genesis, winner, 0)).is_file());
         assert!(!dir.path().join(source_grant_name(genesis, loser, 0)).exists());
-        assert_eq!(offer(&authority, genesis, loser, next, &serde_json::json!({"parent":next,"job":loser})).unwrap(), Offer::Published);
+        assert_eq!(
+            offer(&authority, genesis, loser, next, &serde_json::json!({"parent":next,"job":loser})).unwrap(),
+            Offer::Published
+        );
     }
 
     #[test]
     fn resumed_offer_honours_parent_and_shared_allowance() {
         let dir = tempfile::tempdir().unwrap();
-        let authority = SourceAuthority { directory: dir.path().to_owned(), expected_producer_peer: None, session_max_requests: None, max_requests: 1 };
+        let authority = SourceAuthority {
+            directory: dir.path().to_owned(),
+            expected_producer_peer: None,
+            session_max_requests: None,
+            max_requests: 1,
+        };
         let [genesis, job, parent, next, other] = [1, 2, 3, 4, 5].map(Hash64::from_u64_word);
         let req = |id, claim| serde_json::json!({"parent":id,"extraData":claim});
         let request = req(parent, job);
@@ -455,17 +518,25 @@ mod source_grant_tests {
     async fn cooldown_moved_parent_and_replaced_peer_consume_no_grant() {
         let dir = tempfile::tempdir().unwrap();
         let grant = SourceAuthority {
-            directory: dir.path().to_owned(), expected_producer_peer: Some("node0".into()),
-            session_max_requests: Some(3), max_requests: 3,
+            directory: dir.path().to_owned(),
+            expected_producer_peer: Some("node0".into()),
+            session_max_requests: Some(3),
+            max_requests: 3,
         };
         let [genesis, job, parent, claim] = [1, 2, 3, 4].map(Hash64::from_u64_word);
         let attempt = |before: bool, after: Result<bool, &'static str>| {
-            review_and_offer(&grant, genesis, job, parent, claim,
+            review_and_offer(
+                &grant,
+                genesis,
+                job,
+                parent,
+                claim,
                 move |done| std::future::ready(if done { after.map_err(error) } else { Ok(before) }),
                 async move {
                     assert!(before, "template requested during BASE cooldown");
                     Ok((serde_json::json!({"parent":parent,"job":job}), claim))
-                })
+                },
+            )
         };
         assert_eq!(attempt(false, Ok(true)).await.unwrap(), None);
         assert_eq!(attempt(true, Ok(false)).await.unwrap(), None);
@@ -478,8 +549,10 @@ mod source_grant_tests {
     fn two_jobs_share_a_durable_session_limit() {
         let dir = tempfile::tempdir().unwrap();
         let grant = SourceAuthority {
-            directory: dir.path().to_owned(), expected_producer_peer: Some("node0".into()),
-            session_max_requests: Some(3), max_requests: 3,
+            directory: dir.path().to_owned(),
+            expected_producer_peer: Some("node0".into()),
+            session_max_requests: Some(3),
+            max_requests: 3,
         };
         let [genesis, a, b, first, second, third, fourth] = [1, 2, 3, 4, 5, 6, 7].map(Hash64::from_u64_word);
         let req = |parent, job| serde_json::json!({"parent":parent,"job":job});
@@ -500,8 +573,10 @@ mod source_grant_tests {
     fn resumed_deferred_request_and_exhausted_job_do_not_spend_another_session_slot() {
         let dir = tempfile::tempdir().unwrap();
         let grant = SourceAuthority {
-            directory: dir.path().to_owned(), expected_producer_peer: Some("node0".into()),
-            session_max_requests: Some(3), max_requests: 1,
+            directory: dir.path().to_owned(),
+            expected_producer_peer: Some("node0".into()),
+            session_max_requests: Some(3),
+            max_requests: 1,
         };
         let id = Hash64::from_u64_word;
         let genesis = id(1);
@@ -517,14 +592,11 @@ mod source_grant_tests {
         let original = request(id(8), first);
         assert!(install(dir.path(), &session(0), &original).unwrap());
         assert!(install(dir.path(), &job_slot(first), &original).unwrap());
-        let publish = |parent, job: Moe2AwardReference| {
-            offer(&grant, genesis, job.reservation, parent, &request(parent, job))
-        };
+        let publish = |parent, job: Moe2AwardReference| offer(&grant, genesis, job.reservation, parent, &request(parent, job));
         assert_eq!(publish(id(8), first).unwrap(), Offer::Published);
         assert_eq!(publish(id(8), first).unwrap(), Offer::AlreadyPublished);
-        let packet: serde_json::Value = serde_json::from_reader(
-            File::open(dir.path().join(format!("{}.json", id(8)))).unwrap(),
-        ).unwrap();
+        let packet: serde_json::Value =
+            serde_json::from_reader(File::open(dir.path().join(format!("{}.json", id(8)))).unwrap()).unwrap();
         assert_eq!(packet, original);
         let extra = packet["extraData"].as_str().unwrap().as_bytes();
         assert_eq!(moe3_award::source_template_reference(genesis, extra).unwrap(), first);
@@ -543,18 +615,32 @@ mod source_grant_tests {
     async fn lock_contention_rechecks_parent_before_reserving_either_grant() {
         let dir = tempfile::tempdir().unwrap();
         let grant = SourceAuthority {
-            directory: dir.path().to_owned(), expected_producer_peer: Some("node0".into()),
-            session_max_requests: Some(3), max_requests: 3,
+            directory: dir.path().to_owned(),
+            expected_producer_peer: Some("node0".into()),
+            session_max_requests: Some(3),
+            max_requests: 3,
         };
         let [genesis, job, parent, claim] = [1, 2, 3, 4].map(Hash64::from_u64_word);
         let held = File::open(dir.path()).unwrap();
         // SAFETY: held still owns this descriptor while the other writer retries.
         assert_eq!(unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }, 0);
         let checks = std::cell::Cell::new(0);
-        let result = review_and_offer(&grant, genesis, job, parent, claim, |after| {
-            if after { checks.set(checks.get() + 1); }
-            std::future::ready(Ok(checks.get() < 2))
-        }, async { Ok((serde_json::json!({"parent":parent,"job":job}), claim)) }).await.unwrap();
+        let result = review_and_offer(
+            &grant,
+            genesis,
+            job,
+            parent,
+            claim,
+            |after| {
+                if after {
+                    checks.set(checks.get() + 1);
+                }
+                std::future::ready(Ok(checks.get() < 2))
+            },
+            async { Ok((serde_json::json!({"parent":parent,"job":job}), claim)) },
+        )
+        .await
+        .unwrap();
         drop(held);
         assert_eq!(result, None);
         assert_eq!(checks.get(), 2);
@@ -589,9 +675,7 @@ mod source_grant_tests {
         assert!(SourceAuthority::temporarily_unavailable(&*check(&status, "node0", false).unwrap_err()));
         assert!(!SourceAuthority::temporarily_unavailable(&*check(&status, "node2", false).unwrap_err()));
         assert!(SourceAuthority::check_producer(params, &status, "", "", true).is_err());
-        let changed = kaspa_rpc_core::GetPalwNodeStatusResponse {
-            consensus_schedule_id: String::new(), ..status.clone()
-        };
+        let changed = kaspa_rpc_core::GetPalwNodeStatusResponse { consensus_schedule_id: String::new(), ..status.clone() };
         assert!(check(&changed, "node0", true).is_err());
     }
 
@@ -651,9 +735,8 @@ mod source_grant_tests {
     fn source_peer_pin_keeps_old_grants_readable() {
         let old: SourceAuthority = serde_json::from_str(r#"{"directory":"source","max_requests":3}"#).unwrap();
         assert!(old.expected_producer_peer.is_none());
-        let new: SourceAuthority = serde_json::from_str(
-            r#"{"directory":"source","max_requests":3,"expected_producer_peer":"node0"}"#,
-        ).unwrap();
+        let new: SourceAuthority =
+            serde_json::from_str(r#"{"directory":"source","max_requests":3,"expected_producer_peer":"node0"}"#).unwrap();
         assert_eq!(new.expected_producer_peer.as_deref(), Some("node0"));
     }
 }

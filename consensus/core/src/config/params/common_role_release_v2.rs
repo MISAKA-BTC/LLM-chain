@@ -37,13 +37,18 @@ impl CommonRoleReleaseV2 {
         let at = self.activation_daa;
         // The peer gate hashes a deduplicated list of heights. Sharing a height
         // would make a peer lacking this rule advertise the same fired fork id.
-        if at == 0 || at == u64::MAX || prior.fence_schedule_v1().contains(&at)
+        if at == 0
+            || at == u64::MAX
+            || prior.fence_schedule_v1().contains(&at)
             || prior.palw_tb1_common_roles_cut().is_none_or(|cut| at <= cut)
             || prior.palw_common_recovery_cut().is_none_or(|cut| at <= cut)
             || prior.palw_current_protocol_cut().is_none_or(|cut| at <= cut)
             || prior.isolated_gc2_profile().is_some_and(|p| at <= p.manifest().activation_daa)
-            || (prior.palw_public_court.is_some() && prior.palw_public_gc2.and_then(|p| p.public_minimal_activation())
-                .is_none_or(|minimal| at <= minimal.activation_daa))
+            || (prior.palw_public_court.is_some()
+                && prior
+                    .palw_public_gc2
+                    .and_then(|p| p.public_minimal_activation())
+                    .is_none_or(|minimal| at <= minimal.activation_daa))
             || !prior.palw_common_admission_active_at(at)
             || prior.palw_bmr1_policy.is_none_or(|policy| at <= policy.from_daa)
             || prior.palw_tb1_recovery_signing_profile().is_none()
@@ -51,7 +56,8 @@ impl CommonRoleReleaseV2 {
         {
             return Err(Invalid("ROLE release v2 needs a distinct finite fence after funded common duties"));
         }
-        if !prior.palw_tb1_stage_capacity_policy()
+        if !prior
+            .palw_tb1_stage_capacity_policy()
             .is_some_and(|p| p.reserves_common_role_release_v2(4, prior.isolated_gc2_profile().is_some()))
         {
             return Err(Invalid("common ROLE evidence stock cannot retain the v2 release index"));
@@ -90,9 +96,11 @@ impl Params {
     pub fn palw_common_role_release_v2_cut(&self) -> Option<u64> {
         let release = self.palw_common_role_release_v2?;
         let at = release.activation_daa;
-        (self.genesis.hash == release.genesis && (self.is_palw_testnet12_genesis() || self.is_paid_devnet())
-            && at != u64::MAX && self.palw_tb1_common_roles_cut().is_some_and(|cut| cut < at))
-            .then_some(at)
+        (self.genesis.hash == release.genesis
+            && (self.is_palw_testnet12_genesis() || self.is_paid_devnet())
+            && at != u64::MAX
+            && self.palw_tb1_common_roles_cut().is_some_and(|cut| cut < at))
+        .then_some(at)
     }
 
     pub fn palw_common_role_release_v2_active_at(&self, acceptance_daa: u64) -> bool {
@@ -105,7 +113,7 @@ mod tests {
     use super::*;
     use crate::{
         config::params::{OverrideParams, current_protocol_config_tests::funded_court_fixture, palw_t12_shipped_params},
-        fork_id_v1::{evaluate_fork_id_v1, fork_id_v1, fork_id_gate_fences_v1},
+        fork_id_v1::{evaluate_fork_id_v1, fork_id_gate_fences_v1, fork_id_v1},
     };
 
     fn fixture() -> (Params, CommonRoleReleaseV2) {

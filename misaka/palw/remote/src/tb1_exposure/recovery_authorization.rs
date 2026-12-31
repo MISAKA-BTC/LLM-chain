@@ -20,11 +20,16 @@ pub async fn sign_common_recovery(
 }
 
 async fn sign_common_recovery_for(
-    params: &Params, port: u16, root: &Path, packet: &[u8], approved_assignment: Hash64, slot: usize,
+    params: &Params,
+    port: u16,
+    root: &Path,
+    packet: &[u8],
+    approved_assignment: Hash64,
+    slot: usize,
 ) -> Result<Vec<u8>, Box<dyn Error>> {
     use kaspa_consensus_core::palw_tb1::{
         bootstrap::Tb1BootstrapPlan,
-        common_rebootstrap::{BODY_LEN, CommonRecovery, MAX_PREVIEW_BYTES, authorized_ruleset, review_body, approval_id},
+        common_rebootstrap::{BODY_LEN, CommonRecovery, MAX_PREVIEW_BYTES, approval_id, authorized_ruleset, review_body},
     };
     if packet.len() > MAX_PREVIEW_BYTES {
         return Err("oversize common recovery preview".into());
@@ -49,8 +54,16 @@ async fn sign_common_recovery_for(
         return Err("invalid original authority seat".into());
     }
     let payout_script = crate::bundle::funding_spk_of_pubkey_v1(&original.holder_keys[slot]);
-    super::recovery_review::confirm_common(port, packet, approved_assignment, params, approval.ruleset,
-        &payout_script, approval.valid_from_daa).await?;
+    super::recovery_review::confirm_common(
+        port,
+        packet,
+        approved_assignment,
+        params,
+        approval.ruleset,
+        &payout_script,
+        approval.valid_from_daa,
+    )
+    .await?;
     let key = holder_key::load_signing_seat(root, &original.holder_keys, slot)?;
     // A v1 authorization occupies exactly this same persistent generation slot.
     if params.net.network_type() == kaspa_consensus_core::network::NetworkType::Mainnet {
@@ -65,15 +78,29 @@ async fn sign_common_recovery_for(
 
 /// Write only a verified detached vote, keeping any previously published file intact.
 pub async fn sign_common_recovery_file(
-    port: u16, custody: &Path, packet: &Path, approved_assignment: Hash64, seat: usize, output: &Path,
+    port: u16,
+    custody: &Path,
+    packet: &Path,
+    approved_assignment: Hash64,
+    seat: usize,
+    output: &Path,
 ) -> Result<(), Box<dyn Error>> {
     sign_common_recovery_file_for(&palw_t12_shipped_params(), port, custody, packet, approved_assignment, seat, output).await
 }
 
 pub async fn sign_common_recovery_file_for(
-    params: &Params, port: u16, custody: &Path, packet: &Path, approved_assignment: Hash64, seat: usize, output: &Path,
+    params: &Params,
+    port: u16,
+    custody: &Path,
+    packet: &Path,
+    approved_assignment: Hash64,
+    seat: usize,
+    output: &Path,
 ) -> Result<(), Box<dyn Error>> {
-    use std::{fs::File, io::{Read, Write}};
+    use std::{
+        fs::File,
+        io::{Read, Write},
+    };
     let limit = kaspa_consensus_core::palw_tb1::common_rebootstrap::MAX_PREVIEW_BYTES;
     let mut request = Vec::new();
     File::open(packet)?.take(limit as u64 + 1).read_to_end(&mut request)?;

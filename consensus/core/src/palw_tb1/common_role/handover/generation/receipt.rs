@@ -50,20 +50,38 @@ pub fn edge_active(params: &Params, state: &PalwChainStateV2, id: Hash64) -> io:
     Ok(super::Rules::edge_profile(params).is_some() && active(params, state, id)?)
 }
 
-pub(super) fn check_joint_origin(params:&Params,state:&PalwChainStateV2,epoch:&CommonVssEpoch,blue:u64,daa:u64)->io::Result<()> {
-    if state.tb1_common_joint_ready(epoch.assignment)?.is_some() {return Err(invalid());}
-    check_edge_origin(params,state,epoch,blue,daa)
-}
-
-pub(super) fn check_edge_origin(params:&Params,state:&PalwChainStateV2,epoch:&CommonVssEpoch,blue:u64,daa:u64)->io::Result<()> {
-    let (_,row,parent)=selected(params,state,epoch.assignment)?.ok_or_else(invalid)?;
-    if !edge_active(params,state,epoch.assignment)? || epoch.capacity_policy!=Some(row.policy)
-        || !(Point {blue,daa}).follows(parent) {
+pub(super) fn check_joint_origin(
+    params: &Params,
+    state: &PalwChainStateV2,
+    epoch: &CommonVssEpoch,
+    blue: u64,
+    daa: u64,
+) -> io::Result<()> {
+    if state.tb1_common_joint_ready(epoch.assignment)?.is_some() {
         return Err(invalid());
     }
-    for (seat,block) in epoch.key_blocks.iter().enumerate(){
-        let (actual,score)=state.tb1_common_key_point(epoch.assignment,seat as u8)?.ok_or_else(invalid)?;
-        if *block!=actual || score>row.accepted_blue {return Err(invalid());}
+    check_edge_origin(params, state, epoch, blue, daa)
+}
+
+pub(super) fn check_edge_origin(
+    params: &Params,
+    state: &PalwChainStateV2,
+    epoch: &CommonVssEpoch,
+    blue: u64,
+    daa: u64,
+) -> io::Result<()> {
+    let (_, row, parent) = selected(params, state, epoch.assignment)?.ok_or_else(invalid)?;
+    if !edge_active(params, state, epoch.assignment)?
+        || epoch.capacity_policy != Some(row.policy)
+        || !(Point { blue, daa }).follows(parent)
+    {
+        return Err(invalid());
+    }
+    for (seat, block) in epoch.key_blocks.iter().enumerate() {
+        let (actual, score) = state.tb1_common_key_point(epoch.assignment, seat as u8)?.ok_or_else(invalid)?;
+        if *block != actual || score > row.accepted_blue {
+            return Err(invalid());
+        }
     }
     Ok(())
 }
@@ -74,7 +92,7 @@ pub fn check_paid(params: &Params, state: &PalwChainStateV2, epoch: &CommonVssEp
     if state.tb1_common_joint_ready(epoch.assignment)?.is_none() {
         crate::palw_state_v2::t12_expired::check_joint_window(params, state, epoch.assignment, blue, daa)?;
     }
-    if edge_active(params,state,epoch.assignment)? && state.tb1_common_joint_ready(epoch.assignment)?.is_none() {
+    if edge_active(params, state, epoch.assignment)? && state.tb1_common_joint_ready(epoch.assignment)?.is_none() {
         return Err(invalid());
     }
     epoch.check_paid_window(params, blue, daa)?;

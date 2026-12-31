@@ -18,13 +18,13 @@ use crate::{
 };
 use std::io;
 
-mod cursor;
-pub mod role_lock;
-pub mod paid_close;
-mod submission;
-pub mod request;
-pub mod fees;
 pub mod consent;
+mod cursor;
+pub mod fees;
+pub mod paid_close;
+pub mod request;
+pub mod role_lock;
+mod submission;
 
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "missing or inconsistent selected TB1 handover provenance")
@@ -279,10 +279,17 @@ fn accepted_with_opening<T>(
     let acceptance = native.get_block_acceptance_data(child).map_err(io::Error::other)?;
     let coinbase = block.transactions.first().filter(|t| t.is_coinbase() && t.id_is_current()).ok_or_else(invalid)?;
     initial::check_acceptance(
-        &acceptance, source, index.try_into().map_err(io::Error::other)?, tx.id(), coinbase.id(),
-        block.header.accepted_id_merkle_root, header.accepted_id_merkle_root,
+        &acceptance,
+        source,
+        index.try_into().map_err(io::Error::other)?,
+        tx.id(),
+        coinbase.id(),
+        block.header.accepted_id_merkle_root,
+        header.accepted_id_merkle_root,
     )?;
-    if view.epoch(native, tip)? != epoch { return Err(io::ErrorKind::WouldBlock.into()); }
+    if view.epoch(native, tip)? != epoch {
+        return Err(io::ErrorKind::WouldBlock.into());
+    }
     let receipt = AcceptedHandover {
         selected: anchor,
         transaction_id: tx.id(),
@@ -342,8 +349,7 @@ impl View<'_> {
         }
     }
 
-    fn read_tip<T>(self, native: &dyn ConsensusApi, tip: Hash64,
-        read: impl Fn(&PalwChainStateV2) -> io::Result<T>) -> io::Result<T> {
+    fn read_tip<T>(self, native: &dyn ConsensusApi, tip: Hash64, read: impl Fn(&PalwChainStateV2) -> io::Result<T>) -> io::Result<T> {
         match self {
             Self::Live => initial::at(native, tip, tip, read),
             Self::Parent(state) => {
@@ -426,7 +432,9 @@ fn selected_step(native: &dyn ConsensusApi, carrier: Hash64, bytes: [u8; 64]) ->
         Hash64::default()
     } else {
         let parent = native.get_selected_parent_hash(id).map_err(io::Error::other)?;
-        if !h.direct_parents().contains(&parent) { return Err(invalid()); }
+        if !h.direct_parents().contains(&parent) {
+            return Err(invalid());
+        }
         parent
     };
     Ok(cursor::Step { parent: parent.as_bytes(), blue: h.blue_score, daa: h.daa_score })
@@ -447,10 +455,18 @@ pub fn replay(
     paid: Option<super::Paid<'_>>,
     mut occupied: impl FnMut(&crate::block::Block) -> io::Result<bool>,
 ) -> io::Result<Projection> {
-    replay_lanes(View::Live, params, native, tip, assignment, Hash64::from_bytes(checkpoint.prefix().accepting_child), Some(checkpoint), None,
-        |_, _, _| Ok((role, funding, paid, false)), |block| {
-        Ok([occupied(block)?; 3])
-    })
+    replay_lanes(
+        View::Live,
+        params,
+        native,
+        tip,
+        assignment,
+        Hash64::from_bytes(checkpoint.prefix().accepting_child),
+        Some(checkpoint),
+        None,
+        |_, _, _| Ok((role, funding, paid, false)),
+        |block| Ok([occupied(block)?; 3]),
+    )
 }
 
 /// Resolve the booking from the accepted CHO and its immediate selected
@@ -458,11 +474,18 @@ pub fn replay(
 /// preimage; neither capacity nor the absolute ordinal comes from that token.
 fn selected_prefix(
     view: View<'_>,
-    params: &Params, native: &dyn ConsensusApi, tip: Hash64, assignment: Hash64, child: Hash64,
+    params: &Params,
+    native: &dyn ConsensusApi,
+    tip: Hash64,
+    assignment: Hash64,
+    child: Hash64,
     prior: Option<super::book::branch::Snapshot>,
 ) -> io::Result<(
-    AcceptedHandover, handover::ScheduleOpening, super::book::branch::Snapshot,
-    crate::palw_tb1::stage_capacity::Resources, [u64; 9],
+    AcceptedHandover,
+    handover::ScheduleOpening,
+    super::book::branch::Snapshot,
+    crate::palw_tb1::stage_capacity::Resources,
+    [u64; 9],
 )> {
     use super::book::branch::{Branch, Prefix};
     let (receipt, opening, (previous, book, partition, supply)) =
@@ -490,7 +513,10 @@ fn selected_prefix(
 /// funding planner can initialize the prior book, choose the branch, mark
 /// a block unoccupied, or substitute a different first accepting child.
 pub fn prepare_booking(
-    params: &Params, native: &dyn ConsensusApi, tip: Hash64, assignment: Hash64,
+    params: &Params,
+    native: &dyn ConsensusApi,
+    tip: Hash64,
+    assignment: Hash64,
     request: request::BookingRequest<'_>,
 ) -> io::Result<Projection> {
     prepare_booking_from(params, native, tip, assignment, request.role, |_| Ok((request.funding, request.paid)))
@@ -501,7 +527,10 @@ pub fn prepare_booking(
 /// same admission path, capacity, original deadlines and import guards.
 /// The wire and replay formats always contain absolute slots.
 pub fn prepare_booking_from<'a>(
-    params: &Params, native: &dyn ConsensusApi, tip: Hash64, assignment: Hash64,
+    params: &Params,
+    native: &dyn ConsensusApi,
+    tip: Hash64,
+    assignment: Hash64,
     role: request::ServiceTemplate,
     funding: impl FnOnce(u64) -> io::Result<(super::Funding<'a>, Option<request::PaidRequest<'a>>)>,
 ) -> io::Result<Projection> {
@@ -519,12 +548,15 @@ pub fn prepare_booking_from<'a>(
 /// Reconstruct independently of any producer quote or node's current tip.
 /// Only the native admission checker may consume this unsigned projection.
 pub(crate) fn booking_at_parent(
-    params: &Params, native: &dyn ConsensusApi, parent: &PalwChainStateV2,
-    assignment: Hash64, request: request::BookingRequest<'_>,
+    params: &Params,
+    native: &dyn ConsensusApi,
+    parent: &PalwChainStateV2,
+    assignment: Hash64,
+    request: request::BookingRequest<'_>,
 ) -> io::Result<Projection> {
     let tip = parent.last_point().ok_or_else(invalid)?.block;
-    let projection = prepare_in_view(View::Parent(parent), params, native, tip, assignment, request.role,
-        |_| Ok((request.funding, request.paid)))?;
+    let projection =
+        prepare_in_view(View::Parent(parent), params, native, tip, assignment, request.role, |_| Ok((request.funding, request.paid)))?;
     if projection.receipt.selected.state_root != parent.state_root() || projection.import_epoch.is_some() {
         return Err(invalid());
     }
@@ -532,8 +564,12 @@ pub(crate) fn booking_at_parent(
 }
 
 fn prepare_in_view<'a>(
-    view: View<'_>, params: &Params, native: &dyn ConsensusApi, tip: Hash64,
-    assignment: Hash64, role: request::ServiceTemplate,
+    view: View<'_>,
+    params: &Params,
+    native: &dyn ConsensusApi,
+    tip: Hash64,
+    assignment: Hash64,
+    role: request::ServiceTemplate,
     funding: impl FnOnce(u64) -> io::Result<(super::Funding<'a>, Option<request::PaidRequest<'a>>)>,
 ) -> io::Result<Projection> {
     let source = view.read_tip(native, tip, |state| {
@@ -551,19 +587,30 @@ fn prepare_in_view<'a>(
     if start == 0 || start >= role.max_edges || role.max_edges > 1_000_000 {
         return Err(invalid());
     }
-    let (child, path) = cursor::admission_path(source.as_bytes(), tip.as_bytes(), start,
-        |bytes| selected_step(native, source, bytes))?;
+    let (child, path) =
+        cursor::admission_path(source.as_bytes(), tip.as_bytes(), start, |bytes| selected_step(native, source, bytes))?;
     let elapsed = u64::try_from(path.len()).map_err(|_| invalid())?;
-    let projection = replay_lanes(view, params, native, tip, assignment, Hash64::from_bytes(child), None, Some(&path),
+    let projection = replay_lanes(
+        view,
+        params,
+        native,
+        tip,
+        assignment,
+        Hash64::from_bytes(child),
+        None,
+        Some(&path),
         |receipt, opening, base| {
             let (funding, paid) = funding(base)?;
             request::BookingRequest { role, funding, paid }.resolve(params, receipt, opening, base, elapsed)
-        }, |block| {
-        role_occupancy(native, block, None)
-    })?;
-    if projection.receipt.selected.handover_block != source { return Err(invalid()); }
+        },
+        |block| role_occupancy(native, block, None),
+    )?;
+    if projection.receipt.selected.handover_block != source {
+        return Err(invalid());
+    }
     if projection.service_cursor != (tip, projection.prior().prefix().base_edge.checked_add(elapsed).ok_or_else(invalid)?)
-        || projection.progress.role.status() != super::Status::Pending {
+        || projection.progress.role.status() != super::Status::Pending
+    {
         return Err(invalid());
     }
     Ok(projection)
@@ -578,13 +625,18 @@ fn replay_lanes<'a>(
     child: Hash64,
     prior: Option<super::book::branch::Snapshot>,
     mut admission_path: Option<&[[u8; 64]]>,
-    inputs: impl FnOnce(&AcceptedHandover, &handover::ScheduleOpening, u64)
-        -> io::Result<(super::Service, super::Funding<'a>, Option<super::Paid<'a>>, bool)>,
+    inputs: impl FnOnce(
+        &AcceptedHandover,
+        &handover::ScheduleOpening,
+        u64,
+    ) -> io::Result<(super::Service, super::Funding<'a>, Option<super::Paid<'a>>, bool)>,
     mut occupied: impl FnMut(&crate::block::Block) -> io::Result<[bool; 3]>,
 ) -> io::Result<Projection> {
     let admitting = admission_path.is_some() && prior.is_none();
     let epoch = view.epoch(native, tip)?;
-    if epoch.is_none() && admission_path.is_none() { return Err(invalid()); }
+    if epoch.is_none() && admission_path.is_none() {
+        return Err(invalid());
+    }
     let rules = params.palw_tb1_generation.ok_or_else(invalid)?;
     let ids = rules.edge_commitments.ok_or_else(invalid)?;
     let (receipt, opening, checkpoint, partition, supply) = selected_prefix(view, params, native, tip, assignment, child, prior)?;
@@ -602,23 +654,23 @@ fn replay_lanes<'a>(
     let capacity = params.palw_tb1_stage_capacity_policy().ok_or_else(invalid)?;
     // A matching digest alone cannot justify a placeholder demand or a
     // rate that cannot carry the signed VSS transactions. Recheck on replay.
-    let priced = |purpose, service: &super::Service| {
-        capacity.successor_demand(params, purpose, service.rates) == Some(service.demand)
-    };
-    if !priced(RecoveryPurpose::Role, &role) { return Err(invalid()); }
+    let priced = |purpose, service: &super::Service| capacity.successor_demand(params, purpose, service.rates) == Some(service.demand);
+    if !priced(RecoveryPurpose::Role, &role) {
+        return Err(invalid());
+    }
     let (paid, rejected) = match paid {
         Some(p) if !priced(RecoveryPurpose::Exec, &p.exec) || !priced(RecoveryPurpose::Panel, &p.panel) => (None, true),
         paid => (paid, rejected),
     };
-    let admitted = super::service_partition(base, partition.0, params.max_block_mass, &role, paid.as_ref())
-        .map_err(|_| invalid())?;
+    let admitted = super::service_partition(base, partition.0, params.max_block_mass, &role, paid.as_ref()).map_err(|_| invalid())?;
     let (paid, rejected) = if admitted { (paid, rejected) } else { (None, true) };
     let release_index = params.palw_common_role_release_v2.is_some();
     let restart = rules.restart.is_some();
     let fits = super::storage_room(checkpoint.book(), &funding, paid.as_ref(), admitting, |body| {
-        Projection::projected_charge(body).is_some_and(|bytes|
-            capacity.reserves_generation_booking(receipt.selected.max_candidates, release_index, restart, bytes))
-    }).map_err(|_| invalid())?;
+        Projection::projected_charge(body)
+            .is_some_and(|bytes| capacity.reserves_generation_booking(receipt.selected.max_candidates, release_index, restart, bytes))
+    })
+    .map_err(|_| invalid())?;
     let (paid, rejected) = if fits { (paid, rejected) } else { (None, true) };
     let paid_owner = paid.as_ref().map(|p| p.funding.owner);
     let terms = [paid.as_ref().map(|p| p.exec), paid.as_ref().map(|p| p.panel), Some(role)];
@@ -636,7 +688,9 @@ fn replay_lanes<'a>(
     // In particular there is no history scan from genesis on restart.
     while parent != tip && progress.pending() {
         let page = if let Some(rest) = admission_path {
-            if rest.is_empty() { return Err(invalid()); }
+            if rest.is_empty() {
+                return Err(invalid());
+            }
             let (page, tail) = rest.split_at(rest.len().min(64));
             admission_path = Some(tail);
             page.iter().copied().map(Hash64::from_bytes).collect::<Vec<_>>()
@@ -677,10 +731,20 @@ fn replay_lanes<'a>(
         return Err(io::ErrorKind::WouldBlock.into());
     }
     Ok(Projection {
-        before: checkpoint, receipt, book, progress, terms, paid_owner, import_epoch: epoch, admission_generation: None,
-        follow_plan: rules.follow_plan, service_cursor: (parent, edge),
+        before: checkpoint,
+        receipt,
+        book,
+        progress,
+        terms,
+        paid_owner,
+        import_epoch: epoch,
+        admission_generation: None,
+        follow_plan: rules.follow_plan,
+        service_cursor: (parent, edge),
         coinbase_maturity: params.coinbase_spend_maturity(),
-        capacity: Box::new(capacity.clone()), release_index, restart,
+        capacity: Box::new(capacity.clone()),
+        release_index,
+        restart,
     })
 }
 
@@ -739,30 +803,43 @@ impl Projection {
     /// insufficient. Order is EXEC, PANEL, ROLE. Each tuple is the scoped
     /// round, first selected cut ordinal and exclusive release DAA.
     pub fn exchange_windows(
-        &self, native: &dyn ConsensusApi,
+        &self,
+        native: &dyn ConsensusApi,
         epoch: &crate::palw_tb1::vss_public::successor_ready::CommonVssEpoch,
     ) -> io::Result<[Option<(Hash64, u64, u64)>; 3]> {
         self.check_view(native)?;
         let selected = self.receipt.selected;
         let tip = selected.state_block;
-        if self.admission_generation.is_some() || epoch.assignment != selected.assignment
-            || epoch.epoch_number != selected.generation || epoch.activated_at != selected.handover_block
-            || epoch.authority_id != Some(selected.authority) || !epoch.authenticated_at(native, tip)? {
+        if self.admission_generation.is_some()
+            || epoch.assignment != selected.assignment
+            || epoch.epoch_number != selected.generation
+            || epoch.activated_at != selected.handover_block
+            || epoch.authority_id != Some(selected.authority)
+            || !epoch.authenticated_at(native, tip)?
+        {
             return Err(invalid());
         }
         let mut confirmed = false;
         native.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
-            if confirmed || state.state_root() != selected.state_root { return Err(invalid()); }
+            if confirmed || state.state_root() != selected.state_root {
+                return Err(invalid());
+            }
             state.tb1_reopen_edge_booking(self)?;
             let original = crate::palw_tb1::vss_public::successor_ready::CommonVssEpoch::from_state(state)?.ok_or_else(invalid)?;
-            if original.keys != epoch.keys || original.channels != epoch.channels || original.key_blocks != epoch.key_blocks
-                || original.assignment != epoch.assignment || original.authority_id != epoch.authority_id {
+            if original.keys != epoch.keys
+                || original.channels != epoch.channels
+                || original.key_blocks != epoch.key_blocks
+                || original.assignment != epoch.assignment
+                || original.authority_id != epoch.authority_id
+            {
                 return Err(invalid());
             }
             confirmed = true;
             Ok(())
         })?;
-        if !confirmed { return Err(invalid()); }
+        if !confirmed {
+            return Err(invalid());
+        }
         let mut windows = [None; 3];
         for purpose in RecoveryPurpose::ORDERED {
             let p = purpose.ordinal() as usize;
@@ -774,7 +851,9 @@ impl Projection {
                 continue;
             };
             let lane = self.terms[p].ok_or_else(invalid)?.lane;
-            if lane.release_daa != epoch.plan.rounds[p].release_from_daa { return Err(invalid()); }
+            if lane.release_daa != epoch.plan.rounds[p].release_from_daa {
+                return Err(invalid());
+            }
             if cuts.exchange_open(selected.state_daa, lane.release_daa) {
                 windows[p] = Some((self.round(purpose)?, lane.start_edges, lane.release_daa));
             }
@@ -867,7 +946,9 @@ impl Projection {
         let role = self.terms[2].ok_or_else(invalid)?;
         let paid = if matches!(self.progress.paid, Ok(Some(_))) {
             Some((self.paid_owner.ok_or_else(invalid)?, self.terms[0].ok_or_else(invalid)?, self.terms[1].ok_or_else(invalid)?))
-        } else { None };
+        } else {
+            None
+        };
         Ok(Terms { role, paid })
     }
 
@@ -927,8 +1008,7 @@ impl super::Service {
         use sha3::{Digest, Sha3_512};
         let mut template = self;
         let lane = &mut template.lane;
-        lane.freeze_from_daa = lane.release_daa.checked_sub(lane.freeze_from_daa)
-            .filter(|lead| *lead > 0).ok_or_else(invalid)?;
+        lane.freeze_from_daa = lane.release_daa.checked_sub(lane.freeze_from_daa).filter(|lead| *lead > 0).ok_or_else(invalid)?;
         lane.release_daa = 0;
         lane.end_daa = 0;
         lane.min_blue = [0; 6];
@@ -940,10 +1020,16 @@ impl super::Service {
     }
 
     fn matches_opening(
-        self, purpose: RecoveryPurpose, round: &crate::palw_tb1::rebootstrap::RecoveryRound, required: Hash64,
+        self,
+        purpose: RecoveryPurpose,
+        round: &crate::palw_tb1::rebootstrap::RecoveryRound,
+        required: Hash64,
     ) -> io::Result<()> {
-        if self.lane.min_blue != round.vss_and_freeze_blue || self.lane.release_daa != round.release_from_daa
-            || self.lane.end_daa != round.deadline_exclusive_daa || self.edge_commitment(purpose)? != required {
+        if self.lane.min_blue != round.vss_and_freeze_blue
+            || self.lane.release_daa != round.release_from_daa
+            || self.lane.end_daa != round.deadline_exclusive_daa
+            || self.edge_commitment(purpose)? != required
+        {
             return Err(invalid());
         }
         Ok(())
@@ -979,8 +1065,8 @@ fn role_occupancy(
     freeze: Option<&crate::palw_tb1::common_role::CommonRoleFreeze>,
 ) -> io::Result<[bool; 3]> {
     let source = block.header.hash;
-    let mut carriers = block.transactions.iter().enumerate().skip(1)
-        .filter(|(_, tx)| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE);
+    let mut carriers =
+        block.transactions.iter().enumerate().skip(1).filter(|(_, tx)| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE);
     let first = carriers.next();
     let Some(f) = freeze.filter(|f| f.block == source) else {
         return Ok([first.is_some(); 3]);
@@ -989,7 +1075,10 @@ fn role_occupancy(
     let mut expected = b"TB1CRF01".to_vec();
     expected.extend_from_slice(f.ready_cut.as_byte_slice());
     borsh::to_writer(&mut expected, &f.terms)?;
-    if carriers.next().is_some() || tx.inputs.is_empty() || !tx.id_is_current() || tx.payload != expected
+    if carriers.next().is_some()
+        || tx.inputs.is_empty()
+        || !tx.id_is_current()
+        || tx.payload != expected
         || native.get_selected_parent_hash(source).map_err(io::Error::other)? != f.parent
     {
         return Err(invalid());
@@ -997,7 +1086,8 @@ fn role_occupancy(
     let path = native.get_virtual_chain_from_block(source, Some(1)).map_err(io::Error::other)?;
     let [child] = path.added.as_slice() else { return Err(invalid()) };
     let header = native.get_header(*child).map_err(io::Error::other)?;
-    if !path.removed.is_empty() || crate::hashing::header::hash(&header) != *child
+    if !path.removed.is_empty()
+        || crate::hashing::header::hash(&header) != *child
         || native.get_selected_parent_hash(*child).map_err(io::Error::other)? != source
         || !header.direct_parents().contains(&source)
     {
@@ -1005,22 +1095,30 @@ fn role_occupancy(
     }
     let data = native.get_block_acceptance_data(*child).map_err(io::Error::other)?;
     let coinbase = block.transactions.first().filter(|t| t.is_coinbase() && t.id_is_current()).ok_or_else(invalid)?;
-    initial::check_acceptance(&data, source, index.try_into().map_err(io::Error::other)?, tx.id(), coinbase.id(),
-        block.header.accepted_id_merkle_root, header.accepted_id_merkle_root)?;
+    initial::check_acceptance(
+        &data,
+        source,
+        index.try_into().map_err(io::Error::other)?,
+        tx.id(),
+        coinbase.id(),
+        block.header.accepted_id_merkle_root,
+        header.accepted_id_merkle_root,
+    )?;
     Ok([true, true, false])
 }
 
 /// Load from one selected view, then release its history guard before
 /// consulting ancestry or VSS. None denotes an original contract only.
 /// An unmaterialized or stale booking cannot authorize legacy signing.
-pub fn from_selected(
-    params: &Params, native: &dyn ConsensusApi, tip: Hash64, assignment: Hash64,
-) -> io::Result<Option<Projection>> {
+pub fn from_selected(params: &Params, native: &dyn ConsensusApi, tip: Hash64, assignment: Hash64) -> io::Result<Option<Projection>> {
     from_selected_inner(params, native, tip, assignment, None)
 }
 
 fn from_selected_inner(
-    params: &Params, native: &dyn ConsensusApi, tip: Hash64, assignment: Hash64,
+    params: &Params,
+    native: &dyn ConsensusApi,
+    tip: Hash64,
+    assignment: Hash64,
     replay: Option<initial::replay::Guard<'_>>,
 ) -> io::Result<Option<Projection>> {
     use super::book::branch::{Branch, Prefix};
@@ -1030,7 +1128,9 @@ fn from_selected_inner(
     // predecessor edge. A failed check must never fall through to G1.
     if let Some(fence) = params.palw_t12_enrollment.as_ref().filter(|f| f.id() == assignment) {
         fence.verify_live_service(params, native, tip)?;
-        if stable(native, tip)? != epoch { return Err(io::ErrorKind::WouldBlock.into()); }
+        if stable(native, tip)? != epoch {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
         return Ok(None);
     }
     let mut live_initial = None;
@@ -1047,8 +1147,12 @@ fn from_selected_inner(
             && let Some(first) = state.tb1_common_initial_recovery()?.filter(|r| r.terms.assignment() == assignment)
         {
             live_initial = initial::live_source(
-                rules.activation_daa, first.terms.valid_from_daa, first.terms.terms.service_until_exclusive,
-                state.last_point().ok_or_else(invalid)?.daa_score, state.tb1_current_common_handover()?.is_some(), first.block,
+                rules.activation_daa,
+                first.terms.valid_from_daa,
+                first.terms.terms.service_until_exclusive,
+                state.last_point().ok_or_else(invalid)?.daa_score,
+                state.tb1_current_common_handover()?.is_some(),
+                first.block,
             )?;
             snapshot = Some(None);
             return Ok(());
@@ -1066,24 +1170,42 @@ fn from_selected_inner(
         // replay authenticates the signed opening and checks all three
         // commitments. Its rejected paid result invalidates a stored row.
         let freeze = state.tb1_common_role_freeze(round)?;
-        if freeze.as_ref().is_some_and(|f| f.round != round) { return Err(invalid()); }
+        if freeze.as_ref().is_some_and(|f| f.round != round) {
+            return Err(invalid());
+        }
         snapshot = Some(Some((fields, base, saved, terms, freeze, charge)));
         Ok(())
     })?;
-    if stable(native, tip)? != epoch { return Err(io::ErrorKind::WouldBlock.into()); }
+    if stable(native, tip)? != epoch {
+        return Err(io::ErrorKind::WouldBlock.into());
+    }
     if let Some(source) = live_initial {
         initial::verify_live(params, native, tip, assignment, source, epoch, replay)?;
     }
     let Some((fields, base_edge, saved, terms, freeze, charge)) = snapshot.ok_or_else(invalid)? else { return Ok(None) };
     let (prior, funding, paid) = saved.replay_inputs(assignment.as_bytes(), terms)?;
-    let prefix = Prefix { genesis: fields[0].as_bytes(), accepting_child: fields[3].as_bytes(),
-        handover_root: fields[4].as_bytes(), base_edge };
+    let prefix = Prefix {
+        genesis: fields[0].as_bytes(),
+        accepting_child: fields[3].as_bytes(),
+        handover_root: fields[4].as_bytes(),
+        base_edge,
+    };
     let before = Branch::from_prefix(prefix, prior)?;
-    let projection = replay_lanes(View::Live, params, native, tip, assignment, fields[3], Some(before.snapshot()), None,
-        |_, _, _| Ok((terms.role, funding, paid, false)), |block| {
-        role_occupancy(native, block, freeze.as_ref())
-    })?;
-    if projection.import_epoch != Some(epoch) || !projection.booking_fits(charge) || projection.book != saved
+    let projection = replay_lanes(
+        View::Live,
+        params,
+        native,
+        tip,
+        assignment,
+        fields[3],
+        Some(before.snapshot()),
+        None,
+        |_, _, _| Ok((terms.role, funding, paid, false)),
+        |block| role_occupancy(native, block, freeze.as_ref()),
+    )?;
+    if projection.import_epoch != Some(epoch)
+        || !projection.booking_fits(charge)
+        || projection.book != saved
         || projection.receipt.selected.handover_block != fields[2]
         || projection.receipt.selected.rules_id != fields[5]
         || projection.receipt.selected.reservation != fields[6]
@@ -1098,20 +1220,28 @@ fn from_selected_inner(
 
 #[cfg(test)]
 mod profile_tests {
+    use super::super::{Funding, Lane, Paid, Service, Slot};
     use super::*;
     use crate::palw_tb1::rebootstrap::RecoveryRound;
-    use super::super::{Funding, Lane, Paid, Service, Slot};
 
     fn candidate() -> Paid<'static> {
         let service = Service {
             lane: Lane {
-                start_edges: 1, phase_edges: [48, 16, 16, 16], min_blue: [11, 12, 13, 14, 15, 16],
-                freeze_from_daa: 60, release_daa: 63, end_daa: 70, max_edges: 122,
+                start_edges: 1,
+                phase_edges: [48, 16, 16, 16],
+                min_blue: [11, 12, 13, 14, 15, 16],
+                freeze_from_daa: 60,
+                release_daa: 63,
+                end_daa: 70,
+                max_edges: 122,
             },
-            first_freeze: 112, rates: [1; 4], demand: [[1; 9]; 5],
+            first_freeze: 112,
+            rates: [1; 4],
+            demand: [[1; 9]; 5],
         };
         Paid {
-            exec: service, panel: service,
+            exec: service,
+            panel: service,
             funding: Funding { owner: [7; 64], coins: &[], duties: &[] },
             follow_on: [Slot { start: 1, end: 2, load: [1; 9] }; 3],
         }
@@ -1123,8 +1253,10 @@ mod profile_tests {
         let ids = [RecoveryPurpose::Exec, RecoveryPurpose::Panel, RecoveryPurpose::Role]
             .map(|purpose| role.edge_commitment(purpose).unwrap());
         let rounds = std::array::from_fn(|_| RecoveryRound {
-            vss_and_freeze_blue: role.lane.min_blue, release_from_daa: 63,
-            deadline_exclusive_daa: 70, freeze_policy: ids[0],
+            vss_and_freeze_blue: role.lane.min_blue,
+            release_from_daa: 63,
+            deadline_exclusive_daa: 70,
+            freeze_policy: ids[0],
         });
         let check = |role, paid| checked_services(ids, &rounds, role, paid);
         assert!(matches!(check(role, Some(candidate())), Ok((Some(_), false))));

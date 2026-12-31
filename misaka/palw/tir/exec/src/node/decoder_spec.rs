@@ -6,8 +6,8 @@ use crate::readout::DecoderReadout;
 use borsh::{BorshDeserialize, BorshSerialize};
 
 pub use kaspa_consensus_core::palw_qf1::decoder_spec::DOMAIN;
-pub use kaspa_consensus_core::palw_tb1::mad2_admission::registration::hex64_program_disclosure;
 use kaspa_consensus_core::palw_qf1::decoder_spec::DecoderSpec as RegisteredDecoderSpec;
+pub use kaspa_consensus_core::palw_tb1::mad2_admission::registration::hex64_program_disclosure;
 
 #[derive(Debug, BorshSerialize, BorshDeserialize)]
 pub struct DecoderSpec(RegisteredDecoderSpec);

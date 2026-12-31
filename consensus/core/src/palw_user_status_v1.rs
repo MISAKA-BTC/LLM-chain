@@ -141,20 +141,27 @@ fn hex64(b: &[u8; 64]) -> String {
 
 /// Join accepted votes to the signer's claim lock and its funded BMR1 lot without scanning the bond registry.
 pub(crate) fn held_gate_c_lots_v1(state: &PalwChainStateV2, row: &cert::PalwClaimCertificationRowV1) -> Vec<Value> {
-    use crate::palw_g14_lane_closure_v1::{PALW_G14_LANE_CLOSURE_TABLE_V1, PalwKernelSignerLockRowV1, palw_native_attestor_lock_key_v1};
+    use crate::palw_g14_lane_closure_v1::{
+        PALW_G14_LANE_CLOSURE_TABLE_V1, PalwKernelSignerLockRowV1, palw_native_attestor_lock_key_v1,
+    };
     let Some(route) = state.kernel_route_state_v1() else { return Vec::new() };
-    row.attestations.iter().filter_map(|vote| {
-        let key = palw_native_attestor_lock_key_v1(&vote.verifier, &row.claim);
-        let lock: PalwKernelSignerLockRowV1 = route.aux_row(PALW_G14_LANE_CLOSURE_TABLE_V1, &key)?;
-        if lock.claim != row.claim || crate::palw_kernel_route_v1::palw_kernel_bond_id_v1(&lock.seat) != vote.verifier {
-            return None;
-        }
-        let lot = state.bmr1_gate_c_lot(Hash64::from_bytes(row.claim), lock.seat)?;
-        (lot.held && lot.remaining > 0 && lot.model.as_bytes() == row.class_id).then(|| json!({
-            "verifier": hex64(&vote.verifier), "bond": palw_bond_key_text_v1(&lot.funding),
-            "lotIndex": lot.index, "remainingSompi": lot.remaining, "lockedDaa": lock.locked_daa
-        }))
-    }).collect()
+    row.attestations
+        .iter()
+        .filter_map(|vote| {
+            let key = palw_native_attestor_lock_key_v1(&vote.verifier, &row.claim);
+            let lock: PalwKernelSignerLockRowV1 = route.aux_row(PALW_G14_LANE_CLOSURE_TABLE_V1, &key)?;
+            if lock.claim != row.claim || crate::palw_kernel_route_v1::palw_kernel_bond_id_v1(&lock.seat) != vote.verifier {
+                return None;
+            }
+            let lot = state.bmr1_gate_c_lot(Hash64::from_bytes(row.claim), lock.seat)?;
+            (lot.held && lot.remaining > 0 && lot.model.as_bytes() == row.class_id).then(|| {
+                json!({
+                    "verifier": hex64(&vote.verifier), "bond": palw_bond_key_text_v1(&lot.funding),
+                    "lotIndex": lot.index, "remainingSompi": lot.remaining, "lockedDaa": lock.locked_daa
+                })
+            })
+        })
+        .collect()
 }
 
 fn certification_json(
@@ -216,11 +223,13 @@ fn capacity_audit_json(
         "awaiting": awaiting,
     });
     if awaiting {
-        view["additionalEligibleBonds"] = json!(palw_audit_pool_of_claim_v1(state, params, claim_id, claim)
-            .iter()
-            .filter(|bond| !receipts.is_some_and(|status| status.has_v1(bond)))
-            .map(palw_bond_key_text_v1)
-            .collect::<Vec<_>>());
+        view["additionalEligibleBonds"] = json!(
+            palw_audit_pool_of_claim_v1(state, params, claim_id, claim)
+                .iter()
+                .filter(|bond| !receipts.is_some_and(|status| status.has_v1(bond)))
+                .map(palw_bond_key_text_v1)
+                .collect::<Vec<_>>()
+        );
     }
     view
 }
@@ -630,7 +639,9 @@ pub fn palw_model_allocation_with_network_v1(
     let roll_pending = candidate_epoch.is_some() && candidate_epoch != epoch.map(|e| e.index);
     // The first selected block can skip the boundary DAA. The next roll
     // remains anchored to the original fence, including while it is pending.
-    let next_boundary = epoch.zip(params.bond_budget()).filter(|_| policy.is_some())
+    let next_boundary = epoch
+        .zip(params.bond_budget())
+        .filter(|_| policy.is_some())
         .and_then(|(e, mirror)| mirror.next_allocation_boundary(e.start_daa));
     // The row's weight was frozen when this epoch rolled. A prospective DAA
     // may already be across the fence while the selected parent still holds the prior roll.
@@ -678,7 +689,9 @@ pub fn palw_model_allocation_with_network_v1(
         if let Some(v) = engine.and_then(|b| crate::palw_bond_budget_v1::first_exec::view(b, *id, roll_pending)) {
             value["firstExec"] = v;
         }
-        if first_pool.is_some() && let Some(b) = engine {
+        if first_pool.is_some()
+            && let Some(b) = engine
+        {
             use crate::palw_bond_budget_v1::first_lead;
             value["firstLead"] = match first_lead::selected_plan(params, state, b, now, *id) {
                 Ok(Some(plan)) => json!({
@@ -708,9 +721,8 @@ pub fn palw_model_allocation_with_network_v1(
         }
         (None, _) => (Vec::new(), 0),
     };
-    let exec_pool = engine.and_then(|b| crate::palw_bond_budget_v1::first_exec::pool_view(
-        b, model, roll_pending, PALW_USER_STATUS_ROWS_V1,
-    ));
+    let exec_pool =
+        engine.and_then(|b| crate::palw_bond_budget_v1::first_exec::pool_view(b, model, roll_pending, PALW_USER_STATUS_ROWS_V1));
     if model.is_some() && rows.is_empty() && engine.is_some() && exec_pool.is_none() {
         return None;
     }
@@ -799,22 +811,32 @@ pub fn palw_status_view_json_v1(
 /// Compatibility entry point. The node uses the fallible read so an invalid
 /// custody record becomes a selected-state error, not a payment estimate.
 pub fn palw_status_view_with_cut_v1(
-    state: &PalwChainStateV2, params: &PalwStateParamsV2, view: PalwStatusViewV1,
-    clock: &PalwUserViewClockV1, cut: Option<u64>,
+    state: &PalwChainStateV2,
+    params: &PalwStateParamsV2,
+    view: PalwStatusViewV1,
+    clock: &PalwUserViewClockV1,
+    cut: Option<u64>,
 ) -> Option<Value> {
     palw_status_view_checked_with_cut_v1(state, params, view, clock, cut).ok().flatten()
 }
 
 pub fn palw_status_view_checked_with_cut_v1(
-    state: &PalwChainStateV2, params: &PalwStateParamsV2, view: PalwStatusViewV1,
-    clock: &PalwUserViewClockV1, cut: Option<u64>,
+    state: &PalwChainStateV2,
+    params: &PalwStateParamsV2,
+    view: PalwStatusViewV1,
+    clock: &PalwUserViewClockV1,
+    cut: Option<u64>,
 ) -> Result<Option<Value>, crate::palw_state_v2::PalwStateV2Error> {
     palw_status_view_checked_with_fees_v1(state, params, view, clock, cut, false)
 }
 
 pub fn palw_status_view_checked_with_fees_v1(
-    state: &PalwChainStateV2, params: &PalwStateParamsV2, view: PalwStatusViewV1,
-    clock: &PalwUserViewClockV1, cut: Option<u64>, burn_only: bool,
+    state: &PalwChainStateV2,
+    params: &PalwStateParamsV2,
+    view: PalwStatusViewV1,
+    clock: &PalwUserViewClockV1,
+    cut: Option<u64>,
+    burn_only: bool,
 ) -> Result<Option<Value>, crate::palw_state_v2::PalwStateV2Error> {
     let custody = match view {
         PalwStatusViewV1::Moe3Award(claim) => state.moe3_deferred_custody_view(claim)?,
@@ -826,8 +848,8 @@ pub fn palw_status_view_checked_with_fees_v1(
         deferred_custody::apply(doc, custody, total);
     }
     if let (PalwStatusViewV1::Moe3Award(claim), Some(doc)) = (view, doc.as_mut())
-        && let Some(facts) = state.moe3_gc2_award_observation(claim)
-            .map_err(crate::palw_state_v2::PalwStateV2Error::DeltaMismatch)? {
+        && let Some(facts) = state.moe3_gc2_award_observation(claim).map_err(crate::palw_state_v2::PalwStateV2Error::DeltaMismatch)?
+    {
         doc["gc2Reward"] = facts;
     }
     Ok(doc)
@@ -855,9 +877,11 @@ fn palw_status_view_unchecked_with_cut_v1(
                     continue;
                 }
                 let (phase, _, reason) = palw_claim_phase_text_v1(&claim.phase);
-                let terminal_deadline = claim.phase.is_terminal().then(|| {
-                    crate::palw_producer_v2::palw_claim_phase_deadline_v1(state, id, claim, params, None)
-                }).flatten();
+                let terminal_deadline = claim
+                    .phase
+                    .is_terminal()
+                    .then(|| crate::palw_producer_v2::palw_claim_phase_deadline_v1(state, id, claim, params, None))
+                    .flatten();
                 rows.push(json!({
                     "claimId":id, "classId":claim.class_id, "acceptedDaa":claim.accepted_daa,
                     "acceptedBlock":claim.accepted_block, "workLeaves":claim.work_leaves,
@@ -952,10 +976,11 @@ fn palw_status_view_unchecked_with_cut_v1(
             let burn = state.moe3_market_burn(claim);
             let funding = state.moe3_issued_funding(claim);
             let receipt = state.moe3_award_receipt(claim);
-            let service = funding.as_ref().zip(receipt.as_ref()).filter(|(f, _)| f.expiry_close_slot.is_some())
-                .and_then(|(f, r)| crate::palw_state_v2::moe3_award::market_expiry::ServiceDebit::from_native_award(
-                    state.kernel_route()?,claim,r,f).ok());
-            let minimal=state.moe3_minimal_review_award(claim).ok().flatten();
+            let service = funding.as_ref().zip(receipt.as_ref()).filter(|(f, _)| f.expiry_close_slot.is_some()).and_then(|(f, r)| {
+                crate::palw_state_v2::moe3_award::market_expiry::ServiceDebit::from_native_award(state.kernel_route()?, claim, r, f)
+                    .ok()
+            });
+            let minimal = state.moe3_minimal_review_award(claim).ok().flatten();
             Some(json!({
             "version": PALW_USER_STATUS_VERSION_V1, "kind": "palwMoe3Award", "root": state.state_root(),
             "minimalReviewSettlement":minimal.as_ref().map(|r|serde_json::json!({
@@ -1058,9 +1083,11 @@ fn palw_status_view_unchecked_with_cut_v1(
         }
         PalwStatusViewV1::Mad2Admission(model) => {
             let authority = state.mad2_admission_authority();
-            let authority_json = |a: crate::palw_tb1::mad2_authority::AdmissionAuthorityReceipt| json!({
-                "block": a.block, "rosterMarker": Hash64::from_bytes(a.marker), "policy": a.policy, "version": a.version,
-            });
+            let authority_json = |a: crate::palw_tb1::mad2_authority::AdmissionAuthorityReceipt| {
+                json!({
+                    "block": a.block, "rosterMarker": Hash64::from_bytes(a.marker), "policy": a.policy, "version": a.version,
+                })
+            };
             let model_info = model.map(|m| {
                 let receipt = state.effective_admission_receipt_at_cut(m, now, cut);
                 let decision = receipt.map(|(_, decision)| decision);
@@ -1144,8 +1171,8 @@ mod tests {
     #[test]
     fn first_exec_allocation_view_preserves_unweighted_listings_and_the_original_boundary() {
         use crate::palw_bond_budget_v1::{
-            PalwAllocationEpochV1, PalwAllocationWeightV1, PalwBondBudgetMirrorV1, PalwBondBudgetStateV1,
-            first_exec, palw_model_bond_allocation_estimate_v1,
+            PalwAllocationEpochV1, PalwAllocationWeightV1, PalwBondBudgetMirrorV1, PalwBondBudgetStateV1, first_exec,
+            palw_model_bond_allocation_estimate_v1,
         };
         use crate::palw_state_v2::{PalwBlockContextV2, PalwStateCarriageV2};
 
@@ -1157,15 +1184,16 @@ mod tests {
             allocation: Some((18_400, palw_model_bond_allocation_estimate_v1())),
         };
         let mut book = PalwBondBudgetStateV1::new(18_400, &mirror.policy);
-        book.header.allocation = Some(PalwAllocationEpochV1 {
-            index: 21, start_daa: 33_523, sum_a: PalwAllocationWeightV1::ZERO, accrued_sompi: 0,
-        });
+        book.header.allocation =
+            Some(PalwAllocationEpochV1 { index: 21, start_daa: 33_523, sum_a: PalwAllocationWeightV1::ZERO, accrued_sompi: 0 });
         first_exec::prefunded_listing_for_test(&mut book, id, 5);
         first_exec::on_opening(&mut book, other, 0, &mut vec![]).unwrap();
         let params = PalwStateParamsV2::new(100, 10, 10, 20, 500, 1000, Hash64::from_u64_word(1), 4, 1000, 100, 1000, 0)
-            .unwrap().with_bond_budget(Some(mirror));
+            .unwrap()
+            .with_bond_budget(Some(mirror));
         let mut carriage = PalwStateCarriageV2::from_state(&PalwChainStateV2::genesis());
-        carriage.last_point = Some(PalwBlockContextV2 { block: Hash64::from_u64_word(99), daa_score: 34_239, blue_score: 99, subsidy: 0 });
+        carriage.last_point =
+            Some(PalwBlockContextV2 { block: Hash64::from_u64_word(99), daa_score: 34_239, blue_score: 99, subsidy: 0 });
         carriage.bond_budget = Some(book);
         let state = carriage.into_state(&params, None).unwrap();
         let read = |target, daa| palw_model_allocation_json_v1(&state, &params, target, daa).unwrap();

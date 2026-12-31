@@ -76,7 +76,9 @@ pub fn successor_ready_message(row: &Tb1Ready<'_>) -> Option<Vec<u8>> {
     ready_for_suite(row, SUCCESSOR_TAG)
 }
 
-pub fn common_ready_message(row: &Tb1Ready<'_>) -> Option<Vec<u8>> { ready_for_suite(row, COMMON_READY_TAG) }
+pub fn common_ready_message(row: &Tb1Ready<'_>) -> Option<Vec<u8>> {
+    ready_for_suite(row, COMMON_READY_TAG)
+}
 
 fn ready_for_suite(row: &Tb1Ready<'_>, tag: &[u8; 8]) -> Option<Vec<u8>> {
     if row.round_ref.len() != 64 || row.dealer_slot >= 4 || row.holder_slot >= 4 {
@@ -95,21 +97,30 @@ pub fn verify_successor_ready<'a>(
     end: Tb1VssEnd,
     position: u64,
 ) -> Option<Tb1Ready<'a>> {
-    verify_operational_ready(payload, receipt.round_ref(purpose),
-        receipt.plan.rounds[purpose.ordinal() as usize].vss_and_freeze_blue, dealer, end, position,
-        |slot| receipt.holders.get(slot).map(|h| &h.key))
+    verify_operational_ready(
+        payload,
+        receipt.round_ref(purpose),
+        receipt.plan.rounds[purpose.ordinal() as usize].vss_and_freeze_blue,
+        dealer,
+        end,
+        position,
+        |slot| receipt.holders.get(slot).map(|h| &h.key),
+    )
 }
 
 /// Identify the release record of an already checked local common Ready.
 /// Decoding alone authenticates neither a signature nor a selected VSS end.
 pub fn common_ready_custody_target(
-    payload: &[u8], assignment: crate::Hash64, holder: usize,
+    payload: &[u8],
+    assignment: crate::Hash64,
+    holder: usize,
 ) -> Option<(crate::Hash64, usize, Tb1VssEnd)> {
     let row = decode(payload, 0, COMMON_READY_TAG, SIGNATURE_BYTES)?;
     if holder >= 4 || row.holder_slot != holder || row.dealer_slot >= 4 {
         return None;
     }
-    let round = super::rebootstrap::RecoveryPurpose::ORDERED.into_iter()
+    let round = super::rebootstrap::RecoveryPurpose::ORDERED
+        .into_iter()
         .map(|purpose| super::vss_public::successor_ready::common_round_ref(assignment, purpose))
         .find(|id| id.as_byte_slice() == row.round_ref)?;
     Some((round, row.dealer_slot, row.end))
@@ -118,18 +129,27 @@ pub fn common_ready_custody_target(
 /// Preflight for funding a locally produced packet. Native admission separately
 /// resolves the selected dealer transcript and checks its end at inclusion.
 pub fn check_common_ready_packet_at(
-    payload: &[u8], epoch: &super::vss_public::successor_ready::CommonVssEpoch,
-    purpose: super::rebootstrap::RecoveryPurpose, inclusion_blue: u64,
+    payload: &[u8],
+    epoch: &super::vss_public::successor_ready::CommonVssEpoch,
+    purpose: super::rebootstrap::RecoveryPurpose,
+    inclusion_blue: u64,
 ) -> Option<(usize, usize)> {
     let row = decode(payload, inclusion_blue, COMMON_READY_TAG, SIGNATURE_BYTES)?;
     let scores = epoch.plan.rounds[purpose.ordinal() as usize].vss_and_freeze_blue;
-    verify_common_ready(payload, epoch.round_ref(purpose), scores, row.dealer_slot, row.end, inclusion_blue,
-        |slot| epoch.keys.get(slot)).map(|r| (r.dealer_slot, r.holder_slot))
+    verify_common_ready(payload, epoch.round_ref(purpose), scores, row.dealer_slot, row.end, inclusion_blue, |slot| {
+        epoch.keys.get(slot)
+    })
+    .map(|r| (r.dealer_slot, r.holder_slot))
 }
 
 pub(crate) fn verify_operational_ready<'a, 'key>(
-    payload: &'a [u8], round: crate::Hash64, scores: [u64; 6], dealer: usize, end: Tb1VssEnd,
-    position: u64, key_for: impl FnOnce(usize) -> Option<&'key [u8; 1952]>,
+    payload: &'a [u8],
+    round: crate::Hash64,
+    scores: [u64; 6],
+    dealer: usize,
+    end: Tb1VssEnd,
+    position: u64,
+    key_for: impl FnOnce(usize) -> Option<&'key [u8; 1952]>,
 ) -> Option<Tb1Ready<'a>> {
     use libcrux_ml_dsa::ml_dsa_65::{MLDSA65Signature, MLDSA65VerificationKey, portable};
     let row = checked_ready(payload, round, [scores[3], scores[4]], dealer, end, position, SUCCESSOR_TAG, 3309)?;
@@ -140,8 +160,13 @@ pub(crate) fn verify_operational_ready<'a, 'key>(
 }
 
 pub(crate) fn verify_common_ready<'a, 'key>(
-    payload: &'a [u8], round: crate::Hash64, scores: [u64; 6], dealer: usize, end: Tb1VssEnd,
-    position: u64, key_for: impl FnOnce(usize) -> Option<&'key [u8; 2592]>,
+    payload: &'a [u8],
+    round: crate::Hash64,
+    scores: [u64; 6],
+    dealer: usize,
+    end: Tb1VssEnd,
+    position: u64,
+    key_for: impl FnOnce(usize) -> Option<&'key [u8; 2592]>,
 ) -> Option<Tb1Ready<'a>> {
     verify_common_ready_window(payload, round, [scores[3], scores[4]], dealer, end, position, key_for)
 }
@@ -149,8 +174,13 @@ pub(crate) fn verify_common_ready<'a, 'key>(
 /// Ready depends on the consistency and Ready cuts only. A future freeze
 /// score is neither known nor needed for the selected-edge projection.
 pub(crate) fn verify_common_ready_window<'a, 'key>(
-    payload: &'a [u8], round: crate::Hash64, window: [u64; 2], dealer: usize, end: Tb1VssEnd,
-    position: u64, key_for: impl FnOnce(usize) -> Option<&'key [u8; 2592]>,
+    payload: &'a [u8],
+    round: crate::Hash64,
+    window: [u64; 2],
+    dealer: usize,
+    end: Tb1VssEnd,
+    position: u64,
+    key_for: impl FnOnce(usize) -> Option<&'key [u8; 2592]>,
 ) -> Option<Tb1Ready<'a>> {
     let row = checked_ready(payload, round, window, dealer, end, position, COMMON_READY_TAG, SIGNATURE_BYTES)?;
     let key = libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey::new(*key_for(row.holder_slot)?);
@@ -159,8 +189,14 @@ pub(crate) fn verify_common_ready_window<'a, 'key>(
 }
 
 fn checked_ready<'a>(
-    payload: &'a [u8], round: crate::Hash64, window: [u64; 2], dealer: usize, end: Tb1VssEnd,
-    position: u64, tag: &[u8; 8], signature_bytes: usize,
+    payload: &'a [u8],
+    round: crate::Hash64,
+    window: [u64; 2],
+    dealer: usize,
+    end: Tb1VssEnd,
+    position: u64,
+    tag: &[u8; 8],
+    signature_bytes: usize,
 ) -> Option<Tb1Ready<'a>> {
     let row = decode(payload, position, tag, signature_bytes)?;
     if row.round_ref != round.as_byte_slice()

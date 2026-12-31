@@ -410,8 +410,7 @@ impl Worker {
             for (sender, packet) in seat.responses.iter().enumerate() {
                 let Some(packet) = packet.as_ref() else { continue };
                 if sender == local
-                    || schedule_release_row(qualification, freeze_id, sender, packet, limits.max_release_message as usize)
-                        .is_none()
+                    || schedule_release_row(qualification, freeze_id, sender, packet, limits.max_release_message as usize).is_none()
                 {
                     continue;
                 }

@@ -1275,8 +1275,14 @@ impl VirtualStateProcessor {
         }
         let actual_fee = self
             .transaction_validator
-            .validate_with_native_registry(&populated, origin.accepted_daa, TxValidationFlags::Full, None, None,
-                self.native_registry(origin.accepted_daa, Some(&parent)).map_err(E::Resource)?)
+            .validate_with_native_registry(
+                &populated,
+                origin.accepted_daa,
+                TxValidationFlags::Full,
+                None,
+                None,
+                self.native_registry(origin.accepted_daa, Some(&parent)).map_err(E::Resource)?,
+            )
             .map_err(|_| E::Invalid("original ordinary transaction Full validation"))?;
         if actual_fee != expected_fee {
             return Err(E::Invalid("original actual Full fee differs"));
@@ -1437,16 +1443,34 @@ impl VirtualStateProcessor {
             })
             .map_err(|error| archive_store_fault_v2(error, "bounded original relay UTXO archive"))??;
         let populated = PopulatedTransaction::new(tx, entries);
-        let original_parent = if self.native_redemption_params_v33.native_pq_launch().is_some_and(|p| replay.origin.accepted_daa >= p.activation_daa) {
-            let parent = self.ghostdag_store.get_selected_parent(accepting).map_err(|_| E::Unavailable("relay PQ parent"))?;
-            let params = self.palw_state_params_v2.as_ref().ok_or(E::Unavailable("native state parameters"))?;
-            let workspace = input_heap.checked_sub(retained_heap).ok_or(E::Unavailable("relay PQ parent heap cap"))?;
-            Some(self.restore_native_archive_parent_v2((replay.selected_parent, replay.state), parent, params, workspace, &mut replay.remaining_work)?.0)
-        } else { None };
+        let original_parent =
+            if self.native_redemption_params_v33.native_pq_launch().is_some_and(|p| replay.origin.accepted_daa >= p.activation_daa) {
+                let parent = self.ghostdag_store.get_selected_parent(accepting).map_err(|_| E::Unavailable("relay PQ parent"))?;
+                let params = self.palw_state_params_v2.as_ref().ok_or(E::Unavailable("native state parameters"))?;
+                let workspace = input_heap.checked_sub(retained_heap).ok_or(E::Unavailable("relay PQ parent heap cap"))?;
+                Some(
+                    self.restore_native_archive_parent_v2(
+                        (replay.selected_parent, replay.state),
+                        parent,
+                        params,
+                        workspace,
+                        &mut replay.remaining_work,
+                    )?
+                    .0,
+                )
+            } else {
+                None
+            };
         let actual_fee = self
             .transaction_validator
-            .validate_with_native_registry(&populated, replay.origin.accepted_daa, TxValidationFlags::Full, None, None,
-                self.native_registry(replay.origin.accepted_daa, original_parent.as_deref()).map_err(E::Resource)?)
+            .validate_with_native_registry(
+                &populated,
+                replay.origin.accepted_daa,
+                TxValidationFlags::Full,
+                None,
+                None,
+                self.native_registry(replay.origin.accepted_daa, original_parent.as_deref()).map_err(E::Resource)?,
+            )
             .map_err(|_| E::Invalid("original relay ordinary transaction Full validation"))?;
         if actual_fee != replay.gross_fee {
             return Err(E::Invalid("original relay Full fee differs from archived gross fee"));

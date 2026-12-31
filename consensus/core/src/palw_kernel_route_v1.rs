@@ -822,7 +822,9 @@ impl PalwKernelRouteStateV1 {
             positive_gate_c_schedule_v2,
             ledger_cache: KernelLedgerCacheV1::default(),
         };
-        if ENROLLMENT { incident.finish(REQUIRED)?; }
+        if ENROLLMENT {
+            incident.finish(REQUIRED)?;
+        }
         route.check_pq_accounts()?;
         route.check_moe3_snapshot(None)?;
         Ok(route)
@@ -845,11 +847,13 @@ impl PalwKernelRouteStateV1 {
         crate::palw_state_v2::moe3_order::check_refund_snapshot(self, selected.map(|(payouts, _)| payouts))?;
         let aux = &self.aux;
         use crate::palw_state_v2::moe3_award::market_expiry as expiry;
-        use crate::palw_state_v2::{moe3_award::{AwardReceipt, IssuedFunding, LockedAward, PendingMarket, RETRY, funding_owner_key, row}, qf1_terminal_court::TABLE};
+        use crate::palw_state_v2::{
+            moe3_award::{AwardReceipt, IssuedFunding, LockedAward, PendingMarket, RETRY, funding_owner_key, row},
+            qf1_terminal_court::TABLE,
+        };
         use std::io::{Error, ErrorKind};
         let corrupt = || Error::new(ErrorKind::InvalidData, "inconsistent MOE3 funding ownership");
-        let service_marker = aux.get(&(TABLE, expiry::SERVICE.to_vec()))
-            .map(|raw| borsh::from_slice::<Hash64>(raw)).transpose()?;
+        let service_marker = aux.get(&(TABLE, expiry::SERVICE.to_vec())).map(|raw| borsh::from_slice::<Hash64>(raw)).transpose()?;
         let mut matched_service_marker = false;
         let mut reserve_markers = Vec::new();
         for key in [expiry::AWARD_RESERVE, expiry::RETRY_RESERVE] {
@@ -858,14 +862,19 @@ impl PalwKernelRouteStateV1 {
         }
         use crate::palw_state_v2::bmr1::qf1::{award_service_key, public_service_plan};
         let binding_prefix = award_service_key(&[]);
-        for ((_, key), _) in aux.range((TABLE, binding_prefix.clone())..)
-            .take_while(|((table, key), _)| *table == TABLE && key.starts_with(&binding_prefix)) {
+        for ((_, key), _) in aux
+            .range((TABLE, binding_prefix.clone())..)
+            .take_while(|((table, key), _)| *table == TABLE && key.starts_with(&binding_prefix))
+        {
             let claim = &key[binding_prefix.len()..];
-            if claim.len() != 64 || !aux.contains_key(&(TABLE, [b"MOE3U".as_slice(), claim].concat())) { return Err(corrupt()); }
+            if claim.len() != 64 || !aux.contains_key(&(TABLE, [b"MOE3U".as_slice(), claim].concat())) {
+                return Err(corrupt());
+            }
         }
         let mut service_authorities = BTreeMap::new();
-        for ((_, key), raw) in aux.range((TABLE, b"MOE3f".to_vec())..)
-            .take_while(|((table, key), _)| *table == TABLE && key.starts_with(b"MOE3f")) {
+        for ((_, key), raw) in
+            aux.range((TABLE, b"MOE3f".to_vec())..).take_while(|((table, key), _)| *table == TABLE && key.starts_with(b"MOE3f"))
+        {
             let period = u64::from_be_bytes(key[5..].try_into().map_err(|_| corrupt())?);
             let (authority, _) = crate::palw_state_v2::moe3_award::decode_service_plan(period, raw)?;
             service_authorities.insert(period, authority);
@@ -876,26 +885,31 @@ impl PalwKernelRouteStateV1 {
             let receipt: AwardReceipt = borsh::from_slice(aux.get(&(TABLE, key)).ok_or_else(corrupt)?)?;
             pending.checked_source(&receipt).map_err(|reason| Error::new(ErrorKind::InvalidData, reason))?;
             Some(pending.claim())
-        } else { None };
+        } else {
+            None
+        };
         // Only legacy awards consume the 32-byte index. GC2 consumes its full
         // Original attempt instead, even when its container label matches an
         // unrelated historical award. Track alias ownership by Claim.
         let mut legacy_attempt_owners = std::collections::BTreeSet::new();
-        for ((_, key), raw) in aux.range((TABLE, b"MOE3a".to_vec())..)
-            .take_while(|((table, key), _)| *table == TABLE && key.starts_with(b"MOE3a")) {
+        for ((_, key), raw) in
+            aux.range((TABLE, b"MOE3a".to_vec())..).take_while(|((table, key), _)| *table == TABLE && key.starts_with(b"MOE3a"))
+        {
             let owner: Hash64 = borsh::from_slice(raw)?;
             if key.len() != 5 + 32 || !legacy_attempt_owners.insert(owner) {
                 return Err(corrupt());
             }
         }
-        for ((_, key), raw) in aux.range((TABLE, b"MOE3r".to_vec())..)
-            .take_while(|((table, key), _)| *table == TABLE && key.starts_with(b"MOE3r")) {
+        for ((_, key), raw) in
+            aux.range((TABLE, b"MOE3r".to_vec())..).take_while(|((table, key), _)| *table == TABLE && key.starts_with(b"MOE3r"))
+        {
             let claim = Hash64::from_bytes(key[5..].try_into().map_err(|_| corrupt())?);
             // Funding-bound receipts are checked against their actual attempt
             // below. Pre-binding receipts still require exactly one legacy row.
             if !aux.contains_key(&(TABLE, row(b'U', claim.as_byte_slice())))
                 && (!legacy_attempt_owners.remove(&claim)
-                    || crate::palw_state_v2::gc2_original_receipt::read_source(self, claim)?.is_some()) {
+                    || crate::palw_state_v2::gc2_original_receipt::read_source(self, claim)?.is_some())
+            {
                 return Err(corrupt());
             }
             let receipt: AwardReceipt = borsh::from_slice(raw)?;
@@ -903,11 +917,14 @@ impl PalwKernelRouteStateV1 {
             let retry_key = [expiry::PENDING, claim.as_byte_slice()].concat();
             let retry_v2 = aux.get(&(TABLE, retry_key));
             let locked = aux.get(&(TABLE, row(b'L', claim.as_byte_slice())));
-            let market_pending = receipt.market_terminal.is_none()
-                && !crate::palw_state_v2::moe3_award::is_worker_forfeiture_terminal(self, claim);
-            let pending_legs = usize::from(pending_claim == Some(claim)) + usize::from(retry_v2.is_some())
+            let market_pending =
+                receipt.market_terminal.is_none() && !crate::palw_state_v2::moe3_award::is_worker_forfeiture_terminal(self, claim);
+            let pending_legs = usize::from(pending_claim == Some(claim))
+                + usize::from(retry_v2.is_some())
                 + usize::from(locked.is_some() && market_pending);
-            if pending_legs != usize::from(market_pending) { return Err(corrupt()); }
+            if pending_legs != usize::from(market_pending) {
+                return Err(corrupt());
+            }
             if let Some(raw) = locked {
                 let locked: LockedAward = borsh::from_slice(raw)?;
                 let binding: IssuedFunding = self.aux_row(TABLE, &row(b'U', claim.as_byte_slice())).ok_or_else(corrupt)?;
@@ -916,12 +933,18 @@ impl PalwKernelRouteStateV1 {
             }
             if let Some(raw) = retry_v2 {
                 let (last_attempt, retry): (u64, PendingMarket) = borsh::from_slice(raw)?;
-                if last_attempt > receipt.deadline || retry.claim() != claim || !aux.contains_key(&(TABLE, expiry::deadline_key(receipt.deadline, claim))) {
+                if last_attempt > receipt.deadline
+                    || retry.claim() != claim
+                    || !aux.contains_key(&(TABLE, expiry::deadline_key(receipt.deadline, claim)))
+                {
                     return Err(corrupt());
                 }
                 retry.checked_source(&receipt).map_err(|why| Error::new(ErrorKind::InvalidData, why))?;
-                let binding: IssuedFunding = self.aux_row(TABLE, &[b"MOE3U".as_slice(), claim.as_byte_slice()].concat()).ok_or_else(corrupt)?;
-                if binding.expiry_close_slot.is_none() { return Err(corrupt()); }
+                let binding: IssuedFunding =
+                    self.aux_row(TABLE, &[b"MOE3U".as_slice(), claim.as_byte_slice()].concat()).ok_or_else(corrupt)?;
+                if binding.expiry_close_slot.is_none() {
+                    return Err(corrupt());
+                }
             }
             for (prefix, id) in [(b"MOE3s", receipt.source), (b"MOE3w", receipt.work)] {
                 let pointer = [prefix.as_slice(), id.as_byte_slice()].concat();
@@ -930,8 +953,9 @@ impl PalwKernelRouteStateV1 {
                 }
             }
         }
-        for ((_, key), _) in aux.range((TABLE, b"MOE3L".to_vec())..)
-            .take_while(|((table, key), _)| *table == TABLE && key.starts_with(b"MOE3L")) {
+        for ((_, key), _) in
+            aux.range((TABLE, b"MOE3L".to_vec())..).take_while(|((table, key), _)| *table == TABLE && key.starts_with(b"MOE3L"))
+        {
             if key.len() != 69 || !aux.contains_key(&(TABLE, row(b'r', &key[5..]))) {
                 return Err(corrupt());
             }
@@ -939,17 +963,21 @@ impl PalwKernelRouteStateV1 {
         // Replay guards are consulted independently of the award query. An orphan
         // or alias would permanently withhold a different source or work item.
         for prefix in [b"MOE3s", b"MOE3w"] {
-            for ((_, key), raw) in aux.range((TABLE, prefix.to_vec())..)
-                .take_while(|((table, key), _)| *table == TABLE && key.starts_with(prefix)) {
+            for ((_, key), raw) in
+                aux.range((TABLE, prefix.to_vec())..).take_while(|((table, key), _)| *table == TABLE && key.starts_with(prefix))
+            {
                 let claim: Hash64 = borsh::from_slice(raw)?;
-                let receipt: AwardReceipt = self.aux_row(TABLE, &[b"MOE3r".as_slice(), claim.as_byte_slice()].concat())
-                    .ok_or_else(corrupt)?;
+                let receipt: AwardReceipt =
+                    self.aux_row(TABLE, &[b"MOE3r".as_slice(), claim.as_byte_slice()].concat()).ok_or_else(corrupt)?;
                 let committed = if prefix == b"MOE3s" { receipt.source } else { receipt.work };
-                if &key[prefix.len()..] != committed.as_byte_slice() { return Err(corrupt()); }
+                if &key[prefix.len()..] != committed.as_byte_slice() {
+                    return Err(corrupt());
+                }
             }
         }
-        for ((_, key), value) in aux.range((TABLE, b"MOE3U".to_vec())..)
-            .take_while(|((table, key), _)| *table == TABLE && key.starts_with(b"MOE3U")) {
+        for ((_, key), value) in
+            aux.range((TABLE, b"MOE3U".to_vec())..).take_while(|((table, key), _)| *table == TABLE && key.starts_with(b"MOE3U"))
+        {
             let claim: [u8; 64] = key[5..].try_into().map_err(|_| corrupt())?;
             let funding: IssuedFunding = borsh::from_slice(value)?;
             let receipt_key = [b"MOE3r".as_slice(), &claim].concat();
@@ -970,33 +998,42 @@ impl PalwKernelRouteStateV1 {
             let attempt_key = [b"MOE3a".as_slice(), &funding.attempt].concat();
             let use_key = [b"MOE3G".as_slice(), receipt.reservation.as_byte_slice()].concat();
             let (slot_owner, _): (Hash64, u64) = borsh::from_slice(aux.get(&(TABLE, use_key)).ok_or_else(corrupt)?)?;
-            if slot_owner.as_bytes() != claim { return Err(corrupt()); }
+            if slot_owner.as_bytes() != claim {
+                return Err(corrupt());
+            }
             if locked.is_some() {
                 if service_marker == Some(slot_owner) || reserve_markers.iter().any(|(_, owner, _)| *owner == Some(slot_owner)) {
                     return Err(corrupt());
                 }
             } else if funding.expiry_close_slot.is_some() {
-                let debit = expiry::ServiceDebit::from_native_award(self,slot_owner, &receipt, &funding)
+                let debit = expiry::ServiceDebit::from_native_award(self, slot_owner, &receipt, &funding)
                     .map_err(|why| Error::new(ErrorKind::InvalidData, why))?;
                 let marked = service_marker == Some(slot_owner);
-                if marked && debit.service_sompi == 0 { return Err(corrupt()); }
+                if marked && debit.service_sompi == 0 {
+                    return Err(corrupt());
+                }
                 if let Some((_, tip)) = selected {
                     let due = debit.service_sompi > 0 && tip == Some(receipt.block);
-                    if marked != due { return Err(corrupt()); }
+                    if marked != due {
+                        return Err(corrupt());
+                    }
                 }
                 matched_service_marker |= marked;
                 let filled = receipt.gross_atoms > 0 && receipt.market_terminal.is_some();
                 if filled {
-                    expiry::ReserveDebit::from_award(debit, &receipt)
-                        .map_err(|why| Error::new(ErrorKind::InvalidData, why))?;
+                    expiry::ReserveDebit::from_award(debit, &receipt).map_err(|why| Error::new(ErrorKind::InvalidData, why))?;
                 }
                 for (key, marker, matched) in &mut reserve_markers {
                     let marked = *marker == Some(slot_owner);
                     let eligible = filled && (*key == expiry::AWARD_RESERVE) == (receipt.market_terminal == Some(receipt.block));
-                    if marked && !eligible { return Err(corrupt()); }
+                    if marked && !eligible {
+                        return Err(corrupt());
+                    }
                     if let Some((_, tip)) = selected {
                         let due = eligible && tip == receipt.market_terminal;
-                        if marked != due { return Err(corrupt()); }
+                        if marked != due {
+                            return Err(corrupt());
+                        }
                     }
                     *matched |= marked;
                 }
@@ -1006,72 +1043,111 @@ impl PalwKernelRouteStateV1 {
             if funding.expiry_close_slot.is_some() && pending_claim == Some(slot_owner) {
                 return Err(corrupt());
             }
-            let requires_burn = funding.expiry_close_slot.is_some() && receipt.market_terminal.is_some() && receipt.unallocated_cash != 0;
-            if requires_burn != aux.contains_key(&(TABLE, [expiry::BURN, &claim].concat())) { return Err(corrupt()); }
-            let actual_issued=crate::palw_state_v2::moe3_award::minimal_review::issued(self,slot_owner,&receipt)
-                .map_err(|why|Error::new(ErrorKind::InvalidData,why))?;
-            let owns_attempt=match crate::palw_state_v2::gc2_original_receipt::read_source(self,slot_owner)? {
-                Some(source)=>{
-                    let reference=crate::palw_model_market_v1::moe2::award_reference::Moe2AwardReference{
-                        claim:slot_owner,close:source.work.execution_anchor,slot:source.work.exec_slot,
-                        attempt:funding.attempt,reservation:receipt.reservation};
-                    crate::palw_state_v2::gc2_original_receipt::consumption_matches_source(self,&source,reference,receipt.work)?
+            let requires_burn =
+                funding.expiry_close_slot.is_some() && receipt.market_terminal.is_some() && receipt.unallocated_cash != 0;
+            if requires_burn != aux.contains_key(&(TABLE, [expiry::BURN, &claim].concat())) {
+                return Err(corrupt());
+            }
+            let actual_issued = crate::palw_state_v2::moe3_award::minimal_review::issued(self, slot_owner, &receipt)
+                .map_err(|why| Error::new(ErrorKind::InvalidData, why))?;
+            let owns_attempt = match crate::palw_state_v2::gc2_original_receipt::read_source(self, slot_owner)? {
+                Some(source) => {
+                    let reference = crate::palw_model_market_v1::moe2::award_reference::Moe2AwardReference {
+                        claim: slot_owner,
+                        close: source.work.execution_anchor,
+                        slot: source.work.exec_slot,
+                        attempt: funding.attempt,
+                        reservation: receipt.reservation,
+                    };
+                    crate::palw_state_v2::gc2_original_receipt::consumption_matches_source(self, &source, reference, receipt.work)?
                 }
-                None => legacy_attempt_owners.remove(&slot_owner)
-                    && aux.get(&(TABLE, attempt_key)).map(Vec::as_slice) == Some(claim.as_slice()),
+                None => {
+                    legacy_attempt_owners.remove(&slot_owner)
+                        && aux.get(&(TABLE, attempt_key)).map(Vec::as_slice) == Some(claim.as_slice())
+                }
             };
-            if funding.output_value < actual_issued || funding.source_daa > receipt.deadline
+            if funding.output_value < actual_issued
+                || funding.source_daa > receipt.deadline
                 || !owns_attempt
-                || aux.get(&(TABLE, funding_owner_key(funding.outpoint))).map(Vec::as_slice) != Some(claim.as_slice()) {
+                || aux.get(&(TABLE, funding_owner_key(funding.outpoint))).map(Vec::as_slice) != Some(claim.as_slice())
+            {
                 return Err(corrupt());
             }
         }
         // An orphan or a second, legacy ownership row for a GC2 Claim.
-        if !legacy_attempt_owners.is_empty() { return Err(corrupt()); }
-        if service_marker.is_some() != matched_service_marker || reserve_markers.iter().any(|(_, marker, matched)| marker.is_some() != *matched) {
+        if !legacy_attempt_owners.is_empty() {
             return Err(corrupt());
         }
-        for ((_, key), value) in aux.range((TABLE, b"MOE3O".to_vec())..)
-            .take_while(|((table, key), _)| *table == TABLE && key.starts_with(b"MOE3O")) {
+        if service_marker.is_some() != matched_service_marker
+            || reserve_markers.iter().any(|(_, marker, matched)| marker.is_some() != *matched)
+        {
+            return Err(corrupt());
+        }
+        for ((_, key), value) in
+            aux.range((TABLE, b"MOE3O".to_vec())..).take_while(|((table, key), _)| *table == TABLE && key.starts_with(b"MOE3O"))
+        {
             let funding = [b"MOE3U".as_slice(), value.as_slice()].concat();
             let binding: IssuedFunding = borsh::from_slice(aux.get(&(TABLE, funding)).ok_or_else(corrupt)?)?;
-            if funding_owner_key(binding.outpoint) != *key { return Err(corrupt()); }
+            if funding_owner_key(binding.outpoint) != *key {
+                return Err(corrupt());
+            }
         }
-        for ((_, k), _) in aux.range((TABLE, expiry::PENDING.to_vec())..)
-            .take_while(|((t, k), _)| *t == TABLE && k.starts_with(expiry::PENDING)) {
+        for ((_, k), _) in
+            aux.range((TABLE, expiry::PENDING.to_vec())..).take_while(|((t, k), _)| *t == TABLE && k.starts_with(expiry::PENDING))
+        {
             let claim = k.strip_prefix(expiry::PENDING).ok_or_else(corrupt)?;
-            if claim.len() != 64 || !aux.contains_key(&(TABLE, [b"MOE3r".as_slice(), claim].concat())) { return Err(corrupt()); }
+            if claim.len() != 64 || !aux.contains_key(&(TABLE, [b"MOE3r".as_slice(), claim].concat())) {
+                return Err(corrupt());
+            }
         }
-        for ((_, k), value) in aux.range((TABLE, expiry::DEADLINE.to_vec())..)
-            .take_while(|((t, k), _)| *t == TABLE && k.starts_with(expiry::DEADLINE)) {
+        for ((_, k), value) in
+            aux.range((TABLE, expiry::DEADLINE.to_vec())..).take_while(|((t, k), _)| *t == TABLE && k.starts_with(expiry::DEADLINE))
+        {
             let suffix = &k[expiry::DEADLINE.len()..];
-            if suffix.len() != 72 || !value.is_empty() { return Err(corrupt()); }
+            if suffix.len() != 72 || !value.is_empty() {
+                return Err(corrupt());
+            }
             let claim = &suffix[8..];
             let receipt: AwardReceipt = self.aux_row(TABLE, &[b"MOE3r".as_slice(), claim].concat()).ok_or_else(corrupt)?;
             if receipt.deadline.to_be_bytes().as_slice() != &suffix[..8]
-                || !aux.contains_key(&(TABLE, [expiry::PENDING, claim].concat())) {
+                || !aux.contains_key(&(TABLE, [expiry::PENDING, claim].concat()))
+            {
                 return Err(corrupt());
             }
         }
         let mut burned = 0u128;
-        for ((_, k), raw) in aux.range((TABLE, expiry::BURN.to_vec())..)
-            .take_while(|((t,k),_)| *t == TABLE && k.starts_with(expiry::BURN)) {
+        for ((_, k), raw) in
+            aux.range((TABLE, expiry::BURN.to_vec())..).take_while(|((t, k), _)| *t == TABLE && k.starts_with(expiry::BURN))
+        {
             let (block, effect): (Hash64, expiry::MarketBurn) = borsh::from_slice(raw)?;
             let claim = effect.claim;
-            let binding: IssuedFunding = self.aux_row(TABLE, &[b"MOE3U".as_slice(), claim.as_byte_slice()].concat()).ok_or_else(corrupt)?;
-            let receipt: AwardReceipt = self.aux_row(TABLE, &[b"MOE3r".as_slice(), claim.as_byte_slice()].concat()).ok_or_else(corrupt)?;
-            if k.strip_prefix(expiry::BURN) != Some(claim.as_byte_slice().as_slice()) || effect.burned_sompi == 0
-                || binding.expiry_close_slot != Some((effect.reference.close, effect.reference.slot)) || effect.reference.claim != claim
-                || effect.reference.reservation != receipt.reservation || effect.reference.attempt != binding.attempt || expiry::ServiceDebit::from_native_award(self,claim, &receipt, &binding)
-                    .map_err(|why| Error::new(ErrorKind::InvalidData, why))?.market_input() != Some((effect.outpoint, effect.input_sompi))
-                || binding.source_daa != effect.source_daa  || receipt.deadline != effect.deadline
-                || receipt.market_terminal != Some(block) || receipt.unallocated_cash != effect.burned_sompi {
+            let binding: IssuedFunding =
+                self.aux_row(TABLE, &[b"MOE3U".as_slice(), claim.as_byte_slice()].concat()).ok_or_else(corrupt)?;
+            let receipt: AwardReceipt =
+                self.aux_row(TABLE, &[b"MOE3r".as_slice(), claim.as_byte_slice()].concat()).ok_or_else(corrupt)?;
+            if k.strip_prefix(expiry::BURN) != Some(claim.as_byte_slice().as_slice())
+                || effect.burned_sompi == 0
+                || binding.expiry_close_slot != Some((effect.reference.close, effect.reference.slot))
+                || effect.reference.claim != claim
+                || effect.reference.reservation != receipt.reservation
+                || effect.reference.attempt != binding.attempt
+                || expiry::ServiceDebit::from_native_award(self, claim, &receipt, &binding)
+                    .map_err(|why| Error::new(ErrorKind::InvalidData, why))?
+                    .market_input()
+                    != Some((effect.outpoint, effect.input_sompi))
+                || binding.source_daa != effect.source_daa
+                || receipt.deadline != effect.deadline
+                || receipt.market_terminal != Some(block)
+                || receipt.unallocated_cash != effect.burned_sompi
+            {
                 return Err(corrupt());
             }
             burned = burned.checked_add(u128::from(effect.burned_sompi)).ok_or_else(corrupt)?;
         }
         let total = aux.get(&(TABLE, expiry::TOTAL.to_vec())).map(|b| borsh::from_slice::<u128>(b)).transpose()?.unwrap_or(0);
-        if total != burned { return Err(corrupt()); }
+        if total != burned {
+            return Err(corrupt());
+        }
         Ok(())
     }
 }

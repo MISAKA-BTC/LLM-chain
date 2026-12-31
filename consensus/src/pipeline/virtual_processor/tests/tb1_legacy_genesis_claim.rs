@@ -320,7 +320,9 @@ fn open_private_snapshot(path: &Path) -> std::sync::Arc<kaspa_database::prelude:
 fn round16_cold_primary_state_and_suffix_match() {
     use crate::{
         model::stores::{
-            headers::{DbHeadersStore, HeaderStoreReader}, palw_state_v2::DbPalwStateV2Store, virtual_state::VirtualState,
+            headers::{DbHeadersStore, HeaderStoreReader},
+            palw_state_v2::DbPalwStateV2Store,
+            virtual_state::VirtualState,
         },
         pipeline::virtual_processor::tests::g14_registration_e2e::private_moe2::arm_private_registration,
     };
@@ -328,23 +330,31 @@ fn round16_cold_primary_state_and_suffix_match() {
         palw_mode_v2::PalwConsensusMode,
         palw_state_v2::{PalwStateCarriageV2, apply_delta_v2, revert_delta_v2},
     };
-    use kaspa_database::{prelude::{CachePolicy::Empty, CachedDbItem}, registry::DatabaseStorePrefixes};
+    use kaspa_database::{
+        prelude::{CachePolicy::Empty, CachedDbItem},
+        registry::DatabaseStorePrefixes,
+    };
 
-    let paths = ["MISAKA_PRIVATE_GENESIS_SUFFIX_DB", "MISAKA_ROUND16_TERMINAL_DB"].map(|name| {
-        std::fs::canonicalize(std::env::var_os(name).expect(name)).unwrap()
-    });
+    let paths = ["MISAKA_PRIVATE_GENESIS_SUFFIX_DB", "MISAKA_ROUND16_TERMINAL_DB"]
+        .map(|name| std::fs::canonicalize(std::env::var_os(name).expect(name)).unwrap());
     assert_ne!(paths[0], paths[1]);
     let (config, _, _, _) = parts_custom(Some(FENCE), false, |params| arm_private_registration(params, true));
     let PalwConsensusMode::ConsensusV2(bundle) = &config.params.palw_consensus_mode else { unreachable!() };
     let dbs = paths.each_ref().map(|path| open_private_snapshot(path));
     let headers = DbHeadersStore::new(dbs[0].clone(), Empty, Empty);
-    let sinks = dbs.each_ref().map(|db| CachedDbItem::<Arc<VirtualState>>::new(
-        db.clone(), DatabaseStorePrefixes::VirtualState.into(),
-    ).read().unwrap().ghostdag_data.selected_parent);
-    let stores = dbs.map(|db| DbPalwStateV2Store::new(db, Empty)
-        .with_uncertified_weightless(config.params.palw_uncertified_weightless)
-        .with_canonical_work_daa(config.params.palw_canonical_work_daa())
-        .with_native39_frontier_context_v1(&config.params));
+    let sinks = dbs.each_ref().map(|db| {
+        CachedDbItem::<Arc<VirtualState>>::new(db.clone(), DatabaseStorePrefixes::VirtualState.into())
+            .read()
+            .unwrap()
+            .ghostdag_data
+            .selected_parent
+    });
+    let stores = dbs.map(|db| {
+        DbPalwStateV2Store::new(db, Empty)
+            .with_uncertified_weightless(config.params.palw_uncertified_weightless)
+            .with_canonical_work_daa(config.params.palw_canonical_work_daa())
+            .with_native39_frontier_context_v1(&config.params)
+    });
     let [(tip, mut archive), (other, mut pruned)] = stores.each_ref().map(|s| s.load_tip(&bundle.state).unwrap().unwrap());
     assert_eq!([tip, other], sinks);
     assert_eq!(tip, other);
@@ -353,9 +363,17 @@ fn round16_cold_primary_state_and_suffix_match() {
     let root = archive.state_root();
     let primary = PalwStateCarriageV2::from_state(&archive);
     let rows = primary.kernel_route.as_ref().map_or(0, |route| route.aux.len());
-    println!("terminal={tip} root={root} primary_bytes={} bonds={} classes={} claims={} court_sessions={} pending_payouts={} model_markets={} moe2_settlements={} kernel_aux_rows={rows}",
-        borsh::object_length(&primary).unwrap(), primary.bonds.len(), primary.classes.len(), primary.claims.len(),
-        primary.court_sessions.len(), primary.pending_payouts.len(), primary.model_markets.len(), primary.private_moe2_exec_settlements.len());
+    println!(
+        "terminal={tip} root={root} primary_bytes={} bonds={} classes={} claims={} court_sessions={} pending_payouts={} model_markets={} moe2_settlements={} kernel_aux_rows={rows}",
+        borsh::object_length(&primary).unwrap(),
+        primary.bonds.len(),
+        primary.classes.len(),
+        primary.claims.len(),
+        primary.court_sessions.len(),
+        primary.pending_payouts.len(),
+        primary.model_markets.len(),
+        primary.private_moe2_exec_settlements.len()
+    );
     let mut suffix = Vec::new();
     for _ in 0..32 {
         let child = archive.last_point().unwrap().block;
@@ -385,7 +403,6 @@ fn round16_cold_primary_state_and_suffix_match() {
 #[test]
 #[ignore = "requires the preserved private Round 16 ConsensusV2 database"]
 fn verify_recovery_pruning_snapshot_at_selected_successor() {
-    use std::path::PathBuf;
     use crate::{
         model::stores::{
             headers::{DbHeadersStore, HeaderStoreReader},
@@ -397,6 +414,7 @@ fn verify_recovery_pruning_snapshot_at_selected_successor() {
     };
     use kaspa_consensus_core::palw_mode_v2::PalwConsensusMode;
     use kaspa_database::prelude::CachePolicy::Empty;
+    use std::path::PathBuf;
 
     let source = PathBuf::from(std::env::var_os("MISAKA_PRIVATE_GENESIS_SUFFIX_DB").unwrap());
     let copy_dir = kaspa_database::utils::get_kaspa_tempdir();
@@ -499,7 +517,10 @@ fn verify_recovery_pruning_snapshot_at_selected_successor() {
     let successor_header = headers.get_header(successor).unwrap();
     assert_eq!(kaspa_consensus_core::hashing::header::hash(&successor_header), successor);
     assert_eq!(successor_header.palw_state_root, root);
-    println!("pruning point={point} index={generation} daa={} successor={successor} root={root}", headers.get_header(point).unwrap().daa_score);
+    println!(
+        "pruning point={point} index={generation} daa={} successor={successor} root={root}",
+        headers.get_header(point).unwrap().daa_score
+    );
 }
 
 #[test]
@@ -676,18 +697,25 @@ fn export_genesis_claim_suffix() {
 #[ignore = "requires the sealed S3 DAA 8602, 8667 and 8703 generations"]
 fn s3_cold_pruning_frames_preserve_awarded_and_covering_claims() {
     use crate::model::stores::{palw_class_carriage::DbPalwClassCarriageStore, palw_state_v2::DbPalwStateV2Store};
-    use kaspa_consensus_core::{palw_class_sync_v1::validate_class_declaration_v1,
-        palw_native_resource_v1::preflight_native_snapshot_v1, palw_state_v2::PalwStateCarriageV2};
+    use kaspa_consensus_core::{
+        palw_class_sync_v1::validate_class_declaration_v1, palw_native_resource_v1::preflight_native_snapshot_v1,
+        palw_state_v2::PalwStateCarriageV2,
+    };
     use kaspa_database::prelude::CachePolicy::Empty;
 
     let pool = std::path::PathBuf::from(std::env::var_os("MISAKA_S3_SNAPSHOTS").unwrap());
     let award: Hash64 = "70894ea93a9428de8ea6335ea9cc1dbb70b341e2a8a2808b82185b7bb41179e9c7583f814725a5ccf3b4d3a0b40d644aee1aa793266960302ee65d4354684448".parse().unwrap();
     let covering: Hash64 = "4501e672586bf6c9d7833296e53c4f2592f17e879ecfe44d55a4d6d3c74ceb197f9b2aee2bc0ec76f3d36f40e19cf6293f76521c4884f6c2bfd928d2dfa3456e".parse().unwrap();
-    for (generation, daa) in [("ef7c7a37e92c440fa3ef4f487455f1b8", 8602), ("72e6a8b458184ee6ab3b67ac939f918b", 8667),
-                               ("bda15b77344d4277b7a1a63c690da3a1", 8703)] {
+    for (generation, daa) in [
+        ("ef7c7a37e92c440fa3ef4f487455f1b8", 8602),
+        ("72e6a8b458184ee6ab3b67ac939f918b", 8667),
+        ("bda15b77344d4277b7a1a63c690da3a1", 8703),
+    ] {
         let mut baseline = None;
         for peer in 0..3 {
-            let path = pool.join(generation).join(format!("data/run-1795508221092963000/peer-{peer}/misaka-testnet-12/datadir/consensus/consensus-001"));
+            let path = pool
+                .join(generation)
+                .join(format!("data/run-1795508221092963000/peer-{peer}/misaka-testnet-12/datadir/consensus/consensus-001"));
             let db = open_private_snapshot(&path);
             let store = DbPalwStateV2Store::new(db.clone(), Empty);
             let declarations = DbPalwClassCarriageStore::new(db, Empty);
@@ -699,8 +727,13 @@ fn s3_cold_pruning_frames_preserve_awarded_and_covering_claims() {
             assert_eq!(primary.claims.len(), if daa == 8703 { 24 } else { 23 });
             assert!(primary.claims.contains_key(&award) && primary.claims.contains_key(&covering));
             if peer == 1 {
-                s3_material::verify(&pool.join(generation).join("data/run-1795508221092963000"),
-                    award, &primary.claims[&award], covering, &primary.claims[&covering]);
+                s3_material::verify(
+                    &pool.join(generation).join("data/run-1795508221092963000"),
+                    award,
+                    &primary.claims[&award],
+                    covering,
+                    &primary.claims[&covering],
+                );
             }
             let mut auxiliary = Vec::new();
             for (id, class) in &primary.classes {
@@ -718,8 +751,14 @@ fn s3_cold_pruning_frames_preserve_awarded_and_covering_claims() {
             borsh::BorshSerialize::serialize(&auxiliary, &mut frame).unwrap();
             preflight_native_snapshot_v1(frame.as_slice(), frame.len() as u64).unwrap();
             assert!(preflight_native_snapshot_v1(&frame[..frame.len() - 1], frame.len() as u64 - 1).is_err());
-            println!("S3 generation={daa} peer={peer} anchor_daa={} root={} claims={} declarations={} frame_bytes={}", point.daa_score,
-                record.state_root, primary.claims.len(), auxiliary.len(), frame.len());
+            println!(
+                "S3 generation={daa} peer={peer} anchor_daa={} root={} claims={} declarations={} frame_bytes={}",
+                point.daa_score,
+                record.state_root,
+                primary.claims.len(),
+                auxiliary.len(),
+                frame.len()
+            );
             let observed = (point.block, record.state_root, frame);
             if let Some(first) = &baseline {
                 assert!(first == &observed, "peer {peer} differs from peer 0 at generation {daa}");

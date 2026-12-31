@@ -72,7 +72,11 @@ fn recover_links_if(
     Ok(())
 }
 
-pub(super) fn next_slot(root: &Path, session: &ConsensusProxy, params: &kaspa_consensus_core::config::params::Params) -> Result<PathBuf, String> {
+pub(super) fn next_slot(
+    root: &Path,
+    session: &ConsensusProxy,
+    params: &kaspa_consensus_core::config::params::Params,
+) -> Result<PathBuf, String> {
     let earlier = root.join("earlier");
     let held = root.join("held");
     let horizon = crate::palw_producer::free_prompt_horizon(params);

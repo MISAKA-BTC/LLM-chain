@@ -95,7 +95,10 @@ enum Registration {
 const DIGEST: &str = "--registered-artifact-digest";
 
 fn registration_pin(value: &str) -> Result<Hash64, &'static str> {
-    value.parse::<Hash64>().ok().filter(|h| *h != Hash64::default() && h.to_string() == value)
+    value
+        .parse::<Hash64>()
+        .ok()
+        .filter(|h| *h != Hash64::default() && h.to_string() == value)
         .ok_or("registration pins must be nonzero canonical 128-digit lowercase hex")
 }
 
@@ -121,8 +124,20 @@ impl Registration {
         const ROOT: &str = "--registered-artifact-root";
         let switches = [STRICT, "--json", "--derive", "--respan"];
         let valued = [
-            CLASS, ROOT, DIGEST, "--network", "--model-id", "--artifact", "--tir", "--prompts", "--seed",
-            "--max-prefill", "--core-v1-anchor", "--core-v1-daa", "--position-progress", "--derive-seed",
+            CLASS,
+            ROOT,
+            DIGEST,
+            "--network",
+            "--model-id",
+            "--artifact",
+            "--tir",
+            "--prompts",
+            "--seed",
+            "--max-prefill",
+            "--core-v1-anchor",
+            "--core-v1-daa",
+            "--position-progress",
+            "--derive-seed",
         ];
         // Reject misspelled switches before deciding whether strict mode was
         // requested. Otherwise an invalid registration switch can silently
@@ -136,11 +151,20 @@ impl Registration {
         let mut seen = std::collections::HashSet::new();
         let mut it = args.iter().map(String::as_str);
         while let Some(key) = it.next() {
-            if !seen.insert(key) { return Err("duplicate option in registration check"); }
-            if switches.contains(&key) { continue; }
-            if !valued.contains(&key) { return Err("unexpected argument in registration check"); }
-            let value = it.next().filter(|s| !s.is_empty() && !s.starts_with('-')).ok_or("missing option value in registration check")?;
-            if key == DIGEST { registration_pin(value)?; }
+            if !seen.insert(key) {
+                return Err("duplicate option in registration check");
+            }
+            if switches.contains(&key) {
+                continue;
+            }
+            if !valued.contains(&key) {
+                return Err("unexpected argument in registration check");
+            }
+            let value =
+                it.next().filter(|s| !s.is_empty() && !s.starts_with('-')).ok_or("missing option value in registration check")?;
+            if key == DIGEST {
+                registration_pin(value)?;
+            }
         }
         let count = |key: &str| args.iter().filter(|s| s.as_str() == key).count();
         if count("--artifact") != 1 || ["--derive", "--derive-seed", "--respan"].iter().any(|key| count(key) != 0) {
@@ -497,8 +521,12 @@ fn main() {
         println!("  artifact {pairing}");
         if let Some(source) = checked {
             println!("  A16 registration matched ({source}) class {} root {root}", row.class_id());
-            println!("  A16 artifact digest {} ({}) includes tokenizer commitment {} (tokenizer file not checked)",
-                exact_artifact_digest.expect("checked artifact"), digest_source.expect("checked source"), artifact.tokenizer_commitment);
+            println!(
+                "  A16 artifact digest {} ({}) includes tokenizer commitment {} (tokenizer file not checked)",
+                exact_artifact_digest.expect("checked artifact"),
+                digest_source.expect("checked source"),
+                artifact.tokenizer_commitment
+            );
         }
         if let Some(evidence) = exact_evidence {
             println!("  CoreV1 comparison: {evidence}");

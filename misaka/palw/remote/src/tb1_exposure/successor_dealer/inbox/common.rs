@@ -1,7 +1,6 @@
 //! Common-duty private exchange: immutable encrypted records scoped to the assigned cohort and purpose.
 use super::*;
 pub mod edge;
-use libcrux_ml_dsa::ml_dsa_87::{MLDSA87KeyPair, MLDSA87VerificationKey};
 use kaspa_consensus_core::{
     Hash64,
     api::ConsensusApi,
@@ -12,6 +11,7 @@ use kaspa_consensus_core::{
         vss_public::{common_ready_share, successor_ready::CommonVssEpoch},
     },
 };
+use libcrux_ml_dsa::ml_dsa_87::{MLDSA87KeyPair, MLDSA87VerificationKey};
 
 pub fn directory(root: &Path, epoch: &CommonVssEpoch) -> std::path::PathBuf {
     root.join(format!("common-tb1-{}", epoch.assignment))
@@ -33,10 +33,14 @@ const PENDING_MARKER: &str = "pending-provision-marker";
 
 fn verify_marker(path: &Path, expected: &[u8; 64]) -> io::Result<()> {
     let file = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
-    if !file.metadata()?.is_file() { return Err(invalid("invalid common duty custody marker")); }
+    if !file.metadata()?.is_file() {
+        return Err(invalid("invalid common duty custody marker"));
+    }
     let mut stored = Vec::new();
     file.take(65).read_to_end(&mut stored)?;
-    if stored.as_slice() != expected { return Err(invalid("invalid common duty custody marker")); }
+    if stored.as_slice() != expected {
+        return Err(invalid("invalid common duty custody marker"));
+    }
     Ok(())
 }
 
@@ -60,7 +64,14 @@ fn finish_publication(root: &File, dir: &Path, marker: &Path, assignment: &[u8; 
 
 /// Provision all three purpose-specific polynomials atomically once at assignment.
 /// An incomplete existing directory or an incorrect storage key is an error.
-pub fn prepare(root: &Path, epoch: &CommonVssEpoch, seat: usize, storage: &[u8; 32], blue: u64, short_policy: Option<Hash64>) -> io::Result<()> {
+pub fn prepare(
+    root: &Path,
+    epoch: &CommonVssEpoch,
+    seat: usize,
+    storage: &[u8; 32],
+    blue: u64,
+    short_policy: Option<Hash64>,
+) -> io::Result<()> {
     if seat >= 4 {
         return Err(invalid("unknown common duty seat"));
     }
@@ -104,23 +115,32 @@ pub fn prepare(root: &Path, epoch: &CommonVssEpoch, seat: usize, storage: &[u8; 
 // Include only public routing information in diagnostics. A missing cross
 // during Ready is a different condition from a missing dealer row on send.
 fn read_input<const N: usize>(
-    dir: &Path, round: Hash64, kind: &'static str, dealer: usize, holder: usize, peer: usize, storage: &[u8; 32],
+    dir: &Path,
+    round: Hash64,
+    kind: &'static str,
+    dealer: usize,
+    holder: usize,
+    peer: usize,
+    storage: &[u8; 32],
 ) -> io::Result<[Tb1Field; N]> {
     let record = entry(dir, round, kind.as_bytes(), dealer, holder, peer);
     let fields = match kind {
         "row" | "cross" => receipt::read(&record, storage),
         _ => record.read(storage),
     };
-    fields.map_err(|e| {
-        io::Error::new(e.kind(), format!("VSS {kind} round={round} dealer={dealer} holder={holder} peer={peer}: {e}"))
-    })
+    fields.map_err(|e| io::Error::new(e.kind(), format!("VSS {kind} round={round} dealer={dealer} holder={holder} peer={peer}: {e}")))
 }
 
 /// Read-only scheduling hint for a cross-check sent by this seat. Only a
 /// missing inbound row can be pending. Neither local custody errors nor
 /// unauthenticated data authorize a transfer. The send path reopens the pair.
 pub fn cross_row_available(
-    root: &Path, epoch: &CommonVssEpoch, purpose: RecoveryPurpose, dealer: usize, sender: usize, storage: &[u8; 32],
+    root: &Path,
+    epoch: &CommonVssEpoch,
+    purpose: RecoveryPurpose,
+    dealer: usize,
+    sender: usize,
+    storage: &[u8; 32],
 ) -> io::Result<bool> {
     cross_row_available_at(&directory(root, epoch), epoch.round_ref(purpose), dealer, sender, storage)
 }
@@ -176,26 +196,65 @@ pub fn transfer(
         }
     }
     let round = epoch.round_ref(purpose);
-    transfer_checked(&directory(root, epoch), round, round, cross_dealer, sender, recipient, local, keys, own, storage, stream, Some(&current))
+    transfer_checked(
+        &directory(root, epoch),
+        round,
+        round,
+        cross_dealer,
+        sender,
+        recipient,
+        local,
+        keys,
+        own,
+        storage,
+        stream,
+        Some(&current),
+    )
 }
 
 fn transfer_bound(
-    dir: &Path, round: Hash64, cross_dealer: Option<usize>, sender: usize, recipient: usize, local: usize,
-    keys: [MLDSA87VerificationKey;2], own: &MLDSA87KeyPair, storage: &[u8;32], stream: &mut (impl Read + Write),
+    dir: &Path,
+    round: Hash64,
+    cross_dealer: Option<usize>,
+    sender: usize,
+    recipient: usize,
+    local: usize,
+    keys: [MLDSA87VerificationKey; 2],
+    own: &MLDSA87KeyPair,
+    storage: &[u8; 32],
+    stream: &mut (impl Read + Write),
 ) -> io::Result<()> {
     transfer_bound_in_scope(dir, round, round, cross_dealer, sender, recipient, local, keys, own, storage, stream)
 }
 
 fn transfer_bound_in_scope(
-    dir: &Path, round: Hash64, wire_scope: Hash64, cross_dealer: Option<usize>, sender: usize, recipient: usize, local: usize,
-    keys: [MLDSA87VerificationKey; 2], own: &MLDSA87KeyPair, storage: &[u8; 32], stream: &mut (impl Read + Write),
+    dir: &Path,
+    round: Hash64,
+    wire_scope: Hash64,
+    cross_dealer: Option<usize>,
+    sender: usize,
+    recipient: usize,
+    local: usize,
+    keys: [MLDSA87VerificationKey; 2],
+    own: &MLDSA87KeyPair,
+    storage: &[u8; 32],
+    stream: &mut (impl Read + Write),
 ) -> io::Result<()> {
     transfer_checked(dir, round, wire_scope, cross_dealer, sender, recipient, local, keys, own, storage, stream, None)
 }
 
 fn transfer_checked(
-    dir: &Path, round: Hash64, wire_scope: Hash64, cross_dealer: Option<usize>, sender: usize, recipient: usize, local: usize,
-    keys: [MLDSA87VerificationKey; 2], own: &MLDSA87KeyPair, storage: &[u8; 32], stream: &mut (impl Read + Write),
+    dir: &Path,
+    round: Hash64,
+    wire_scope: Hash64,
+    cross_dealer: Option<usize>,
+    sender: usize,
+    recipient: usize,
+    local: usize,
+    keys: [MLDSA87VerificationKey; 2],
+    own: &MLDSA87KeyPair,
+    storage: &[u8; 32],
+    stream: &mut (impl Read + Write),
     common_view: Option<&dyn Fn() -> io::Result<()>>,
 ) -> io::Result<()> {
     let dealer = cross_dealer.unwrap_or(sender);
@@ -228,7 +287,9 @@ fn transfer_checked(
                 body.extend(v.to_bytes());
             }
         }
-        if let Some(current) = common_view { current()?; }
+        if let Some(current) = common_view {
+            current()?;
+        }
         record.send_common(stream, own, &keys[1], &body)
     } else {
         let out = entry(&dir, round, if cross { b"cross" } else { b"row" }, dealer, recipient, sender);
@@ -256,11 +317,11 @@ fn inputs(dir: &Path, round: Hash64, dealer: usize, holder: usize, storage: &[u8
     Ok((local, incoming))
 }
 
-mod signing;
 pub mod correction;
-pub mod gc2;
 pub mod fast_cycle;
+pub mod gc2;
 pub mod schedule;
+mod signing;
 pub fn retained_ready(
     native: &dyn ConsensusApi,
     tip: Hash64,
@@ -346,7 +407,16 @@ pub fn prepare_ready<'a>(
     let (_, outcome) = common_ready_share(native, tip, epoch, purpose, dealer, holder, &row, &column, &incoming, span)?;
     let Some((end, value)) = outcome else { return Ok(None) };
     Ok(Some(PreparedReady {
-        native, tip, dir, round, dealer, holder, end, value, storage, signer: MLDSA87VerificationKey::new(epoch.keys[holder]),
+        native,
+        tip,
+        dir,
+        round,
+        dealer,
+        holder,
+        end,
+        value,
+        storage,
+        signer: MLDSA87VerificationKey::new(epoch.keys[holder]),
     }))
 }
 
@@ -368,13 +438,20 @@ pub fn check_local_ready_custody(root: &Path, assignment: Hash64, holder: usize,
         return Err(invalid("invalid common duty custody directory"));
     }
     let storage = Zeroizing::new(crate::tb1_exposure::common_keys::read_key(&root.join("common-87-keys/storage.key"))?);
-    ready_output(&dir, round, dealer, holder, end).read::<1>(&storage)
+    ready_output(&dir, round, dealer, holder, end)
+        .read::<1>(&storage)
         .map_err(|e| io::Error::new(e.kind(), format!("common Ready custody for dealer {dealer}, holder {holder}: {e}")))?;
     Ok(())
 }
 
 fn retain_ready_output(
-    dir: &Path, round: Hash64, dealer: usize, holder: usize, end: Tb1VssEnd, value: Tb1Field, storage: &[u8; 32],
+    dir: &Path,
+    round: Hash64,
+    dealer: usize,
+    holder: usize,
+    end: Tb1VssEnd,
+    value: Tb1Field,
+    storage: &[u8; 32],
 ) -> io::Result<Vec<u8>> {
     let message = ready_body(round, dealer, holder, end)?;
     // The reservation key excludes the fork-specific end.
@@ -390,7 +467,14 @@ fn ready_body(round: Hash64, dealer: usize, holder: usize, end: Tb1VssEnd) -> io
 }
 
 fn check_ready_share(
-    dir: &Path, round: Hash64, dealer: usize, holder: usize, end: Tb1VssEnd, value: Tb1Field, storage: &[u8; 32], create: bool,
+    dir: &Path,
+    round: Hash64,
+    dealer: usize,
+    holder: usize,
+    end: Tb1VssEnd,
+    value: Tb1Field,
+    storage: &[u8; 32],
+    create: bool,
 ) -> io::Result<()> {
     let out = ready_output(dir, round, dealer, holder, end);
     if create {
@@ -443,7 +527,9 @@ mod tests {
         assert!(finish_publication(&root_fd, &dir, &marker, &assignment).is_err());
         for already_linked in [false, true] {
             retain_once(&dir, PENDING_MARKER, &assignment).unwrap();
-            if already_linked { std::fs::hard_link(dir.join(PENDING_MARKER), &marker).unwrap(); }
+            if already_linked {
+                std::fs::hard_link(dir.join(PENDING_MARKER), &marker).unwrap();
+            }
             assert!(finish_publication(&root_fd, &dir, &marker, &[8; 64]).is_err());
             finish_publication(&root_fd, &dir, &marker, &assignment).unwrap();
             assert!(!dir.join(PENDING_MARKER).exists());
@@ -461,8 +547,7 @@ mod tests {
         let end = Tb1VssEnd { end_anchor: [2; 64], transcript_root: [3; 64] };
         let row = entry(root, round, b"row", 2, 1, 2);
         let cross = entry(root, round, b"cross", 2, 1, 3);
-        let ready = || check_ready_share(root, round, 2, 1, end,
-            Tb1Field::from_bytes(&[0; 66]).unwrap(), &storage, true);
+        let ready = || check_ready_share(root, round, 2, 1, end, Tb1Field::from_bytes(&[0; 66]).unwrap(), &storage, true);
         let receive = || receipt::accept(&row, &storage, &[0; 264], false, || Ok(()));
         let receive_cross = || receipt::accept(&cross, &storage, &[0; 132], true, || Ok(()));
         let busy = || {
@@ -507,8 +592,14 @@ mod tests {
         let first = Tb1VssEnd { end_anchor: [2; 64], transcript_root: [3; 64] };
         let other = Tb1VssEnd { end_anchor: [5; 64], ..first };
         let message = common_ready_message(&Tb1Ready {
-            round_ref: round.as_byte_slice(), dealer_slot: 1, holder_slot: 0, end: first, signature: &[], position: 0,
-        }).unwrap();
+            round_ref: round.as_byte_slice(),
+            dealer_slot: 1,
+            holder_slot: 0,
+            end: first,
+            signature: &[],
+            position: 0,
+        })
+        .unwrap();
         retain_once(dir.path(), &format!("reserved-ready-{round}-1-0"), &message).unwrap();
         let count = || std::fs::read_dir(dir.path()).unwrap().count();
         assert!(retain_ready_output(dir.path(), round, 1, 0, other, value, &key).is_err());
@@ -540,8 +631,14 @@ mod tests {
         // authenticates the full signature before entering that lookup.
         let packet = |round: Hash64, dealer, end| {
             let mut bytes = common_ready_message(&Tb1Ready {
-                round_ref: round.as_byte_slice(), dealer_slot: dealer, holder_slot: 1, end, signature: &[], position: 0,
-            }).unwrap();
+                round_ref: round.as_byte_slice(),
+                dealer_slot: dealer,
+                holder_slot: 1,
+                end,
+                signature: &[],
+                position: 0,
+            })
+            .unwrap();
             bytes.resize(COMMON_READY_PACKET_BYTES, 0);
             bytes
         };

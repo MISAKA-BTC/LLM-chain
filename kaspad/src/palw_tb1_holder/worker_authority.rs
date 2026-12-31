@@ -19,7 +19,7 @@ const MINER_DOMAIN: &[u8] = b"MISAKA/autonomous-minimal-owner-worker-policy/v2";
 const MAX_DUTIES: usize = 4096;
 const WIRE_BYTES: u64 = (4 + 2 * 64 + SignedPanelVoteV2::BYTES) as u64;
 
-use misaka_palw_remote::tb1_exposure::resident_authority::legacy::{WorkerPolicyTermsV1 as Terms, SignedWorkerPolicyV1 as Signed};
+use misaka_palw_remote::tb1_exposure::resident_authority::legacy::{SignedWorkerPolicyV1 as Signed, WorkerPolicyTermsV1 as Terms};
 
 #[derive(Clone, Debug, PartialEq, Eq, BorshDeserialize, BorshSerialize)]
 struct Duty {
@@ -64,12 +64,14 @@ impl Authority {
     pub(super) fn open_minimal(root: &Path, params: &Params) -> io::Result<Self> {
         Self::open_kind(root, params, 2)
     }
-    pub(super) fn open_miner(root:&Path,params:&Params)->io::Result<Self>{Self::open_kind(root,params,3)}
-    fn open_kind(root: &Path, params: &Params, kind:u16) -> io::Result<Self> {
+    pub(super) fn open_miner(root: &Path, params: &Params) -> io::Result<Self> {
+        Self::open_kind(root, params, 3)
+    }
+    fn open_kind(root: &Path, params: &Params, kind: u16) -> io::Result<Self> {
         let (settings, filename, domain, version) = match kind {
-            3=>("minimal-miner-worker.json","autonomous-minimal-owner-policy-v2.json",MINER_DOMAIN,3),
-            2=>("minimal-review-worker.json", "autonomous-minimal-review-policy-v2.json", MINIMAL_DOMAIN, 2),
-            _=>("gc2-panel-worker.json", "autonomous-worker-policy-v1.json", DOMAIN, 1),
+            3 => ("minimal-miner-worker.json", "autonomous-minimal-owner-policy-v2.json", MINER_DOMAIN, 3),
+            2 => ("minimal-review-worker.json", "autonomous-minimal-review-policy-v2.json", MINIMAL_DOMAIN, 2),
+            _ => ("gc2-panel-worker.json", "autonomous-worker-policy-v1.json", DOMAIN, 1),
         };
         let worker = bounded_packet(&root.join(settings), 8192)?;
         let raw = bounded_packet(&root.join(filename), 32 << 10)?;
@@ -81,7 +83,9 @@ impl Authority {
         };
         let signed: Signed = serde_json::from_slice(&raw)?;
         signed.terms.check(params)?;
-        if signed.terms.version != version { return Err(invalid("worker policy is for a different signing purpose")); }
+        if signed.terms.version != version {
+            return Err(invalid("worker policy is for a different signing purpose"));
+        }
         if worker.as_ref().map(|raw| worker_configuration_id(raw)) != Some(signed.terms.worker_configuration) {
             return Err(invalid("worker operation authority differs from exact configured replay settings"));
         }
@@ -123,7 +127,9 @@ impl Authority {
     ) -> io::Result<Option<SignedPanelVoteV2>> {
         poll_local_vote_with_authority(native, params, tip, slot, root, &mut |scope| {
             if let Some(policy) = &mut self.policy {
-                if policy.terms.version != 1 { return Err(invalid("minimal authority cannot authorize P2 signatures")); }
+                if policy.terms.version != 1 {
+                    return Err(invalid("minimal authority cannot authorize P2 signatures"));
+                }
                 policy.reserve(root, params, scope)
             } else if params.palw_fast_final600.is_some() {
                 Err(invalid("FastFinal600 worker cannot sign without finite authority"))
@@ -134,37 +140,83 @@ impl Authority {
     }
 
     pub(super) fn poll_minimal(
-        &mut self, native: &dyn ConsensusApi, params: &Params, tip: Hash64,
-        claim: Hash64, role: kaspa_consensus_core::palw_minimal_review_v1::ReviewRoleV1, root: &Path,
+        &mut self,
+        native: &dyn ConsensusApi,
+        params: &Params,
+        tip: Hash64,
+        claim: Hash64,
+        role: kaspa_consensus_core::palw_minimal_review_v1::ReviewRoleV1,
+        root: &Path,
     ) -> io::Result<misaka_palw_remote::tb1_exposure::minimal_review_vote::MinimalReviewPoll> {
         misaka_palw_remote::tb1_exposure::minimal_review_vote::poll_local_review(
-            native, params, tip, claim, role, root, &mut |scope| {
+            native,
+            params,
+            tip,
+            claim,
+            role,
+            root,
+            &mut |scope| {
                 let policy = self.policy.as_mut().ok_or_else(|| invalid("minimal replay requires finite signed authority"))?;
                 if policy.terms.version != 2 || scope.signed_bytes.checked_add(8).is_none_or(|n| n > policy.terms.wire_bytes()) {
                     return Err(invalid("minimal replay exceeds its explicit purpose or signed byte authority"));
                 }
-                policy.reserve(root, params, &WorkerVoteScopeV1 {
-                    worker_configuration: scope.worker_configuration, duty: scope.duty, binding: scope.binding,
-                    worker_key: scope.worker_key, admitted_daa: scope.admitted_daa, tip: scope.tip, import_epoch: scope.import_epoch,
-                })
+                policy.reserve(
+                    root,
+                    params,
+                    &WorkerVoteScopeV1 {
+                        worker_configuration: scope.worker_configuration,
+                        duty: scope.duty,
+                        binding: scope.binding,
+                        worker_key: scope.worker_key,
+                        admitted_daa: scope.admitted_daa,
+                        tip: scope.tip,
+                        import_epoch: scope.import_epoch,
+                    },
+                )
             },
         )
     }
-    pub(super) fn poll_miner(&mut self,native:&dyn ConsensusApi,params:&Params,tip:Hash64,claim:Hash64,root:&Path)
-        ->io::Result<Option<misaka_palw_remote::tb1_exposure::minimal_miner_vote::SignedMinerAdmissionV1>>{
-        misaka_palw_remote::tb1_exposure::minimal_miner_vote::poll_local_miner_admission(native,params,tip,claim,root,&mut|scope|{
-            let policy=self.policy.as_mut().ok_or_else(||invalid("Original accounting requires finite owner authority"))?;
-            if policy.terms.version!=3||scope.signed_bytes.checked_add(8).is_none_or(|n|n>policy.terms.wire_bytes()){
-                return Err(invalid("Original accounting exceeds its explicit signing purpose or budget"));
-            }
-            policy.reserve(root,params,&WorkerVoteScopeV1{worker_configuration:scope.worker_configuration,duty:scope.duty,
-                binding:scope.binding,worker_key:scope.worker_key,admitted_daa:scope.admitted_daa,tip:scope.tip,import_epoch:scope.import_epoch})
-        })
+    pub(super) fn poll_miner(
+        &mut self,
+        native: &dyn ConsensusApi,
+        params: &Params,
+        tip: Hash64,
+        claim: Hash64,
+        root: &Path,
+    ) -> io::Result<Option<misaka_palw_remote::tb1_exposure::minimal_miner_vote::SignedMinerAdmissionV1>> {
+        misaka_palw_remote::tb1_exposure::minimal_miner_vote::poll_local_miner_admission(
+            native,
+            params,
+            tip,
+            claim,
+            root,
+            &mut |scope| {
+                let policy = self.policy.as_mut().ok_or_else(|| invalid("Original accounting requires finite owner authority"))?;
+                if policy.terms.version != 3 || scope.signed_bytes.checked_add(8).is_none_or(|n| n > policy.terms.wire_bytes()) {
+                    return Err(invalid("Original accounting exceeds its explicit signing purpose or budget"));
+                }
+                policy.reserve(
+                    root,
+                    params,
+                    &WorkerVoteScopeV1 {
+                        worker_configuration: scope.worker_configuration,
+                        duty: scope.duty,
+                        binding: scope.binding,
+                        worker_key: scope.worker_key,
+                        admitted_daa: scope.admitted_daa,
+                        tip: scope.tip,
+                        import_epoch: scope.import_epoch,
+                    },
+                )
+            },
+        )
     }
-    pub(super) fn reserve_miner_send(&self,root:&Path,payload:&[u8],now:u64)->io::Result<bool>{
-        let policy=self.policy.as_ref().ok_or_else(||invalid("Original accounting retry lacks authority"))?;
-        if policy.terms.version!=3||payload.len()as u64>policy.terms.wire_bytes(){return Err(invalid("Original accounting retry changes purpose or bound"));}
-        Ok(action_journal::reserve_worker_send(root,payload,now)?==action_journal::SendPermit::Ready)
+    pub(super) fn reserve_miner_send(&self, root: &Path, payload: &[u8], now: u64) -> io::Result<bool> {
+        let policy = self.policy.as_ref().ok_or_else(|| invalid("Original accounting retry lacks authority"))?;
+        if policy.terms.version != 3 || payload.len() as u64 > policy.terms.wire_bytes() {
+            return Err(invalid("Original accounting retry changes purpose or bound"));
+        }
+        Ok(action_journal::reserve_worker_send(root, payload, now)? == action_journal::SendPermit::Ready)
     }
     pub(super) fn reserve_minimal_send(&self, root: &Path, payload: &[u8], now: u64) -> io::Result<bool> {
         let policy = self.policy.as_ref().ok_or_else(|| invalid("minimal retry lacks signed authority"))?;

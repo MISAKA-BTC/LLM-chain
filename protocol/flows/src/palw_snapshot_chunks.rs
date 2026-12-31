@@ -207,11 +207,9 @@ impl SnapshotSpill {
         let session = SnapshotSession::with_budget(budget)?;
         // Reserve the disk before the file exists (after reclaiming obsolete temp/log data), so two
         // sessions never count the same free bytes. A refusal is local capacity, not a peer fault.
-        let storage = kaspa_utils::storage_budget::reserve_global_after_reclaim(
-            kaspa_utils::storage_budget::StorageCategory::IbdSpill,
-            0,
-        )
-        .map_err(|refusal| io::Error::new(io::ErrorKind::WouldBlock, refusal.to_string()))?;
+        let storage =
+            kaspa_utils::storage_budget::reserve_global_after_reclaim(kaspa_utils::storage_budget::StorageCategory::IbdSpill, 0)
+                .map_err(|refusal| io::Error::new(io::ErrorKind::WouldBlock, refusal.to_string()))?;
         // Under a storage budget the spill lives in the managed root's temp dir (counted, reclaimed);
         // otherwise in the OS temp dir as before.
         let path =
@@ -898,10 +896,12 @@ impl SnapshotReceiver {
         {
             return Err(invalid("invalid snapshot chunk identity/order/size/hash").into());
         }
-        if self.next == 0 && let Some(storage) = self.spill.storage.as_mut() {
-            storage.ensure(total).map_err(|refusal| {
-                NativeSnapshotDecodeErrorV1::LocalStorage(io::Error::new(io::ErrorKind::WouldBlock, refusal))
-            })?;
+        if self.next == 0
+            && let Some(storage) = self.spill.storage.as_mut()
+        {
+            storage
+                .ensure(total)
+                .map_err(|refusal| NativeSnapshotDecodeErrorV1::LocalStorage(io::Error::new(io::ErrorKind::WouldBlock, refusal)))?;
         }
         self.spill.file.seek(SeekFrom::Start(self.received)).map_err(NativeSnapshotDecodeErrorV1::LocalStorage)?;
         self.spill.file.write_all(bytes).map_err(NativeSnapshotDecodeErrorV1::LocalStorage)?;
@@ -1312,10 +1312,7 @@ mod tests {
             let total = size as u64;
             let mut receiver = SnapshotReceiver::new(spill, point, root, total, 1).unwrap();
             let bytes = vec![1; size];
-            assert!(matches!(
-                receiver.accept(point, root, total, 1, 0, h(3), &bytes),
-                Err(NativeSnapshotDecodeErrorV1::Encoding(_))
-            ));
+            assert!(matches!(receiver.accept(point, root, total, 1, 0, h(3), &bytes), Err(NativeSnapshotDecodeErrorV1::Encoding(_))));
             assert_eq!(budget.snapshot().reserved[category.index()], 0);
             let result = receiver.accept(point, root, total, 1, 0, chunk_hash(point, root, total, 1, 0, &bytes), &bytes);
             if size > 1024 {

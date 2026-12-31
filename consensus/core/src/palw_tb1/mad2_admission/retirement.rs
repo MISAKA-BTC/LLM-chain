@@ -1,9 +1,6 @@
 //! Dedicated MODEL_RETIRE vote for the isolated BMR1 case. Authorization
 //! identifies an execution cut; only the settlement owner can apply its debits.
-use super::super::{
-    mad2_authority::AdmissionAuthorityReceipt,
-    mad2_quorum::Witness,
-};
+use super::super::{mad2_authority::AdmissionAuthorityReceipt, mad2_quorum::Witness};
 use crate::{
     Hash64,
     palw_bmr1::{ReceiptScope, RetirementLotScope, ReviewCollateral},
@@ -46,8 +43,7 @@ impl Record {
     /// Real currency debited by this cut. The signed receipt budget was
     /// unissued and POSITION inventory is denominated in atoms.
     pub fn burned_misaka_sompi(&self) -> Option<u128> {
-        self.ballot.market.real_cash.checked_add(self.ballot.lots.registrant_sompi)?
-            .checked_add(self.ballot.lots.mining_sompi)
+        self.ballot.market.real_cash.checked_add(self.ballot.lots.registrant_sompi)?.checked_add(self.ballot.lots.mining_sompi)
     }
 }
 
@@ -123,7 +119,9 @@ pub struct AuthorizedRetirement {
 }
 
 impl AuthorizedRetirement {
-    pub fn marker(&self) -> [u8; 64] { self.marker }
+    pub fn marker(&self) -> [u8; 64] {
+        self.marker
+    }
 }
 
 pub fn verify_selected_certificate(
@@ -149,8 +147,8 @@ pub fn verify_selected_certificate(
     // The vote binds collateral at the parent. A transaction in this block
     // cannot spend that same funding outpoint and still authorize its burn.
     let model = state.bmr1_opening_assets(candidate.case_id)?.review.terms.model;
-    if candidate.model != model || txs.iter().flat_map(|tx| &tx.inputs)
-        .any(|input| state.bmr1_review_targets_funding(model, input.previous_outpoint))
+    if candidate.model != model
+        || txs.iter().flat_map(|tx| &tx.inputs).any(|input| state.bmr1_review_targets_funding(model, input.previous_outpoint))
     {
         return None;
     }
@@ -163,8 +161,12 @@ pub fn verify_selected_certificate(
     let authority = review.opening.authority;
     if params.public_model_profile_at(daa).is_some() {
         let (_, _, _, until) = state.mad2_generation(authority.block)?;
-        if daa >= until || candidate.deadline > until { return None; }
-    } else if state.mad2_admission_authority()? != authority { return None; }
+        if daa >= until || candidate.deadline > until {
+            return None;
+        }
+    } else if state.mad2_admission_authority()? != authority {
+        return None;
+    }
     let expected = Ballot::from_review(params.genesis.hash, &review)?;
     let marker = expected.verify(txs, network, authority, daa)?;
     Some(AuthorizedRetirement { ballot: expected, marker, witness: super::carrier(txs, TAG)?.to_vec(), _verified: () })

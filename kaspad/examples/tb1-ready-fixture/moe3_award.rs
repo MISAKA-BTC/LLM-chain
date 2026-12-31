@@ -43,7 +43,12 @@ pub(super) fn observe(
     Ok(())
 }
 
-pub(super) fn market(state: &PalwChainStateV2, params: &Params, committed: Hash64, args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+pub(super) fn market(
+    state: &PalwChainStateV2,
+    params: &Params,
+    committed: Hash64,
+    args: &[String],
+) -> Result<(), Box<dyn std::error::Error>> {
     use kaspa_consensus_core::{palw_state_v2::PalwBondKeyV2, tx::TransactionOutpoint};
     let [model, tx, index] = args else { return Err("expected MODEL MINER_BOND_TX INDEX".into()) };
     let model = model.parse::<Hash64>()?;
@@ -52,7 +57,8 @@ pub(super) fn market(state: &PalwChainStateV2, params: &Params, committed: Hash6
     let daa = state.last_point().ok_or("missing market point")?.daa_score;
     // No creator payout exists from which to infer a burn-only Buy move index.
     // Compare the bounded market queue at both commitments instead.
-    let pending = state.pending_payouts_iter()
+    let pending = state
+        .pending_payouts_iter()
         .filter(|(key, _)| key.as_bytes()[0] == kaspa_consensus_core::palw_state_v2::PALW_STATE_V2_MODEL_PAYOUT_KEY_PREFIX)
         .map(|(key, row)| (key.to_string(), (row.payload, row.amount)))
         .collect::<std::collections::BTreeMap<_, _>>();
@@ -72,7 +78,10 @@ pub(super) fn market(state: &PalwChainStateV2, params: &Params, committed: Hash6
 
 /// Read the post-award market, miner bond and trading wallet from one public commitment.
 pub(super) fn public_position(
-    state: &PalwChainStateV2, params: &Params, committed: Hash64, args: &[String],
+    state: &PalwChainStateV2,
+    params: &Params,
+    committed: Hash64,
+    args: &[String],
 ) -> Result<(), Box<dyn std::error::Error>> {
     use kaspa_consensus_core::palw_model_market_v1::moe3::trade::Creator;
     let [header_root, claim, attempt_hex, payer, evidence @ ..] = args else {
@@ -88,7 +97,9 @@ pub(super) fn public_position(
     let point = state.last_point().ok_or("missing public state point")?;
     let award = state.moe3_terminal_award(claim, &attempt).ok_or("missing terminal award or its one-use records")?;
     award.check_conservation()?;
-    if award.miner_atoms == 0 { return Err("award did not distribute miner POSITION".into()); }
+    if award.miner_atoms == 0 {
+        return Err("award did not distribute miner POSITION".into());
+    }
     let market = state.moe3_market(award.model).ok_or("missing rewarded model market")?;
     market.effective_reserve().map_err(|_| "inconsistent market reserves or supply")?;
     let creator = match state.moe3_creator(award.model, point.daa_score, params.palw_current_protocol_cut()) {
@@ -100,12 +111,18 @@ pub(super) fn public_position(
         use kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardSource;
         use kaspa_consensus_core::palw_state_v2::moe3_award::source_script;
         let block = super::paid_qf1::accepted_body(award_file.as_ref(), 64 << 20)?;
-        if block.hash() != award.block { return Err("funding block differs from terminal award".into()); }
+        if block.hash() != award.block {
+            return Err("funding block differs from terminal award".into());
+        }
         let reference = Moe2AwardSource::from_transactions(block.transactions.iter()).map_err(|error| error.reason())?.reference;
         let funding = state.moe3_issued_funding(claim).ok_or("missing issued award funding")?;
         let (consumer, horizon) = state.moe3_consumed_slot(award.reservation)?.ok_or("missing consumed EXEC reservation")?;
-        if consumer != claim || reference.claim != claim || reference.attempt != attempt || funding.attempt != attempt
-            || reference.reservation != award.reservation {
+        if consumer != claim
+            || reference.claim != claim
+            || reference.attempt != attempt
+            || funding.attempt != attempt
+            || reference.reservation != award.reservation
+        {
             return Err("award funding differs from the consumed claim or slot".into());
         }
         let v2 = params.moe3_market_burn_active(funding.source_daa);
@@ -115,13 +132,19 @@ pub(super) fn public_position(
         let script = source_script(params.genesis.hash, reference, v2);
         let cb = block.transactions.first().filter(|tx| tx.is_coinbase()).ok_or("award lacks coinbase")?;
         let output = cb.outputs.get(funding.outpoint.index as usize).ok_or("award funding index absent")?;
-        if cb.id() != funding.outpoint.transaction_id || output.script_public_key != script
-            || output.value != funding.output_value || output.value < award.coinbase {
+        if cb.id() != funding.outpoint.transaction_id
+            || output.script_public_key != script
+            || output.value != funding.output_value
+            || output.value < award.coinbase
+        {
             return Err("award coinbase output differs from issued funding".into());
         }
-        println!("{}", json!({"block":block.hash(), "claim":claim,"attempt":attempt_hex,"reservation":award.reservation,
+        println!(
+            "{}",
+            json!({"block":block.hash(), "claim":claim,"attempt":attempt_hex,"reservation":award.reservation,
             "close":reference.close,"slot":reference.slot,"txid":cb.id(),"index":funding.outpoint.index,
-            "sourceDaa":funding.source_daa,"outputSompi":output.value,"subsidySompi":award.coinbase,"liabilityUntilDaa":horizon}));
+            "sourceDaa":funding.source_daa,"outputSompi":output.value,"subsidySompi":award.coinbase,"liabilityUntilDaa":horizon})
+        );
         return Ok(());
     }
     let order_evidence = match evidence {
@@ -135,13 +158,20 @@ pub(super) fn public_position(
                 return Err("order uses another subnetwork".into());
             }
             let order: Order = borsh::from_slice(tx.payload.strip_prefix(TAG).ok_or("missing MOE3 order")?)?;
-            if order.genesis != params.genesis.hash || order.model != award.model || order.bond != Some(award.miner)
-                || state.bond(&award.miner).is_none_or(|bond| bond.payout_payload != payer) {
+            if order.genesis != params.genesis.hash
+                || order.model != award.model
+                || order.bond != Some(award.miner)
+                || state.bond(&award.miner).is_none_or(|bond| bond.payout_payload != payer)
+            {
                 return Err("order differs from the rewarded model, bond or payout".into());
             }
-            let legs = match (side.as_str(),order.side) {
+            let legs = match (side.as_str(), order.side) {
                 ("buy", Side::Buy { gross, min_atoms, sink_index }) => {
-                    if tx.outputs.get(sink_index as usize).is_none_or(|out| out.value != gross || out.script_public_key != order.sink(payer)) {
+                    if tx
+                        .outputs
+                        .get(sink_index as usize)
+                        .is_none_or(|out| out.value != gross || out.script_public_key != order.sink(payer))
+                    {
                         return Err("order cash sink mismatch".into());
                     }
                     json!({"grossSompi":gross, "minAtoms":min_atoms.to_string()})
@@ -170,8 +200,13 @@ pub(super) fn public_position(
             for path in funding_files {
                 resolve(&super::paid_qf1::accepted_body(path.as_ref(), 64 << 20)?)?;
             }
-            let missing: Vec<_> = inputs.iter().filter(|(_, value)| value.is_none()).map(|((id, index), _)| json!({"transactionId":id, "index":index})).collect();
-            let output_total = tx.outputs.iter().try_fold(0u64, |sum, out| sum.checked_add(out.value)).ok_or("order output overflow")?;
+            let missing: Vec<_> = inputs
+                .iter()
+                .filter(|(_, value)| value.is_none())
+                .map(|((id, index), _)| json!({"transactionId":id, "index":index}))
+                .collect();
+            let output_total =
+                tx.outputs.iter().try_fold(0u64, |sum, out| sum.checked_add(out.value)).ok_or("order output overflow")?;
             let fee = order_network_fee(inputs.values().copied(), output_total)?;
             Some(json!({"txid":id,"sourceBlock":block.hash(),"side":side,"terms":legs,"deadline":order.deadline,
                 "networkFeeSompi":fee.map(|v| v.to_string()), "unresolvedFeeInputs":missing,
@@ -179,20 +214,23 @@ pub(super) fn public_position(
         }
         _ => return Err("order evidence requires block, transaction ID and side".into()),
     };
-    println!("{}", json!({
-        "order":order_evidence,"reservation":award.reservation,"awardSource":award.source,"marketTerminal":award.market_terminal,
-        "coinbaseSompi":award.coinbase,"purchaseSompi":award.purchase,"lpCashSompi":award.lp_cash,
-        "panelSompi":award.panel,"bftSompi":award.bft,"bftPaid":award.bft_paid,"bftAuthority":award.bft_authority,"lpAtoms":award.lp_atoms.to_string(),
-        "committedRoot":committed,"genesis":params.genesis.hash,"block":point.block,"daa":point.daa_score,
-        "claim":claim,"attempt":attempt_hex,"awardBlock":award.block,"work":award.work,"model":award.model,
-        "grossAtoms":award.gross_atoms.to_string(),"rewardAtoms":award.miner_atoms.to_string(),"minerBondTx":award.miner.0.transaction_id,"minerBondIndex":award.miner.0.index,
-        "bondPayout":state.bond(&award.miner).map(|b| b.payout_payload),
-        "bondAtoms":state.moe3_position_atoms(award.model, award.miner).to_string(),
-        "payer":payer,"walletAtoms":state.moe3_wallet_atoms(award.model,payer).to_string(),"creator":creator,
-        "realCash":market.real_cash.to_string(),"virtualCash":market.virtual_cash.to_string(),"seedFloor":market.seed_floor.to_string(),
-        "inventory":market.inventory.to_string(),"holders":market.holders.to_string(),"retired":market.retired.to_string(),
-        "issued":market.issued.to_string()
-    }));
+    println!(
+        "{}",
+        json!({
+            "order":order_evidence,"reservation":award.reservation,"awardSource":award.source,"marketTerminal":award.market_terminal,
+            "coinbaseSompi":award.coinbase,"purchaseSompi":award.purchase,"lpCashSompi":award.lp_cash,
+            "panelSompi":award.panel,"bftSompi":award.bft,"bftPaid":award.bft_paid,"bftAuthority":award.bft_authority,"lpAtoms":award.lp_atoms.to_string(),
+            "committedRoot":committed,"genesis":params.genesis.hash,"block":point.block,"daa":point.daa_score,
+            "claim":claim,"attempt":attempt_hex,"awardBlock":award.block,"work":award.work,"model":award.model,
+            "grossAtoms":award.gross_atoms.to_string(),"rewardAtoms":award.miner_atoms.to_string(),"minerBondTx":award.miner.0.transaction_id,"minerBondIndex":award.miner.0.index,
+            "bondPayout":state.bond(&award.miner).map(|b| b.payout_payload),
+            "bondAtoms":state.moe3_position_atoms(award.model, award.miner).to_string(),
+            "payer":payer,"walletAtoms":state.moe3_wallet_atoms(award.model,payer).to_string(),"creator":creator,
+            "realCash":market.real_cash.to_string(),"virtualCash":market.virtual_cash.to_string(),"seedFloor":market.seed_floor.to_string(),
+            "inventory":market.inventory.to_string(),"holders":market.holders.to_string(),"retired":market.retired.to_string(),
+            "issued":market.issued.to_string()
+        })
+    );
     Ok(())
 }
 
@@ -241,7 +279,9 @@ pub(super) fn source_request(args: &[String]) -> Result<(), Box<dyn std::error::
         _ => (fields, false),
     };
     let [claim, attempt, close, slot, reservation] = fields else {
-        return Err("expected CONFIG [--profile PROFILE] CLAIM ATTEMPT CLOSE SLOT RESERVATION [--source-daa DAA] [--parent HASH]".into());
+        return Err(
+            "expected CONFIG [--profile PROFILE] CLAIM ATTEMPT CLOSE SLOT RESERVATION [--source-daa DAA] [--parent HASH]".into()
+        );
     };
     let mut attempt_id = [0; 32];
     if attempt.len() != 64 {
@@ -260,8 +300,11 @@ pub(super) fn source_request(args: &[String]) -> Result<(), Box<dyn std::error::
     if let Some(parent) = parent {
         println!("{}", json!({"parent":parent,"extraData":extra}));
     } else {
-        println!("{}", json!({"genesis":genesis,"extraData":extra,
-            "expectedMinerScript":faster_hex::hex_string(source_script(genesis, reference, expiry_burn).script())}));
+        println!(
+            "{}",
+            json!({"genesis":genesis,"extraData":extra,
+            "expectedMinerScript":faster_hex::hex_string(source_script(genesis, reference, expiry_burn).script())})
+        );
     }
     Ok(())
 }
@@ -339,7 +382,12 @@ pub(super) fn funding(args: &[String]) -> Result<(), Box<dyn std::error::Error>>
     Ok(())
 }
 
-pub(super) fn service(state: &PalwChainStateV2, params: &Params, committed: Hash64, args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+pub(super) fn service(
+    state: &PalwChainStateV2,
+    params: &Params,
+    committed: Hash64,
+    args: &[String],
+) -> Result<(), Box<dyn std::error::Error>> {
     use kaspa_consensus_core::{
         palw_state_v2::PalwBondKeyV2,
         palw_tb1::{mad2_admission::service::PERIOD_DAA, panel_payee},
@@ -374,9 +422,7 @@ pub(super) fn service(state: &PalwChainStateV2, params: &Params, committed: Hash
     let plan = state.read_bmr1_service_plan(policy, period).map_err(|e| format!("invalid BFT service ledger: {e:?}"))?;
     let bft_paid = plan.is_some();
     let bft_rows = match plan {
-        Some((owner, plan)) if owner == authority && plan.period == period && !plan.payees.is_empty() => {
-            plan.payments(bft).collect()
-        }
+        Some((owner, plan)) if owner == authority && plan.period == period && !plan.payees.is_empty() => plan.payments(bft).collect(),
         Some(_) => return Err("source BFT plan differs from award".into()),
         None => Vec::new(),
     };
@@ -402,16 +448,23 @@ pub(super) fn queue(state: &PalwChainStateV2, committed: Hash64, payees: &[Strin
         rest => (None, rest),
     };
     let scheduled: Vec<_> = state.pending_payouts_iter().take(PALW_V2_MAX_PAYOUTS_PER_BLOCK).collect();
-    let batch: Vec<_> = scheduled.iter().map(|(_, payout)| {
-        kaspa_consensus_core::tx::TransactionOutput::new(payout.amount,
-            kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(&payout.payload.as_bytes()))
-    }).collect();
+    let batch: Vec<_> = scheduled
+        .iter()
+        .map(|(_, payout)| {
+            kaspa_consensus_core::tx::TransactionOutput::new(
+                payout.amount,
+                kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(&payout.payload.as_bytes()),
+            )
+        })
+        .collect();
     let mut rows = Vec::new();
     for payee in payees {
         let payload = payee.parse::<Hash64>()?;
         let key = palw_panel_payout_key_v1(&payload);
         if let Some(row) = state.pending_payout(&key) {
-            if row.payload != payload { return Err("payout queue key does not match recipient".into()); }
+            if row.payload != payload {
+                return Err("payout queue key does not match recipient".into());
+            }
             let rank = scheduled.iter().position(|(k, _)| **k == key);
             let mut entry = json!({"payload":payload,"amount":row.amount,"scheduled":rank.is_some()});
             if let (Some(block), Some(rank)) = (&body, rank) {
@@ -428,9 +481,15 @@ pub(super) fn queue(state: &PalwChainStateV2, committed: Hash64, payees: &[Strin
 
 /// Read the native sale-net row and optionally open its scheduled coinbase output.
 pub(super) fn sell_payout(
-    state: &PalwChainStateV2, params: &Params, committed: Hash64, args: &[String],
+    state: &PalwChainStateV2,
+    params: &Params,
+    committed: Hash64,
+    args: &[String],
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use kaspa_consensus_core::palw_state_v2::{PALW_V2_MAX_PAYOUTS_PER_BLOCK, moe3_order::{order_creator_keys, sell_payout_key}};
+    use kaspa_consensus_core::palw_state_v2::{
+        PALW_V2_MAX_PAYOUTS_PER_BLOCK,
+        moe3_order::{order_creator_keys, sell_payout_key},
+    };
     let [model, txid, daa, index, body @ ..] = args else {
         return Err("expected MODEL ORDER_TX ACCEPTING_DAA MOVE_INDEX [PAYMENT_BLOCK_JSON]".into());
     };
@@ -448,7 +507,9 @@ pub(super) fn sell_payout(
             }
         });
         let found = matches.next().ok_or("no matching order payout in first 1024 move indices; supply the exact order move index")?;
-        if matches.next().is_some() { return Err("ambiguous native order payout rows".into()); }
+        if matches.next().is_some() {
+            return Err("ambiguous native order payout rows".into());
+        }
         found
     } else {
         index.parse()?
@@ -475,11 +536,16 @@ pub(super) fn sell_payout(
             let block = super::paid_qf1::accepted_body(file.as_ref(), 64 << 20)?;
             let coinbase = block.transactions.first().filter(|tx| tx.is_coinbase()).ok_or("missing native coinbase")?;
             let script = kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(&row.payload.as_bytes());
-            let batch: Vec<_> = state.pending_payouts_iter().take(PALW_V2_MAX_PAYOUTS_PER_BLOCK).map(|(_, payout)| {
-                kaspa_consensus_core::tx::TransactionOutput::new(
-                    payout.amount, kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(&payout.payload.as_bytes()),
-                )
-            }).collect();
+            let batch: Vec<_> = state
+                .pending_payouts_iter()
+                .take(PALW_V2_MAX_PAYOUTS_PER_BLOCK)
+                .map(|(_, payout)| {
+                    kaspa_consensus_core::tx::TransactionOutput::new(
+                        payout.amount,
+                        kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(&payout.payload.as_bytes()),
+                    )
+                })
+                .collect();
             let vout = scheduled_vout(&coinbase.outputs, &batch, rank.ok_or("sale outside scheduled batch")?)?;
             Some(json!({"block":block.hash(),"txid":coinbase.id(),"index":vout,"script":script,"amount":row.amount}))
         }
@@ -494,17 +560,25 @@ pub(super) fn sell_payout(
     };
     let fee_terms = state.model_line_or_founding(&model).map(|line| {
         let owner = line.owner.and_then(|bond| state.bond(&bond)).map(|bond| bond.payout_payload);
-        let contributor = state.model_version(&model, line.current).and_then(|v| v.adopted_from)
+        let contributor = state
+            .model_version(&model, line.current)
+            .and_then(|v| v.adopted_from)
             .and_then(|id| state.model_proposals_of(&model).into_iter().find(|(key, _)| **key == id).map(|(_, p)| p.by))
-            .and_then(|key| state.bond(&key)).map(|bond| bond.payout_payload);
+            .and_then(|key| state.bond(&key))
+            .map(|bond| bond.payout_payload);
         let phi = if bundle.state.improve_active_at(daa) && state.improvement_governed_at(&model, daa) {
             state.improvement_policy(&model).map_or(0, |policy| policy.phi_permille)
-        } else { 0 };
+        } else {
+            0
+        };
         json!({"owner":owner,"contributor":contributor,"contributorPermille":line.contributor_permille_of_leg,"poolPermille":phi})
     });
     let pool_in = state.improvement_pool(&model).map_or(0, |pool| pool.phi_in);
-    println!("{}", json!({"committedRoot":committed,"creatorFees":{"terms":fee_terms,"poolPhiIn":pool_in.to_string(),"owner":creator_rows[0],"contributor":creator_rows[1]},"key":key,"moveIndex":index,"scheduled":scheduled,
-        "row":row.map(|p| json!({"payload":p.payload,"amount":p.amount})),"output":output}));
+    println!(
+        "{}",
+        json!({"committedRoot":committed,"creatorFees":{"terms":fee_terms,"poolPhiIn":pool_in.to_string(),"owner":creator_rows[0],"contributor":creator_rows[1]},"key":key,"moveIndex":index,"scheduled":scheduled,
+        "row":row.map(|p| json!({"payload":p.payload,"amount":p.amount})),"output":output})
+    );
     Ok(())
 }
 

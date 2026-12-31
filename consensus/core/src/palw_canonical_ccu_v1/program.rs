@@ -256,28 +256,31 @@ pub struct CheckedTirMeterV1 {
 }
 /// Inventory beside the owner includes the actual unrolled occurrence graph,
 /// liveness stack, classified blocks and retained affine output arrays.
-fn meter_workspace(p:&TirProgramV1)->Result<u64,crate::palw_native_resource_v1::NativeCoverageV1>{
-    use crate::palw_native_resource_v1::{TirNativeRequestsV1,NativeCoverageV1};
-    let mut q=TirNativeRequestsV1::new();
+fn meter_workspace(p: &TirProgramV1) -> Result<u64, crate::palw_native_resource_v1::NativeCoverageV1> {
+    use crate::palw_native_resource_v1::{NativeCoverageV1, TirNativeRequestsV1};
+    let mut q = TirNativeRequestsV1::new();
     q.add_v1(crate::palw_tir_work_v1::palw_tir_work_native_workspace_v1(p)?)?;
-    let occurrences=(p.schedule.layers.len() as u64).checked_add(2)
-        .ok_or_else(||NativeCoverageV1::overflow::<CheckedTirMeterV1>("CCU occurrences"))?;
-    q.vec_v1::<(u8,Option<u16>)>(occurrences)?;
+    let occurrences = (p.schedule.layers.len() as u64)
+        .checked_add(2)
+        .ok_or_else(|| NativeCoverageV1::overflow::<CheckedTirMeterV1>("CCU occurrences"))?;
+    q.vec_v1::<(u8, Option<u16>)>(occurrences)?;
     q.vec_v1::<Vec<bool>>(occurrences)?;
     q.exact_v1::<Option<u32>>(occurrences)?;
-    q.exact_v1::<[Affine;9]>(occurrences)?;
+    q.exact_v1::<[Affine; 9]>(occurrences)?;
     q.vec_v1::<Vec<PalwTirWorkKindV1>>(p.blocks.len() as u64)?;
-    let mut logical_edges=0u64;
-    for b in std::iter::once(p.schedule.pre).chain(p.schedule.layers.iter().copied()).chain(std::iter::once(p.schedule.post)){
-        let block=&p.blocks[b as usize];
+    let mut logical_edges = 0u64;
+    for b in std::iter::once(p.schedule.pre).chain(p.schedule.layers.iter().copied()).chain(std::iter::once(p.schedule.post)) {
+        let block = &p.blocks[b as usize];
         q.exact_v1::<bool>(block.nodes.len() as u64)?;
         for n in &block.nodes {
-            logical_edges=logical_edges.checked_add(n.inputs.len() as u64)
-                .ok_or_else(||NativeCoverageV1::overflow::<CheckedTirMeterV1>("CCU liveness edges"))?;
+            logical_edges = logical_edges
+                .checked_add(n.inputs.len() as u64)
+                .ok_or_else(|| NativeCoverageV1::overflow::<CheckedTirMeterV1>("CCU liveness edges"))?;
         }
     }
-    q.vec_v1::<(usize,usize)>(logical_edges.checked_add(1)
-        .ok_or_else(||NativeCoverageV1::overflow::<CheckedTirMeterV1>("CCU liveness root"))?)?;
+    q.vec_v1::<(usize, usize)>(
+        logical_edges.checked_add(1).ok_or_else(|| NativeCoverageV1::overflow::<CheckedTirMeterV1>("CCU liveness root"))?,
+    )?;
     Ok(q.bytes_v1())
 }
 impl CheckedTirMeterV1 {
@@ -287,12 +290,12 @@ impl CheckedTirMeterV1 {
             return Err(unsupported("CCU program exceeds common byte capacity"));
         }
         use crate::palw_native_resource_v1::{NativeRetainedV1, reserve_native_pending_requests_v1, standalone_tir_program_shape_v1};
-        let shape=standalone_tir_program_shape_v1(bytes)?;
-        let program_owner=reserve_native_pending_requests_v1(shape.program_requests_v1()).map_err(io::Error::other)?;
-        let parsed=TirProgramV1::decode_canonical(bytes).map_err(|_|invalid("CCU requires canonical validated TIR"))?;
-        let program=NativeRetainedV1::from_owner_reserved_v1(parsed,program_owner);
-        let workspace=reserve_native_pending_requests_v1(meter_workspace(&program).map_err(io::Error::other)?)
-            .map_err(io::Error::other)?;
+        let shape = standalone_tir_program_shape_v1(bytes)?;
+        let program_owner = reserve_native_pending_requests_v1(shape.program_requests_v1()).map_err(io::Error::other)?;
+        let parsed = TirProgramV1::decode_canonical(bytes).map_err(|_| invalid("CCU requires canonical validated TIR"))?;
+        let program = NativeRetainedV1::from_owner_reserved_v1(parsed, program_owner);
+        let workspace =
+            reserve_native_pending_requests_v1(meter_workspace(&program).map_err(io::Error::other)?).map_err(io::Error::other)?;
         if program.prim_set_id != policy.primitive_set.as_bytes() {
             return Err(unsupported("CCU primitive set is not the adopted set"));
         }
@@ -317,8 +320,10 @@ impl CheckedTirMeterV1 {
             costs.push(sum);
             windows.push(info.blocks[b].window);
         }
-        if let Some(lease)=&workspace {lease.materialized_v1();}
-        Ok(Self { program, _workspace:workspace, policy, occurrences, live, windows, costs })
+        if let Some(lease) = &workspace {
+            lease.materialized_v1();
+        }
+        Ok(Self { program, _workspace: workspace, policy, occurrences, live, windows, costs })
     }
     pub fn work(&self, geometry: CanonicalJobGeometryV1) -> io::Result<CanonicalWorkVectorV1> {
         let end = geometry.positions()?;

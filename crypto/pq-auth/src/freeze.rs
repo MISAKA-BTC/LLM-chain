@@ -15,9 +15,7 @@ pub struct FreezeContext<'a> {
 }
 
 pub fn valid_roster(keys: &[[u8; slh::PK_LEN]]) -> bool {
-    (4..=64).contains(&keys.len())
-        && (keys.len() - 1) % 3 == 0
-        && keys.iter().collect::<BTreeSet<_>>().len() == keys.len()
+    (4..=64).contains(&keys.len()) && (keys.len() - 1) % 3 == 0 && keys.iter().collect::<BTreeSet<_>>().len() == keys.len()
 }
 
 impl FreezeContext<'_> {
@@ -73,9 +71,7 @@ mod tests {
         use fips205::traits::{KeyGen, SerDes, Signer};
         use rand_core::SeedableRng;
 
-        let seats = [1u8, 2, 3, 4].map(|seat| {
-            slh::KG::keygen_from_seed(&[seat; 32], &[seat + 4; 32], &[seat + 8; 32])
-        });
+        let seats = [1u8, 2, 3, 4].map(|seat| slh::KG::keygen_from_seed(&[seat; 32], &[seat + 4; 32], &[seat + 8; 32]));
         let keys = seats.each_ref().map(|(key, _)| key.clone().into_bytes());
         let authority = FreezeContext {
             network: Hash64::from_u64_word(11),
@@ -85,9 +81,8 @@ mod tests {
         };
         let message = authority.message(21).unwrap();
         let mut rng = rand_chacha::ChaCha20Rng::from_seed([19; 32]);
-        let signatures = [0usize, 1, 3].map(|seat| {
-            seats[seat].1.try_sign_with_rng(&mut rng, message.as_byte_slice(), DOMAIN, false).unwrap()
-        });
+        let signatures =
+            [0usize, 1, 3].map(|seat| seats[seat].1.try_sign_with_rng(&mut rng, message.as_byte_slice(), DOMAIN, false).unwrap());
         let votes = [(0, signatures[0].as_slice()), (1, signatures[1].as_slice()), (3, signatures[2].as_slice())];
         assert!(authority.authorizes_mldsa_freeze(20, 21, &votes));
         assert!(!authority.authorizes_mldsa_freeze(21, 21, &votes));

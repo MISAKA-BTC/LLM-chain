@@ -574,7 +574,9 @@ impl PalwChainStateV2 {
         fence_daa: u64,
         base_class_id: &Hash64,
     ) -> Option<crate::palw_model_market_v1::PalwModelMarketV1> {
-        if self.moe3_legacy_market_migrated(*line_id) { return None; }
+        if self.moe3_legacy_market_migrated(*line_id) {
+            return None;
+        }
         let row = self.model_markets.get(line_id);
         if let Some(market) = row
             && market.is_open()
@@ -2182,7 +2184,9 @@ impl PalwChainStateV2 {
     ) -> Result<u128, PalwStateV2Error> {
         let legacy = self.palw_slashable_available_v1(bond, now_daa, settled_anchor_depth, window_court);
         let held = crate::palw_native_budget_binding_v1::native_budget_held_for_bond_v1(self, bond, now_daa)?;
-        Ok(legacy.saturating_sub(held).saturating_sub(super::bmr1::qf1::balance(self, *bond)?.into())
+        Ok(legacy
+            .saturating_sub(held)
+            .saturating_sub(super::bmr1::qf1::balance(self, *bond)?.into())
             .saturating_sub(super::gc2_panel_v2::balance(self, *bond)?.into()))
     }
 
@@ -4495,8 +4499,11 @@ impl PalwChainStateV2 {
         let mut registry: BTreeMap<PalwBondKeyV2, u128> = BTreeMap::new();
         {
             for (model, record) in &self.classes {
-                let price = u128::from(super::bmr1::qf1::registrant_amount(self, *model)?.unwrap_or(params.registration_exposure_sompi()));
-                if price == 0 { continue; }
+                let price =
+                    u128::from(super::bmr1::qf1::registrant_amount(self, *model)?.unwrap_or(params.registration_exposure_sompi()));
+                if price == 0 {
+                    continue;
+                }
                 let live = matches!(record.status, PalwClassStatusV2::Active | PalwClassStatusV2::Registered { .. });
                 if let (true, Some(bond)) = (live, record.registrant_bond) {
                     *registry.entry(bond).or_insert(0) += price;

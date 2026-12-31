@@ -678,7 +678,9 @@ impl StorageBudget {
     /// Run every reclaimer once; the bytes they report freed.
     pub fn run_reclaimers(&self, mode: ReclaimMode) -> u64 {
         let initial = self.snapshot();
-        if !initial.usage_known || initial.physical_free.is_none() { return 0; }
+        if !initial.usage_known || initial.physical_free.is_none() {
+            return 0;
+        }
         let reclaimers = self.reclaimers.lock().clone();
         let mut reported = 0u64;
         let mut headroom = initial.headroom;
@@ -686,7 +688,9 @@ impl StorageBudget {
             let request = match mode {
                 ReclaimMode::UnderPressure { need } => {
                     let remaining = need.saturating_sub(headroom.saturating_sub(initial.headroom));
-                    if remaining == 0 { break; }
+                    if remaining == 0 {
+                        break;
+                    }
                     ReclaimMode::UnderPressure { need: remaining }
                 }
                 ReclaimMode::Obsolete => ReclaimMode::Obsolete,
@@ -700,7 +704,9 @@ impl StorageBudget {
                     // while leaving the limiting volume headroom unchanged.
                     self.refresh_measurement();
                     let snapshot = self.snapshot();
-                    if !snapshot.usage_known || snapshot.physical_free.is_none() { break; }
+                    if !snapshot.usage_known || snapshot.physical_free.is_none() {
+                        break;
+                    }
                     headroom = snapshot.headroom;
                 }
             }

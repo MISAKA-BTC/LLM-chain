@@ -19,10 +19,16 @@ fn on_material_branch(native: &dyn ConsensusApi, block: Hash64, tip: Hash64) -> 
     })
 }
 
-fn original_material_terms(native: &dyn ConsensusApi, tip: Hash64, claim: Hash64, block: Hash64) -> io::Result<(Moe2AwardReference, u64)> {
+fn original_material_terms(
+    native: &dyn ConsensusApi,
+    tip: Hash64,
+    claim: Hash64,
+    block: Hash64,
+) -> io::Result<(Moe2AwardReference, u64)> {
     match material_reference::available_body(native, block)? {
         Some(block) => {
-            let reference = Moe2AwardReference::from_transactions(block.transactions.iter()).map_err(|error| invalid(error.reason()))?;
+            let reference =
+                Moe2AwardReference::from_transactions(block.transactions.iter()).map_err(|error| invalid(error.reason()))?;
             Ok((reference, decode_published_qf1_original(&block)?.0.counts[3]))
         }
         None => material_reference::retained_terms(native, tip, claim, block),
@@ -31,14 +37,21 @@ fn original_material_terms(native: &dyn ConsensusApi, tip: Hash64, claim: Hash64
 
 /// Prepare a shared request from a discovered claim ID. No selected-seat credential is required.
 pub fn public_end_material_request(
-    native: &dyn ConsensusApi, tip: Hash64, claim: Hash64, record: kaspa_consensus_core::palw_tb1::panel_material::PublicEndRecord,
+    native: &dyn ConsensusApi,
+    tip: Hash64,
+    claim: Hash64,
+    record: kaspa_consensus_core::palw_tb1::panel_material::PublicEndRecord,
 ) -> io::Result<Option<[Vec<u8>; 2]>> {
     let epoch = crate::tb1_exposure::stable_import_epoch(native)?;
     let Some(block) = native.palw_qf1_public_end_original(tip, claim, record)? else { return Ok(None) };
-    if !on_material_branch(native, block, tip)? { return Err(io::ErrorKind::WouldBlock.into()); }
+    if !on_material_branch(native, block, tip)? {
+        return Err(io::ErrorKind::WouldBlock.into());
+    }
     let (reference, count) = original_material_terms(native, tip, claim, block)?;
     let index = count.checked_sub(record as u64).ok_or_else(|| invalid("public End position outside trace"))?;
-    if reference.claim != claim { return Err(invalid("public End request belongs to another claim")); }
+    if reference.claim != claim {
+        return Err(invalid("public End request belongs to another claim"));
+    }
     if native.get_sink() != tip || crate::tb1_exposure::stable_import_epoch(native)? != epoch {
         return Err(io::ErrorKind::WouldBlock.into());
     }
@@ -131,13 +144,20 @@ pub fn end_material_reply<D: AsRef<[u8]>>(
 /// Assemble the existing Court tile format from two separately paid public
 /// responses. The two paths are read against one selected Original.
 pub fn public_history_tile(
-    native: &dyn ConsensusApi, tip: Hash64, claim: Hash64, descriptor: Hash64, position: u32, tile: u32,
+    native: &dyn ConsensusApi,
+    tip: Hash64,
+    claim: Hash64,
+    descriptor: Hash64,
+    position: u32,
+    tile: u32,
 ) -> io::Result<Option<Vec<u8>>> {
     let epoch = crate::tb1_exposure::stable_import_epoch(native)?;
     let Some(block) = native.palw_qf1_original_block(tip, claim)? else { return Ok(None) };
     let block = material_reference::available_body(native, block)?.ok_or(io::ErrorKind::WouldBlock)?;
     let reference = Moe2AwardReference::from_transactions(block.transactions.iter()).map_err(|e| invalid(e.reason()))?;
-    if reference.claim != claim { return Err(invalid("incorrect selected Original")); }
+    if reference.claim != claim {
+        return Err(invalid("incorrect selected Original"));
+    }
     let (body, _) = decode_published_qf1_original(&block)?;
     let wire = read_history_tile(native, tip, claim, descriptor, &reference.attempt, &body, position, tile)?;
     super::check_audit_view(native, tip, epoch)?;
@@ -148,29 +168,51 @@ pub fn public_history_tile(
 /// this tip and checks its import epoch after assembling the entire result.
 #[cfg(unix)]
 pub(super) fn audit_history_tile(
-    native: &dyn ConsensusApi, tip: Hash64, claim: Hash64,
-    work: &kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::HistoryWork, position: u32, tile: u32, directory: Option<&std::path::Path>,
+    native: &dyn ConsensusApi,
+    tip: Hash64,
+    claim: Hash64,
+    work: &kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::HistoryWork,
+    position: u32,
+    tile: u32,
+    directory: Option<&std::path::Path>,
 ) -> io::Result<Option<Vec<u8>>> {
     let body = LocalOriginalBody { counts: work.counts, roots: work.roots, ticket: work.ticket };
-    assemble_history_tile(work.descriptor, &work.attempt, &body, position, tile,
-        |query, parent| super::registered_audit::acquire_with_parent(native, tip, claim, work, directory, query, parent))
+    assemble_history_tile(work.descriptor, &work.attempt, &body, position, tile, |query, parent| {
+        super::registered_audit::acquire_with_parent(native, tip, claim, work, directory, query, parent)
+    })
 }
 
 fn read_history_tile(
-    native: &dyn ConsensusApi, tip: Hash64, claim: Hash64, descriptor: Hash64, attempt: &[u8; 32],
-    body: &LocalOriginalBody, position: u32, tile: u32,
+    native: &dyn ConsensusApi,
+    tip: Hash64,
+    claim: Hash64,
+    descriptor: Hash64,
+    attempt: &[u8; 32],
+    body: &LocalOriginalBody,
+    position: u32,
+    tile: u32,
 ) -> io::Result<Option<Vec<u8>>> {
     assemble_history_tile(descriptor, attempt, body, position, tile, |query, _| native.palw_qf1_public_opening(tip, claim, query))
 }
 
-fn assemble_history_tile(descriptor: Hash64, attempt: &[u8; 32], body: &LocalOriginalBody, position: u32, tile: u32,
-    mut read: impl FnMut(kaspa_consensus_core::palw_tb1::panel_material::PublicOpening, Option<&[u8]>) -> io::Result<Option<(Vec<u8>, Vec<[u8; 64]>)>>)
-    -> io::Result<Option<Vec<u8>>> {
-    use kaspa_consensus_core::{palw_qf1::{TreeKind, hex64_tiles::authenticate_ticket_tile}, palw_tb1::panel_material::PublicOpening};
+fn assemble_history_tile(
+    descriptor: Hash64,
+    attempt: &[u8; 32],
+    body: &LocalOriginalBody,
+    position: u32,
+    tile: u32,
+    mut read: impl FnMut(
+        kaspa_consensus_core::palw_tb1::panel_material::PublicOpening,
+        Option<&[u8]>,
+    ) -> io::Result<Option<(Vec<u8>, Vec<[u8; 64]>)>>,
+) -> io::Result<Option<Vec<u8>>> {
+    use kaspa_consensus_core::{
+        palw_qf1::{TreeKind, hex64_tiles::authenticate_ticket_tile},
+        palw_tb1::panel_material::PublicOpening,
+    };
     let outer = PublicOpening { tree: TreeKind::Trace, index: u64::from(position), tile: None };
     let Some((record, path)) = read(outer, None)? else { return Ok(None) };
-    let Some((bytes, siblings)) = read(PublicOpening { tile: Some(tile), ..outer }, Some(&record))?
-        else { return Ok(None) };
+    let Some((bytes, siblings)) = read(PublicOpening { tile: Some(tile), ..outer }, Some(&record))? else { return Ok(None) };
     if !matches!(record.len(), 78 | 86) || record[0] != 1 || record[1..5] != position.to_le_bytes() {
         return Err(invalid("invalid ticket position framing"));
     }
@@ -182,10 +224,14 @@ fn assemble_history_tile(descriptor: Hash64, attempt: &[u8; 32], body: &LocalOri
     }
     wire.extend(count.to_le_bytes());
     wire.extend(&record[13..]);
-    for sibling in path { wire.extend(sibling); }
+    for sibling in path {
+        wire.extend(sibling);
+    }
     wire.extend(u16::try_from(bytes.len()).map_err(|_| invalid("tile length overflow"))?.to_le_bytes());
     wire.extend(bytes);
-    for sibling in siblings { wire.extend(sibling); }
+    for sibling in siblings {
+        wire.extend(sibling);
+    }
     authenticate_ticket_tile(&descriptor.as_bytes(), attempt, &body.ticket, position, tile, &wire)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     Ok(Some(wire))
@@ -193,7 +239,9 @@ fn assemble_history_tile(descriptor: Hash64, attempt: &[u8; 32], body: &LocalOri
 
 /// Any holder may supply the indexed record and its ordered Merkle siblings.
 pub fn public_opening_reply(
-    native: &dyn ConsensusApi, tip: Hash64, original: Hash64,
+    native: &dyn ConsensusApi,
+    tip: Hash64,
+    original: Hash64,
     opening: kaspa_consensus_core::palw_tb1::panel_material::PublicOpening,
     load: impl FnOnce() -> io::Result<Vec<u8>>,
 ) -> io::Result<Option<(Vec<u8>, Moe2AwardReference)>> {
@@ -215,7 +263,11 @@ pub fn public_opening_reply(
 /// Serve any requested TRACE leaf from a locally retained generation.
 #[cfg(any(feature = "qf1-archive", feature = "private-tb1-tir"))]
 pub fn archive_material_reply(
-    native: &dyn ConsensusApi, tip: Hash64, original: Hash64, actor: Hash64, generation: &std::path::Path,
+    native: &dyn ConsensusApi,
+    tip: Hash64,
+    original: Hash64,
+    actor: Hash64,
+    generation: &std::path::Path,
 ) -> io::Result<Option<(Vec<u8>, Moe2AwardReference)>> {
     use kaspa_consensus_core::palw_tb1::panel_material::encode_material_reply;
     use misaka_palw_tir_exec::node::qf1::RetainedTrace;
@@ -229,7 +281,10 @@ pub fn archive_material_reply(
 }
 
 fn material_reply(
-    native: &dyn ConsensusApi, tip: Hash64, original: Hash64, actor: Hash64,
+    native: &dyn ConsensusApi,
+    tip: Hash64,
+    original: Hash64,
+    actor: Hash64,
     prepare: impl FnOnce(&kaspa_consensus_core::palw_tb1::panel_material::PanelMaterialCase) -> io::Result<Option<Vec<u8>>>,
 ) -> io::Result<Option<(Vec<u8>, Moe2AwardReference)>> {
     let epoch = crate::tb1_exposure::stable_import_epoch(native)?;
@@ -308,7 +363,11 @@ fn recover_pair_inputs(
         for tx in block.transactions.iter() {
             let ([input], [output]) = (tx.inputs.as_slice(), tx.outputs.as_slice()) else { continue };
             let Some(i) = points.iter().position(|p| *p == input.previous_outpoint) else { continue };
-            if found[i].is_some() || tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE || tx.payload != packets[i] || !tx.id_is_current() {
+            if found[i].is_some()
+                || tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE
+                || tx.payload != packets[i]
+                || !tx.id_is_current()
+            {
                 return Ok(None);
             }
             let change = TransactionOutpoint::new(tx.id(), 0);
@@ -348,8 +407,12 @@ impl LocalOriginalBody {
     pub fn publication_payload(&self, signature: &MLDSA87Signature) -> Vec<u8> {
         let mut body = [0; QF1_ORIGINAL_BODY_BYTES];
         borsh::BorshSerialize::serialize(self, &mut body.as_mut_slice()).expect("fixed-size QF1 Original body");
-        Qf1OriginalCarrier { gc2: None, body: &body, signature: signature.as_slice().try_into().expect("fixed-size ML-DSA-87 signature") }
-            .encode()
+        Qf1OriginalCarrier {
+            gc2: None,
+            body: &body,
+            signature: signature.as_slice().try_into().expect("fixed-size ML-DSA-87 signature"),
+        }
+        .encode()
     }
 }
 

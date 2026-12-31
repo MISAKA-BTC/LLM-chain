@@ -235,8 +235,12 @@ impl GlobalPermitBookV1 {
         Ok(entry)
     }
 
-    pub fn check_carrier_window(carrier: &UnifiedCarrierV1, slot_ms: u64, lifetime: u64, cap: &Cad1FlowVectorV1)
-        -> Result<(), UnifiedEligibilityErrorV1> {
+    pub fn check_carrier_window(
+        carrier: &UnifiedCarrierV1,
+        slot_ms: u64,
+        lifetime: u64,
+        cap: &Cad1FlowVectorV1,
+    ) -> Result<(), UnifiedEligibilityErrorV1> {
         if carrier.version != 1 {
             return Err(UnifiedEligibilityErrorV1::InvalidVersion(carrier.version));
         }
@@ -254,9 +258,7 @@ impl GlobalPermitBookV1 {
                 lifetime_slots: lifetime,
             });
         }
-        if carrier.payload_wire_bytes > cap.wire_bytes
-            || !carrier.payload_flow.fits_within(cap)
-        {
+        if carrier.payload_wire_bytes > cap.wire_bytes || !carrier.payload_flow.fits_within(cap) {
             return Err(UnifiedEligibilityErrorV1::CarrierFlowExceedsCap { header_id: carrier.header_id });
         }
         Ok(())
@@ -496,9 +498,8 @@ impl UnifiedConsensusEligibilityEngineV1 {
         }
 
         for credit in self.exec_credits.values_mut() {
-            if current_daa > credit.expiry_daa && matches!(credit.state,
-                ExecCreditLifecycleStateV1::Active | ExecCreditLifecycleStateV1::Reserved
-               )
+            if current_daa > credit.expiry_daa
+                && matches!(credit.state, ExecCreditLifecycleStateV1::Active | ExecCreditLifecycleStateV1::Reserved)
             {
                 credit.state = ExecCreditLifecycleStateV1::Expired;
             }
@@ -563,7 +564,8 @@ impl UnifiedConsensusEligibilityEngineV1 {
                     let res = (|| {
                         let credit =
                             self.exec_credits.get(credit_id).ok_or(UnifiedEligibilityErrorV1::ExecCreditNotFound(*credit_id))?.clone();
-                        let required = if *consume_final { ExecCreditLifecycleStateV1::Reserved } else { ExecCreditLifecycleStateV1::Active };
+                        let required =
+                            if *consume_final { ExecCreditLifecycleStateV1::Reserved } else { ExecCreditLifecycleStateV1::Active };
                         if credit.state != required {
                             return Err(UnifiedEligibilityErrorV1::ExecCreditNotSpendable {
                                 credit_id: *credit_id,

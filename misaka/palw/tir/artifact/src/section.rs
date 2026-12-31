@@ -89,7 +89,8 @@ pub fn write_section_v1(
     }
     let hb = borsh::to_vec(&header).map_err(|e| PalwTirContainerError::Header(e.to_string()))?;
     let f = std::fs::File::create(path)?;
-    let mut w = DigestWriter { inner: std::io::BufWriter::with_capacity(SECTION_WRITE_BUFFER_BYTES, f), state: digest_state(), written: 0 };
+    let mut w =
+        DigestWriter { inner: std::io::BufWriter::with_capacity(SECTION_WRITE_BUFFER_BYTES, f), state: digest_state(), written: 0 };
     w.write_all(PALW_TIR_SECTION_MAGIC_V1)?;
     w.write_all(&PALW_TIR_SECTION_VERSION_V1.to_le_bytes())?;
     w.write_all(&(hb.len() as u32).to_le_bytes())?;

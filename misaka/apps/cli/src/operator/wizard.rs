@@ -1105,7 +1105,9 @@ impl<'a> Wizard<'a> {
 
     async fn step_key(&mut self, params: &kaspa_consensus_core::config::params::Params) -> Step {
         let external_key = procs::the_kaspad(&self.network, self.args.appdir.as_deref().or(self.file.advanced.appdir.as_deref()))
-            .ok().flatten().and_then(|(_, a)| a.key);
+            .ok()
+            .flatten()
+            .and_then(|(_, a)| a.key);
         if let Some(named) = self.args.key_file.clone().or_else(|| self.file.mining.key.clone()).or(external_key) {
             self.key_path = PathBuf::from(procs::expand_home(&named));
         }
@@ -1276,7 +1278,6 @@ impl<'a> Wizard<'a> {
                 let pid = self.own.as_ref().map(|o| o.pid).unwrap_or_default();
                 self.row(Severity::Ok, "node", format!("started kaspad for setup: pid {pid} · {}", host::tilde(&self.appdir)));
                 let after = match self.purpose {
-
                     other => format!("{} runs the node after that", other.start()),
                 };
                 self.ui.sub(&paint::dim(&format!(
@@ -1856,9 +1857,19 @@ impl<'a> Wizard<'a> {
             palw_drill_genesis_salt: self.ctx.palw_drill_genesis_salt.clone(),
             paid_devnet: self.ctx.paid_devnet.clone(),
         };
-        crate::wallet::send(&ctx, &self.key_source(), &address, crate::wallet::SendPayment::Amount(amount), false, true, false, None, None)
-            .await
-            .map_err(|e| Halt::Blocked(Finding::error("E-SETUP-SEND", exit::FUNDS, "The self-send was refused").current(e.msg)))?;
+        crate::wallet::send(
+            &ctx,
+            &self.key_source(),
+            &address,
+            crate::wallet::SendPayment::Amount(amount),
+            false,
+            true,
+            false,
+            None,
+            None,
+        )
+        .await
+        .map_err(|e| Halt::Blocked(Finding::error("E-SETUP-SEND", exit::FUNDS, "The self-send was refused").current(e.msg)))?;
         let deadline = Instant::now() + Duration::from_secs(600);
         while Instant::now() < deadline {
             tokio::select! {

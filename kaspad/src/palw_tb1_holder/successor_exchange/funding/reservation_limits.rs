@@ -59,8 +59,15 @@ impl Policy {
     // A quote only. No action, source pin, child mandate or change receipt is
     // created before election. Actual signing must repeat all native checks.
     pub(in crate::palw_tb1_holder) fn standby_key_quote(
-        &self, root: &Path, native: &dyn ConsensusApi, config: &Config, tip: Hash64, epoch: u64,
-        worker: Hash64, payer: &ml_dsa_87::MLDSA87VerificationKey, cap: u64,
+        &self,
+        root: &Path,
+        native: &dyn ConsensusApi,
+        config: &Config,
+        tip: Hash64,
+        epoch: u64,
+        worker: Hash64,
+        payer: &ml_dsa_87::MLDSA87VerificationKey,
+        cap: u64,
         spent: &impl Fn(TransactionOutpoint) -> bool,
     ) -> io::Result<u64> {
         use kaspa_consensus_core::palw_tb1::common_keys;
@@ -82,25 +89,39 @@ impl Policy {
         let terms = &grant.terms;
         let locked = native.palw_locked_bond_outpoints_checked_v3().map_err(io::Error::other)?;
         for point in sources {
-            if spent(point) || locked.contains(&point)
-                || native.palw_bond_payout_payload_v2(kaspa_consensus_core::palw_state_v2::PalwBondKeyV2(point)).is_some() {
+            if spent(point)
+                || locked.contains(&point)
+                || native.palw_bond_payout_payload_v2(kaspa_consensus_core::palw_state_v2::PalwBondKeyV2(point)).is_some()
+            {
                 continue;
             }
             let Some(entry) = native.get_virtual_utxo_entry(point) else { continue };
-            if entry.is_coinbase || kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_payload(&entry.script_public_key)
-                != Some(self.terms.payer) || exposure.admit(FeeUse::Successor, entry.amount, terms.maximum_pending_actions,
-                    terms.maximum_pending_input_sompi, terms.protected_input_sompi).is_err() {
+            if entry.is_coinbase
+                || kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_payload(&entry.script_public_key) != Some(self.terms.payer)
+                || exposure
+                    .admit(
+                        FeeUse::Successor,
+                        entry.amount,
+                        terms.maximum_pending_actions,
+                        terms.maximum_pending_input_sompi,
+                        terms.protected_input_sompi,
+                    )
+                    .is_err()
+            {
                 continue;
             }
             let cost = PacketCost::single(&packet, cap.min(self.terms.maximum_fee_per_action_sompi));
             if !cost.affordable(config, point, &entry, self.terms.maximum_reserved_input_sompi.saturating_sub(self.reserved_input))? {
                 continue;
             }
-            let prepared = kaspa_pq_validator_core::palw_carrier::prepare_holder_carrier(
-                config, payer, point, &entry, packet.clone(), cap).map_err(io::Error::other)?;
-            let quote = reservation(Hash64::default(), &[], &[(point, entry)], SourceClass::SpendableNative,
-                &prepared, tip, epoch, daa)?;
-            if self.check_new(&quote).is_ok() { return Ok(quote.fee_sompi); }
+            let prepared =
+                kaspa_pq_validator_core::palw_carrier::prepare_holder_carrier(config, payer, point, &entry, packet.clone(), cap)
+                    .map_err(io::Error::other)?;
+            let quote =
+                reservation(Hash64::default(), &[], &[(point, entry)], SourceClass::SpendableNative, &prepared, tip, epoch, daa)?;
+            if self.check_new(&quote).is_ok() {
+                return Ok(quote.fee_sompi);
+            }
         }
         Err(io::Error::new(io::ErrorKind::WouldBlock, "no independent successor input within the current fee and reservation limits"))
     }
@@ -129,15 +150,20 @@ impl Policy {
             return Err(invalid("SigningStateUncertain: TB1 source pin beyond the reservation tail"));
         }
         let Some((action, point, amount)) = self.pending_pin(root)? else { return Ok(()) };
-        if next >= self.terms.maximum_actions as usize || action == Hash64::default() || amount == 0
-            || self.has_reservation(action) || self.reservations.values().any(|row| row.sources.contains(&point))
+        if next >= self.terms.maximum_actions as usize
+            || action == Hash64::default()
+            || amount == 0
+            || self.has_reservation(action)
+            || self.reservations.values().any(|row| row.sources.contains(&point))
             || (!self.terms.authorized_sources.contains(&point) && !self.change.contains(point))
         {
             return Err(invalid("SigningStateUncertain: pending TB1 source differs from its original scope"));
         }
         for name in [
-            format!("funded-action-{action}.intent"), format!("funded-action-{action}.signed"),
-            format!("resident-duty-key-funded-{action}.borsh"), format!("resident-role-funded-{action}.borsh"),
+            format!("funded-action-{action}.intent"),
+            format!("funded-action-{action}.signed"),
+            format!("resident-duty-key-funded-{action}.borsh"),
+            format!("resident-role-funded-{action}.borsh"),
         ] {
             match root.join(name).symlink_metadata() {
                 Ok(_) => return Err(invalid("SigningStateUncertain: TB1 payer record lost its reservation")),
@@ -183,7 +209,11 @@ impl Policy {
     // continuation limits before that choice too, or one oversized input
     // can hide a smaller usable one on every pass. A retry stays pinned.
     pub(in crate::palw_tb1_holder) fn available_role_sources(
-        &self, root: &Path, native: &dyn ConsensusApi, action: Hash64, purpose: FeeUse,
+        &self,
+        root: &Path,
+        native: &dyn ConsensusApi,
+        action: Hash64,
+        purpose: FeeUse,
     ) -> io::Result<Option<HashSet<TransactionOutpoint>>> {
         let Some(mut eligible) = self.role_sources(root, action, purpose)? else { return Ok(None) };
         if self.has_reservation(action) || eligible.is_empty() {
@@ -203,7 +233,9 @@ impl Policy {
             }
             true
         });
-        if eligible.is_empty() && let Some(reason) = blocked {
+        if eligible.is_empty()
+            && let Some(reason) = blocked
+        {
             return Err(reason);
         }
         Ok(Some(eligible))
@@ -212,11 +244,17 @@ impl Policy {
     fn check_role_room(&self, exposure: &Exposure, purpose: FeeUse, amount: u64) -> io::Result<()> {
         let terms = &self.continuation.as_ref().ok_or_else(|| invalid("missing TB1 continuation"))?.terms;
         exposure.admit(
-            purpose, amount, terms.maximum_pending_actions, terms.maximum_pending_input_sompi, terms.protected_input_sompi,
+            purpose,
+            amount,
+            terms.maximum_pending_actions,
+            terms.maximum_pending_input_sompi,
+            terms.protected_input_sompi,
         )?;
         if purpose != FeeUse::Successor
             && (self.reservations.len() + 1 >= self.terms.maximum_actions as usize
-                || self.reserved_input.checked_add(amount)
+                || self
+                    .reserved_input
+                    .checked_add(amount)
                     .is_none_or(|v| v > self.terms.maximum_reserved_input_sompi.saturating_sub(terms.protected_input_sompi)))
         {
             return Err(invalid("FundingAuthorityExhausted: TB1 successor lifetime capacity protected"));

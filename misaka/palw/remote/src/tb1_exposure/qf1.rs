@@ -10,12 +10,29 @@ use std::io;
 pub enum Qf1Use<'a> {
     LocalInference(&'a Qf1Prompt),
     /// A fresh owner-signed trial against the isolated paid genesis and a registered common YES.
-    PrivatePaid { prompt: &'a Qf1Prompt, accepted: Hash64 },
+    PrivatePaid {
+        prompt: &'a Qf1Prompt,
+        accepted: Hash64,
+    },
     /// The descriptor is opened against the registered artifact and tokenizer before signing.
-    RegisteredHex64 { deferred_award: Option<kaspa_consensus_core::palw_tb1::exec_registration::DeferredAwardTerms>, post_final: Option<kaspa_consensus_core::palw_tb1::exec_registration::PostFinalTerms>, split_filing_policy: Option<kaspa_consensus_core::palw_tb1::winner_capacity::SplitFilingPolicy>, local_evidence_policy: Option<kaspa_consensus_core::palw_tb1::winner_capacity::LocalEvidencePolicy>, court_policy: Option<kaspa_consensus_core::palw_tb1::winner_clock::Policy>, ticket_qualified_panel: bool, decoder: &'a qf1::decoder_spec::RegisteredDecoder, frame: &'a [u8], accepted: Hash64, source_digest: Hash64 },
+    RegisteredHex64 {
+        deferred_award: Option<kaspa_consensus_core::palw_tb1::exec_registration::DeferredAwardTerms>,
+        post_final: Option<kaspa_consensus_core::palw_tb1::exec_registration::PostFinalTerms>,
+        split_filing_policy: Option<kaspa_consensus_core::palw_tb1::winner_capacity::SplitFilingPolicy>,
+        local_evidence_policy: Option<kaspa_consensus_core::palw_tb1::winner_capacity::LocalEvidencePolicy>,
+        court_policy: Option<kaspa_consensus_core::palw_tb1::winner_clock::Policy>,
+        ticket_qualified_panel: bool,
+        decoder: &'a qf1::decoder_spec::RegisteredDecoder,
+        frame: &'a [u8],
+        accepted: Hash64,
+        source_digest: Hash64,
+    },
     NewMining(&'a Qf1Prompt),
     /// Request a private close to record intent against a specific native vote.
-    PrivateBallotIntent { prompt: &'a Qf1Prompt, accepted: Hash64 },
+    PrivateBallotIntent {
+        prompt: &'a Qf1Prompt,
+        accepted: Hash64,
+    },
 }
 
 impl<'a> Qf1Use<'a> {
@@ -108,13 +125,21 @@ impl Qf1Prompt {
     }
 
     /// Check the immutable job before its native EXEC seed is available.
-    pub fn check_paid_job(&self, registration: &kaspa_consensus_core::palw_tb1::exec_registration::ExecRegistration<'_>) -> io::Result<()> {
-        use kaspa_consensus_core::{palw_prompt_ids_v1::prompt_token_ids_root_v1, palw_tb1::exec_registration::ExecRegistrationProfile};
+    pub fn check_paid_job(
+        &self,
+        registration: &kaspa_consensus_core::palw_tb1::exec_registration::ExecRegistration<'_>,
+    ) -> io::Result<()> {
+        use kaspa_consensus_core::{
+            palw_prompt_ids_v1::prompt_token_ids_root_v1, palw_tb1::exec_registration::ExecRegistrationProfile,
+        };
         let ExecRegistrationProfile::PrivatePaidQf1 { descriptor, source, .. } = registration.profile else {
             return Err(invalid("not a signed private paid trial"));
         };
-        if self.instance_descriptor != descriptor || source.as_bytes() != self.source_digest || self.tokenizer != registration.tokenizer
-            || self.job.len() != registration.job_tokens as usize || prompt_token_ids_root_v1(&self.job).ok() != Some(registration.job)
+        if self.instance_descriptor != descriptor
+            || source.as_bytes() != self.source_digest
+            || self.tokenizer != registration.tokenizer
+            || self.job.len() != registration.job_tokens as usize
+            || prompt_token_ids_root_v1(&self.job).ok() != Some(registration.job)
         {
             return Err(invalid("job, tokenizer or descriptor differs from the signed original"));
         }
@@ -124,7 +149,9 @@ impl Qf1Prompt {
 
     /// Rebuild the numerical input from the owner-signed job and the native EXEC seed.
     pub fn paid_frame(
-        &self, registration: &kaspa_consensus_core::palw_tb1::exec_registration::ExecRegistration<'_>, attempt: &[u8; 32],
+        &self,
+        registration: &kaspa_consensus_core::palw_tb1::exec_registration::ExecRegistration<'_>,
+        attempt: &[u8; 32],
     ) -> io::Result<Vec<u32>> {
         self.check_paid_job(registration)?;
         Ok(self.frame(attempt))

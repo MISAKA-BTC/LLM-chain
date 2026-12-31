@@ -3,9 +3,7 @@
 //! checked by the owning protocol after reading the signed fields.
 use crate::palw_model_market_v1::moe2::settlement::{Moe2ExecSlot, Moe2PreDrawQuote};
 use crate::{Hash64, palw_an1_input_binding_and_panel_court_v1::An1TargetThreshold257V1};
-use libcrux_ml_dsa::{
-    ml_dsa_87::{self, MLDSA87Signature, MLDSA87VerificationKey},
-};
+use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87Signature, MLDSA87VerificationKey};
 use sha3::{Digest, Sha3_512};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -31,7 +29,11 @@ impl DeferredAwardTerms {
 
     pub fn from_policy(policy_digest: Hash64, post_final: PostFinalTerms, quote_deadline: u64, economic_depth: u64) -> Option<Self> {
         let last_award_daa = post_final.notice_until(post_final.last_final_daa)?.min(quote_deadline);
-        if economic_depth == 0 || policy_digest == Hash64::default() || last_award_daa <= post_final.last_final_daa || last_award_daa == u64::MAX {
+        if economic_depth == 0
+            || policy_digest == Hash64::default()
+            || last_award_daa <= post_final.last_final_daa
+            || last_award_daa == u64::MAX
+        {
             return None;
         }
         Some(Self { policy_digest, last_award_daa, economic_depth })
@@ -61,15 +63,24 @@ pub struct DeferredAwardPolicy {
 
 impl DeferredAwardPolicy {
     pub fn signed_terms(
-        self, params: &crate::config::params::Params, close_daa: u64, clock: super::winner_clock::Policy,
-        post_final: PostFinalTerms, quote_deadline: u64, original_capacity_id: Option<Hash64>,
+        self,
+        params: &crate::config::params::Params,
+        close_daa: u64,
+        clock: super::winner_clock::Policy,
+        post_final: PostFinalTerms,
+        quote_deadline: u64,
+        original_capacity_id: Option<Hash64>,
     ) -> Result<DeferredAwardTerms, &'static str> {
-        if close_daa < self.from_daa { return Err("deferred award before activation"); }
+        if close_daa < self.from_daa {
+            return Err("deferred award before activation");
+        }
         let calendar = self.marker_calendar(params, clock)?;
         let local = params.palw_local_evidence_policy_at(close_daa).ok_or("missing shared Court evidence bounds")?;
         let split = params.palw_split_filing_policy_at(close_daa).ok_or("missing shared Court split bounds")?;
         let capacity = params.palw_winner_service_capacity_at(close_daa).ok_or("missing shared Court service capacity")?;
-        let schedule_policy = params.palw_tb1_stage_capacity_policy().filter(|policy| policy.original_window && Some(policy.id()) == original_capacity_id);
+        let schedule_policy = params
+            .palw_tb1_stage_capacity_policy()
+            .filter(|policy| policy.original_window && Some(policy.id()) == original_capacity_id);
         if schedule_policy.is_some() {
             super::winner_capacity::check_periodic_deadlines(clock, local, split, calendar.0, calendar.1)?;
             let stages = super::winner_capacity::PeriodicCourtStages::from_signed(clock, local, split, post_final)?;
@@ -81,8 +92,9 @@ impl DeferredAwardPolicy {
         let policy = borsh::to_vec(&(self.from_daa, self.economic_depth, calendar, clock, local, split, capacity))
             .map_err(|_| "invalid deferred award policy encoding")?;
         let hash = match schedule_policy {
-            Some(schedule) => Sha3_512::new().chain_update(b"MISAKA/PALW/deferred-award/policy/v2")
-                .chain_update(schedule.id().as_byte_slice()),
+            Some(schedule) => {
+                Sha3_512::new().chain_update(b"MISAKA/PALW/deferred-award/policy/v2").chain_update(schedule.id().as_byte_slice())
+            }
             None => Sha3_512::new().chain_update(b"MISAKA/PALW/deferred-award/policy/v1"),
         };
         let digest = hash.chain_update(params.genesis.hash.as_byte_slice()).chain_update(policy).finalize().into();
@@ -91,17 +103,23 @@ impl DeferredAwardPolicy {
     }
 
     pub fn marker_calendar(
-        self, params: &crate::config::params::Params, clock: super::winner_clock::Policy,
+        self,
+        params: &crate::config::params::Params,
+        clock: super::winner_clock::Policy,
     ) -> Result<(u8, u64), &'static str> {
         // The signed Court clock identifies the prospective calendar. A close
         // after the fence must not reinterpret an earlier opening's old clock.
         let profile = params.isolated_gc2_profile();
-        let prospective = profile.and_then(|p| p.capacity())
+        let prospective = profile
+            .and_then(|p| p.capacity())
             .filter(|capacity| clock == capacity.rules.court)
             .map(|capacity| (capacity.period, capacity.width))
-            .or_else(|| profile.and_then(|p| p.public_activation())
-                .filter(|a| a.adoption_v2.is_some() && clock == a.rules.court)
-                .map(|a| a.calendar()));
+            .or_else(|| {
+                profile
+                    .and_then(|p| p.public_activation())
+                    .filter(|a| a.adoption_v2.is_some() && clock == a.rules.court)
+                    .map(|a| a.calendar())
+            });
         let (period, width) = prospective.unwrap_or((self.court_marker_period, params.mergeset_size_limit_history().upper_bound()));
         check_marker_clock(params, clock, (period, width))?;
         Ok((period, width))
@@ -109,17 +127,24 @@ impl DeferredAwardPolicy {
 }
 
 pub(crate) fn check_marker_clock(
-    params: &crate::config::params::Params, clock: super::winner_clock::Policy, (period, width): (u8, u64),
+    params: &crate::config::params::Params,
+    clock: super::winner_clock::Policy,
+    (period, width): (u8, u64),
 ) -> Result<(), &'static str> {
-    if !(2..=16).contains(&period) { return Err("invalid shared Court marker period"); }
+    if !(2..=16).contains(&period) {
+        return Err("invalid shared Court marker period");
+    }
     // A selected-chain DAA step cannot exceed the ordinary merge-set bound.
     // Round lane members are excluded from both the bound and the DAA score.
-    if width != params.mergeset_size_limit_history().upper_bound() { return Err("Court marker width differs from native DAA bound"); }
-    let span = width.checked_mul(u64::from(period)).filter(|span| *span > 0)
-        .ok_or("Court marker cycle overflow")?;
+    if width != params.mergeset_size_limit_history().upper_bound() {
+        return Err("Court marker width differs from native DAA bound");
+    }
+    let span = width.checked_mul(u64::from(period)).filter(|span| *span > 0).ok_or("Court marker cycle overflow")?;
     let delay = params.palw_qf1_supplier_attribution.map_or(0, |terms| terms.inclusion_delay_daa);
     if clock.daa_per_service_unit < span.checked_add(delay).ok_or("Court marker inclusion margin overflow")?
-        || clock.inclusion < span || clock.filing < span || clock.notice < span
+        || clock.inclusion < span
+        || clock.filing < span
+        || clock.notice < span
     {
         return Err("signed Court stages cannot fit their shared marker windows");
     }
@@ -129,7 +154,9 @@ pub(crate) fn check_marker_clock(
 /// Validate the signed public Court grid at adoption, before a configuration
 /// with permanently unreachable filing/decision windows can be installed.
 pub(crate) fn check_public_court_calendar(
-    params: &crate::config::params::Params, clock: super::winner_clock::Policy, grid: (u8, u64),
+    params: &crate::config::params::Params,
+    clock: super::winner_clock::Policy,
+    grid: (u8, u64),
 ) -> Result<(), &'static str> {
     check_marker_clock(params, clock, grid)?;
     let local = params.palw_local_evidence_policy_at(clock.from_daa).ok_or("missing public Court evidence bounds")?;
@@ -152,12 +179,20 @@ pub struct PostFinalPolicy {
 
 impl PostFinalPolicy {
     pub fn terms(self, open: u64, clock: super::winner_clock::Policy, reward: u64) -> Result<PostFinalTerms, &'static str> {
-        if open < self.from_daa || reward == 0 || reward > self.max_reward_sompi || self.notice_width_daa == 0
-            || self.miner_liability_sompi == 0 || self.panel_liability_sompi == 0 {
+        if open < self.from_daa
+            || reward == 0
+            || reward > self.max_reward_sompi
+            || self.notice_width_daa == 0
+            || self.miner_liability_sompi == 0
+            || self.panel_liability_sompi == 0
+        {
             return Err("post-Final registration outside adopted funding or activation bounds");
         }
         // Even the earliest Original must reserve a full notice window for the latest Final.
-        let final_window = clock.notice.checked_sub(self.notice_width_daa).filter(|width| *width > 0)
+        let final_window = clock
+            .notice
+            .checked_sub(self.notice_width_daa)
+            .filter(|width| *width > 0)
             .ok_or("no funded interval for G14 before the post-Final notice window")?;
         Ok(PostFinalTerms {
             last_final_daa: open.checked_add(final_window).ok_or("post-Final deadline overflow")?,
@@ -181,7 +216,9 @@ impl PostFinalTerms {
     pub const WIRE_BYTES: usize = 4 * 8;
 
     pub fn notice_until(self, final_daa: u64) -> Option<u64> {
-        if final_daa > self.last_final_daa || self.notice_width_daa == 0 { return None; }
+        if final_daa > self.last_final_daa || self.notice_width_daa == 0 {
+            return None;
+        }
         final_daa.checked_add(self.notice_width_daa)
     }
 
@@ -191,11 +228,15 @@ impl PostFinalTerms {
     }
 
     pub fn fits(self, open: u64, end: u64, funded_until: u64, clock: super::winner_clock::Policy) -> bool {
-        if self.last_final_daa < open || self.last_final_daa >= end
-            || self.miner_liability_sompi == 0 || self.panel_liability_sompi == 0 { return false; }
+        if self.last_final_daa < open
+            || self.last_final_daa >= end
+            || self.miner_liability_sompi == 0
+            || self.panel_liability_sompi == 0
+        {
+            return false;
+        }
         // Reserve every promised service stage even for a notice filed on the last permitted DAA.
-        self.latest_adjudication_daa(clock)
-            .is_some_and(|hard| hard < u64::MAX && hard <= funded_until)
+        self.latest_adjudication_daa(clock).is_some_and(|hard| hard < u64::MAX && hard <= funded_until)
     }
 }
 
@@ -287,20 +328,32 @@ pub fn exec_target_threshold(target: &[u8; 33]) -> Option<An1TargetThreshold257V
 impl<'a> ExecRegistration<'a> {
     /// Registration cutoff applies only to paid mining; other profiles have their own admission rules.
     pub(super) fn accepts_mining_policy(
-        &self, winner_only: bool, post_final: Option<PostFinalPolicy>, expected_award: Option<DeferredAwardTerms>,
+        &self,
+        winner_only: bool,
+        post_final: Option<PostFinalPolicy>,
+        expected_award: Option<DeferredAwardTerms>,
     ) -> bool {
-        if self.deferred_award != expected_award { return false; }
+        if self.deferred_award != expected_award {
+            return false;
+        }
         match self.profile {
             ExecRegistrationProfile::PrivatePaidQf1 { .. } => !winner_only,
             ExecRegistrationProfile::RegisteredPaidHex64 { .. } => {
-                if self.ticket_qualified_panel != winner_only { return false; }
+                if self.ticket_qualified_panel != winner_only {
+                    return false;
+                }
                 match post_final {
                     None => self.post_final.is_none(),
-                    Some(policy) => winner_only && self.court_policy.zip(self.quote).is_some_and(|(clock, quote)| {
-                        policy.terms(self.open_daa, clock, quote.limits.max_reward).is_ok_and(|terms| self.post_final == Some(terms))
-                    }),
+                    Some(policy) => {
+                        winner_only
+                            && self.court_policy.zip(self.quote).is_some_and(|(clock, quote)| {
+                                policy
+                                    .terms(self.open_daa, clock, quote.limits.max_reward)
+                                    .is_ok_and(|terms| self.post_final == Some(terms))
+                            })
+                    }
                 }
-            },
+            }
             _ => true,
         }
     }
@@ -328,7 +381,8 @@ impl<'a> ExecRegistration<'a> {
         }
         if let Some((base, terms)) = crate::palw_gc2::registration::split_wrapper(bytes).map_err(|_| Encoding)? {
             let mut row = Self::decode(base, key)?;
-            if !matches!(row.profile, ExecRegistrationProfile::RegisteredPaidHex64 { descriptor, .. } if descriptor == terms.model_descriptor) {
+            if !matches!(row.profile, ExecRegistrationProfile::RegisteredPaidHex64 { descriptor, .. } if descriptor == terms.model_descriptor)
+            {
                 return Err(Terms);
             }
             row.gc2_terms = Some(terms);
@@ -352,7 +406,13 @@ impl<'a> ExecRegistration<'a> {
                 descriptor: Hash64::from_bytes(*take(&mut bytes)?),
                 source: Hash64::from_bytes(*take(&mut bytes)?),
             }
-        } else if let Some(rest) = bytes.strip_prefix(HEX64_PAID_CONTEXT_DOMAIN).or_else(|| bytes.strip_prefix(HEX64_TICKET_QUALIFIED_DOMAIN)).or_else(|| bytes.strip_prefix(HEX64_COURT_CONTEXT_DOMAIN)).or_else(|| bytes.strip_prefix(HEX64_POST_FINAL_DOMAIN)).or_else(|| bytes.strip_prefix(HEX64_DEFERRED_AWARD_DOMAIN)) {
+        } else if let Some(rest) = bytes
+            .strip_prefix(HEX64_PAID_CONTEXT_DOMAIN)
+            .or_else(|| bytes.strip_prefix(HEX64_TICKET_QUALIFIED_DOMAIN))
+            .or_else(|| bytes.strip_prefix(HEX64_COURT_CONTEXT_DOMAIN))
+            .or_else(|| bytes.strip_prefix(HEX64_POST_FINAL_DOMAIN))
+            .or_else(|| bytes.strip_prefix(HEX64_DEFERRED_AWARD_DOMAIN))
+        {
             bytes = rest;
             ExecRegistrationProfile::RegisteredPaidHex64 {
                 accepted: Hash64::from_bytes(*take(&mut bytes)?),
@@ -394,26 +454,47 @@ impl<'a> ExecRegistration<'a> {
         let open_daa = u64::from_be_bytes(*take(&mut bytes)?);
         let deadline_exclusive_daa = u64::from_be_bytes(*take(&mut bytes)?);
         let court_policy = if timed {
-            let terms = borsh::from_slice::<super::winner_clock::Policy>(take::<{super::winner_clock::POLICY_BYTES}>(&mut bytes)?).map_err(|_| Encoding)?;
-            if !terms.valid() { return Err(Terms); }
+            let terms = borsh::from_slice::<super::winner_clock::Policy>(take::<{ super::winner_clock::POLICY_BYTES }>(&mut bytes)?)
+                .map_err(|_| Encoding)?;
+            if !terms.valid() {
+                return Err(Terms);
+            }
             Some(terms)
-        } else { None };
+        } else {
+            None
+        };
         let local_evidence_policy = if timed && bytes.starts_with(LOCAL_EVIDENCE_TAG) {
             bytes = &bytes[LOCAL_EVIDENCE_TAG.len()..];
-            let policy = borsh::from_slice::<crate::palw_tb1::winner_capacity::LocalEvidencePolicy>(take::<24>(&mut bytes)?).map_err(|_| Encoding)?;
-            if !policy.valid() { return Err(Terms); }
+            let policy = borsh::from_slice::<crate::palw_tb1::winner_capacity::LocalEvidencePolicy>(take::<24>(&mut bytes)?)
+                .map_err(|_| Encoding)?;
+            if !policy.valid() {
+                return Err(Terms);
+            }
             Some(policy)
-        } else { None };
+        } else {
+            None
+        };
         let split_filing_policy = if local_evidence_policy.is_some() && bytes.starts_with(SPLIT_FILING_TAG) {
             bytes = &bytes[SPLIT_FILING_TAG.len()..];
-            let policy = borsh::from_slice::<crate::palw_tb1::winner_capacity::SplitFilingPolicy>(take::<{ crate::palw_tb1::winner_capacity::SplitFilingPolicy::WIRE_BYTES }>(&mut bytes)?).map_err(|_| Encoding)?;
-            if !policy.valid() { return Err(Terms); }
+            let policy = borsh::from_slice::<crate::palw_tb1::winner_capacity::SplitFilingPolicy>(take::<
+                { crate::palw_tb1::winner_capacity::SplitFilingPolicy::WIRE_BYTES },
+            >(&mut bytes)?)
+            .map_err(|_| Encoding)?;
+            if !policy.valid() {
+                return Err(Terms);
+            }
             Some(policy)
-        } else { None };
+        } else {
+            None
+        };
         let post_final = if post_final_domain {
-            if split_filing_policy.is_none() { return Err(Terms); }
-            Some(borsh::from_slice::<PostFinalTerms>(take::<{PostFinalTerms::WIRE_BYTES}>(&mut bytes)?).map_err(|_| Encoding)?)
-        } else { None };
+            if split_filing_policy.is_none() {
+                return Err(Terms);
+            }
+            Some(borsh::from_slice::<PostFinalTerms>(take::<{ PostFinalTerms::WIRE_BYTES }>(&mut bytes)?).map_err(|_| Encoding)?)
+        } else {
+            None
+        };
         let deferred_award = if deferred_award_domain {
             Some(DeferredAwardTerms {
                 policy_digest: Hash64::from_bytes(*take(&mut bytes)?),
@@ -467,8 +548,12 @@ impl<'a> ExecRegistration<'a> {
             {
                 return Err(Terms);
             }
-            ExecRegistrationProfile::Qf1BallotIntent { .. } | ExecRegistrationProfile::PrivatePaidQf1 { .. } if quote.is_none() => return Err(Terms),
-            ExecRegistrationProfile::Qf1Local { .. } | ExecRegistrationProfile::Qf1BallotIntent { .. } | ExecRegistrationProfile::PrivatePaidQf1 { .. }
+            ExecRegistrationProfile::Qf1BallotIntent { .. } | ExecRegistrationProfile::PrivatePaidQf1 { .. } if quote.is_none() => {
+                return Err(Terms);
+            }
+            ExecRegistrationProfile::Qf1Local { .. }
+            | ExecRegistrationProfile::Qf1BallotIntent { .. }
+            | ExecRegistrationProfile::PrivatePaidQf1 { .. }
                 if vocab != crate::palw_qf1::VOCAB
                     || max_positions != crate::palw_qf1::CONTEXT
                     || decode_tokens > crate::palw_qf1::MAX_NEW =>
@@ -540,18 +625,26 @@ pub fn registration_key(bytes: &[u8]) -> [u8; 64] {
 /// Beneficiary commitment for an opt-in, bonded private FOW1 Final. The
 /// owner signs this field inside the EXEC preimage before the beacon draw.
 pub fn bonded_beneficiary(bond: &crate::palw_state_v2::PalwBondKeyV2, payout: Hash64) -> Hash64 {
-    Hash64::from_bytes(Sha3_512::new()
-        .chain_update(b"MISAKA/private/FOW1/bonded-beneficiary/v1")
-        .chain_update(crate::palw_kernel_route_v1::palw_kernel_bond_id_v1(bond))
-        .chain_update(payout.as_bytes())
-        .finalize().into())
+    Hash64::from_bytes(
+        Sha3_512::new()
+            .chain_update(b"MISAKA/private/FOW1/bonded-beneficiary/v1")
+            .chain_update(crate::palw_kernel_route_v1::palw_kernel_bond_id_v1(bond))
+            .chain_update(payout.as_bytes())
+            .finalize()
+            .into(),
+    )
 }
 
 pub const PRODUCER_CONSENT_DOMAIN: &[u8] = b"MISAKA/private/FOW1/producer-consent/v1";
 
 pub fn producer_consent_message(chain: &[u8; 64], registration: &[u8; 64], slot: u64) -> [u8; 64] {
-    Sha3_512::new().chain_update(PRODUCER_CONSENT_DOMAIN).chain_update(chain)
-        .chain_update(registration).chain_update(slot.to_be_bytes()).finalize().into()
+    Sha3_512::new()
+        .chain_update(PRODUCER_CONSENT_DOMAIN)
+        .chain_update(chain)
+        .chain_update(registration)
+        .chain_update(slot.to_be_bytes())
+        .finalize()
+        .into()
 }
 
 pub(super) const PRODUCER_TAG: &[u8; 8] = b"FOW1PR01";
@@ -573,16 +666,18 @@ pub fn original_producer(
     beneficiary: Hash64,
     message: &[u8; 64],
 ) -> Result<Option<crate::palw_state_v2::PalwBondKeyV2>, &'static str> {
-    use borsh::BorshDeserialize;
     use crate::palw_state_v2::PalwBondKeyV2;
-    let mut found=None;
+    use borsh::BorshDeserialize;
+    let mut found = None;
     for tx in txs.iter().filter(|tx| tx.subnetwork_id == crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE) {
-        let payload=super::fast_court_consent::legacy_payload(&tx.payload)?;
-        if let Some(wire)=payload.strip_prefix(PRODUCER_TAG) {
-            if found.replace(wire).is_some() {return Err("duplicate FOW1 producer consent");}
+        let payload = super::fast_court_consent::legacy_payload(&tx.payload)?;
+        if let Some(wire) = payload.strip_prefix(PRODUCER_TAG) {
+            if found.replace(wire).is_some() {
+                return Err("duplicate FOW1 producer consent");
+            }
         }
     }
-    let Some(mut wire)=found else {return Ok(None)};
+    let Some(mut wire) = found else { return Ok(None) };
     let key = PalwBondKeyV2::deserialize(&mut wire).map_err(|_| "invalid FOW1 producer outpoint")?;
     let signature = MLDSA87Signature::new(wire.try_into().map_err(|_| "invalid FOW1 producer signature length")?);
     let bond = parent.bond(&key).ok_or("unknown FOW1 producer bond")?;
@@ -590,7 +685,8 @@ pub fn original_producer(
         return Err("FOW1 Original producer differs from registered beneficiary");
     }
     let public = MLDSA87VerificationKey::new(bond.pubkey.as_slice().try_into().map_err(|_| "invalid FOW1 producer key")?);
-    ml_dsa_87::portable::verify(&public, message, PRODUCER_CONSENT_DOMAIN, &signature).map_err(|_| "invalid FOW1 Original producer consent")?;
+    ml_dsa_87::portable::verify(&public, message, PRODUCER_CONSENT_DOMAIN, &signature)
+        .map_err(|_| "invalid FOW1 Original producer consent")?;
     Ok(Some(key))
 }
 
@@ -606,7 +702,8 @@ pub fn verify_quote_consent(
         return Err(ExecRegistrationError::FundingReference);
     }
     let funder = MLDSA87VerificationKey::new(registered_funder.try_into().map_err(|_| ExecRegistrationError::FunderKey)?);
-    ml_dsa_87::portable::verify(&funder, &expected, Moe2ExecSlot::CONSENT_DOMAIN, signature).map_err(|_| ExecRegistrationError::FunderSignature)
+    ml_dsa_87::portable::verify(&funder, &expected, Moe2ExecSlot::CONSENT_DOMAIN, signature)
+        .map_err(|_| ExecRegistrationError::FunderSignature)
 }
 
 /// Commit to the complete verified allocation sequence in numerical slot order.
@@ -687,7 +784,6 @@ impl ExecInputSetBinding {
         Ok(rows)
     }
 }
-
 
 #[cfg(all(test, feature = "private-integration-config"))]
 mod capacity_calendar_tests {

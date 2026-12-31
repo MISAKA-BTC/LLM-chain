@@ -472,8 +472,7 @@ pub fn palw_funded_original_pairing_payload_v1(tx: &Transaction, payload: &[u8])
     // only under TFO3 wire v3, never as a stripped TFO1/TFO2 fallback.
     let envelope = crate::palw_tir_funded_original_envelope_v1::decode_funded_original_carrier_v3(actual)?;
     let header = envelope.original_header_v2()?;
-    let public_source =
-        public.as_ref().map(|_| crate::palw_tir_public_source_v1::public_source_header_id_v1(&header)).transpose()?;
+    let public_source = public.as_ref().map(|_| crate::palw_tir_public_source_v1::public_source_header_id_v1(&header)).transpose()?;
     let claim = envelope.original_fp_v2()?.claim_id();
     if claim != envelope.funding.terms.claim {
         return Err("funding terms and literal original name different claims".into());

@@ -33,7 +33,8 @@ async fn tb1_default_proposal_origin_rejects_descendant_and_preserves_missing_hi
         .edit_consensus_params(|params| {
             params.palw_consensus_mode = PalwConsensusMode::ConsensusV2(bundle.clone());
             *params = params.clone().with_palw_v2_cadence();
-        }).build();
+        })
+        .build();
     let mut ctx = TestContext::new(TestConsensus::new(&config));
     for _ in 0..2 {
         ctx.build_block_template_row(0..1).validate_and_insert_row().await.assert_valid_utxo_tip();
@@ -53,7 +54,8 @@ async fn tb1_default_proposal_origin_rejects_descendant_and_preserves_missing_hi
     assert_eq!(wrong_branch.kind(), ErrorKind::InvalidInput);
     assert!(wrong_branch.to_string().contains("outside the selected ancestry"));
 
-    let missing = vp.tb1_verify_key_binding_at(&framed_proposal(Hash64::from_u64_word(9_999_001)), &state, network, daa).err().unwrap();
+    let missing =
+        vp.tb1_verify_key_binding_at(&framed_proposal(Hash64::from_u64_word(9_999_001)), &state, network, daa).err().unwrap();
     assert_ne!(missing.kind(), ErrorKind::InvalidInput, "unavailable ancestry must remain a native history fault");
 
     let mut truncated = framed_proposal(admission_parent);

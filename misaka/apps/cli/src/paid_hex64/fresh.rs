@@ -153,7 +153,11 @@ pub(super) fn prepare(
     candidate: FreshCandidate,
     request: ProposalRequest,
 ) -> Result<serde_json::Value, Error> {
-    if candidate.network != params.net.to_string() || request.deadline_exclusive == u64::MAX || request.deadline_exclusive <= daa || request.canonical_work.is_some() {
+    if candidate.network != params.net.to_string()
+        || request.deadline_exclusive == u64::MAX
+        || request.deadline_exclusive <= daa
+        || request.canonical_work.is_some()
+    {
         return Err("fresh TIR requires matching network, future deadline and separate registered CCU generation".into());
     }
     let point = state.last_point().ok_or("missing selected parent")?;

@@ -86,7 +86,7 @@ impl Cuts {
         if self.status() != Status::Pending || self.next_status(parent, blue, daa, false).ok()? != Status::TimingOnly {
             return None;
         }
-        let [a,b,c,d,e] = self.phases;
+        let [a, b, c, d, e] = self.phases;
         Some([a?, b?, c?, d?, e?])
     }
 
@@ -172,18 +172,20 @@ mod tests {
     #[test]
     fn actual_phases_do_not_use_blue_distance_and_end_at_ready() {
         let mut cuts = new(lane());
-        let expected = [None, None, Some((0,2)),Some((0,2)),Some((1,4)),Some((2,5)),Some((2,5)),Some((3,7)),None];
+        let expected = [None, None, Some((0, 2)), Some((0, 2)), Some((1, 4)), Some((2, 5)), Some((2, 5)), Some((3, 7)), None];
         for (edge, phase) in expected.into_iter().enumerate() {
-            if edge != 0 { prefix(&mut cuts, edge as u64, edge as u64); }
-            assert_eq!(cuts.publication(), phase.map(|(p,at)| (p,row(at),at-2)));
+            if edge != 0 {
+                prefix(&mut cuts, edge as u64, edge as u64);
+            }
+            assert_eq!(cuts.publication(), phase.map(|(p, at)| (p, row(at), at - 2)));
         }
         cuts.rewind(row(4)).unwrap();
-        assert_eq!(cuts.publication(), Some((1,row(4),2)));
+        assert_eq!(cuts.publication(), Some((1, row(4), 2)));
         let mut replacement = row(5);
         replacement.block = id(130);
         replacement.blue += 90;
-        cuts.advance(replacement,false).unwrap();
-        assert_eq!(cuts.publication(),Some((2,replacement,3)));
+        cuts.advance(replacement, false).unwrap();
+        assert_eq!(cuts.publication(), Some((2, replacement, 3)));
     }
 
     #[test]

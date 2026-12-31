@@ -465,17 +465,25 @@ pub fn palw_private_moe2_tb1_panel_genesis(
 
 /// Private material-supply trial. The isolated genesis binds the new rules to every Original.
 pub fn palw_private_qf1_public_material_genesis(
-    base: &crate::config::genesis::GenesisBlock, plan: Hash64, panel: Hash64,
+    base: &crate::config::genesis::GenesisBlock,
+    plan: Hash64,
+    panel: Hash64,
 ) -> Result<crate::config::genesis::GenesisBlock, &'static str> {
-    if panel == Hash64::default() { return Err("empty QF1 panel policy"); }
+    if panel == Hash64::default() {
+        return Err("empty QF1 panel policy");
+    }
     isolated_g14_genesis(base, plan, &[QF1_PUBLIC_MATERIAL_MARKER, panel.as_byte_slice()].concat())
 }
 
 /// Isolated material trial retaining the source of the first effective public refutation.
 pub fn palw_private_qf1_filing_source_genesis(
-    base: &crate::config::genesis::GenesisBlock, plan: Hash64, panel: Hash64,
+    base: &crate::config::genesis::GenesisBlock,
+    plan: Hash64,
+    panel: Hash64,
 ) -> Result<crate::config::genesis::GenesisBlock, &'static str> {
-    if panel == Hash64::default() { return Err("empty QF1 panel policy"); }
+    if panel == Hash64::default() {
+        return Err("empty QF1 panel policy");
+    }
     isolated_g14_genesis(base, plan, &[QF1_FILING_SOURCE_MARKER, panel.as_byte_slice()].concat())
 }
 
@@ -522,7 +530,9 @@ pub fn palw_private_mad2_generation_genesis(
 
 /// Test-only fee schedule and generation ledger, isolated from earlier histories.
 pub fn palw_private_mad2_burn_genesis(
-    base: &crate::config::genesis::GenesisBlock, plan: &crate::palw_tb1::bootstrap::Tb1BootstrapPlan, panel: Hash64,
+    base: &crate::config::genesis::GenesisBlock,
+    plan: &crate::palw_tb1::bootstrap::Tb1BootstrapPlan,
+    panel: Hash64,
 ) -> Result<crate::config::genesis::GenesisBlock, &'static str> {
     mad2_ledger_genesis(base, plan, panel, MAD2_BURN_MARKER)
 }
@@ -590,7 +600,9 @@ pub fn palw_private_fow1_public_final_genesis_for_ids(
 
 /// Isolated local real-model payment rehearsal. Never selected by a public preset.
 pub fn palw_private_paid_qf1_genesis_for_ids(
-    base: &crate::config::genesis::GenesisBlock, plan: Hash64, panel: Hash64,
+    base: &crate::config::genesis::GenesisBlock,
+    plan: Hash64,
+    panel: Hash64,
 ) -> Result<crate::config::genesis::GenesisBlock, &'static str> {
     if panel == Hash64::default() {
         return Err("empty private panel policy");
@@ -600,7 +612,9 @@ pub fn palw_private_paid_qf1_genesis_for_ids(
 
 /// Fixed short-window private rehearsal. The distinct genesis separates all TB1 and paid signatures.
 pub fn palw_private_paid_qf1_fast_genesis_for_ids(
-    base: &crate::config::genesis::GenesisBlock, plan: Hash64, panel: Hash64,
+    base: &crate::config::genesis::GenesisBlock,
+    plan: Hash64,
+    panel: Hash64,
 ) -> Result<crate::config::genesis::GenesisBlock, &'static str> {
     if panel == Hash64::default() {
         return Err("empty private panel policy");
@@ -609,7 +623,10 @@ pub fn palw_private_paid_qf1_fast_genesis_for_ids(
 }
 
 fn mad2_ledger_genesis(
-    base: &crate::config::genesis::GenesisBlock, plan: &crate::palw_tb1::bootstrap::Tb1BootstrapPlan, panel: Hash64, marker: &[u8],
+    base: &crate::config::genesis::GenesisBlock,
+    plan: &crate::palw_tb1::bootstrap::Tb1BootstrapPlan,
+    panel: Hash64,
+    marker: &[u8],
 ) -> Result<crate::config::genesis::GenesisBlock, &'static str> {
     if panel == Hash64::default() || plan.isolation == Hash64::default() {
         return Err("empty private MAD2 assignment or panel policy");
@@ -620,7 +637,21 @@ fn mad2_ledger_genesis(
 fn tb1_panel_genesis_policy(profile: &[u8]) -> Option<Hash64> {
     let marker = profile.len().checked_sub(TB1_PANEL_MARKER.len() + 64)?;
     let tail = &profile[marker..];
-    let digest = tail.strip_prefix(TB1_PANEL_MARKER).or_else(|| tail.strip_prefix(QF1_PUBLIC_MATERIAL_MARKER)).or_else(|| tail.strip_prefix(QF1_FILING_SOURCE_MARKER)).or_else(|| tail.strip_prefix(MAD2_AUTHORITY_MARKER)).or_else(|| tail.strip_prefix(MAD2_BALLOT_LEDGER_MARKER)).or_else(|| tail.strip_prefix(MAD2_BURN_MARKER)).or_else(|| tail.strip_prefix(MAD2_GENERATION_MARKER)).or_else(|| tail.strip_prefix(MAD2_EXEC_INTENT_MARKER)).or_else(|| tail.strip_prefix(RETAINED_PANEL_MARKER)).or_else(|| tail.strip_prefix(RETAINED_EXEC_ROOTS_MARKER)).or_else(|| tail.strip_prefix(COMMON_ADMISSION_MARKER)).or_else(|| tail.strip_prefix(PUBLIC_FINAL_MARKER)).or_else(|| tail.strip_prefix(PRIVATE_PAID_QF1_MARKER)).or_else(|| tail.strip_prefix(PRIVATE_PAID_QF1_FAST_MARKER))?;
+    let digest = tail
+        .strip_prefix(TB1_PANEL_MARKER)
+        .or_else(|| tail.strip_prefix(QF1_PUBLIC_MATERIAL_MARKER))
+        .or_else(|| tail.strip_prefix(QF1_FILING_SOURCE_MARKER))
+        .or_else(|| tail.strip_prefix(MAD2_AUTHORITY_MARKER))
+        .or_else(|| tail.strip_prefix(MAD2_BALLOT_LEDGER_MARKER))
+        .or_else(|| tail.strip_prefix(MAD2_BURN_MARKER))
+        .or_else(|| tail.strip_prefix(MAD2_GENERATION_MARKER))
+        .or_else(|| tail.strip_prefix(MAD2_EXEC_INTENT_MARKER))
+        .or_else(|| tail.strip_prefix(RETAINED_PANEL_MARKER))
+        .or_else(|| tail.strip_prefix(RETAINED_EXEC_ROOTS_MARKER))
+        .or_else(|| tail.strip_prefix(COMMON_ADMISSION_MARKER))
+        .or_else(|| tail.strip_prefix(PUBLIC_FINAL_MARKER))
+        .or_else(|| tail.strip_prefix(PRIVATE_PAID_QF1_MARKER))
+        .or_else(|| tail.strip_prefix(PRIVATE_PAID_QF1_FAST_MARKER))?;
     Some(Hash64::from_bytes(digest.try_into().ok()?)).filter(|id| *id != Hash64::default())
 }
 
@@ -650,9 +681,14 @@ impl Params {
     /// This supplies no release evidence. Only startup record lookups use this predicate.
     pub(crate) fn paid_devnet_g14_start_at(&self, daa: u64) -> bool {
         #[cfg(feature = "private-integration-config")]
-        { self.paid_devnet_manifest().is_some_and(|m| m.g14_activation_daa() == daa) }
+        {
+            self.paid_devnet_manifest().is_some_and(|m| m.g14_activation_daa() == daa)
+        }
         #[cfg(not(feature = "private-integration-config"))]
-        { let _ = daa; false }
+        {
+            let _ = daa;
+            false
+        }
     }
 
     /// **Is this ruleset on an isolated G14 test genesis?** Its genesis payload ends with the marker and a non-zero isolation digest, its
@@ -706,8 +742,22 @@ impl Params {
         let plan = self.private_tb1_bootstrap_plan()?;
         let payload = self.genesis.coinbase_payload;
         let end = payload.len().checked_sub(128 + PALW_G14_TEST_GENESIS_MARKER_V1.len())?;
-        [(MAD2_AUTHORITY_MARKER, 1), (MAD2_BALLOT_LEDGER_MARKER, 2), (MAD2_GENERATION_MARKER, 3), (MAD2_BURN_MARKER, 4), (MAD2_EXEC_INTENT_MARKER, 4), (RETAINED_PANEL_MARKER, 5), (RETAINED_EXEC_ROOTS_MARKER, 6), (COMMON_ADMISSION_MARKER, 7), (PUBLIC_FINAL_MARKER, 8), (PRIVATE_PAID_QF1_MARKER, 9), (PRIVATE_PAID_QF1_FAST_MARKER, 10)]
-            .into_iter().find(|(marker, _)| payload[..end].ends_with(marker)).map(|(_, version)| (plan, version))
+        [
+            (MAD2_AUTHORITY_MARKER, 1),
+            (MAD2_BALLOT_LEDGER_MARKER, 2),
+            (MAD2_GENERATION_MARKER, 3),
+            (MAD2_BURN_MARKER, 4),
+            (MAD2_EXEC_INTENT_MARKER, 4),
+            (RETAINED_PANEL_MARKER, 5),
+            (RETAINED_EXEC_ROOTS_MARKER, 6),
+            (COMMON_ADMISSION_MARKER, 7),
+            (PUBLIC_FINAL_MARKER, 8),
+            (PRIVATE_PAID_QF1_MARKER, 9),
+            (PRIVATE_PAID_QF1_FAST_MARKER, 10),
+        ]
+        .into_iter()
+        .find(|(marker, _)| payload[..end].ends_with(marker))
+        .map(|(_, version)| (plan, version))
     }
 
     pub fn private_mad2_burn_policy(&self) -> Option<crate::palw_model_pause_v1::ModelPauseBurnPolicyV1> {
@@ -765,7 +815,9 @@ impl Params {
     fn paid_fast_schedule_marker(&self, marker: &[u8]) -> bool {
         let payload = self.genesis.coinbase_payload;
         let Some(end) = payload.len().checked_sub(128 + PALW_G14_TEST_GENESIS_MARKER_V1.len() + PRIVATE_PAID_QF1_FAST_MARKER.len())
-        else { return false };
+        else {
+            return false;
+        };
         payload[..end].ends_with(marker) && self.has_private_paid_qf1_fast_genesis()
     }
 
@@ -782,11 +834,15 @@ impl Params {
     }
 
     pub fn private_qf1_public_material(&self) -> bool {
-        self.private_fow1_public_final() || self.private_qf1_profile().is_some_and(|profile| profile.ends_with(QF1_PUBLIC_MATERIAL_MARKER) || profile.ends_with(QF1_FILING_SOURCE_MARKER))
+        self.private_fow1_public_final()
+            || self
+                .private_qf1_profile()
+                .is_some_and(|profile| profile.ends_with(QF1_PUBLIC_MATERIAL_MARKER) || profile.ends_with(QF1_FILING_SOURCE_MARKER))
     }
 
     pub fn private_qf1_filing_source(&self) -> bool {
-        self.private_fow1_public_final() || self.private_qf1_profile().is_some_and(|profile| profile.ends_with(QF1_FILING_SOURCE_MARKER))
+        self.private_fow1_public_final()
+            || self.private_qf1_profile().is_some_and(|profile| profile.ends_with(QF1_FILING_SOURCE_MARKER))
     }
 
     fn private_qf1_profile(&self) -> Option<&[u8]> {
@@ -846,11 +902,8 @@ impl Params {
         // Explicit records in the private build name the actual salted chain. The pinned
         // release table still resolves a drill of the shipped schedule to its public record.
         #[cfg(feature = "private-integration-config")]
-        let genesis = if records != PALW_G14_ARMING_RECORDS_V1 && self.has_t12_drill_genesis_v1() {
-            self.genesis.hash
-        } else {
-            genesis
-        };
+        let genesis =
+            if records != PALW_G14_ARMING_RECORDS_V1 && self.has_t12_drill_genesis_v1() { self.genesis.hash } else { genesis };
         match palw_g14_arming_record_admits_v1(fence, genesis, at.daa_score(), records) {
             Ok(()) => self.validate_palw_court_policy_completeness_v1(fence),
             Err(PalwG14ArmingRefusalV1::NoRecord) => Err(PalwModeV2Error::Invalid(fence.no_record_refusal())),
@@ -1133,8 +1186,10 @@ impl Params {
                 ));
             }
         }
-        if self.has_isolated_g14_genesis_v1() || (self.paid_devnet_g14_start_at(at.daa_score())
-            && cost == &crate::palw_g14_values_v1::PALW_G14_TIR_FRAME_COST_ESTIMATE_V1) {
+        if self.has_isolated_g14_genesis_v1()
+            || (self.paid_devnet_g14_start_at(at.daa_score())
+                && cost == &crate::palw_g14_values_v1::PALW_G14_TIR_FRAME_COST_ESTIMATE_V1)
+        {
             return Ok(());
         }
         crate::palw_tir_frame_cost_v1::palw_tir_frame_cost_record_admits_v1(

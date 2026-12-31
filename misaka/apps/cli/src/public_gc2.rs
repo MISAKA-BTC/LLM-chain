@@ -9,10 +9,10 @@ use kaspa_consensus_core::{
     palw_fast_final600::FastFinalProfileV1,
     palw_gc2::{
         capacity_v1::CapacityAnchorV1,
-        public_court_activation_v1::{PublicCourtActivationV1, MAX_BYTES as MAX_COURT_BYTES},
         profile::{IsolatedGc2Manifest, MAX_MANIFEST_BYTES},
-        public_minimal_activation_v1::{PublicMinimalActivationV1, MAX_BYTES as MAX_MINIMAL_BYTES},
         public_activation::{PublicActivationV1, PublicAdoptionV2, PublicServiceRulesV1},
+        public_court_activation_v1::{MAX_BYTES as MAX_COURT_BYTES, PublicCourtActivationV1},
+        public_minimal_activation_v1::{MAX_BYTES as MAX_MINIMAL_BYTES, PublicMinimalActivationV1},
     },
     palw_mode_v2::PalwConsensusMode,
     palw_state_carriage_rpc_v1::PALW_CARRIAGE_RPC_MAX_TOTAL_BYTES_V1,
@@ -23,7 +23,12 @@ use kaspa_consensus_core::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{fs::File, io::{Read, Write}, path::{Path, PathBuf}, str::FromStr};
+use std::{
+    fs::File,
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    str::FromStr,
+};
 
 const RULES_BYTES: u64 = 64 << 10;
 const OVERRIDE_BYTES: u64 = 4 << 20;
@@ -117,15 +122,27 @@ struct SharedInput {
 
 impl From<SharedInput> for SharedSupply {
     fn from(v: SharedInput) -> Self {
-        Self { positions: v.positions, total: v.total, ordinary: v.ordinary, retained_bytes: v.retained_bytes,
-            io_available: v.io_available, transport_available: v.transport_available }
+        Self {
+            positions: v.positions,
+            total: v.total,
+            ordinary: v.ordinary,
+            retained_bytes: v.retained_bytes,
+            io_available: v.io_available,
+            transport_available: v.transport_available,
+        }
     }
 }
 
 impl From<SharedSupply> for SharedInput {
     fn from(v: SharedSupply) -> Self {
-        Self { positions: v.positions, total: v.total, ordinary: v.ordinary, retained_bytes: v.retained_bytes,
-            io_available: v.io_available, transport_available: v.transport_available }
+        Self {
+            positions: v.positions,
+            total: v.total,
+            ordinary: v.ordinary,
+            retained_bytes: v.retained_bytes,
+            io_available: v.io_available,
+            transport_available: v.transport_available,
+        }
     }
 }
 
@@ -147,7 +164,9 @@ impl CourtMeasurement {
     fn evaluate(self, params: &Params) -> Result<Value, CliError> {
         use kaspa_consensus_core::palw_tb1::winner_capacity::{court_packing::measure_group, gc2_budget::PositionSupply};
         let supply = SharedSupply::from(self.shared);
-        let installed = params.palw_public_court.map(|s| s.shared)
+        let installed = params
+            .palw_public_court
+            .map(|s| s.shared)
             .or_else(|| params.palw_public_gc2.and_then(|p| p.public_activation()).map(|a| a.rules.shared));
         if installed.is_some_and(|s| s != supply) {
             return Err(error("measurement supply differs from the installed public contract"));
@@ -156,9 +175,7 @@ impl CourtMeasurement {
         if supply.positions > kaspa_consensus_core::palw_gc2::public_activation::PublicCalendarV2::RULES.max_positions {
             return Err(error("invalid public position count"));
         }
-        let free = |limit: u64, used: u64| {
-            limit.checked_sub(used).ok_or_else(|| error("existing obligations exceed supply"))
-        };
+        let free = |limit: u64, used: u64| limit.checked_sub(used).ok_or_else(|| error("existing obligations exceed supply"));
         let position = PositionSupply {
             total: supply.total,
             ordinary: supply.ordinary,
@@ -168,8 +185,9 @@ impl CourtMeasurement {
             remaining_io: free(supply.io_available, self.used_io)?,
             remaining_transport: free(supply.transport_available, self.used_transport)?,
         };
-        let report = measure_group(params, &position, self.ordinary_actual, free(supply.retained_bytes, self.used_stock)?,
-            &self.actions).map_err(error)?;
+        let report =
+            measure_group(params, &position, self.ordinary_actual, free(supply.retained_bytes, self.used_stock)?, &self.actions)
+                .map_err(error)?;
         Ok(json!({
             "diagnosticOnly": true, "reservationGranted": false, "installedSupply": installed.is_some(),
             "scope": "one-position-input-estimate", "params": params.consensus_params_id().to_string(),
@@ -204,10 +222,19 @@ struct CourtInput {
 impl From<PublicCourtActivationV1> for CourtInput {
     fn from(v: PublicCourtActivationV1) -> Self {
         Self {
-            version: v.version, network: v.network, genesis: v.genesis, activation_daa: v.activation_daa,
-            adoption_anchor: v.adoption_anchor, prior_params_id: v.prior_params_id,
-            prior_schedule_id: v.prior_schedule_id, prior_identity_id: v.prior_identity_id, recovery_ruleset: v.recovery_ruleset,
-            court: v.court, shared: v.shared.into(), profile: v.profile, schedule: v.schedule,
+            version: v.version,
+            network: v.network,
+            genesis: v.genesis,
+            activation_daa: v.activation_daa,
+            adoption_anchor: v.adoption_anchor,
+            prior_params_id: v.prior_params_id,
+            prior_schedule_id: v.prior_schedule_id,
+            prior_identity_id: v.prior_identity_id,
+            recovery_ruleset: v.recovery_ruleset,
+            court: v.court,
+            shared: v.shared.into(),
+            profile: v.profile,
+            schedule: v.schedule,
         }
     }
 }
@@ -218,10 +245,19 @@ fn court_fields(bytes: &[u8]) -> Result<PublicCourtActivationV1, CliError> {
         return Err(error("Court input must explicitly match the complete canonical fields"));
     }
     Ok(PublicCourtActivationV1 {
-        version: v.version, network: v.network, genesis: v.genesis, activation_daa: v.activation_daa,
-        adoption_anchor: v.adoption_anchor, prior_params_id: v.prior_params_id,
-        prior_schedule_id: v.prior_schedule_id, prior_identity_id: v.prior_identity_id, recovery_ruleset: v.recovery_ruleset,
-        court: v.court, shared: v.shared.into(), profile: v.profile, schedule: v.schedule,
+        version: v.version,
+        network: v.network,
+        genesis: v.genesis,
+        activation_daa: v.activation_daa,
+        adoption_anchor: v.adoption_anchor,
+        prior_params_id: v.prior_params_id,
+        prior_schedule_id: v.prior_schedule_id,
+        prior_identity_id: v.prior_identity_id,
+        recovery_ruleset: v.recovery_ruleset,
+        court: v.court,
+        shared: v.shared.into(),
+        profile: v.profile,
+        schedule: v.schedule,
     })
 }
 
@@ -256,10 +292,13 @@ impl From<RulesInput> for PublicServiceRulesV1 {
 impl From<PublicServiceRulesV1> for RulesInput {
     fn from(value: PublicServiceRulesV1) -> Self {
         Self {
-            version: value.version, adoption_v2: None, first_assignment: value.first_assignment,
+            version: value.version,
+            adoption_v2: None,
+            first_assignment: value.first_assignment,
             predecessor_assignment: value.predecessor_assignment,
             predecessor_generation: value.predecessor_generation,
-            default_rules_version: value.default_rules_version, court: value.court,
+            default_rules_version: value.default_rules_version,
+            court: value.court,
             shared: value.shared.into(),
         }
     }
@@ -298,7 +337,8 @@ fn sha256(bytes: &[u8]) -> String {
 fn historical_params(ctx: &Ctx) -> Result<(Params, Option<Value>), CliError> {
     let network = NetworkId::from_str(&ctx.network).map_err(error)?;
     if network != NetworkId::with_suffix(NetworkType::Testnet, 12)
-        || ctx.paid_devnet.is_some() || ctx.palw_drill_genesis_salt.is_some()
+        || ctx.paid_devnet.is_some()
+        || ctx.palw_drill_genesis_salt.is_some()
     {
         return Err(error("public GC2 preparation requires ordinary testnet-12 without a drill or paid-devnet profile"));
     }
@@ -307,15 +347,18 @@ fn historical_params(ctx: &Ctx) -> Result<(Params, Option<Value>), CliError> {
     let base = Params::from(network);
     let (params, source) = if let Some(path) = ctx.override_params_file.as_deref() {
         let (overrides, bytes) = read_json::<OverrideParams>(path, OVERRIDE_BYTES)?;
-        (base.override_params(overrides).map_err(error)?,
-            Some(json!({"path":path, "sha256":sha256(&bytes)})))
-    } else { (base, None) };
+        (base.override_params(overrides).map_err(error)?, Some(json!({"path":path, "sha256":sha256(&bytes)})))
+    } else {
+        (base, None)
+    };
     params.validate_palw_v2().map_err(error)?;
     Ok((params, source))
 }
 
 fn check_parent(
-    prior: &Params, path: &Path, anchor: CapacityAnchorV1,
+    prior: &Params,
+    path: &Path,
+    anchor: CapacityAnchorV1,
     check: impl FnOnce(&PalwChainStateV2) -> std::io::Result<()>,
 ) -> Result<Value, CliError> {
     let PalwConsensusMode::ConsensusV2(bundle) = &prior.palw_consensus_mode else {
@@ -329,8 +372,8 @@ fn check_parent(
     let source = json!({"path":path, "sha256":sha256(&bytes), "anchor":anchor});
     drop(bytes);
     let armed = prior.palw_uncertified_weightless.is_some_and(|a| a.is_active(anchor.daa_score));
-    let state = carriage.into_state_v3(&bundle.state, Some(anchor.palw_state), armed, prior.palw_canonical_work_daa())
-        .map_err(error)?;
+    let state =
+        carriage.into_state_v3(&bundle.state, Some(anchor.palw_state), armed, prior.palw_canonical_work_daa()).map_err(error)?;
     state.check_moe3_funding_policy(prior).map_err(error)?;
     state.check_gc2_configured_state(prior).map_err(error)?;
     if state.gc2_public_court().map_err(error)? != prior.palw_public_court {
@@ -344,7 +387,9 @@ fn check_parent(
 }
 
 fn staged_parent(
-    prior: &Params, path: Option<&Path>, anchor: Option<CapacityAnchorV1>,
+    prior: &Params,
+    path: Option<&Path>,
+    anchor: Option<CapacityAnchorV1>,
     check: impl FnOnce(&PalwChainStateV2) -> std::io::Result<()>,
 ) -> Result<Option<Value>, CliError> {
     match (prior.palw_public_court, path) {
@@ -384,7 +429,9 @@ fn assemble_court(ctx: &Ctx, input: &Path, carriage: &Path, out: &Path, encode: 
         court_fields(&raw)?
     } else {
         let value = PublicCourtActivationV1::from_bytes(&raw).map_err(error)?;
-        if value.to_bytes().map_err(error)? != raw { return Err(error("noncanonical MSKT12C1")); }
+        if value.to_bytes().map_err(error)? != raw {
+            return Err(error("noncanonical MSKT12C1"));
+        }
         value
     };
     stage.validate_against_params(&prior).map_err(error)?;
@@ -394,25 +441,31 @@ fn assemble_court(ctx: &Ctx, input: &Path, carriage: &Path, out: &Path, encode: 
     } else {
         let mut bytes = serde_json::to_vec_pretty(&OverrideParams::from(prior.clone())).map_err(error)?;
         bytes.push(b'\n');
-        if bytes.len() as u64 > OVERRIDE_BYTES { return Err(error("complete override exceeds the CLI output bound")); }
+        if bytes.len() as u64 > OVERRIDE_BYTES {
+            return Err(error("complete override exceeds the CLI output bound"));
+        }
         ("prepare-court", bytes)
     };
-    let output = court_report(&prior, json!({"action":action,"path":out,"sha256":sha256(&bytes),
-        "previousConfigInput":previous,"input":{"path":input,"sha256":sha256(&raw)}}), carriage)?;
+    let output = court_report(
+        &prior,
+        json!({"action":action,"path":out,"sha256":sha256(&bytes),
+        "previousConfigInput":previous,"input":{"path":input,"sha256":sha256(&raw)}}),
+        carriage,
+    )?;
     save_new(out, &bytes)?;
     print_report(ctx, output)
 }
 
-fn install(
-    prior: Params, activation: PublicActivationV1, schedule: Option<SchedulePolicy>,
-) -> Result<Params, CliError> {
+fn install(prior: Params, activation: PublicActivationV1, schedule: Option<SchedulePolicy>) -> Result<Params, CliError> {
     if prior.palw_public_gc2.is_some() || prior.public_gc2_predecessor().is_some() {
         return Err(error("prepare needs the historical configuration before public GC2 activation"));
     }
     let mut input = OverrideParams::from(prior.clone());
     input.palw_public_gc2 = Some(activation);
     input.palw_public_gc2_predecessor = Some(Box::new(OverrideParams::from(prior.clone())));
-    if let Some(schedule) = schedule { input.palw_exec_schedule = Some(schedule); }
+    if let Some(schedule) = schedule {
+        input.palw_exec_schedule = Some(schedule);
+    }
     let configured = prior.override_params(input).map_err(error)?;
     configured.validate_palw_v2().map_err(error)?;
     Ok(configured)
@@ -484,7 +537,9 @@ fn minimal_court_capacity(value: PublicMinimalActivationV1) -> Result<Value, Cli
 }
 
 fn report(configured: &Params, artifact: Value) -> Result<Value, CliError> {
-    let activation = configured.palw_public_gc2.and_then(|profile| profile.public_activation())
+    let activation = configured
+        .palw_public_gc2
+        .and_then(|profile| profile.public_activation())
         .ok_or_else(|| error("configuration has no validated public GC2 activation"))?;
     let prior = configured.public_gc2_predecessor().ok_or_else(|| error("configuration has no explicit historical predecessor"))?;
     let mut rules = RulesInput::from(activation.rules);
@@ -537,7 +592,9 @@ pub(crate) fn run(ctx: &Ctx, command: PublicGc2Cmd) -> CliResult {
             print_report(ctx, report)
         }
         PublicGc2Cmd::EncodeCourt { input, parent_carriage, out } => assemble_court(ctx, &input, &parent_carriage, &out, true),
-        PublicGc2Cmd::PrepareCourt { descriptor, parent_carriage, out } => assemble_court(ctx, &descriptor, &parent_carriage, &out, false),
+        PublicGc2Cmd::PrepareCourt { descriptor, parent_carriage, out } => {
+            assemble_court(ctx, &descriptor, &parent_carriage, &out, false)
+        }
         PublicGc2Cmd::Prepare { manifest, rules, schedule_policy, parent_carriage, out } => {
             if ctx.override_params_file.is_none() {
                 return Err(error("prepare requires global --override-params-file naming the exact historical T12 configuration"));
@@ -550,22 +607,36 @@ pub(crate) fn run(ctx: &Ctx, command: PublicGc2Cmd) -> CliResult {
             }
             let (rules_input, rules_bytes) = read_json::<RulesInput>(&rules, RULES_BYTES)?;
             let schedule = schedule_policy.as_deref().map(|path| read_json::<SchedulePolicy>(path, RULES_BYTES)).transpose()?;
-            let schedule_source = schedule.as_ref().map(|(_, bytes)| json!({
-                "path":schedule_policy, "sha256":sha256(bytes),
-            }));
-            let activation = PublicActivationV1 { version:rules_input.version, manifest:decoded, adoption_v2: rules_input.adoption_v2, rules:rules_input.into() };
-            let parent = staged_parent(&prior, parent_carriage.as_deref(), activation.adoption_v2.map(|a| a.adoption_parent),
-                |state| activation.check_adoption_parent(state))?;
+            let schedule_source = schedule.as_ref().map(|(_, bytes)| {
+                json!({
+                    "path":schedule_policy, "sha256":sha256(bytes),
+                })
+            });
+            let activation = PublicActivationV1 {
+                version: rules_input.version,
+                manifest: decoded,
+                adoption_v2: rules_input.adoption_v2,
+                rules: rules_input.into(),
+            };
+            let parent =
+                staged_parent(&prior, parent_carriage.as_deref(), activation.adoption_v2.map(|a| a.adoption_parent), |state| {
+                    activation.check_adoption_parent(state)
+                })?;
             let configured = install(prior, activation, schedule.map(|(policy, _)| policy))?;
             let mut bytes = serde_json::to_vec_pretty(&OverrideParams::from(configured.clone())).map_err(error)?;
             bytes.push(b'\n');
-            if bytes.len() as u64 > OVERRIDE_BYTES { return Err(error("complete override exceeds the CLI output bound")); }
-            let output = report(&configured, json!({
-                "action":"prepare", "path":out, "sha256":sha256(&bytes), "historicalConfigInput":prior_input,
-                "manifestInput":{"path":manifest,"sha256":sha256(&manifest_bytes)},
-                "rulesInput":{"path":rules,"sha256":sha256(&rules_bytes)},
-                "schedulePolicyInput":schedule_source, "parentCarriageInput":parent,
-            }))?;
+            if bytes.len() as u64 > OVERRIDE_BYTES {
+                return Err(error("complete override exceeds the CLI output bound"));
+            }
+            let output = report(
+                &configured,
+                json!({
+                    "action":"prepare", "path":out, "sha256":sha256(&bytes), "historicalConfigInput":prior_input,
+                    "manifestInput":{"path":manifest,"sha256":sha256(&manifest_bytes)},
+                    "rulesInput":{"path":rules,"sha256":sha256(&rules_bytes)},
+                    "schedulePolicyInput":schedule_source, "parentCarriageInput":parent,
+                }),
+            )?;
             save_new(&out, &bytes)?;
             print_report(ctx, output)
         }
@@ -574,9 +645,12 @@ pub(crate) fn run(ctx: &Ctx, command: PublicGc2Cmd) -> CliResult {
             let value = PublicMinimalActivationV1::from_fields_json(&fields).map_err(error)?;
             let bytes = value.to_bytes().map_err(error)?;
             save_new(&out, &bytes)?;
-            print_report(ctx, json!({"action":"encode-minimal","path":out,"sha256":sha256(&bytes),
+            print_report(
+                ctx,
+                json!({"action":"encode-minimal","path":out,"sha256":sha256(&bytes),
                 "input":{"path":input,"sha256":sha256(&fields)},"descriptor":value.view().map_err(error)?,
-                "bootstrapAuditPerformed":false,"activationPerformed":false}))
+                "bootstrapAuditPerformed":false,"activationPerformed":false}),
+            )
         }
         PublicGc2Cmd::PrepareMinimal { descriptor, parent_carriage, out } => {
             if ctx.override_params_file.is_none() {
@@ -585,16 +659,22 @@ pub(crate) fn run(ctx: &Ctx, command: PublicGc2Cmd) -> CliResult {
             let (mut prior, prior_input) = historical_params(ctx)?;
             let input = read_bounded(&descriptor, MAX_MINIMAL_BYTES as u64)?;
             let value = PublicMinimalActivationV1::from_bytes(&input).map_err(error)?;
-            let parent = staged_parent(&prior, parent_carriage.as_deref(), Some(value.adoption_anchor),
-                |state| value.check_adoption_parent(state))?;
+            let parent = staged_parent(&prior, parent_carriage.as_deref(), Some(value.adoption_anchor), |state| {
+                value.check_adoption_parent(state)
+            })?;
             prior.install_public_minimal_activation(value).map_err(error)?;
             let mut bytes = serde_json::to_vec_pretty(&OverrideParams::from(prior.clone())).map_err(error)?;
             bytes.push(b'\n');
-            if bytes.len() as u64 > OVERRIDE_BYTES { return Err(error("complete override exceeds the CLI output bound")); }
-            let output = report(&prior, json!({
-                "action":"prepare-minimal","path":out,"sha256":sha256(&bytes),"previousConfigInput":prior_input,
-                "descriptorInput":{"path":descriptor,"sha256":sha256(&input)}, "parentCarriageInput":parent,
-            }))?;
+            if bytes.len() as u64 > OVERRIDE_BYTES {
+                return Err(error("complete override exceeds the CLI output bound"));
+            }
+            let output = report(
+                &prior,
+                json!({
+                    "action":"prepare-minimal","path":out,"sha256":sha256(&bytes),"previousConfigInput":prior_input,
+                    "descriptorInput":{"path":descriptor,"sha256":sha256(&input)}, "parentCarriageInput":parent,
+                }),
+            )?;
             save_new(&out, &bytes)?;
             print_report(ctx, output)
         }
@@ -617,7 +697,9 @@ pub(crate) fn run(ctx: &Ctx, command: PublicGc2Cmd) -> CliResult {
                 let path = parent_carriage.ok_or_else(|| error("Court inspection requires --parent-carriage"))?;
                 print_report(ctx, court_report(&configured, artifact, &path)?)
             } else {
-                if parent_carriage.is_some() { return Err(error("use --parent-carriage with a standalone Court override")); }
+                if parent_carriage.is_some() {
+                    return Err(error("use --parent-carriage with a standalone Court override"));
+                }
                 print_report(ctx, report(&configured, artifact)?)
             }
         }
@@ -686,9 +768,8 @@ mod tests {
         let params = kaspa_consensus_core::config::params::palw_t12_shipped_params();
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("checkpoint");
-        let anchor = CapacityAnchorV1 {
-            block: Hash64::from_u64_word(1), daa_score: 2, blue_score: 3, palw_state: Hash64::from_u64_word(4),
-        };
+        let anchor =
+            CapacityAnchorV1 { block: Hash64::from_u64_word(1), daa_score: 2, blue_score: 3, palw_state: Hash64::from_u64_word(4) };
         let genesis = PalwStateCarriageV2::from_state(&PalwChainStateV2::genesis());
         for bytes in [br#"{"diagnosticOnly":true}"#.to_vec(), borsh::to_vec(&genesis).unwrap()] {
             std::fs::write(&path, bytes).unwrap();
@@ -704,9 +785,11 @@ mod tests {
         });
         let parsed: SharedInput = serde_json::from_value(input.clone()).unwrap();
         assert_eq!(serde_json::to_value(parsed).unwrap(), input);
-        let mut missing = input.clone(); missing.as_object_mut().unwrap().remove("io_available");
+        let mut missing = input.clone();
+        missing.as_object_mut().unwrap().remove("io_available");
         assert!(serde_json::from_value::<SharedInput>(missing).is_err());
-        let mut unknown = input; unknown["defaults"] = json!(true);
+        let mut unknown = input;
+        unknown["defaults"] = json!(true);
         assert!(serde_json::from_value::<SharedInput>(unknown).is_err());
     }
 

@@ -4,7 +4,7 @@ use crate::palw_claim_admission_difficulty_v1::Cad1FlowVectorV1;
 use crate::palw_native_resource_v1::{NativeCoverageV1, NativeHeapV1, native_enum, native_struct, native_tuple_struct};
 use crate::palw_unified_carrier_and_eligibility_v1::{
     UnifiedCarrierKindV1, UnifiedCarrierV1,
-    schedule::{NativeRateClockPolicy, ExecPurpose, ScheduleFreeze, SchedulePolicy, ScheduledSpend},
+    schedule::{ExecPurpose, NativeRateClockPolicy, ScheduleFreeze, SchedulePolicy, ScheduledSpend},
 };
 
 native_struct!(Cad1FlowVectorV1; deterministic_work, signature_checks, hash_bytes, parse_and_expand_bytes,

@@ -1,14 +1,14 @@
 //! Disposable full template projection. The actual body and signed header run
 //! through ordinary admission/Court/maturity; no candidate state may commit.
-use super::*;
 use super::template::template_parent_fault_v1;
+use super::*;
 use kaspa_consensus_core::{
     block::{PalwTemplateProjectionBudgetV1, PalwTemplateProjectionResultV1},
     palw_state_v2::{PalwBlockContextV2, PalwOrderedReplayBudgetV1, PalwOrderedReplayLimitsV1, PalwOrderedReplayRulesV1},
 };
 use palw_candidate_v3::{
-    NativeManifestCandidateInputV3, NativeManifestCandidateModeV3, NativeManifestTemplateInputsV3,
-    NativeTemplateStateInputsV1, PalwCandidateResultV3,
+    NativeManifestCandidateInputV3, NativeManifestCandidateModeV3, NativeManifestTemplateInputsV3, NativeTemplateStateInputsV1,
+    PalwCandidateResultV3,
 };
 
 impl VirtualStateProcessor {
@@ -26,13 +26,14 @@ impl VirtualStateProcessor {
         {
             return Ok(Ready(template));
         }
-        budget.begin_v1(template.selected_parent_hash, daa, template.block.header.blue_score)
+        budget
+            .begin_v1(template.selected_parent_hash, daa, template.block.header.blue_score)
             .map_err(RuleError::LocalNativeCapacityUnavailable)?;
-        let unavailable = |why: &str| RuleError::LocalNativeCapacityUnavailable(
-            kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>(
-                "producer full template projection", why,
-            ),
-        );
+        let unavailable = |why: &str| {
+            RuleError::LocalNativeCapacityUnavailable(kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<
+                Self,
+            >("producer full template projection", why))
+        };
         let local = PalwLocalTransitionFaultV1::into_rule_error_v1;
         if kaspa_consensus_core::pow_layer0::is_palw_attempt_algo_id(template.block.header.pow_algo_id)
             && template.block.header.palw_commitment.is_empty()
@@ -44,13 +45,12 @@ impl VirtualStateProcessor {
         let gc2 = self.native_redemption_params_v33.isolated_gc2_profile_at(daa);
         // This owner checks the captured virtual sidecar, ledger tip, actual
         // parent PALW point and stored accumulator. The header is not authority.
-        let gc2_parent = gc2.map(|_| self.gc2_template_security_parent(&warm))
-            .transpose().map_err(RuleError::LocalNativeCapacityUnavailable)?;
-        let prepared = if gc2.is_none() {
-            Some(self.prepare_template_parent_v1(&warm).map_err(template_parent_fault_v1)?)
-        } else { None };
-        let gc2_state = gc2_parent.map(|parent| self.palw_template_parent_checked_v1(parent))
-            .transpose().map_err(template_parent_fault_v1)?;
+        let gc2_parent =
+            gc2.map(|_| self.gc2_template_security_parent(&warm)).transpose().map_err(RuleError::LocalNativeCapacityUnavailable)?;
+        let prepared =
+            if gc2.is_none() { Some(self.prepare_template_parent_v1(&warm).map_err(template_parent_fault_v1)?) } else { None };
+        let gc2_state =
+            gc2_parent.map(|parent| self.palw_template_parent_checked_v1(parent)).transpose().map_err(template_parent_fault_v1)?;
         let (parent_hash, parent) = if let (Some(hash), Some(state)) = (gc2_parent.as_ref(), gc2_state.as_ref()) {
             if state.last_point().is_none_or(|point| point.block != *hash) {
                 return Err(unavailable("GC2 sidecar and PALW ledger point differ"));
@@ -73,9 +73,8 @@ impl VirtualStateProcessor {
         let mut attached = false;
         if let Some(profile) = gc2
             && let Some(coinbase) = template.block.transactions.first()
-            && let Some(payload) = self.pick_annex_payload(
-                profile, &template.block.header, &coinbase.payload, parent, &virtual_read, &warm, &bond_view,
-            )
+            && let Some(payload) =
+                self.pick_annex_payload(profile, &template.block.header, &coinbase.payload, parent, &virtual_read, &warm, &bond_view)
         {
             template.reserve_current_coinbase_change_v2().map_err(RuleError::LocalNativeCapacityUnavailable)?;
             let tx = &mut template.block.transactions[0];
@@ -87,36 +86,50 @@ impl VirtualStateProcessor {
         }
         // The existing admitted template copy/export keeps the coinbase's
         // allocation owner with the immutable candidate for this entire pass.
-        let candidate = template.try_clone_v2().and_then(BlockTemplate::into_immutable_v3)
-            .map_err(RuleError::LocalNativeCapacityUnavailable)?;
+        let candidate =
+            template.try_clone_v2().and_then(BlockTemplate::into_immutable_v3).map_err(RuleError::LocalNativeCapacityUnavailable)?;
         let header = candidate.header.clone();
         let (gc2_order, gc2_resolved) = if let Some(profile) = gc2 {
             kaspa_consensus_core::palw_gc2::header::PinnedGc2Header::read(profile, &header, header.hash)
                 .map_err(|why| unavailable(&format!("GC2 candidate identity: {why:?}")))?;
-            let raw = self.gc2_effective_order(profile, *parent_hash, header.direct_parents())
+            let raw = self
+                .gc2_effective_order(profile, *parent_hash, header.direct_parents())
                 .map_err(RuleError::LocalNativeCapacityUnavailable)?;
             let coinbase = candidate.transactions.first().ok_or_else(|| unavailable("GC2 coinbase absent"))?;
-            let (order, resolved) = self.annex_plan(profile, &header, &coinbase.payload, raw,
-                Some((parent, &virtual_read, &warm.utxo_diff.clone().to_reversed(), &bond_view)))
+            let (order, resolved) = self
+                .annex_plan(
+                    profile,
+                    &header,
+                    &coinbase.payload,
+                    raw,
+                    Some((parent, &virtual_read, &warm.utxo_diff.clone().to_reversed(), &bond_view)),
+                )
                 .map_err(|e| unavailable(&e.to_string()))?;
             (Some(order), resolved)
-        } else { (None, None) };
+        } else {
+            (None, None)
+        };
         let inputs = match gc2_order.as_ref() {
             Some(order) => NativeManifestTemplateInputsV3::from_gc2_virtual_v1(&warm, &header, &candidate.evm_payload, order),
             None => NativeManifestTemplateInputsV3::from_virtual_v3(&warm, &header, &candidate.evm_payload),
-        }.map_err(local)?;
+        }
+        .map_err(local)?;
         let parent_multiset = self.utxo_multisets_store.get(*parent_hash).map_err(|why| unavailable(&why.to_string()))?;
         let reverse_virtual = warm.utxo_diff.as_reversed();
-        let parent_multiset = self.multiset_for_utxo_view_v2(parent_multiset, &virtual_read.utxo_set, &reverse_virtual, daa)
+        let parent_multiset = self
+            .multiset_for_utxo_view_v2(parent_multiset, &virtual_read.utxo_set, &reverse_virtual, daa)
             .map_err(RuleError::LocalNativeCapacityUnavailable)?;
         let selected_parent_utxo_view = (&virtual_read.utxo_set).compose(&reverse_virtual);
         let mut ghostdag = self.ghostdag_manager.ghostdag(header.direct_parents());
-        let exec_resolved = if gc2.is_some() { gc2_resolved } else if self.palw_exec_v2_active_at(daa) {
+        let exec_resolved = if gc2.is_some() {
+            gc2_resolved
+        } else if self.palw_exec_v2_active_at(daa) {
             use kaspa_consensus_core::palw_exec_v2_anchor::{palw_exec_v2_anchor_split, palw_exec_v2_anchor_verify};
             let coinbase = candidate.transactions.first().ok_or_else(|| unavailable("coinbase absent"))?;
             match palw_exec_v2_anchor_split(&coinbase.payload).map_err(|why| unavailable(&why.to_string()))?.1 {
                 Some(anchor) => {
-                    let closure = self.palw_exec_v2_closure(parent, *parent_hash, daa, &anchor.heads)
+                    let closure = self
+                        .palw_exec_v2_closure(parent, *parent_hash, daa, &anchor.heads)
                         .map_err(|why| unavailable(&why.to_string()))?;
                     palw_exec_v2_anchor_verify(&anchor, &closure).map_err(|why| unavailable(&why.to_string()))?;
                     kaspa_consensus_core::blockhash::BlockHashes::make_mut(&mut ghostdag.mergeset_reds)
@@ -125,7 +138,9 @@ impl VirtualStateProcessor {
                 }
                 None => None,
             }
-        } else { None };
+        } else {
+            None
+        };
         if ghostdag.selected_parent != warm.ghostdag_data.selected_parent
             || (gc2.is_none() && ghostdag.selected_parent != *parent_hash)
             || ghostdag.mergeset_blues.as_ref() != warm.ghostdag_data.mergeset_blues.as_ref()
@@ -134,7 +149,9 @@ impl VirtualStateProcessor {
             return Err(unavailable("literal EXEC anchor differs from the captured virtual mergeset"));
         }
         let point = PalwBlockContextV2 {
-            block: header.hash, daa_score: daa, blue_score: header.blue_score,
+            block: header.hash,
+            daa_score: daa,
+            blue_score: header.blue_score,
             subsidy: self.coinbase_manager.calc_block_subsidy(daa),
         };
         let mut ctx = match gc2_order {
@@ -157,12 +174,22 @@ impl VirtualStateProcessor {
             ctx.palw_batch_accepting_point_v1 = Some(point);
         }
         let mut tokenizer = if self.preflight_tokenizer_candidate_v1(&ctx, parent, daa)? {
-            Some(tokenizer_registration_v1::TokenizerRegistrationFeePrefixV1::begin(
-                self, parent, params, point,
-                *self.palw_lifecycle_kind_fences.tokenizer_registration_v1_at(daa)
-                    .ok_or_else(|| unavailable("tokenizer scanner without policy"))?,
-            ).map_err(local)?)
-        } else { None };
+            Some(
+                tokenizer_registration_v1::TokenizerRegistrationFeePrefixV1::begin(
+                    self,
+                    parent,
+                    params,
+                    point,
+                    *self
+                        .palw_lifecycle_kind_fences
+                        .tokenizer_registration_v1_at(daa)
+                        .ok_or_else(|| unavailable("tokenizer scanner without policy"))?,
+                )
+                .map_err(local)?,
+            )
+        } else {
+            None
+        };
         let initial_utxo = match policy {
             Some(policy) => usize::try_from(policy.replay_passes).map_err(|_| unavailable("UTXO retry bound overflow"))?,
             None => 4,
@@ -170,37 +197,63 @@ impl VirtualStateProcessor {
         let mut utxo_budget = manifest_requests_v3::NativeManifestReplayBudgetV3::new_v3(budget.utxo_allowance_v1(initial_utxo));
         utxo_budget.charge_v3().map_err(RuleError::LocalNativeCapacityUnavailable)?;
         self.calculate_utxo_state_with_tokenizer_v1(
-            &mut ctx, &selected_parent_utxo_view, &bond_view, daa, Some(parent), tokenizer.as_mut(),
-        ).map_err(RuleError::LocalNativeCapacityUnavailable)?;
-        let mut actions = self.take_assignment_actions_v2(&mut ctx, point, &selected_parent_utxo_view, Some(parent))
+            &mut ctx,
+            &selected_parent_utxo_view,
+            &bond_view,
+            daa,
+            Some(parent),
+            tokenizer.as_mut(),
+        )
+        .map_err(RuleError::LocalNativeCapacityUnavailable)?;
+        let mut actions = self
+            .take_assignment_actions_v2(&mut ctx, point, &selected_parent_utxo_view, Some(parent))
             .map_err(RuleError::LocalNativeCapacityUnavailable)?;
         let mut replay = if ctx.palw_manifest_requests_v3.is_some() {
             let policy = policy.ok_or_else(|| unavailable("Manifest collection without policy"))?;
-            Some(PalwOrderedReplayBudgetV1::new_v1(
-                parent, params, point,
-                PalwOrderedReplayRulesV1 {
-                    unavailable_abstains: self.palw_unavailable_abstains_at(daa),
-                    capability_bound: self.palw_capability_bound_at(daa),
-                    uncertified_weightless: self.palw_uncertified_weightless_at(daa),
-                    da_court: self.palw_da_court_at(daa),
-                },
-                budget.replay_allowance_v1(PalwOrderedReplayLimitsV1 {
-                    passes: policy.replay_passes, candidate_visits: policy.replay_visits,
-                }),
-            ).map_err(|why| unavailable(&why.to_string()))?)
-        } else { None };
+            Some(
+                PalwOrderedReplayBudgetV1::new_v1(
+                    parent,
+                    params,
+                    point,
+                    PalwOrderedReplayRulesV1 {
+                        unavailable_abstains: self.palw_unavailable_abstains_at(daa),
+                        capability_bound: self.palw_capability_bound_at(daa),
+                        uncertified_weightless: self.palw_uncertified_weightless_at(daa),
+                        da_court: self.palw_da_court_at(daa),
+                    },
+                    budget.replay_allowance_v1(PalwOrderedReplayLimitsV1 {
+                        passes: policy.replay_passes,
+                        candidate_visits: policy.replay_visits,
+                    }),
+                )
+                .map_err(|why| unavailable(&why.to_string()))?,
+            )
+        } else {
+            None
+        };
         if let (Some(policy), Some(replay)) = (policy, replay.as_mut()) {
             let mut quote = |cost, retained, archive| policy.charge_v3(cost, retained, archive);
             let result = self.converge_manifest_candidate_v3(
-                header.hash, &header, &mut ctx, &selected_parent_utxo_view, &bond_view,
-                parent, &parent_multiset, actions, tokenizer.as_mut(), exec_resolved.as_ref(), None,
+                header.hash,
+                &header,
+                &mut ctx,
+                &selected_parent_utxo_view,
+                &bond_view,
+                parent,
+                &parent_multiset,
+                actions,
+                tokenizer.as_mut(),
+                exec_resolved.as_ref(),
+                None,
                 &mut utxo_budget,
                 NativeManifestCandidateInputV3 {
                     mode: NativeManifestCandidateModeV3::ProjectTemplateFees,
-                    template: Some(inputs), projected_evm_actions: None,
+                    template: Some(inputs),
+                    projected_evm_actions: None,
                     maximum_archive_heap: policy.maximum_archive_heap,
                     maximum_archive_work: policy.maximum_archive_work,
-                    replay_budget: replay, quote: &mut quote,
+                    replay_budget: replay,
+                    quote: &mut quote,
                 },
             );
             budget.retain_replay_v1(replay.remaining_v1()).map_err(RuleError::LocalNativeCapacityUnavailable)?;
@@ -213,12 +266,12 @@ impl VirtualStateProcessor {
         } else {
             budget.retain_utxo_v1(utxo_budget.remaining_v3()).map_err(RuleError::LocalNativeCapacityUnavailable)?;
         }
-        let (evm_actions, evm_roots) = self.project_template_evm_state_v1(
-            &header, &mut ctx, &selected_parent_utxo_view, parent, &candidate.evm_payload,
-        ).map_err(|why| match why {
-            evm::EvmChainContextFaultV2::Local(why) => local(why),
-            evm::EvmChainContextFaultV2::Invalid(why) => RuleError::EvmTemplateExecutionFailed(why),
-        })?;
+        let (evm_actions, evm_roots) = self
+            .project_template_evm_state_v1(&header, &mut ctx, &selected_parent_utxo_view, parent, &candidate.evm_payload)
+            .map_err(|why| match why {
+                evm::EvmChainContextFaultV2::Local(why) => local(why),
+                evm::EvmChainContextFaultV2::Invalid(why) => RuleError::EvmTemplateExecutionFailed(why),
+            })?;
 
         // Native fee convergence may change the literal coinbase. It must be
         // rebound before it can be the actual body of the full Court fold.
@@ -247,22 +300,37 @@ impl VirtualStateProcessor {
         // output; a guessed same-block system outpoint cannot fund a carrier.
         if ctx.palw_manifest_requests_v3.is_none() {
             self.verify_expected_utxo_rules_from_body_v1(
-                &mut ctx, &selected_parent_utxo_view, &bond_view, &header, Some(parent),
-                &candidate.transactions, &warm.mergeset_non_daa,
+                &mut ctx,
+                &selected_parent_utxo_view,
+                &bond_view,
+                &header,
+                Some(parent),
+                &candidate.transactions,
+                &warm.mergeset_non_daa,
             )?;
         }
-        let template_input = NativeTemplateStateInputsV1 {
-            candidate: &candidate, non_daa: &warm.mergeset_non_daa, evm_actions: Some(evm_actions),
-        };
+        let template_input =
+            NativeTemplateStateInputsV1 { candidate: &candidate, non_daa: &warm.mergeset_non_daa, evm_actions: Some(evm_actions) };
         let result = if let (Some(policy), Some(replay)) = (policy, replay.as_mut()) {
             let mut quote = |cost, retained, archive| policy.charge_v3(cost, retained, archive);
             let result = self.prepare_palw_candidate_v3(
-                header.hash, &header, &mut ctx, &selected_parent_utxo_view, &bond_view, parent,
-                actions, tokenizer.as_ref(), exec_resolved.as_ref(),
+                header.hash,
+                &header,
+                &mut ctx,
+                &selected_parent_utxo_view,
+                &bond_view,
+                parent,
+                actions,
+                tokenizer.as_ref(),
+                exec_resolved.as_ref(),
                 Some(NativeManifestCandidateInputV3 {
-                    mode: NativeManifestCandidateModeV3::Strict, template: None, projected_evm_actions: None,
-                    maximum_archive_heap: policy.maximum_archive_heap, maximum_archive_work: policy.maximum_archive_work,
-                    replay_budget: replay, quote: &mut quote,
+                    mode: NativeManifestCandidateModeV3::Strict,
+                    template: None,
+                    projected_evm_actions: None,
+                    maximum_archive_heap: policy.maximum_archive_heap,
+                    maximum_archive_work: policy.maximum_archive_work,
+                    replay_budget: replay,
+                    quote: &mut quote,
                 }),
                 Some(template_input),
             );
@@ -270,8 +338,17 @@ impl VirtualStateProcessor {
             result
         } else {
             self.prepare_palw_candidate_v3(
-                header.hash, &header, &mut ctx, &selected_parent_utxo_view, &bond_view, parent,
-                actions, tokenizer.as_ref(), exec_resolved.as_ref(), None, Some(template_input),
+                header.hash,
+                &header,
+                &mut ctx,
+                &selected_parent_utxo_view,
+                &bond_view,
+                parent,
+                actions,
+                tokenizer.as_ref(),
+                exec_resolved.as_ref(),
+                None,
+                Some(template_input),
             )
         };
         match result.map_err(local)? {
@@ -301,22 +378,39 @@ impl VirtualStateProcessor {
     }
 
     fn finalize_projected_header_v1(
-        &self, header: &mut Header, ctx: &UtxoProcessingContext<'_>,
+        &self,
+        header: &mut Header,
+        ctx: &UtxoProcessingContext<'_>,
         parent: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
     ) -> Result<(), RuleError> {
         if let Some(profile) = self.native_redemption_params_v33.isolated_gc2_profile_at(header.daa_score) {
             use kaspa_consensus_core::palw_gc2::header::{SecurityParentFold, finalize_template};
-            let missing = |why: &str| RuleError::LocalNativeCapacityUnavailable(
-                kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>("GC2 producer projection", why),
-            );
+            let missing = |why: &str| {
+                RuleError::LocalNativeCapacityUnavailable(
+                    kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>(
+                        "GC2 producer projection",
+                        why,
+                    ),
+                )
+            };
             let order = ctx.gc2_order().ok_or_else(|| missing("actual SecurityParent execution order is absent"))?;
             let root = kaspa_consensus_core::palw_fork_choice_rule_e_leaf_v3::PalwCommittedOpeningV2::of(
-                parent, &self.native_redemption_params_v33,
-            ).ok_or_else(|| missing("authenticated parent commitment is absent"))?.committed_root();
-            finalize_template(profile, header, &SecurityParentFold {
-                order, parent_palw_commitment: root, utxo_commitment: ctx.multiset_hash.clone().finalize(),
-                acceptance: &ctx.mergeset_acceptance_data,
-            }).map_err(|why| missing(&format!("actual fold cannot finalize this header: {why:?}")))?;
+                parent,
+                &self.native_redemption_params_v33,
+            )
+            .ok_or_else(|| missing("authenticated parent commitment is absent"))?
+            .committed_root();
+            finalize_template(
+                profile,
+                header,
+                &SecurityParentFold {
+                    order,
+                    parent_palw_commitment: root,
+                    utxo_commitment: ctx.multiset_hash.clone().finalize(),
+                    acceptance: &ctx.mergeset_acceptance_data,
+                },
+            )
+            .map_err(|why| missing(&format!("actual fold cannot finalize this header: {why:?}")))?;
         } else {
             header.try_finalize().map_err(|why| RuleError::BadPalwCommitmentShape(why.to_string()))?;
         }
@@ -324,32 +418,64 @@ impl VirtualStateProcessor {
     }
 
     fn render_projected_coinbase_v1(
-        &self, template: &mut BlockTemplate, header: &Header, ctx: &mut UtxoProcessingContext<'_>,
-        bond_view: &ActiveBondView, parent: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2, non_daa: &BlockHashSet,
+        &self,
+        template: &mut BlockTemplate,
+        header: &Header,
+        ctx: &mut UtxoProcessingContext<'_>,
+        bond_view: &ActiveBondView,
+        parent: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+        non_daa: &BlockHashSet,
     ) -> Result<(), RuleError> {
-        let reward = self.coinbase_inputs_for_candidate_v3(ctx, bond_view, header, &template.block.transactions, non_daa, Some(parent))?;
-        ctx.palw_v2_escrow_withheld = self.moe3_award_withheld_checked_v1(
-            parent, ctx.selected_parent(), header.daa_score, &template.block.transactions, ctx.palw_v2_escrow_withheld,
-        ).map_err(Self::minimal_reward_error_v1)?;
-        let old_coinbase = template.block.transactions.first().ok_or_else(|| RuleError::BadPalwCommitmentShape("coinbase absent".into()))?;
-        let _decode_lease = self.coinbase_manager.reserve_coinbase_payload_decode_v2(&old_coinbase.payload)
+        let reward =
+            self.coinbase_inputs_for_candidate_v3(ctx, bond_view, header, &template.block.transactions, non_daa, Some(parent))?;
+        ctx.palw_v2_escrow_withheld = self
+            .moe3_award_withheld_checked_v1(
+                parent,
+                ctx.selected_parent(),
+                header.daa_score,
+                &template.block.transactions,
+                ctx.palw_v2_escrow_withheld,
+            )
+            .map_err(Self::minimal_reward_error_v1)?;
+        let old_coinbase =
+            template.block.transactions.first().ok_or_else(|| RuleError::BadPalwCommitmentShape("coinbase absent".into()))?;
+        let _decode_lease = self
+            .coinbase_manager
+            .reserve_coinbase_payload_decode_v2(&old_coinbase.payload)
             .map_err(|why| RuleError::BadPalwCommitmentShape(format!("coinbase decode: {why:?}")))?;
-        let miner = self.coinbase_manager.deserialize_coinbase_payload(&old_coinbase.payload)
-            .map_err(RuleError::BadCoinbasePayload)?.miner_data;
+        let miner = self
+            .coinbase_manager
+            .deserialize_coinbase_payload(&old_coinbase.payload)
+            .map_err(RuleError::BadCoinbasePayload)?
+            .miner_data;
         let fee_view = ctx.annex_fee_view();
         let fee_view = fee_view.as_ref().unwrap_or(&ctx.ghostdag_data);
-        let coinbase = self.coinbase_manager.expected_coinbase_transaction_with_minimal_sources_v1(
-            header.daa_score, reward.own_subsidy, miner,
-            fee_view, &ctx.mergeset_rewards, non_daa,
-            reward.validator_reward_outputs.iter().chain(ctx.palw_v2_payout_outputs.iter()),
-            reward.carve.as_ref(), reward.inclusion, ctx.palw_v2_escrow_withheld, &ctx.palw_v2_unentitled_blues, true,
-            &ctx.palw_v2_merged_escrow_withheld, &self.palw_round_blocks_of(fee_view), &ctx.palw_v2_receipt_v4_payouts,
-            &reward.minimal_sources,
-        ).map_err(|why| match why {
-            kaspa_consensus_core::errors::coinbase::CoinbaseError::LocalNativeCapacityUnavailable(why) =>
-                RuleError::LocalNativeCapacityUnavailable(why),
-            why => RuleError::BadCoinbasePayload(why),
-        })?;
+        let coinbase = self
+            .coinbase_manager
+            .expected_coinbase_transaction_with_minimal_sources_v1(
+                header.daa_score,
+                reward.own_subsidy,
+                miner,
+                fee_view,
+                &ctx.mergeset_rewards,
+                non_daa,
+                reward.validator_reward_outputs.iter().chain(ctx.palw_v2_payout_outputs.iter()),
+                reward.carve.as_ref(),
+                reward.inclusion,
+                ctx.palw_v2_escrow_withheld,
+                &ctx.palw_v2_unentitled_blues,
+                true,
+                &ctx.palw_v2_merged_escrow_withheld,
+                &self.palw_round_blocks_of(fee_view),
+                &ctx.palw_v2_receipt_v4_payouts,
+                &reward.minimal_sources,
+            )
+            .map_err(|why| match why {
+                kaspa_consensus_core::errors::coinbase::CoinbaseError::LocalNativeCapacityUnavailable(why) => {
+                    RuleError::LocalNativeCapacityUnavailable(why)
+                }
+                why => RuleError::BadCoinbasePayload(why),
+            })?;
         template.block.transactions[0] = coinbase.tx;
         template.coinbase_has_red_reward = coinbase.has_red_reward;
         template.coinbase_miner_script_output_indices = coinbase.miner_script_output_indices;
@@ -359,7 +485,9 @@ impl VirtualStateProcessor {
     }
 
     pub(super) fn finalize_maturity_signed_template_v1(
-        &self, mut template: BlockTemplate, sign: &mut dyn FnMut(&mut Header),
+        &self,
+        mut template: BlockTemplate,
+        sign: &mut dyn FnMut(&mut Header),
     ) -> Result<BlockTemplate, RuleError> {
         let mut budget = PalwTemplateProjectionBudgetV1::default();
         loop {

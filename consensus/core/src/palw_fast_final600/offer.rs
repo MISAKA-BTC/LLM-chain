@@ -132,9 +132,13 @@ impl StaticJobV1 {
     pub fn validate(&self) -> io::Result<()> {
         if let Some(economics) = self.economics {
             economics.validate().map_err(invalid)?;
-            if economics.model != self.class_id || economics.descriptor != self.descriptor
-                || economics.target33() != self.target || economics.target_snapshot != self.difficulty
-                || economics.id() != self.accounting || economics.reserved_reward != self.quote.limits.max_reward {
+            if economics.model != self.class_id
+                || economics.descriptor != self.descriptor
+                || economics.target33() != self.target
+                || economics.target_snapshot != self.difficulty
+                || economics.id() != self.accounting
+                || economics.reserved_reward != self.quote.limits.max_reward
+            {
                 return Err(invalid("signed Job fields differ from their frozen CCU/target/reward terms"));
             }
         }
@@ -203,12 +207,12 @@ impl StaticJobV1 {
         if let Some(economics) = self.economics {
             // The stored native offer, not a newer global snapshot, supplies the
             // terms of this trial. accounting signs the entire frozen record.
-            if row.target != economics.target33() || row.difficulty != economics.target_snapshot
-                || row.accounting != economics.id() {
+            if row.target != economics.target33() || row.difficulty != economics.target_snapshot || row.accounting != economics.id() {
                 return Err(invalid("registration changes its pre-EXEC model target or reward snapshot"));
             }
         } else {
-            let (snapshot, target) = params.palw_paid_registration_target(close_daa)
+            let (snapshot, target) = params
+                .palw_paid_registration_target(close_daa)
                 .ok_or_else(|| invalid("no adopted natural target for completed registration"))?;
             if row.target != target || row.difficulty != snapshot {
                 return Err(invalid("cycle cadence cannot change the original natural Ticket target"));
@@ -281,8 +285,8 @@ pub struct JobOfferV1 {
 
 impl JobOfferV1 {
     pub fn id(&self) -> Hash64 {
-        let domain: &[u8] = if self.version == 2 { b"MISAKA/PALW/MinimalGC2/job-offer/id/v2" }
-            else { b"MISAKA/PALW/FastFinal600/job-offer/id/v1" };
+        let domain: &[u8] =
+            if self.version == 2 { b"MISAKA/PALW/MinimalGC2/job-offer/id/v2" } else { b"MISAKA/PALW/FastFinal600/job-offer/id/v1" };
         digest(domain, self)
     }
     pub fn signature_domains(&self) -> io::Result<[&'static [u8]; 3]> {
@@ -320,38 +324,50 @@ impl JobOfferV1 {
         }
         self.signature_domains()?;
         match (profile.review, self.review.as_ref()) {
-            (None, None) if self.version == 1 && matches!(self.job.gc2.version, 1..=3) => {},
+            (None, None) if self.version == 1 && matches!(self.job.gc2.version, 1..=3) => {}
             (Some(policy), Some(review)) if self.version == 2 => {
                 review.validate()?;
                 review.check_policy(&policy)?;
                 if self.job.post_final.deferred_award.is_none()
                     || self.job.gc2.version != crate::palw_gc2::registration::MINIMAL_REVIEW_VERSION
-                    || self.job.gc2.expiry_policy != super::registration::minimal_expiry_commitment(
-                        self.profile, self.job.deadline_exclusive_daa, &self.job.quote,
-                        self.job.court, self.job.local, self.job.split)
+                    || self.job.gc2.expiry_policy
+                        != super::registration::minimal_expiry_commitment(
+                            self.profile,
+                            self.job.deadline_exclusive_daa,
+                            &self.job.quote,
+                            self.job.court,
+                            self.job.local,
+                            self.job.split,
+                        )
                 {
-                    return Err(invalid("minimal review requires the signed pre-EXEC expiry contract and finite original award policy"));
+                    return Err(invalid(
+                        "minimal review requires the signed pre-EXEC expiry contract and finite original award policy",
+                    ));
                 }
-                for open in [self.job.earliest_open_daa,self.job.latest_open_daa] {
-                    let terms=self.job.post_final.terms(open,self.job.court,self.job.quote.limits.max_reward).map_err(invalid)?;
-                    let end=terms.notice_until(terms.last_final_daa).ok_or_else(||invalid("original award deadline overflow"))?
+                for open in [self.job.earliest_open_daa, self.job.latest_open_daa] {
+                    let terms = self.job.post_final.terms(open, self.job.court, self.job.quote.limits.max_reward).map_err(invalid)?;
+                    let end = terms
+                        .notice_until(terms.last_final_daa)
+                        .ok_or_else(|| invalid("original award deadline overflow"))?
                         .min(self.job.quote.deadline);
-                    if review.original_deadline_daa>terms.last_final_daa||review.fee_finalization_daa>=end {
-                        return Err(invalid("review and fee deadlines must leave the original signed Final and award windows"))
+                    if review.original_deadline_daa > terms.last_final_daa || review.fee_finalization_daa >= end {
+                        return Err(invalid("review and fee deadlines must leave the original signed Final and award windows"));
                     }
                 }
                 if review.fee_input == self.original_fee.input || review.fee_input == self.job.quote.funding_bond.0 {
                     return Err(invalid("review service fees reuse the Original or reward responsibility source"));
                 }
-                if review.policy != policy.id() || review.snapshot_parent != self.source_anchor
+                if review.policy != policy.id()
+                    || review.snapshot_parent != self.source_anchor
                     || review.role_liability_sompi != policy.role_liability_sompi
                     || review.role_fee_cap_sompi != policy.role_fee_cap_sompi
                     || review.original_deadline_daa > self.job.deadline_exclusive_daa
                     || review.fee_finalization_daa >= self.job.quote.deadline
-                    || review.original_deadline_ms <= profile.cycle_start(self.cycle_sequence).map_err(invalid)? {
+                    || review.original_deadline_ms <= profile.cycle_start(self.cycle_sequence).map_err(invalid)?
+                {
                     return Err(invalid("review offer changes the adopted policy, prior parent, role budget or deadline"));
                 }
-            },
+            }
             _ => return Err(invalid("minimal review requires an explicit version-2 offer and profile")),
         }
         if self.profile != profile.id()
@@ -415,13 +431,14 @@ pub fn decode_and_verify(
         return Err(invalid("invalid job offer frame"));
     }
     let body: JobOfferV1 = borsh::from_slice(&rest[..len])?;
-    if body.version != version { return Err(invalid("job offer tag and body version disagree")); }
+    if body.version != version {
+        return Err(invalid("job offer tag and body version disagree"));
+    }
     body.validate(profile)?;
     let funder = quote_owner(&body.job.quote.funding_bond).ok_or_else(|| invalid("job offer reward owner is unavailable"))?;
     let signed = &payload[..TAG.len() + 4 + len];
     let domains = body.signature_domains()?;
-    for (i, (key, domain)) in [body.job.owner, funder, body.original_fee.payer_key]
-        .into_iter().zip(domains).enumerate() {
+    for (i, (key, domain)) in [body.job.owner, funder, body.original_fee.payer_key].into_iter().zip(domains).enumerate() {
         let sig = rest[len + i * MLDSA87_SIGNATURE_LEN..len + (i + 1) * MLDSA87_SIGNATURE_LEN]
             .try_into()
             .map_err(|_| invalid("invalid job offer proof width"))?;

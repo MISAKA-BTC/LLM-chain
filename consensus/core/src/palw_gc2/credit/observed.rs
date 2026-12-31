@@ -62,13 +62,18 @@ impl ObservedCreditIndex {
             return Err(ObservedCreditError::Profile);
         }
         match verified.certificate() {
-            crate::palw_gc2::certificate::ObservedCertificateV1::P2(certificate) =>
-                self.insert_parts(certificate, verified.work(), verified.subject()),
+            crate::palw_gc2::certificate::ObservedCertificateV1::P2(certificate) => {
+                self.insert_parts(certificate, verified.work(), verified.subject())
+            }
             crate::palw_gc2::certificate::ObservedCertificateV1::Minimal(confirmed) => {
-                if self.poisoned { return Err(ObservedCreditError::Poisoned) }
+                if self.poisoned {
+                    return Err(ObservedCreditError::Poisoned);
+                }
                 let work = confirmed.work();
-                if work.protocol_profile != self.profile.id() || work.network_id != self.profile.manifest().network
-                    || work.genesis_hash != self.profile.manifest().genesis {
+                if work.protocol_profile != self.profile.id()
+                    || work.network_id != self.profile.manifest().network
+                    || work.genesis_hash != self.profile.manifest().genesis
+                {
                     self.poisoned = true;
                     return Err(ObservedCreditError::Profile);
                 }
@@ -81,11 +86,19 @@ impl ObservedCreditIndex {
                 match self.index.apply_minimal(confirmed) {
                     Ok(change) if known == change.is_none() => {
                         self.certificates.insert(id);
-                        if let Some(owner) = &self._owner { owner.materialized_v1(); }
+                        if let Some(owner) = &self._owner {
+                            owner.materialized_v1();
+                        }
                         Ok(!known)
                     }
-                    Ok(_) => { self.poisoned = true; Err(ObservedCreditError::Poisoned) }
-                    Err(error) => { self.poisoned = true; Err(ObservedCreditError::SafetyFault(error)) }
+                    Ok(_) => {
+                        self.poisoned = true;
+                        Err(ObservedCreditError::Poisoned)
+                    }
+                    Err(error) => {
+                        self.poisoned = true;
+                        Err(ObservedCreditError::SafetyFault(error))
+                    }
                 }
             }
         }

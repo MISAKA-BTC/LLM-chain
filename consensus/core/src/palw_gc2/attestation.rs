@@ -5,10 +5,10 @@
 //! context, add a duty, select an inclusion block, or reserve resources.
 use std::collections::{BTreeMap, BTreeSet};
 
-use borsh::{BorshSerialize,BorshDeserialize};
+use borsh::{BorshDeserialize, BorshSerialize};
 mod panel_evidence;
-pub use panel_evidence::{VerifiedPanelEvidenceV2, PanelVoteV2, VoteContextV2};
 use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87Signature, MLDSA87VerificationKey};
+pub use panel_evidence::{PanelVoteV2, VerifiedPanelEvidenceV2, VoteContextV2};
 
 pub use super::draw::AuthenticatedDraw;
 use super::{CanonicalComputation, CertificationSubject, Gc2IdentityError, WorkContext, commitment};
@@ -46,7 +46,7 @@ impl From<Gc2IdentityError> for AttestationError {
 
 /// GC2 starts with 3f+1 positions and requires 2f+1 positive approvals.
 /// The protocol profile supplies the limit on assignable positions.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, BorshSerialize,BorshDeserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, BorshSerialize, BorshDeserialize)]
 pub struct Threshold {
     seats: u16,
     approvals: u16,
@@ -78,7 +78,7 @@ pub enum ReplayDuty {
     GateC = 1,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, BorshSerialize,BorshDeserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, BorshSerialize, BorshDeserialize)]
 pub struct Participant {
     pub actor: Hash64,
     pub operator: Hash64,
@@ -133,7 +133,7 @@ impl PanelRegistration {
 }
 
 /// Frozen in ledger order before the independent Gate C share release.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, BorshSerialize,BorshDeserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, BorshSerialize, BorshDeserialize)]
 pub struct FrozenSelection {
     pub subject_id: Hash64,
     pub execution_context_id: Hash64,
@@ -160,7 +160,7 @@ impl FrozenSelection {
 
 /// Position is the index into the authenticated draw result. Distinct
 /// positions assigned to one Panel retain separate reservations.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, BorshSerialize,BorshDeserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, BorshSerialize, BorshDeserialize)]
 pub struct Reservation {
     pub resource_slot: Hash64,
     pub liability_lot: Hash64,
@@ -195,7 +195,7 @@ struct AssignedPanel<'a> {
     positions: Vec<PositionCommitment>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq,BorshSerialize,BorshDeserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, BorshSerialize, BorshDeserialize)]
 pub(crate) struct PositionCommitment {
     pub(crate) index: u16,
     pub(crate) duty_id: Hash64,
@@ -211,16 +211,16 @@ pub struct PositiveVote<'a> {
 
 /// One assigned signer covering all its booked positions. This holds only the
 /// native digest/key projection of a checked draw, not evidence of replay.
-pub struct GateCVoteRequest<'a>{
-    pub panel:&'a PanelRegistration,
-    pub message:Hash64,
-    pub positions:u16,
+pub struct GateCVoteRequest<'a> {
+    pub panel: &'a PanelRegistration,
+    pub message: Hash64,
+    pub positions: u16,
 }
-impl GateCVoteRequest<'_>{
-    pub fn verify_signature(&self,signature:&MLDSA87Signature)->Result<(),AttestationError>{
-        let key=MLDSA87VerificationKey::new(self.panel.signing_key);
-        ml_dsa_87::portable::verify(&key,self.message.as_byte_slice(),GATE_C_REPLAY_SIGNATURE_DOMAIN,signature)
-            .map_err(|_|AttestationError::InvalidSignature)
+impl GateCVoteRequest<'_> {
+    pub fn verify_signature(&self, signature: &MLDSA87Signature) -> Result<(), AttestationError> {
+        let key = MLDSA87VerificationKey::new(self.panel.signing_key);
+        ml_dsa_87::portable::verify(&key, self.message.as_byte_slice(), GATE_C_REPLAY_SIGNATURE_DOMAIN, signature)
+            .map_err(|_| AttestationError::InvalidSignature)
     }
 }
 pub struct GateCAssignment<'a> {
@@ -443,16 +443,20 @@ impl<'a> GateCAssignment<'a> {
         Ok(Self { work, subject, selection, selection_id, seed_certificate, draw_result, panels })
     }
 
-    pub fn assigned_panels(&self)->impl Iterator<Item=&PanelRegistration>{
-        self.panels.values().map(|group|group.panel)
+    pub fn assigned_panels(&self) -> impl Iterator<Item = &PanelRegistration> {
+        self.panels.values().map(|group| group.panel)
     }
-    pub fn selection_id(&self)->Hash64{self.selection_id}
-    pub fn seed_certificate(&self)->Hash64{self.seed_certificate}
-    pub fn positive_vote_request(&self,now_daa:u64,panel_id:Hash64)->Result<GateCVoteRequest<'_>,AttestationError>{
-        let message=self.positive_vote_message_at(now_daa,panel_id)?;
-        let group=self.panels.get(&panel_id).ok_or(AttestationError::UnknownVoter)?;
-        let positions=u16::try_from(group.positions.len()).map_err(|_|AttestationError::InvalidAssignment)?;
-        Ok(GateCVoteRequest{panel:group.panel,message,positions})
+    pub fn selection_id(&self) -> Hash64 {
+        self.selection_id
+    }
+    pub fn seed_certificate(&self) -> Hash64 {
+        self.seed_certificate
+    }
+    pub fn positive_vote_request(&self, now_daa: u64, panel_id: Hash64) -> Result<GateCVoteRequest<'_>, AttestationError> {
+        let message = self.positive_vote_message_at(now_daa, panel_id)?;
+        let group = self.panels.get(&panel_id).ok_or(AttestationError::UnknownVoter)?;
+        let positions = u16::try_from(group.positions.len()).map_err(|_| AttestationError::InvalidAssignment)?;
+        Ok(GateCVoteRequest { panel: group.panel, message, positions })
     }
     /// Digest for the positive full-replay vote, signed with
     /// `GATE_C_REPLAY_SIGNATURE_DOMAIN`. It binds every position held by the
@@ -829,14 +833,17 @@ pub(crate) mod tests {
         parent: Hash64,
         full_subset: bool,
     ) -> VerifiedSelectedReceipt {
-        with_original_signed_votes(source,g14_approval,|assignment,votes|{
-            let selected=if full_subset{votes}else{&votes[1..]};
-            assignment.verify_selected_receipt(parent,110,selected).unwrap()
+        with_original_signed_votes(source, g14_approval, |assignment, votes| {
+            let selected = if full_subset { votes } else { &votes[1..] };
+            assignment.verify_selected_receipt(parent, 110, selected).unwrap()
         })
     }
 
-    pub(crate) fn with_original_signed_votes<T>(source:&crate::palw_state_v2::gc2_original_receipt::OriginalSource,
-        g14_approval:Hash64,visit:impl FnOnce(&GateCAssignment<'_>,&[PositiveVote<'_>])->T)->T {
+    pub(crate) fn with_original_signed_votes<T>(
+        source: &crate::palw_state_v2::gc2_original_receipt::OriginalSource,
+        g14_approval: Hash64,
+        visit: impl FnOnce(&GateCAssignment<'_>, &[PositiveVote<'_>]) -> T,
+    ) -> T {
         let mut fixture = Fixture::new();
         fixture.work = source.work;
         fixture.subject = source.subject;
@@ -854,7 +861,7 @@ pub(crate) mod tests {
             ml_dsa_87::sign(&keys[i].signing_key, message.as_byte_slice(), GATE_C_REPLAY_SIGNATURE_DOMAIN, [9; 32]).unwrap()
         });
         let votes: [_; 4] = [3, 2, 1, 0].map(|i| PositiveVote { panel_id: panels[i].panel_id, signature: &signatures[i] });
-        visit(&assignment,&votes)
+        visit(&assignment, &votes)
     }
 
     pub fn verified_selected_receipt_for_profile(
@@ -1056,72 +1063,112 @@ pub(crate) mod tests {
         assert_eq!(fixture.assignment(&positions[..3]).err(), Some(AttestationError::InvalidAssignment));
     }
     #[test]
-    fn gc2_p2_native_collector_canonicalizes_signed_quorum_and_rejects_replays_outside_original(){
-        use super::super::certificate::{encode_active_quorum,CertificateEnvelope};
-        let profile=crate::palw_gc2::profile::fixture_profile_p2(id(42));
-        let mut f=Fixture::new();
-        f.work.protocol_profile=profile.id();f.work.network_id=profile.manifest().network;f.work.genesis_hash=profile.manifest().genesis;
-        f.subject.attempt=f.work.attempt_context_key(f.authenticated_exec).unwrap();
-        f.selection.execution_context_id=f.work.execution_context_id().unwrap();f.selection.subject_id=f.subject.subject_id().unwrap();
-        f.draw.frozen_selection=f.selection.selection_id().unwrap();
-        let keys=[21,22,23,24].map(|seed|ml_dsa_87::generate_key_pair([seed;32]));
-        let panels:[_;4]=std::array::from_fn(|i|panel(i as u64,&keys[i].verification_key));
-        let assigned=positions(panels.each_ref());let assignment=f.assignment(&assigned).unwrap();
-        let sigs:[_;4]=std::array::from_fn(|i|{
-            let msg=assignment.positive_vote_message_at(100,panels[i].panel_id).unwrap();
-            ml_dsa_87::sign(&keys[i].signing_key,msg.as_byte_slice(),GATE_C_REPLAY_SIGNATURE_DOMAIN,[2;32]).unwrap()
+    fn gc2_p2_native_collector_canonicalizes_signed_quorum_and_rejects_replays_outside_original() {
+        use super::super::certificate::{CertificateEnvelope, encode_active_quorum};
+        let profile = crate::palw_gc2::profile::fixture_profile_p2(id(42));
+        let mut f = Fixture::new();
+        f.work.protocol_profile = profile.id();
+        f.work.network_id = profile.manifest().network;
+        f.work.genesis_hash = profile.manifest().genesis;
+        f.subject.attempt = f.work.attempt_context_key(f.authenticated_exec).unwrap();
+        f.selection.execution_context_id = f.work.execution_context_id().unwrap();
+        f.selection.subject_id = f.subject.subject_id().unwrap();
+        f.draw.frozen_selection = f.selection.selection_id().unwrap();
+        let keys = [21, 22, 23, 24].map(|seed| ml_dsa_87::generate_key_pair([seed; 32]));
+        let panels: [_; 4] = std::array::from_fn(|i| panel(i as u64, &keys[i].verification_key));
+        let assigned = positions(panels.each_ref());
+        let assignment = f.assignment(&assigned).unwrap();
+        let sigs: [_; 4] = std::array::from_fn(|i| {
+            let msg = assignment.positive_vote_message_at(100, panels[i].panel_id).unwrap();
+            ml_dsa_87::sign(&keys[i].signing_key, msg.as_byte_slice(), GATE_C_REPLAY_SIGNATURE_DOMAIN, [2; 32]).unwrap()
         });
-        let vote=|i:usize|PositiveVote{panel_id:panels[i].panel_id,signature:&sigs[i]};
-        assert!(encode_active_quorum(profile,&assignment,100,&[vote(3),vote(0)]).unwrap().is_none());
-        assert!(encode_active_quorum(profile,&assignment,100,&[vote(3),vote(0),vote(0)]).is_err());
-        let raw=encode_active_quorum(profile,&assignment,100,&[vote(3),vote(0),vote(2)]).unwrap().unwrap();
-        assert_eq!(raw,encode_active_quorum(profile,&assignment,121,&[vote(2),vote(3),vote(0)]).unwrap().unwrap());
-        let frame=CertificateEnvelope::read(profile,&raw).unwrap();assert_eq!(frame.vote_count(),3);
-        let receipt=frame.verify_selected(profile,&assignment,id(920),121).unwrap();
-        let equivalent=encode_active_quorum(profile,&assignment,101,&[vote(2),vote(1),vote(0)]).unwrap().unwrap();
-        assert_eq!(CertificateEnvelope::read(profile,&equivalent).unwrap().verify_selected(profile,&assignment,id(920),121).unwrap(),receipt);
-        assert!(encode_active_quorum(profile,&assignment,122,&[vote(0),vote(2),vote(3)]).is_err());
-        let different=GateCAssignment::from_positions(&f.work,&f.subject,f.authenticated_exec,&f.computation,
-            &f.selection,f.draw.frozen_selection,id(933),&assigned).unwrap();
-        assert!(encode_active_quorum(profile,&different,100,&[vote(0),vote(2),vote(3)]).is_err());
-        let forged=PositiveVote{panel_id:panels[1].panel_id,signature:&sigs[0]};
-        assert!(encode_active_quorum(profile,&assignment,100,&[vote(2),forged,vote(0)]).is_err());
+        let vote = |i: usize| PositiveVote { panel_id: panels[i].panel_id, signature: &sigs[i] };
+        assert!(encode_active_quorum(profile, &assignment, 100, &[vote(3), vote(0)]).unwrap().is_none());
+        assert!(encode_active_quorum(profile, &assignment, 100, &[vote(3), vote(0), vote(0)]).is_err());
+        let raw = encode_active_quorum(profile, &assignment, 100, &[vote(3), vote(0), vote(2)]).unwrap().unwrap();
+        assert_eq!(raw, encode_active_quorum(profile, &assignment, 121, &[vote(2), vote(3), vote(0)]).unwrap().unwrap());
+        let frame = CertificateEnvelope::read(profile, &raw).unwrap();
+        assert_eq!(frame.vote_count(), 3);
+        let receipt = frame.verify_selected(profile, &assignment, id(920), 121).unwrap();
+        let equivalent = encode_active_quorum(profile, &assignment, 101, &[vote(2), vote(1), vote(0)]).unwrap().unwrap();
+        assert_eq!(
+            CertificateEnvelope::read(profile, &equivalent).unwrap().verify_selected(profile, &assignment, id(920), 121).unwrap(),
+            receipt
+        );
+        assert!(encode_active_quorum(profile, &assignment, 122, &[vote(0), vote(2), vote(3)]).is_err());
+        let different = GateCAssignment::from_positions(
+            &f.work,
+            &f.subject,
+            f.authenticated_exec,
+            &f.computation,
+            &f.selection,
+            f.draw.frozen_selection,
+            id(933),
+            &assigned,
+        )
+        .unwrap();
+        assert!(encode_active_quorum(profile, &different, 100, &[vote(0), vote(2), vote(3)]).is_err());
+        let forged = PositiveVote { panel_id: panels[1].panel_id, signature: &sigs[0] };
+        assert!(encode_active_quorum(profile, &assignment, 100, &[vote(2), forged, vote(0)]).is_err());
     }
 
     #[test]
     fn p2_equivalent_selected_c1_frames_project_only_their_signed_positions() {
-        let p=crate::palw_gc2::profile::fixture_profile_p2(id(42));
-        let mut f=Fixture::new();
-        f.work.protocol_profile=p.id(); f.work.network_id=p.manifest().network;f.work.genesis_hash=p.manifest().genesis;
-        f.subject.attempt=f.work.attempt_context_key(f.authenticated_exec).unwrap();
-        f.selection.execution_context_id=f.work.execution_context_id().unwrap();f.selection.subject_id=f.subject.subject_id().unwrap();
-        f.draw.frozen_selection=f.selection.selection_id().unwrap();
-        let keys=[1,2,3,4].map(|seed|ml_dsa_87::generate_key_pair([seed;32]));
-        let panels:[_;4]=std::array::from_fn(|i|panel(i as u64,&keys[i].verification_key));
-        let assigned=positions(panels.each_ref());let a=f.assignment(&assigned).unwrap();
-        let signatures:[_;4]=std::array::from_fn(|i|ml_dsa_87::sign(&keys[i].signing_key,
-            a.positive_vote_message_at(100,panels[i].panel_id).unwrap().as_byte_slice(),GATE_C_REPLAY_SIGNATURE_DOMAIN,[9;32]).unwrap());
-        let verify=|which:[usize;3]|{
-            let votes=which.map(|i|PositiveVote{panel_id:panels[i].panel_id,signature:&signatures[i]});
-            let wire=crate::palw_gc2::certificate::encode(p,f.subject.original_id,f.draw.frozen_selection,f.draw.seed_certificate,&votes).unwrap();
-            let frame=crate::palw_gc2::certificate::CertificateEnvelope::read(p,&wire).unwrap();
-            assert!(frame.verify_selected_panel_evidence(p,&a,id(900),122).is_err());
-            frame.verify_selected_panel_evidence(p,&a,id(900),110).unwrap()
+        let p = crate::palw_gc2::profile::fixture_profile_p2(id(42));
+        let mut f = Fixture::new();
+        f.work.protocol_profile = p.id();
+        f.work.network_id = p.manifest().network;
+        f.work.genesis_hash = p.manifest().genesis;
+        f.subject.attempt = f.work.attempt_context_key(f.authenticated_exec).unwrap();
+        f.selection.execution_context_id = f.work.execution_context_id().unwrap();
+        f.selection.subject_id = f.subject.subject_id().unwrap();
+        f.draw.frozen_selection = f.selection.selection_id().unwrap();
+        let keys = [1, 2, 3, 4].map(|seed| ml_dsa_87::generate_key_pair([seed; 32]));
+        let panels: [_; 4] = std::array::from_fn(|i| panel(i as u64, &keys[i].verification_key));
+        let assigned = positions(panels.each_ref());
+        let a = f.assignment(&assigned).unwrap();
+        let signatures: [_; 4] = std::array::from_fn(|i| {
+            ml_dsa_87::sign(
+                &keys[i].signing_key,
+                a.positive_vote_message_at(100, panels[i].panel_id).unwrap().as_byte_slice(),
+                GATE_C_REPLAY_SIGNATURE_DOMAIN,
+                [9; 32],
+            )
+            .unwrap()
+        });
+        let verify = |which: [usize; 3]| {
+            let votes = which.map(|i| PositiveVote { panel_id: panels[i].panel_id, signature: &signatures[i] });
+            let wire = crate::palw_gc2::certificate::encode(
+                p,
+                f.subject.original_id,
+                f.draw.frozen_selection,
+                f.draw.seed_certificate,
+                &votes,
+            )
+            .unwrap();
+            let frame = crate::palw_gc2::certificate::CertificateEnvelope::read(p, &wire).unwrap();
+            assert!(frame.verify_selected_panel_evidence(p, &a, id(900), 122).is_err());
+            frame.verify_selected_panel_evidence(p, &a, id(900), 110).unwrap()
         };
-        let (a1,v1)=verify([0,1,2]);let(a2,v2)=verify([1,2,3]);
-        assert_eq!(a1.certificate().certificate_id(),a2.certificate().certificate_id());
-        let (v1,v2)=(v1.unwrap(),v2.unwrap());
-        assert_eq!(v1.0.voters.len(),3);assert_eq!(v2.0.voters.len(),3);
-        let mut union=std::collections::BTreeSet::new();
-        for v in v1.0.voters.iter().chain(&v2.0.voters){
-            let p=panels.iter().find(|p|p.panel_id==v.panel).unwrap();
-            assert!(v1.0.context.verify(&f.work,&f.subject,p,v));
-            let mut bad=v.clone();bad.positions[0].index^=1;
-            assert!(!v1.0.context.verify(&f.work,&f.subject,p,&bad));
-            for pos in &v.positions{union.insert((v.panel,pos.index));}
+        let (a1, v1) = verify([0, 1, 2]);
+        let (a2, v2) = verify([1, 2, 3]);
+        assert_eq!(a1.certificate().certificate_id(), a2.certificate().certificate_id());
+        let (v1, v2) = (v1.unwrap(), v2.unwrap());
+        assert_eq!(v1.0.voters.len(), 3);
+        assert_eq!(v2.0.voters.len(), 3);
+        let mut union = std::collections::BTreeSet::new();
+        for v in v1.0.voters.iter().chain(&v2.0.voters) {
+            let p = panels.iter().find(|p| p.panel_id == v.panel).unwrap();
+            assert!(v1.0.context.verify(&f.work, &f.subject, p, v));
+            let mut bad = v.clone();
+            bad.positions[0].index ^= 1;
+            assert!(!v1.0.context.verify(&f.work, &f.subject, p, &bad));
+            for pos in &v.positions {
+                union.insert((v.panel, pos.index));
+            }
         }
-        assert_eq!(union.len(),4);
-        assert!(v1.0.voters.iter().all(|v|v.panel!=panels[3].panel_id));
+        assert_eq!(union.len(), 4);
+        assert!(v1.0.voters.iter().all(|v| v.panel != panels[3].panel_id));
     }
 
     #[test]
@@ -1189,11 +1236,14 @@ pub(crate) mod tests {
 }
 
 // Exact local owner request for the temporary assignment maps and commitment writers.
-pub(crate) fn native_assignment_requests(population:u64,seats:u64)->Result<u64,crate::palw_native_resource_v1::NativeCoverageV1>{
-    use crate::palw_native_resource_v1::{TirNativeRequestsV1,btree_node_envelope_bytes_v1};
-    let mut q=TirNativeRequestsV1::new();
-    q.add_v1(population.saturating_mul(btree_node_envelope_bytes_v1::<Hash64,AssignedPanel<'_>>() as u64))?;
-    q.add_v1(seats.saturating_mul(btree_node_envelope_bytes_v1::<Hash64,()>() as u64).saturating_mul(2))?;
+pub(crate) fn native_assignment_requests(
+    population: u64,
+    seats: u64,
+) -> Result<u64, crate::palw_native_resource_v1::NativeCoverageV1> {
+    use crate::palw_native_resource_v1::{TirNativeRequestsV1, btree_node_envelope_bytes_v1};
+    let mut q = TirNativeRequestsV1::new();
+    q.add_v1(population.saturating_mul(btree_node_envelope_bytes_v1::<Hash64, AssignedPanel<'_>>() as u64))?;
+    q.add_v1(seats.saturating_mul(btree_node_envelope_bytes_v1::<Hash64, ()>() as u64).saturating_mul(2))?;
     q.vec_v1::<PositionCommitment>(seats)?;
     q.vec_v1::<u8>(seats.saturating_mul(194).saturating_add(8192))?;
     Ok(q.bytes_v1())

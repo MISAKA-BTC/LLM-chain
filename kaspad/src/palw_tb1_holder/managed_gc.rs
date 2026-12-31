@@ -387,8 +387,12 @@ mod tests {
         let pending = Hash64::from_u64_word(101);
         let completed = Hash64::from_u64_word(102);
         for (index, claim) in [pending, completed].into_iter().enumerate() {
-            retain_once(root, &format!("managed-gc-claim-{}-{index}", controller.id),
-                &serde_json::to_vec(&ManagedClaim { claim, pair: 0 }).unwrap()).unwrap();
+            retain_once(
+                root,
+                &format!("managed-gc-claim-{}-{index}", controller.id),
+                &serde_json::to_vec(&ManagedClaim { claim, pair: 0 }).unwrap(),
+            )
+            .unwrap();
         }
         retain_once(root, &format!("managed-gc-done-{completed}"), b"{}").unwrap();
 

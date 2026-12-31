@@ -21,26 +21,26 @@ use std::{
 };
 
 pub mod common_keys;
-pub mod resident_authority;
 pub mod delivery;
 pub mod exec_input;
-pub mod gc2_release;
 pub mod gc2_panel_vote;
-mod replay_slots;
-pub mod minimal_review_vote;
-pub mod minimal_miner_vote;
-pub mod minimal_producer;
-pub mod runtime_events;
+pub mod gc2_release;
 pub mod holder_key;
 pub mod mad2_ballot;
+pub mod mas1_control;
+pub mod minimal_miner_vote;
+pub mod minimal_producer;
+pub mod minimal_review_vote;
+pub mod model_audit;
+pub mod publication;
+pub mod qf1;
 #[cfg(feature = "tb1-recovery-rpc")]
 pub mod recovery_authorization;
 #[cfg(feature = "tb1-recovery-rpc")]
 pub mod recovery_review;
-pub mod mas1_control;
-pub mod model_audit;
-pub mod publication;
-pub mod qf1;
+mod replay_slots;
+pub mod resident_authority;
+pub mod runtime_events;
 pub mod successor_dealer;
 pub mod vss_link;
 pub mod vss_shares;
@@ -165,7 +165,8 @@ fn read_accepted_block(native: &dyn ConsensusApi, hash: Hash64) -> io::Result<ka
     let block = match native.get_block(hash) {
         Err(ConsensusError::BlockNotFound(_)) => native.palw_qf1_source_body(hash),
         result => result,
-    }.map_err(|e| match e {
+    }
+    .map_err(|e| match e {
         ConsensusError::BlockNotFound(_) | ConsensusError::MissingData(_) => io::Error::new(io::ErrorKind::WouldBlock, e),
         other => io::Error::other(other),
     })?;
@@ -441,8 +442,13 @@ impl<K> HolderJournal<K> {
         Self::resume_bound_with_policy(dir, id, key, slot, None)
     }
 
-    fn resume_bound_with_policy(dir: &Path, id: [u8; 64], key: K, slot: u32, short_round: Option<Hash64>)
-        -> io::Result<(Self, Option<Hash64>)> {
+    fn resume_bound_with_policy(
+        dir: &Path,
+        id: [u8; 64],
+        key: K,
+        slot: u32,
+        short_round: Option<Hash64>,
+    ) -> io::Result<(Self, Option<Hash64>)> {
         let path = std::path::absolute(location(dir, &id))?;
         let file = options().open(&path)?;
         if !file.metadata()?.is_file() {
@@ -570,19 +576,27 @@ impl<K> HolderJournal<K> {
     /// emitted again after a matching certificate has been accepted on the current branch.
     fn short_branch(native: &dyn ConsensusApi, close: Hash64, epoch: u64) -> Result<(bool, u64, Hash64), Tb1CustodyError> {
         let tip = native.get_sink();
-        if stable_import_epoch(native)? != epoch { return Err(Tb1CustodyError::ViewChanged { tip }); }
+        if stable_import_epoch(native)? != epoch {
+            return Err(Tb1CustodyError::ViewChanged { tip });
+        }
         let selected = native.is_chain_ancestor_of(close, tip).map_err(Tb1CustodyError::NativeRead)?;
         let daa = native.get_header(tip).map_err(Tb1CustodyError::NativeRead)?.daa_score;
-        if native.get_sink() != tip || stable_import_epoch(native)? != epoch { return Err(Tb1CustodyError::ViewChanged { tip }); }
+        if native.get_sink() != tip || stable_import_epoch(native)? != epoch {
+            return Err(Tb1CustodyError::ViewChanged { tip });
+        }
         Ok((selected, daa, tip))
     }
 
     fn certified_window(&self, native: &dyn ConsensusApi, freeze: Tb1HolderFreeze, epoch: u64) -> Result<(), Tb1CustodyError> {
         if let Some(round) = self.short_round {
             let (selected, daa, tip) = Self::short_branch(native, freeze.accepting_block, epoch)?;
-            if !selected { return Err(Tb1CustodyError::DifferentBranch); }
+            if !selected {
+                return Err(Tb1CustodyError::DifferentBranch);
+            }
             let receipt = native.palw_tb1_short_freeze(tip, round)?;
-            if native.get_sink() != tip || stable_import_epoch(native)? != epoch { return Err(Tb1CustodyError::ViewChanged { tip }); }
+            if native.get_sink() != tip || stable_import_epoch(native)? != epoch {
+                return Err(Tb1CustodyError::ViewChanged { tip });
+            }
             if !receipt.is_some_and(|[_, close, id]| close == freeze.accepting_block && id.as_bytes() == freeze.freeze_id) {
                 return Err(Tb1CustodyError::NativeUnavailable("matching TB1 short freeze certificate unavailable"));
             }
@@ -595,7 +609,9 @@ impl<K> HolderJournal<K> {
         let anchor = Self::record_anchor(body);
         if self.short_round.is_some() {
             let (selected, daa, _) = Self::short_branch(native, anchor, epoch)?;
-            if selected { return Ok(daa); }
+            if selected {
+                return Ok(daa);
+            }
             let checksum = Self::checksum(&header(&self.id, self.slot), body);
             return Err(self.halt_round(Some(Self::abort_marker(&checksum))));
         }
@@ -608,7 +624,6 @@ impl<K> HolderJournal<K> {
             }
         }
     }
-
 }
 
 impl Tb1ExposureJournal {
@@ -685,7 +700,12 @@ impl Tb1ExposureJournal {
 
 impl<K> HolderJournal<K> {
     fn reserve_message(
-        &mut self, native: &dyn ConsensusApi, freeze: Tb1HolderFreeze, message: &[u8], epoch: u64, previous: Option<[u8; BODY]>,
+        &mut self,
+        native: &dyn ConsensusApi,
+        freeze: Tb1HolderFreeze,
+        message: &[u8],
+        epoch: u64,
+        previous: Option<[u8; BODY]>,
     ) -> Result<(), Tb1CustodyError> {
         let mut body = [0; BODY];
         body[..64].copy_from_slice(freeze.accepting_block.as_byte_slice());
@@ -703,7 +723,9 @@ impl<K> HolderJournal<K> {
                 if self.short_round.is_none() {
                     let (state, daa, _) = custody_anchor_state(native, freeze.accepting_block, epoch)?;
                     freeze.check_window(daa)?;
-                    if !matches!(state, AnchorState::Finalized) { return Err(Tb1CustodyError::NotFinalized); }
+                    if !matches!(state, AnchorState::Finalized) {
+                        return Err(Tb1CustodyError::NotFinalized);
+                    }
                 }
                 let checksum = Self::checksum(&header(&self.id, self.slot), &body);
                 self.file.seek(SeekFrom::End(0))?;

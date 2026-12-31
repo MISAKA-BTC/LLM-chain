@@ -147,10 +147,25 @@ impl BorshSerialize for IsolatedGc2Manifest {
             return Err(profile_io(ProfileError::Version));
         }
         let wire = if self.exec_annex.is_some() { 3u16 } else { self.version };
-        (wire, self.network, self.genesis, self.header_version, self.activation_daa, self.bootstrap,
-            self.history, self.certification, self.dealer, self.confirmation_work_le, self.confirmation_depth,
-            self.maturity, self.forfeiture).serialize(w)?;
-        if let Some(annex) = self.exec_annex { annex.serialize(w)?; }
+        (
+            wire,
+            self.network,
+            self.genesis,
+            self.header_version,
+            self.activation_daa,
+            self.bootstrap,
+            self.history,
+            self.certification,
+            self.dealer,
+            self.confirmation_work_le,
+            self.confirmation_depth,
+            self.maturity,
+            self.forfeiture,
+        )
+            .serialize(w)?;
+        if let Some(annex) = self.exec_annex {
+            annex.serialize(w)?;
+        }
         Ok(())
     }
 }
@@ -158,12 +173,40 @@ impl BorshSerialize for IsolatedGc2Manifest {
 impl BorshDeserialize for IsolatedGc2Manifest {
     fn deserialize_reader<R: io::Read>(r: &mut R) -> io::Result<Self> {
         let wire = u16::deserialize_reader(r)?;
-        if !matches!(wire, 1..=3) { return Err(profile_io(ProfileError::Version)); }
-        let (network, genesis, header_version, activation_daa, bootstrap, history, certification, dealer,
-            confirmation_work_le, confirmation_depth, maturity, forfeiture) = BorshDeserialize::deserialize_reader(r)?;
+        if !matches!(wire, 1..=3) {
+            return Err(profile_io(ProfileError::Version));
+        }
+        let (
+            network,
+            genesis,
+            header_version,
+            activation_daa,
+            bootstrap,
+            history,
+            certification,
+            dealer,
+            confirmation_work_le,
+            confirmation_depth,
+            maturity,
+            forfeiture,
+        ) = BorshDeserialize::deserialize_reader(r)?;
         let exec_annex = if wire == 3 { Some(ExecAnnexV1::deserialize_reader(r)?) } else { None };
-        Ok(Self { version: if wire == 3 { 2 } else { wire }, network, genesis, header_version, activation_daa,
-            bootstrap, history, certification, dealer, confirmation_work_le, confirmation_depth, maturity, forfeiture, exec_annex })
+        Ok(Self {
+            version: if wire == 3 { 2 } else { wire },
+            network,
+            genesis,
+            header_version,
+            activation_daa,
+            bootstrap,
+            history,
+            certification,
+            dealer,
+            confirmation_work_le,
+            confirmation_depth,
+            maturity,
+            forfeiture,
+            exec_annex,
+        })
     }
 }
 
@@ -213,9 +256,13 @@ impl IsolatedGc2Manifest {
             return Err(ProfileError::Bootstrap);
         }
         if let Some(annex) = self.exec_annex {
-            if self.version != 2 || annex.version != 1 || self.genesis == crate::config::genesis::PALW_T12_GENESIS.hash
-                || annex.activation_daa <= self.activation_daa || annex.activation_daa >= self.dealer.enroll_until_daa
-                || annex.tx_profile == Hash64::default() || annex.schedule_id == Hash64::default()
+            if self.version != 2
+                || annex.version != 1
+                || self.genesis == crate::config::genesis::PALW_T12_GENESIS.hash
+                || annex.activation_daa <= self.activation_daa
+                || annex.activation_daa >= self.dealer.enroll_until_daa
+                || annex.tx_profile == Hash64::default()
+                || annex.schedule_id == Hash64::default()
                 || self.history.max_merge_groups < 2
             {
                 return Err(ProfileError::Boundary);
@@ -285,9 +332,13 @@ impl IsolatedGc2Manifest {
     }
 
     fn magic(&self) -> &'static [u8; 8] {
-        if self.exec_annex.is_some() { EXEC_ANNEX_MAGIC }
-        else if self.version == 2 { PANEL_V2_MANIFEST_MAGIC }
-        else { MANIFEST_MAGIC }
+        if self.exec_annex.is_some() {
+            EXEC_ANNEX_MAGIC
+        } else if self.version == 2 {
+            PANEL_V2_MANIFEST_MAGIC
+        } else {
+            MANIFEST_MAGIC
+        }
     }
 
     pub fn to_bytes(&self) -> io::Result<Vec<u8>> {
@@ -301,12 +352,18 @@ impl IsolatedGc2Manifest {
     }
 
     pub fn from_bytes(bytes: &[u8]) -> io::Result<Self> {
-        if bytes.len() > MAX_MANIFEST_BYTES || !(bytes.starts_with(MANIFEST_MAGIC) || bytes.starts_with(PANEL_V2_MANIFEST_MAGIC) || bytes.starts_with(EXEC_ANNEX_MAGIC)) {
+        if bytes.len() > MAX_MANIFEST_BYTES
+            || !(bytes.starts_with(MANIFEST_MAGIC)
+                || bytes.starts_with(PANEL_V2_MANIFEST_MAGIC)
+                || bytes.starts_with(EXEC_ANNEX_MAGIC))
+        {
             return Err(profile_io(ProfileError::Encoding));
         }
         let manifest: Self = borsh::from_slice(&bytes[MANIFEST_MAGIC.len()..])?;
         manifest.validate().map_err(profile_io)?;
-        if !bytes.starts_with(manifest.magic()) { return Err(profile_io(ProfileError::Version)); }
+        if !bytes.starts_with(manifest.magic()) {
+            return Err(profile_io(ProfileError::Version));
+        }
         Ok(manifest)
     }
 }
@@ -331,17 +388,24 @@ pub struct Gc2Profile {
 }
 impl Gc2Profile {
     pub fn exec_annex_at(&self, daa: u64) -> bool {
-        self.public_activation_id.is_none() && self.manifest.exec_annex.is_some_and(|a| {
-            daa >= a.activation_daa && self.minimal_activation.is_some_and(|m| m.activation_daa == a.activation_daa
-                && m.base_profile_id == self.id && m.schedule.purpose_domain == a.tx_profile && m.profile.carrier_policy == a.schedule_id)
-        })
+        self.public_activation_id.is_none()
+            && self.manifest.exec_annex.is_some_and(|a| {
+                daa >= a.activation_daa
+                    && self.minimal_activation.is_some_and(|m| {
+                        m.activation_daa == a.activation_daa
+                            && m.base_profile_id == self.id
+                            && m.schedule.purpose_domain == a.tx_profile
+                            && m.profile.carrier_policy == a.schedule_id
+                    })
+            })
     }
 
     /// Reopen only an already accepted immutable Original under its retained
     /// native manifest. This is not a Config adoption or activation entry point
     /// and is deliberately unavailable to RPC/worker callers.
     pub(crate) fn from_retained_original(
-        manifest: IsolatedGc2Manifest, work: &super::WorkContext,
+        manifest: IsolatedGc2Manifest,
+        work: &super::WorkContext,
         public: Option<super::public_activation::PublicActivationV1>,
     ) -> Result<Self, ProfileError> {
         manifest.validate()?;
@@ -351,13 +415,25 @@ impl Gc2Profile {
             return Err(ProfileError::LegacyRules);
         }
         if let Some(activation) = public {
-            if activation.manifest != manifest { return Err(ProfileError::LegacyRules); }
+            if activation.manifest != manifest {
+                return Err(ProfileError::LegacyRules);
+            }
             return Self::from_public_activation(activation);
         }
         if manifest.genesis == crate::config::genesis::PALW_T12_GENESIS.hash {
             return Err(ProfileError::LegacyRules);
         }
-        Ok(Self { manifest, id, dealer_id, public_rules: None, public_activation_id: None, public_adoption_v2: None, prospective_capacity: None, minimal_activation: None, public_minimal: None })
+        Ok(Self {
+            manifest,
+            id,
+            dealer_id,
+            public_rules: None,
+            public_activation_id: None,
+            public_adoption_v2: None,
+            prospective_capacity: None,
+            minimal_activation: None,
+            public_minimal: None,
+        })
     }
 
     pub fn adopt(params: &Params, manifest: IsolatedGc2Manifest) -> Result<Self, ProfileError> {
@@ -386,17 +462,34 @@ impl Gc2Profile {
         // Dealer grants keep their existing, narrower scope and bytes.
         let dealer_id =
             commitment(b"MISAKA/PALW/GC2/TB1/isolated-dealer-profile/v1", &(manifest.genesis, manifest.network, manifest.dealer))?;
-        Ok(Self { manifest, id, dealer_id, public_rules: None, public_activation_id: None, public_adoption_v2: None, prospective_capacity: None, minimal_activation: None, public_minimal: None })
+        Ok(Self {
+            manifest,
+            id,
+            dealer_id,
+            public_rules: None,
+            public_activation_id: None,
+            public_adoption_v2: None,
+            prospective_capacity: None,
+            minimal_activation: None,
+            public_minimal: None,
+        })
     }
 
     /// Only a fully checked normal T12 configuration can create this capability.
-    pub(crate) fn from_public_activation(
-        activation: super::public_activation::PublicActivationV1,
-    ) -> Result<Self, ProfileError> {
+    pub(crate) fn from_public_activation(activation: super::public_activation::PublicActivationV1) -> Result<Self, ProfileError> {
         activation.validate()?;
         let manifest = activation.manifest;
-        Ok(Self { manifest, id: manifest.contract_id()?, dealer_id: manifest.dealer_profile_id()?,
-            public_rules: Some(activation.rules), public_activation_id: Some(activation.id()?), public_adoption_v2: activation.adoption_v2, prospective_capacity: None, minimal_activation: None, public_minimal: None })
+        Ok(Self {
+            manifest,
+            id: manifest.contract_id()?,
+            dealer_id: manifest.dealer_profile_id()?,
+            public_rules: Some(activation.rules),
+            public_activation_id: Some(activation.id()?),
+            public_adoption_v2: activation.adoption_v2,
+            prospective_capacity: None,
+            minimal_activation: None,
+            public_minimal: None,
+        })
     }
 
     /// Computed only by successful public adoption; old profiles have no
@@ -407,7 +500,10 @@ impl Gc2Profile {
 
     pub fn public_activation(self) -> Option<super::public_activation::PublicActivationV1> {
         self.public_rules.map(|rules| super::public_activation::PublicActivationV1 {
-            version: rules.version, manifest: self.manifest, rules, adoption_v2: self.public_adoption_v2,
+            version: rules.version,
+            manifest: self.manifest,
+            rules,
+            adoption_v2: self.public_adoption_v2,
         })
     }
 
@@ -429,7 +525,10 @@ impl Gc2Profile {
         self
     }
 
-    pub(crate) fn with_public_minimal_activation(mut self, value: super::public_minimal_activation_v1::PublicMinimalActivationV1) -> io::Result<Self> {
+    pub(crate) fn with_public_minimal_activation(
+        mut self,
+        value: super::public_minimal_activation_v1::PublicMinimalActivationV1,
+    ) -> io::Result<Self> {
         let public = self.public_activation().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing public P2 V2"))?;
         value.validate_for_public(&public)?;
         if self.public_minimal.is_some_and(|old| old != value) {
@@ -452,13 +551,16 @@ impl Gc2Profile {
         self
     }
 
-    pub(crate) fn with_minimal_activation(mut self, value: super::minimal_activation_v1::IsolatedMinimalActivationV1)
-        -> std::io::Result<Self>
-    {
+    pub(crate) fn with_minimal_activation(
+        mut self,
+        value: super::minimal_activation_v1::IsolatedMinimalActivationV1,
+    ) -> std::io::Result<Self> {
         value.validate_for_profile(&self.manifest)?;
         if self.public_activation_id.is_some() || self.minimal_activation.is_some_and(|old| old != value) {
-            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData,
-                "isolated MinimalGC2 cannot replace public or prior adoption"));
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "isolated MinimalGC2 cannot replace public or prior adoption",
+            ));
         }
         self.minimal_activation = Some(value);
         Ok(self)
@@ -476,7 +578,10 @@ impl Gc2Profile {
     pub(crate) fn with_capacity(mut self, capacity: super::capacity_v1::IsolatedCapacityV1) -> std::io::Result<Self> {
         capacity.validate_for_profile(&self.manifest)?;
         if self.public_activation_id.is_some() || self.prospective_capacity.is_some_and(|old| old != capacity) {
-            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "isolated capacity cannot replace public or prior adoption"));
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "isolated capacity cannot replace public or prior adoption",
+            ));
         }
         self.prospective_capacity = Some(capacity);
         Ok(self)
@@ -568,14 +673,24 @@ pub(crate) fn fixture_profile(bootstrap: Hash64) -> Gc2Profile {
     let id = manifest.contract_id().unwrap();
     let dealer_id =
         commitment(b"MISAKA/PALW/GC2/TB1/isolated-dealer-profile/v1", &(manifest.genesis, manifest.network, manifest.dealer)).unwrap();
-    Gc2Profile { manifest, id, dealer_id, public_rules: None, public_activation_id: None, public_adoption_v2: None, prospective_capacity: None, minimal_activation: None, public_minimal: None }
+    Gc2Profile {
+        manifest,
+        id,
+        dealer_id,
+        public_rules: None,
+        public_activation_id: None,
+        public_adoption_v2: None,
+        prospective_capacity: None,
+        minimal_activation: None,
+        public_minimal: None,
+    }
 }
 
 #[cfg(test)]
 pub(crate) fn fixture_profile_p2(bootstrap: Hash64) -> Gc2Profile {
     let mut p = fixture_profile(bootstrap);
-    p.manifest.version=2;
-    p.id=p.manifest.contract_id().unwrap();
+    p.manifest.version = 2;
+    p.id = p.manifest.contract_id().unwrap();
     p
 }
 
@@ -583,9 +698,8 @@ pub(crate) fn fixture_profile_p2(bootstrap: Hash64) -> Gc2Profile {
 pub(crate) fn fixture_minimal_profile(bootstrap: Hash64) -> Gc2Profile {
     let mut profile = fixture_profile_p2(bootstrap);
     profile.manifest.confirmation_depth = 1;
-    profile.manifest.maturity = Some(MaturityRules {
-        from_daa: 21, max_original_depth: 1, max_custody_bytes: 5921, max_progress_bytes: 366,
-    });
+    profile.manifest.maturity =
+        Some(MaturityRules { from_daa: 21, max_original_depth: 1, max_custody_bytes: 5921, max_progress_bytes: 366 });
     profile.id = profile.manifest.contract_id().unwrap();
     profile
 }
@@ -600,7 +714,10 @@ pub(crate) fn fixture_exec_annex_profile() -> Gc2Profile {
     activation.profile.review.as_mut().unwrap().clock_policy = schedule_id;
     activation.profile.retarget.as_mut().unwrap().clock_policy = schedule_id;
     profile.manifest.exec_annex = Some(ExecAnnexV1 {
-        version: 1, activation_daa: activation.activation_daa, tx_profile: activation.schedule.purpose_domain, schedule_id,
+        version: 1,
+        activation_daa: activation.activation_daa,
+        tx_profile: activation.schedule.purpose_domain,
+        schedule_id,
     });
     profile.id = profile.manifest.contract_id().unwrap();
     activation.base_profile_id = profile.id;
@@ -611,61 +728,90 @@ pub(crate) fn fixture_exec_annex_profile() -> Gc2Profile {
 mod tests {
     use super::*;
 
-
     #[cfg(feature = "private-integration-config")]
     #[test]
     fn isolated_court_schedule_binds_header_and_only_new_signed_openings() {
         use crate::{
-            acceptance_data::{MergesetBlockAcceptanceData, AcceptedTxEntry},
+            acceptance_data::{AcceptedTxEntry, MergesetBlockAcceptanceData},
             config::params::DEVNET_PARAMS,
             palw_gc2::{court_schedule, order::effective_acceptance_order},
             palw_tb1::winner_clock::{Policy, registration_terms_for_opening},
         };
         let manifest = IsolatedGc2Manifest::from_bytes(include_bytes!("fixtures/blue3710-isolated-p2.borsh")).unwrap();
-        let profile = Gc2Profile { id: manifest.contract_id().unwrap(), dealer_id: manifest.dealer_profile_id().unwrap(), manifest,
-            public_rules: None, public_activation_id: None, public_adoption_v2: None, prospective_capacity: None, minimal_activation: None, public_minimal: None };
+        let profile = Gc2Profile {
+            id: manifest.contract_id().unwrap(),
+            dealer_id: manifest.dealer_profile_id().unwrap(),
+            manifest,
+            public_rules: None,
+            public_activation_id: None,
+            public_adoption_v2: None,
+            prospective_capacity: None,
+            minimal_activation: None,
+            public_minimal: None,
+        };
         let fence = court_schedule::FROM_DAA;
-        assert!(!court_schedule::active(profile, fence-1));
+        assert!(!court_schedule::active(profile, fence - 1));
         assert!(court_schedule::active(profile, fence));
-        let old = Policy { from_daa:40, notice:320, hard:165898, material:168900, liability:168900,
-            data:140926, reexecution:640, filing:23502, adjudication:214, inclusion:40, daa_per_service_unit:41,
-            replay_units_per_daa:27467753185, network_stock_bytes:134217728, evidence_bytes:9939228,
-            source_body_bytes:500000, max_position_tiles:20800 };
+        let old = Policy {
+            from_daa: 40,
+            notice: 320,
+            hard: 165898,
+            material: 168900,
+            liability: 168900,
+            data: 140926,
+            reexecution: 640,
+            filing: 23502,
+            adjudication: 214,
+            inclusion: 40,
+            daa_per_service_unit: 41,
+            replay_units_per_daa: 27467753185,
+            network_stock_bytes: 134217728,
+            evidence_bytes: 9939228,
+            source_body_bytes: 500000,
+            max_position_tiles: 20800,
+        };
         let mut params = DEVNET_PARAMS;
         params.net = crate::config::paid_devnet::NETWORK;
         params.genesis.hash = manifest.genesis;
         params.palw_winner_court_clock = Some(old);
         params.palw_bmr1_policy = Some(crate::palw_bmr1_consent::Policy {
-            from_daa:40, panel_principal:1, registrant_principal:1, miner_cap:1, max_review_daa:2,
-            unwind_units:2, service_period_daa:32,
+            from_daa: 40,
+            panel_principal: 1,
+            registrant_principal: 1,
+            miner_cap: 1,
+            max_review_daa: 2,
+            unwind_units: 2,
+            service_period_daa: 32,
         });
-        let resolve = |p: &Params, anchor: u64, p2: bool|
-            registration_terms_for_opening(p, fence+10, anchor, p2, fence+168843, fence+168964).unwrap().unwrap();
+        let resolve = |p: &Params, anchor: u64, p2: bool| {
+            registration_terms_for_opening(p, fence + 10, anchor, p2, fence + 168843, fence + 168964).unwrap().unwrap()
+        };
         assert_eq!(resolve(&params, fence, true), old);
         params.isolated_gc2 = Some(fixture_profile_p2(Hash64::from_u64_word(1)));
         assert_eq!(resolve(&params, fence, true), old);
         params.isolated_gc2 = Some(profile);
-        assert_eq!(resolve(&params, fence-1, true), old);
+        assert_eq!(resolve(&params, fence - 1, true), old);
         assert_eq!(resolve(&params, fence, false), old);
-        let successor=resolve(&params, fence, true);
+        let successor = resolve(&params, fence, true);
         assert_eq!(successor, court_schedule::revised(old).unwrap());
-        assert!(registration_terms_for_opening(&params, fence, fence+1, true,200000,200010).is_err());
-        assert!(registration_terms_for_opening(&params, fence, fence, true, fence+old.hard+1, fence+old.material).is_err());
+        assert!(registration_terms_for_opening(&params, fence, fence + 1, true, 200000, 200010).is_err());
+        assert!(registration_terms_for_opening(&params, fence, fence, true, fence + old.hard + 1, fence + old.material).is_err());
         // On the identical parent/body an earlier binary and the successor agree
         // through the last old DAA. The successor changes its header commitment
         // at the fence, even with no new paid registration.
-        let parent=manifest.bootstrap.block;
-        let plan=effective_acceptance_order(profile,parent,&[parent],
-            |_|Ok::<_,()>(None),|_,_|Ok(None)).unwrap();
-        let group=[MergesetBlockAcceptanceData{block_hash:parent,accepted_transactions:vec![
-            AcceptedTxEntry{index_within_block:0,transaction_id:Hash64::from_u64_word(9)}]}];
-        let prior=plan.commitment(profile, fence-1, &group).unwrap();
-        assert_eq!(prior,plan.commitment(profile, fence-2, &group).unwrap());
-        let next=plan.commitment(profile,fence,&group).unwrap();
-        assert_ne!(next,prior);
-        assert_eq!(next,plan.commitment(profile,fence+1,&group).unwrap());
-        assert_eq!(profile.manifest().confirmation_depth,2);
-        assert_eq!(profile.manifest().confirmation_work_le[0],6);
+        let parent = manifest.bootstrap.block;
+        let plan = effective_acceptance_order(profile, parent, &[parent], |_| Ok::<_, ()>(None), |_, _| Ok(None)).unwrap();
+        let group = [MergesetBlockAcceptanceData {
+            block_hash: parent,
+            accepted_transactions: vec![AcceptedTxEntry { index_within_block: 0, transaction_id: Hash64::from_u64_word(9) }],
+        }];
+        let prior = plan.commitment(profile, fence - 1, &group).unwrap();
+        assert_eq!(prior, plan.commitment(profile, fence - 2, &group).unwrap());
+        let next = plan.commitment(profile, fence, &group).unwrap();
+        assert_ne!(next, prior);
+        assert_eq!(next, plan.commitment(profile, fence + 1, &group).unwrap());
+        assert_eq!(profile.manifest().confirmation_depth, 2);
+        assert_eq!(profile.manifest().confirmation_work_le[0], 6);
     }
 
     #[test]
@@ -690,20 +836,20 @@ mod tests {
 
     #[test]
     fn p2_manifest_requires_a_new_tag_and_signed_contract_domain() {
-        let h=Hash64::from_u64_word;
-        let old=fixture_profile(h(31));
-        let p2=fixture_profile_p2(h(31));
-        let old_bytes=old.manifest().to_bytes().unwrap();
-        let new_bytes=p2.manifest().to_bytes().unwrap();
-        assert_eq!(old_bytes.len(),new_bytes.len());
-        assert_ne!(old.id(),p2.id());
-        assert_eq!(old.dealer_id(),p2.dealer_id());
-        assert_eq!(IsolatedGc2Manifest::from_bytes(&old_bytes).unwrap(),*old.manifest());
-        assert_eq!(IsolatedGc2Manifest::from_bytes(&new_bytes).unwrap(),*p2.manifest());
-        let mut crossed=new_bytes.clone();
+        let h = Hash64::from_u64_word;
+        let old = fixture_profile(h(31));
+        let p2 = fixture_profile_p2(h(31));
+        let old_bytes = old.manifest().to_bytes().unwrap();
+        let new_bytes = p2.manifest().to_bytes().unwrap();
+        assert_eq!(old_bytes.len(), new_bytes.len());
+        assert_ne!(old.id(), p2.id());
+        assert_eq!(old.dealer_id(), p2.dealer_id());
+        assert_eq!(IsolatedGc2Manifest::from_bytes(&old_bytes).unwrap(), *old.manifest());
+        assert_eq!(IsolatedGc2Manifest::from_bytes(&new_bytes).unwrap(), *p2.manifest());
+        let mut crossed = new_bytes.clone();
         crossed[..8].copy_from_slice(&old_bytes[..8]);
         assert!(IsolatedGc2Manifest::from_bytes(&crossed).is_err());
-        crossed=old_bytes;
+        crossed = old_bytes;
         crossed[..8].copy_from_slice(&new_bytes[..8]);
         assert!(IsolatedGc2Manifest::from_bytes(&crossed).is_err());
     }
@@ -720,8 +866,12 @@ mod tests {
         activation.profile.carrier_policy = schedule_id;
         activation.profile.review.as_mut().unwrap().clock_policy = schedule_id;
         activation.profile.retarget.as_mut().unwrap().clock_policy = schedule_id;
-        let annex = ExecAnnexV1 { version: 1, activation_daa: activation.activation_daa,
-            tx_profile: activation.schedule.purpose_domain, schedule_id };
+        let annex = ExecAnnexV1 {
+            version: 1,
+            activation_daa: activation.activation_daa,
+            tx_profile: activation.schedule.purpose_domain,
+            schedule_id,
+        };
         profile.manifest.exec_annex = Some(annex);
         let raw = profile.manifest.to_bytes().unwrap();
         assert_eq!(&raw[..8], EXEC_ANNEX_MAGIC);
@@ -745,8 +895,11 @@ mod tests {
         let active = profile.with_minimal_activation(activation).unwrap();
         assert!(!active.exec_annex_at(annex.activation_daa - 1));
         assert!(active.exec_annex_at(annex.activation_daa));
-        for bad in [ExecAnnexV1 { schedule_id: h(992), ..annex }, ExecAnnexV1 { tx_profile: h(993), ..annex },
-                    ExecAnnexV1 { activation_daa: annex.activation_daa + 1, ..annex }] {
+        for bad in [
+            ExecAnnexV1 { schedule_id: h(992), ..annex },
+            ExecAnnexV1 { tx_profile: h(993), ..annex },
+            ExecAnnexV1 { activation_daa: annex.activation_daa + 1, ..annex },
+        ] {
             let changed = IsolatedGc2Manifest { exec_annex: Some(bad), ..profile.manifest };
             activation.base_profile_id = changed.contract_id().unwrap();
             assert_ne!(activation.base_profile_id, id);

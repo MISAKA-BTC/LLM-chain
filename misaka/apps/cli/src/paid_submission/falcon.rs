@@ -7,8 +7,8 @@ use kaspa_consensus_core::{
     Hash64,
     config::Config,
     evm::{EVM_CHAIN_ID, MAX_EVM_PAYLOAD_BYTES_PER_DAG_BLOCK},
-    pq_accounts::wallet::{call_limit, reader_launch},
     pq_accounts::internal_address,
+    pq_accounts::wallet::{call_limit, reader_launch},
 };
 use kaspa_rpc_core::api::rpc::RpcApi;
 use misaka_cli::paid_hex64;
@@ -126,11 +126,7 @@ fn decode(s: &str) -> Result<Vec<u8>, CliError> {
 }
 
 fn open(path: &std::path::Path) -> Result<WalletKey, CliError> {
-    let mut f = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-        .map_err(error)?;
+    let mut f = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path).map_err(error)?;
     let m = f.metadata().map_err(error)?;
     if !m.is_file() || m.permissions().mode() & 0o777 != 0o600 || m.len() != SECRET_SIZE as u64 {
         return Err(error("expected a regular mode 0600 Falcon key file"));
@@ -144,17 +140,15 @@ impl Command {
     pub async fn run(self, ctx: &Ctx) -> CliResult {
         let requested = match &self {
             Self::Generate { out } => {
-                let key =
-                    WalletKey::generate().ok_or_else(|| error("Falcon key generation failed"))?;
+                let key = WalletKey::generate().ok_or_else(|| error("Falcon key generation failed"))?;
                 keys::write_key_file_0600(out, key.secret_for_storage())?;
                 println!("{}", faster_hex::hex_string(key.public()));
                 return Ok(());
             }
             Self::Status { owner } => *owner,
-            Self::Account { owner, .. }
-            | Self::Prepare { owner, .. }
-            | Self::Register { owner, .. }
-            | Self::Call { owner, .. } => Some(*owner),
+            Self::Account { owner, .. } | Self::Prepare { owner, .. } | Self::Register { owner, .. } | Self::Call { owner, .. } => {
+                Some(*owner)
+            }
         };
         let node = wallet::connect(ctx).await?;
         let launch = reader_launch(&node.params).ok_or_else(|| error("missing approved Falcon wallet profile"))?;
@@ -163,16 +157,9 @@ impl Command {
         if info.genesis_hash != schedule.genesis.to_string()
             || info.consensus_params_id != node.params.consensus_params_id().to_string()
             || info.consensus_schedule_id != node.params.consensus_schedule_id().to_string()
-            || !node
-                .client
-                .get_server_info()
-                .await
-                .map_err(error)?
-                .is_synced
+            || !node.client.get_server_info().await.map_err(error)?.is_synced
         {
-            return Err(error(
-                "node not synchronized on the expected Falcon profile",
-            ));
+            return Err(error("node not synchronized on the expected Falcon profile"));
         }
         let pinned = node.client.get_sink().await.map_err(error)?.sink;
         let (view, head) = selected_carriage(&node, pinned).await?;
@@ -183,10 +170,15 @@ impl Command {
             if daa >= launch.activation_daa && registry.is_none() {
                 return Err(error("missing selected registry after PQ activation"));
             }
-            let phase = if daa < launch.activation_daa { "before-pq" }
-                else if daa < schedule.register_from { "before-registration" }
-                else if daa < schedule.spend_from { "registration" }
-                else { "spending" };
+            let phase = if daa < launch.activation_daa {
+                "before-pq"
+            } else if daa < schedule.register_from {
+                "before-registration"
+            } else if daa < schedule.spend_from {
+                "registration"
+            } else {
+                "spending"
+            };
             let mut result = json!({
                 "genesis":schedule.genesis, "paramsId":info.consensus_params_id, "scheduleId":info.consensus_schedule_id,
                 "committedBy":pinned, "selectedParent":view.parent, "parentDaa":daa,
@@ -222,40 +214,26 @@ impl Command {
             return Ok(());
         }
         let owner = requested.ok_or_else(|| error("missing owner"))?;
-        let registry = view
-            .state
-            .kernel_route()
-            .ok_or_else(|| error("missing selected registry"))?;
+        let registry = view.state.kernel_route().ok_or_else(|| error("missing selected registry"))?;
         let network = Hash64::from_bytes(registry.header.policy.network_domain);
         let address = internal_address(network, owner);
         let daa = head.daa_score;
-        let review = account::Review { node:&node, view:&view, pinned, daa, launch, owner };
-        if let Self::Account { operation,payload,funding,out,resume,submit,.. } = &self {
-            if !node.params.is_paid_devnet() { return Err(error("account trial requires a paid devnet")); }
+        let review = account::Review { node: &node, view: &view, pinned, daa, launch, owner };
+        if let Self::Account { operation, payload, funding, out, resume, submit, .. } = &self {
+            if !node.params.is_paid_devnet() {
+                return Err(error("account trial requires a paid devnet"));
+            }
             let body = operation.payload(owner, payload)?;
             review.check_command(&body).await?;
             return review.fund(body, funding, out, *resume, *submit).await;
         }
-        let (account, prior) = registry
-            .evm_binding(owner, address, Some(schedule))
-            .map_err(error)?
-            .ok_or_else(|| error("missing owner"))?;
-        if !registry.pq_normal_active(daa).map_err(error)?
-            || account.require_both_for_spend
-            || daa < schedule.register_from
-        {
+        let (account, prior) =
+            registry.evm_binding(owner, address, Some(schedule)).map_err(error)?.ok_or_else(|| error("missing owner"))?;
+        if !registry.pq_normal_active(daa).map_err(error)? || account.require_both_for_spend || daa < schedule.register_from {
             return Err(error("account ineligible for Falcon at this boundary"));
         }
         let selected = review.current(owner).await?;
-        let registration = |expires| Registration {
-            schedule,
-            network,
-            chain_id: EVM_CHAIN_ID,
-            account,
-            address,
-            prior,
-            expires,
-        };
+        let registration = |expires| Registration { schedule, network, chain_id: EVM_CHAIN_ID, account, address, prior, expires };
         let check = || async {
             if node.client.get_sink().await.map_err(error)?.sink != pinned {
                 return Err(error("stale selected parent"));
@@ -264,18 +242,12 @@ impl Command {
         };
         match self {
             Self::Generate { .. } | Self::Status { .. } | Self::Account { .. } => unreachable!(),
-            Self::Prepare {
-                public, expires, ..
-            } => {
-                let pk: Public = decode(&public)?
-                    .try_into()
-                    .map_err(|_| error("invalid Falcon public key size"))?;
+            Self::Prepare { public, expires, .. } => {
+                let pk: Public = decode(&public)?.try_into().map_err(|_| error("invalid Falcon public key size"))?;
                 if expires < daa {
                     return Err(error("expired key registration"));
                 }
-                let digest = registration(expires)
-                    .management_digest(&pk)
-                    .ok_or_else(|| error("invalid Falcon successor"))?;
+                let digest = registration(expires).management_digest(&pk).ok_or_else(|| error("invalid Falcon successor"))?;
                 check().await?;
                 println!(
                     "{}",
@@ -283,16 +255,7 @@ impl Command {
                     "owner":owner,"digest":digest,"context":std::str::from_utf8(MANAGE).map_err(error)?,"selected":pinned})
                 );
             }
-            Self::Register {
-                secret,
-                keys,
-                approval,
-                funding,
-                out,
-                submit,
-                expires,
-                ..
-            } => {
+            Self::Register { secret, keys, approval, funding, out, submit, expires, .. } => {
                 let keys = paid_hex64::read(&keys, KEY_PAIR_BYTES).map_err(error)?;
                 let approval = paid_hex64::read(&approval, SIGNATURE_PAIR_BYTES).map_err(error)?;
                 if expires < daa || out.try_exists().map_err(error)? {
@@ -300,64 +263,42 @@ impl Command {
                 }
                 check().await?;
                 let reg = registration(expires);
-                let payload = reg
-                    .command(&open(&secret)?, &keys, &approval)
-                    .ok_or_else(|| error("management approval or possession failed"))?;
-                reg.verify(&payload, daa)
-                    .ok_or_else(|| error("invalid registration"))?;
+                let payload =
+                    reg.command(&open(&secret)?, &keys, &approval).ok_or_else(|| error("management approval or possession failed"))?;
+                reg.verify(&payload, daa).ok_or_else(|| error("invalid registration"))?;
                 check().await?;
                 if node.params.is_paid_devnet() {
-                    return review.fund(payload,&funding,&out,false,submit).await;
+                    return review.fund(payload, &funding, &out, false, submit).await;
                 }
                 let input = spendable_fee_input(&node, &funding).await?;
                 paid_hex64::check_fee_inputs(&view.state, std::slice::from_ref(&input)).map_err(error)?;
                 check().await?;
-                let tx = paid_hex64::fund(&Config::new(node.params.clone()), input, payload)
-                    .map_err(error)?;
-                save(
-                    &out,
-                    pinned,
-                    &node.params,
-                    &json!({"point":view.parent,"transactions":[tx]}),
-                )?;
+                let tx = paid_hex64::fund(&Config::new(node.params.clone()), input, payload).map_err(error)?;
+                save(&out, pinned, &node.params, &json!({"point":view.parent,"transactions":[tx]}))?;
                 let native = kaspa_consensus_core::tx::Transaction::try_from(tx.clone()).map_err(error)?;
                 let id = native.id();
                 if submit {
                     check().await?;
-                    let actual = node.client.submit_transaction(tx, false).await
-                        .map_err(|e|error(format!("registration {id}: {e}, reconcile saved packet before any retry")))?;
+                    let actual = node
+                        .client
+                        .submit_transaction(tx, false)
+                        .await
+                        .map_err(|e| error(format!("registration {id}: {e}, reconcile saved packet before any retry")))?;
                     if actual != id {
                         return Err(error("registration response differs from the saved transaction"));
                     }
                 }
-                println!(
-                    "{}",
-                    json!({"selected":pinned,"packet":out,"submitted":submit,"transactionId":id})
-                );
+                println!("{}", json!({"selected":pinned,"packet":out,"submitted":submit,"transactionId":id}));
             }
-            Self::Call {
-                secret,
-                quote_only,
-                manifest,
-                submit,
-                ..
-            } => {
-                let m: Call = serde_json::from_slice(
-                    &paid_hex64::read(&manifest, 3 * MAX_EVM_PAYLOAD_BYTES_PER_DAG_BLOCK)
-                        .map_err(error)?,
-                )
-                .map_err(error)?;
+            Self::Call { secret, quote_only, manifest, submit, .. } => {
+                let m: Call =
+                    serde_json::from_slice(&paid_hex64::read(&manifest, 3 * MAX_EVM_PAYLOAD_BYTES_PER_DAG_BLOCK).map_err(error)?)
+                        .map_err(error)?;
                 let data = decode(&m.calldata)?;
                 let request = EvmRequest {
                     nonce: m.nonce,
-                    destination: Some(
-                        decode(&m.destination)?
-                            .try_into()
-                            .map_err(|_| error("invalid destination"))?,
-                    ),
-                    value: decode(&m.value)?
-                        .try_into()
-                        .map_err(|_| error("expected 32-byte value"))?,
+                    destination: Some(decode(&m.destination)?.try_into().map_err(|_| error("invalid destination"))?),
+                    value: decode(&m.value)?.try_into().map_err(|_| error("expected 32-byte value"))?,
                     gas_limit: m.gas_limit,
                     max_fee: m.max_fee,
                     priority_fee: m.priority_fee,
@@ -377,12 +318,14 @@ impl Command {
                     return Err(error("inactive or expired Falcon call"));
                 }
                 let quote = selected.check_call(pinned, network, &auth, &request, m.expires).map_err(error)?;
-                let summary = || json!({
-                    "nonce":m.nonce, "selected":pinned, "daa":daa, "owner":owner,
-                    "wireBytes":quote.resources.wire_bytes, "intrinsicGas":quote.resources.intrinsic_gas,
-                    "verifications":quote.resources.verifications, "gasFeeCap":quote.gas_fee_cap,
-                    "maximumDebit":quote.maximum_debit, "unit":"wei"
-                });
+                let summary = || {
+                    json!({
+                        "nonce":m.nonce, "selected":pinned, "daa":daa, "owner":owner,
+                        "wireBytes":quote.resources.wire_bytes, "intrinsicGas":quote.resources.intrinsic_gas,
+                        "verifications":quote.resources.verifications, "gasFeeCap":quote.gas_fee_cap,
+                        "maximumDebit":quote.maximum_debit, "unit":"wei"
+                    })
+                };
                 if quote_only {
                     if submit || secret.is_some() {
                         return Err(error("quote-only cannot sign or submit"));
@@ -394,18 +337,18 @@ impl Command {
                 let secret = secret.ok_or_else(|| error("missing Falcon key path"))?;
                 if submit {
                     use crate::eth::{parse_hex_u128, rpc_call};
-                    if node.params.is_paid_devnet() && !ctx.evm_rpc.strip_prefix("http://")
-                        .is_some_and(|s| crate::node::paid_devnet_rpc_is_loopback(s.strip_suffix('/').unwrap_or(s))) {
+                    if node.params.is_paid_devnet()
+                        && !ctx
+                            .evm_rpc
+                            .strip_prefix("http://")
+                            .is_some_and(|s| crate::node::paid_devnet_rpc_is_loopback(s.strip_suffix('/').unwrap_or(s)))
+                    {
                         return Err(error("isolated Falcon submission requires a numeric loopback EVM RPC"));
                     }
                     let sender = format!("0x{}", faster_hex::hex_string(&address));
-                    if parse_hex_u128(&rpc_call(ctx, "eth_chainId", json!([]))?)?
-                        != u128::from(EVM_CHAIN_ID)
-                        || parse_hex_u128(&rpc_call(
-                            ctx,
-                            "eth_getTransactionCount",
-                            json!([sender, "pending"]),
-                        )?)? != u128::from(m.nonce)
+                    if parse_hex_u128(&rpc_call(ctx, "eth_chainId", json!([]))?)? != u128::from(EVM_CHAIN_ID)
+                        || parse_hex_u128(&rpc_call(ctx, "eth_getTransactionCount", json!([sender, "pending"]))?)?
+                            != u128::from(m.nonce)
                     {
                         return Err(error("wrong chain or stale nonce"));
                     }

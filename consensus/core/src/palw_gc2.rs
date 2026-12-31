@@ -2,15 +2,13 @@
 //! Public activation requires an explicit pinned descriptor; legacy credit is never promoted implicitly.
 pub mod anchor;
 pub mod attestation;
-pub mod certificate;
-pub mod credit;
-pub mod court_schedule;
 pub mod capacity_v1;
-pub mod minimal_activation_v1;
-pub mod shared_court_schedule;
-pub mod selected_calendar;
+pub mod certificate;
+pub mod court_schedule;
+pub mod credit;
 pub mod draw;
 pub mod header;
+pub mod minimal_activation_v1;
 pub mod order;
 pub mod original;
 pub mod panel;
@@ -22,6 +20,8 @@ pub mod public_minimal_activation_v1;
 pub mod registration;
 pub mod relay;
 pub mod runtime;
+pub mod selected_calendar;
+pub mod shared_court_schedule;
 
 use crate::{
     Hash64, palw_an1_input_binding_and_panel_court_v1::An1TargetThreshold257V1, palw_tb1::exec_registration::exec_target_threshold,

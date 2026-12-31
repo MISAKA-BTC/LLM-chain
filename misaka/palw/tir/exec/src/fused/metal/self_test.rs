@@ -92,11 +92,17 @@ pub fn metal_environment() -> Option<MetalEnvironment> {
         let rc = unsafe {
             ffi::tir_metal_environment(name.as_mut_ptr(), build.as_mut_ptr(), &mut id, flags.as_mut_ptr(), digest.as_mut_ptr())
         };
-        if rc != 0 { return None; }
+        if rc != 0 {
+            return None;
+        }
         let string = |bytes: &[u8]| Some(std::ffi::CStr::from_bytes_until_nul(bytes).ok()?.to_str().ok()?.to_owned());
         Some(MetalEnvironment {
-            device_name: string(&name)?, os_build: string(&build)?, registry_id: id,
-            unified_memory: flags[0] != 0, simd_gemv: flags[1] != 0, shader_source_sha256: digest,
+            device_name: string(&name)?,
+            os_build: string(&build)?,
+            registry_id: id,
+            unified_memory: flags[0] != 0,
+            simd_gemv: flags[1] != 0,
+            shader_source_sha256: digest,
         })
     }
     #[cfg(not(all(feature = "metal", target_os = "macos")))]

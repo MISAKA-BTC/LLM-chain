@@ -84,8 +84,8 @@ impl Branch {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::Slot;
+    use super::*;
 
     fn branch() -> Branch {
         let prefix = Prefix { genesis: [1; 64], accepting_child: [2; 64], handover_root: [3; 64], base_edge: 900 };

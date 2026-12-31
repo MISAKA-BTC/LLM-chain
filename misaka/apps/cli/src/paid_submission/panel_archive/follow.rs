@@ -2,14 +2,15 @@
 //! This introduces no consensus rule or deadline. Every action is bounded by
 //! the selected PREPARED, original PANEL close and unchanged signed outbox.
 use super::super::{
-    SignedStage, assignment::Assignment, candidate_view::View, check_paid_profile, contains_signed_group, error,
-    fund_panel_close, qf1_source_body, read_with_transport_retry, selected_carriage, selected_panel_intake, selected_replay,
-    PanelMaterial, sign_panel_assignments, signing_journal, submit_saved_stage, validate_panel_archive, fee_template, worker_sink, worker_view,
+    PanelMaterial, SignedStage, assignment::Assignment, candidate_view::View, check_paid_profile, contains_signed_group, error,
+    fee_template, fund_panel_close, qf1_source_body, read_with_transport_retry, selected_carriage, selected_panel_intake,
+    selected_replay, sign_panel_assignments, signing_journal, submit_saved_stage, validate_panel_archive, worker_sink, worker_view,
     write_new_json,
 };
 use crate::{CliError, CliResult, node::Ctx, wallet};
 use kaspa_consensus_core::{
-    Hash64, palw_state_carriage_rpc_v1::PalwStateCarriageVerifiedV1,
+    Hash64,
+    palw_state_carriage_rpc_v1::PalwStateCarriageVerifiedV1,
     tx::{Transaction, TransactionOutpoint},
 };
 use kaspa_rpc_core::{RpcHeader, api::rpc::RpcApi};
@@ -20,7 +21,10 @@ use std::{
     collections::{HashMap, HashSet},
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
-    os::{fd::AsRawFd, unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt}},
+    os::{
+        fd::AsRawFd,
+        unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+    },
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -50,9 +54,7 @@ impl Authority {
         }
         let mut assignments = HashSet::new();
         for grant in &self.entries {
-            if grant.watch_until_daa == 0 || grant.funding.as_os_str().is_empty()
-                || !assignments.insert(grant.assignment)
-            {
+            if grant.watch_until_daa == 0 || grant.funding.as_os_str().is_empty() || !assignments.insert(grant.assignment) {
                 return Err(error("duplicate or invalid PANEL provider assignment authority"));
             }
         }
@@ -94,12 +96,17 @@ struct SigningPlan {
 fn provider_journal(directory: &Path, had_binding: bool, plan: &SigningPlan) -> Result<signing_journal::Journal, CliError> {
     let path = directory.join("signing-plan.json");
     if had_binding && read_json::<SigningPlan>(&path, 64 << 10)?.is_none() {
-        return Err(error("protected stop: legacy PANEL binding has no staged signing journal and its packet is incomplete; retain assignments and recover the original funded packet; no automatic re-signing"));
+        return Err(error(
+            "protected stop: legacy PANEL binding has no staged signing journal and its packet is incomplete; retain assignments and recover the original funded packet; no automatic re-signing",
+        ));
     }
     signing_journal::retain(&path, plan, 64 << 10)?;
     let binding = signing_journal::digest(plan)?;
-    if had_binding { signing_journal::Journal::resume(&directory.join("signing"), binding) }
-    else { signing_journal::Journal::open(&directory.join("signing"), binding) }
+    if had_binding {
+        signing_journal::Journal::resume(&directory.join("signing"), binding)
+    } else {
+        signing_journal::Journal::open(&directory.join("signing"), binding)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -138,8 +145,10 @@ enum Progress {
 
 impl Progress {
     fn repoll(&self) -> bool {
-        matches!(self, Self::MaterialIncomplete { .. } | Self::SubmissionUnconfirmed { .. }
-            | Self::Submitted { .. } | Self::Blocked { .. })
+        matches!(
+            self,
+            Self::MaterialIncomplete { .. } | Self::SubmissionUnconfirmed { .. } | Self::Submitted { .. } | Self::Blocked { .. }
+        )
     }
 }
 
@@ -157,8 +166,12 @@ fn candidate_due(parent: (u64, u64), next: (u64, u64), close: u64, release: u64,
 // An old cached template after a same-sink merge is a retryable read
 // failure. AwaitingPanelWindow would sleep until another DAG change.
 fn panel_window(
-    observed: &View, selected: (Hash64, u64, u64), header: &kaspa_consensus_core::header::Header,
-    close: u64, release: u64, until: u64,
+    observed: &View,
+    selected: (Hash64, u64, u64),
+    header: &kaspa_consensus_core::header::Header,
+    close: u64,
+    release: u64,
+    until: u64,
 ) -> Result<bool, CliError> {
     if !observed.matches_template(selected, header) {
         return Err(error("PANEL template does not follow the observed virtual parents and clock"));
@@ -169,11 +182,18 @@ fn panel_window(
 // Only expiration is final here. Parent + 1 is a sorting hint, never
 // authority to sign or submit. The template can advance by more than one.
 fn opening_hint(selected: bool, blue: u64, daa: u64, floor: u64, release: u64, until: u64) -> Window {
-    if !selected { return window_hint(blue, daa, floor, release, until); }
-    if daa >= release { Window::Expired(Deadline::PanelRelease) }
-    else if daa >= until { Window::Expired(Deadline::LocalWatch) }
-    else if blue.saturating_add(1) >= floor { Window::Due }
-    else { Window::Before }
+    if !selected {
+        return window_hint(blue, daa, floor, release, until);
+    }
+    if daa >= release {
+        Window::Expired(Deadline::PanelRelease)
+    } else if daa >= until {
+        Window::Expired(Deadline::LocalWatch)
+    } else if blue.saturating_add(1) >= floor {
+        Window::Due
+    } else {
+        Window::Before
+    }
 }
 
 fn window_hint(blue: u64, daa: u64, close_blue: u64, release_daa: u64, until: u64) -> Window {
@@ -196,9 +216,7 @@ fn digest(bytes: &[u8]) -> Hash64 {
 }
 
 fn regular_bytes(path: &Path, limit: usize) -> Result<Option<Vec<u8>>, CliError> {
-    let file = match OpenOptions::new().read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)
-    {
+    let file = match OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path) {
         Ok(file) => file,
         Err(why) if why.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(why) => return Err(error(why)),
@@ -209,7 +227,9 @@ fn regular_bytes(path: &Path, limit: usize) -> Result<Option<Vec<u8>>, CliError>
     }
     let mut bytes = Vec::new();
     file.take(limit as u64 + 1).read_to_end(&mut bytes).map_err(error)?;
-    if bytes.len() > limit { return Err(error("oversized PANEL provider journal")); }
+    if bytes.len() > limit {
+        return Err(error("oversized PANEL provider journal"));
+    }
     Ok(Some(bytes))
 }
 
@@ -220,7 +240,9 @@ fn read_json<T: DeserializeOwned>(path: &Path, limit: usize) -> Result<Option<T>
 fn private_directory(path: &Path) -> CliResult {
     match fs::DirBuilder::new().mode(0o700).create(path) {
         Ok(()) => {
-            if let Some(parent) = path.parent() { File::open(parent).and_then(|f| f.sync_all()).map_err(error)?; }
+            if let Some(parent) = path.parent() {
+                File::open(parent).and_then(|f| f.sync_all()).map_err(error)?;
+            }
         }
         Err(why) if why.kind() == io::ErrorKind::AlreadyExists => (),
         Err(why) => return Err(error(why)),
@@ -313,8 +335,10 @@ struct ArchiveStamp {
 impl ArchiveStamp {
     fn read(meta: fs::Metadata, directory: bool) -> Option<Self> {
         (if directory { meta.is_dir() } else { meta.is_file() }).then(|| Self {
-            identity: (meta.dev(), meta.ino()), bytes: meta.len(),
-            modified: (meta.mtime(), meta.mtime_nsec()), changed: (meta.ctime(), meta.ctime_nsec()),
+            identity: (meta.dev(), meta.ino()),
+            bytes: meta.len(),
+            modified: (meta.mtime(), meta.mtime_nsec()),
+            changed: (meta.ctime(), meta.ctime_nsec()),
         })
     }
 }
@@ -343,8 +367,7 @@ pub(super) struct Worker {
 }
 
 fn prepared_grants(path: &Path, genesis: Hash64) -> Result<Vec<(Grant, PathBuf, Hash64, TransactionOutpoint)>, CliError> {
-    let authority: Authority = read_json(path, 64 << 10)?
-        .ok_or_else(|| error("missing PANEL provider close authority"))?;
+    let authority: Authority = read_json(path, 64 << 10)?.ok_or_else(|| error("missing PANEL provider close authority"))?;
     authority.validate(genesis)?;
     let base = path.parent().unwrap_or(Path::new("."));
     // Validate every fee before opening any output or starting the listener.
@@ -352,8 +375,7 @@ fn prepared_grants(path: &Path, genesis: Hash64) -> Result<Vec<(Grant, PathBuf, 
     let mut prepared = Vec::new();
     for grant in authority.entries {
         let funding = base.join(&grant.funding);
-        let bytes = regular_bytes(&funding, 64 << 10)?
-            .ok_or_else(|| error("missing authorized PANEL fee"))?;
+        let bytes = regular_bytes(&funding, 64 << 10)?.ok_or_else(|| error("missing authorized PANEL fee"))?;
         let fee: Funding = serde_json::from_slice(&bytes).map_err(error)?;
         fee.inspect_payer(&mut spent).map_err(error)?;
         prepared.push((grant, funding, digest(&bytes), fee.point));
@@ -375,8 +397,7 @@ enum Priority {
 }
 
 fn priority(assignment: Option<Hash64>, binding: Option<&Binding>, tip: Hash64, timing: Option<Window>) -> Priority {
-    if binding.is_some_and(|b| b.pinned_block != tip || Some(b.assignment) != assignment)
-        || matches!(timing, Some(Window::Expired(_)))
+    if binding.is_some_and(|b| b.pinned_block != tip || Some(b.assignment) != assignment) || matches!(timing, Some(Window::Expired(_)))
     {
         Priority::Observe
     } else if assignment.is_none() {
@@ -410,8 +431,10 @@ impl Worker {
             private_directory(&dir)?;
             let binding: Option<Binding> = read_json(&dir.join("binding.json"), 4096)?;
             if let Some(binding) = &binding {
-                if binding.genesis != genesis || binding.funding_digest != funding_digest
-                    || binding.fee_point != fee_point || binding.watch_until_daa != grant.watch_until_daa
+                if binding.genesis != genesis
+                    || binding.funding_digest != funding_digest
+                    || binding.fee_point != fee_point
+                    || binding.watch_until_daa != grant.watch_until_daa
                 {
                     return Err(error("saved PANEL provider binding differs from its fee authority"));
                 }
@@ -421,20 +444,27 @@ impl Worker {
                 return Err(error("PANEL provider signed outbox has no retained authority"));
             }
             rows.push(Row {
-                selector: grant.assignment, funding, funding_digest, fee_point,
-                until: grant.watch_until_daa, directory: dir, binding,
-                last_progress: None, last_submit: None, verified: HashMap::new(),
+                selector: grant.assignment,
+                funding,
+                funding_digest,
+                fee_point,
+                until: grant.watch_until_daa,
+                directory: dir,
+                binding,
+                last_progress: None,
+                last_submit: None,
+                verified: HashMap::new(),
             });
         }
         Ok(Self { genesis, rows, _lease: guard })
     }
 
-    pub(super) async fn run(
-        &mut self, ctx: &Ctx, root: &Path, provider_seed: &Path, completed: &tokio::sync::Notify,
-    ) -> CliResult {
+    pub(super) async fn run(&mut self, ctx: &Ctx, root: &Path, provider_seed: &Path, completed: &tokio::sync::Notify) -> CliResult {
         let mut node = wallet::connect(ctx).await?;
         check_paid_profile(&node).await?;
-        if node.params.genesis.hash != self.genesis { return Err(error("PANEL provider profile changed")); }
+        if node.params.genesis.hash != self.genesis {
+            return Err(error("PANEL provider profile changed"));
+        }
         let mut last_view = None;
         let mut repoll = true;
         let mut last_warning = None::<Instant>;
@@ -454,7 +484,9 @@ impl Worker {
                 Err(why) => return Err(why),
             };
             let tip = observed.tip;
-            if last_view.as_ref() == Some(&observed) && !repoll { continue; }
+            if last_view.as_ref() == Some(&observed) && !repoll {
+                continue;
+            }
             let mut last_probe = Instant::now();
             let result = async {
                 let (view, head) = selected_carriage(&node, tip).await?;
@@ -475,10 +507,19 @@ impl Worker {
                     let timing = if let Some(binding) = &row.binding {
                         Some(window_hint(head.blue_score, head.daa_score, binding.panel_blue, binding.release_daa, row.until))
                     } else {
-                        assignment.and_then(|id| view.state.tb1_common_joint_ready(id).ok().flatten())
+                        assignment
+                            .and_then(|id| view.state.tb1_common_joint_ready(id).ok().flatten())
                             .and_then(|ready| view.state.tb1_common_prepared_epoch(ready.block).ok().flatten())
-                            .map(|epoch| opening_hint(epoch.has_selected_joint(), head.blue_score, head.daa_score,
-                                epoch.plan.rounds[1].vss_and_freeze_blue[5], epoch.plan.rounds[1].release_from_daa, row.until))
+                            .map(|epoch| {
+                                opening_hint(
+                                    epoch.has_selected_joint(),
+                                    head.blue_score,
+                                    head.daa_score,
+                                    epoch.plan.rounds[1].vss_and_freeze_blue[5],
+                                    epoch.plan.rounds[1].release_from_daa,
+                                    row.until,
+                                )
+                            })
                     };
                     priority(*assignment, row.binding.as_ref(), tip, timing)
                 });
@@ -503,8 +544,11 @@ impl Worker {
                         last_probe = Instant::now();
                     }
                     if row.last_progress.as_ref() != Some(&progress) {
-                        println!("{}", serde_json::json!({"worker":"panel_provider","assignment":assignment,
-                            "tip":tip,"result":progress}));
+                        println!(
+                            "{}",
+                            serde_json::json!({"worker":"panel_provider","assignment":assignment,
+                            "tip":tip,"result":progress})
+                        );
                         row.last_progress = Some(progress);
                     }
                     if immediate {
@@ -513,7 +557,8 @@ impl Worker {
                     }
                 }
                 Ok::<_, CliError>(())
-            }.await;
+            }
+            .await;
             match result {
                 Ok(()) => last_view = Some(observed),
                 Err(why) => {
@@ -533,8 +578,16 @@ impl Row {
     // Reuse the normal submission check before opening a signing intent.
     // A transient miss on the current template does not expire the parent.
     async fn due_review(
-        &self, node: &wallet::NodeView, view: &PalwStateCarriageVerifiedV1, head: &RpcHeader,
-        observed: &View, close: Hash64, blue: u64, release: u64, signed: Option<&[u8]>, check_room: bool,
+        &self,
+        node: &wallet::NodeView,
+        view: &PalwStateCarriageVerifiedV1,
+        head: &RpcHeader,
+        observed: &View,
+        close: Hash64,
+        blue: u64,
+        release: u64,
+        signed: Option<&[u8]>,
+        check_room: bool,
     ) -> Result<Option<kaspa_consensus_core::palw_tb1::panel_policy::SelectedPanelIntake>, CliError> {
         let bytes = unchanged_fee(&self.funding, self.funding_digest)?;
         let fee: Funding = serde_json::from_slice(&bytes).map_err(error)?;
@@ -560,8 +613,7 @@ impl Row {
                     placeholder.as_slice()
                 }
             };
-            misaka_cli::paid_registration::template_mass::carrier(&node.params, &block, &fee, payload, &[], &[])
-                .map_err(error)?;
+            misaka_cli::paid_registration::template_mass::carrier(&node.params, &block, &fee, payload, &[], &[]).map_err(error)?;
         }
         if worker_view(node).await? != *observed {
             return Err(error("PANEL virtual parents or clock changed during intake review"));
@@ -570,14 +622,22 @@ impl Row {
     }
 
     async fn step(
-        &mut self, ctx: &Ctx, node: &wallet::NodeView, view: &PalwStateCarriageVerifiedV1,
-        head: &RpcHeader, observed: &View, assignment: Option<Hash64>, archives: &Path, provider_seed: &Path,
+        &mut self,
+        ctx: &Ctx,
+        node: &wallet::NodeView,
+        view: &PalwStateCarriageVerifiedV1,
+        head: &RpcHeader,
+        observed: &View,
+        assignment: Option<Hash64>,
+        archives: &Path,
+        provider_seed: &Path,
     ) -> Result<Progress, CliError> {
         unchanged_fee(&self.funding, self.funding_digest)?;
         let packet_path = self.directory.join("packet.json");
         let signed_path = self.directory.join("assignments.borsh");
         if let Some(plan) = read_json::<SigningPlan>(&self.directory.join("signing-plan.json"), 64 << 10)? {
-            if plan.version != 1 || plan.params != node.params.consensus_params_id()
+            if plan.version != 1
+                || plan.params != node.params.consensus_params_id()
                 || plan.consensus_schedule != node.params.consensus_schedule_id()
                 || plan.isolated_profile != node.params.isolated_gc2_profile().map(|profile| profile.id())
                 || self.binding.as_ref().is_some_and(|binding| *binding != plan.binding)
@@ -602,11 +662,28 @@ impl Row {
                         Window::Expired(deadline) => return Ok(Progress::DeadlineExpired { deadline }),
                         Window::Before | Window::Due => (),
                     }
-                    if self.due_review(node, view, head, observed, binding.exec_close, binding.panel_blue, binding.release_daa, Some(signed), false).await?.is_none() {
+                    if self
+                        .due_review(
+                            node,
+                            view,
+                            head,
+                            observed,
+                            binding.exec_close,
+                            binding.panel_blue,
+                            binding.release_daa,
+                            Some(signed),
+                            false,
+                        )
+                        .await?
+                        .is_none()
+                    {
                         return Ok(Progress::AwaitingPanelWindow { close_blue: binding.panel_blue });
                     }
                     if worker_sink(node).await? != head.hash {
-                        return Ok(Progress::Reorganized { original_parent: binding.pinned_block, current_tip: worker_sink(node).await? });
+                        return Ok(Progress::Reorganized {
+                            original_parent: binding.pinned_block,
+                            current_tip: worker_sink(node).await?,
+                        });
                     }
                     return self.submit_completed(ctx, &stage, &native).await;
                 }
@@ -627,25 +704,37 @@ impl Row {
         let Some(assignment) = assignment else {
             return Ok(if head.daa_score >= self.until {
                 Progress::DeadlineExpired { deadline: Deadline::LocalWatch }
-            } else { Progress::AwaitingAssignment });
+            } else {
+                Progress::AwaitingAssignment
+            });
         };
-        let close = match selected_replay::exec_close(node, &view.state, assignment, self.binding.as_ref().map(|v| v.exec_close)).await {
+        let close = match selected_replay::exec_close(node, &view.state, assignment, self.binding.as_ref().map(|v| v.exec_close)).await
+        {
             Ok(Some(close)) => close,
-            Ok(None) => return Ok(if head.daa_score >= self.until {
-                Progress::DeadlineExpired { deadline: Deadline::LocalWatch }
-            } else { Progress::AwaitingExec }),
+            Ok(None) => {
+                return Ok(if head.daa_score >= self.until {
+                    Progress::DeadlineExpired { deadline: Deadline::LocalWatch }
+                } else {
+                    Progress::AwaitingExec
+                });
+            }
             Err(why) if why.code == crate::exit::PAID_WINDOW_EXPIRED => {
                 return Ok(Progress::DeadlineExpired { deadline: Deadline::ExecPublication });
             }
             Err(why) => return Err(why),
         };
         let receipt = view.state.tb1_exec_close_receipt(close).ok_or_else(|| error("missing provider EXEC receipt"))?;
-        let rounds = view.state.tb1_prepared_mining_pair(receipt.preparation, view.parent).map_err(error)?
+        let rounds = view
+            .state
+            .tb1_prepared_mining_pair(receipt.preparation, view.parent)
+            .map_err(error)?
             .ok_or_else(|| error("missing provider PREPARED mining pair"))?;
         let panel = rounds.panel();
-        let selected = view.state.tb1_common_prepared_epoch(receipt.preparation).map_err(error)?
-            .is_some_and(|epoch| epoch.has_selected_joint());
-        if let Window::Expired(deadline) = opening_hint(selected, head.blue_score, head.daa_score, panel.close_blue_score, panel.release_from_daa, self.until) {
+        let selected =
+            view.state.tb1_common_prepared_epoch(receipt.preparation).map_err(error)?.is_some_and(|epoch| epoch.has_selected_joint());
+        if let Window::Expired(deadline) =
+            opening_hint(selected, head.blue_score, head.daa_score, panel.close_blue_score, panel.release_from_daa, self.until)
+        {
             self.verified.clear();
             return Ok(Progress::DeadlineExpired { deadline });
         }
@@ -654,12 +743,17 @@ impl Row {
             return Ok(Progress::AwaitingCertificate);
         }
         let review = selected_panel_intake(node, &view.state, head, close, head.daa_score, None).await?;
-        if review.edge.map_or(review.target_blue, |e| e.floor) != panel.close_blue_score { return Err(error("provider close differs from selected PREPARED")); }
+        if review.edge.map_or(review.target_blue, |e| e.floor) != panel.close_blue_score {
+            return Err(error("provider close differs from selected PREPARED"));
+        }
         if review.rows.len() > kaspa_consensus_core::palw_tb1::panel_policy::MAX_ORIGINALS {
             return Err(error("PANEL provider intake exceeds archive verification capacity"));
         }
-        self.verified.retain(|claim, entry| entry.authority.close == close && entry.authority.policy == review.policy
-            && review.rows.iter().any(|(_, admitted, row)| admitted == claim && row.original_block == entry.authority.original));
+        self.verified.retain(|claim, entry| {
+            entry.authority.close == close
+                && entry.authority.policy == review.policy
+                && review.rows.iter().any(|(_, admitted, row)| admitted == claim && row.original_block == entry.authority.original)
+        });
         let already_signed = sealed(&signed_path, 128 << 10)?.is_some();
         let mut missing = 0;
         let mut materials = Vec::with_capacity(review.rows.len());
@@ -673,7 +767,9 @@ impl Row {
             };
             let manifest_digest = digest(&bytes);
             materials.push((*claim, row.original_block, manifest_digest));
-            if already_signed { continue; }
+            if already_signed {
+                continue;
+            }
             payload_retirement::require_available(&directory, *claim).map_err(error)?;
             if !view.state.qf1_panel_intake_slot_matches(close, *slot, *claim, row.original_block) {
                 self.verified.remove(claim);
@@ -685,12 +781,19 @@ impl Row {
                 return Err(error("selected Original no longer has a live material duty"));
             }
             let authority = ArchiveAuthority {
-                genesis: node.params.genesis.hash, policy: review.policy, close, slot: *slot,
-                original: row.original_block, registration: row.registration, funding: row.funding_ref, deadline: row.deadline,
+                genesis: node.params.genesis.hash,
+                policy: review.policy,
+                close,
+                slot: *slot,
+                original: row.original_block,
+                registration: row.registration,
+                funding: row.funding_ref,
+                deadline: row.deadline,
                 cache_until: view.state.qf1_local_evidence_policy(*claim).and_then(|_| view.state.qf1_hard_end(*claim)),
             };
             if let Some(entry) = self.verified.get(claim)
-                && entry.authority == authority && entry.manifest == manifest_digest
+                && entry.authority == authority
+                && entry.manifest == manifest_digest
                 && entry.files.iter().all(ArchiveExtent::unchanged)
             {
                 supplied.push(entry.material);
@@ -705,8 +808,8 @@ impl Row {
                 }
             }
             // No durable signing intent exists while payloads are being read.
-            let material = validate_panel_archive(node, view, head, close, *slot, *claim, row.original_block,
-                &directory, manifest).await?;
+            let material =
+                validate_panel_archive(node, view, head, close, *slot, *claim, row.original_block, &directory, manifest).await?;
             if !files.iter().all(ArchiveExtent::unchanged)
                 || regular_bytes(&directory.join("manifest.json"), 4096)?.as_deref() != Some(bytes.as_slice())
             {
@@ -715,15 +818,34 @@ impl Row {
             self.verified.insert(*claim, VerifiedArchive { authority, manifest: manifest_digest, material, files });
             supplied.push(material);
         }
-        if missing != 0 { return Ok(Progress::MaterialIncomplete { missing_archives: missing }); }
+        if missing != 0 {
+            return Ok(Progress::MaterialIncomplete { missing_archives: missing });
+        }
         if review.edge.is_some_and(|e| !e.due) {
             return Ok(Progress::AwaitingPanelWindow { close_blue: panel.close_blue_score });
         }
         let target = review.target_blue;
-        let Some(candidate) = self.due_review(node, view, head, observed, close, target, panel.release_from_daa, None, !already_signed && self.binding.is_none()).await? else {
+        let Some(candidate) = self
+            .due_review(
+                node,
+                view,
+                head,
+                observed,
+                close,
+                target,
+                panel.release_from_daa,
+                None,
+                !already_signed && self.binding.is_none(),
+            )
+            .await?
+        else {
             return Ok(Progress::AwaitingPanelWindow { close_blue: panel.close_blue_score });
         };
-        if candidate.edge != review.edge || candidate.policy != review.policy || candidate.rows != review.rows || candidate.committed_root != review.committed_root {
+        if candidate.edge != review.edge
+            || candidate.policy != review.policy
+            || candidate.rows != review.rows
+            || candidate.committed_root != review.committed_root
+        {
             return Err(error("PANEL candidate differs from the archived intake"));
         }
 
@@ -743,17 +865,31 @@ impl Row {
             }
         }
         let expected = Binding {
-            genesis: node.params.genesis.hash, assignment, pinned_block: head.hash, source_parent: view.parent,
-            exec_close: close, panel_blue: target, release_daa: panel.release_from_daa,
-            watch_until_daa: self.until, funding_digest: self.funding_digest, fee_point: self.fee_point,
+            genesis: node.params.genesis.hash,
+            assignment,
+            pinned_block: head.hash,
+            source_parent: view.parent,
+            exec_close: close,
+            panel_blue: target,
+            release_daa: panel.release_from_daa,
+            watch_until_daa: self.until,
+            funding_digest: self.funding_digest,
+            fee_point: self.fee_point,
         };
-        let policy = kaspa_consensus_core::palw_tb1::panel_policy::public_panel_policy_by_id(&node.params, review.policy).map_err(error)?;
+        let policy =
+            kaspa_consensus_core::palw_tb1::panel_policy::public_panel_policy_by_id(&node.params, review.policy).map_err(error)?;
         let plan = SigningPlan {
-            version:1, binding:expected.clone(), params:node.params.consensus_params_id(),
-            consensus_schedule:node.params.consensus_schedule_id(),
-            isolated_profile:node.params.isolated_gc2_profile().map(|profile| profile.id()),
-            parent_blue:head.blue_score, parent_daa:head.daa_score, policy:review.policy,
-            provider_key:digest(&policy.material_provider), archives:archives.canonicalize().map_err(error)?, materials,
+            version: 1,
+            binding: expected.clone(),
+            params: node.params.consensus_params_id(),
+            consensus_schedule: node.params.consensus_schedule_id(),
+            isolated_profile: node.params.isolated_gc2_profile().map(|profile| profile.id()),
+            parent_blue: head.blue_score,
+            parent_daa: head.daa_score,
+            policy: review.policy,
+            provider_key: digest(&policy.material_provider),
+            archives: archives.canonicalize().map_err(error)?,
+            materials,
         };
         // Public plan precedes the binding and every intent. A legacy incomplete
         // binding cannot be retroactively classified as an unstarted signer.
@@ -767,18 +903,26 @@ impl Row {
                 }
                 signing_journal::Step::Fresh(pending) => {
                     sign_panel_assignments(node, view, head, close, review, supplied, provider_seed, &signed_path).await?;
-                    let bytes = regular_bytes(&signed_path, 128 << 10)?.ok_or_else(|| error("signed PANEL output was not retained"))?;
+                    let bytes =
+                        regular_bytes(&signed_path, 128 << 10)?.ok_or_else(|| error("signed PANEL output was not retained"))?;
                     pending.complete(&bytes)?;
                 }
             }
         }
         let signed = sealed(&signed_path, 128 << 10)?.ok_or_else(|| error("missing prepared PANEL assignments"))?;
         if sealed(&packet_path, 512 << 10)?.is_none() {
-            let Some(funding_review) = self.due_review(node, view, head, observed, close, target, panel.release_from_daa, Some(&signed), true).await? else {
+            let Some(funding_review) =
+                self.due_review(node, view, head, observed, close, target, panel.release_from_daa, Some(&signed), true).await?
+            else {
                 return Ok(Progress::AwaitingPanelWindow { close_blue: panel.close_blue_score });
             };
-            if funding_review.edge != candidate.edge || funding_review.review_daa != candidate.review_daa || funding_review.committed_root != candidate.committed_root
-                || funding_review.policy != candidate.policy || funding_review.rows != candidate.rows || worker_sink(node).await? != head.hash {
+            if funding_review.edge != candidate.edge
+                || funding_review.review_daa != candidate.review_daa
+                || funding_review.committed_root != candidate.committed_root
+                || funding_review.policy != candidate.policy
+                || funding_review.rows != candidate.rows
+                || worker_sink(node).await? != head.hash
+            {
                 return Err(error("PANEL candidate changed before funding"));
             }
             let request = serde_json::json!({"plan":signing_journal::digest(&plan)?,"assignments":digest(&signed),
@@ -787,8 +931,8 @@ impl Row {
                 signing_journal::Step::Saved(stage) => write_new_json(&packet_path, &stage)?,
                 signing_journal::Step::Fresh(pending) => {
                     fund_panel_close(ctx, head.hash, &signed_path, &self.funding, &packet_path).await?;
-                    let stage: SignedStage = read_json(&packet_path, 512 << 10)?
-                        .ok_or_else(|| error("funded PANEL output was not retained"))?;
+                    let stage: SignedStage =
+                        read_json(&packet_path, 512 << 10)?.ok_or_else(|| error("funded PANEL output was not retained"))?;
                     pending.complete(&stage)?;
                 }
             }
@@ -808,8 +952,7 @@ impl Row {
         }
         let progress = match submit_saved_stage(ctx, stage).await {
             Ok(()) => Progress::Submitted { transaction },
-            Err(why) if why.code == crate::exit::PAID_SUBMISSION_UNCONFIRMED =>
-                Progress::SubmissionUnconfirmed { transaction },
+            Err(why) if why.code == crate::exit::PAID_SUBMISSION_UNCONFIRMED => Progress::SubmissionUnconfirmed { transaction },
             Err(why) => return Err(why),
         };
         self.last_submit = Some((Instant::now(), progress.clone()));
@@ -819,21 +962,33 @@ impl Row {
 
 fn unchanged_fee(path: &Path, expected: Hash64) -> Result<Vec<u8>, CliError> {
     let bytes = regular_bytes(path, 64 << 10)?.ok_or_else(|| error("authorized PANEL fee disappeared"))?;
-    if digest(&bytes) != expected { return Err(error("authorized PANEL fee file changed")); }
+    if digest(&bytes) != expected {
+        return Err(error("authorized PANEL fee file changed"));
+    }
     Ok(bytes)
 }
 
 fn validate_stage(binding: &Binding, stage: &SignedStage, signed: &[u8]) -> Result<Vec<Transaction>, CliError> {
-    let native = stage.transactions.iter().cloned().map(Transaction::try_from)
-        .collect::<Result<Vec<_>, _>>().map_err(error)?;
-    let [tx] = native.as_slice() else { return Err(error("provider outbox must contain one PANEL transaction")); };
-    let payload_close = tx.payload.strip_prefix(kaspa_consensus_core::palw_tb1::panel_policy::PANEL_CLOSE_TAG)
-        .and_then(|bytes| bytes.first_chunk::<64>()).copied().map(Hash64::from_bytes);
+    let native = stage.transactions.iter().cloned().map(Transaction::try_from).collect::<Result<Vec<_>, _>>().map_err(error)?;
+    let [tx] = native.as_slice() else {
+        return Err(error("provider outbox must contain one PANEL transaction"));
+    };
+    let payload_close = tx
+        .payload
+        .strip_prefix(kaspa_consensus_core::palw_tb1::panel_policy::PANEL_CLOSE_TAG)
+        .and_then(|bytes| bytes.first_chunk::<64>())
+        .copied()
+        .map(Hash64::from_bytes);
     if tx.subnetwork_id != kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
-        || payload_close != Some(binding.exec_close) || stage.genesis != binding.genesis || stage.pinned_block != binding.pinned_block
-        || stage.source_parent != binding.source_parent || stage.common_panel_close != Some(binding.exec_close)
-        || stage.g14_approval.is_some() || stage.public_final.is_some()
-        || tx.payload != signed || !matches!(tx.inputs.as_slice(), [input] if input.previous_outpoint == binding.fee_point)
+        || payload_close != Some(binding.exec_close)
+        || stage.genesis != binding.genesis
+        || stage.pinned_block != binding.pinned_block
+        || stage.source_parent != binding.source_parent
+        || stage.common_panel_close != Some(binding.exec_close)
+        || stage.g14_approval.is_some()
+        || stage.public_final.is_some()
+        || tx.payload != signed
+        || !matches!(tx.inputs.as_slice(), [input] if input.previous_outpoint == binding.fee_point)
     {
         return Err(error("saved PANEL transaction differs from its original authority or signatures"));
     }
@@ -851,20 +1006,31 @@ enum CloseLookup {
 }
 
 fn close_lookup(binding: &Binding, head: (Hash64, u64), committed_parent: Option<(Hash64, u64)>) -> Option<CloseLookup> {
-    if head.1 < binding.panel_blue { return None; }
-    if head.1 == binding.panel_blue { return Some(CloseLookup::Block(head.0)); }
-    if let Some((parent, blue)) = committed_parent && blue == binding.panel_blue {
+    if head.1 < binding.panel_blue {
+        return None;
+    }
+    if head.1 == binding.panel_blue {
+        return Some(CloseLookup::Block(head.0));
+    }
+    if let Some((parent, blue)) = committed_parent
+        && blue == binding.panel_blue
+    {
         return Some(CloseLookup::Block(parent));
     }
     Some(CloseLookup::ChildOf(binding.pinned_block))
 }
 
 async fn observe_saved(
-    node: &wallet::NodeView, view: &PalwStateCarriageVerifiedV1, head: &RpcHeader,
-    binding: &Binding, native: &[Transaction],
+    node: &wallet::NodeView,
+    view: &PalwStateCarriageVerifiedV1,
+    head: &RpcHeader,
+    binding: &Binding,
+    native: &[Transaction],
 ) -> Result<Option<Progress>, CliError> {
     let parent = view.state.last_point().map(|point| (point.block, point.blue_score));
-    let Some(lookup) = close_lookup(binding, (head.hash, head.blue_score), parent) else { return Ok(None); };
+    let Some(lookup) = close_lookup(binding, (head.hash, head.blue_score), parent) else {
+        return Ok(None);
+    };
     let block = match lookup {
         CloseLookup::Block(block) => block,
         CloseLookup::ChildOf(signed_parent) => {
@@ -879,7 +1045,8 @@ async fn observe_saved(
                 return Ok(Some(Progress::Reorganized { original_parent: binding.pinned_block, current_tip: head.hash }));
             }
             let path = read_with_transport_retry(|| node.client.get_virtual_chain_from_block(signed_parent, false, None))
-                .await.map_err(error)?;
+                .await
+                .map_err(error)?;
             if !path.removed_chain_block_hashes.is_empty() {
                 return Ok(Some(Progress::Reorganized { original_parent: binding.pinned_block, current_tip: head.hash }));
             }
@@ -895,7 +1062,8 @@ async fn observe_saved(
     if kaspa_consensus_core::hashing::header::hash(&header) != block || verbose.hash != block || !verbose.is_chain_block {
         return Err(error("provider close ancestry changed"));
     }
-    if header.blue_score != binding.panel_blue || verbose.selected_parent_hash != binding.pinned_block
+    if header.blue_score != binding.panel_blue
+        || verbose.selected_parent_hash != binding.pinned_block
         || !header.direct_parents().contains(&binding.pinned_block)
     {
         return Ok(None);
@@ -940,9 +1108,16 @@ mod tests {
     fn binding() -> Binding {
         let id = Hash64::from_u64_word;
         Binding {
-            genesis: id(1), assignment: id(2), pinned_block: id(3), source_parent: id(4),
-            exec_close: id(5), panel_blue: 20, release_daa: 15, watch_until_daa: 30,
-            funding_digest: id(6), fee_point: TransactionOutpoint { transaction_id: id(7), index: 0 },
+            genesis: id(1),
+            assignment: id(2),
+            pinned_block: id(3),
+            source_parent: id(4),
+            exec_close: id(5),
+            panel_blue: 20,
+            release_daa: 15,
+            watch_until_daa: 30,
+            funding_digest: id(6),
+            fee_point: TransactionOutpoint { transaction_id: id(7), index: 0 },
         }
     }
 
@@ -980,13 +1155,16 @@ mod tests {
     #[test]
     fn authority_rejects_other_genesis_and_repeated_assignments() {
         let id = Hash64::from_u64_word;
-        let mut authority = Authority { genesis: id(1), entries: vec![Grant {
-            assignment: Assignment::Exact(id(2)), funding: PathBuf::from("fee.json"), watch_until_daa: 30,
-        }] };
+        let mut authority = Authority {
+            genesis: id(1),
+            entries: vec![Grant { assignment: Assignment::Exact(id(2)), funding: PathBuf::from("fee.json"), watch_until_daa: 30 }],
+        };
         assert!(authority.validate(id(1)).is_ok());
         assert!(authority.validate(id(3)).is_err());
         authority.entries.push(Grant {
-            assignment: Assignment::Exact(id(2)), funding: PathBuf::from("other.json"), watch_until_daa: 40,
+            assignment: Assignment::Exact(id(2)),
+            funding: PathBuf::from("other.json"),
+            watch_until_daa: 40,
         });
         assert!(authority.validate(id(1)).is_err());
     }
@@ -1143,9 +1321,17 @@ mod tests {
     fn signing_plan() -> SigningPlan {
         let id = Hash64::from_u64_word;
         SigningPlan {
-            version:1, binding:binding(), params:kaspa_hashes::Hash::from_bytes([8;32]), consensus_schedule:kaspa_hashes::Hash::from_bytes([9;32]), isolated_profile:Some(id(10)),
-            parent_blue:19, parent_daa:10, policy:id(11), provider_key:id(12),
-            archives:PathBuf::from("/original/archives"), materials:vec![(id(13), id(14), id(15))],
+            version: 1,
+            binding: binding(),
+            params: kaspa_hashes::Hash::from_bytes([8; 32]),
+            consensus_schedule: kaspa_hashes::Hash::from_bytes([9; 32]),
+            isolated_profile: Some(id(10)),
+            parent_blue: 19,
+            parent_daa: 10,
+            policy: id(11),
+            provider_key: id(12),
+            archives: PathBuf::from("/original/archives"),
+            materials: vec![(id(13), id(14), id(15))],
         }
     }
 
@@ -1155,7 +1341,9 @@ mod tests {
         let plan = signing_plan();
         retain(&dir.path().join("binding.json"), &plan.binding).unwrap();
         for has_assignments in [false, true] {
-            if has_assignments { fs::write(dir.path().join("assignments.borsh"), b"old signed assignments").unwrap(); }
+            if has_assignments {
+                fs::write(dir.path().join("assignments.borsh"), b"old signed assignments").unwrap();
+            }
             let why = provider_journal(dir.path(), true, &plan).err().unwrap();
             assert!(why.msg.contains("legacy PANEL binding"));
             assert!(!dir.path().join("signing-plan.json").exists());
@@ -1170,23 +1358,27 @@ mod tests {
         let plan = signing_plan();
         let journal = provider_journal(dir.path(), false, &plan).unwrap();
         retain(&dir.path().join("binding.json"), &plan.binding).unwrap();
-        let signing_journal::Step::<Vec<u8>>::Fresh(pending) = journal.begin("assignments", &plan, 8192).unwrap()
-            else { panic!("fresh"); };
+        let signing_journal::Step::<Vec<u8>>::Fresh(pending) = journal.begin("assignments", &plan, 8192).unwrap() else {
+            panic!("fresh");
+        };
         let bytes = vec![9u8, 2, 255, 7];
         fs::write(dir.path().join("assignments.borsh"), &bytes).unwrap();
         pending.complete(&bytes).unwrap(); // Fault: completed assignments, fee signing not yet started.
         drop(journal);
         let reopened = provider_journal(dir.path(), true, &plan).unwrap();
-        let signing_journal::Step::<Vec<u8>>::Saved(restored) = reopened.begin("assignments", &plan, 8192).unwrap()
-            else { panic!("must reuse original signature"); };
+        let signing_journal::Step::<Vec<u8>>::Saved(restored) = reopened.begin("assignments", &plan, 8192).unwrap() else {
+            panic!("must reuse original signature");
+        };
         assert_eq!(restored, bytes);
         let request = serde_json::json!({"plan":signing_journal::digest(&plan).unwrap(),"signed":digest(&restored)});
-        let signing_journal::Step::<Vec<u8>>::Fresh(fee) = reopened.begin("funding", &request, 8192).unwrap()
-            else { panic!("fee was never started"); };
+        let signing_journal::Step::<Vec<u8>>::Fresh(fee) = reopened.begin("funding", &request, 8192).unwrap() else {
+            panic!("fee was never started");
+        };
         drop(fee); // The process may have signed: restart must stop here.
         assert!(provider_journal(dir.path(), true, &plan).unwrap().begin::<Vec<u8>>("funding", &request, 8192).is_err());
-        let signing_journal::Step::<Vec<u8>>::Saved(restored) = reopened.begin("assignments", &plan, 8192).unwrap()
-            else { panic!("assignment remains completed"); };
+        let signing_journal::Step::<Vec<u8>>::Saved(restored) = reopened.begin("assignments", &plan, 8192).unwrap() else {
+            panic!("assignment remains completed");
+        };
         assert_eq!(restored, bytes);
     }
 
@@ -1197,16 +1389,27 @@ mod tests {
         provider_journal(dir.path(), false, &plan).unwrap();
         let bytes = fs::read(dir.path().join("signing-plan.json")).unwrap();
         let mut changes = Vec::new();
-        let mut change = plan.clone(); change.binding.pinned_block = Hash64::from_u64_word(16); changes.push(change);
-        let mut change = plan.clone(); change.parent_daa += 1; changes.push(change);
-        let mut change = plan.clone(); change.isolated_profile = None; changes.push(change);
-        let mut change = plan.clone(); change.materials[0].2 = Hash64::from_u64_word(17); changes.push(change);
-        let mut change = plan.clone(); change.provider_key = Hash64::from_u64_word(18); changes.push(change);
-        let mut change = plan.clone(); change.binding.release_daa += 1; changes.push(change);
+        let mut change = plan.clone();
+        change.binding.pinned_block = Hash64::from_u64_word(16);
+        changes.push(change);
+        let mut change = plan.clone();
+        change.parent_daa += 1;
+        changes.push(change);
+        let mut change = plan.clone();
+        change.isolated_profile = None;
+        changes.push(change);
+        let mut change = plan.clone();
+        change.materials[0].2 = Hash64::from_u64_word(17);
+        changes.push(change);
+        let mut change = plan.clone();
+        change.provider_key = Hash64::from_u64_word(18);
+        changes.push(change);
+        let mut change = plan.clone();
+        change.binding.release_daa += 1;
+        changes.push(change);
         for changed in changes {
             assert!(provider_journal(dir.path(), true, &changed).is_err());
             assert_eq!(fs::read(dir.path().join("signing-plan.json")).unwrap(), bytes);
         }
     }
-
 }

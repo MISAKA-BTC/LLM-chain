@@ -11,7 +11,10 @@ impl LocalOriginal<'_, '_> {
     /// Prepare the Original carrier only after its authenticated End openings
     /// are durable in the material responder's directory.
     pub fn retained_publication(
-        &self, native: &dyn ConsensusApi, signature: &MLDSA87Signature, directory: &std::path::Path,
+        &self,
+        native: &dyn ConsensusApi,
+        signature: &MLDSA87Signature,
+        directory: &std::path::Path,
     ) -> io::Result<Vec<u8>> {
         let body = self.body();
         let wire = self.end_disclosure()?;
@@ -38,7 +41,11 @@ pub fn retained_end_disclosure(original: &misaka_palw_tir_exec::node::qf1::Retai
 /// Persist the authenticated End pair of a locally signed paid Original before
 /// it may leave the producer. Only the bounded terminal records are retained.
 pub fn persist_paid_end(
-    directory: &std::path::Path, claim: Hash64, attempt: [u8; 32], limit: u32, body: &LocalOriginalBody,
+    directory: &std::path::Path,
+    claim: Hash64,
+    attempt: [u8; 32],
+    limit: u32,
+    body: &LocalOriginalBody,
     openings: &[misaka_palw_tir_exec::node::qf1::TraceOpening; 2],
 ) -> io::Result<usize> {
     let wire = encode_end(openings)?;
@@ -87,33 +94,49 @@ impl BranchExecInput<'_> {
 
     /// File both published End openings without access to the producer's files or a seat key.
     pub fn public_end_refutation_from_history(
-        &self, native: &dyn ConsensusApi, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
-        original: Hash64, max_blocks: usize,
+        &self,
+        native: &dyn ConsensusApi,
+        state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+        original: Hash64,
+        max_blocks: usize,
     ) -> io::Result<[Vec<u8>; 2]> {
         let (_, disclosure) = self.end_openings_from_history(native, state, original, max_blocks)?;
-        self.public_terminal_refutation(native, state, original, kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::Qf1TerminalRelation::End, &disclosure)
+        self.public_terminal_refutation(
+            native,
+            state,
+            original,
+            kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::Qf1TerminalRelation::End,
+            &disclosure,
+        )
     }
 
     /// Read shared replies forward from their accepted requests. The body budget
     /// covers the two request-to-response intervals, regardless of how late the
     /// verifier starts. The original filing deadline still applies.
     pub fn public_end_refutation_from_requests(
-        &self, native: &dyn ConsensusApi, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
-        original: Hash64, max_blocks: usize,
+        &self,
+        native: &dyn ConsensusApi,
+        state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+        original: Hash64,
+        max_blocks: usize,
     ) -> io::Result<[Vec<u8>; 2]> {
-        self.check_shared_end(native, state, original, max_blocks)?
-            .ok_or_else(|| invalid("opening establishes no public refutation"))
+        self.check_shared_end(native, state, original, max_blocks)?.ok_or_else(|| invalid("opening establishes no public refutation"))
     }
 
     pub(super) fn audit_public_end(
-        &self, native: &dyn ConsensusApi, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
-        follow_up: PublicEndFollowUp, max_blocks: usize,
+        &self,
+        native: &dyn ConsensusApi,
+        state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+        follow_up: PublicEndFollowUp,
+        max_blocks: usize,
     ) -> io::Result<PublicOriginalAudit> {
-        use kaspa_consensus_core::palw_tb1::panel_material::PublicEndRecord::{LastChunk, End};
+        use kaspa_consensus_core::palw_tb1::panel_material::PublicEndRecord::{End, LastChunk};
         let original = follow_up.original;
         let mut complete = true;
         for record in [LastChunk, End] {
-            if state.qf1_public_answer_request(original, record).is_some() { continue; }
+            if state.qf1_public_answer_request(original, record).is_some() {
+                continue;
+            }
             complete = false;
             match super::material_request::public_end_material_request(native, self.parent, original, record) {
                 Ok(Some(request)) => return Ok(PublicOriginalAudit::RequestEndMaterial { request, follow_up }),
@@ -129,20 +152,32 @@ impl BranchExecInput<'_> {
     }
 
     fn check_shared_end(
-        &self, native: &dyn ConsensusApi, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
-        original: Hash64, mut remaining: usize,
+        &self,
+        native: &dyn ConsensusApi,
+        state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+        original: Hash64,
+        mut remaining: usize,
     ) -> io::Result<Option<[Vec<u8>; 2]>> {
-        use kaspa_consensus_core::palw_tb1::{panel_material::PublicEndRecord::{End, LastChunk}, qf1_terminal_carrier::Qf1TerminalRelation};
+        use kaspa_consensus_core::palw_tb1::{
+            panel_material::PublicEndRecord::{End, LastChunk},
+            qf1_terminal_carrier::Qf1TerminalRelation,
+        };
         let epoch = crate::tb1_exposure::stable_import_epoch(native)?;
         let (_, deadline) = state.qf1_original_receipt(original).ok_or_else(|| invalid("missing native QF1 Original"))?;
         let point = state.last_point().ok_or(io::ErrorKind::WouldBlock)?;
-        if point.block != self.parent || native.get_sink() != self.parent { return Err(io::ErrorKind::WouldBlock.into()); }
-        if point.daa_score >= deadline { return Err(io::ErrorKind::TimedOut.into()); }
+        if point.block != self.parent || native.get_sink() != self.parent {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        if point.daa_score >= deadline {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
         let mut disclosure = Vec::new();
         for (record, size) in [(LastChunk, LAST_CHUNK_BYTES), (End, END_BYTES)] {
             let mut cursor = state.qf1_public_answer_request(original, record).ok_or(io::ErrorKind::WouldBlock)?;
             'reply: loop {
-                if remaining == 0 || cursor == self.parent { return Err(io::ErrorKind::WouldBlock.into()); }
+                if remaining == 0 || cursor == self.parent {
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
                 let page = native.get_virtual_chain_from_block(cursor, Some(remaining.min(64))).map_err(io::Error::other)?;
                 let Some(&last) = page.added.last() else { return Err(io::ErrorKind::WouldBlock.into()) };
                 if !page.removed.is_empty() || !native.is_chain_ancestor_of(last, self.parent).map_err(io::Error::other)? {
@@ -152,7 +187,9 @@ impl BranchExecInput<'_> {
                     remaining -= 1;
                     let block = super::original::read_accepted_block(native, hash)?;
                     if let Some((bytes, path)) = state.qf1_public_answer_opening(original, &block, record) {
-                        if bytes.len() != size { return Err(invalid("unexpected size for shared QF1 End record")); }
+                        if bytes.len() != size {
+                            return Err(invalid("unexpected size for shared QF1 End record"));
+                        }
                         disclosure.extend_from_slice(bytes);
                         disclosure.extend_from_slice(path);
                         break 'reply;
@@ -161,13 +198,18 @@ impl BranchExecInput<'_> {
                 cursor = last;
             }
         }
-        if crate::tb1_exposure::stable_import_epoch(native)? != epoch { return Err(io::ErrorKind::WouldBlock.into()); }
+        if crate::tb1_exposure::stable_import_epoch(native)? != epoch {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
         self.check_public_terminal_relation(native, state, original, Qf1TerminalRelation::End, &disclosure)
     }
 
     fn end_openings_from_history(
-        &self, native: &dyn ConsensusApi, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
-        original: Hash64, max_blocks: usize,
+        &self,
+        native: &dyn ConsensusApi,
+        state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+        original: Hash64,
+        max_blocks: usize,
     ) -> io::Result<(Hash64, Vec<u8>)> {
         let epoch = crate::tb1_exposure::stable_import_epoch(native)?;
         let (original_block, deadline) = state.qf1_original_receipt(original).ok_or_else(|| invalid("missing native QF1 Original"))?;
@@ -217,8 +259,12 @@ impl<'t> DerivedExecInput<'t> {
     /// Retain an authenticated disclosure even when it establishes a challenge.
     /// The Original ID includes the EXEC context and all four signed roots.
     pub fn retain_qf1_end_disclosure(
-        &self, native: &dyn ConsensusApi, body: &LocalOriginalBody, owner: &MLDSA87Signature,
-        wire: &[u8], directory: &std::path::Path,
+        &self,
+        native: &dyn ConsensusApi,
+        body: &LocalOriginalBody,
+        owner: &MLDSA87Signature,
+        wire: &[u8],
+        directory: &std::path::Path,
     ) -> io::Result<(Hash64, TerminalOutcome)> {
         let checked = self.verify_qf1_end_disclosure(native, body, owner, wire)?;
         super::end_store::persist_end(directory, checked.0, wire, kaspa_utils::storage_budget::global())?;

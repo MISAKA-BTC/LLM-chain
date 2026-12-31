@@ -5,7 +5,9 @@ use kaspa_consensus_core::palw_tb1::fast_cycle_release as wire;
 use libcrux_ml_dsa::ml_dsa_87::MLDSA87Signature;
 pub(super) const SHORT_ROUTE: u8 = 254;
 const VOTE_BYTES: usize = wire::SHORT_MESSAGE_BYTES + wire::SIGNATURE_BYTES;
-fn vote_name(round: Hash64, seat: usize) -> String { format!("fast-cycle-short-vote-{round}-{seat}") }
+fn vote_name(round: Hash64, seat: usize) -> String {
+    format!("fast-cycle-short-vote-{round}-{seat}")
+}
 fn check_vote(snapshot: &FastCycleSnapshotV1, round: &RoundSnapshotV1, seat: usize, packet: &[u8]) -> io::Result<()> {
     let freeze = round.freeze.ok_or_else(|| bad("short vote lacks native freeze"))?;
     let message = wire::short_message(round.round.id(), freeze.close.block, freeze.freeze);
@@ -13,9 +15,12 @@ fn check_vote(snapshot: &FastCycleSnapshotV1, round: &RoundSnapshotV1, seat: usi
         return Err(bad("short vote changes the exact original native freeze"));
     }
     ml_dsa_87::portable::verify(
-        &MLDSA87VerificationKey::new(snapshot.holder_keys[seat]), &message, wire::SHORT_DOMAIN,
+        &MLDSA87VerificationKey::new(snapshot.holder_keys[seat]),
+        &message,
+        wire::SHORT_DOMAIN,
         &MLDSA87Signature::new(packet[wire::SHORT_MESSAGE_BYTES..].try_into().map_err(bad)?),
-    ).map_err(|_| bad("short vote is not an original holder signature"))
+    )
+    .map_err(|_| bad("short vote is not an original holder signature"))
 }
 fn retain_vote(root: &Path, snapshot: &FastCycleSnapshotV1, round: &RoundSnapshotV1, seat: usize, packet: &[u8]) -> io::Result<()> {
     check_vote(snapshot, round, seat, packet)?;
@@ -28,9 +33,15 @@ fn retain_vote(root: &Path, snapshot: &FastCycleSnapshotV1, round: &RoundSnapsho
 }
 impl ActiveWorker {
     pub(super) fn poll_publication(
-        &mut self, native: &dyn ConsensusApi, snapshot: &FastCycleSnapshotV1,
-        cycle: &CycleSnapshotV1, round: &RoundSnapshotV1, purpose: usize, seat: usize,
-        peers: &[SocketAddr; 4], custody: &DealerCustody<'_>,
+        &mut self,
+        native: &dyn ConsensusApi,
+        snapshot: &FastCycleSnapshotV1,
+        cycle: &CycleSnapshotV1,
+        round: &RoundSnapshotV1,
+        purpose: usize,
+        seat: usize,
+        peers: &[SocketAddr; 4],
+        custody: &DealerCustody<'_>,
     ) -> io::Result<()> {
         let vote = custody.short_vote(native, snapshot, cycle, round, &self.key, &self.storage, &mut |name, message| {
             self.authority.packet(&self.root, snapshot.point.daa_score, round.round.id(), name, message)
@@ -42,8 +53,15 @@ impl ActiveWorker {
                 let peer = peers_to_poll[self.next_route % peers_to_poll.len()];
                 self.next_route = self.next_route.wrapping_add(1);
                 if bounded_packet(&self.root.join(vote_name(round.round.id(), peer)), VOTE_BYTES)?.is_none() {
-                    let route = Route { lease: snapshot.lease.id(), sequence: cycle.sequence, purpose: purpose as u8,
-                        round: round.round.id(), sender: seat as u8, recipient: peer as u8, cross: SHORT_ROUTE };
+                    let route = Route {
+                        lease: snapshot.lease.id(),
+                        sequence: cycle.sequence,
+                        purpose: purpose as u8,
+                        round: round.round.id(),
+                        sender: seat as u8,
+                        recipient: peer as u8,
+                        cross: SHORT_ROUTE,
+                    };
                     let id = route.id()?;
                     if !self.private_attempts.get(&id).is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
                         self.private_attempts.insert(id, Instant::now());
@@ -60,9 +78,17 @@ impl ActiveWorker {
                             retain_vote(&self.root, snapshot, round, peer, &other)
                         })();
                         if let Err(error) = exchange {
-                            if !matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::ConnectionRefused
-                                | io::ErrorKind::ConnectionReset | io::ErrorKind::UnexpectedEof | io::ErrorKind::BrokenPipe)
-                            { return Err(error) }
+                            if !matches!(
+                                error.kind(),
+                                io::ErrorKind::WouldBlock
+                                    | io::ErrorKind::TimedOut
+                                    | io::ErrorKind::ConnectionRefused
+                                    | io::ErrorKind::ConnectionReset
+                                    | io::ErrorKind::UnexpectedEof
+                                    | io::ErrorKind::BrokenPipe
+                            ) {
+                                return Err(error);
+                            }
                         }
                     }
                 }
@@ -85,16 +111,22 @@ impl ActiveWorker {
                 let name = format!("fast-cycle-short-aggregate-{}", round.round.id());
                 if let Some(prior) = bounded_packet(&self.root.join(&name), wire::SHORT_PACKET_BYTES)? {
                     wire::verify_short(&snapshot.holder_keys, &prior)?;
-                    if wire::short_header(&prior)? != wire::short_header(&packet)? { return Err(bad("original short-freeze quorum changed scope")); }
+                    if wire::short_header(&prior)? != wire::short_header(&packet)? {
+                        return Err(bad("original short-freeze quorum changed scope"));
+                    }
                     packet = prior;
-                } else { retain_once(&self.root, &name, &packet)?; }
+                } else {
+                    retain_once(&self.root, &name, &packet)?;
+                }
                 self.authority.packet(&self.root, snapshot.point.daa_score, round.round.id(), "short-freeze", &packet)?;
                 self.queue_publication(snapshot.lease.id(), cycle.sequence, round.round.id(), "short-freeze".into(), packet)?;
             }
         }
-        for (name, packet) in custody.release_packets(native, snapshot, cycle, round, &self.key, &self.storage, &mut |name, message| {
-            self.authority.packet(&self.root, snapshot.point.daa_score, round.round.id(), name, message)
-        })? {
+        for (name, packet) in
+            custody.release_packets(native, snapshot, cycle, round, &self.key, &self.storage, &mut |name, message| {
+                self.authority.packet(&self.root, snapshot.point.daa_score, round.round.id(), name, message)
+            })?
+        {
             self.queue_publication(snapshot.lease.id(), cycle.sequence, round.round.id(), name, packet)?;
         }
         Ok(())
@@ -104,9 +136,15 @@ impl ActiveWorker {
         self.retain_pending(Pending { lease, sequence, round, action, name, payload })
     }
     pub(super) fn receive_short(
-        &mut self, native: &dyn ConsensusApi, snapshot: &FastCycleSnapshotV1,
-        cycle: &CycleSnapshotV1, round: &RoundSnapshotV1, route: &Route, seat: usize,
-        custody: &DealerCustody<'_>, stream: &mut (impl Read + Write),
+        &mut self,
+        native: &dyn ConsensusApi,
+        snapshot: &FastCycleSnapshotV1,
+        cycle: &CycleSnapshotV1,
+        round: &RoundSnapshotV1,
+        route: &Route,
+        seat: usize,
+        custody: &DealerCustody<'_>,
+        stream: &mut (impl Read + Write),
     ) -> io::Result<()> {
         if route.cross != SHORT_ROUTE || usize::from(route.recipient) != seat || route.sender >= route.recipient {
             return Err(bad("short-freeze route changes original peer order"));
@@ -116,9 +154,11 @@ impl ActiveWorker {
         check_vote(snapshot, round, usize::from(route.sender), &peer)?;
         view::current(native, snapshot.tip, snapshot.import_epoch)?;
         retain_vote(&self.root, snapshot, round, usize::from(route.sender), &peer)?;
-        let own = custody.short_vote(native, snapshot, cycle, round, &self.key, &self.storage, &mut |name, message| {
-            self.authority.packet(&self.root, snapshot.point.daa_score, round.round.id(), name, message)
-        })?.ok_or(io::ErrorKind::WouldBlock)?;
+        let own = custody
+            .short_vote(native, snapshot, cycle, round, &self.key, &self.storage, &mut |name, message| {
+                self.authority.packet(&self.root, snapshot.point.daa_score, round.round.id(), name, message)
+            })?
+            .ok_or(io::ErrorKind::WouldBlock)?;
         retain_vote(&self.root, snapshot, round, seat, &own)?;
         stream.write_all(&own)?;
         stream.flush()?;

@@ -2,7 +2,8 @@
 //! The fixture layout is the immutable v8 bincode schema; no production fields
 //! are exposed for tests. These tests use real RocksDB files and cold reopen.
 use kaspa_consensus::consensus::factory::{
-    ConsensusEntry, Factory, LATEST_DB_VERSION, MultiConsensusManagementStore, PRE_GC2_HEADER_DB_VERSION, UNTAGGED_UTXO_STATE_DB_VERSION,
+    ConsensusEntry, Factory, LATEST_DB_VERSION, MultiConsensusManagementStore, PRE_GC2_HEADER_DB_VERSION,
+    UNTAGGED_UTXO_STATE_DB_VERSION,
 };
 use kaspa_consensus_core::{config::Config, mining_rules::MiningRules};
 use kaspa_consensus_notify::root::ConsensusNotificationRoot;

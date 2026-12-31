@@ -343,7 +343,10 @@ pub fn preflight_native_carriage_v1(reader: impl Read, bytes: u64) -> io::Result
     preflight_carriage_route_v1::<crate::palw_kernel_route_v1::PalwKernelRouteStateV1>(reader, bytes)
 }
 
-pub(crate) fn preflight_carriage_route_v1<Route: NativeWireScanV1>(reader: impl Read, bytes: u64) -> io::Result<NativeWirePreflightV1> {
+pub(crate) fn preflight_carriage_route_v1<Route: NativeWireScanV1>(
+    reader: impl Read,
+    bytes: u64,
+) -> io::Result<NativeWirePreflightV1> {
     if cfg!(not(target_pointer_width = "64")) {
         return Err(io::Error::new(io::ErrorKind::Unsupported, "native BTree wire layout profile only covers 64-bit targets"));
     }
@@ -363,7 +366,8 @@ pub fn preflight_native_snapshot_v1(reader: impl Read, total: u64) -> io::Result
 }
 
 pub(crate) fn preflight_snapshot_route_v1<Route: NativeWireScanV1>(
-    reader: impl Read, total: u64,
+    reader: impl Read,
+    total: u64,
 ) -> io::Result<NativeWirePreflightV1> {
     let mut reader = NativeWireReaderV1::new(reader, total);
     if reader.short()? != 1 {

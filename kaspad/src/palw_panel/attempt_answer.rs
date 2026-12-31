@@ -24,8 +24,8 @@ mod tests {
     #[test]
     fn compact_answer_precedes_capture_and_invalid_answers_fall_back() {
         let dir = tempfile::tempdir().unwrap();
-        let paths = ["own.material", "own.answer", "foreign.material", "foreign.answer", "foreign.replay"]
-            .map(|name| dir.path().join(name));
+        let paths =
+            ["own.material", "own.answer", "foreign.material", "foreign.answer", "foreign.replay"].map(|name| dir.path().join(name));
         std::fs::write(&paths[0], b"capture").unwrap();
         std::fs::write(&paths[1], b"bad").unwrap();
         std::fs::write(&paths[3], b"answer").unwrap();

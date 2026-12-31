@@ -3,10 +3,7 @@
 //! certified EXEC registration. The peer cannot supply its own authority key.
 use super::ProviderArchiveV1;
 use borsh::{BorshDeserialize, BorshSerialize};
-use kaspa_consensus_core::{
-    Hash64, mldsa87_primitives::MLDSA87_SIGNATURE_LEN,
-    palw_attempt_material_v3::verify_ready_signature_v3,
-};
+use kaspa_consensus_core::{Hash64, mldsa87_primitives::MLDSA87_SIGNATURE_LEN, palw_attempt_material_v3::verify_ready_signature_v3};
 use std::io::{self, Read, Write};
 
 pub const CHUNK_BYTES: usize = 1 << 20;
@@ -29,11 +26,7 @@ impl ArchiveSession {
         if nonce == [0; 32] {
             return Err(invalid("zero archive challenge"));
         }
-        Ok(Self {
-            chain,
-            archive: manifest.commitment(),
-            nonce,
-        })
+        Ok(Self { chain, archive: manifest.commitment(), nonce })
     }
 }
 
@@ -53,26 +46,13 @@ pub struct ArchiveChunk {
 
 impl ArchiveChunk {
     /// The selected-authority receiver must verify this before writing bytes.
-    pub fn check_bounds(
-        &self,
-        session: &ArchiveSession,
-        manifest: &ProviderArchiveV1,
-    ) -> io::Result<u64> {
-        if &self.session != session
-            || self.session.archive != manifest.commitment()
-            || self.session.nonce == [0; 32]
-        {
+    pub fn check_bounds(&self, session: &ArchiveSession, manifest: &ProviderArchiveV1) -> io::Result<u64> {
+        if &self.session != session || self.session.archive != manifest.commitment() || self.session.nonce == [0; 32] {
             return Err(invalid("archive chunk belongs to another transfer"));
         }
         let limit = match self.part {
             ArchivePart::Journal => manifest.journal.bytes,
-            ArchivePart::Tiles => {
-                manifest
-                    .tiles
-                    .as_ref()
-                    .ok_or_else(|| invalid("manifest has no tiles"))?
-                    .bytes
-            }
+            ArchivePart::Tiles => manifest.tiles.as_ref().ok_or_else(|| invalid("manifest has no tiles"))?.bytes,
         };
         let len = self.bytes.len();
         if len == 0 || len > CHUNK_BYTES || self.offset % CHUNK_BYTES as u64 != 0 {
@@ -111,12 +91,7 @@ impl SignedArchiveMessage {
         Self::new(session, CHALLENGE, sign)
     }
 
-    pub fn verify_challenge(
-        &self,
-        chain: Hash64,
-        manifest: &ProviderArchiveV1,
-        provider_key: &[u8],
-    ) -> io::Result<ArchiveSession> {
+    pub fn verify_challenge(&self, chain: Hash64, manifest: &ProviderArchiveV1, provider_key: &[u8]) -> io::Result<ArchiveSession> {
         let candidate: ArchiveSession = self.verify(CHALLENGE, provider_key)?;
         if candidate != ArchiveSession::new(chain, manifest, candidate.nonce)? {
             return Err(invalid("provider signed a different archive challenge"));
@@ -132,7 +107,9 @@ impl SignedArchiveMessage {
 
     pub fn verify_read_proof(&self, session: &ArchiveSession, key: &[u8]) -> io::Result<()> {
         let actual: ArchiveSession = self.verify(b"MISAKA/PALW/QF1/ARCHIVE/READ/V1", key)?;
-        if actual != *session { return Err(invalid("provider read belongs to another request")); }
+        if actual != *session {
+            return Err(invalid("provider read belongs to another request"));
+        }
         Ok(())
     }
 
@@ -152,12 +129,7 @@ impl SignedArchiveMessage {
         Self::new(chunk, UPLOAD, sign)
     }
 
-    pub fn verify_upload(
-        &self,
-        session: &ArchiveSession,
-        manifest: &ProviderArchiveV1,
-        owner_key: &[u8],
-    ) -> io::Result<ArchiveChunk> {
+    pub fn verify_upload(&self, session: &ArchiveSession, manifest: &ProviderArchiveV1, owner_key: &[u8]) -> io::Result<ArchiveChunk> {
         let chunk: ArchiveChunk = self.verify(UPLOAD, owner_key)?;
         chunk.check_bounds(session, manifest)?;
         Ok(chunk)
@@ -176,14 +148,12 @@ impl SignedArchiveMessage {
         let receipt: ArchiveReceipt = self.verify(RECEIPT, provider_key)?;
         let journal = manifest.journal.bytes;
         let tiles = manifest.tiles.as_ref().map_or(0, |file| file.bytes);
-        let valid_offset =
-            |offset, max| offset == max || (offset < max && offset % CHUNK_BYTES as u64 == 0);
+        let valid_offset = |offset, max| offset == max || (offset < max && offset % CHUNK_BYTES as u64 == 0);
         if &receipt.session != session
             || session.archive != manifest.commitment()
             || !valid_offset(receipt.journal_offset, journal)
             || !valid_offset(receipt.tiles_offset, tiles)
-            || (receipt.complete
-                && (receipt.journal_offset != journal || receipt.tiles_offset != tiles))
+            || (receipt.complete && (receipt.journal_offset != journal || receipt.tiles_offset != tiles))
         {
             return Err(invalid("archive receipt has an impossible resume offset"));
         }
@@ -223,23 +193,14 @@ impl SignedArchiveMessage {
         let body = borsh::to_vec(value)?;
         let signature = sign(digest(&body).as_byte_slice(), domain)?;
         if signature.len() != MLDSA87_SIGNATURE_LEN {
-            return Err(invalid(
-                "archive signer returned an invalid signature length",
-            ));
+            return Err(invalid("archive signer returned an invalid signature length"));
         }
         Ok(Self { body, signature })
     }
 
     fn verify<T: BorshDeserialize>(&self, domain: &[u8], selected_key: &[u8]) -> io::Result<T> {
-        if !verify_ready_signature_v3(
-            selected_key,
-            digest(&self.body).as_byte_slice(),
-            &self.signature,
-            domain,
-        ) {
-            return Err(invalid(
-                "archive message signature differs from its selected authority",
-            ));
+        if !verify_ready_signature_v3(selected_key, digest(&self.body).as_byte_slice(), &self.signature, domain) {
+            return Err(invalid("archive message signature differs from its selected authority"));
         }
         borsh::from_slice(&self.body)
     }
@@ -248,10 +209,7 @@ impl SignedArchiveMessage {
 pub type Signer<'a> = &'a dyn Fn(&[u8], &[u8]) -> io::Result<Vec<u8>>;
 
 fn digest(body: &[u8]) -> Hash64 {
-    let hash = blake2b_simd::Params::new()
-        .hash_length(64)
-        .key(b"MISAKA/PALW/QF1/ARCHIVE/WIRE/V1")
-        .hash(body);
+    let hash = blake2b_simd::Params::new().hash_length(64).key(b"MISAKA/PALW/QF1/ARCHIVE/WIRE/V1").hash(body);
     Hash64::from_bytes(hash.as_bytes().try_into().expect("64-byte wire digest"))
 }
 
@@ -294,10 +252,7 @@ mod tests {
                 panic!("unexpected transport flush")
             }
         }
-        let message = SignedArchiveMessage {
-            body: vec![17; CHUNK_BYTES],
-            signature: vec![42; MLDSA87_SIGNATURE_LEN],
-        };
+        let message = SignedArchiveMessage { body: vec![17; CHUNK_BYTES], signature: vec![42; MLDSA87_SIGNATURE_LEN] };
         let mut stream = Blocked::default();
         assert_eq!(message.write_frame(&mut stream).unwrap_err().kind(), io::ErrorKind::WouldBlock);
         assert_eq!(stream.0, 1);
@@ -305,10 +260,7 @@ mod tests {
 
     #[test]
     fn frame_rejects_wrong_owner_wrong_provider_and_another_session() {
-        let file = ArchiveFile {
-            bytes: 4,
-            digest: Hash64::from_u64_word(1),
-        };
+        let file = ArchiveFile { bytes: 4, digest: Hash64::from_u64_word(1) };
         let manifest = ProviderArchiveV1 {
             genesis: Hash64::from_u64_word(2),
             close: Hash64::from_u64_word(3),
@@ -333,38 +285,15 @@ mod tests {
                 .map_err(|_| invalid("test signing"))
         };
         let challenge = SignedArchiveMessage::challenge(&session, &sign_provider).unwrap();
-        assert_eq!(
-            challenge
-                .verify_challenge(chain, &manifest, provider.verification_key.as_slice())
-                .unwrap(),
-            session
-        );
-        assert!(
-            challenge
-                .verify_challenge(chain, &manifest, owner.verification_key.as_slice())
-                .is_err()
-        );
-        let mut chunk = ArchiveChunk {
-            session: session.clone(),
-            part: ArchivePart::Journal,
-            offset: 0,
-            bytes: vec![10; 4],
-        };
+        assert_eq!(challenge.verify_challenge(chain, &manifest, provider.verification_key.as_slice()).unwrap(), session);
+        assert!(challenge.verify_challenge(chain, &manifest, owner.verification_key.as_slice()).is_err());
+        let mut chunk = ArchiveChunk { session: session.clone(), part: ArchivePart::Journal, offset: 0, bytes: vec![10; 4] };
         let signed = SignedArchiveMessage::upload(&chunk, &sign_owner).unwrap();
         let mut wire = Vec::new();
         signed.write_frame(&mut wire).unwrap();
         let signed = SignedArchiveMessage::read_frame(&mut wire.as_slice()).unwrap();
-        assert_eq!(
-            signed
-                .verify_upload(&session, &manifest, owner.verification_key.as_slice())
-                .unwrap(),
-            chunk
-        );
-        assert!(
-            signed
-                .verify_upload(&session, &manifest, provider.verification_key.as_slice())
-                .is_err()
-        );
+        assert_eq!(signed.verify_upload(&session, &manifest, owner.verification_key.as_slice()).unwrap(), chunk);
+        assert!(signed.verify_upload(&session, &manifest, provider.verification_key.as_slice()).is_err());
         let other = ArchiveSession::new(chain, &manifest, [2; 32]).unwrap();
         let read = SignedArchiveMessage::read_proof(&session, &sign_provider).unwrap();
         read.verify_read_proof(&session, provider.verification_key.as_slice()).unwrap();
@@ -372,17 +301,10 @@ mod tests {
         assert!(read.verify_read_proof(&session, owner.verification_key.as_slice()).is_err());
         assert!(challenge.verify_read_proof(&session, provider.verification_key.as_slice()).is_err());
         assert!(read.verify_challenge(chain, &manifest, provider.verification_key.as_slice()).is_err());
-        assert!(
-            signed
-                .verify_upload(&other, &manifest, owner.verification_key.as_slice())
-                .is_err()
-        );
+        assert!(signed.verify_upload(&other, &manifest, owner.verification_key.as_slice()).is_err());
         chunk.bytes.pop();
         assert!(chunk.check_bounds(&session, &manifest).is_err());
-        let oversized = ((ENVELOPE_BYTES + 1) as u32)
-            .to_be_bytes()
-            .as_slice()
-            .to_owned();
+        let oversized = ((ENVELOPE_BYTES + 1) as u32).to_be_bytes().as_slice().to_owned();
         assert!(SignedArchiveMessage::read_frame(&mut oversized.as_slice()).is_err());
     }
 }

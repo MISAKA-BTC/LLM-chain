@@ -96,28 +96,44 @@ pub(super) fn booked_phase(state: &PalwChainStateV2, terms: &CycleTermsV1) -> io
     let offer = state.fast_cycle_offer_for_terms(terms)?.ok_or_else(invalid)?;
     Ok(book(state, offer.id())?.ok_or_else(invalid)?.phase)
 }
-fn prospective_book(state:&PalwChainStateV2,point:&PalwBlockContextV2,offer:&JobOfferV1)->io::Result<Book> {
-    let lease=state.fast_cycle_lease(offer.lease)?.ok_or_else(invalid)?;
-    offer.validate(&lease.profile).map_err(|_|invalid())?;
-    let policy=lease.profile.court;
-    policy.check_native_terms(offer.job.court,offer.job.local,offer.job.split,policy.per_turn).map_err(|_|invalid())?;
-    Ok(Book{version:1,offer:offer.id(),lease:offer.lease,profile:offer.profile,sequence:offer.cycle_sequence,
-        accepted:point.block,start_ms:lease.profile.cycle_start(offer.cycle_sequence).map_err(|_|invalid())?,
-        phase:free_phase(state,policy)?,policy})
+fn prospective_book(state: &PalwChainStateV2, point: &PalwBlockContextV2, offer: &JobOfferV1) -> io::Result<Book> {
+    let lease = state.fast_cycle_lease(offer.lease)?.ok_or_else(invalid)?;
+    offer.validate(&lease.profile).map_err(|_| invalid())?;
+    let policy = lease.profile.court;
+    policy.check_native_terms(offer.job.court, offer.job.local, offer.job.split, policy.per_turn).map_err(|_| invalid())?;
+    Ok(Book {
+        version: 1,
+        offer: offer.id(),
+        lease: offer.lease,
+        profile: offer.profile,
+        sequence: offer.cycle_sequence,
+        accepted: point.block,
+        start_ms: lease.profile.cycle_start(offer.cycle_sequence).map_err(|_| invalid())?,
+        phase: free_phase(state, policy)?,
+        policy,
+    })
 }
 /// The same concrete Book and ACTIVE rows as native reservation, including
 /// kernel framing. Existing bytes are subtracted; this is no service authority.
-pub(in crate::palw_state_v2) fn job_capacity_row_growth(state:&PalwChainStateV2,point:&PalwBlockContextV2,offer:&JobOfferV1)
-    ->io::Result<u64> {
-    let record=prospective_book(state,point,offer)?;
-    let mut growth=0i128;
-    for (k,n) in [(key(BOOK,offer.id()),borsh::object_length(&record)?),(key(ACTIVE,offer.id()),borsh::object_length(&true)?)] {
-        let next=9usize.checked_add(k.len()).and_then(|v|v.checked_add(n)).ok_or_else(invalid)?;
-        let old=state.kernel_route.as_ref().and_then(|r|r.aux.get(&(TABLE,k.clone())))
-            .map(|raw|9usize.checked_add(k.len()).and_then(|v|v.checked_add(raw.len())).ok_or_else(invalid)).transpose()?.unwrap_or(0);
-        growth=growth.checked_add(next as i128-old as i128).ok_or_else(invalid)?;
+pub(in crate::palw_state_v2) fn job_capacity_row_growth(
+    state: &PalwChainStateV2,
+    point: &PalwBlockContextV2,
+    offer: &JobOfferV1,
+) -> io::Result<u64> {
+    let record = prospective_book(state, point, offer)?;
+    let mut growth = 0i128;
+    for (k, n) in [(key(BOOK, offer.id()), borsh::object_length(&record)?), (key(ACTIVE, offer.id()), borsh::object_length(&true)?)] {
+        let next = 9usize.checked_add(k.len()).and_then(|v| v.checked_add(n)).ok_or_else(invalid)?;
+        let old = state
+            .kernel_route
+            .as_ref()
+            .and_then(|r| r.aux.get(&(TABLE, k.clone())))
+            .map(|raw| 9usize.checked_add(k.len()).and_then(|v| v.checked_add(raw.len())).ok_or_else(invalid))
+            .transpose()?
+            .unwrap_or(0);
+        growth = growth.checked_add(next as i128 - old as i128).ok_or_else(invalid)?;
     }
-    u64::try_from(growth.max(0)).map_err(|_|invalid())
+    u64::try_from(growth.max(0)).map_err(|_| invalid())
 }
 /// Shared read-only capacity gate for unsigned preparation and native booking.
 /// The signed owner/point and row mutation remain exclusive to the fold below.
@@ -135,9 +151,15 @@ pub(in crate::palw_state_v2) fn job_capacity_hold(
 // A batch preview shares all existing owners and legacy reservations.
 // Admission still calls this with exactly one Job per ordered transition.
 fn projected_hold(
-    state: &PalwChainStateV2, daa: u64, policy: FastCourtPolicyV1, native: ServiceVector, jobs: usize,
+    state: &PalwChainStateV2,
+    daa: u64,
+    policy: FastCourtPolicyV1,
+    native: ServiceVector,
+    jobs: usize,
 ) -> Result<Option<ClaimCapacityHold>, PalwStateV2Error> {
-    if jobs == 0 || jobs > MAX_ACTIVE_SCAN { return Err(bad("invalid Job projection size")); }
+    if jobs == 0 || jobs > MAX_ACTIVE_SCAN {
+        return Err(bad("invalid Job projection size"));
+    }
     policy.validate().map_err(bad)?;
     let (count, used) = state.fast_court_reserved_service().map_err(bad)?;
     let (legacy, marker) = state.fast_court_legacy_service(daa).map_err(bad)?;
@@ -145,15 +167,17 @@ fn projected_hold(
     for _ in 0..jobs {
         after = add_service(after, policy.per_turn).map_err(bad)?;
     }
-    if marker { return Ok(Some(ClaimCapacityHold::Legacy)); }
+    if marker {
+        return Ok(Some(ClaimCapacityHold::Legacy));
+    }
     if jobs > usize::from(policy.max_active_claims).saturating_sub(count) {
         return Ok(Some(ClaimCapacityHold::Count { used: count, limit: policy.max_active_claims }));
     }
     for (name, demand, limit) in [
-        ("Court interval",after,policy.aggregate_per_interval),
-        ("shared native service",add_service(legacy,after).map_err(bad)?,native),
+        ("Court interval", after, policy.aggregate_per_interval),
+        ("shared native service", add_service(legacy, after).map_err(bad)?, native),
     ] {
-        if !fits_service(demand,limit) {
+        if !fits_service(demand, limit) {
             return Ok(Some(ClaimCapacityHold::Service {
                 scope: name,
                 compute: demand.compute_mass.saturating_sub(limit.compute_mass),
@@ -162,14 +186,21 @@ fn projected_hold(
             }));
         }
     }
-    let bytes = state.winner_material_shortfall(
-        daa, std::iter::repeat_n(policy.work_material_cap().map_err(bad)?, jobs), Some(policy.network_stock_bytes),
-    ).map_err(bad)?;
+    let bytes = state
+        .winner_material_shortfall(
+            daa,
+            std::iter::repeat_n(policy.work_material_cap().map_err(bad)?, jobs),
+            Some(policy.network_stock_bytes),
+        )
+        .map_err(bad)?;
     Ok((bytes != 0).then_some(ClaimCapacityHold::Material { bytes }))
 }
 
 pub(in crate::palw_state_v2) fn check_job_capacity(
-    state: &PalwChainStateV2, daa: u64, policy: FastCourtPolicyV1, native: ServiceVector,
+    state: &PalwChainStateV2,
+    daa: u64,
+    policy: FastCourtPolicyV1,
+    native: ServiceVector,
 ) -> Result<(), PalwStateV2Error> {
     match job_capacity_hold(state, daa, policy, native)? {
         Some(ClaimCapacityHold::Material { .. }) => Err(bad("insufficient winner material stock")),
@@ -194,7 +225,7 @@ pub(in crate::palw_state_v2) fn reserve_job_capacity(
     policy.check_native_terms(offer.job.court, offer.job.local, offer.job.split, policy.per_turn).map_err(bad)?;
     let native = b.extras.winner_service_capacity.ok_or_else(|| bad("missing actual native Court supply"))?;
     super::check_job_capacity(&b.state, point.daa_score, policy, native)?;
-    let record=prospective_book(&b.state,point,offer).map_err(bad)?;
+    let record = prospective_book(&b.state, point, offer).map_err(bad)?;
     let route = b.state.kernel_route.as_ref().ok_or_else(|| bad("missing route"))?;
     if read::<Book>(route, BOOK, offer.id()).map_err(bad)?.is_some() {
         return Err(bad("duplicate prior Court allocation"));
@@ -263,10 +294,16 @@ impl PalwChainStateV2 {
     /// parent. Individual lease stock, timing, collateral and fees still
     /// require the exact live offer checks at signing and native admission.
     pub fn check_parallel_job_room(
-        &self, params: &crate::config::params::Params, profile_id: Hash64, sequence: u64, jobs: usize,
+        &self,
+        params: &crate::config::params::Params,
+        profile_id: Hash64,
+        sequence: u64,
+        jobs: usize,
     ) -> io::Result<usize> {
         let daa = self.last_point().ok_or(io::ErrorKind::WouldBlock)?.daa_score;
-        let profile = params.palw_fast_final600_at(daa).filter(|p| p.id() == profile_id && p.review.is_some())
+        let profile = params
+            .palw_fast_final600_at(daa)
+            .filter(|p| p.id() == profile_id && p.review.is_some())
             .ok_or_else(|| io::Error::other("parallel Job profile not active at selected parent"))?;
         let limit = usize::try_from(profile.max_jobs_per_cycle).map_err(io::Error::other)?;
         let used = self.fast_cycle_profile_occupancy(&profile, sequence, limit)?.len();
@@ -276,8 +313,9 @@ impl PalwChainStateV2 {
         let native = params.palw_winner_service_capacity_at(daa).ok_or_else(invalid)?;
         match projected_hold(self, daa, profile.court, native, jobs).map_err(io::Error::other)? {
             None => Ok(used),
-            Some(ClaimCapacityHold::Count { used, limit }) => Err(io::Error::new(io::ErrorKind::WouldBlock,
-                format!("Court phases {used}/{limit}, requested {jobs}"))),
+            Some(ClaimCapacityHold::Count { used, limit }) => {
+                Err(io::Error::new(io::ErrorKind::WouldBlock, format!("Court phases {used}/{limit}, requested {jobs}")))
+            }
             Some(other) => Err(other.into_error()),
         }
     }
@@ -285,24 +323,36 @@ impl PalwChainStateV2 {
     /// Validate the original Job booking before Original, or its immutable
     /// transfer to this exact Claim afterwards. The returned bool distinguishes
     /// an actual Claim owner from an unconsumed prior Job booking.
-    pub fn check_fast_job_court_owner(&self,offer:Hash64,reservation:Hash64,claim:Hash64)->io::Result<bool> {
-        let booked=book(self,offer)?.ok_or_else(invalid)?;
-        let accepted=self.fast_cycle_offer(offer)?.ok_or_else(invalid)?;
-        let JobPhaseV1::ExecBound{close,reservation:held,..}=accepted.phase else{return Err(invalid())};
-        if held!=reservation || claim==Hash64::default(){return Err(invalid())}
-        let route=self.kernel_route.as_ref().ok_or_else(invalid)?;
-        match read::<End>(route,END,offer)? {
-            None if read::<bool>(route,ACTIVE,offer)?==Some(true)
-                && !accepted.original_fee_released && accepted.original_fee_paid.is_none()=>Ok(false),
-            Some(End::Rebound{claim:owner,block}) if owner==claim=>{
-                let c=checked_contract(route,claim)?.ok_or_else(invalid)?;
-                if read::<bool>(route,ACTIVE,offer)?.is_some() || c.accepted_reservation!=reservation
-                    || c.accepted_anchor!=close || c.terms.funding_reservation!=accepted.reward_reservation
-                    || c.terms.profile!=booked.profile || c.service_phase!=booked.phase
-                    || block==Hash64::default() {return Err(invalid())}
+    pub fn check_fast_job_court_owner(&self, offer: Hash64, reservation: Hash64, claim: Hash64) -> io::Result<bool> {
+        let booked = book(self, offer)?.ok_or_else(invalid)?;
+        let accepted = self.fast_cycle_offer(offer)?.ok_or_else(invalid)?;
+        let JobPhaseV1::ExecBound { close, reservation: held, .. } = accepted.phase else { return Err(invalid()) };
+        if held != reservation || claim == Hash64::default() {
+            return Err(invalid());
+        }
+        let route = self.kernel_route.as_ref().ok_or_else(invalid)?;
+        match read::<End>(route, END, offer)? {
+            None if read::<bool>(route, ACTIVE, offer)? == Some(true)
+                && !accepted.original_fee_released
+                && accepted.original_fee_paid.is_none() =>
+            {
+                Ok(false)
+            }
+            Some(End::Rebound { claim: owner, block }) if owner == claim => {
+                let c = checked_contract(route, claim)?.ok_or_else(invalid)?;
+                if read::<bool>(route, ACTIVE, offer)?.is_some()
+                    || c.accepted_reservation != reservation
+                    || c.accepted_anchor != close
+                    || c.terms.funding_reservation != accepted.reward_reservation
+                    || c.terms.profile != booked.profile
+                    || c.service_phase != booked.phase
+                    || block == Hash64::default()
+                {
+                    return Err(invalid());
+                }
                 Ok(true)
             }
-            _=>Err(invalid()),
+            _ => Err(invalid()),
         }
     }
 
@@ -479,7 +529,7 @@ pub(super) fn scan<R: io::Read>(
 #[cfg(test)]
 mod capacity_preflight_tests {
     use super::*;
-    use crate::palw_kernel_route_v1::{palw_kernel_route_policy_v1, PalwKernelRouteStateV1};
+    use crate::palw_kernel_route_v1::{PalwKernelRouteStateV1, palw_kernel_route_policy_v1};
     use crate::palw_state_v2::palw_court_capacity_fold_v1::{WINNER_MATERIAL_BYTES, WINNER_SERVICE_WINDOW};
 
     // Retained native-row fixture only. It grants no Job, lease or admission
@@ -512,15 +562,16 @@ mod capacity_preflight_tests {
                 _ => one.verification_units = policy.per_turn.verification_units,
             }
             assert_eq!(job_capacity_hold(&state, 10, policy, one).unwrap(), None);
-            assert!(matches!(projected_hold(&state, 10, policy, one, 2).unwrap(),
-                Some(ClaimCapacityHold::Service { scope: "shared native service", .. })));
+            assert!(matches!(
+                projected_hold(&state, 10, policy, one, 2).unwrap(),
+                Some(ClaimCapacityHold::Service { scope: "shared native service", .. })
+            ));
         }
         let cap = policy.work_material_cap().unwrap();
         let retained = legacy_window(5, 9, 18, policy.network_stock_bytes - cap);
         let before = retained.kernel_route.clone();
         assert_eq!(job_capacity_hold(&retained, 10, policy, native).unwrap(), None);
-        assert_eq!(projected_hold(&retained, 10, policy, native, 2).unwrap(),
-            Some(ClaimCapacityHold::Material { bytes: cap.into() }));
+        assert_eq!(projected_hold(&retained, 10, policy, native, 2).unwrap(), Some(ClaimCapacityHold::Material { bytes: cap.into() }));
         assert_eq!(retained.kernel_route, before);
         policy.max_active_claims = 1;
         assert_eq!(projected_hold(&state, 10, policy, native, 2).unwrap(), Some(ClaimCapacityHold::Count { used: 0, limit: 1 }));
@@ -568,10 +619,15 @@ mod capacity_preflight_tests {
                 1 => native.transient_mass -= 1,
                 _ => native.verification_units -= 1,
             }
-            assert_eq!(job_capacity_hold(&state, 10, policy, native).unwrap(), Some(ClaimCapacityHold::Service {
-                scope: "shared native service", compute: u64::from(axis == 0),
-                transient: u64::from(axis == 1), verification: u64::from(axis == 2),
-            }));
+            assert_eq!(
+                job_capacity_hold(&state, 10, policy, native).unwrap(),
+                Some(ClaimCapacityHold::Service {
+                    scope: "shared native service",
+                    compute: u64::from(axis == 0),
+                    transient: u64::from(axis == 1),
+                    verification: u64::from(axis == 2),
+                })
+            );
             assert!(check_job_capacity(&state, 10, policy, native).is_err(), "native axis {axis}");
         }
         assert!(state.kernel_route.is_none(), "a read-only check cannot install a reservation table");
@@ -586,8 +642,10 @@ mod capacity_preflight_tests {
         check_job_capacity(&state, 30, policy, policy.aggregate_per_interval).unwrap();
         let mut bounded = policy;
         bounded.max_active_claims = 1;
-        assert_eq!(job_capacity_hold(&state, 30, bounded, policy.aggregate_per_interval).unwrap(),
-            Some(ClaimCapacityHold::Count { used: 1, limit: 1 }));
+        assert_eq!(
+            job_capacity_hold(&state, 30, bounded, policy.aggregate_per_interval).unwrap(),
+            Some(ClaimCapacityHold::Count { used: 1, limit: 1 })
+        );
         assert!(check_job_capacity(&state, 30, bounded, policy.aggregate_per_interval).is_err());
         for axis in 0..3 {
             let mut bounded = policy;

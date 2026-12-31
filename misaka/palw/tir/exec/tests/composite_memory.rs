@@ -100,9 +100,8 @@ fn mapped_and_resident_composite_carriage_refold_refuses_before_copy_and_preserv
         let artifact = Arc::new(TirArtifactV1::open_composite_with_residency(&ppath, &spath, &r, Some(parent_root), policy).unwrap());
         assert_eq!(!artifact.is_mapped(), resident);
         limit.store(65535, Ordering::SeqCst);
-        let result = artifact.with_tensor_buffer(1 << 30, |_| -> Result<(), String> {
-            panic!("output started without an admitted transfer buffer")
-        });
+        let result = artifact
+            .with_tensor_buffer(1 << 30, |_| -> Result<(), String> { panic!("output started without an admitted transfer buffer") });
         assert!(result.is_err());
         limit.store(65536, Ordering::SeqCst);
         let result = artifact.with_tensor_buffer(1 << 30, |buf| -> Result<(), String> {
@@ -122,8 +121,11 @@ fn mapped_and_resident_composite_carriage_refold_refuses_before_copy_and_preserv
         }
         for range in [0..parent.params.len(), parent.params.len()..candidate.params.len(), 0..candidate.params.len()] {
             let expected = kaspa_consensus_core::palw_tir_artifact_v1::palw_tir_inventory_section_root_v1(
-                &candidate, range.start as u16..range.end as u16, &src,
-            ).unwrap();
+                &candidate,
+                range.start as u16..range.end as u16,
+                &src,
+            )
+            .unwrap();
             assert_eq!(artifact.tensor_section_root(range).unwrap(), expected);
         }
         assert_eq!(artifact.residency_stats().map_or(0, |s| s.whole_reads), 0);

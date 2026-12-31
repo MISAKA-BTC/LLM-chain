@@ -2126,7 +2126,9 @@ fn apply_object_batch_04_v1(
                 .class(&declaration.class_id)
                 .ok_or(PalwStateV2Error::ImmutableModelUpdate("semantic declaration class is unregistered"))?;
             let genesis_declaration = builder.extras.tfo3_semantics_genesis_block == Some(ctx.block)
-                && ctx.blue_score == 0 && ctx.daa_score == 0 && builder.state.last_point().is_none()
+                && ctx.blue_score == 0
+                && ctx.daa_score == 0
+                && builder.state.last_point().is_none()
                 && builder.state.tir_class_v1(&declaration.class_id).is_some();
             if class.artifact_root != declaration.artifact_root || (class.registrant_bond.is_none() && !genesis_declaration) {
                 return Err(PalwStateV2Error::ImmutableModelUpdate(
@@ -4146,7 +4148,9 @@ fn apply_object_batch_10_v1(
             )?;
             let class = builder.state.classes.get(class_id).ok_or(PalwStateV2Error::MissingClass(*class_id))?;
             if matches!(class.status, PalwClassStatusV2::Frozen { .. })
-                || (builder.extras.private_common_admission && !builder.state.model_mining_authorized_at_cut(*class_id, ctx.daa_score, builder.extras.current_protocol_cut)) {
+                || (builder.extras.private_common_admission
+                    && !builder.state.model_mining_authorized_at_cut(*class_id, ctx.daa_score, builder.extras.current_protocol_cut))
+            {
                 return Err(PalwStateV2Error::FrozenClass(*class_id));
             }
             // Ordinary (eval=None) legacy free-prompt generation has no wide
@@ -4216,11 +4220,8 @@ fn apply_object_batch_10_v1(
             // ADR-0074 Decision 6): a class whose free-prompt path no drill has certified takes
             // no free-prompt claim, so nothing it could not be convicted over ever licenses a
             // block.
-            let protected_original = builder
-                .extras
-                .tir_funded_originals
-                .get(claim_id)
-                .is_some_and(|pair| pair.envelope().is_protected_v2());
+            let protected_original =
+                builder.extras.tir_funded_originals.get(claim_id).is_some_and(|pair| pair.envelope().is_protected_v2());
             if !protected_original
                 && !palw_fp_lane_available_v1(&builder.state, builder.params, class_id, builder.extras.tir_public_conviction_active)
             {

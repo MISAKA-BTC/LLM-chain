@@ -1,9 +1,9 @@
 //! An owner-signed local lease-scope extension. The original worker config,
 //! aggregate authority budget and per-registration signing journal stay in force.
-use super::{invalid, optional_file, retain_once, worker_configuration_id, OwnerScopeV1, MinimalMinerSettingsV2};
+use super::{MinimalMinerSettingsV2, OwnerScopeV1, invalid, optional_file, retain_once, worker_configuration_id};
 use crate::tb1_exposure::resident_authority::SuccessorScopeV3;
 use borsh::{BorshDeserialize, BorshSerialize};
-use kaspa_consensus_core::{api::ConsensusApi, config::params::Params, Hash64};
+use kaspa_consensus_core::{Hash64, api::ConsensusApi, config::params::Params};
 use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87Signature, MLDSA87VerificationKey};
 use serde::{Deserialize, Serialize};
 use std::{io, path::Path};
@@ -32,19 +32,24 @@ impl MinerSuccessorTermsV3 {
             || [self.genesis, self.profile, self.owner, self.worker_configuration].contains(&Hash64::default())
             || self.consensus_params == kaspa_hashes::Hash::default()
             || self.consensus_schedule == kaspa_hashes::Hash::default()
-            || self.not_before_daa >= self.expires_daa || self.expires_daa == u64::MAX {
+            || self.not_before_daa >= self.expires_daa
+            || self.expires_daa == u64::MAX
+        {
             return Err(invalid("miner successor scope lacks its original finite worker context"));
         }
         Ok(())
     }
     fn check_context(&self, params: &Params, cfg: &MinimalMinerSettingsV2, raw: &[u8], daa: u64) -> io::Result<()> {
         self.validate()?;
-        if self.genesis != params.genesis.hash || self.genesis != cfg.genesis
+        if self.genesis != params.genesis.hash
+            || self.genesis != cfg.genesis
             || self.consensus_params != params.consensus_params_id()
             || self.consensus_schedule != params.consensus_schedule_id()
-            || self.profile != cfg.profile || self.owner != cfg.owner
+            || self.profile != cfg.profile
+            || self.owner != cfg.owner
             || self.worker_configuration != worker_configuration_id(raw)
-            || !(self.not_before_daa..self.expires_daa).contains(&daa) {
+            || !(self.not_before_daa..self.expires_daa).contains(&daa)
+        {
             return Err(invalid("miner successor scope changes the original worker, network, owner or deadline"));
         }
         Ok(())
@@ -68,12 +73,10 @@ impl SignedMinerSuccessorsV3 {
         }
         faster_hex::hex_decode(self.verification_key_hex.as_bytes(), &mut key).map_err(io::Error::other)?;
         faster_hex::hex_decode(self.signature_hex.as_bytes(), &mut signature).map_err(io::Error::other)?;
-        if key.as_slice() != owner.as_slice()
-            || kaspa_hashes::blake2b_512_address_payload(owner.as_slice()) != self.terms.owner {
+        if key.as_slice() != owner.as_slice() || kaspa_hashes::blake2b_512_address_payload(owner.as_slice()) != self.terms.owner {
             return Err(invalid("miner successor permission is not signed by the native Original owner"));
         }
-        ml_dsa_87::portable::verify(owner, &borsh::to_vec(&self.terms)?, MINER_SUCCESSOR_DOMAIN,
-            &MLDSA87Signature::new(signature))
+        ml_dsa_87::portable::verify(owner, &borsh::to_vec(&self.terms)?, MINER_SUCCESSOR_DOMAIN, &MLDSA87Signature::new(signature))
             .map_err(|_| invalid("invalid owner signature on finite miner successor scope"))
     }
 }
@@ -89,7 +92,8 @@ impl Permission {
     pub(super) fn permits(&self, native: &dyn ConsensusApi, tip: Hash64, epoch: u64, owner: &OwnerScopeV1) -> io::Result<bool> {
         if owner.profile != self.terms.profile
             || kaspa_hashes::blake2b_512_address_payload(&owner.owner) != self.terms.owner
-            || !self.terms.scope.permits(native, tip, epoch, owner.profile, owner.lease)? {
+            || !self.terms.scope.permits(native, tip, epoch, owner.profile, owner.lease)?
+        {
             return Ok(false);
         }
         let mut allowed = None;
@@ -98,16 +102,23 @@ impl Permission {
                 return Err(invalid("miner successor source is not the exact selected state"));
             }
             if kaspa_consensus_core::palw_fast_worker_v1::minimal_review::owner_scope(state, owner.claim)?.as_ref() != Some(owner) {
-                allowed = Some(false); return Ok(());
+                allowed = Some(false);
+                return Ok(());
             }
-            let offer = state.minimal_review_original_offer(owner.claim)?
+            let offer = state
+                .minimal_review_original_offer(owner.claim)?
                 .ok_or_else(|| invalid("miner successor Claim lost its accepted Job offer"))?;
             // owner_scope above already authenticates the retained Original
             // and projects its exact original block and registration identity.
-            allowed = Some(offer.id() == owner.offer && offer.offer.lease == owner.lease
-                && offer.offer.job.owner == owner.owner && offer.offer.network == owner.network
-                && offer.offer.profile == owner.profile
-                && (self.terms.scope.first_sequence..self.terms.scope.end_sequence_exclusive).contains(&offer.offer.cycle_sequence));
+            allowed = Some(
+                offer.id() == owner.offer
+                    && offer.offer.lease == owner.lease
+                    && offer.offer.job.owner == owner.owner
+                    && offer.offer.network == owner.network
+                    && offer.offer.profile == owner.profile
+                    && (self.terms.scope.first_sequence..self.terms.scope.end_sequence_exclusive)
+                        .contains(&offer.offer.cycle_sequence),
+            );
             Ok(())
         })?;
         kaspa_consensus_core::palw_fast_worker_v1::current(native, tip, epoch)?;
@@ -115,8 +126,14 @@ impl Permission {
     }
 }
 
-pub(super) fn read(root: &Path, params: &Params, cfg: &MinimalMinerSettingsV2, raw: &[u8], owner: &OwnerScopeV1, daa: u64)
-    -> io::Result<Option<Permission>> {
+pub(super) fn read(
+    root: &Path,
+    params: &Params,
+    cfg: &MinimalMinerSettingsV2,
+    raw: &[u8],
+    owner: &OwnerScopeV1,
+    daa: u64,
+) -> io::Result<Option<Permission>> {
     let Some(bytes) = optional_file(&root.join(MINER_SUCCESSOR_FILE), 32768)? else { return Ok(None) };
     let signed: SignedMinerSuccessorsV3 = serde_json::from_slice(&bytes)?;
     signed.terms.check_context(params, cfg, raw, daa)?;

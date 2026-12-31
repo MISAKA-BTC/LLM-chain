@@ -204,11 +204,12 @@ pub fn serve_tiles(
         }
         if calls != 0 {
             #[cfg(target_endian = "big")]
-            for value in &mut output { *value = value.to_le(); }
+            for value in &mut output {
+                *value = value.to_le();
+            }
             // SAFETY: initialized i64 rows have no padding and are in wire order.
-            let encoded = unsafe {
-                std::slice::from_raw_parts(output.as_ptr().cast::<u8>(), std::mem::size_of_val(output.as_slice()))
-            };
+            let encoded =
+                unsafe { std::slice::from_raw_parts(output.as_ptr().cast::<u8>(), std::mem::size_of_val(output.as_slice())) };
             writer.write_all(encoded)?;
         }
         writer.flush()?;
@@ -370,7 +371,9 @@ impl Connection {
             let limits = WorkerAdapterLimits::read(&mut channel)?;
             channel.read_exact(&mut ready)?;
             Some(limits)
-        } else { None };
+        } else {
+            None
+        };
         if &ready == START_FAILED {
             let message = device_info::read_text(&mut channel)?;
             return Err(io::Error::other(format!("projection helper startup: {message}")));
@@ -396,7 +399,14 @@ impl Connection {
         Ok((connection, None))
     }
 
-    fn tile(&mut self, weights: &[i8], x: &[u8], out: &mut [i64], bytes: &mut WireBytes, check: &dyn Fn() -> TirResult<()>) -> io::Result<(u64, u64, usize)> {
+    fn tile(
+        &mut self,
+        weights: &[i8],
+        x: &[u8],
+        out: &mut [i64],
+        bytes: &mut WireBytes,
+        check: &dyn Fn() -> TirResult<()>,
+    ) -> io::Result<(u64, u64, usize)> {
         let mut socket = ControlledSocket { socket: &mut self.socket, bytes, check };
         let repeated = self.prior_activation.as_deref() == Some(x);
         let width = (x.len() / 2) as u32 | if repeated { REPEAT_ACTIVATION } else { 0 };
@@ -568,7 +578,12 @@ impl ProjectionProcess {
         Self::with_shared_pool(path, cap, pool_limit, None)
     }
 
-    pub fn with_shared_pool(path: &Path, cap: NonZeroUsize, pool_limit: Option<NonZeroU64>, directory: Option<&Path>) -> io::Result<Self> {
+    pub fn with_shared_pool(
+        path: &Path,
+        cap: NonZeroUsize,
+        pool_limit: Option<NonZeroU64>,
+        directory: Option<&Path>,
+    ) -> io::Result<Self> {
         if directory.is_some() && pool_limit.is_none() {
             return Err(io::Error::other("shared device pool requires a capacity"));
         }
@@ -611,8 +626,14 @@ impl GpuProjectionKernel for ProjectionProcess {
         Some(Box::new(WorkerJob(self)))
     }
 
-    fn project_before(&self, weights: &[i8], x: &[i16], out: &mut [i64],
-        deadline: Option<std::time::Instant>, check: &dyn Fn() -> TirResult<()>) -> TirResult<u64> {
+    fn project_before(
+        &self,
+        weights: &[i8],
+        x: &[i16],
+        out: &mut [i64],
+        deadline: Option<std::time::Instant>,
+        check: &dyn Fn() -> TirResult<()>,
+    ) -> TirResult<u64> {
         self.project_tiles(weights, x, out, deadline, check)
     }
 
@@ -636,7 +657,8 @@ impl GpuProjectionKernel for ProjectionProcess {
                 *slot = None;
             }
             *self.device_info.lock().unwrap() = None;
-            let (connection, info) = Connection::start(&self.path, self.cap, self.pool_limit, self.pool_directory.as_deref(), check).map_err(transfer_error)?;
+            let (connection, info) = Connection::start(&self.path, self.cap, self.pool_limit, self.pool_directory.as_deref(), check)
+                .map_err(transfer_error)?;
             *self.device_info.lock().unwrap() = info;
             *slot = Some(connection);
             Ok(())
@@ -653,8 +675,14 @@ impl ProjectionKernel for ProjectionProcess {
 }
 
 impl ProjectionProcess {
-    fn project_tiles(&self, weights: &[i8], x: &[i16], out: &mut [i64],
-        deadline: Option<std::time::Instant>, check: &dyn Fn() -> TirResult<()>) -> TirResult<u64> {
+    fn project_tiles(
+        &self,
+        weights: &[i8],
+        x: &[i16],
+        out: &mut [i64],
+        deadline: Option<std::time::Instant>,
+        check: &dyn Fn() -> TirResult<()>,
+    ) -> TirResult<u64> {
         #[cfg(not(unix))]
         return Ok(0);
         #[cfg(unix)]

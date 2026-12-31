@@ -18,13 +18,7 @@ fn version_key(id: Hash64) -> Vec<u8> {
 
 fn commitment(id: Hash64, accepted: u64, indices: [u64; 4], duty: &CommonServiceDuty) -> Checked<Hash64> {
     let body = borsh::to_vec(&(id, accepted, indices, duty)).map_err(|_| INVALID)?;
-    Ok(Hash64::from_bytes(
-        Sha3_512::new()
-            .chain_update(b"MISAKA/TB1/common-service-release/v2")
-            .chain_update(body)
-            .finalize()
-            .into(),
-    ))
+    Ok(Hash64::from_bytes(Sha3_512::new().chain_update(b"MISAKA/TB1/common-service-release/v2").chain_update(body).finalize().into()))
 }
 
 fn id_from(bytes: &[u8]) -> Checked<Hash64> {
@@ -32,11 +26,7 @@ fn id_from(bytes: &[u8]) -> Checked<Hash64> {
 }
 
 fn read<T: borsh::BorshDeserialize>(route: &Route, key: Vec<u8>) -> Checked<Option<T>> {
-    route
-        .aux
-        .get(&(TABLE, key))
-        .map(|raw| borsh::from_slice(raw).map_err(|_| INVALID))
-        .transpose()
+    route.aux.get(&(TABLE, key)).map(|raw| borsh::from_slice(raw).map_err(|_| INVALID)).transpose()
 }
 
 fn present(route: &Route, id: Hash64) -> bool {
@@ -53,11 +43,7 @@ pub(super) fn record(builder: &mut TransitionBuilder<'_>, id: Hash64, accepted: 
         let lot = builder.state.gc2_held_service_lot(id, bond).ok_or(INVALID)?;
         if lot.remaining != duty.exposure_sompi
             || lot.liability_until.is_some()
-            || [false, true].iter().any(|&v| {
-                route
-                    .aux
-                    .contains_key(&(TABLE, due(v, duty.evidence_until_exclusive, id, seat as u8)))
-            })
+            || [false, true].iter().any(|&v| route.aux.contains_key(&(TABLE, due(v, duty.evidence_until_exclusive, id, seat as u8))))
         {
             return Err(INVALID);
         }
@@ -93,12 +79,7 @@ fn binding(route: &Route, id: Hash64) -> Checked<Option<Binding>> {
     {
         return Err(INVALID);
     }
-    Ok(Some(Binding {
-        id,
-        accepted,
-        indices,
-        duty,
-    }))
+    Ok(Some(Binding { id, accepted, indices, duty }))
 }
 
 impl PalwChainStateV2 {
@@ -113,11 +94,7 @@ impl PalwChainStateV2 {
 
 fn pending(route: &Route, id: Hash64, seat: u8) -> bool {
     let prefix = [OPEN_CASE, id.as_byte_slice(), &[seat]].concat();
-    route
-        .aux
-        .range((TABLE, prefix.clone())..)
-        .next()
-        .is_some_and(|((t, k), _)| *t == TABLE && k.starts_with(&prefix))
+    route.aux.range((TABLE, prefix.clone())..).next().is_some_and(|((t, k), _)| *t == TABLE && k.starts_with(&prefix))
 }
 
 fn indexed(route: &Route, id: Hash64, seat: u8, end: u64, v2: bool) -> Checked<bool> {
@@ -260,10 +237,7 @@ fn due_identity(key: &[u8], raw: &[u8]) -> Checked<(u64, Hash64, u8)> {
 
 fn restored_rows(route: &Route, now: Option<u64>) -> Checked<()> {
     let rows = |prefix: &'static [u8]| {
-        route
-            .aux
-            .range((TABLE, prefix.to_vec())..)
-            .take_while(move |((t, k), _)| *t == TABLE && k.starts_with(prefix))
+        route.aux.range((TABLE, prefix.to_vec())..).take_while(move |((t, k), _)| *t == TABLE && k.starts_with(prefix))
     };
     for ((_, k), _) in rows(VERSION_V2) {
         verify_assignment(route, id_from(&k[VERSION_V2.len()..])?, now)?;
@@ -306,11 +280,8 @@ pub(in crate::palw_state_v2) fn validate_snapshot(route: &Route) -> std::io::Res
 /// The selected DAA is available only after the enclosing carriage is rebuilt.
 pub(in crate::palw_state_v2) fn validate_restored_state(state: &PalwChainStateV2) -> Checked<()> {
     if let Some(route) = &state.kernel_route {
-        let any = route
-            .aux
-            .range((TABLE, VERSION_V2.to_vec())..)
-            .next()
-            .is_some_and(|((t, k), _)| *t == TABLE && k.starts_with(VERSION_V2));
+        let any =
+            route.aux.range((TABLE, VERSION_V2.to_vec())..).next().is_some_and(|((t, k), _)| *t == TABLE && k.starts_with(VERSION_V2));
         if any {
             restored_rows(route, Some(state.last_point().ok_or(INVALID)?.daa_score))?;
         }
@@ -324,10 +295,7 @@ pub(in crate::palw_state_v2) fn validate_restored_state(state: &PalwChainStateV2
 pub(in crate::palw_state_v2) fn finish_delta(state: &PalwChainStateV2, delta: &PalwStateDeltaV2, revert: bool) -> Checked<()> {
     let route = state.kernel_route.as_ref();
     let any = route.is_some_and(|r| {
-        r.aux
-            .range((TABLE, VERSION_V2.to_vec())..)
-            .next()
-            .is_some_and(|((t, k), _)| *t == TABLE && k.starts_with(VERSION_V2))
+        r.aux.range((TABLE, VERSION_V2.to_vec())..).next().is_some_and(|((t, k), _)| *t == TABLE && k.starts_with(VERSION_V2))
     });
     if !any
         && !delta.entries.iter().any(|e| {
@@ -340,13 +308,7 @@ pub(in crate::palw_state_v2) fn finish_delta(state: &PalwChainStateV2, delta: &P
     let mut changed = std::collections::BTreeSet::new();
     let mut released = 0usize;
     for entry in &delta.entries {
-        let PalwDeltaEntryV2::KernelRouteRow {
-            table: TABLE,
-            key,
-            old,
-            new,
-        } = entry
-        else {
+        let PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key, old, new } = entry else {
             continue;
         };
         let mut require_v2 = false;

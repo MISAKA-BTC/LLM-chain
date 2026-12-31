@@ -6,12 +6,12 @@ mod prompt;
 use misaka_palw_tir_exec::node::process_memory;
 mod runtime_config;
 mod target;
-use runtime_config::RuntimeConfig;
 use kaspa_consensus_core::Hash64;
 use kaspa_hashes::blake2b_512_keyed;
 use misaka_palw_tir_artifact::{PALW_TIR_CONTAINER_MAGIC_V1, container_header_v1};
 use misaka_palw_tir_exec::node::{TirArtifactV1, TirResidencyPolicyV1};
 use misaka_palw_tir_lower::qf1::visit_fixed_scale_tensors;
+use runtime_config::RuntimeConfig;
 use serde_json::json;
 use std::{
     collections::BTreeMap,
@@ -61,7 +61,9 @@ fn pack(inventory: &Path, dest: &Path, mut flags: &[String]) -> Result<()> {
     }
     let last = header.tensors.last().ok_or("missing QF1 tensor table")?;
     let file_bytes = last.offset.checked_add(last.bytes).ok_or("QF1 artifact length overflow")?;
-    if let Some(budget) = output_budget && file_bytes > budget {
+    if let Some(budget) = output_budget
+        && file_bytes > budget
+    {
         return Err(format!("QF1 model output requires {file_bytes} bytes, budget {budget}").into());
     }
     // Reclaim interrupted imports for this destination before counting free space.
@@ -128,12 +130,16 @@ impl<'a> PlanOptions<'a> {
                 args = tail;
                 continue;
             }
-            let [value, rest @ ..] = tail else { return Err("invalid QF1 plan option or missing value".into()); };
+            let [value, rest @ ..] = tail else {
+                return Err("invalid QF1 plan option or missing value".into());
+            };
             match flag.as_str() {
                 "--wgpu-projection-tile-bytes" if options.projection_tile.is_none() => options.projection_tile = Some(value.parse()?),
                 "--storage" if options.archive.is_none() => options.archive = Some(Path::new(value)),
                 "--max-leaves" if options.max_leaves.is_none() => options.max_leaves = Some(value.parse()?),
-                "--verify-answer-length" if options.verification_length.is_none() => options.verification_length = Some(value.parse()?),
+                "--verify-answer-length" if options.verification_length.is_none() => {
+                    options.verification_length = Some(value.parse()?)
+                }
                 "--projection-cache-bytes" if options.cache_limit.is_none() => options.cache_limit = Some(value.parse()?),
                 "--prefill-batch" if options.batch.is_none() => options.batch = Some(value.parse()?),
                 _ => return Err("invalid or duplicate QF1 plan option".into()),
@@ -148,8 +154,11 @@ impl<'a> PlanOptions<'a> {
 /// the non-layered output head only when predicting. A layer slab is cold on
 /// the first position of each prefix chunk, then shared within that chunk.
 fn projection_read_estimate(
-    p: &misaka_palw_tir_exec::tiers::TirResidencyArithmeticV1, policy: TirResidencyPolicyV1,
-    prompt: u32, decisions: u32, batch: u32,
+    p: &misaka_palw_tir_exec::tiers::TirResidencyArithmeticV1,
+    policy: TirResidencyPolicyV1,
+    prompt: u32,
+    decisions: u32,
+    batch: u32,
 ) -> serde_json::Value {
     let prefix = u64::from(prompt - 1);
     let decisions = u64::from(decisions);
@@ -197,18 +206,14 @@ fn execution_backend(projection_helper: bool, scalar_cpu: bool) -> &'static str 
 }
 
 /// Size an Original from a pinned QF1 header, optionally binding the full weight inventory.
-fn plan(
-    path: &Path, prompt: u32, limit: u32, budget: u64, options: PlanOptions<'_>, config: Option<&RuntimeConfig>,
-) -> Result<()> {
+fn plan(path: &Path, prompt: u32, limit: u32, budget: u64, options: PlanOptions<'_>, config: Option<&RuntimeConfig>) -> Result<()> {
     use kaspa_consensus_core::{
         palw_qf1::{self, ReadoutBinding},
         palw_tir_attempt_v1::{PalwTirJobFactsV1, palw_tir_job_context_v1},
         palw_tir_class_v1::{PALW_TIR_CLASS_VERSION_V1, PalwTirClassV1},
         palw_tir_step_v1::PalwTirStepSpaceV1,
     };
-    use misaka_palw_tir_exec::node::qf1::{
-        DEFAULT_BODY_SPOOL_BYTES, retained_original_capacity_with_retry, verifier_capacity,
-    };
+    use misaka_palw_tir_exec::node::qf1::{DEFAULT_BODY_SPOOL_BYTES, retained_original_capacity_with_retry, verifier_capacity};
     use misaka_palw_tir_exec::node::{TirWeightStoreV1, memory::HostPriority, tir_executor_storage_need_v1};
     palw_qf1::check_capacity(prompt, limit)?;
     if config.is_some() && (options.cache_limit.is_some() || options.batch.is_some() || options.projection_tile.is_some()) {
@@ -230,10 +235,7 @@ fn plan(
         layout: borsh::from_slice(&file.header.layout)?,
         tokenizer_id: Hash64::from_bytes(file.header.tokenizer_id),
     };
-    if file.program != expected.program
-        || class.layout != layout(&file.program)
-        || class.tokenizer_id.to_string() != TOKENIZER
-    {
+    if file.program != expected.program || class.layout != layout(&file.program) || class.tokenizer_id.to_string() != TOKENIZER {
         return Err("unexpected standalone QF1 header".into());
     }
     let batch = effective_prefill_batch(batch, prompt);
@@ -253,7 +255,10 @@ fn plan(
         (streamed, kv_placement.disk_bytes)
     };
     let replay_bytes = misaka_palw_tir_exec::node::qf1::replay_execution_quote(&exec, working, limit, batch as usize)?;
-    let replay_total = replay_bytes.checked_add(budget).and_then(|n| n.checked_add(workspace)).ok_or("standalone replay host reservation overflow")?;
+    let replay_total = replay_bytes
+        .checked_add(budget)
+        .and_then(|n| n.checked_add(workspace))
+        .ok_or("standalone replay host reservation overflow")?;
     let batch_trace = misaka_palw_tir_exec::node::qf1::trace_prefill_quote(&space, &exec, prompt, batch as usize)?;
     let working_with_staging = working.checked_add(batch_trace).ok_or("trace batch quote overflow")?;
     let can_retry = projection_tile.is_some() || misaka_palw_tir_exec::fused::metal::metal_enabled();
@@ -261,11 +266,18 @@ fn plan(
     let tir_leaves = space.leaf_count_capped(&ctx, u64::MAX)?;
     if let Some(cap) = options.max_leaves {
         if tir_leaves.max(retained.trace_leaves) > cap.get() {
-            return Err(format!("QF1 plan requires {tir_leaves} TIR and {} TRACE leaves at generation limit {limit}; supplied max-leaves {cap}", retained.trace_leaves).into());
+            return Err(format!(
+                "QF1 plan requires {tir_leaves} TIR and {} TRACE leaves at generation limit {limit}; supplied max-leaves {cap}",
+                retained.trace_leaves
+            )
+            .into());
         }
     }
-    let root_host = retained.unretained_execution_host_bytes.checked_add(workspace)
-        .and_then(|bytes| bytes.checked_add(budget)).ok_or("producer host reservation overflow")?;
+    let root_host = retained
+        .unretained_execution_host_bytes
+        .checked_add(workspace)
+        .and_then(|bytes| bytes.checked_add(budget))
+        .ok_or("producer host reservation overflow")?;
     let root_scratch = scratch_kv.checked_add(retained.unretained_spool_file_bytes).ok_or("producer scratch extent overflow")?;
     let retained_execution = retained.execution_host_bytes.checked_add(workspace).ok_or("retained projection workspace overflow")?;
     let total_host = budget.checked_add(retained_execution).ok_or("standalone host reservation overflow")?;
@@ -279,19 +291,23 @@ fn plan(
     let check_scratch = options.check_scratch || options.archive.is_some();
     let scratch_available = if check_scratch && root_scratch > 0 {
         misaka_palw_tir_exec::node::qf1::storage_capacity(root_scratch, None)?.first().map(|volume| volume.available_bytes)
-    } else { None };
-    let scratch_shortfall = |bytes: u64| if bytes == 0 {
-        check_scratch.then_some(0)
     } else {
-        scratch_available.map(|available| bytes.saturating_sub(available))
+        None
+    };
+    let scratch_shortfall = |bytes: u64| {
+        if bytes == 0 { check_scratch.then_some(0) } else { scratch_available.map(|available| bytes.saturating_sub(available)) }
     };
     let pager_traffic = |decisions| {
-        (scratch_kv > 0).then(|| {
-            misaka_palw_tir_exec::node::qf1::kv_spill_traffic(&exec, prompt, decisions, batch as usize).map(|io| json!({
-                "read_bytes":io.read_bytes, "written_bytes":io.written_bytes, "verified_rows":io.verified_rows,
-                "read_pages":io.read_pages, "written_pages":io.written_pages
-            }))
-        }).transpose()
+        (scratch_kv > 0)
+            .then(|| {
+                misaka_palw_tir_exec::node::qf1::kv_spill_traffic(&exec, prompt, decisions, batch as usize).map(|io| {
+                    json!({
+                        "read_bytes":io.read_bytes, "written_bytes":io.written_bytes, "verified_rows":io.verified_rows,
+                        "read_pages":io.read_pages, "written_pages":io.written_pages
+                    })
+                })
+            })
+            .transpose()
     };
     let verifier = if let Some(answer_len) = options.verification_length {
         let verifier = verifier_capacity(&space, prompt, limit, answer_len, working_with_staging, can_retry)?;
@@ -306,7 +322,9 @@ fn plan(
             "panel_host_shortfall_bytes":config.map(|c|required.saturating_sub(c.host_ceiling(HostPriority::Panel))),
             "kv_host_shortfall_bytes":kv_host_shortfall, "kv_disk_shortfall_bytes":kv_disk_shortfall
         }))
-    } else { None };
+    } else {
+        None
+    };
     let configured = if let Some(c) = config {
         let required = total_host;
         let retained_shortfall = c.retained_pool.as_ref().map(|(_, cap)| retained.retained_original_bytes.saturating_sub(cap.get()));
@@ -320,13 +338,16 @@ fn plan(
             "panel_host_ceiling_bytes":c.host_ceiling(HostPriority::Panel),
             "kv_ssd_spill":c.kv.is_some(), "kv_host_shortfall_bytes":kv_host_shortfall, "kv_disk_shortfall_bytes":kv_disk_shortfall
         }))
-    } else { None };
+    } else {
+        None
+    };
     let disk = retained
         .spool_file_bytes
         .checked_add(retained.retained_original_bytes)
         .and_then(|n| n.checked_add(scratch_kv))
         .ok_or("QF1 scratch and Original extent overflow")?;
-    let volumes = options.archive
+    let volumes = options
+        .archive
         .map(|dir| {
             let scratch = disk - retained.retained_original_bytes;
             misaka_palw_tir_exec::node::qf1::storage_capacity(scratch, Some((dir, retained.retained_original_bytes)))
@@ -383,7 +404,9 @@ fn plan(
         "logical_history_bytes":kv,"spool_file_bytes":retained.spool_file_bytes,"body_spool_bytes":retained.body_bytes,"max_trace_leaves":retained.trace_leaves,"retained_trace_file_bytes":retained.retained_trace_bytes,"retained_original_file_bytes":retained.retained_original_bytes,
         "max_tir_leaves":tir_leaves
     });
-    if let Some(cap) = options.max_leaves { report["checked_max_leaves"] = json!(cap.get()); }
+    if let Some(cap) = options.max_leaves {
+        report["checked_max_leaves"] = json!(cap.get());
+    }
     report["memory_mode"] = json!(weight_memory_mode(policy));
     report["kv_spill_logical_io_at_limit"] = json!(pager_traffic(limit)?);
     report["metal_shared_weights_requested"] = json!(config.is_some_and(|c| c.metal_shared_weights));
@@ -400,7 +423,12 @@ fn plan(
             let mut run = RunOptions::default();
             cfg.configure_run(&mut run)?;
             misaka_palw_sdk::lineages::tir::standalone_memory_limits_with_admission(
-                run.host_bytes, false, None, run.host_pool, None, run.host_admission,
+                run.host_bytes,
+                false,
+                None,
+                run.host_pool,
+                None,
+                run.host_admission,
             )?;
         }
         let artifact = TirArtifactV1::open_with_residency(path, policy)?;
@@ -477,7 +505,9 @@ impl<'a> RunOptions<'a> {
                     options.host_pool = Some(Path::new(dir));
                     rest
                 }
-                [flag, class, ongoing, panel, court, rest @ ..] if flag == "--host-pool-admission" && options.host_admission.is_none() => {
+                [flag, class, ongoing, panel, court, rest @ ..]
+                    if flag == "--host-pool-admission" && options.host_admission.is_none() =>
+                {
                     use misaka_palw_tir_exec::node::memory::{HostPriority, SharedHostAdmission};
                     let priority = match class.as_str() {
                         "new" => HostPriority::New,
@@ -486,9 +516,8 @@ impl<'a> RunOptions<'a> {
                         "court" => HostPriority::Court,
                         _ => return Err("expected host pool priority new, ongoing, panel or court".into()),
                     };
-                    options.host_admission = Some(SharedHostAdmission {
-                        priority, reserved_bytes: [ongoing.parse()?, panel.parse()?, court.parse()?],
-                    });
+                    options.host_admission =
+                        Some(SharedHostAdmission { priority, reserved_bytes: [ongoing.parse()?, panel.parse()?, court.parse()?] });
                     rest
                 }
                 [flag, size, rest @ ..] if flag == "--prefill-batch" && options.prefill_batch.is_none() => {
@@ -547,10 +576,14 @@ impl<'a> RunOptions<'a> {
                     options.worker_original_body = true;
                     rest
                 }
-                [flag, descriptor, inventory, class, tokenizer, input, rest @ ..] if flag == "--exec-binding" && options.exec_binding.is_none() => {
+                [flag, descriptor, inventory, class, tokenizer, input, rest @ ..]
+                    if flag == "--exec-binding" && options.exec_binding.is_none() =>
+                {
                     let identity = misaka_palw_tir_exec::node::qf1::Identity {
-                        descriptor: descriptor.parse()?, inventory: inventory.parse()?,
-                        class: class.parse()?, tokenizer: tokenizer.parse()?,
+                        descriptor: descriptor.parse()?,
+                        inventory: inventory.parse()?,
+                        class: class.parse()?,
+                        tokenizer: tokenizer.parse()?,
                     };
                     options.exec_binding = Some((identity, input.parse()?));
                     rest
@@ -574,7 +607,9 @@ impl<'a> RunOptions<'a> {
                 _ => return Err("invalid or duplicate QF1 run option".into()),
             }
         }
-        if options.worker_retained_original && (options.exec_binding.is_none() || options.retention.is_none() || options.expected.is_some()) {
+        if options.worker_retained_original
+            && (options.exec_binding.is_none() || options.retention.is_none() || options.expected.is_some())
+        {
             return Err("--worker-retained-original requires a bound producer with retention".into());
         }
         if options.worker_original_body && (options.exec_binding.is_none() || options.expected_trace_count.is_none()) {
@@ -599,7 +634,10 @@ impl<'a> RunOptions<'a> {
 fn claimed_trace(attempt: &str, count: u64, digest: &str) -> Result<kaspa_consensus_core::palw_qf1::TreeRoot> {
     use kaspa_consensus_core::palw_qf1::{TreeKind, TreeRoot};
     Ok(TreeRoot::from_claimed_digest(
-        attempt.parse::<kaspa_hashes::Hash>()?.as_bytes(), TreeKind::Trace, count, digest.parse::<Hash64>()?.as_bytes(),
+        attempt.parse::<kaspa_hashes::Hash>()?.as_bytes(),
+        TreeKind::Trace,
+        count,
+        digest.parse::<Hash64>()?.as_bytes(),
     )?)
 }
 
@@ -615,18 +653,21 @@ fn readout_profile(flags: &[String]) -> (misaka_palw_sdk::qf1_local::readout_che
     }
 }
 
-fn disclosure_resources(flags: &[String], bytes: u64) -> Result<(
-    misaka_palw_tir_exec::node::qf1::RunControl,
-    Option<misaka_palw_tir_exec::node::memory::TirMemoryLeaseV1>,
-)> {
+fn disclosure_resources(
+    flags: &[String],
+    bytes: u64,
+) -> Result<(misaka_palw_tir_exec::node::qf1::RunControl, Option<misaka_palw_tir_exec::node::memory::TirMemoryLeaseV1>)> {
     let mut deadline = None;
     let mut config = None;
     let mut rest = flags;
     while !rest.is_empty() {
         match rest {
             [flag, ms, tail @ ..] if flag == "--timeout-ms" && deadline.is_none() => {
-                deadline = Some(std::time::Instant::now().checked_add(std::time::Duration::from_millis(ms.parse()?))
-                    .ok_or("QF1 timeout out of range")?);
+                deadline = Some(
+                    std::time::Instant::now()
+                        .checked_add(std::time::Duration::from_millis(ms.parse()?))
+                        .ok_or("QF1 timeout out of range")?,
+                );
                 rest = tail;
             }
             [flag, path, tail @ ..] if flag == "--runtime-config" && config.is_none() => {
@@ -642,7 +683,15 @@ fn disclosure_resources(flags: &[String], bytes: u64) -> Result<(
     Ok((control, lease))
 }
 
-fn open_material(dir: &Path, attempt: &str, count: u64, digest: &str, index: u64, original: Option<(&str, &str)>, flags: &[String]) -> Result<()> {
+fn open_material(
+    dir: &Path,
+    attempt: &str,
+    count: u64,
+    digest: &str,
+    index: u64,
+    original: Option<(&str, &str)>,
+    flags: &[String],
+) -> Result<()> {
     use kaspa_consensus_core::palw_qf1::TreeKind;
     use misaka_palw_tir_exec::node::qf1::{RetainedOriginal, RetainedTrace};
     let (extra_indices, flags) = flags.split_at(flags.iter().position(|s| s.starts_with("--")).unwrap_or(flags.len()));
@@ -650,7 +699,9 @@ fn open_material(dir: &Path, attempt: &str, count: u64, digest: &str, index: u64
         return Err("expected 1 to 16 QF1 opening indices".into());
     }
     let mut indices = vec![index];
-    for s in extra_indices { indices.push(s.parse()?); }
+    for s in extra_indices {
+        indices.push(s.parse()?);
+    }
     let (control, _lease) = disclosure_resources(flags, OPENING_MEMORY)?;
     let root = claimed_trace(attempt, count, digest)?;
     let open = match original {
@@ -662,21 +713,28 @@ fn open_material(dir: &Path, attempt: &str, count: u64, digest: &str, index: u64
                 "trace" => TreeKind::Trace,
                 _ => return Err("unknown QF1 tree kind".into()),
             };
-            RetainedOriginal::open_controlled(dir, root, ticket.parse::<kaspa_hashes::Hash>()?.as_bytes(), control)?.openings(kind, &indices)?
+            RetainedOriginal::open_controlled(dir, root, ticket.parse::<kaspa_hashes::Hash>()?.as_bytes(), control)?
+                .openings(kind, &indices)?
         }
         None => RetainedTrace::open_controlled(dir, root, control)?.openings(&indices)?,
     };
     let many = open.len() > 1;
     let mut out = io::BufWriter::new(io::stdout().lock());
-    if many { out.write_all(b"[")?; }
+    if many {
+        out.write_all(b"[")?;
+    }
     for (i, o) in open.into_iter().enumerate() {
-        if i > 0 { out.write_all(b",")?; }
+        if i > 0 {
+            out.write_all(b",")?;
+        }
         let row = json!({
             "index":o.index, "record":o.record, "siblings":o.siblings.into_iter().map(|h|Hash64::from_bytes(h).to_string()).collect::<Vec<_>>()
         });
         serde_json::to_writer(&mut out, &row)?;
     }
-    if many { out.write_all(b"]")?; }
+    if many {
+        out.write_all(b"]")?;
+    }
     out.write_all(b"\n")?;
     out.flush()?;
     Ok(())
@@ -722,7 +780,10 @@ fn filesystem_device(metadata: std::io::Result<fs::Metadata>) -> Option<u64> {
         metadata.ok().map(|m| m.dev())
     }
     #[cfg(not(unix))]
-    { let _ = metadata; None }
+    {
+        let _ = metadata;
+        None
+    }
 }
 
 fn metal_device_memory() -> Option<serde_json::Value> {
@@ -735,7 +796,9 @@ fn metal_device_memory() -> Option<serde_json::Value> {
 
 fn metal_environment() -> Option<serde_json::Value> {
     use misaka_palw_tir_exec::fused::metal;
-    if !metal::metal_enabled() { return None; }
+    if !metal::metal_enabled() {
+        return None;
+    }
     let env = metal::metal_environment()?;
     Some(json!({
         "device_name":env.device_name,"os_build":env.os_build,"registry_id":env.registry_id.to_string(),
@@ -803,11 +866,20 @@ fn replay(
     options: RunOptions<'_>,
 ) -> Result<()> {
     let job_started = std::time::Instant::now();
-    let job_deadline = options.job_timeout_ms.map(|ms| job_started
-        .checked_add(std::time::Duration::from_millis(ms)).ok_or("QF1 job timeout out of range")).transpose()?;
+    let job_deadline = options
+        .job_timeout_ms
+        .map(|ms| job_started.checked_add(std::time::Duration::from_millis(ms)).ok_or("QF1 job timeout out of range"))
+        .transpose()?;
     let open_control = job_deadline.map(|end| misaka_palw_tir_exec::node::qf1::RunControl::new(Some(end)));
-    if let Some(control) = &open_control { control.check()?; }
-    if !trace && (options.retention.is_some() || options.body_bytes.is_some() || options.expected.is_some() || options.trace_context.is_some()) {
+    if let Some(control) = &open_control {
+        control.check()?;
+    }
+    if !trace
+        && (options.retention.is_some()
+            || options.body_bytes.is_some()
+            || options.expected.is_some()
+            || options.trace_context.is_some())
+    {
         return Err("Original material and comparison options require trace execution".into());
     }
     if options.expected.is_some_and(|(answer_len, _)| answer_len == 0 || answer_len > limit) {
@@ -828,12 +900,25 @@ fn replay(
     if projection_selected && (misaka_palw_tir_exec::fused::metal::metal_enabled() || options.metal_bytes.is_some()) {
         return Err("wgpu projection helper requires the cpu base backend".into());
     }
-    let provider = options.projection_helper.map(|(path, cap)| misaka_palw_tir_exec::projection_process::ProjectionProcess::with_shared_pool(path, cap, options.projection_pool_limit, options.device_pool_directory)).transpose()?;
+    let provider = options
+        .projection_helper
+        .map(|(path, cap)| {
+            misaka_palw_tir_exec::projection_process::ProjectionProcess::with_shared_pool(
+                path,
+                cap,
+                options.projection_pool_limit,
+                options.device_pool_directory,
+            )
+        })
+        .transpose()?;
     if options.gpu_required && !projection_selected && !misaka_palw_tir_exec::fused::metal::metal_enabled() {
         return Err("QF1 requires a GPU for this run".into());
     }
-    if options.metal_shared_weights && (!misaka_palw_tir_exec::fused::metal::metal_enabled() || weight_budget.is_none()
-        || (options.metal_bytes.is_none() && options.host_bytes.is_none())) {
+    if options.metal_shared_weights
+        && (!misaka_palw_tir_exec::fused::metal::metal_enabled()
+            || weight_budget.is_none()
+            || (options.metal_bytes.is_none() && options.host_bytes.is_none()))
+    {
         return Err("shared weight staging requires native Metal and bounded weights and heap".into());
     }
     misaka_palw_tir_exec::fused::metal::set_metal_shared_weight_staging(options.metal_shared_weights);
@@ -880,13 +965,21 @@ fn replay(
     use misaka_palw_tir_exec::node::{memory::AdmissionCheck, qf1::RunControl};
     use std::sync::{Arc, OnceLock};
     let execution_control = Arc::new(OnceLock::<RunControl>::new());
-    let ledger_check: Option<AdmissionCheck> = if options.host_pool.is_some() && (job_deadline.is_some() || options.timeout_ms.is_some()) {
-        let execution = Arc::clone(&execution_control);
-        let opening = open_control.clone();
-        Some(Arc::new(move || execution.get().or(opening.as_ref()).map_or(Ok(()), RunControl::check)))
-    } else { None };
+    let ledger_check: Option<AdmissionCheck> =
+        if options.host_pool.is_some() && (job_deadline.is_some() || options.timeout_ms.is_some()) {
+            let execution = Arc::clone(&execution_control);
+            let opening = open_control.clone();
+            Some(Arc::new(move || execution.get().or(opening.as_ref()).map_or(Ok(()), RunControl::check)))
+        } else {
+            None
+        };
     let host = misaka_palw_sdk::lineages::tir::standalone_memory_limits_with_admission(
-        options.host_bytes, metal_enabled, options.metal_bytes, options.host_pool, ledger_check, options.host_admission,
+        options.host_bytes,
+        metal_enabled,
+        options.metal_bytes,
+        options.host_pool,
+        ledger_check,
+        options.host_admission,
     )?;
     let heap_budget = std::num::NonZeroU64::new(misaka_palw_tir_exec::fused::metal::metal_buffer_stats().budget_bytes);
     let thermal_start = misaka_palw_tir_exec::fused::metal::host_thermal_state();
@@ -922,7 +1015,9 @@ fn replay(
                 last = Some(now);
             }
         });
-        if let Err(error) = &result { report(seen, declared, Some(error)); }
+        if let Err(error) = &result {
+            report(seen, declared, Some(error));
+        }
         result?
     } else {
         match &open_control {
@@ -931,15 +1026,24 @@ fn replay(
         }
     };
     let worker_before_seal = std::sync::Mutex::new(None);
-    let mut local = misaka_palw_sdk::qf1_local::bind_standalone(&a)?
-        .with_gpu_required(options.gpu_required)
-        .with_scalar_cpu(options.scalar_cpu);
-    if let Some(control) = &open_control { control.check()?; }
-    if let Some(p) = &provider { local = local.with_gpu_projection(p); }
-    if let Some((dir, capacity)) = options.retained_pool { local = local.with_retained_pool(dir, capacity); }
-    if let Some((dir, capacity)) = options.scratch_pool { local = local.with_scratch_pool(dir, capacity); }
+    let mut local =
+        misaka_palw_sdk::qf1_local::bind_standalone(&a)?.with_gpu_required(options.gpu_required).with_scalar_cpu(options.scalar_cpu);
+    if let Some(control) = &open_control {
+        control.check()?;
+    }
+    if let Some(p) = &provider {
+        local = local.with_gpu_projection(p);
+    }
+    if let Some((dir, capacity)) = options.retained_pool {
+        local = local.with_retained_pool(dir, capacity);
+    }
+    if let Some((dir, capacity)) = options.scratch_pool {
+        local = local.with_scratch_pool(dir, capacity);
+    }
     let kv = options.kv;
-    if let Some(batch) = options.prefill_batch { local = local.with_prefill_batch(batch); }
+    if let Some(batch) = options.prefill_batch {
+        local = local.with_prefill_batch(batch);
+    }
     if let Some((dir, bytes)) = options.retention {
         local = local.with_retained_trace(dir, bytes)?;
     }
@@ -964,8 +1068,10 @@ fn replay(
     let memory_open = process_memory::sample();
     let opened_weights = a.residency_stats();
     let exec_start = std::time::Instant::now();
-    let execution_deadline = options.timeout_ms.map(|ms| exec_start
-        .checked_add(std::time::Duration::from_millis(ms)).ok_or("QF1 timeout out of range")).transpose()?;
+    let execution_deadline = options
+        .timeout_ms
+        .map(|ms| exec_start.checked_add(std::time::Duration::from_millis(ms)).ok_or("QF1 timeout out of range"))
+        .transpose()?;
     if let Some(deadline) = job_deadline.into_iter().chain(execution_deadline).min() {
         let control = execution_control.get_or_init(|| RunControl::new(Some(deadline)));
         local = local.with_run_control(control.clone());
@@ -1051,7 +1157,8 @@ fn replay(
             Some((answer_len, ticket)) => {
                 let request = misaka_palw_tir_exec::node::qf1::TraceRequest { context_digest: context, answer_len, open: Some(1) };
                 let expected = misaka_palw_tir_exec::node::qf1::OriginalExpectation {
-                    ticket, trace_count: options.expected_trace_count.map(|n| n.get()),
+                    ticket,
+                    trace_count: options.expected_trace_count.map(|n| n.get()),
                 };
                 local.replay_trace_with_original(&ids, limit, cap, job, attempt.as_bytes(), request, Some(expected))?
             }
@@ -1062,17 +1169,25 @@ fn replay(
             return Err("local trace opening failed verification".into());
         }
         if options.worker_original_body || options.worker_retained_original {
-            if let Some(control) = &open_control { control.check()?; }
+            if let Some(control) = &open_control {
+                control.check()?;
+            }
             let body = json!({
                 "counts":run.roots.map(|root| root.count()),
                 "roots":run.roots.map(|root| Hash64::from_bytes(root.digest)),
                 "ticket":run.ticket,
             });
             let response = if options.worker_retained_original {
-                let generation = run.retained_generation.as_deref()
-                    .and_then(Path::file_name).and_then(|s| s.to_str()).ok_or("missing sealed QF1 generation")?;
+                let generation = run
+                    .retained_generation
+                    .as_deref()
+                    .and_then(Path::file_name)
+                    .and_then(|s| s.to_str())
+                    .ok_or("missing sealed QF1 generation")?;
                 json!({"generation":generation,"body":body})
-            } else { body };
+            } else {
+                body
+            };
             let mut out = io::stdout().lock();
             serde_json::to_writer(&mut out, &response)?;
             out.write_all(b"\n")?;
@@ -1126,9 +1241,8 @@ fn replay(
         })
     });
     let timing = answer.timings;
-    let rate = |count: usize, elapsed: std::time::Duration| {
-        (count > 0 && !elapsed.is_zero()).then(|| count as f64 / elapsed.as_secs_f64())
-    };
+    let rate =
+        |count: usize, elapsed: std::time::Duration| (count > 0 && !elapsed.is_zero()).then(|| count as f64 / elapsed.as_secs_f64());
     let generation_timing = json!({
         "time_to_first_token_us":timing.time_to_first_token.as_micros(),
         "prefill_positions":timing.prefill_positions,"prefill_us":timing.prefill.as_micros(),
@@ -1174,7 +1288,9 @@ fn replay(
     report["backend"] = json!(if answer.cpu_retry.is_some() { "cpu" } else { backend });
     report["memory_mode"] = json!(memory_mode);
     report["replay_prefill_batch"] = json!(batch);
-    if let Some(calls) = answer.scalar_projection_calls { report["scalar_projection_calls"] = json!(calls); }
+    if let Some(calls) = answer.scalar_projection_calls {
+        report["scalar_projection_calls"] = json!(calls);
+    }
     report["mining_eligible"] = json!(false);
     if let Some(admission) = host.as_ref().and_then(|p| p.shared_host_admission()) {
         let [ongoing, panel, court] = admission.reserved_bytes;
@@ -1182,7 +1298,9 @@ fn replay(
             "ongoing_reserved_bytes":ongoing,"panel_reserved_bytes":panel,"court_reserved_bytes":court});
     }
     report["metal_fallback_input_bytes"] = json!(misaka_palw_tir_exec::fused::metal::metal_fallback_input_bytes());
-    if let Some((_, cap)) = options.projection_helper { report["wgpu_projection_tile_bytes"] = json!(cap); }
+    if let Some((_, cap)) = options.projection_helper {
+        report["wgpu_projection_tile_bytes"] = json!(cap);
+    }
     if let Some(p) = &provider {
         report["wgpu_device_pool_directory"] = json!(options.device_pool_directory);
         report["wgpu_projection_pool_limit_bytes"] = json!(options.projection_pool_limit);
@@ -1242,16 +1360,15 @@ fn residual_tile_weight_policy(budget: Option<u64>, cache: Option<u64>) -> Resul
     let policy = standalone_weight_policy(budget, cache, 1, None)?;
     Ok(match budget {
         Some(budget_bytes) => TirResidencyPolicyV1::CompositeBytes {
-            budget_bytes, cache_bytes: cache.unwrap_or(0),
+            budget_bytes,
+            cache_bytes: cache.unwrap_or(0),
             adapter_bytes: misaka_palw_sdk::qf1_local::residual_tiles::Candidate::adapter_bytes()?,
         },
         None => policy,
     })
 }
 
-fn tiles(
-    parent: &str, section: &str, job: Option<(&str, u32, Vec<&str>)>, options: TileOptions,
-) -> Result<()> {
+fn tiles(parent: &str, section: &str, job: Option<(&str, u32, Vec<&str>)>, options: TileOptions) -> Result<()> {
     use kaspa_consensus_core::palw_qf1::{VOCAB, is_eos};
     use misaka_palw_sdk::qf1_local::residual_tiles::Candidate;
     use misaka_palw_tir_exec::{NoSink, Slice, TirExecutor};
@@ -1262,9 +1379,9 @@ fn tiles(
     }
     let control = misaka_palw_tir_exec::control::ExecutionControl::new(deadline);
     control.check()?;
-    let job = job.map(|(path, limit, remaining)| {
-        prompt::open(Path::new(path), limit, deadline).map(|ids| (ids, limit, remaining))
-    }).transpose()?;
+    let job = job
+        .map(|(path, limit, remaining)| prompt::open(Path::new(path), limit, deadline).map(|ids| (ids, limit, remaining)))
+        .transpose()?;
     let section = Path::new(section);
     if job.is_some() {
         // Diagnose a missing or malformed section before authenticating the entire parent.
@@ -1273,17 +1390,23 @@ fn tiles(
     let policy = residual_tile_weight_policy(weight_budget, projection_cache)?;
     let sample = || (std::time::Instant::now(), process_storage_io());
     let before_open = measure.then(sample);
-    let setup_bytes = host.as_ref().map(|_| if job.is_none() {
-        Candidate::pack_workspace_bytes()
-    } else {
-        Candidate::adapter_bytes()
-    }).transpose()?;
-    let setup_lease = host.as_ref().zip(setup_bytes).map(|(pool, bytes)| {
-        pool.reserve(if job.is_none() { "tir-qf1-pack-section" } else { "tir-qf1-scale-tables" }, bytes)
-    }).transpose()?;
+    let setup_bytes = host
+        .as_ref()
+        .map(|_| if job.is_none() { Candidate::pack_workspace_bytes() } else { Candidate::adapter_bytes() })
+        .transpose()?;
+    let setup_lease = host
+        .as_ref()
+        .zip(setup_bytes)
+        .map(|(pool, bytes)| pool.reserve(if job.is_none() { "tir-qf1-pack-section" } else { "tir-qf1-scale-tables" }, bytes))
+        .transpose()?;
     let parent = if deadline.is_some() {
-        TirArtifactV1::open_authenticated_with_rules(Path::new(parent), policy, Default::default(),
-            &|| control.check().map_err(str::to_owned), &mut |_, _| {})?
+        TirArtifactV1::open_authenticated_with_rules(
+            Path::new(parent),
+            policy,
+            Default::default(),
+            &|| control.check().map_err(str::to_owned),
+            &mut |_, _| {},
+        )?
     } else {
         TirArtifactV1::open_with_residency(Path::new(parent), policy)?
     };
@@ -1349,12 +1472,16 @@ fn tiles(
         let mut previous_weights = None;
         let mut previous_gpu = (0, 0);
         let identity = report;
-        let geometry = host.as_ref().map(|_| -> Result<_> {
-            use kaspa_consensus_core::{palw_tir_attempt_v1::PalwTirJobFactsV1, palw_tir_step_v1::PalwTirStepSpaceV1};
-            let class = artifact.class()?;
-            Ok((PalwTirStepSpaceV1::new(&class)?, PalwTirJobFactsV1::of(&class, &artifact.plan().program, id.class)))
-        }).transpose()?;
-        let inputs = std::iter::once(Ok(first)).chain(remaining.into_iter().map(|path| prompt::open(Path::new(path), limit, deadline)));
+        let geometry = host
+            .as_ref()
+            .map(|_| -> Result<_> {
+                use kaspa_consensus_core::{palw_tir_attempt_v1::PalwTirJobFactsV1, palw_tir_step_v1::PalwTirStepSpaceV1};
+                let class = artifact.class()?;
+                Ok((PalwTirStepSpaceV1::new(&class)?, PalwTirJobFactsV1::of(&class, &artifact.plan().program, id.class)))
+            })
+            .transpose()?;
+        let inputs =
+            std::iter::once(Ok(first)).chain(remaining.into_iter().map(|path| prompt::open(Path::new(path), limit, deadline)));
         for (index, ids) in inputs.enumerate() {
             let ids = ids?;
             let before_job = if index == 0 { before_open } else { measure.then(sample) };
@@ -1367,7 +1494,9 @@ fn tiles(
                 // The fixed scale section adds only small scalar and per-channel tables.
                 // The parent's pinned set already bounds each such operand.
                 let working = match artifact.weight_store() {
-                    Some(store) => memory::qf1_resident_kv_streamed_executor_storage_need(space, artifact.plan(), &ctx, &store.arithmetic())?,
+                    Some(store) => {
+                        memory::qf1_resident_kv_streamed_executor_storage_need(space, artifact.plan(), &ctx, &store.arithmetic())?
+                    }
                     None => memory::tir_executor_storage_need_v1(space, artifact.plan(), &ctx)?,
                 };
                 let bytes = misaka_palw_tir_exec::node::qf1::replay_execution_quote(artifact.plan(), working, limit, 1)?;
@@ -1375,7 +1504,9 @@ fn tiles(
                 report["executor_reserved_bytes"] = json!(bytes);
                 report["process_host_budget_bytes"] = json!(pool.capacity_bytes());
                 Some(lease)
-            } else { None };
+            } else {
+                None
+            };
             let scalar = misaka_palw_tir_exec::kernels::matmul::ScalarProjection::default();
             let mut engine = TirExecutor::new(artifact.plan(), artifact.params())?;
             if scalar_cpu {
@@ -1437,14 +1568,16 @@ fn tiles(
                     return Err("residual-tile weight budget differs from request".into());
                 }
                 let (reads, whole, cached) = previous_weights.unwrap_or((0, 0, 0));
-                previous_weights = Some((weights.projection_read_bytes, weights.whole_reads, weights.projection_served_from_cache_bytes));
+                previous_weights =
+                    Some((weights.projection_read_bytes, weights.whole_reads, weights.projection_served_from_cache_bytes));
                 report["weight_store"] = json!({"budget_bytes":budget,"pinned_bytes":weights.pinned_bytes,
                     "floor_bytes":weights.floor_bytes,"projection_tile_bytes":weights.projection_tile_bytes,
                     "projection_read_bytes":weights.projection_read_bytes - reads,"whole_reads":weights.whole_reads - whole});
                 if let Some(limit) = projection_cache {
                     report["weight_store"]["projection_cache_limit_bytes"] = json!(limit);
                     report["weight_store"]["projection_cache_bytes"] = json!(weights.projection_cache_bytes);
-                    report["weight_store"]["projection_served_from_cache_bytes"] = json!(weights.projection_served_from_cache_bytes - cached);
+                    report["weight_store"]["projection_served_from_cache_bytes"] =
+                        json!(weights.projection_served_from_cache_bytes - cached);
                 }
             }
             if let Some(pool) = &host {
@@ -1494,9 +1627,10 @@ fn full_tiles(parent: &str, section: &str, export: bool, options: &[String]) -> 
     let section = Path::new(section);
     Candidate::section_reference(section)?;
     // Candidate keeps its generated scale tables alive alongside the opened section.
-    let _scale_tables = host.as_ref().map(|pool| -> Result<_> {
-        Ok(pool.reserve("tir-qf1-scale-tables", Candidate::adapter_bytes()?)?)
-    }).transpose()?;
+    let _scale_tables = host
+        .as_ref()
+        .map(|pool| -> Result<_> { Ok(pool.reserve("tir-qf1-scale-tables", Candidate::adapter_bytes()?)?) })
+        .transpose()?;
     let parent = TirArtifactV1::open_with_residency(Path::new(parent), residual_tile_weight_policy(weight_budget, None)?)?;
     let candidate = Candidate::over(&parent)?;
     let source = candidate.open(&parent, section)?;

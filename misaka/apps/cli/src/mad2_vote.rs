@@ -4,7 +4,10 @@ use kaspa_consensus_core::{
     Hash64,
     config::{Config, params::Params},
     palw_state_v2::PalwChainStateV2,
-    palw_tb1::{mad2_admission::{AdmissionProposal, registration}, mad2_quorum::Witness},
+    palw_tb1::{
+        mad2_admission::{AdmissionProposal, registration},
+        mad2_quorum::Witness,
+    },
 };
 use libcrux_ml_dsa::ml_dsa_87::{MLDSA87Signature, MLDSA87VerificationKey};
 use misaka_palw_remote::tb1_exposure::mad2_ballot::{AdmissionRoster, AdmissionSignature, OpenProposal, Vote};
@@ -61,16 +64,26 @@ enum Candidate {
 impl Candidate {
     fn parse(bytes: &[u8], network: &str) -> Result<Self, Box<dyn std::error::Error>> {
         if let Some(value) = parse_fresh_candidate(bytes)? {
-            if value.network != network { return Err("ballot candidate network mismatch".into()); }
+            if value.network != network {
+                return Err("ballot candidate network mismatch".into());
+            }
             return Ok(Self::Fresh(Box::new(value)));
         }
         let value: RegisteredCandidate = serde_json::from_slice(bytes)?;
-        if value.network != network { return Err("ballot candidate network mismatch".into()); }
+        if value.network != network {
+            return Err("ballot candidate network mismatch".into());
+        }
         Ok(Self::Registered(value))
     }
 
     fn check_opening(
-        &self, params: &Params, state: &PalwChainStateV2, daa: u64, proposal: &AdmissionProposal, anchor: Hash64, yes: bool,
+        &self,
+        params: &Params,
+        state: &PalwChainStateV2,
+        daa: u64,
+        proposal: &AdmissionProposal,
+        anchor: Hash64,
+        yes: bool,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let registered = state.registered_hex64_opening_matches(proposal.model, anchor);
         if yes && state.common_model_stopped(proposal.model) {
@@ -90,7 +103,8 @@ impl Candidate {
                 let disclosure = decode(&candidate.program_disclosure_hex)?;
                 crate::paid_hex64::check_candidate_disclosure(proposal, state, &disclosure, params, daa, candidate.tokenizer_id)?;
                 if yes {
-                    state.check_registered_hex64_market(proposal.model)
+                    state
+                        .check_registered_hex64_market(proposal.model)
                         .map_err(|e| format!("selected market cannot accept this registered HEX64 approval: {e:?}"))?;
                 }
             }
@@ -105,19 +119,31 @@ impl Candidate {
                 {
                     return Err("missing selected governance profile or frozen TIR opening authority".into());
                 }
-                if candidate.class_id != proposal.model || candidate.inventory_root != proposal.artifact_root
-                    || candidate.descriptor != proposal.descriptor || candidate.readout != proposal.readout
+                if candidate.class_id != proposal.model
+                    || candidate.inventory_root != proposal.artifact_root
+                    || candidate.descriptor != proposal.descriptor
+                    || candidate.readout != proposal.readout
                 {
                     return Err("pending vote differs from the fresh TIR candidate or readout".into());
                 }
-                if state.class(&proposal.model).is_some() || state.tir_class_v1(&proposal.model).is_some()
-                    || state.moe3_market(proposal.model).is_some() || state.model_market(&proposal.model).is_some()
+                if state.class(&proposal.model).is_some()
+                    || state.tir_class_v1(&proposal.model).is_some()
+                    || state.moe3_market(proposal.model).is_some()
+                    || state.model_market(&proposal.model).is_some()
                     || state.moe3_legacy_market_pending(proposal.model)
                 {
                     return Err("fresh TIR candidate already has a registration or market".into());
                 }
                 let disclosure = decode(&candidate.registration_disclosure_hex)?;
-                crate::paid_hex64::check_fresh_candidate_disclosure(proposal, state, &disclosure, params, daa, candidate.tokenizer_id, yes)?;
+                crate::paid_hex64::check_fresh_candidate_disclosure(
+                    proposal,
+                    state,
+                    &disclosure,
+                    params,
+                    daa,
+                    candidate.tokenizer_id,
+                    yes,
+                )?;
             }
         }
         Ok(())
@@ -136,13 +162,17 @@ pub fn inspect_candidate(bytes: &[u8], network: &str) -> Result<(), Box<dyn std:
 
 fn roster_witness(terms: &[u8]) -> Result<Witness<'_>, Box<dyn std::error::Error>> {
     let witness = Witness::decode(terms.get(72..).ok_or("short MAD2 assignment")?).ok_or("invalid MAD2 roster")?;
-    if !witness.quorum.is_empty() { return Err("MAD2 roster contains trailing vote bytes".into()); }
+    if !witness.quorum.is_empty() {
+        return Err("MAD2 roster contains trailing vote bytes".into());
+    }
     Ok(witness)
 }
 
 fn manifest_terms(bytes: &[u8], network: &str) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     let manifest: Manifest = serde_json::from_slice(bytes)?;
-    if manifest.network != network { return Err("ballot manifest network mismatch".into()); }
+    if manifest.network != network {
+        return Err("ballot manifest network mismatch".into());
+    }
     let terms = decode(&manifest.mad2_terms_hex)?;
     roster_witness(&terms)?;
     Ok(terms)
@@ -167,7 +197,9 @@ pub fn inspect_vote(bytes: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
 /// The ordinary worker separately verifies both against the current selected parent.
 pub fn inspect_quorum(bytes: &[u8], network: &str, manifest: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
     let request: Request = serde_json::from_slice(bytes)?;
-    let Operation::Assemble { mut votes, funding } = request.operation else { return Err("expected collected quorum votes".into()); };
+    let Operation::Assemble { mut votes, funding } = request.operation else {
+        return Err("expected collected quorum votes".into());
+    };
     inspect_candidate(&read(&request.candidate, 1 << 20)?, network)?;
     let terms = manifest_terms(manifest, network)?;
     let roster = roster_witness(&terms)?;
@@ -176,18 +208,27 @@ pub fn inspect_quorum(bytes: &[u8], network: &str, manifest: &[u8]) -> Result<()
     Ok(())
 }
 
-fn check_collected_votes(votes: &mut [SignedVote], roster: &Witness<'_>, commitment: Hash64, anchor: Hash64, yes: bool)
-    -> Result<(), Box<dyn std::error::Error>> {
+fn check_collected_votes(
+    votes: &mut [SignedVote],
+    roster: &Witness<'_>,
+    commitment: Hash64,
+    anchor: Hash64,
+    yes: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
     use kaspa_consensus_core::palw_tb1::{mad2_admission, mad2_quorum};
     let key_bytes = MLDSA87VerificationKey::len();
     votes.sort_by_key(|vote| vote.slot);
     let signatures = votes.iter().map(SignedVote::signature).collect::<Result<Vec<_>, _>>()?;
     let ballot = mad2_admission::ballot(commitment.as_bytes(), anchor, yes);
-    mad2_quorum::verify_ordered_signatures(roster.keys.len()/key_bytes,
+    mad2_quorum::verify_ordered_signatures(
+        roster.keys.len() / key_bytes,
         |slot| roster.keys.get(slot.checked_mul(key_bytes)?..)?.first_chunk(),
         votes.iter().zip(&signatures).map(|(vote, sig)| (vote.slot, &sig.as_slice()[..])),
-        ballot, mad2_admission::SIGN_DOMAIN, mad2_admission::QUORUM_DOMAIN,
-    ).ok_or("invalid collected MAD2 quorum for the supplied roster and ballot")?;
+        ballot,
+        mad2_admission::SIGN_DOMAIN,
+        mad2_admission::QUORUM_DOMAIN,
+    )
+    .ok_or("invalid collected MAD2 quorum for the supplied roster and ballot")?;
     Ok(())
 }
 
@@ -212,7 +253,11 @@ pub fn prepare(
 
 /// Package existing member signatures without opening any member signing key.
 pub fn prepare_quorum_packet(
-    params: &Params, state: &PalwChainStateV2, intake_daa: u64, manifest: &Path, request: &Path,
+    params: &Params,
+    state: &PalwChainStateV2,
+    intake_daa: u64,
+    manifest: &Path,
+    request: &Path,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let request: Request = serde_json::from_slice(&read(request, 128 << 10)?)?;
     if !matches!(&request.operation, Operation::Assemble { .. }) {
@@ -226,19 +271,37 @@ pub fn prepare_quorum_packet(
 }
 
 pub fn sign(
-    params: &Params, state: &PalwChainStateV2, intake_daa: u64, manifest: &Path, candidate: PathBuf,
-    anchor: Hash64, expected_commitment: Hash64, yes: bool, slot: u32, directory: PathBuf,
+    params: &Params,
+    state: &PalwChainStateV2,
+    intake_daa: u64,
+    manifest: &Path,
+    candidate: PathBuf,
+    anchor: Hash64,
+    expected_commitment: Hash64,
+    yes: bool,
+    slot: u32,
+    directory: PathBuf,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
-    prepare_request(params, state, intake_daa, manifest, Request {
-        anchor, expected_commitment, candidate, yes, operation: Operation::Sign { slot, directory },
-    })
+    prepare_request(
+        params,
+        state,
+        intake_daa,
+        manifest,
+        Request { anchor, expected_commitment, candidate, yes, operation: Operation::Sign { slot, directory } },
+    )
 }
 
 fn prepare_request(
-    params: &Params, state: &PalwChainStateV2, intake_daa: u64, manifest: &Path, request: Request,
+    params: &Params,
+    state: &PalwChainStateV2,
+    intake_daa: u64,
+    manifest: &Path,
+    request: Request,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let manifest: Manifest = serde_json::from_slice(&read(manifest, 256 << 10)?)?;
-    if manifest.network != params.net.to_string() { return Err("ballot manifest network mismatch".into()); }
+    if manifest.network != params.net.to_string() {
+        return Err("ballot manifest network mismatch".into());
+    }
     let candidate = Candidate::parse(&read(&request.candidate, 1 << 20)?, &manifest.network)?;
     let point = state.last_point().ok_or("missing selected parent")?;
     let proposal = state.common_admission_pending(request.anchor, intake_daa).ok_or("no pending proposal at anchor")?;
@@ -246,14 +309,11 @@ fn prepare_request(
     // Assignment terms begin with policy and version, then the canonical epoch, f and ordered keys.
     let terms = decode(&manifest.mad2_terms_hex)?;
     let witness = roster_witness(&terms)?;
-    if terms[..64] != proposal.policy.as_bytes()
-        || terms[64..72] != proposal.policy_version.to_be_bytes()
-    {
+    if terms[..64] != proposal.policy.as_bytes() || terms[64..72] != proposal.policy_version.to_be_bytes() {
         return Err("manifest differs from the proposal policy or contains trailing vote bytes".into());
     }
-    let keys: Vec<[u8; 2592]> = witness.keys.chunks_exact(MLDSA87VerificationKey::len())
-        .map(<[u8; 2592]>::try_from)
-        .collect::<Result<_, _>>()?;
+    let keys: Vec<[u8; 2592]> =
+        witness.keys.chunks_exact(MLDSA87VerificationKey::len()).map(<[u8; 2592]>::try_from).collect::<Result<_, _>>()?;
     let public: Vec<_> = keys.iter().copied().map(MLDSA87VerificationKey::new).collect();
     let roster = AdmissionRoster {
         chain_id: &manifest.network,
@@ -287,22 +347,24 @@ fn prepare_request(
             let native = kaspa_consensus_core::tx::Transaction::try_from(tx.clone())?;
             let id = native.id();
             let network = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
-                manifest.network.as_bytes(), Some(params.genesis.hash),
+                manifest.network.as_bytes(),
+                Some(params.genesis.hash),
             );
-            let (marker, update) = state.common_admission_update(
-                &[native], network.as_bytes(), intake_daa, params, |_, _| false,
-            ).ok_or("funded MAD2 quorum rejected at the selected parent")?;
+            let (marker, update) = state
+                .common_admission_update(&[native], network.as_bytes(), intake_daa, params, |_, _| false)
+                .ok_or("funded MAD2 quorum rejected at the selected parent")?;
             let kaspa_consensus_core::palw_state_v2::Qf1TerminalUpdate::CommonDecision(decision) = update else {
                 return Err("funded MAD2 quorum did not produce a pending model decision".into());
             };
             if decision.anchor != request.anchor || decision.proposal != proposal || decision.yes != request.yes {
                 return Err("funded MAD2 decision differs from the reviewed ballot".into());
             }
-            Ok(serde_json::json!({"transactionId":id,"anchor":request.anchor,"commitment":request.expected_commitment,"yes":request.yes,"selectedParent":point.block,"reviewDaa":intake_daa,"decisionMarker":Hash64::from_bytes(marker),"deadlineExclusive":proposal.deadline_exclusive,"transaction":tx}))
+            Ok(
+                serde_json::json!({"transactionId":id,"anchor":request.anchor,"commitment":request.expected_commitment,"yes":request.yes,"selectedParent":point.block,"reviewDaa":intake_daa,"decisionMarker":Hash64::from_bytes(marker),"deadlineExclusive":proposal.deadline_exclusive,"transaction":tx}),
+            )
         }
     }
 }
-
 
 #[cfg(test)]
 mod inspection_tests {

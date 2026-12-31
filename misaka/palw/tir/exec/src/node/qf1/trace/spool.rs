@@ -179,7 +179,11 @@ impl BodySpool {
         Ok(())
     }
 
-    pub(super) fn replay(self, count: u64, push: impl FnMut(&[u8]) -> Result<(), &'static str>) -> Result<Option<SpoolReadTimings>, String> {
+    pub(super) fn replay(
+        self,
+        count: u64,
+        push: impl FnMut(&[u8]) -> Result<(), &'static str>,
+    ) -> Result<Option<SpoolReadTimings>, String> {
         match self.storage {
             Storage::Memory(bytes) => replay(bytes.as_slice(), count, push).map(|()| None),
             #[cfg(any(target_os = "linux", target_os = "macos"))]

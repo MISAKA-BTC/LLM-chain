@@ -76,14 +76,8 @@ fn read(params: &Params, state: &PalwChainStateV2, assignment: Hash64) -> io::Re
     let receipt = state.tb1_common_initial_recovery()?.ok_or_else(invalid)?;
     let terms = receipt.terms;
     let row = state.tb1_stage_reservation(assignment)?.ok_or_else(invalid)?;
-    let policy = params
-        .palw_tb1_stage_capacity_policy()
-        .filter(|p| p.authenticated_handover && p.short_freeze)
-        .ok_or_else(invalid)?;
-    let duty = state
-        .tb1_common_service_duty(assignment)
-        .map_err(io::Error::other)?
-        .ok_or_else(invalid)?;
+    let policy = params.palw_tb1_stage_capacity_policy().filter(|p| p.authenticated_handover && p.short_freeze).ok_or_else(invalid)?;
+    let duty = state.tb1_common_service_duty(assignment).map_err(io::Error::other)?.ok_or_else(invalid)?;
     let keys = state.tb1_initial_successor_keys(assignment)?.ok_or_else(invalid)?;
     let certificate = state.tb1_cohort_certificate(assignment)?.ok_or_else(invalid)?;
     if terms.generation != 1
@@ -143,7 +137,12 @@ fn read(params: &Params, state: &PalwChainStateV2, assignment: Hash64) -> io::Re
     Ok((anchor, terms, certificate))
 }
 
-pub(crate) fn at<T>(native: &dyn ConsensusApi, tip: Hash64, block: Hash64, read: impl Fn(&PalwChainStateV2) -> io::Result<T>) -> io::Result<T> {
+pub(crate) fn at<T>(
+    native: &dyn ConsensusApi,
+    tip: Hash64,
+    block: Hash64,
+    read: impl Fn(&PalwChainStateV2) -> io::Result<T>,
+) -> io::Result<T> {
     let mut result = None;
     native.palw_tb1_read_schedule_state(tip, block, &mut |state| {
         if result.is_some() || state.last_point().is_none_or(|p| p.block != block) {
@@ -170,13 +169,7 @@ pub struct AcceptedInitial {
 }
 
 fn child_clock(source: (u64, u64), child: (u64, u64), tip: (u64, u64), child_is_tip: bool) -> bool {
-    source.0 < child.0
-        && source.1 <= child.1
-        && if child_is_tip {
-            child == tip
-        } else {
-            child.0 < tip.0 && child.1 <= tip.1
-        }
+    source.0 < child.0 && source.1 <= child.1 && if child_is_tip { child == tip } else { child.0 < tip.0 && child.1 <= tip.1 }
 }
 
 // Native acceptance data supplies position and attribution. The header
@@ -192,19 +185,13 @@ pub(crate) fn check_acceptance(
 ) -> io::Result<()> {
     let group = data.first().filter(|g| g.block_hash == source).ok_or_else(invalid)?;
     if index == 0
-        || group
-            .accepted_transactions
-            .first()
-            .is_none_or(|t| t.index_within_block != 0 || t.transaction_id != coinbase)
+        || group.accepted_transactions.first().is_none_or(|t| t.index_within_block != 0 || t.transaction_id != coinbase)
         || data.iter().skip(1).any(|g| g.block_hash == source)
         || !accepted_once(data, source, index, tx)
     {
         return Err(invalid());
     }
-    let count = data
-        .iter()
-        .try_fold(0usize, |n, g| n.checked_add(g.accepted_transactions.len()))
-        .ok_or_else(invalid)?;
+    let count = data.iter().try_fold(0usize, |n, g| n.checked_add(g.accepted_transactions.len())).ok_or_else(invalid)?;
     let bytes = count
         .checked_next_power_of_two()
         .and_then(|n| n.checked_mul(2 * size_of::<Option<Hash64>>()))
@@ -212,10 +199,7 @@ pub(crate) fn check_acceptance(
         .ok_or_else(invalid)?;
     let _lease = crate::palw_native_resource_v1::reserve_native_requests_v1(bytes as u64)
         .map_err(|reason| io::Error::other(reason.to_string()))?;
-    let ids = data
-        .iter()
-        .flat_map(|g| g.accepted_transactions.iter().map(|t| t.transaction_id))
-        .collect();
+    let ids = data.iter().flat_map(|g| g.accepted_transactions.iter().map(|t| t.transaction_id)).collect();
     if crate::merkle::chained_accepted_id_root(parent_root, ids) != child_root {
         return Err(invalid());
     }
@@ -290,16 +274,8 @@ fn accepted_at(
         crate::palw_native_resource_v1::NativeDecodeErrorV1::Decode(()) => invalid(),
         crate::palw_native_resource_v1::NativeDecodeErrorV1::Resource(reason) => io::Error::other(reason.to_string()),
     })?;
-    let coinbase = block
-        .transactions
-        .first()
-        .filter(|t| t.is_coinbase() && t.id_is_current())
-        .ok_or_else(invalid)?;
-    let mut carriers = block
-        .transactions
-        .iter()
-        .enumerate()
-        .filter(|(_, tx)| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE);
+    let coinbase = block.transactions.first().filter(|t| t.is_coinbase() && t.id_is_current()).ok_or_else(invalid)?;
+    let mut carriers = block.transactions.iter().enumerate().filter(|(_, tx)| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE);
     let (index, tx) = carriers.next().ok_or_else(invalid)?;
     if carriers.next().is_some()
         || index == 0
@@ -418,7 +394,11 @@ pub fn funded_bindings(
 }
 
 fn validate_bindings(
-    native: &dyn ConsensusApi, tip: Hash64, assignment: Hash64, child: Hash64, receipt: AcceptedInitial,
+    native: &dyn ConsensusApi,
+    tip: Hash64,
+    assignment: Hash64,
+    child: Hash64,
+    receipt: AcceptedInitial,
 ) -> io::Result<(AcceptedInitial, [Hash64; 4])> {
     let anchor = receipt.selected;
     let (epoch, blues) = at(native, tip, tip, |state| {
@@ -474,24 +454,42 @@ fn validate_bindings(
 /// live service only; retained historical publications and expired recovery
 /// must not acquire a new requirement for four still-funded seats.
 pub(super) fn live_source(
-    activation: u64, valid_from: u64, until: u64, now: u64, replaced: bool, carrier: Hash64,
+    activation: u64,
+    valid_from: u64,
+    until: u64,
+    now: u64,
+    replaced: bool,
+    carrier: Hash64,
 ) -> io::Result<Option<Hash64>> {
-    if replaced || valid_from < activation || now >= until { return Ok(None); }
-    if carrier == Hash64::default() || now < valid_from { return Err(invalid()); }
+    if replaced || valid_from < activation || now >= until {
+        return Ok(None);
+    }
+    if carrier == Hash64::default() || now < valid_from {
+        return Err(invalid());
+    }
     Ok(Some(carrier))
 }
 
 pub(crate) fn accepting_child(source: Hash64, removed: &[Hash64], added: &[Hash64]) -> io::Result<Hash64> {
-    if !removed.is_empty() || added.is_empty() { return Err(io::ErrorKind::WouldBlock.into()); }
+    if !removed.is_empty() || added.is_empty() {
+        return Err(io::ErrorKind::WouldBlock.into());
+    }
     let [child] = added else { return Err(invalid()) };
-    if [Hash64::default(), source].contains(child) { return Err(invalid()); }
+    if [Hash64::default(), source].contains(child) {
+        return Err(invalid());
+    }
     Ok(*child)
 }
 
 /// Called outside the selected-state callback, before returning the live G1
 /// contract to the holder, fee and delegated-key workers.
 pub(super) fn verify_live(
-    params: &Params, native: &dyn ConsensusApi, tip: Hash64, assignment: Hash64, source: Hash64, import: u64,
+    params: &Params,
+    native: &dyn ConsensusApi,
+    tip: Hash64,
+    assignment: Hash64,
+    source: Hash64,
+    import: u64,
     replay: Option<replay::Guard<'_>>,
 ) -> io::Result<()> {
     let generation = native.palw_producer_read_generation_v1().ok_or(io::ErrorKind::WouldBlock)?;
@@ -499,7 +497,8 @@ pub(super) fn verify_live(
     let child = accepting_child(source, &path.removed, &path.added)?;
     let receipt = accepted_at(super::View::Live, params, native, tip, assignment, child, tip, replay)?;
     let (receipt, _) = validate_bindings(native, tip, assignment, child, receipt)?;
-    if receipt.selected.recovery_block != source || receipt.import_epoch != Some(import)
+    if receipt.selected.recovery_block != source
+        || receipt.import_epoch != Some(import)
         || native.palw_producer_read_generation_v1() != Some(generation)
         || stable(native, tip)? != import
     {
@@ -568,10 +567,7 @@ mod tests {
             block_hash,
             accepted_transactions: entries
                 .iter()
-                .map(|&(index_within_block, transaction_id)| AcceptedTxEntry {
-                    transaction_id,
-                    index_within_block,
-                })
+                .map(|&(index_within_block, transaction_id)| AcceptedTxEntry { transaction_id, index_within_block })
                 .collect(),
         };
         let valid = vec![row(source, &[(0, coinbase), (2, tx)]), row(sibling, &[(1, other)])];

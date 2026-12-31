@@ -572,11 +572,8 @@ fn the_tick_answers_da_sessions_and_keeps_what_it_answers_from() {
     assert!(court_call < seats && seats < seat_progress && seat_progress < provider_dispatch && provider_dispatch < retire);
     assert!(worker[retire..].contains_code("court_progress: &court_progress,"));
     let reset = after(retirement, 0, "*self.foreign_pinned.lock().unwrap() = live.clone();");
-    let keep_sessions = after(
-        retirement,
-        reset,
-        "self.foreign_pinned.lock().unwrap().extend(court_progress.disclosure_retain.iter().copied());",
-    );
+    let keep_sessions =
+        after(retirement, reset, "self.foreign_pinned.lock().unwrap().extend(court_progress.disclosure_retain.iter().copied());");
     assert!(reset < keep_sessions, "retirement preserves the open sessions after refreshing live pins");
 
     let fp = &worker[after(worker, 0, "async fn fp_seat_replay_pass_v1(")..];
@@ -588,14 +585,11 @@ fn the_tick_answers_da_sessions_and_keeps_what_it_answers_from() {
         "a licence keeps the exact replayed job and forwards the checked public inputs"
     );
     assert!(!fp.contains_code("payloads.first()"), "never the first-arrived spelling");
-    let replay = after(seat, 0, "let pass = self.fp_seat_replay_pass_v1(session, duty, seat_r_duty, current_daa, pooled, seat_replays).await;");
+    let replay =
+        after(seat, 0, "let pass = self.fp_seat_replay_pass_v1(session, duty, seat_r_duty, current_daa, pooled, seat_replays).await;");
     let licensed = after(seat, replay, "match pass { (PalwSeatReplayStepV1::Licensed, bytes, checked) => {");
     let licensed = &seat[licensed..after(seat, licensed, "(PalwSeatReplayStepV1::Refuted, _, _) => {")];
-    let abstain = after(
-        licensed,
-        0,
-        "if !self.licensed_job_kept_v1(&duty.claim_id, bytes, current_daa) { break 'verdict None; }",
-    );
+    let abstain = after(licensed, 0, "if !self.licensed_job_kept_v1(&duty.claim_id, bytes, current_daa) { break 'verdict None; }");
     let pass_checked = after(licensed, abstain, "checked_public_replay = checked;");
     let valid = after(licensed, 0, "break 'verdict Some(PalwReceiptVerdictV2::Valid);");
     assert!(abstain < pass_checked && pass_checked < valid, "past the fence, retain the job before returning Valid");

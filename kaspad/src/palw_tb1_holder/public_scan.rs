@@ -38,14 +38,19 @@ impl PublicScan {
         Self { path: root.join("public-material-page-v1.json"), reset: false, watches: None }
     }
 
-    fn watch_directory(&self) -> &Path { self.path.parent().expect("holder directory") }
+    fn watch_directory(&self) -> &Path {
+        self.path.parent().expect("holder directory")
+    }
 
     pub fn track(&self, claim: Hash64) -> io::Result<()> {
         let dir = self.watch_directory().join("court-verdicts");
         std::fs::create_dir_all(&dir)?;
         let result = OpenOptions::new().create_new(true).write(true).open(dir.join(claim.to_string()));
         match result {
-            Ok(file) => { file.sync_all()?; std::fs::File::open(dir)?.sync_all() }
+            Ok(file) => {
+                file.sync_all()?;
+                std::fs::File::open(dir)?.sync_all()
+            }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
             Err(e) => Err(e),
         }
@@ -63,9 +68,14 @@ impl PublicScan {
             }
         }
         for _ in 0..64 {
-            let Some(entry) = self.watches.as_mut().and_then(Iterator::next) else { self.watches = None; break };
+            let Some(entry) = self.watches.as_mut().and_then(Iterator::next) else {
+                self.watches = None;
+                break;
+            };
             let entry = entry?;
-            if !entry.file_type()?.is_file() { continue; }
+            if !entry.file_type()?.is_file() {
+                continue;
+            }
             let Some(claim) = entry.file_name().to_str().and_then(|s| s.parse::<Hash64>().ok()) else { continue };
             let result = native.palw_qf1_selected_verdict(tip, claim)?;
             let observation = match result {
@@ -74,7 +84,9 @@ impl PublicScan {
             };
             let mut old = String::new();
             OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(entry.path())?.take(256).read_to_string(&mut old)?;
-            if old.lines().next() == Some(observation.as_str()) { continue; }
+            if old.lines().next() == Some(observation.as_str()) {
+                continue;
+            }
             let mut tmp = tempfile::NamedTempFile::new_in(&dir)?;
             writeln!(tmp, "{observation}\n{tip}")?;
             tmp.as_file().sync_all()?;
@@ -120,7 +132,15 @@ impl PublicScan {
         Ok((tip, None, false))
     }
 
-    pub fn advance(&self, scope: Scope, start: Hash64, head: Hash64, virtual_daa: u64, after: Option<Hash64>, revisit: bool) -> io::Result<()> {
+    pub fn advance(
+        &self,
+        scope: Scope,
+        start: Hash64,
+        head: Hash64,
+        virtual_daa: u64,
+        after: Option<Hash64>,
+        revisit: bool,
+    ) -> io::Result<()> {
         let Some(after) = after else { return self.clear() };
         let parent = self.path.parent().expect("holder directory");
         let mut tmp = tempfile::NamedTempFile::new_in(parent)?;

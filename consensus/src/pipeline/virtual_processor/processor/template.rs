@@ -3,13 +3,13 @@
 use super::*;
 
 mod common_role;
-mod t12_priority;
-mod role_release;
 mod g14_packet;
 mod market_window;
 mod paid_room;
+mod role_release;
 #[cfg(test)]
 mod service_filter_tests;
+mod t12_priority;
 mod work_packet;
 
 /// Selection has ended. A local deferral must leave the mempool alone and
@@ -189,14 +189,25 @@ impl VirtualStateProcessor {
         if let Some(refusal) = self.palw_slashing_evidence_mempool_refusal(tx, virtual_state.daa_score) {
             return Err(kaspa_consensus_core::errors::tx::TxRuleError::PalwSlashingEvidenceNotGenuine(refusal));
         }
-        if self.native_redemption_params_v33.isolated_gc2_profile_at(virtual_state.daa_score).is_some_and(|p|p.manifest().version==2)
-            && let Some(gate)=self.palw_mempool_bond_gate(virtual_state.daa_score).map_err(PalwLocalTransitionFaultV1::into_tx_rule_error_v1)? {
-            let parent=self.gc2_virtual_ledger_tip_v1(virtual_state).map_err(kaspa_consensus_core::errors::tx::TxRuleError::LocalNativeCapacityUnavailable)?;
-            self.check_gc2_relay_lock(tx,utxo_view,virtual_state.ghostdag_data.blue_score,virtual_state.daa_score,parent,&gate)?;
+        if self
+            .native_redemption_params_v33
+            .isolated_gc2_profile_at(virtual_state.daa_score)
+            .is_some_and(|p| p.manifest().version == 2)
+            && let Some(gate) =
+                self.palw_mempool_bond_gate(virtual_state.daa_score).map_err(PalwLocalTransitionFaultV1::into_tx_rule_error_v1)?
+        {
+            let parent = self
+                .gc2_virtual_ledger_tip_v1(virtual_state)
+                .map_err(kaspa_consensus_core::errors::tx::TxRuleError::LocalNativeCapacityUnavailable)?;
+            self.check_gc2_relay_lock(tx, utxo_view, virtual_state.ghostdag_data.blue_score, virtual_state.daa_score, parent, &gate)?;
         }
-        let state = self.native_redemption_params_v33.native_pq_launch().filter(|p| virtual_state.daa_score >= p.activation_daa)
+        let state = self
+            .native_redemption_params_v33
+            .native_pq_launch()
+            .filter(|p| virtual_state.daa_score >= p.activation_daa)
             .and_then(|_| self.palw_v2_state_at(virtual_state.ghostdag_data.selected_parent));
-        let registry = self.native_registry(virtual_state.daa_score, state.as_ref().map(|(_, s)| &***s))
+        let registry = self
+            .native_registry(virtual_state.daa_score, state.as_ref().map(|(_, s)| &***s))
             .map_err(kaspa_consensus_core::errors::tx::TxRuleError::LocalNativeCapacityUnavailable)?;
         let ValidatedTransaction { calculated_fee, entries, .. } =
             // `None`: mempool/template single-tx context, not mergeset acceptance (bond spend-gate inert here).
@@ -279,9 +290,13 @@ impl VirtualStateProcessor {
         build_mode: TemplateBuildMode,
         evm_template_data: kaspa_consensus_core::evm::EvmTemplateData,
     ) -> Result<BlockTemplate, RuleError> {
-        self.build_block_template_with_selector_provider(miner_data, build_mode, evm_template_data, Some(tx_selector_factory), |latest_ready_epoch, native| {
-            tx_selector_factory.build_selector_with_native_carriage(latest_ready_epoch, native)
-        })
+        self.build_block_template_with_selector_provider(
+            miner_data,
+            build_mode,
+            evm_template_data,
+            Some(tx_selector_factory),
+            |latest_ready_epoch, native| tx_selector_factory.build_selector_with_native_carriage(latest_ready_epoch, native),
+        )
     }
 
     /// **ADR-0060 Decision 1: adapt a standard template into the heartbeat lane's shape.**
@@ -505,7 +520,8 @@ impl VirtualStateProcessor {
         self.check_t12_pq_preview_parent(
             warm_virtual.daa_score,
             prepared.state.as_ref().filter(|_| prepared.checked.is_ok()).map(|(hash, state)| (*hash, &***state)),
-        ).map_err(PalwLocalTransitionFaultV1::into_rule_error_v1)?;
+        )
+        .map_err(PalwLocalTransitionFaultV1::into_rule_error_v1)?;
         self.palw_source_bootstrap_template_preflight_v1(&warm_virtual, &prepared)?;
         // Historical native state restoration is forbidden under virtual_read.
         // Warm only bounded registered slot contexts; full Original verification
@@ -517,11 +533,15 @@ impl VirtualStateProcessor {
             // another winner arrives while the anchor is being restored.
             let rows = warmed_rows.insert(selector_factory.map(|factory| factory.funded_original_candidates()).unwrap_or_default());
             match prepared.state.as_ref() {
-                Some((_, state)) => Some(self.gc2_warm_original_contexts_v1(state, parent, rows.iter().map(|tx| tx.as_ref()))
-                    .map_err(RuleError::LocalNativeCapacityUnavailable)?),
+                Some((_, state)) => Some(
+                    self.gc2_warm_original_contexts_v1(state, parent, rows.iter().map(|tx| tx.as_ref()))
+                        .map_err(RuleError::LocalNativeCapacityUnavailable)?,
+                ),
                 None => None,
             }
-        } else { None };
+        } else {
+            None
+        };
         let mut provisional_market = self.market_template_window_v1(&warm_virtual);
         let pruning = self.template_parent_pruning_guard_v1();
         self.seed_template_sink_reader_v1(&warm_virtual, &prepared).map_err(template_parent_fault_v1)?;
@@ -548,44 +568,67 @@ impl VirtualStateProcessor {
         let freeze_window = prepared.state.as_ref().filter(|_| prepared.checked.is_ok()).and_then(|(tip, state)| {
             let daa = warm_virtual.daa_score;
             if !self.native_redemption_params_v33.palw_tb1_common_roles_active_at(daa)
-                || warm_virtual.ghostdag_data.selected_parent != *tip {
+                || warm_virtual.ghostdag_data.selected_parent != *tip
+            {
                 return None;
             }
             self.with_carrier_history(state, |history| {
-                common_role::FreezeWindow::selected(&self.native_redemption_params_v33, state, *tip, warm_virtual.ghostdag_data.blue_score, daa, history)
+                common_role::FreezeWindow::selected(
+                    &self.native_redemption_params_v33,
+                    state,
+                    *tip,
+                    warm_virtual.ghostdag_data.blue_score,
+                    daa,
+                    history,
+                )
             })
         });
-        let selected_joint = prepared.state.as_ref().filter(|_| prepared.checked.is_ok()).and_then(|(tip,state)| {
-            use kaspa_consensus_core::palw_tb1::{common_role::handover::generation::edge_contract::anchor::observed_joint,
-                vss_public::joint_fee};
-            let params=&self.native_redemption_params_v33;
-            let daa=warm_virtual.daa_score;
-            if params.palw_tb1_generation?.edge_commitments.is_none() || !params.palw_tb1_common_roles_active_at(daa)
-                || warm_virtual.parents.as_slice()!=[*tip] {return None;}
-            let joint=self.with_carrier_history(state, |history|observed_joint::at_parent(params,state,history,*tip,
-                warm_virtual.ghostdag_data.blue_score,daa)).ok()?;
-            let digest=joint.commitment();
-            joint_fee::edge_unpaid(*tip,digest,joint.ready_blue(),
+        let selected_joint = prepared.state.as_ref().filter(|_| prepared.checked.is_ok()).and_then(|(tip, state)| {
+            use kaspa_consensus_core::palw_tb1::{
+                common_role::handover::generation::edge_contract::anchor::observed_joint, vss_public::joint_fee,
+            };
+            let params = &self.native_redemption_params_v33;
+            let daa = warm_virtual.daa_score;
+            if params.palw_tb1_generation?.edge_commitments.is_none()
+                || !params.palw_tb1_common_roles_active_at(daa)
+                || warm_virtual.parents.as_slice() != [*tip]
+            {
+                return None;
+            }
+            let joint = self
+                .with_carrier_history(state, |history| {
+                    observed_joint::at_parent(params, state, history, *tip, warm_virtual.ghostdag_data.blue_score, daa)
+                })
+                .ok()?;
+            let digest = joint.commitment();
+            joint_fee::edge_unpaid(
+                *tip,
+                digest,
+                joint.ready_blue(),
                 |id| self.headers_store.get_blue_score(id).map_err(std::io::Error::other),
                 |id| self.ghostdag_store.get_selected_parent(id).map_err(std::io::Error::other),
                 |id| self.acceptance_data_store.get(id).map_err(std::io::Error::other),
                 |id| self.block_transactions_store.get(id).map_err(std::io::Error::other),
-            ).ok()?.then_some(digest)
+            )
+            .ok()?
+            .then_some(digest)
         });
         let mut priority_joint = None;
         let unpaid_joint = prepared.state.as_ref().filter(|_| prepared.checked.is_ok()).and_then(|(tip, state)| {
             use kaspa_consensus_core::palw_tb1::vss_public::{joint_fee, successor_ready::CommonVssEpoch};
             let daa = warm_virtual.daa_score;
-            if !self.native_redemption_params_v33.palw_tb1_common_roles_active_at(daa)
-                || warm_virtual.parents.as_slice() != [*tip] {
+            if !self.native_redemption_params_v33.palw_tb1_common_roles_active_at(daa) || warm_virtual.parents.as_slice() != [*tip] {
                 return None;
             }
             let epoch = CommonVssEpoch::from_state(state).ok()??;
             let [exec, panel, _] = &epoch.plan.rounds;
             let ready = exec.vss_and_freeze_blue[4].max(panel.vss_and_freeze_blue[4]);
             let blue = warm_virtual.ghostdag_data.blue_score;
-            if blue <= ready || blue >= exec.vss_and_freeze_blue[5] || daa >= exec.release_from_daa
-                || state.tb1_common_joint_ready(epoch.assignment).ok()?.is_some() {
+            if blue <= ready
+                || blue >= exec.vss_and_freeze_blue[5]
+                || daa >= exec.release_from_daa
+                || state.tb1_common_joint_ready(epoch.assignment).ok()?.is_some()
+            {
                 return None;
             }
             // An already signed Joint may have arrived late. Apply the same
@@ -593,16 +636,29 @@ impl VirtualStateProcessor {
             // observation edge before EXEC, on both initial draw and refill.
             // Fresh-signature policy must not reinterpret historical drafts.
             kaspa_consensus_core::palw_tb1::common_role::handover::generation::receipt::check_paid(
-                &self.native_redemption_params_v33, state, &epoch, blue, daa,
-            ).ok()?;
-            joint_fee::history_unpaid(*tip, epoch.assignment, ready,
+                &self.native_redemption_params_v33,
+                state,
+                &epoch,
+                blue,
+                daa,
+            )
+            .ok()?;
+            joint_fee::history_unpaid(
+                *tip,
+                epoch.assignment,
+                ready,
                 |id| self.headers_store.get_blue_score(id).map_err(std::io::Error::other),
                 |id| self.ghostdag_store.get_selected_parent(id).map_err(std::io::Error::other),
                 |id| self.acceptance_data_store.get(id).map_err(std::io::Error::other),
                 |id| self.block_transactions_store.get(id).map_err(std::io::Error::other),
-            ).ok()?.then_some(())?;
+            )
+            .ok()?
+            .then_some(())?;
             if epoch.epoch_number == 3
-                && self.native_redemption_params_v33.palw_t12_enrollment.as_ref()
+                && self
+                    .native_redemption_params_v33
+                    .palw_t12_enrollment
+                    .as_ref()
                     .is_some_and(|rule| daa >= rule.activation() && rule.id() == epoch.assignment)
                 && self.with_carrier_history(state, |history| t12_priority::qualified(history, *tip, &epoch))
             {
@@ -722,11 +778,15 @@ impl VirtualStateProcessor {
             }
             match market_budget.as_mut() {
                 Some(budget) => {
-                    let paid = self.palw_current_protocol_active_at(virtual_state.daa_score) &&
-                        kaspa_consensus_core::palw_state_v2::moe3_order::funded_buy_in_view_for_market(
-                        tx, self.genesis.hash, virtual_utxo_view,
-                        self.native_redemption_params_v33.palw_batch_auction.filter(|p| virtual_state.daa_score >= p.activation_daa),
-                    );
+                    let paid = self.palw_current_protocol_active_at(virtual_state.daa_score)
+                        && kaspa_consensus_core::palw_state_v2::moe3_order::funded_buy_in_view_for_market(
+                            tx,
+                            self.genesis.hash,
+                            virtual_utxo_view,
+                            self.native_redemption_params_v33
+                                .palw_batch_auction
+                                .filter(|p| virtual_state.daa_score >= p.activation_daa),
+                        );
                     budget.admit_authenticated(tx, paid).is_ok()
                 }
                 None => true,
@@ -758,8 +818,13 @@ impl VirtualStateProcessor {
             prepared.checked.is_ok()
                 && prepared.state.as_ref().is_some_and(|(_, state)| {
                     batch_material_schedule.is_ok_and(|schedule| {
-                        kaspa_consensus_core::palw_state_v2::palw_batch_template_slot_with_schedule_v1(state, tx, &batch_point, schedule)
-                            .is_ok()
+                        kaspa_consensus_core::palw_state_v2::palw_batch_template_slot_with_schedule_v1(
+                            state,
+                            tx,
+                            &batch_point,
+                            schedule,
+                        )
+                        .is_ok()
                     })
                 })
         };
@@ -787,59 +852,90 @@ impl VirtualStateProcessor {
         // Common ROLE keys and their handover are singletons even beside
         // non-primary lifecycle rows. Preserve selection across refills.
         use kaspa_consensus_core::palw_state_v2::tb1_booking_carrier as booking;
-        let booking_parent = booking::enabled(&self.native_redemption_params_v33, marker_daa)
-            .then_some(virtual_state.ghostdag_data.selected_parent);
-        let mut role_selection = common_role::RoleSelection::new(
-            self.native_redemption_params_v33.palw_tb1_common_roles_active_at(marker_daa),
-        ).with_enrollment(kaspa_consensus_core::palw_state_v2::t12_expired::native_enrollment(
-            &self.native_redemption_params_v33, marker_daa,
-        )).with_freeze(freeze_window).with_release(release_window).with_booking(booking_parent).with_selected_joint(selected_joint);
+        let booking_parent =
+            booking::enabled(&self.native_redemption_params_v33, marker_daa).then_some(virtual_state.ghostdag_data.selected_parent);
+        let mut role_selection =
+            common_role::RoleSelection::new(self.native_redemption_params_v33.palw_tb1_common_roles_active_at(marker_daa))
+                .with_enrollment(kaspa_consensus_core::palw_state_v2::t12_expired::native_enrollment(
+                    &self.native_redemption_params_v33,
+                    marker_daa,
+                ))
+                .with_freeze(freeze_window)
+                .with_release(release_window)
+                .with_booking(booking_parent)
+                .with_selected_joint(selected_joint);
         // Reuse the checked state captured for this virtual generation. Do
         // not restore historical state under the virtual store read guard.
-        let role_parent: Option<&PalwChainStateV2> = prepared.state.as_ref()
-            .filter(|_| prepared.checked.is_ok()).map(|(_, state)| &***state);
+        let role_parent: Option<&PalwChainStateV2> =
+            prepared.state.as_ref().filter(|_| prepared.checked.is_ok()).map(|(_, state)| &***state);
         let mut marker_deferred_ids = std::collections::HashSet::new();
         let minimal_active = self.native_redemption_params_v33.palw_fast_final600_at(marker_daa).is_some();
         let primary_tag = |tx: &kaspa_consensus_core::tx::Transaction| -> Option<[u8; 8]> {
             if minimal_active {
-                if let Some(tag) = kaspa_consensus_core::palw_tb1::candidate_carriage::minimal_transition_tag(tx) { return Some(*tag); }
+                if let Some(tag) = kaspa_consensus_core::palw_tb1::candidate_carriage::minimal_transition_tag(tx) {
+                    return Some(*tag);
+                }
             }
             if !marker_gate {
                 return None;
             }
             kaspa_consensus_core::palw_tb1::candidate_carriage::transaction_primary_tag(
-                tx, marker_flags.0, marker_flags.1, marker_flags.2, marker_flags.3, marker_flags.4,
-            ).copied()
+                tx,
+                marker_flags.0,
+                marker_flags.1,
+                marker_flags.2,
+                marker_flags.3,
+                marker_flags.4,
+            )
+            .copied()
         };
         let primary_tx = |tx: &kaspa_consensus_core::tx::Transaction| primary_tag(tx).is_some();
         // Check the whole carrier. An empty close needs no Court turn, and a
         // multi-slot close cannot fit merely because one turn is still free.
         // Only an EXEC close needs the Court reservation scan. Share that
         // read across refills of this immutable parent and marker DAA only.
-        let shared_calendar = std::cell::LazyCell::new(|| prepared.state.as_ref().and_then(|(_, state)| {
-            let params = &self.native_redemption_params_v33;
-            params.palw_post_final_policy_at(marker_daa)
-                .and_then(|policy| policy.deferred_award)
-                .filter(|policy| marker_gate && policy.from_daa <= marker_daa)
-                .zip(params.palw_winner_court_clock.filter(|clock| marker_daa >= clock.from_daa))
-                .and_then(|(shared, clock)| shared.marker_calendar(params, clock).ok())
-                .map(|(period, width)| (state, period, width, state.remaining_winner_marker_turns(marker_daa, period, width).unwrap_or(0)))
-        }));
+        let shared_calendar = std::cell::LazyCell::new(|| {
+            prepared.state.as_ref().and_then(|(_, state)| {
+                let params = &self.native_redemption_params_v33;
+                params
+                    .palw_post_final_policy_at(marker_daa)
+                    .and_then(|policy| policy.deferred_award)
+                    .filter(|policy| marker_gate && policy.from_daa <= marker_daa)
+                    .zip(params.palw_winner_court_clock.filter(|clock| marker_daa >= clock.from_daa))
+                    .and_then(|(shared, clock)| shared.marker_calendar(params, clock).ok())
+                    .map(|(period, width)| {
+                        (state, period, width, state.remaining_winner_marker_turns(marker_daa, period, width).unwrap_or(0))
+                    })
+            })
+        });
         let exec_waiting = |tx: &kaspa_consensus_core::tx::Transaction| {
             use kaspa_consensus_core::palw_tb1::exec_close_carrier::{EXEC_CLOSE_CARRIER_TAG, ExecCloseCarrier};
-            primary_tag(tx) == Some(*EXEC_CLOSE_CARRIER_TAG) && (*shared_calendar).is_some_and(|(state, period, width, free)|
-                !ExecCloseCarrier::template_phases_fit(&tx.payload, state, &self.native_redemption_params_v33,
-                    virtual_state.ghostdag_data.blue_score, marker_daa, period, width, free).unwrap_or(false))
+            primary_tag(tx) == Some(*EXEC_CLOSE_CARRIER_TAG)
+                && (*shared_calendar).is_some_and(|(state, period, width, free)| {
+                    !ExecCloseCarrier::template_phases_fit(
+                        &tx.payload,
+                        state,
+                        &self.native_redemption_params_v33,
+                        virtual_state.ghostdag_data.blue_score,
+                        marker_daa,
+                        period,
+                        width,
+                        free,
+                    )
+                    .unwrap_or(false)
+                })
         };
         let court_off_turn = |kept: &[kaspa_consensus_core::tx::Transaction], extra: &[kaspa_consensus_core::tx::Transaction]| {
             use kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference;
             use kaspa_consensus_core::palw_tb1::candidate_carriage::is_court_transport_tag;
             prepared.state.as_ref().is_some_and(|(_, state)| {
-                let has_court = kept.iter().chain(extra.iter()).any(|tx| primary_tag(tx).is_some_and(|tag| is_court_transport_tag(&tag)));
-                has_court && Moe2AwardReference::from_transactions(kept.iter().chain(extra.iter())).is_ok_and(|reference| {
-                    !state.qf1_marker_turn_at(reference.claim, marker_daa)
-                        || state.court_marker_held_by_other(reference.claim, marker_daa)
-                })
+                let has_court =
+                    kept.iter().chain(extra.iter()).any(|tx| primary_tag(tx).is_some_and(|tag| is_court_transport_tag(&tag)));
+                has_court
+                    && Moe2AwardReference::from_transactions(kept.iter().chain(extra.iter())).is_ok_and(|reference| {
+                        !state.qf1_marker_turn_at(reference.claim, marker_daa)
+                            || state.court_marker_held_by_other(reference.claim, marker_daa)
+                    })
             })
         };
         let hold_court = |tx: &kaspa_consensus_core::tx::Transaction, defer: bool| {
@@ -867,7 +963,11 @@ impl VirtualStateProcessor {
             prepared.state.as_ref().filter(|_| marker_gate).and_then(|(_, state)| {
                 let valid = txs.iter().zip(results).filter_map(|(tx, result)| result.is_ok().then_some(tx));
                 kaspa_consensus_core::palw_tb1::panel_material::scheduled_supplier_reply(
-                    &self.native_redemption_params_v33, state, marker_daa, valid, |point| virtual_utxo_view.get(point),
+                    &self.native_redemption_params_v33,
+                    state,
+                    marker_daa,
+                    valid,
+                    |point| virtual_utxo_view.get(point),
                 )
             })
         };
@@ -882,21 +982,27 @@ impl VirtualStateProcessor {
             && paid_params.palw_local_evidence_policy_at(marker_daa).is_some()
             && paid_params.palw_post_final_policy_at(marker_daa).is_some_and(|policy| policy.deferred_award.is_some());
         let mut original_packet = None;
-        if original_packet_gate && booked_reply.is_none() && prepared.checked.is_ok()
+        if original_packet_gate
+            && booked_reply.is_none()
+            && prepared.checked.is_ok()
             && let Some((_, state)) = prepared.state.as_ref()
         {
             let parent = match gc2_original_contexts.as_ref() {
                 Some(cache) => cache.selected_parent(),
                 None if paid_params.isolated_gc2_profile_at(marker_daa).is_none() => virtual_state.ghostdag_data.selected_parent,
-                None => return Err(RuleError::LocalNativeCapacityUnavailable(
-                    kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>(
-                        "GC2 Original template", "missing warmed semantic context"))),
+                None => {
+                    return Err(RuleError::LocalNativeCapacityUnavailable(
+                        kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>(
+                            "GC2 Original template",
+                            "missing warmed semantic context",
+                        ),
+                    ));
+                }
             };
             let read_close = |close| {
                 let state: &PalwChainStateV2 = state;
                 let certificate = state.execution_certificate_block(close).ok()??;
-                if ![close, certificate].into_iter().all(|anchor|
-                    self.gc2_is_chain_ancestor_of_v1(anchor, parent).ok() == Some(true))
+                if ![close, certificate].into_iter().all(|anchor| self.gc2_is_chain_ancestor_of_v1(anchor, parent).ok() == Some(true))
                 {
                     return None;
                 }
@@ -905,13 +1011,22 @@ impl VirtualStateProcessor {
                 Some(block)
             };
             let choose_packet = |valid: &[&Transaction]| {
-                self.with_carrier_history(state, |history| qf1_original_carrier::template_packet::select_with_history(
-                    valid.iter().copied(), paid_params, state, batch_point.blue_score, marker_daa,
-                    read_close, |point| virtual_utxo_view.get(point),
-                    |close, reference, original| self.gc2_original_packet_from_warmed_v1(state,
-                        gc2_original_contexts.as_ref()?, close, reference, original).ok(),
-                    Some(history),
-                ))
+                self.with_carrier_history(state, |history| {
+                    qf1_original_carrier::template_packet::select_with_history(
+                        valid.iter().copied(),
+                        paid_params,
+                        state,
+                        batch_point.blue_score,
+                        marker_daa,
+                        read_close,
+                        |point| virtual_utxo_view.get(point),
+                        |close, reference, original| {
+                            self.gc2_original_packet_from_warmed_v1(state, gc2_original_contexts.as_ref()?, close, reference, original)
+                                .ok()
+                        },
+                        Some(history),
+                    )
+                })
             };
             let valid: Vec<_> = txs.iter().zip(&results).filter_map(|(tx, result)| result.is_ok().then_some(tx)).collect();
             let primary = valid.iter().copied().find(|tx| primary_tx(tx));
@@ -927,27 +1042,31 @@ impl VirtualStateProcessor {
             // A shortlist can supply missing rows for that same Original, or
             // introduce one when no primary was drawn. It cannot replace the
             // winning primary or steal a booked material reply.
-            if original_packet_gate && original_packet.is_none()
+            if original_packet_gate
+                && original_packet.is_none()
                 && primary.is_none_or(|tx| tx.payload.starts_with(qf1_original_carrier::TAG))
                 && let Some(factory) = selector_factory
             {
                 let candidates = warmed_rows.unwrap_or_else(|| factory.funded_original_candidates());
                 let candidates: Vec<_> = candidates
                     .iter()
-                    .filter(|tx| primary.is_none_or(|original| {
-                        !tx.payload.starts_with(qf1_original_carrier::TAG) || tx.id() == original.id()
-                    }))
+                    .filter(|tx| {
+                        primary.is_none_or(|original| !tx.payload.starts_with(qf1_original_carrier::TAG) || tx.id() == original.id())
+                    })
                     .map(|tx| tx.as_ref().clone())
                     .collect();
                 let checked = self.validate_block_template_transactions_in_parallel(&candidates, &virtual_state, &virtual_utxo_view);
                 let valid: Vec<_> = candidates.iter().zip(&checked).filter_map(|(tx, result)| result.is_ok().then_some(tx)).collect();
                 if let Some(packet) = choose_packet(&valid)
                     && primary.is_none_or(|tx| packet.contains(tx))
-                    && let Some(mut supplied) = factory.build_selector_with_funded_original(latest_ready_epoch, native.as_ref(), &packet)
+                    && let Some(mut supplied) =
+                        factory.build_selector_with_funded_original(latest_ready_epoch, native.as_ref(), &packet)
                 {
                     let supplied_txs = supplied.select_transactions();
-                    let supplied_results = self.validate_block_template_transactions_in_parallel(&supplied_txs, &virtual_state, &virtual_utxo_view);
-                    let valid: Vec<_> = supplied_txs.iter().zip(&supplied_results).filter_map(|(tx, result)| result.is_ok().then_some(tx)).collect();
+                    let supplied_results =
+                        self.validate_block_template_transactions_in_parallel(&supplied_txs, &virtual_state, &virtual_utxo_view);
+                    let valid: Vec<_> =
+                        supplied_txs.iter().zip(&supplied_results).filter_map(|(tx, result)| result.is_ok().then_some(tx)).collect();
                     let primary = valid.iter().copied().find(|tx| primary_tx(tx));
                     if primary.is_some_and(|tx| packet.contains(tx) && tx.payload.starts_with(qf1_original_carrier::TAG))
                         && packet.all_members_present(&valid)
@@ -972,13 +1091,20 @@ impl VirtualStateProcessor {
             && paid_params.palw_tb1_common_roles_active_at(marker_daa)
             && paid_params.palw_ticket_qualified_panel_active_at(marker_daa);
         let mut exec_packet = None;
-        if exec_packet_gate && booked_reply.is_none() && prepared.checked.is_ok()
+        if exec_packet_gate
+            && booked_reply.is_none()
+            && prepared.checked.is_ok()
             && let Some((_, state)) = prepared.state.as_ref()
         {
             let parent = virtual_state.ghostdag_data.selected_parent;
             let choose_packet = |valid: &[&Transaction]| {
                 exec_packet_policy::select_paid_exec_packet(
-                    valid.iter().copied(), paid_params, state, parent, batch_point.blue_score, marker_daa,
+                    valid.iter().copied(),
+                    paid_params,
+                    state,
+                    parent,
+                    batch_point.blue_score,
+                    marker_daa,
                     |point| virtual_utxo_view.get(point),
                     |group| self.template_paid_exec_group_eligible(&batch_point, parent, state, group),
                 )
@@ -987,23 +1113,35 @@ impl VirtualStateProcessor {
             let primary = valid.iter().copied().find(|tx| primary_tx(tx));
             if primary.is_some_and(|tx| exec_packet_policy::has_legacy_nonpaid_exec(tx, paid_params)) {
                 exec_packet_gate = false;
-            } else if let Some(close) = primary.filter(|tx| exec_packet_policy::exec_template_role(tx) == Some(ExecTemplateRole::Close)) {
-                let same_close: Vec<_> = valid.iter().copied().filter(|tx| {
-                    exec_packet_policy::exec_template_role(tx) != Some(ExecTemplateRole::Close) || tx.id() == close.id()
-                }).collect();
+            } else if let Some(close) =
+                primary.filter(|tx| exec_packet_policy::exec_template_role(tx) == Some(ExecTemplateRole::Close))
+            {
+                let same_close: Vec<_> = valid
+                    .iter()
+                    .copied()
+                    .filter(|tx| exec_packet_policy::exec_template_role(tx) != Some(ExecTemplateRole::Close) || tx.id() == close.id())
+                    .collect();
                 exec_packet = choose_packet(&same_close).filter(|packet| packet.contains(close));
             }
             // Keep the ordinary winner, booked material pair and adopted
             // native service priority. Supply only this close's missing roles,
             // or introduce a close when no primary was drawn.
-            if exec_packet_gate && exec_packet.is_none() && original_packet.is_none()
+            if exec_packet_gate
+                && exec_packet.is_none()
+                && original_packet.is_none()
                 && primary.is_none_or(|tx| exec_packet_policy::exec_template_role(tx) == Some(ExecTemplateRole::Close))
                 && let Some(factory) = selector_factory
             {
                 let candidates = factory.paid_exec_candidates();
-                let mut candidates: Vec<_> = candidates.iter().filter(|tx| primary.is_none_or(|close| {
-                    exec_packet_policy::exec_template_role(tx) != Some(ExecTemplateRole::Close) || tx.id() == close.id()
-                })).map(|tx| tx.as_ref().clone()).collect();
+                let mut candidates: Vec<_> = candidates
+                    .iter()
+                    .filter(|tx| {
+                        primary.is_none_or(|close| {
+                            exec_packet_policy::exec_template_role(tx) != Some(ExecTemplateRole::Close) || tx.id() == close.id()
+                        })
+                    })
+                    .map(|tx| tx.as_ref().clone())
+                    .collect();
                 // The first ordinary close may be beyond the index's local
                 // shortlist. Its priority still owns the missing auxiliaries.
                 if let Some(close) = primary
@@ -1018,12 +1156,14 @@ impl VirtualStateProcessor {
                     && let Some(mut supplied) = factory.build_selector_with_paid_exec(latest_ready_epoch, native.as_ref(), &packet)
                 {
                     let supplied_txs = supplied.select_transactions();
-                    let supplied_results = self.validate_block_template_transactions_in_parallel(&supplied_txs, &virtual_state, &virtual_utxo_view);
-                    let valid: Vec<_> = supplied_txs.iter().zip(&supplied_results).filter_map(|(tx, result)| result.is_ok().then_some(tx)).collect();
+                    let supplied_results =
+                        self.validate_block_template_transactions_in_parallel(&supplied_txs, &virtual_state, &virtual_utxo_view);
+                    let valid: Vec<_> =
+                        supplied_txs.iter().zip(&supplied_results).filter_map(|(tx, result)| result.is_ok().then_some(tx)).collect();
                     let primary = valid.iter().copied().find(|tx| primary_tx(tx));
-                    if primary.is_some_and(|tx| packet.contains(tx)
-                        && exec_packet_policy::exec_template_role(tx) == Some(ExecTemplateRole::Close))
-                        && packet.all_members_present(&valid)
+                    if primary.is_some_and(|tx| {
+                        packet.contains(tx) && exec_packet_policy::exec_template_role(tx) == Some(ExecTemplateRole::Close)
+                    }) && packet.all_members_present(&valid)
                         && book_supplier_reply(&supplied_txs, &supplied_results).is_none()
                     {
                         tx_selector = supplied;
@@ -1034,26 +1174,24 @@ impl VirtualStateProcessor {
                 }
             }
         }
-        let exec_packet_permits = |tx: &Transaction| {
-            !exec_packet_gate || PaidExecTemplatePacket::permits(exec_packet.as_ref(), tx)
-        };
+        let exec_packet_permits = |tx: &Transaction| !exec_packet_gate || PaidExecTemplatePacket::permits(exec_packet.as_ref(), tx);
         let defer_court_now = court_off_turn(&txs, &[]);
         // These primary markers compete for one slot. Keep their candidate
         // rows charged to the selector until the last refill, when their
         // independently relayed supporting transactions can be authenticated.
         // The first primary still excludes every other transition family.
-        let legacy_award = kaspa_consensus_core::coinbase::private_moe2_award_marker(&miner_data.extra_data)
-            .is_ok_and(|marker| marker.is_some());
+        let legacy_award =
+            kaspa_consensus_core::coinbase::private_moe2_award_marker(&miner_data.extra_data).is_ok_and(|marker| marker.is_some());
         let conditional = prepared.state.as_ref().is_some_and(|(_, state)| state.gc2_known_conditional_slots());
         let work_gate = self.palw_fow1_public_final_active_at(marker_daa) && (marker_gate || conditional);
         let g14_gate = conditional || (marker_gate && paid_params.palw_bmr1_policy.is_some_and(|p| marker_daa >= p.from_daa));
         let paid_primary = |tx: &Transaction| {
-            !legacy_award && prepared.state.is_some()
+            !legacy_award
+                && prepared.state.is_some()
                 && ((g14_gate && g14_packet::reply(tx)) || (work_gate && work_packet::kind(tx).is_some()))
         };
-        let original_packet_permits = |tx: &Transaction| {
-            !original_packet_gate || FundedOriginalTemplatePacket::permits(original_packet.as_ref(), tx)
-        };
+        let original_packet_permits =
+            |tx: &Transaction| !original_packet_gate || FundedOriginalTemplatePacket::permits(original_packet.as_ref(), tx);
         let registry = std::cell::LazyCell::new(|| self.palw_model_registry_fold_at(marker_daa));
         let prefer_control = |selection: &common_role::RoleSelection, rows: &mut [Transaction], checks: &mut [TxResult<u64>]| {
             if let Some(parent) = role_parent
@@ -1076,11 +1214,15 @@ impl VirtualStateProcessor {
                 }
                 Ok(fee) => {
                     let primary = primary_tx(tx);
-                    if !original_packet_permits(tx) || !exec_packet_permits(tx) || exec_waiting(tx) || (booked_reply.is_none() && hold_court(tx, defer_court_now))
+                    if !original_packet_permits(tx)
+                        || !exec_packet_permits(tx)
+                        || exec_waiting(tx)
+                        || (booked_reply.is_none() && hold_court(tx, defer_court_now))
                         || role_selection.deferred_at(tx, role_parent, unpaid_joint)
                         || role_selection.conflicts(tx, booked_reply.is_some() || original_packet.is_some() || exec_packet.is_some())
                         || (primary && primary_kept && !(paid_primary_kept && paid_primary(tx)))
-                        || booked_reply.is_some_and(|pair| pair.conflicts(tx, primary)) {
+                        || booked_reply.is_some_and(|pair| pair.conflicts(tx, primary))
+                    {
                         marker_deferred_ids.insert(tx.id());
                         tx_selector.reject_selection_for_refill(tx.id());
                     } else if !batch_slot_due(tx) {
@@ -1102,7 +1244,10 @@ impl VirtualStateProcessor {
                         &mut dropped_attestation_shards,
                     ) {
                         if tokenizer_room_for(tx) {
-                            if primary { primary_kept = true; paid_primary_kept = paid_primary(tx); }
+                            if primary {
+                                primary_kept = true;
+                                paid_primary_kept = paid_primary(tx);
+                            }
                             role_selection.kept(tx);
                             calculated_fees.push(fee);
                         } else {
@@ -1143,11 +1288,23 @@ impl VirtualStateProcessor {
             let mut next_batch_results =
                 self.validate_block_template_transactions_in_parallel(&next_batch, &virtual_state, &virtual_utxo_view);
             let defer_court_refill = court_off_turn(&txs, &next_batch);
-            if booked_reply.is_none() && original_packet.is_none() && exec_packet.is_none() && marker_gate && !primary_kept && !role_selection.has_exclusive() {
+            if booked_reply.is_none()
+                && original_packet.is_none()
+                && exec_packet.is_none()
+                && marker_gate
+                && !primary_kept
+                && !role_selection.has_exclusive()
+            {
                 booked_reply = prepared.state.as_ref().and_then(|(_, state)| {
-                    let valid = next_batch.iter().zip(next_batch_results.iter()).filter_map(|(tx, result)| result.is_ok().then_some(tx));
+                    let valid =
+                        next_batch.iter().zip(next_batch_results.iter()).filter_map(|(tx, result)| result.is_ok().then_some(tx));
                     let pair = kaspa_consensus_core::palw_tb1::panel_material::scheduled_supplier_reply(
-                        &self.native_redemption_params_v33, state, marker_daa, txs.iter().chain(valid), |point| virtual_utxo_view.get(point))?;
+                        &self.native_redemption_params_v33,
+                        state,
+                        marker_daa,
+                        txs.iter().chain(valid),
+                        |point| virtual_utxo_view.get(point),
+                    )?;
                     // Refill may add to the kept body, but cannot replace its reference.
                     txs.iter().all(|tx| !pair.conflicts(tx, primary_tx(tx))).then_some(pair)
                 });
@@ -1164,11 +1321,16 @@ impl VirtualStateProcessor {
                     }
                     Ok(fee) => {
                         let primary = primary_tx(&tx);
-                        if !original_packet_permits(&tx) || !exec_packet_permits(&tx) || exec_waiting(&tx) || (booked_reply.is_none() && hold_court(&tx, defer_court_refill))
+                        if !original_packet_permits(&tx)
+                            || !exec_packet_permits(&tx)
+                            || exec_waiting(&tx)
+                            || (booked_reply.is_none() && hold_court(&tx, defer_court_refill))
                             || role_selection.deferred_at(&tx, role_parent, unpaid_joint)
-                            || role_selection.conflicts(&tx, booked_reply.is_some() || original_packet.is_some() || exec_packet.is_some())
+                            || role_selection
+                                .conflicts(&tx, booked_reply.is_some() || original_packet.is_some() || exec_packet.is_some())
                             || (primary && primary_kept && !(paid_primary_kept && paid_primary(&tx)))
-                            || booked_reply.is_some_and(|pair| pair.conflicts(&tx, primary)) {
+                            || booked_reply.is_some_and(|pair| pair.conflicts(&tx, primary))
+                        {
                             tx_selector.reject_selection_for_refill(tx.id());
                             has_rejections = true;
                         } else if !batch_slot_due(&tx) {
@@ -1191,7 +1353,10 @@ impl VirtualStateProcessor {
                             &mut dropped_attestation_shards,
                         ) {
                             if tokenizer_room_for(&tx) {
-                                if primary { primary_kept = true; paid_primary_kept = paid_primary(&tx); }
+                                if primary {
+                                    primary_kept = true;
+                                    paid_primary_kept = paid_primary(&tx);
+                                }
                                 role_selection.kept(&tx);
                                 txs.push(tx);
                                 calculated_fees.push(fee);
@@ -1218,8 +1383,10 @@ impl VirtualStateProcessor {
             && kaspa_consensus_core::palw_tb1::split_contract::active(&self.native_redemption_params_v33, marker_daa)
             && kaspa_consensus_core::palw_tb1::release_batch_carrier::has_timed_service(&txs)
         {
-            use kaspa_consensus_core::{palw_tb1::release_batch_carrier, subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
-                palw_native_carriage_v22::NativeCarriageMassParamsV22, tx::PopulatedTransaction};
+            use kaspa_consensus_core::{
+                palw_native_carriage_v22::NativeCarriageMassParamsV22, palw_tb1::release_batch_carrier,
+                subnets::SUBNETWORK_ID_PALW_LIFECYCLE, tx::PopulatedTransaction,
+            };
             let unavailable = |_| template_parent_fault_v1(PalwWeighFaultV2::StoreUnreadable);
             let mut event_ids = std::collections::BTreeSet::new();
             let mut winner = None;
@@ -1231,53 +1398,92 @@ impl VirtualStateProcessor {
                     continue;
                 };
                 event_ids.insert(tx.id());
-                if winner.is_some() || !state.tb1_service_permits_at(id, purpose, service, batch_point.blue_score, marker_daa).map_err(unavailable)? { continue; }
+                if winner.is_some()
+                    || !state.tb1_service_permits_at(id, purpose, service, batch_point.blue_score, marker_daa).map_err(unavailable)?
+                {
+                    continue;
+                }
                 let Some(terms) = state.tb1_stage_reservation(id).map_err(unavailable)? else { continue };
                 let Some(envelope) = terms.event_carrier_envelope(purpose, service) else { continue };
-                if tx.inputs.is_empty() || tx.inputs.len() > envelope.max_inputs as usize { continue; }
-                let Some(entries) = tx.inputs.iter().map(|i| virtual_utxo_view.get(&i.previous_outpoint)).collect::<Option<Vec<_>>>() else { continue };
-                if mass.check_transaction(&envelope, &PopulatedTransaction::new(tx, entries)).is_ok() { winner = Some((tx.id(), id, purpose, service)); }
+                if tx.inputs.is_empty() || tx.inputs.len() > envelope.max_inputs as usize {
+                    continue;
+                }
+                let Some(entries) = tx.inputs.iter().map(|i| virtual_utxo_view.get(&i.previous_outpoint)).collect::<Option<Vec<_>>>()
+                else {
+                    continue;
+                };
+                if mass.check_transaction(&envelope, &PopulatedTransaction::new(tx, entries)).is_ok() {
+                    winner = Some((tx.id(), id, purpose, service));
+                }
             }
-            if other_lifecycle { winner = None; }
+            if other_lifecycle {
+                winner = None;
+            }
             if !event_ids.is_empty() {
                 defer_service_rows(&mut txs, &mut calculated_fees, &event_ids, winner.map(|w| w.0));
                 if let Some((source, id, purpose, service)) = winner {
-                    let room = match state.gc2_background_bandwidth(&self.native_redemption_params_v33, &txs,
-                        Some(source), |p| virtual_utxo_view.get(p)) {
-                        Some([io, transport]) => state.tb1_service_permits_with_background(id, purpose, service,
-                            batch_point.blue_score, marker_daa, io, transport).map_err(unavailable)?,
+                    let room = match state
+                        .gc2_background_bandwidth(&self.native_redemption_params_v33, &txs, Some(source), |p| virtual_utxo_view.get(p))
+                    {
+                        Some([io, transport]) => state
+                            .tb1_service_permits_with_background(
+                                id,
+                                purpose,
+                                service,
+                                batch_point.blue_score,
+                                marker_daa,
+                                io,
+                                transport,
+                            )
+                            .map_err(unavailable)?,
                         None => false,
                     };
-                    if !room { defer_packet_rows(&mut txs, &mut calculated_fees, |tx| tx.id() == source); }
+                    if !room {
+                        defer_packet_rows(&mut txs, &mut calculated_fees, |tx| tx.id() == source);
+                    }
                 }
             }
         }
-        if let Some((parent,state))=prepared.state.as_ref() && state.gc2_has_conditional_services(){
-            use kaspa_consensus_core::{palw_state_v2::gc2_dealer_publication as publication,subnets::SUBNETWORK_ID_PALW_LIFECYCLE};
-            let previous=state.gc2_conditional_last_served().map_err(|_|template_parent_fault_v1(PalwWeighFaultV2::StoreUnreadable))?;
-            let mut candidates=std::collections::BTreeSet::new();let mut winner=None;
-            let mut other=false;
-            for tx in txs.iter().filter(|tx|tx.subnetwork_id==SUBNETWORK_ID_PALW_LIFECYCLE){
-                match publication::conditional_stage_owner(&self.native_redemption_params_v33,state,*parent,tx){
-                    Ok(Some((id,stage)))=>{
+        if let Some((parent, state)) = prepared.state.as_ref()
+            && state.gc2_has_conditional_services()
+        {
+            use kaspa_consensus_core::{palw_state_v2::gc2_dealer_publication as publication, subnets::SUBNETWORK_ID_PALW_LIFECYCLE};
+            let previous =
+                state.gc2_conditional_last_served().map_err(|_| template_parent_fault_v1(PalwWeighFaultV2::StoreUnreadable))?;
+            let mut candidates = std::collections::BTreeSet::new();
+            let mut winner = None;
+            let mut other = false;
+            for tx in txs.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE) {
+                match publication::conditional_stage_owner(&self.native_redemption_params_v33, state, *parent, tx) {
+                    Ok(Some((id, stage))) => {
                         candidates.insert(tx.id());
-                        let rank=(previous.is_some_and(|p|id<=p),id,tx.id(),stage);
-                        if winner.is_none_or(|w|rank<w){winner=Some(rank);}
+                        let rank = (previous.is_some_and(|p| id <= p), id, tx.id(), stage);
+                        if winner.is_none_or(|w| rank < w) {
+                            winner = Some(rank);
+                        }
                     }
-                    Ok(None)=>other=true,
-                    Err(e) if e.kind()==std::io::ErrorKind::WouldBlock=>return Err(template_parent_fault_v1(PalwWeighFaultV2::StoreUnreadable)),
-                    Err(_)=>{candidates.insert(tx.id());}
+                    Ok(None) => other = true,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        return Err(template_parent_fault_v1(PalwWeighFaultV2::StoreUnreadable));
+                    }
+                    Err(_) => {
+                        candidates.insert(tx.id());
+                    }
                 }
             }
-            if !candidates.is_empty(){
-                let keep=winner.filter(|_|!other).map(|(_,_,tx,_)|tx);
+            if !candidates.is_empty() {
+                let keep = winner.filter(|_| !other).map(|(_, _, tx, _)| tx);
                 defer_service_rows(&mut txs, &mut calculated_fees, &candidates, keep);
-                if let (Some(id),Some((_,reservation,_,stage)))=(keep,winner) && !match state.gc2_background_bandwidth(
-                    &self.native_redemption_params_v33,&txs,Some(id),|p|virtual_utxo_view.get(p)){
-                        Some(cost)=>state.gc2_stage_with_background_at(reservation,batch_point.blue_score,marker_daa,stage,cost)
-                            .map_err(|_|template_parent_fault_v1(PalwWeighFaultV2::StoreUnreadable))?,
-                        None=>false,
-                    }{
+                if let (Some(id), Some((_, reservation, _, stage))) = (keep, winner)
+                    && !match state
+                        .gc2_background_bandwidth(&self.native_redemption_params_v33, &txs, Some(id), |p| virtual_utxo_view.get(p))
+                    {
+                        Some(cost) => state
+                            .gc2_stage_with_background_at(reservation, batch_point.blue_score, marker_daa, stage, cost)
+                            .map_err(|_| template_parent_fault_v1(PalwWeighFaultV2::StoreUnreadable))?,
+                        None => false,
+                    }
+                {
                     defer_packet_rows(&mut txs, &mut calculated_fees, |tx| tx.id() == id);
                 }
             }
@@ -1292,16 +1498,18 @@ impl VirtualStateProcessor {
                 packet.remove_if_incomplete(&mut txs, &mut calculated_fees);
             } else if let Some((_, state)) = prepared.state.as_ref() {
                 let fits = |body: &[Transaction]| {
-                    packet.physical_template_fits(paid_params, state, batch_point.blue_score, marker_daa, body,
-                        |outpoint| virtual_utxo_view.get(outpoint))
+                    packet
+                        .physical_template_fits(paid_params, state, batch_point.blue_score, marker_daa, body, |outpoint| {
+                            virtual_utxo_view.get(outpoint)
+                        })
                         .map_err(|_| template_parent_fault_v1(PalwWeighFaultV2::StoreUnreadable))
                 };
                 if !fits(&txs)? {
                     if empty_evm
-                        && let Some((projected, deferred)) = paid_room::projected(
-                            paid_params, marker_daa, &txs, |tx| packet.contains(tx), |p| virtual_utxo_view.get(p),
-                        )
-                        && packet.complete(&projected) && fits(&projected)?
+                        && let Some((projected, deferred)) =
+                            paid_room::projected(paid_params, marker_daa, &txs, |tx| packet.contains(tx), |p| virtual_utxo_view.get(p))
+                        && packet.complete(&projected)
+                        && fits(&projected)?
                     {
                         defer_packet_rows(&mut txs, &mut calculated_fees, |tx| deferred.contains(&tx.id()));
                     } else {
@@ -1319,9 +1527,14 @@ impl VirtualStateProcessor {
         // reply until its selected duty and required consent are checked.
         if work_gate && let Some((parent, state)) = prepared.state.as_ref() {
             work_packet::retain_complete(
-                &mut txs, &mut calculated_fees, &primary_tag, legacy_award,
+                &mut txs,
+                &mut calculated_fees,
+                &primary_tag,
+                legacy_award,
                 |claim| state.qf1_has_post_final_contract(claim) || state.qf1_panel_approval_block(claim).is_some(),
-                |kind, source, wire| self.paid_work_packet_eligible(state, *parent, batch_point.blue_score, marker_daa, kind, source, wire),
+                |kind, source, wire| {
+                    self.paid_work_packet_eligible(state, *parent, batch_point.blue_score, marker_daa, kind, source, wire)
+                },
             )?;
         }
 
@@ -1331,14 +1544,17 @@ impl VirtualStateProcessor {
             let mut g14_deferred = None;
             let original_length = txs.len();
             g14_packet::retain_complete(
-                &mut txs, &mut calculated_fees, &primary_tag,
+                &mut txs,
+                &mut calculated_fees,
+                &primary_tag,
                 |claim| !legacy_award && state.qf1_panel_draw(claim).is_some() && state.qf1_panel_approval_block(claim).is_none(),
                 |claim| state.qf1_bmr1_requires_consent(claim),
                 |reference, has_consent, body| {
                     use kaspa_consensus_core::{palw_bmr1_consent, palw_state_v2::Qf1CourtOutcome};
                     let claim = reference.claim;
-                    let Some(draw) = state.qf1_bound_panel_draw(self.palw_network_domain_v2().as_bytes(), claim, *parent)
-                    else { return Ok(false) };
+                    let Some(draw) = state.qf1_bound_panel_draw(self.palw_network_domain_v2().as_bytes(), claim, *parent) else {
+                        return Ok(false);
+                    };
                     if state.qf1_original_receipt(claim) != Some((draw.original_block, draw.deadline))
                         || state.qf1_source_close(claim).is_some_and(|close| close != reference.close)
                         || state.qf1_panel_approval_block(claim).is_some()
@@ -1349,22 +1565,36 @@ impl VirtualStateProcessor {
                     {
                         return Ok(false);
                     }
-                    if !self.paid_follow_due(state, reference, batch_point.blue_score, marker_daa,
-                        kaspa_consensus_core::palw_tb1::common_role::handover::generation::edge_contract::follow::Stage::G14, None)
-                        .map_err(|_| template_parent_fault_v1(PalwWeighFaultV2::NoOpinion))? {
+                    if !self
+                        .paid_follow_due(
+                            state,
+                            reference,
+                            batch_point.blue_score,
+                            marker_daa,
+                            kaspa_consensus_core::palw_tb1::common_role::handover::generation::edge_contract::follow::Stage::G14,
+                            None,
+                        )
+                        .map_err(|_| template_parent_fault_v1(PalwWeighFaultV2::NoOpinion))?
+                    {
                         return Ok(false);
                     }
-                    if !state.gc2_known_conditional_slots() { return Ok(true); }
+                    if !state.gc2_known_conditional_slots() {
+                        return Ok(true);
+                    }
                     let fits = |rows: &[Transaction]| {
-                        state.gc2_g14_template_fits(paid_params, claim, batch_point.blue_score, marker_daa, rows,
-                            |outpoint| virtual_utxo_view.get(outpoint))
+                        state
+                            .gc2_g14_template_fits(paid_params, claim, batch_point.blue_score, marker_daa, rows, |outpoint| {
+                                virtual_utxo_view.get(outpoint)
+                            })
                             .map_err(|_| template_parent_fault_v1(PalwWeighFaultV2::StoreUnreadable))
                     };
-                    if fits(body)? { return Ok(true); }
-                    if empty_evm && body.len() == original_length
-                        && let Some((projected, deferred)) = paid_room::projected(
-                            paid_params, marker_daa, body, g14_packet::member, |p| virtual_utxo_view.get(p),
-                        )
+                    if fits(body)? {
+                        return Ok(true);
+                    }
+                    if empty_evm
+                        && body.len() == original_length
+                        && let Some((projected, deferred)) =
+                            paid_room::projected(paid_params, marker_daa, body, g14_packet::member, |p| virtual_utxo_view.get(p))
                         && draw.check_reply_group(&projected, marker_daa).is_ok()
                         && (!has_consent || palw_bmr1_consent::verify(state, &draw, &projected).is_ok())
                         && fits(&projected)?
@@ -1443,14 +1673,13 @@ impl VirtualStateProcessor {
         // Snapshot only the requested coins under virtual_read. History
         // restoration and signature checks must run outside that lock.
         let is_booking = |tx: &Transaction| {
-            tx.subnetwork_id == kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
-                && tx.payload.starts_with(booking::TAG)
+            tx.subnetwork_id == kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.starts_with(booking::TAG)
         };
         let booking_snapshot = booking_parent.and_then(|tip| {
             let tx = txs.iter().find(|tx| is_booking(tx))?;
             let inputs = booking::fee_inputs(&tx.payload, tip).ok().and_then(|points| {
-                let spent = txs.iter().flat_map(|t| t.inputs.iter().map(|i| i.previous_outpoint))
-                    .collect::<std::collections::HashSet<_>>();
+                let spent =
+                    txs.iter().flat_map(|t| t.inputs.iter().map(|i| i.previous_outpoint)).collect::<std::collections::HashSet<_>>();
                 let mut entries = std::collections::HashMap::new();
                 for point in points {
                     if spent.contains(&point) || entries.insert(point, virtual_utxo_view.get(&point)?).is_some() {
@@ -1470,11 +1699,15 @@ impl VirtualStateProcessor {
                 self.with_carrier_history(state, |history| {
                     booking::verify(&self.native_redemption_params_v33, history, state, &batch_point, tx, |out| {
                         entries.remove(&out).ok_or_else(|| std::io::ErrorKind::InvalidData.into())
-                    }).is_ok() && entries.is_empty()
+                    })
+                    .is_ok()
+                        && entries.is_empty()
                 })
             });
             drop(pruning);
-            if !valid { defer_packet_rows(&mut txs, &mut calculated_fees, is_booking); }
+            if !valid {
+                defer_packet_rows(&mut txs, &mut calculated_fees, is_booking);
+            }
         }
 
         // Build the template
@@ -1537,8 +1770,10 @@ impl VirtualStateProcessor {
         {
             return Err(RuleError::LocalNativeCapacityUnavailable(
                 kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>(
-                    "MOE3 supplied template", "selected suffix unavailable or at capacity",
-                )));
+                    "MOE3 supplied template",
+                    "selected suffix unavailable or at capacity",
+                ),
+            ));
         }
         self.build_block_template_from_prepared_virtual_state_v1(
             virtual_state,
@@ -1595,25 +1830,39 @@ impl VirtualStateProcessor {
         let now = self.template_now();
         let timestamp = self.palw_template_stamp_v1(clock, lead_capped, virtual_state.past_median_time, now)?;
         let timestamp = if let Some(policy) = self.exec_schedule_policy_at(virtual_state.daa_score) {
-            let stamp = self.headers_store.get_timestamp(virtual_state.ghostdag_data.selected_parent)
+            let stamp = self
+                .headers_store
+                .get_timestamp(virtual_state.ghostdag_data.selected_parent)
                 .map_err(|_| RuleError::MissingParents(vec![virtual_state.ghostdag_data.selected_parent]))?;
             let elapsed = if self.native_redemption_params_v33.palw_tx_profile_at(virtual_state.daa_score).is_some() {
-                Some(self.exec_rate_clock_ms(virtual_state.ghostdag_data.selected_parent, &policy).map_err(Self::tx_template_time_error)?)
-            } else { policy.rate_clock.elapsed_ms(stamp) };
-            let next = elapsed.and_then(|elapsed| policy.control_slot(elapsed))
+                Some(
+                    self.exec_rate_clock_ms(virtual_state.ghostdag_data.selected_parent, &policy)
+                        .map_err(Self::tx_template_time_error)?,
+                )
+            } else {
+                policy.rate_clock.elapsed_ms(stamp)
+            };
+            let next = elapsed
+                .and_then(|elapsed| policy.control_slot(elapsed))
                 .and_then(|slot| policy.next_control_timestamp(slot))
                 .ok_or_else(|| RuleError::BadPalwCommitmentShape("no advancing protected SCHEDULE slot".into()))?;
             let mut proposed = timestamp.max(next);
             if self.native_redemption_params_v33.palw_tx_profile_at(virtual_state.daa_score).is_some()
-                && kaspa_consensus_core::palw_tx_profile::is_base(self.template_declared_algo(virtual_state.daa_score)) {
-                proposed = proposed.max(self.tx_template_recovery_floor(virtual_state.ghostdag_data.selected_parent, virtual_state.daa_score)?);
+                && kaspa_consensus_core::palw_tx_profile::is_base(self.template_declared_algo(virtual_state.daa_score))
+            {
+                proposed = proposed
+                    .max(self.tx_template_recovery_floor(virtual_state.ghostdag_data.selected_parent, virtual_state.daa_score)?);
             }
-            if lead_capped && clock.is_some_and(|clock| clock.granted)
-                && let Err(latest) = kaspa_consensus_core::palw_clock_cursor_v1::palw_clock_lead_admits_v1(proposed, now) {
+            if lead_capped
+                && clock.is_some_and(|clock| clock.granted)
+                && let Err(latest) = kaspa_consensus_core::palw_clock_cursor_v1::palw_clock_lead_admits_v1(proposed, now)
+            {
                 return Err(RuleError::ClockStepTemplateTooFarAhead(proposed, latest, proposed - latest));
             }
             proposed
-        } else { timestamp };
+        } else {
+            timestamp
+        };
         let pruning_point = self.pruning_point_store.read().pruning_point().unwrap();
         let header_pruning_point =
             self.pruning_point_manager.expected_header_pruning_point(virtual_state.ghostdag_data.to_compact()).pruning_point;
@@ -1655,7 +1904,7 @@ impl VirtualStateProcessor {
         // (Stage 3) selected by DAA, identically to the validation path — and past ADR-0126's fence
         // the full split lowered, through the one reader both paths call.
         let carve = self.fee_split_at(virtual_state.daa_score);
-        let minimal_sources=self.minimal_source_blocks_v1(&virtual_state.ghostdag_data).map_err(Self::minimal_reward_error_v1)?;
+        let minimal_sources = self.minimal_source_blocks_v1(&virtual_state.ghostdag_data).map_err(Self::minimal_reward_error_v1)?;
         // **One PALW state, at the selected parent** (mainnet audit H-1 + testnet-11 2026-09-21).
         // The five reads below and the header root all ask about the SAME block the validator
         // reconstructs — virtual's selected parent — not the store tip. Walking from the tip is
@@ -1746,7 +1995,8 @@ impl VirtualStateProcessor {
                 let daa = virtual_state.daa_score;
                 self.moe3_award_withheld_checked_v1(state, *block, daa, &txs, self.palw_v2_escrow_withheld_at(state, *block, daa))
             })
-            .transpose().map_err(Self::minimal_reward_error_v1)?
+            .transpose()
+            .map_err(Self::minimal_reward_error_v1)?
             .unwrap_or(0);
         // Launch blockers §8, construction side: the merged blues this template may not pay. Same
         // state, same question, same answer as the validating walk — a template that disagreed
@@ -1798,10 +2048,19 @@ impl VirtualStateProcessor {
             }
             None => miner_data.clone(),
         };
-        let minimal_source=palw_at_selected_parent.as_ref().map(|(_,state)|
-            self.minimal_source_for_miner_v1(state,virtual_state.daa_score,
-                &coinbase_miner_data.script_public_key,coinbase_miner_data.extra_data.as_ref()))
-            .transpose().map_err(Self::minimal_reward_error_v1)?.flatten();
+        let minimal_source = palw_at_selected_parent
+            .as_ref()
+            .map(|(_, state)| {
+                self.minimal_source_for_miner_v1(
+                    state,
+                    virtual_state.daa_score,
+                    &coinbase_miner_data.script_public_key,
+                    coinbase_miner_data.extra_data.as_ref(),
+                )
+            })
+            .transpose()
+            .map_err(Self::minimal_reward_error_v1)?
+            .flatten();
         let recovery_base = self.native_redemption_params_v33.palw_tx_profile_at(virtual_state.daa_score).is_some()
             && kaspa_consensus_core::palw_tx_profile::is_base(self.template_declared_algo(virtual_state.daa_score));
         let own_subsidy = minimal_source.map_or_else(
@@ -1890,9 +2149,14 @@ impl VirtualStateProcessor {
         // producer projection. Its initial order is the executed virtual fold's
         // commitment. Projection subsequently verifies the actual candidate body.
         let header = if let Some(profile) = self.native_redemption_params_v33.isolated_gc2_profile_at(virtual_state.daa_score) {
-            let unavailable = |reason: &str| RuleError::LocalNativeCapacityUnavailable(
-                kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>("GC2 template header", reason),
-            );
+            let unavailable = |reason: &str| {
+                RuleError::LocalNativeCapacityUnavailable(
+                    kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>(
+                        "GC2 template header",
+                        reason,
+                    ),
+                )
+            };
             let (_, published, sidecar) = self.lkg_virtual_state.load_gc2_versioned();
             let row = sidecar.ok_or_else(|| unavailable("virtual publication is missing"))?;
             if !Arc::ptr_eq(&published, &virtual_state)
@@ -1902,18 +2166,21 @@ impl VirtualStateProcessor {
             }
             row.check_view(profile, &virtual_state).map_err(|why| unavailable(&why.to_string()))?;
             let (parent, state) = prepared.state.as_ref().ok_or_else(|| unavailable("prepared PALW parent is missing"))?;
-            if *parent != row.ledger_tip || self.palw_committed_root_v1(state) != row.parent_palw_commitment
+            if *parent != row.ledger_tip
+                || self.palw_committed_root_v1(state) != row.parent_palw_commitment
                 || !header.direct_parents().contains(parent)
             {
                 return Err(unavailable("prepared parent differs from the executed virtual fold"));
             }
             let mut header = header;
             header.version = kaspa_consensus_core::header::GC2_HEADER_VERSION;
-            header.with_gc2_extension(kaspa_consensus_core::header::Gc2HeaderExtension {
-                contract_id: profile.id(),
-                security_parent: row.ledger_tip,
-                ordered_acceptance_root: row.effective_order,
-            }).map_err(|why| unavailable(&why.to_string()))?
+            header
+                .with_gc2_extension(kaspa_consensus_core::header::Gc2HeaderExtension {
+                    contract_id: profile.id(),
+                    security_parent: row.ledger_tip,
+                    ordered_acceptance_root: row.effective_order,
+                })
+                .map_err(|why| unavailable(&why.to_string()))?
         } else {
             header
         };
@@ -2002,10 +2269,12 @@ impl VirtualStateProcessor {
         }
         template.reserve_current_coinbase_change_v2().map_err(RuleError::LocalNativeCapacityUnavailable)?;
         let coinbase = &mut template.block.transactions[0];
-        let payload = self.coinbase_manager
+        let payload = self
+            .coinbase_manager
             .modify_coinbase_payload(std::mem::take(&mut coinbase.payload), &template.miner_data)
             .map_err(RuleError::BadCoinbasePayload)?;
-        self.coinbase_manager.check_payload_len_at(&payload, self.palw_exec_v2_active_at(daa))
+        self.coinbase_manager
+            .check_payload_len_at(&payload, self.palw_exec_v2_active_at(daa))
             .map_err(RuleError::BadCoinbasePayload)?;
         coinbase.payload = payload;
         coinbase.finalize();

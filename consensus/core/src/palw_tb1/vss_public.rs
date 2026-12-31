@@ -16,8 +16,8 @@ use std::{
 
 pub mod funding;
 pub mod gc2;
-pub mod successor_ready;
 pub mod joint_fee;
+pub mod successor_ready;
 
 const TAG: &[u8; 8] = b"TB1VSP01";
 pub const VSS_PUBLIC_CONTEXT: &[u8] = b"MISAKA/private/TB1/VSS/public-phase/v1";

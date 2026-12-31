@@ -4,7 +4,10 @@ use crate::palw_kernel_route_v1::PalwKernelRouteStateV1;
 use crate::palw_tb1::{
     common_role::handover::{Handover, ScheduleOpening},
     rebootstrap::{RecoveryPurpose, RecoveryRound},
-    split_contract::{self, Terms, default_schedule::{DefaultScheduleProposal, RULES_VERSION}},
+    split_contract::{
+        self, Terms,
+        default_schedule::{DefaultScheduleProposal, RULES_VERSION},
+    },
     split_windows::{Service, SplitWindows},
     vss_public::successor_ready::common_round_ref,
 };
@@ -25,7 +28,8 @@ fn invalid() -> io::Error {
 fn decode_proposal(raw: &[u8]) -> io::Result<DefaultScheduleProposal> {
     let proposal: DefaultScheduleProposal = borsh::from_slice(raw)?;
     if !matches!(proposal.rules_version, RULES_VERSION | crate::palw_gc2::capacity_v1::SCHEDULE_RULES_VERSION)
-        || proposal.source_parent == Hash64::default() {
+        || proposal.source_parent == Hash64::default()
+    {
         return Err(invalid());
     }
     Ok(proposal)
@@ -71,7 +75,8 @@ impl PalwChainStateV2 {
         }
         for seat in 0..4 {
             if self.tb1_common_duty_keys(assignment, seat)?.is_some()
-                || route.aux.contains_key(&(TABLE, common_key_point_row(assignment, seat))) {
+                || route.aux.contains_key(&(TABLE, common_key_point_row(assignment, seat)))
+            {
                 return Ok(false);
             }
         }
@@ -82,8 +87,10 @@ impl PalwChainStateV2 {
     /// opening first accepted from a selected KEY06 owner and worker.
     /// Activation still requires all four seats and the predecessor quorum.
     pub fn tb1_successor_proposal(&self, assignment: Hash64) -> io::Result<Option<DefaultScheduleProposal>> {
-        self.kernel_route().and_then(|route| route.aux.get(&(TABLE, schedule_key(assignment))))
-            .map(|bytes| decode_proposal(bytes)).transpose()
+        self.kernel_route()
+            .and_then(|route| route.aux.get(&(TABLE, schedule_key(assignment))))
+            .map(|bytes| decode_proposal(bytes))
+            .transpose()
     }
 
     pub fn tb1_successor_schedule(&self, assignment: Hash64) -> io::Result<Option<ScheduleOpening>> {
@@ -91,7 +98,10 @@ impl PalwChainStateV2 {
     }
 
     pub(crate) fn tb1_check_proposal_enrollment(
-        &self, assignment: Hash64, proposal: &DefaultScheduleProposal, digest: Hash64,
+        &self,
+        assignment: Hash64,
+        proposal: &DefaultScheduleProposal,
+        digest: Hash64,
     ) -> io::Result<()> {
         if let Some(enrolled) = self.tb1_successor_proposal(assignment)? {
             if borsh::to_vec(&enrolled)? != borsh::to_vec(proposal)? {
@@ -101,7 +111,11 @@ impl PalwChainStateV2 {
         self.tb1_check_event_enrollment(assignment, digest)
     }
 
-    pub(crate) fn tb1_split_for_new_allocation(&self, assignment: Hash64, rounds: &[RecoveryRound; 3]) -> io::Result<Option<SplitWindows>> {
+    pub(crate) fn tb1_split_for_new_allocation(
+        &self,
+        assignment: Hash64,
+        rounds: &[RecoveryRound; 3],
+    ) -> io::Result<Option<SplitWindows>> {
         let Some(route) = self.kernel_route() else { return Ok(None) };
         let ids = consents(route, assignment)?;
         if ids.iter().all(Option::is_none) {
@@ -291,8 +305,8 @@ fn restored_terms(route: &PalwKernelRouteStateV1, assignment: Hash64) -> io::Res
     if parent.round() != source {
         return Err(invalid());
     }
-    let proposed: Option<DefaultScheduleProposal> = route.aux.get(&(TABLE, schedule_key(assignment)))
-        .map(|raw| decode_proposal(raw)).transpose()?;
+    let proposed: Option<DefaultScheduleProposal> =
+        route.aux.get(&(TABLE, schedule_key(assignment))).map(|raw| decode_proposal(raw)).transpose()?;
     let public = crate::palw_state_v2::gc2_protocol_profile::read_public_activation(route)?;
     if public.is_some_and(|a| parent.epoch_number > a.rules.predecessor_generation)
         && !route.aux.contains_key(&(TABLE, schedule_key(parent.assignment)))
@@ -306,7 +320,16 @@ fn restored_terms(route: &PalwKernelRouteStateV1, assignment: Hash64) -> io::Res
             return Err(invalid());
         }
     }
-    split_contract::terms_from_history_with_capacity(&parent, auth, &freeze, &selected, assignment, proposed.as_ref(), public, capacity)
+    split_contract::terms_from_history_with_capacity(
+        &parent,
+        auth,
+        &freeze,
+        &selected,
+        assignment,
+        proposed.as_ref(),
+        public,
+        capacity,
+    )
 }
 
 /// Cross-check the native quorum record and its selected predecessor edge.
@@ -334,12 +357,18 @@ fn check_activated_authority(
     let statement: Statement = borsh::from_slice(raw)?;
     let effective = if let Some(raw) = route.aux.get(&(TABLE, schedule_key(r.assignment))) {
         let proposal = decode_proposal(raw)?;
-        if borsh::to_vec(&proposal.opening)? != borsh::to_vec(&handover.opening)? { return Err(invalid()); }
+        if borsh::to_vec(&proposal.opening)? != borsh::to_vec(&handover.opening)? {
+            return Err(invalid());
+        }
         let original = parent.opening.next().ok_or_else(invalid)?;
         split_contract::proposed_role_terms(&original, &proposal.opening, &freeze.terms)?
-    } else { freeze.terms.clone() };
+    } else {
+        freeze.terms.clone()
+    };
     let expected_plan = handover.opening.plan(&effective, &selected.seats).ok_or_else(invalid)?;
-    if borsh::to_vec(&expected_plan)? != borsh::to_vec(&handover.plan)? { return Err(invalid()); }
+    if borsh::to_vec(&expected_plan)? != borsh::to_vec(&handover.plan)? {
+        return Err(invalid());
+    }
     let base = handover.plan.commitments().map_err(|_| invalid())?.0;
     if round != handover.round()
         || handover.assignment != r.assignment
@@ -381,8 +410,8 @@ fn check_activated_authority(
 }
 
 pub(super) fn validate_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()> {
-    for ((_, key), raw) in route.aux.range((TABLE, SCHEDULE.to_vec())..)
-        .take_while(|((table, key), _)| *table == TABLE && key.starts_with(SCHEDULE))
+    for ((_, key), raw) in
+        route.aux.range((TABLE, SCHEDULE.to_vec())..).take_while(|((table, key), _)| *table == TABLE && key.starts_with(SCHEDULE))
     {
         let assignment = Hash64::from_bytes(key[SCHEDULE.len()..].try_into().map_err(|_| invalid())?);
         let proposal = decode_proposal(raw)?;
@@ -425,9 +454,10 @@ pub(super) fn validate_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()
         }
         let reservation_key = [stage_capacity::RECORD, assignment.as_byte_slice()].concat();
         if route.aux.contains_key(&(TABLE, reservation_key))
-            && !route
-                .aux
-                .contains_key(&(TABLE, [handover::RECORD, common_round_ref(assignment, RecoveryPurpose::Role).as_byte_slice()].concat()))
+            && !route.aux.contains_key(&(
+                TABLE,
+                [handover::RECORD, common_round_ref(assignment, RecoveryPurpose::Role).as_byte_slice()].concat(),
+            ))
         {
             return Err(invalid());
         }
@@ -470,9 +500,7 @@ mod tests {
     fn restored_default_proposal_retains_source_and_rejects_unversioned_or_unknown_rows() {
         use crate::palw_tb1::common_role::handover::authorization::OPENING_BYTES;
         let opening: ScheduleOpening = borsh::from_slice(&[0; OPENING_BYTES]).unwrap();
-        let mut proposal = DefaultScheduleProposal {
-            source_parent: Hash64::from_u64_word(7), rules_version: RULES_VERSION, opening,
-        };
+        let mut proposal = DefaultScheduleProposal { source_parent: Hash64::from_u64_word(7), rules_version: RULES_VERSION, opening };
         let raw = borsh::to_vec(&proposal).unwrap();
         assert_eq!(raw.len(), crate::palw_tb1::split_contract::default_schedule::PROPOSAL_BYTES);
         assert_eq!(decode_proposal(&raw).unwrap().source_parent, proposal.source_parent);
@@ -536,34 +564,59 @@ mod tests {
         });
         let opening = ScheduleOpening {
             rounds: [
-                RecoveryRound { vss_and_freeze_blue: [4842, 4890, 4914, 4938, 4962, 5002],
-                    release_from_daa: 2503, deadline_exclusive_daa: 2524, freeze_policy: h(10) },
-                RecoveryRound { vss_and_freeze_blue: [4690, 4738, 4762, 4786, 4810, 5050],
-                    release_from_daa: 2529, deadline_exclusive_daa: 2553,
-                    freeze_policy: crate::palw_tb1::panel_reply_carrier::replay_policy_id(1) },
-                RecoveryRound { vss_and_freeze_blue: [5054, 5102, 5126, 5150, 5174, 5212],
-                    release_from_daa: 2617, deadline_exclusive_daa: 2649, freeze_policy: Hash64::default() },
+                RecoveryRound {
+                    vss_and_freeze_blue: [4842, 4890, 4914, 4938, 4962, 5002],
+                    release_from_daa: 2503,
+                    deadline_exclusive_daa: 2524,
+                    freeze_policy: h(10),
+                },
+                RecoveryRound {
+                    vss_and_freeze_blue: [4690, 4738, 4762, 4786, 4810, 5050],
+                    release_from_daa: 2529,
+                    deadline_exclusive_daa: 2553,
+                    freeze_policy: crate::palw_tb1::panel_reply_carrier::replay_policy_id(1),
+                },
+                RecoveryRound {
+                    vss_and_freeze_blue: [5054, 5102, 5126, 5150, 5174, 5212],
+                    release_from_daa: 2617,
+                    deadline_exclusive_daa: 2649,
+                    freeze_policy: Hash64::default(),
+                },
             ],
             blue_stride: 680,
             daa_stride: 340,
         };
         let parent_terms = CommonRoleTerms {
-            next_suite: h(11), next_schedule: opening.commitment(),
-            service_from_daa: 2310, service_until_exclusive: 2650,
-            evidence_until_exclusive: 2990, exposure_sompi: 1, max_candidates: 4,
+            next_suite: h(11),
+            next_schedule: opening.commitment(),
+            service_from_daa: 2310,
+            service_until_exclusive: 2650,
+            evidence_until_exclusive: 2990,
+            exposure_sompi: 1,
+            max_candidates: 4,
         };
         let (original, terms) = opening.successor(&parent_terms).unwrap();
         let parent = Handover {
-            epoch_number: 4, block: h(501), parent: h(500), source_round: h(400), assignment: h(4),
-            plan: opening.plan(&parent_terms, &seats).unwrap(), seats, opening,
+            epoch_number: 4,
+            block: h(501),
+            parent: h(500),
+            source_round: h(400),
+            assignment: h(4),
+            plan: opening.plan(&parent_terms, &seats).unwrap(),
+            seats,
+            opening,
         };
         let freeze = CommonRoleFreeze {
-            block: h(601), parent: h(600), round: parent.round(), ready_cut: h(602), qual_root: h(603),
-            qualified_dealer_mask: 15, terms, candidates: seats.to_vec(),
+            block: h(601),
+            parent: h(600),
+            round: parent.round(),
+            ready_cut: h(602),
+            qual_root: h(603),
+            qualified_dealer_mask: 15,
+            terms,
+            candidates: seats.to_vec(),
         };
-        let selected = CommonRoleAssignment {
-            block: h(605), parent: h(604), round: parent.round(), freeze: freeze.id(), seats,
-        };
+        let selected = CommonRoleAssignment { block: h(605), parent: h(604), round: parent.round(), freeze: freeze.id(), seats };
         let mut proposed = original.clone();
         proposed.rounds[0].vss_and_freeze_blue = [5440, 5488, 5512, 5536, 5560, 5584];
         proposed.rounds[0].release_from_daa = 2795;
@@ -571,18 +624,22 @@ mod tests {
         proposed.rounds[1].release_from_daa = 2810;
         proposed.rounds[2].vss_and_freeze_blue = [5750, 5798, 5822, 5846, 5870, 5908];
         let proposal = DefaultScheduleProposal { source_parent: h(606), rules_version: RULES_VERSION, opening: proposed.clone() };
-        let terms = split_contract::terms_from_history(
-            &parent, h(40), &freeze, &selected, selected.freeze, Some(&proposal), None,
-        ).unwrap();
+        let terms =
+            split_contract::terms_from_history(&parent, h(40), &freeze, &selected, selected.freeze, Some(&proposal), None).unwrap();
         let intent = split_contract::event_digest(&terms).unwrap();
         let bindings = std::array::from_fn(|index| crate::palw_tb1::common_keys::CommonDutyKeyBinding {
-            network: h(1), assignment: selected.freeze, operator: seats[index].operator,
-            bond: seats[index].bond, seat: index as u8, signing_key: [index as u8 + 1; 2592],
+            network: h(1),
+            assignment: selected.freeze,
+            operator: seats[index].operator,
+            bond: seats[index].bond,
+            seat: index as u8,
+            signing_key: [index as u8 + 1; 2592],
             channels: [h(701 + index as u64), h(711 + index as u64), h(721 + index as u64)],
         });
         let mut route = PalwKernelRouteStateV1::new(
             crate::palw_kernel_route_v1::palw_kernel_route_policy_v1(h(1), h(2)),
-            None, Default::default(),
+            None,
+            Default::default(),
         );
         put(&mut route, handover::CURRENT.to_vec(), &parent.round());
         put(&mut route, row_key(handover::RECORD, parent.round()), &parent);
@@ -725,9 +782,15 @@ mod tests {
         put(route, row_key(ledger::ROW, key), &row);
         // Before the new service, the previous generation still owes evidence until 2990.
         let prior = stage_capacity::Reservation::make(
-            &stage_capacity::TESTNET12_INITIAL_POLICY, parent.assignment, &parent.plan, 4590, 2310,
-            2990, profile.mergeset_size_limit_history().upper_bound(),
-        ).unwrap();
+            &stage_capacity::TESTNET12_INITIAL_POLICY,
+            parent.assignment,
+            &parent.plan,
+            4590,
+            2310,
+            2990,
+            profile.mergeset_size_limit_history().upper_bound(),
+        )
+        .unwrap();
         put(route, row_key(stage_capacity::RECORD, parent.assignment), &prior);
         put(route, stage_capacity::ACTIVE.to_vec(), &vec![parent.assignment]);
         let state = roundtrip(&state);
@@ -777,9 +840,15 @@ mod tests {
                 opening: original.clone(),
             };
             let reservation = stage_capacity::Reservation::make(
-                &stage_capacity::TESTNET12_INITIAL_POLICY, s.freeze, &plan, point.blue_score, daa,
-                freeze.terms.evidence_until_exclusive, profile.mergeset_size_limit_history().upper_bound(),
-            ).unwrap();
+                &stage_capacity::TESTNET12_INITIAL_POLICY,
+                s.freeze,
+                &plan,
+                point.blue_score,
+                daa,
+                freeze.terms.evidence_until_exclusive,
+                profile.mergeset_size_limit_history().upper_bound(),
+            )
+            .unwrap();
             let reservation_key = row_key(stage_capacity::RECORD, s.freeze);
             let start_key = row_key(handover::RECORD, receipt.round());
             let validate = super::super::restart_receipts::validate_snapshot;
@@ -836,14 +905,21 @@ mod tests {
             // evidence cannot. A later case closure need not edit the index.
             let retired = h(996);
             let past = stage_capacity::Reservation::make(
-                &stage_capacity::TESTNET12_INITIAL_POLICY, retired, &parent.plan, 4590, 2310,
-                2650, profile.mergeset_size_limit_history().upper_bound(),
-            ).unwrap();
+                &stage_capacity::TESTNET12_INITIAL_POLICY,
+                retired,
+                &parent.plan,
+                4590,
+                2310,
+                2650,
+                profile.mergeset_size_limit_history().upper_bound(),
+            )
+            .unwrap();
             let mut historical = snapshot.clone();
             put(&mut historical, row_key(stage_capacity::RECORD, retired), &past);
             validate(&historical).unwrap();
             let case = h(997);
-            let case_key = [crate::palw_state_v2::bmr1::common_tb1::OPEN_CASE, retired.as_byte_slice(), &[0], case.as_byte_slice()].concat();
+            let case_key =
+                [crate::palw_state_v2::bmr1::common_tb1::OPEN_CASE, retired.as_byte_slice(), &[0], case.as_byte_slice()].concat();
             put(&mut historical, case_key.clone(), &case);
             assert!(validate(&historical).is_err());
             let mut held_ids = active.clone();
@@ -939,14 +1015,18 @@ mod tests {
 
     #[test]
     fn selected_schedule_snapshot_and_recorded_undo_preserve_original_history() {
-        use crate::palw_state_v2::{apply_delta_v2, revert_delta_v2, PalwStateDeltaV2};
+        use crate::palw_state_v2::{PalwStateDeltaV2, apply_delta_v2, revert_delta_v2};
         let fixture = schedule_fixture();
         let original_root = fixture.state.state_root();
         let original_bytes = borsh::to_vec(fixture.state.kernel_route().unwrap()).unwrap();
         assert!(fixture.state.tb1_successor_schedule(fixture.selected.freeze).unwrap().is_none());
-        assert!(fixture.original.selected_plan(
-            &fixture.state, fixture.selected.freeze, &fixture.freeze.terms, &fixture.selected.seats,
-        ).unwrap().is_some());
+        assert!(
+            fixture
+                .original
+                .selected_plan(&fixture.state, fixture.selected.freeze, &fixture.freeze.terms, &fixture.selected.seats,)
+                .unwrap()
+                .is_some()
+        );
         roundtrip(&fixture.state);
 
         let params = state_params();
@@ -962,8 +1042,10 @@ mod tests {
         assert_eq!(delta.entries.len(), 13);
         assert_ne!(builder.state.state_root(), original_root);
         let restored = roundtrip(&builder.state);
-        assert_eq!(borsh::to_vec(&restored.tb1_successor_proposal(fixture.selected.freeze).unwrap().unwrap()).unwrap(),
-            borsh::to_vec(&fixture.proposal).unwrap());
+        assert_eq!(
+            borsh::to_vec(&restored.tb1_successor_proposal(fixture.selected.freeze).unwrap().unwrap()).unwrap(),
+            borsh::to_vec(&fixture.proposal).unwrap()
+        );
         let replayed = apply_delta_v2(&fixture.state, &delta, &params).unwrap();
         assert_eq!(replayed, builder.state);
         let reverted = revert_delta_v2(&restored, &delta, &params).unwrap();
@@ -971,9 +1053,13 @@ mod tests {
         assert_eq!(reverted, fixture.state);
         assert_eq!(borsh::to_vec(reverted.kernel_route().unwrap()).unwrap(), original_bytes);
         assert!(reverted.tb1_successor_schedule(fixture.selected.freeze).unwrap().is_none());
-        assert!(fixture.original.selected_plan(
-            &reverted, fixture.selected.freeze, &fixture.freeze.terms, &fixture.selected.seats,
-        ).unwrap().is_some());
+        assert!(
+            fixture
+                .original
+                .selected_plan(&reverted, fixture.selected.freeze, &fixture.freeze.terms, &fixture.selected.seats,)
+                .unwrap()
+                .is_some()
+        );
         assert!(apply_delta_v2(&restored, &delta, &params).is_err());
     }
 
@@ -983,9 +1069,8 @@ mod tests {
             let mut fixture = schedule_fixture();
             enroll(&mut fixture, count);
             let state = roundtrip(&fixture.state);
-            let selected = fixture.proposed.selected_plan(
-                &state, fixture.selected.freeze, &fixture.freeze.terms, &fixture.selected.seats,
-            );
+            let selected =
+                fixture.proposed.selected_plan(&state, fixture.selected.freeze, &fixture.freeze.terms, &fixture.selected.seats);
             if count == 4 {
                 assert!(selected.unwrap().is_some());
                 assert_eq!(state.tb1_unanimous_event_intent(fixture.selected.freeze).unwrap(), Some(fixture.intent));
@@ -1012,8 +1097,15 @@ mod tests {
         let mut fixture = schedule_fixture();
         enroll(&mut fixture, 4);
         let original_terms = split_contract::terms_from_history(
-            &fixture.parent, h(40), &fixture.freeze, &fixture.selected, fixture.selected.freeze, None, None,
-        ).unwrap();
+            &fixture.parent,
+            h(40),
+            &fixture.freeze,
+            &fixture.selected,
+            fixture.selected.freeze,
+            None,
+            None,
+        )
+        .unwrap();
         let mut mixed = fixture.state.kernel_route().unwrap().clone();
         put(&mut mixed, key(fixture.selected.freeze, 2), &split_contract::event_digest(&original_terms).unwrap());
         assert!(borsh::from_slice::<PalwKernelRouteStateV1>(&borsh::to_vec(&mixed).unwrap()).is_err());
@@ -1033,34 +1125,54 @@ mod tests {
         use libcrux_ml_dsa::ml_dsa_87;
         let mut fixture = schedule_fixture();
         enroll(&mut fixture, 4);
-        let plan = fixture.proposed.selected_plan(
-            &fixture.state, fixture.selected.freeze, &fixture.freeze.terms, &fixture.selected.seats,
-        ).unwrap().unwrap();
+        let plan = fixture
+            .proposed
+            .selected_plan(&fixture.state, fixture.selected.freeze, &fixture.freeze.terms, &fixture.selected.seats)
+            .unwrap()
+            .unwrap();
         let opening = fixture.proposed.clone();
         let handover = Handover {
-            epoch_number: 5, block: h(901), parent: h(900), source_round: fixture.parent.round(),
-            assignment: fixture.selected.freeze, plan, seats: fixture.selected.seats, opening,
+            epoch_number: 5,
+            block: h(901),
+            parent: h(900),
+            source_round: fixture.parent.round(),
+            assignment: fixture.selected.freeze,
+            plan,
+            seats: fixture.selected.seats,
+            opening,
         };
         let policy = &stage_capacity::ORIGINAL_WINDOW_POLICY;
         let mut statement = Statement {
-            genesis: h(1), policy: policy.id(), parent_authority: h(40), parent_assignment: fixture.parent.assignment,
-            role_round: fixture.parent.round(), freeze: fixture.selected.freeze, role_result: fixture.selected.marker(),
-            generation: 5, key_commitments: fixture.bindings.each_ref().map(|binding| binding.successor_key_commitment()),
+            genesis: h(1),
+            policy: policy.id(),
+            parent_authority: h(40),
+            parent_assignment: fixture.parent.assignment,
+            role_round: fixture.parent.round(),
+            freeze: fixture.selected.freeze,
+            role_result: fixture.selected.marker(),
+            generation: 5,
+            key_commitments: fixture.bindings.each_ref().map(|binding| binding.successor_key_commitment()),
             plan: split_contract::authorized_event_plan(handover.plan.commitments().unwrap().0, fixture.intent),
-            schedule: handover.opening.commitment(), deadline_exclusive_daa: 2649,
+            schedule: handover.opening.commitment(),
+            deadline_exclusive_daa: 2649,
         };
         let keys = [41, 42, 43, 44].map(|seed| ml_dsa_87::generate_key_pair([seed; 32]));
         let public = keys.each_ref().map(|key| key.verification_key.as_slice().try_into().unwrap());
         let votes: [Vec<u8>; 4] = std::array::from_fn(|index| {
             let mut vote = vec![index as u8];
-            vote.extend_from_slice(ml_dsa_87::sign(
-                &keys[index].signing_key, &statement.message(), authorization::DOMAIN, [0; 32],
-            ).unwrap().as_slice());
+            vote.extend_from_slice(
+                ml_dsa_87::sign(&keys[index].signing_key, &statement.message(), authorization::DOMAIN, [0; 32]).unwrap().as_slice(),
+            );
             vote
         });
-        let certificate = statement.packet_from_votes(
-            &handover.opening, &public, [Some(votes[0].as_slice()), None, Some(votes[2].as_slice()), Some(votes[3].as_slice())],
-        ).unwrap().unwrap();
+        let certificate = statement
+            .packet_from_votes(
+                &handover.opening,
+                &public,
+                [Some(votes[0].as_slice()), None, Some(votes[2].as_slice()), Some(votes[3].as_slice())],
+            )
+            .unwrap()
+            .unwrap();
         assert_eq!(statement.verify_packet(&handover.opening, &public, &certificate).unwrap(), [0, 2, 3]);
         let base = handover.plan.commitments().unwrap().0;
         statement.plan = base;
@@ -1090,9 +1202,9 @@ mod tests {
                 (start, end, policy.phases[purpose][phase])
             })
         });
-        let reservation: stage_capacity::Reservation = borsh::from_slice(&borsh::to_vec(&(
-            fixture.selected.freeze, policy.id(), accepted_blue, accepted_daa, windows,
-        )).unwrap()).unwrap();
+        let reservation: stage_capacity::Reservation =
+            borsh::from_slice(&borsh::to_vec(&(fixture.selected.freeze, policy.id(), accepted_blue, accepted_daa, windows)).unwrap())
+                .unwrap();
         reservation.check_event_plan(&handover.plan, fixture.freeze.terms.evidence_until_exclusive).unwrap();
         let route = fixture.state.kernel_route.as_mut().unwrap();
         for (index, public_key) in public.iter().enumerate() {
@@ -1112,8 +1224,10 @@ mod tests {
         let restored = roundtrip(&fixture.state);
         assert!(restored.tb1_event_service(handover.assignment).unwrap());
         assert_eq!(restored.tb1_unanimous_event_intent(handover.assignment).unwrap(), Some(fixture.intent));
-        assert_eq!(restored_terms(restored.kernel_route().unwrap(), handover.assignment).unwrap().amendment,
-            Some(fixture.proposed.commitment()));
+        assert_eq!(
+            restored_terms(restored.kernel_route().unwrap(), handover.assignment).unwrap().amendment,
+            Some(fixture.proposed.commitment())
+        );
 
         let mut bad_vote = restored.kernel_route().unwrap().clone();
         let mut corrupted = retained.clone();
@@ -1142,11 +1256,19 @@ mod tests {
         let mut plan = f.parent.plan.clone();
         plan.roster = CommonRecovery::roster(&f.parent.seats);
         let receipt = CommonRecoveryReceipt {
-            block: h(402), parent: h(401),
+            block: h(402),
+            parent: h(401),
             terms: CommonRecovery {
-                genesis: stage.genesis, ruleset: stage.recovery_ruleset, predecessor: h(403), generation: 1,
-                stable_anchor: h(404), valid_from_daa: 1, deadline_exclusive_daa: 2,
-                plan, terms: f.freeze.terms.clone(), seats: f.parent.seats,
+                genesis: stage.genesis,
+                ruleset: stage.recovery_ruleset,
+                predecessor: h(403),
+                generation: 1,
+                stable_anchor: h(404),
+                valid_from_daa: 1,
+                deadline_exclusive_daa: 2,
+                plan,
+                terms: f.freeze.terms.clone(),
+                seats: f.parent.seats,
             },
         };
         let first = receipt.terms.assignment();
@@ -1158,8 +1280,14 @@ mod tests {
         f.selected.freeze = f.freeze.id();
         let current = f.selected.freeze;
         let handover = Handover {
-            epoch_number: 2, block: h(910), parent: h(909), source_round: source, assignment: current,
-            plan: f.original.plan(&f.freeze.terms, &f.selected.seats).unwrap(), seats: f.selected.seats, opening: f.original.clone(),
+            epoch_number: 2,
+            block: h(910),
+            parent: h(909),
+            source_round: source,
+            assignment: current,
+            plan: f.original.plan(&f.freeze.terms, &f.selected.seats).unwrap(),
+            seats: f.selected.seats,
+            opening: f.original.clone(),
         };
         let route = f.state.kernel_route.as_mut().unwrap();
         route.aux.clear();
@@ -1173,7 +1301,8 @@ mod tests {
             let duty = CommonServiceDuty {
                 seats: f.selected.seats.map(|s| (s.operator, s.bond)),
                 service_until_exclusive: plan.rounds[2].deadline_exclusive_daa + 1,
-                evidence_until_exclusive: plan.rounds[2].deadline_exclusive_daa + 341, exposure_sompi: 1,
+                evidence_until_exclusive: plan.rounds[2].deadline_exclusive_daa + 341,
+                exposure_sompi: 1,
             };
             put(route, row_key(ASSIGNMENT, id), &duty);
             for binding in &f.bindings {
@@ -1195,8 +1324,16 @@ mod tests {
             });
             put(route, row_key(stage_capacity::RECORD, id), &(id, policy.id(), 500u64, 500u64, windows));
         }
-        let statement = Statement::from_predecessor(stage.genesis, policy.id(), &f.state, &handover.opening, first, 1,
-            receipt.terms.plan.rounds[2].deadline_exclusive_daa).unwrap();
+        let statement = Statement::from_predecessor(
+            stage.genesis,
+            policy.id(),
+            &f.state,
+            &handover.opening,
+            first,
+            1,
+            receipt.terms.plan.rounds[2].deadline_exclusive_daa,
+        )
+        .unwrap();
         let route = f.state.kernel_route.as_mut().unwrap();
         put(route, row_key(AUTHORITY, current), &statement.id());
         put(route, row_key(SUCCESSOR, authority), &[current, statement.id(), h(909)]);
@@ -1214,7 +1351,7 @@ mod tests {
 
     #[test]
     fn public_court_predecessor_is_anchored_once_and_replayed_in_both_directions() {
-        use crate::palw_state_v2::{apply_delta_v2, gc2_protocol_profile, revert_delta_v2, PalwDeltaEntryV2, PalwStateDeltaV2};
+        use crate::palw_state_v2::{PalwDeltaEntryV2, PalwStateDeltaV2, apply_delta_v2, gc2_protocol_profile, revert_delta_v2};
         let (_, mut stage) = crate::palw_gc2::public_court_activation_v1::fixture();
         let mut parent = court_recovered_parent(&stage);
         let a = stage.adoption_anchor;
@@ -1238,9 +1375,12 @@ mod tests {
         let first = restored.tb1_common_initial_recovery().unwrap().unwrap().terms.assignment();
         let current = restored.tb1_common_handover(restored.tb1_current_common_handover().unwrap().unwrap()).unwrap().unwrap();
         for key in [
-            COMMON_RECOVERY_KEY.to_vec(), row_key(INITIAL_SUCCESSOR_KEYS, first),
-            row_key(handover::authorization::AUTHORITY, first), row_key(handover::authorization::AUTHORITY, current.assignment),
-            common_keys_row(first, 1), common_keys_row(current.assignment, 2),
+            COMMON_RECOVERY_KEY.to_vec(),
+            row_key(INITIAL_SUCCESSOR_KEYS, first),
+            row_key(handover::authorization::AUTHORITY, first),
+            row_key(handover::authorization::AUTHORITY, current.assignment),
+            common_keys_row(first, 1),
+            common_keys_row(current.assignment, 2),
         ] {
             let mut lost = restored.clone();
             lost.kernel_route.as_mut().unwrap().aux.remove(&(TABLE, key.clone()));
@@ -1274,26 +1414,35 @@ mod tests {
 
     #[test]
     fn public_v2_adoption_checks_the_exact_parent_and_reopens_the_same_row() {
-        use crate::palw_state_v2::{apply_delta_v2, gc2_protocol_profile, revert_delta_v2, PalwDeltaEntryV2, PalwStateDeltaV2};
+        use crate::palw_state_v2::{PalwDeltaEntryV2, PalwStateDeltaV2, apply_delta_v2, gc2_protocol_profile, revert_delta_v2};
         let mut fixture = schedule_fixture();
         let (prior, mut activation) = crate::palw_gc2::public_activation::fixture_v2();
         let bootstrap = activation.manifest.bootstrap;
         fixture.state.last_point = Some(PalwBlockContextV2 {
-            block: bootstrap.block, daa_score: bootstrap.daa_score, blue_score: bootstrap.blue_score, subsidy: 0,
+            block: bootstrap.block,
+            daa_score: bootstrap.daa_score,
+            blue_score: bootstrap.blue_score,
+            subsidy: 0,
         });
         activation.rules.predecessor_generation = fixture.parent.epoch_number;
         activation.rules.predecessor_assignment = fixture.parent.assignment;
         activation.rules.first_assignment = fixture.selected.freeze;
         activation.adoption_v2.as_mut().unwrap().adoption_parent.palw_state = fixture.state.state_root();
         let profile = activation.adopt(&prior).unwrap();
-        let point = PalwBlockContextV2 { block: h(950), daa_score: activation.manifest.activation_daa,
-            blue_score: bootstrap.blue_score + 1, subsidy: 0 };
+        let point = PalwBlockContextV2 {
+            block: h(950),
+            daa_score: activation.manifest.activation_daa,
+            blue_score: bootstrap.blue_score + 1,
+            subsidy: 0,
+        };
         let params = state_params();
         let extras = crate::palw_state_v2::PalwTransitionExtrasV1::default();
         let mut builder = TransitionBuilder::new(&fixture.state, &params, false, false, false, false, &extras);
         let mut wrong = activation;
         wrong.adoption_v2.as_mut().unwrap().adoption_parent.palw_state = h(986);
-        assert!(gc2_protocol_profile::fold_capacity(&mut builder, &fixture.state, &point, Some(wrong.adopt(&prior).unwrap())).is_err());
+        assert!(
+            gc2_protocol_profile::fold_capacity(&mut builder, &fixture.state, &point, Some(wrong.adopt(&prior).unwrap())).is_err()
+        );
         assert!(builder.entries.is_empty());
         gc2_protocol_profile::fold_capacity(&mut builder, &fixture.state, &point, Some(profile)).unwrap();
         gc2_protocol_profile::fold(&mut builder, &point, profile).unwrap();
@@ -1310,14 +1459,13 @@ mod tests {
 
     #[test]
     fn public_key06_restore_binds_first_generation_and_authenticated_rules() {
-        use crate::palw_state_v2::{apply_delta_v2, gc2_protocol_profile, PalwDeltaEntryV2, PalwStateDeltaV2};
+        use crate::palw_state_v2::{PalwDeltaEntryV2, PalwStateDeltaV2, apply_delta_v2, gc2_protocol_profile};
         let mut fixture = schedule_fixture();
         let isolated_intent = fixture.intent;
         // Public adoption chooses its actual first selected cohort. It need not
         // be isolated generation five; an earlier historical cohort is retained.
         fixture.parent.epoch_number = 2;
-        put(fixture.state.kernel_route.as_mut().unwrap(),
-            row_key(handover::RECORD, fixture.parent.round()), &fixture.parent);
+        put(fixture.state.kernel_route.as_mut().unwrap(), row_key(handover::RECORD, fixture.parent.round()), &fixture.parent);
         let (prior, mut activation) = crate::palw_gc2::public_activation::fixture();
         activation.rules.predecessor_generation = fixture.parent.epoch_number;
         activation.rules.predecessor_assignment = fixture.parent.assignment;
@@ -1325,13 +1473,20 @@ mod tests {
         let profile = activation.adopt(&prior).unwrap();
         let bootstrap = activation.manifest.bootstrap;
         fixture.state.last_point = Some(PalwBlockContextV2 {
-            block: bootstrap.block, daa_score: bootstrap.daa_score, blue_score: bootstrap.blue_score, subsidy: 0,
+            block: bootstrap.block,
+            daa_score: bootstrap.daa_score,
+            blue_score: bootstrap.blue_score,
+            subsidy: 0,
         });
         assert!(fixture.state.tb1_successor_is_unsigned(fixture.selected.freeze).unwrap());
         activation.check_bootstrap_state(&fixture.state).unwrap();
 
-        let point = PalwBlockContextV2 { block: h(950), daa_score: activation.manifest.activation_daa,
-            blue_score: bootstrap.blue_score + 1, subsidy: 0 };
+        let point = PalwBlockContextV2 {
+            block: h(950),
+            daa_score: activation.manifest.activation_daa,
+            blue_score: bootstrap.blue_score + 1,
+            subsidy: 0,
+        };
         let params = state_params();
         let extras = crate::palw_state_v2::PalwTransitionExtrasV1::default();
         let mut builder = TransitionBuilder::new(&fixture.state, &params, false, false, false, false, &extras);
@@ -1341,18 +1496,28 @@ mod tests {
         fixture.state = apply_delta_v2(&fixture.state, &delta, &params).unwrap();
         fixture.state.check_gc2_protocol_profile(Some(profile)).unwrap();
         let terms = split_contract::terms_from_history(
-            &fixture.parent, h(40), &fixture.freeze, &fixture.selected, fixture.selected.freeze,
-            Some(&fixture.proposal), Some(activation),
-        ).unwrap();
+            &fixture.parent,
+            h(40),
+            &fixture.freeze,
+            &fixture.selected,
+            fixture.selected.freeze,
+            Some(&fixture.proposal),
+            Some(activation),
+        )
+        .unwrap();
         fixture.intent = split_contract::event_digest(&terms).unwrap();
         assert_ne!(fixture.intent, isolated_intent);
         enroll(&mut fixture, 4);
         assert!(!fixture.state.tb1_successor_is_unsigned(fixture.selected.freeze).unwrap());
         let restored = roundtrip(&fixture.state);
         assert_eq!(restored.tb1_unanimous_event_intent(fixture.selected.freeze).unwrap(), Some(fixture.intent));
-        assert!(fixture.proposed.selected_plan(
-            &restored, fixture.selected.freeze, &fixture.freeze.terms, &fixture.selected.seats,
-        ).unwrap().is_some());
+        assert!(
+            fixture
+                .proposed
+                .selected_plan(&restored, fixture.selected.freeze, &fixture.freeze.terms, &fixture.selected.seats,)
+                .unwrap()
+                .is_some()
+        );
 
         let route = restored.kernel_route().unwrap();
         let mut missing = route.clone();
@@ -1375,8 +1540,7 @@ mod tests {
 
     #[test]
     fn capacity_native_activation_requires_exact_unsigned_parent_and_reverts() {
-        use crate::palw_state_v2::{apply_delta_v2, revert_delta_v2, gc2_protocol_profile,
-            PalwDeltaEntryV2, PalwStateDeltaV2};
+        use crate::palw_state_v2::{PalwDeltaEntryV2, PalwStateDeltaV2, apply_delta_v2, gc2_protocol_profile, revert_delta_v2};
         let mut fixture = schedule_fixture();
         let (base, mut capacity) = crate::palw_gc2::capacity_v1::fixture();
         capacity.rules.first_assignment = fixture.selected.freeze;
@@ -1385,8 +1549,10 @@ mod tests {
         let row = gc2_protocol_profile::ProtocolProfileRow { version: 1, manifest: *base.manifest() };
         put(fixture.state.kernel_route.as_mut().unwrap(), gc2_protocol_profile::PROFILE_KEY.to_vec(), &row);
         fixture.state.last_point = Some(PalwBlockContextV2 {
-            block: capacity.adoption_anchor.block, daa_score: capacity.adoption_anchor.daa_score,
-            blue_score: capacity.adoption_anchor.blue_score, subsidy: 0,
+            block: capacity.adoption_anchor.block,
+            daa_score: capacity.adoption_anchor.daa_score,
+            blue_score: capacity.adoption_anchor.blue_score,
+            subsidy: 0,
         });
         capacity.adoption_anchor.palw_state = fixture.state.state_root();
         let profile = base.with_capacity(capacity).unwrap();
@@ -1395,11 +1561,20 @@ mod tests {
         fixture.state.check_gc2_protocol_profile(Some(profile)).unwrap();
         let params = state_params();
         let extras = crate::palw_state_v2::PalwTransitionExtrasV1::default();
-        let point = PalwBlockContextV2 { block: h(950), daa_score: capacity.activation_daa,
-            blue_score: capacity.adoption_anchor.blue_score + 1, subsidy: 0 };
+        let point = PalwBlockContextV2 {
+            block: h(950),
+            daa_score: capacity.activation_daa,
+            blue_score: capacity.adoption_anchor.blue_score + 1,
+            subsidy: 0,
+        };
         let mut builder = TransitionBuilder::new(&fixture.state, &params, false, false, false, false, &extras);
-        gc2_protocol_profile::fold_capacity(&mut builder, &fixture.state,
-            &PalwBlockContextV2 { daa_score: capacity.activation_daa - 1, ..point }, Some(profile)).unwrap();
+        gc2_protocol_profile::fold_capacity(
+            &mut builder,
+            &fixture.state,
+            &PalwBlockContextV2 { daa_score: capacity.activation_daa - 1, ..point },
+            Some(profile),
+        )
+        .unwrap();
         assert!(builder.entries.is_empty());
         assert_eq!(borsh::to_vec(builder.state.kernel_route().unwrap()).unwrap(), before);
         gc2_protocol_profile::fold_capacity(&mut builder, &fixture.state, &point, Some(profile)).unwrap();
@@ -1422,15 +1597,18 @@ mod tests {
         for change in 0..3 {
             let mut parent = fixture.state.clone();
             let at = parent.last_point.as_mut().unwrap();
-            match change { 0 => at.block = h(999), 1 => at.daa_score += 1, _ => at.blue_score += 1 }
+            match change {
+                0 => at.block = h(999),
+                1 => at.daa_score += 1,
+                _ => at.blue_score += 1,
+            }
             let mut builder = TransitionBuilder::new(&parent, &params, false, false, false, false, &extras);
             assert!(gc2_protocol_profile::fold_capacity(&mut builder, &parent, &point, Some(profile)).is_err());
             assert!(builder.entries.is_empty());
         }
         // Even a newly pinned root cannot move a successor whose first KEY
         // has already been accepted into another capacity/expiry agreement.
-        put(fixture.state.kernel_route.as_mut().unwrap(),
-            common_keys_row(fixture.selected.freeze, 0), &fixture.bindings[0]);
+        put(fixture.state.kernel_route.as_mut().unwrap(), common_keys_row(fixture.selected.freeze, 0), &fixture.bindings[0]);
         capacity.adoption_anchor.palw_state = fixture.state.state_root();
         assert!(capacity.check_adoption_parent(&fixture.state).is_err());
         let signed_profile = base.with_capacity(capacity).unwrap();
@@ -1449,8 +1627,10 @@ mod tests {
         let row = gc2_protocol_profile::ProtocolProfileRow { version: 1, manifest: *base.manifest() };
         put(fixture.state.kernel_route.as_mut().unwrap(), gc2_protocol_profile::PROFILE_KEY.to_vec(), &row);
         fixture.state.last_point = Some(PalwBlockContextV2 {
-            block: capacity.adoption_anchor.block, daa_score: capacity.adoption_anchor.daa_score,
-            blue_score: capacity.adoption_anchor.blue_score, subsidy: 0,
+            block: capacity.adoption_anchor.block,
+            daa_score: capacity.adoption_anchor.daa_score,
+            blue_score: capacity.adoption_anchor.blue_score,
+            subsidy: 0,
         });
         capacity.adoption_anchor.palw_state = fixture.state.state_root();
         (fixture, capacity)
@@ -1509,8 +1689,8 @@ mod tests {
                     // A retained booking, even before any owner key, is a
                     // barrier. The unsigned classifier does not grant it service.
                     let windows = [[(0u64, 1u64, stage_capacity::Resources([0; 6])); 9]; 3];
-                    let reservation: stage_capacity::Reservation = borsh::from_slice(
-                        &borsh::to_vec(&(assignment, h(901), 0u64, 0u64, windows)).unwrap()).unwrap();
+                    let reservation: stage_capacity::Reservation =
+                        borsh::from_slice(&borsh::to_vec(&(assignment, h(901), 0u64, 0u64, windows)).unwrap()).unwrap();
                     put(route, row_key(stage_capacity::RECORD, assignment), &reservation);
                 }
                 5 => put(route, common_keys_row(assignment, 0), &fixture.bindings[0]),
@@ -1519,8 +1699,10 @@ mod tests {
             capacity.adoption_anchor.palw_state = fixture.state.state_root();
             let context = review(&fixture.state, capacity.adoption_anchor.block, capacity.activation_daa, None).unwrap();
             assert_eq!(context["successorUnsigned"], false, "component {component}");
-            assert!(review(&fixture.state, capacity.adoption_anchor.block, capacity.activation_daa, Some(&capacity)).is_err(),
-                "component {component}");
+            assert!(
+                review(&fixture.state, capacity.adoption_anchor.block, capacity.activation_daa, Some(&capacity)).is_err(),
+                "component {component}"
+            );
         }
     }
 
@@ -1548,12 +1730,10 @@ mod tests {
         use crate::palw_gc2::capacity_v1::review_adoption_parent_v1 as review;
         let (mut fixture, mut capacity) = capacity_review_fixture();
         fixture.selected.freeze = h(998);
-        put(fixture.state.kernel_route.as_mut().unwrap(),
-            row_key(COMMON_ROLE_ASSIGNMENT, fixture.parent.round()), &fixture.selected);
+        put(fixture.state.kernel_route.as_mut().unwrap(), row_key(COMMON_ROLE_ASSIGNMENT, fixture.parent.round()), &fixture.selected);
         capacity.rules.first_assignment = fixture.selected.freeze;
         capacity.adoption_anchor.palw_state = fixture.state.state_root();
         assert!(review(&fixture.state, capacity.adoption_anchor.block, capacity.activation_daa, None).is_err());
         assert!(review(&fixture.state, capacity.adoption_anchor.block, capacity.activation_daa, Some(&capacity)).is_err());
     }
-
 }

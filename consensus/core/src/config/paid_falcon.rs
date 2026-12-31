@@ -56,20 +56,14 @@ impl Trial {
 impl Params {
     /// Only the isolated, fresh-genesis setup can use this path. A live
     /// T12 migration requires its own checked descriptor and receipt.
-    pub fn check_paid_falcon_restore(
-        &self,
-        state: &crate::palw_state_v2::PalwChainStateV2,
-    ) -> Result<(), &'static str> {
+    pub fn check_paid_falcon_restore(&self, state: &crate::palw_state_v2::PalwChainStateV2) -> Result<(), &'static str> {
         let Some(profile) = self.evm_pq_launch.filter(|p| p.falcon.is_some()) else { return Ok(()) };
         if !self.is_paid_devnet() || self.is_palw_testnet12_genesis() || self.t12_pq_rules.is_some() {
             return Err("expected a fresh paid Falcon genesis");
         }
         let Some(route) = state.kernel_route_state_v1() else { return Ok(()) };
         let point = state.last_point().ok_or("missing paid Falcon restore point")?;
-        let domain = crate::palw_attempt_v2::palw_network_domain_v2_for(
-            self.net.to_string().as_bytes(),
-            Some(self.genesis.hash),
-        );
+        let domain = crate::palw_attempt_v2::palw_network_domain_v2_for(self.net.to_string().as_bytes(), Some(self.genesis.hash));
         if route.header.policy.network_domain != domain.as_bytes()
             || route.pq_t12_receipt().map_err(|_| "invalid paid Falcon receipt")?.is_some()
         {

@@ -539,9 +539,7 @@ async fn walk(
                  paying anything"
             )));
         }
-        flow.ui.say(&paint::dim(
-            "  misaka model add <model>   runs legacy class registration and lane certification",
-        ));
+        flow.ui.say(&paint::dim("  misaka model add <model>   runs legacy class registration and lane certification"));
         flow.ui.say(&paint::dim("  misaka model add --manifest <file>   a model this catalog does not carry — no new build needed"));
         return Ok(());
     }
@@ -699,10 +697,7 @@ async fn walk(
     let stage = crate::operator::market::class_stage(&row.status, row.share_permille);
     match stage {
         crate::operator::market::ClassStage::Registered { activation_daa, .. } => {
-            return Err(Halt::Waiting(
-                format!("legacy class transition at DAA {}", status::group(activation_daa)),
-                exit::NOT_READY,
-            ));
+            return Err(Halt::Waiting(format!("legacy class transition at DAA {}", status::group(activation_daa)), exit::NOT_READY));
         }
         crate::operator::market::ClassStage::Frozen { since_daa } => {
             return Err(Halt::Blocked(

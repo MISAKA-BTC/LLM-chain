@@ -6,9 +6,9 @@ use kaspa_hashes::blake2b_512_keyed;
 use misaka_pq_auth::account::AccountPolicy;
 use std::io::{Error, ErrorKind, Result};
 
-pub mod wallet;
-pub mod native;
 pub(crate) mod falcon;
+pub mod native;
+pub mod wallet;
 pub use misaka_pq_auth::evm::falcon512::Schedule as FalconSchedule;
 
 pub use misaka_pq_auth::evm::{SpendContext, claimed_binding};
@@ -97,7 +97,9 @@ const FREEZE_MAGIC: &[u8; 8] = b"LMCFRZ01";
 
 /// Accepted-order native lifecycle carriers recognized by the launch profile.
 pub fn is_authority_carrier(payload: &[u8]) -> bool {
-    payload.starts_with(misaka_pq_auth::evm::falcon512::BIND) || payload.starts_with(FREEZE_MAGIC) || payload.starts_with(misaka_pq_auth::account::COMMAND_MAGIC)
+    payload.starts_with(misaka_pq_auth::evm::falcon512::BIND)
+        || payload.starts_with(FREEZE_MAGIC)
+        || payload.starts_with(misaka_pq_auth::account::COMMAND_MAGIC)
 }
 
 /// Locate a structurally complete enrollment for batched vacancy lookups. The
@@ -146,13 +148,25 @@ pub fn internal_address(network: Hash64, owner: Hash64) -> [u8; 20] {
 /// The launch EVM uses Shanghai. Its nine standard precompiles, the MISAKA
 /// protocol handlers and model facade namespace are never user accounts.
 pub fn protocol_address(bytes: [u8; 20]) -> bool {
-    use crate::evm::{EvmAddress, MISAKA_MLDSA_VERIFY_PRECOMPILE, MISAKA_WITHDRAW_PRECOMPILE,
-        model_market::{MISAKA_MODEL_REGISTRY_PRECOMPILE, MISAKA_MODEL_AMM_PRECOMPILE,
-            MISAKA_MODEL_POSITION_PRECOMPILE, MISAKA_MODEL_WRITER, is_facade_shaped}};
+    use crate::evm::{
+        EvmAddress, MISAKA_MLDSA_VERIFY_PRECOMPILE, MISAKA_WITHDRAW_PRECOMPILE,
+        model_market::{
+            MISAKA_MODEL_AMM_PRECOMPILE, MISAKA_MODEL_POSITION_PRECOMPILE, MISAKA_MODEL_REGISTRY_PRECOMPILE, MISAKA_MODEL_WRITER,
+            is_facade_shaped,
+        },
+    };
     let address = EvmAddress::from_bytes(bytes);
-    bytes[..19] == [0; 19] && bytes[19] <= 9 || is_facade_shaped(&address)
-        || [MISAKA_WITHDRAW_PRECOMPILE, MISAKA_MLDSA_VERIFY_PRECOMPILE, MISAKA_MODEL_REGISTRY_PRECOMPILE,
-            MISAKA_MODEL_AMM_PRECOMPILE, MISAKA_MODEL_POSITION_PRECOMPILE, MISAKA_MODEL_WRITER].contains(&address)
+    bytes[..19] == [0; 19] && bytes[19] <= 9
+        || is_facade_shaped(&address)
+        || [
+            MISAKA_WITHDRAW_PRECOMPILE,
+            MISAKA_MLDSA_VERIFY_PRECOMPILE,
+            MISAKA_MODEL_REGISTRY_PRECOMPILE,
+            MISAKA_MODEL_AMM_PRECOMPILE,
+            MISAKA_MODEL_POSITION_PRECOMPILE,
+            MISAKA_MODEL_WRITER,
+        ]
+        .contains(&address)
 }
 
 fn key(address: [u8; 20]) -> Vec<u8> {
@@ -192,8 +206,10 @@ pub(crate) type Adoption = (Hash64, Hash64, u64, Hash64, Hash64, Hash64);
 
 fn adoption(network: Hash64, bytes: &[u8]) -> Result<Adoption> {
     let row: Adoption = borsh::from_slice(bytes)?;
-    if row.0 != network || [row.0, row.1, row.3, row.4, row.5].contains(&Hash64::default())
-        || row.3 == row.5 || matches!(row.2, 0 | u64::MAX)
+    if row.0 != network
+        || [row.0, row.1, row.3, row.4, row.5].contains(&Hash64::default())
+        || row.3 == row.5
+        || matches!(row.2, 0 | u64::MAX)
     {
         return Err(invalid("malformed T12 PQ adoption"));
     }
@@ -217,13 +233,25 @@ pub(crate) fn check_adoption(
         PalwDeltaEntryV2::LastPoint { old, new } => Some((old.as_ref(), new.as_ref())),
         _ => None,
     });
-    let (Some((Some(prev), Some(next))), Some(route), Some(raw)) =
-        (points.next(), parent.kernel_route_state_v1(), new.as_deref()) else { return Err(bad) };
-    let Ok((_, _, at, block, root, child)) = adoption(Hash64::from_bytes(route.header.policy.network_domain), raw) else { return Err(bad) };
-    if rows.next().is_some() || old.is_some() || points.next().is_some()
-        || Some(prev) != parent.last_point() || *next != delta.point || prev.block != block
-        || next.block != child || prev.daa_score >= at || next.daa_score < at || next.daa_score == u64::MAX
-        || next.blue_score <= prev.blue_score || parent.state_root() != root
+    let (Some((Some(prev), Some(next))), Some(route), Some(raw)) = (points.next(), parent.kernel_route_state_v1(), new.as_deref())
+    else {
+        return Err(bad);
+    };
+    let Ok((_, _, at, block, root, child)) = adoption(Hash64::from_bytes(route.header.policy.network_domain), raw) else {
+        return Err(bad);
+    };
+    if rows.next().is_some()
+        || old.is_some()
+        || points.next().is_some()
+        || Some(prev) != parent.last_point()
+        || *next != delta.point
+        || prev.block != block
+        || next.block != child
+        || prev.daa_score >= at
+        || next.daa_score < at
+        || next.daa_score == u64::MAX
+        || next.blue_score <= prev.blue_score
+        || parent.state_root() != root
     {
         return Err(bad);
     }
@@ -233,7 +261,7 @@ pub(crate) fn check_adoption(
 /// Validate a journal's forward transition, including while reverting it.
 pub(crate) fn check_delta(network: Hash64, table: u8, key: &[u8], old: Option<&[u8]>, new: Option<&[u8]>) -> Result<()> {
     if table == TABLE && key.starts_with(falcon::PREFIX) {
-        return falcon::check_delta(network,key,old,new);
+        return falcon::check_delta(network, key, old, new);
     }
     if table == TABLE && key == T12_RECEIPT {
         if old.is_some() {
@@ -274,8 +302,10 @@ impl PalwKernelRouteStateV1 {
     }
 
     pub(crate) fn pq_t12_adoption(&self) -> Result<Option<Adoption>> {
-        self.aux.get(&(TABLE, T12_RECEIPT.to_vec()))
-            .map(|raw| adoption(Hash64::from_bytes(self.header.policy.network_domain), raw)).transpose()
+        self.aux
+            .get(&(TABLE, T12_RECEIPT.to_vec()))
+            .map(|raw| adoption(Hash64::from_bytes(self.header.policy.network_domain), raw))
+            .transpose()
     }
 
     pub fn pq_normal_active(&self, daa: u64) -> Result<bool> {
@@ -286,7 +316,11 @@ impl PalwKernelRouteStateV1 {
     }
 
     pub(crate) fn pq_authority_change(
-        &self, profile: &LaunchRules, parent: Hash64, daa: u64, payload: &[u8],
+        &self,
+        profile: &LaunchRules,
+        parent: Hash64,
+        daa: u64,
+        payload: &[u8],
         vacant: impl FnOnce([u8; 20]) -> Result<bool>,
     ) -> Result<PalwDeltaEntryV2> {
         if daa < profile.activation_daa {
@@ -295,7 +329,9 @@ impl PalwKernelRouteStateV1 {
         if payload.starts_with(FREEZE_MAGIC) {
             return self.pq_freeze_certificate(profile, parent, daa, payload);
         }
-        if let Some(schedule) = profile.falcon && payload.starts_with(misaka_pq_auth::evm::falcon512::BIND) {
+        if let Some(schedule) = profile.falcon
+            && payload.starts_with(misaka_pq_auth::evm::falcon512::BIND)
+        {
             return self.register_falcon(schedule, daa, payload);
         }
         self.pq_account_command(daa, payload, |address| {
@@ -308,10 +344,9 @@ impl PalwKernelRouteStateV1 {
 
     /// Compact certificate carried by an accepted lifecycle transaction.
     /// Signatures have their FIPS 205 size; no wire length is used to allocate.
-    pub fn pq_freeze_certificate(
-        &self, profile: &LaunchRules, parent: Hash64, daa: u64, payload: &[u8],
-    ) -> Result<PalwDeltaEntryV2> {
-        let (boundary, signatures) = payload.strip_prefix(FREEZE_MAGIC)
+    pub fn pq_freeze_certificate(&self, profile: &LaunchRules, parent: Hash64, daa: u64, payload: &[u8]) -> Result<PalwDeltaEntryV2> {
+        let (boundary, signatures) = payload
+            .strip_prefix(FREEZE_MAGIC)
             .and_then(|bytes| bytes.split_first_chunk::<8>())
             .ok_or_else(|| invalid("missing PQ freeze boundary"))?;
         let rows = signatures.chunks_exact(1 + 29_792);
@@ -492,8 +527,11 @@ impl PalwKernelRouteStateV1 {
         let network = Hash64::from_bytes(self.header.policy.network_domain);
         let address = internal_address(network, owner);
         let key = key(address);
-        if protocol_address(address) || address == crate::evm::WMISAKA_ADDRESS.as_bytes()
-            || self.aux.contains_key(&(TABLE, key.clone())) || !vacant(address)? {
+        if protocol_address(address)
+            || address == crate::evm::WMISAKA_ADDRESS.as_bytes()
+            || self.aux.contains_key(&(TABLE, key.clone()))
+            || !vacant(address)?
+        {
             return Err(invalid("PQ internal address already occupied or reserved"));
         }
         let policy = AccountPolicy::enroll(network, owner, None, keys, signatures, require_both)
@@ -580,7 +618,8 @@ mod tests {
         let commitment = Hash64::from_u64_word(2);
         let key = [PREFIX, &internal_address(commitment, owner)].concat();
         let mut account = borsh::to_vec(&Record { owner, generation: 1, commitment, require_both: true }).unwrap();
-        let freeze = borsh::to_vec(&FreezeRecord { roster_generation: 1, signed_parent: owner, boundary: 42, decision: commitment }).unwrap();
+        let freeze =
+            borsh::to_vec(&FreezeRecord { roster_generation: 1, signed_parent: owner, boundary: 42, decision: commitment }).unwrap();
         let raw = borsh::to_vec(&(owner, commitment, 42u64, owner, commitment, commitment)).unwrap();
         assert!(check_delta(owner, TABLE, T12_RECEIPT, None, Some(&raw)).is_ok());
         assert!(check_delta(commitment, TABLE, T12_RECEIPT, None, Some(&raw)).is_err());
@@ -626,8 +665,12 @@ mod tests {
         let account = AccountPolicy { owner, generation: 0, key_commitment: h(3), require_both_for_spend: false };
         let schedule = FalconSchedule { genesis: h(1), generation: 7, suite: 42, register_from: 12, spend_from: 15 };
         let profile = LaunchRules {
-            falcon: Some(schedule), activation_daa: 10, slh_verify_gas: 100.try_into().unwrap(),
-            contracts: &[], legacy_reserved: &[], recovery_generation: 5,
+            falcon: Some(schedule),
+            activation_daa: 10,
+            slh_verify_gas: 100.try_into().unwrap(),
+            contracts: &[],
+            legacy_reserved: &[],
+            recovery_generation: 5,
             recovery_roster: &[[1; 64], [2; 64], [3; 64], [4; 64]],
         };
         profile.validate_pins().unwrap();
@@ -648,10 +691,15 @@ mod tests {
         assert!(restored.check_first_falcon_registry(&profile, 15).is_ok());
         assert_eq!(restored.evm_binding(owner, address, Some(schedule)).unwrap(), Some((rotated, None)));
         let authority = misaka_pq_auth::freeze::FreezeContext {
-            network, parent: h(9), generation: profile.recovery_generation, recovery_keys: profile.recovery_roster,
+            network,
+            parent: h(9),
+            generation: profile.recovery_generation,
+            recovery_keys: profile.recovery_roster,
         };
         let mut record = FreezeRecord {
-            roster_generation: authority.generation, signed_parent: authority.parent, boundary: 20,
+            roster_generation: authority.generation,
+            signed_parent: authority.parent,
+            boundary: 20,
             decision: authority.message(20).unwrap(),
         };
         restored.aux.insert((TABLE, FREEZE.to_vec()), borsh::to_vec(&record).unwrap());

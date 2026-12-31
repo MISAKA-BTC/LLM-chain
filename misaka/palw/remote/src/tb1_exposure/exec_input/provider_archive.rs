@@ -54,77 +54,51 @@ impl ProviderArchiveV1 {
         claim: Hash64,
         work: &HistoryWork,
     ) -> io::Result<Self> {
-        super::payload_retirement::require_available(directory,claim)?;
+        super::payload_retirement::require_available(directory, claim)?;
         let mut manifest = Self {
             genesis,
             close,
             slot,
             claim,
             original_block: work.original_block,
-            journal: ArchiveFile {
-                bytes: 0,
-                digest: Hash64::default(),
-            },
+            journal: ArchiveFile { bytes: 0, digest: Hash64::default() },
             tiles: None,
         };
         let (journal_limit, tiles_limit) = Self::bounds(work)?;
-        manifest.journal =
-            exchange::local_file(directory, format!("original-{claim}.jsonl"), journal_limit)?;
+        manifest.journal = exchange::local_file(directory, format!("original-{claim}.jsonl"), journal_limit)?;
         if work.local_cache_until.is_some() {
-            manifest.tiles = Some(exchange::local_file(
-                directory,
-                format!("original-{claim}.tiles"),
-                tiles_limit,
-            )?);
+            manifest.tiles = Some(exchange::local_file(directory, format!("original-{claim}.tiles"), tiles_limit)?);
         }
         manifest.check_sizes(work)?;
         Ok(manifest)
     }
 
     pub fn commitment(&self) -> Hash64 {
-        let mut digest = blake2b_simd::Params::new()
-            .hash_length(64)
-            .key(b"MISAKA/PALW/QF1/PANEL-ARCHIVE/V1")
-            .to_state();
+        let mut digest = blake2b_simd::Params::new().hash_length(64).key(b"MISAKA/PALW/QF1/PANEL-ARCHIVE/V1").to_state();
         for id in [self.genesis, self.close, self.claim, self.original_block] {
             digest.update(id.as_byte_slice());
         }
         digest.update(&self.slot.to_le_bytes());
-        for file in std::iter::once(Some(&self.journal)).chain(std::iter::once(self.tiles.as_ref()))
-        {
+        for file in std::iter::once(Some(&self.journal)).chain(std::iter::once(self.tiles.as_ref())) {
             digest.update(&[u8::from(file.is_some())]);
             if let Some(file) = file {
                 digest.update(&file.bytes.to_le_bytes());
                 digest.update(file.digest.as_byte_slice());
             }
         }
-        Hash64::from_bytes(
-            digest
-                .finalize()
-                .as_bytes()
-                .try_into()
-                .expect("64-byte archive digest"),
-        )
+        Hash64::from_bytes(digest.finalize().as_bytes().try_into().expect("64-byte archive digest"))
     }
 
     /// Check disk bounds before allocating any storage.
     pub fn check_sizes(&self, work: &HistoryWork) -> io::Result<()> {
-        if self.original_block != work.original_block
-            || self.tiles.is_some() != work.local_cache_until.is_some()
-        {
-            return Err(invalid(
-                "archive differs from selected Original retention terms",
-            ));
+        if self.original_block != work.original_block || self.tiles.is_some() != work.local_cache_until.is_some() {
+            return Err(invalid("archive differs from selected Original retention terms"));
         }
         let (journal_limit, tile_limit) = Self::bounds(work)?;
         if self.journal.bytes == 0 || self.journal.bytes > journal_limit {
             return Err(invalid("archive journal exceeds its selected size bound"));
         }
-        if self
-            .tiles
-            .as_ref()
-            .is_some_and(|file| file.bytes == 0 || file.bytes > tile_limit)
-        {
+        if self.tiles.as_ref().is_some_and(|file| file.bytes == 0 || file.bytes > tile_limit) {
             return Err(invalid("archive tiles exceed their selected size bound"));
         }
         Ok(())
@@ -132,9 +106,7 @@ impl ProviderArchiveV1 {
 
     fn bounds(work: &HistoryWork) -> io::Result<(u64, u64)> {
         let [inputs, answers, _, trace] = work.counts;
-        let positions = trace
-            .checked_sub(1)
-            .ok_or_else(|| invalid("missing trace positions"))?;
+        let positions = trace.checked_sub(1).ok_or_else(|| invalid("missing trace positions"))?;
         let header_bytes = inputs.checked_mul(11).and_then(|n| n.checked_add(4096));
         let end_bytes = answers.checked_mul(11).and_then(|n| n.checked_add(4096));
         let row_bytes = 4096 + 8 * u64::from(work.decoder.spec.width);
@@ -154,39 +126,21 @@ impl ProviderArchiveV1 {
     /// Original and EXEC bodies, and additionally binds genesis, close and slot.
     /// The files must be in a private, completed and immutable provider directory.
     pub fn validate(&self, directory: &Path, chain: Hash64, work: &HistoryWork) -> io::Result<()> {
-        super::payload_retirement::require_available(directory,self.claim)?;
+        super::payload_retirement::require_available(directory, self.claim)?;
         self.check_sizes(work)?;
         let (max_journal, max_tiles) = Self::bounds(work)?;
         let positions = work.counts[3] - 1;
         let row_bytes = 4096 + 8 * u64::from(work.decoder.spec.width);
-        verify_file(
-            directory,
-            format!("original-{}.jsonl", self.claim),
-            &self.journal,
-            max_journal,
-        )?;
+        verify_file(directory, format!("original-{}.jsonl", self.claim), &self.journal, max_journal)?;
         let (journal, mut rows): (Header, _) = header(directory, self.claim, work)?;
-        if journal.chain != Some(chain)
-            || journal.close != Some(self.close)
-            || journal.slot != Some(self.slot)
-        {
+        if journal.chain != Some(chain) || journal.close != Some(self.close) || journal.slot != Some(self.slot) {
             return Err(invalid("journal differs from selected registration"));
         }
         // Opening one leaf in each stream scans its entire input. Verify each
         // resulting Merkle path under the four selected Original roots.
-        for tree in [
-            TreeKind::Input,
-            TreeKind::Answer,
-            TreeKind::Readout,
-            TreeKind::Trace,
-        ] {
-            let query = PublicOpening {
-                tree,
-                index: 0,
-                tile: None,
-            };
-            let payload =
-                super::opening(directory, self.claim, work, query, None)?;
+        for tree in [TreeKind::Input, TreeKind::Answer, TreeKind::Readout, TreeKind::Trace] {
+            let query = PublicOpening { tree, index: 0, tile: None };
+            let payload = super::opening(directory, self.claim, work, query, None)?;
             authenticate_direct_opening(work, query, None, &payload)
                 .ok_or_else(|| invalid("archive differs from an Original commitment"))?;
         }
@@ -207,25 +161,12 @@ impl ProviderArchiveV1 {
                 {
                     return Err(invalid("invalid archive position or tile offset"));
                 }
-                let frontier = read_position_tiles(
-                    &mut source,
-                    record.tiles,
-                    &mut operand,
-                    &mut offset,
-                    |bytes| tile_leaf.hash(bytes),
-                )?;
-                if frontier.root().map(|root| {
-                    position_root(
-                        &work.descriptor.as_bytes(),
-                        record.position,
-                        record.tiles,
-                        root,
-                    )
-                }) != Some(record.root)
+                let frontier =
+                    read_position_tiles(&mut source, record.tiles, &mut operand, &mut offset, |bytes| tile_leaf.hash(bytes))?;
+                if frontier.root().map(|root| position_root(&work.descriptor.as_bytes(), record.position, record.tiles, root))
+                    != Some(record.root)
                 {
-                    return Err(invalid(
-                        "archive tiles differ from the selected Trace position",
-                    ));
+                    return Err(invalid("archive tiles differ from the selected Trace position"));
                 }
             }
             finish_archive(source, file, offset)?;
@@ -293,11 +234,7 @@ impl<R: Read> Read for DigestReader<R> {
     }
 }
 
-fn finish_archive<R: Read>(
-    mut source: BufReader<DigestReader<R>>,
-    expected: &ArchiveFile,
-    consumed: u64,
-) -> io::Result<()> {
+fn finish_archive<R: Read>(mut source: BufReader<DigestReader<R>>, expected: &ArchiveFile, consumed: u64) -> io::Result<()> {
     // Check the parser position and buffered EOF separately. Read-ahead
     // may already have hashed a suffix the parser never consumed.
     if consumed != expected.bytes || source.read(&mut [0u8; 1])? != 0 {
@@ -309,12 +246,7 @@ fn finish_archive<R: Read>(
     Ok(())
 }
 
-fn verify_file(
-    directory: &Path,
-    name: String,
-    expected: &ArchiveFile,
-    maximum: u64,
-) -> io::Result<()> {
+fn verify_file(directory: &Path, name: String, expected: &ArchiveFile, maximum: u64) -> io::Result<()> {
     let mut source = archive_reader(directory, name, expected, maximum)?;
     let n = io::copy(&mut source, &mut io::sink())?;
     finish_archive(source, expected, n)
@@ -334,10 +266,13 @@ fn archive_reader(
     if !meta.is_file() || meta.len() != expected.bytes {
         return Err(invalid("archive file length does not match manifest"));
     }
-    Ok(BufReader::with_capacity(128 * 1024, DigestReader {
-        inner: file.take(expected.bytes.saturating_add(1)),
-        digest: blake2b_simd::Params::new().hash_length(64).to_state(),
-    }))
+    Ok(BufReader::with_capacity(
+        128 * 1024,
+        DigestReader {
+            inner: file.take(expected.bytes.saturating_add(1)),
+            digest: blake2b_simd::Params::new().hash_length(64).to_state(),
+        },
+    ))
 }
 
 struct DigestWriter<'a>(&'a mut blake2b_simd::State);
@@ -358,15 +293,10 @@ mod tests {
     #[test]
     fn buffered_digest_rejects_unparsed_suffix_and_growth() {
         let bytes = b"abc";
-        let file = ArchiveFile {
-            bytes: 3,
-            digest: Hash64::from_bytes(blake2b_simd::blake2b(bytes).as_bytes().try_into().unwrap()),
-        };
+        let file = ArchiveFile { bytes: 3, digest: Hash64::from_bytes(blake2b_simd::blake2b(bytes).as_bytes().try_into().unwrap()) };
         let verify = |input: &[u8], count: usize| {
-            let mut reader = BufReader::new(DigestReader {
-                inner: input,
-                digest: blake2b_simd::Params::new().hash_length(64).to_state(),
-            });
+            let mut reader =
+                BufReader::new(DigestReader { inner: input, digest: blake2b_simd::Params::new().hash_length(64).to_state() });
             reader.read_exact(&mut [0; 3][..count])?;
             finish_archive(reader, &file, count as u64)
         };
@@ -379,10 +309,7 @@ mod tests {
 
     #[test]
     fn content_commitment_binds_original_slot_and_both_files() {
-        let file = ArchiveFile {
-            bytes: 3,
-            digest: Hash64::from_u64_word(1),
-        };
+        let file = ArchiveFile { bytes: 3, digest: Hash64::from_u64_word(1) };
         let original = ProviderArchiveV1 {
             genesis: Hash64::from_u64_word(2),
             close: Hash64::from_u64_word(3),
@@ -415,9 +342,7 @@ mod tests {
             bytes: bytes.len() as u64,
             digest: Hash64::from_bytes(blake2b_simd::blake2b(bytes).as_bytes().try_into().unwrap()),
         };
-        let verify = |file: &str, expected: &ArchiveFile, cap| {
-            verify_file(root.path(), file.into(), expected, cap)
-        };
+        let verify = |file: &str, expected: &ArchiveFile, cap| verify_file(root.path(), file.into(), expected, cap);
         assert!(verify("material", &expected, expected.bytes).is_ok());
         assert!(verify("material", &expected, expected.bytes - 1).is_err());
         std::os::unix::fs::symlink(root.path().join("material"), root.path().join("link")).unwrap();

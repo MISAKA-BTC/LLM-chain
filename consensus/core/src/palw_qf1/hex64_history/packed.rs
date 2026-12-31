@@ -17,9 +17,16 @@ fn headers(counts: &[u64; 4], roots: &[Hash64; 4]) -> Vec<u8> {
     result
 }
 
-fn encode_tail<'a>(wire: &mut Vec<u8>, words: &mut BTreeMap<&'a [u8; CHUNK], u16>, tail: &'a [u8], tile: bool) -> Result<bool, String> {
+fn encode_tail<'a>(
+    wire: &mut Vec<u8>,
+    words: &mut BTreeMap<&'a [u8; CHUNK], u16>,
+    tail: &'a [u8],
+    tile: bool,
+) -> Result<bool, String> {
     let len = u16::try_from(tail.len()).map_err(|_| "oversized direct opening")?;
-    if len >= TILE { return Err("oversized packed operand".into()); }
+    if len >= TILE {
+        return Err("oversized packed operand".into());
+    }
     wire.extend((if tile { len | TILE } else { len }).to_le_bytes());
     let (prefix, chunks) = tail.split_at(tail.len() % CHUNK);
     wire.extend(prefix);
@@ -29,30 +36,44 @@ fn encode_tail<'a>(wire: &mut Vec<u8>, words: &mut BTreeMap<&'a [u8; CHUNK], u16
         match words.entry(chunk) {
             Entry::Occupied(entry) => wire.extend(entry.get().to_le_bytes()),
             Entry::Vacant(entry) => {
-                if next >= usize::from(LITERAL) { return Ok(false); }
+                if next >= usize::from(LITERAL) {
+                    return Ok(false);
+                }
                 entry.insert(next as u16);
                 wire.extend(LITERAL.to_le_bytes());
                 wire.extend(chunk);
             }
         }
-        if wire.len() > MAX_FILING_BYTES { return Ok(false); }
+        if wire.len() > MAX_FILING_BYTES {
+            return Ok(false);
+        }
     }
     Ok(wire.len() <= MAX_FILING_BYTES)
 }
 
-pub(crate) fn pack(work: &crate::palw_tb1::qf1_terminal_carrier::HistoryWork, program: &[u8], mut wire: &[u8])
-    -> Result<Option<Vec<u8>>, String> {
+pub(crate) fn pack(
+    work: &crate::palw_tb1::qf1_terminal_carrier::HistoryWork,
+    program: &[u8],
+    mut wire: &[u8],
+) -> Result<Option<Vec<u8>>, String> {
     let original_len = wire.len();
-    if original_len > MAX_LOCAL_FILING_BYTES || take(&mut wire, 8)? != b"PALWHCW1" { return Err("invalid local witness".into()); }
+    if original_len > MAX_LOCAL_FILING_BYTES || take(&mut wire, 8)? != b"PALWHCW1" {
+        return Err("invalid local witness".into());
+    }
     let mut out = TAG.to_vec();
     out.extend(take(&mut wire, 12)?);
     let mut params = read_field(&mut wire)?;
-    if params.len() > MAX_COURT_BYTES || take(&mut params, 8)? != b"PALWHIS1"
+    if params.len() > MAX_COURT_BYTES
+        || take(&mut params, 8)? != b"PALWHIS1"
         || read_field(&mut params)? != work.decoder.spec.encode().as_slice()
-        || read_field(&mut params)? != work.frame.as_slice() || read_field(&mut params)? != program {
+        || read_field(&mut params)? != work.frame.as_slice()
+        || read_field(&mut params)? != program
+    {
         return Err("direct witness differs from certified program".into());
     }
-    if params.len() + out.len() + 4 > MAX_FILING_BYTES { return Ok(None); }
+    if params.len() + out.len() + 4 > MAX_FILING_BYTES {
+        return Ok(None);
+    }
     out.extend((params.len() as u32).to_le_bytes());
     out.extend(params);
     let head = headers(&work.counts, &work.roots);
@@ -67,7 +88,9 @@ pub(crate) fn pack(work: &crate::palw_tb1::qf1_terminal_carrier::HistoryWork, pr
         let tile_body = field.strip_prefix(b"PALWTOP1");
         let body = tile_body.unwrap_or(field);
         let tail = body.strip_prefix(head.as_slice()).ok_or("direct opening differs from Original")?;
-        if !encode_tail(&mut out, &mut words, tail, tile_body.is_some())? { return Ok(None); }
+        if !encode_tail(&mut out, &mut words, tail, tile_body.is_some())? {
+            return Ok(None);
+        }
     }
     Ok((out.len() < original_len).then_some(out))
 }
@@ -81,7 +104,9 @@ struct Words<'a> {
 impl<'a> Words<'a> {
     fn read_tail(&mut self, wire: &mut &'a [u8], prefix: &[u8], head: &[u8]) -> Result<Vec<u8>, String> {
         let encoded = u16::from_le_bytes(take(wire, 2)?.try_into().expect("two bytes"));
-        if (encoded & TILE != 0) != !prefix.is_empty() { return Err("unexpected packed operand kind".into()); }
+        if (encoded & TILE != 0) != !prefix.is_empty() {
+            return Err("unexpected packed operand kind".into());
+        }
         let len = usize::from(encoded & !TILE);
         if prefix.len() + head.len() + len > crate::palw_qf1::hex64_tiles::MAX_TICKET_TILE_BYTES {
             return Err("oversized packed operand".into());
@@ -94,10 +119,14 @@ impl<'a> Words<'a> {
             let id = u16::from_le_bytes(take(wire, 2)?.try_into().expect("two bytes"));
             let value = if id == LITERAL {
                 let value: &[u8; CHUNK] = take(wire, CHUNK)?.try_into().expect("one complete word");
-                if !self.seen.insert(value) { return Err("duplicate packed literal".into()); }
+                if !self.seen.insert(value) {
+                    return Err("duplicate packed literal".into());
+                }
                 self.values.push(value);
                 value
-            } else { *self.values.get(usize::from(id)).ok_or("unknown packed word")? };
+            } else {
+                *self.values.get(usize::from(id)).ok_or("unknown packed word")?
+            };
             result.extend(value);
         }
         Ok(result)
@@ -105,16 +134,26 @@ impl<'a> Words<'a> {
 }
 
 pub(super) fn judge(
-    spec: &[u8; 64], attempt: &[u8; 32], ticket: &[u8; 32],
+    spec: &[u8; 64],
+    attempt: &[u8; 32],
+    ticket: &[u8; 32],
     registration: &crate::palw_tb1::exec_registration::ExecRegistration<'_>,
-    class: &crate::palw_tir_admission_v1::PalwTirClassRecordV1, selected: SelectedParts<'_>, mut wire: &[u8],
+    class: &crate::palw_tir_admission_v1::PalwTirClassRecordV1,
+    selected: SelectedParts<'_>,
+    mut wire: &[u8],
 ) -> Result<bool, HistoryFailure> {
     if registration.split_filing_policy.is_none() || wire.len() > MAX_FILING_BYTES || take(&mut wire, 8)? != TAG {
         return Err("packed lane evidence requires local Court terms".into());
     }
-    let q = Request { spec: *spec, attempt: *attempt, ticket: *ticket, position: word(&mut wire)?,
+    let q = Request {
+        spec: *spec,
+        attempt: *attempt,
+        ticket: *ticket,
+        position: word(&mut wire)?,
         layer: u16::from_le_bytes(super::super::hex64_terminal::array(&mut wire)?),
-        node: u16::from_le_bytes(super::super::hex64_terminal::array(&mut wire)?), lane: word(&mut wire)? };
+        node: u16::from_le_bytes(super::super::hex64_terminal::array(&mut wire)?),
+        lane: word(&mut wire)?,
+    };
     let (decoder, frame) = super::super::hex64_input::certified_decoder(selected.close, Hash64::from_bytes(*spec), registration)?;
     let tail = read_field(&mut wire)?;
     let mut params = b"PALWHIS1".to_vec();
@@ -126,18 +165,24 @@ pub(super) fn judge(
         params.extend((field.len() as u32).to_le_bytes());
         params.extend(field);
     }
-    if tail.len() > MAX_COURT_BYTES - params.len() { return Err("packed parameter disclosure exceeds Court bound".into()); }
+    if tail.len() > MAX_COURT_BYTES - params.len() {
+        return Err("packed parameter disclosure exceeds Court bound".into());
+    }
     params.extend(tail);
     let head = headers(&selected.counts, &selected.roots);
     let mut words = Words::default();
     let mut fields = 0;
     let (computed, recorded) = check_native_v1(&params, &q, &mut |_, tile| {
         fields += 1;
-        if fields > MAX_TILES + 1 { return Err("excessive packed openings".into()); }
+        if fields > MAX_TILES + 1 {
+            return Err("excessive packed openings".into());
+        }
         let prefix = if tile == TOKEN_OPERAND { &[][..] } else { b"PALWTOP1".as_slice() };
         words.read_tail(&mut wire, prefix, &head)
     })?;
-    if !wire.is_empty() { return Err("trailing packed history opening".into()); }
+    if !wire.is_empty() {
+        return Err("trailing packed history opening".into());
+    }
     Ok(computed != recorded)
 }
 
@@ -147,19 +192,19 @@ mod tests {
 
     #[test]
     fn shared_siblings_round_trip_with_a_literal_prefix_and_backward_references() {
-        let part = [&[1,2,3][..], &[7; 64], &[8; 64], &[7; 64]].concat();
+        let part = [&[1, 2, 3][..], &[7; 64], &[8; 64], &[7; 64]].concat();
         let mut wire = Vec::new();
         let mut words = BTreeMap::new();
         assert!(encode_tail(&mut wire, &mut words, &part, false).unwrap());
         assert!(encode_tail(&mut wire, &mut words, &part, false).unwrap());
-        assert_eq!(wire.len(), (2+3+66+66+2) + (2+3+2+2+2));
+        assert_eq!(wire.len(), (2 + 3 + 66 + 66 + 2) + (2 + 3 + 2 + 2 + 2));
         let mut reader = Words::default();
         let mut bytes = wire.as_slice();
         assert_eq!(reader.read_tail(&mut bytes, &[], &[]).unwrap(), part);
         assert_eq!(reader.read_tail(&mut bytes, &[], &[]).unwrap(), part);
         assert!(bytes.is_empty());
-        assert!(Words::default().read_tail(&mut &[64,0,0,0][..], &[], &[]).is_err());
-        let repeated = [&[128,0,255,255][..], &[7;64], &[255,255], &[7;64]].concat();
+        assert!(Words::default().read_tail(&mut &[64, 0, 0, 0][..], &[], &[]).is_err());
+        let repeated = [&[128, 0, 255, 255][..], &[7; 64], &[255, 255], &[7; 64]].concat();
         assert!(Words::default().read_tail(&mut &repeated[..], &[], &[]).is_err());
     }
 }

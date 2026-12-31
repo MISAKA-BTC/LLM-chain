@@ -169,7 +169,9 @@ pub(super) fn commit_fow1_final_v1(
     if reserved.model.map(|(class, _)| class) != Some(subject.class) {
         return Err(refuse("FOW1 Final reservation differs from its registered class"));
     }
-    let exposure = u64::try_from(reserved.liability_sompi).ok().filter(|amount| *amount > 0)
+    let exposure = u64::try_from(reserved.liability_sompi)
+        .ok()
+        .filter(|amount| *amount > 0)
         .ok_or_else(|| refuse("FOW1 Final reservation has no representable liability exposure"))?;
     let row = PalwClaimCertificationRowV1 {
         claim: subject.source.claim.as_bytes(),
@@ -465,7 +467,15 @@ fn native_attestor_lock_v39(
         amount,
         locked_daa: ctx.daa_score,
     };
-    super::bmr1::duty_exposure(builder, super::bmr1::Duty::GateCAttestor, *claim, Hash64::from_bytes(native.model), *signer, amount.into(), true)?;
+    super::bmr1::duty_exposure(
+        builder,
+        super::bmr1::Duty::GateCAttestor,
+        *claim,
+        Hash64::from_bytes(native.model),
+        *signer,
+        amount.into(),
+        true,
+    )?;
     builder.write_kernel_row(PALW_G14_LANE_CLOSURE_TABLE_V1, key, Some(borsh::to_vec(&row).expect("fixed lock row")))?;
     builder.note_kernel_bond(signer)?;
     Ok(())
@@ -492,7 +502,15 @@ fn attestor_lock_v1(
     }
     let claim = &certification.claim;
     if let Some(model) = model {
-        super::bmr1::duty_exposure(builder, super::bmr1::Duty::GateCAttestor, Hash64::from_bytes(*claim), model, *signer, amount.into(), true)?;
+        super::bmr1::duty_exposure(
+            builder,
+            super::bmr1::Duty::GateCAttestor,
+            Hash64::from_bytes(*claim),
+            model,
+            *signer,
+            amount.into(),
+            true,
+        )?;
     }
     let key = palw_native_attestor_lock_key_v1(&palw_kernel_bond_id_v1(signer), claim);
     let row = PalwKernelSignerLockRowV1 {
@@ -527,34 +545,56 @@ fn attestor_locks_of_row_v1(
 }
 
 fn close_attestor_lot(
-    builder: &mut TransitionBuilder<'_>, row_key: &[u8], lock: &crate::palw_g14_lane_closure_v1::PalwKernelSignerLockRowV1,
+    builder: &mut TransitionBuilder<'_>,
+    row_key: &[u8],
+    lock: &crate::palw_g14_lane_closure_v1::PalwKernelSignerLockRowV1,
 ) -> Result<Option<crate::palw_bmr1::Source>, PalwStateV2Error> {
     if !builder.extras.private_common_admission || lock.amount == 0 {
         return Ok(None);
     }
     // Kernel certification stores a kernel binding ID in class_id. Only the
     // rows whose class_id denotes the canonical model can own these lots.
-    if !matches!(row_key.first().copied(), Some(CERTIFICATION_CLAIM_PREFIX_V1 | CERTIFICATION_FOW1_PREFIX_V1 | CERTIFICATION_NATIVE_MINING_PREFIX_V39)) {
+    if !matches!(
+        row_key.first().copied(),
+        Some(CERTIFICATION_CLAIM_PREFIX_V1 | CERTIFICATION_FOW1_PREFIX_V1 | CERTIFICATION_NATIVE_MINING_PREFIX_V39)
+    ) {
         return Ok(None);
     }
     if !super::bmr1::bmr1_reservation_required_v1(builder.extras, Some(lock.locked_daa))
-        && !super::bmr1::duty_pointer_present(&builder.state, super::bmr1::Duty::GateCAttestor, Hash64::from_bytes(lock.claim), lock.seat)
+        && !super::bmr1::duty_pointer_present(
+            &builder.state,
+            super::bmr1::Duty::GateCAttestor,
+            Hash64::from_bytes(lock.claim),
+            lock.seat,
+        )
     {
         // The original lock used ordinary exposure, but newer outstanding lots
         // on this bond still limit what Court may collect.
         return Ok(builder.state.bmr1_source(lock.seat));
     }
-    let row = row_of::<PalwClaimCertificationRowV1>(&builder.state, row_key).ok_or_else(|| refuse("missing Gate C lot certification"))?;
+    let row =
+        row_of::<PalwClaimCertificationRowV1>(&builder.state, row_key).ok_or_else(|| refuse("missing Gate C lot certification"))?;
     if row.claim != lock.claim {
         return Err(refuse("Gate C lot belongs to another claim"));
     }
-    super::bmr1::duty_exposure(builder, super::bmr1::Duty::GateCAttestor, Hash64::from_bytes(lock.claim), Hash64::from_bytes(row.class_id), lock.seat, lock.amount.into(), false)?;
+    super::bmr1::duty_exposure(
+        builder,
+        super::bmr1::Duty::GateCAttestor,
+        Hash64::from_bytes(lock.claim),
+        Hash64::from_bytes(row.class_id),
+        lock.seat,
+        lock.amount.into(),
+        false,
+    )?;
     let source = builder.state.bmr1_source(lock.seat).ok_or_else(|| refuse("missing Gate C funding source"))?;
     Ok(Some(source))
 }
 
 fn charge_attestor_lock(
-    builder: &mut TransitionBuilder<'_>, row_key: &[u8], key: Vec<u8>, lock: &crate::palw_g14_lane_closure_v1::PalwKernelSignerLockRowV1,
+    builder: &mut TransitionBuilder<'_>,
+    row_key: &[u8],
+    key: Vec<u8>,
+    lock: &crate::palw_g14_lane_closure_v1::PalwKernelSignerLockRowV1,
 ) -> Result<u64, PalwStateV2Error> {
     let source = close_attestor_lot(builder, row_key, lock)?;
     builder.write_kernel_row(crate::palw_g14_lane_closure_v1::PALW_G14_LANE_CLOSURE_TABLE_V1, key, None)?;
@@ -570,7 +610,9 @@ fn charge_attestor_lock(
         builder.state.bond(&lock.seat).map_or(0, |bond| bond.collateral)
     };
     let debit = available.min(lock.amount);
-    if debit == 0 { return Ok(0); }
+    if debit == 0 {
+        return Ok(0);
+    }
     builder.slash_bond(lock.seat, u128::from(debit))
 }
 
@@ -625,7 +667,12 @@ fn native_attestor_locks_v39(
 pub(super) fn charge_native_attestor_locks_v39(builder: &mut TransitionBuilder<'_>, claim: &Hash64) -> Result<u64, PalwStateV2Error> {
     let mut total = 0u64;
     for (key, lock) in native_attestor_locks_v39(builder, claim) {
-        total = total.saturating_add(charge_attestor_lock(builder, &certification_native_key_v39(&palw_native_certification_id_v39(claim)), key, &lock)?);
+        total = total.saturating_add(charge_attestor_lock(
+            builder,
+            &certification_native_key_v39(&palw_native_certification_id_v39(claim)),
+            key,
+            &lock,
+        )?);
     }
     Ok(total)
 }
@@ -1563,7 +1610,10 @@ mod gc_duty_tests {
 
     #[test]
     fn fow1_panel_payees_follow_the_signed_close_and_approved_draw() {
-        use crate::palw_tb1::{panel_payee, panel_reply_carrier::{actor_id, PanelReplayDuty}};
+        use crate::palw_tb1::{
+            panel_payee,
+            panel_reply_carrier::{PanelReplayDuty, actor_id},
+        };
         use libcrux_ml_dsa::ml_dsa_87;
         let mut state = state();
         let params = PalwStateParamsV2::new(100, 10, 10, 20, 500, 1000, h(1), 4, 1000, 100, 1000, 0).unwrap();
@@ -1595,8 +1645,10 @@ mod gc_duty_tests {
         let close = Block::new(header.clone(), carriers.clone());
         let rows = panel_payee::read_committed_close(&state, &chain, close.hash(), &freeze, &close).unwrap();
         let substituted = Block::new(header, vec![carriers[0].clone()]);
-        assert!(matches!(panel_payee::read_committed_close(&state, &chain, close.hash(), &freeze, &substituted),
-            Err(NativeDecodeErrorV1::Decode(panel_payee::PayeeError::History))));
+        assert!(matches!(
+            panel_payee::read_committed_close(&state, &chain, close.hash(), &freeze, &substituted),
+            Err(NativeDecodeErrorV1::Decode(panel_payee::PayeeError::History))
+        ));
         state.bonds.get_mut(&bond(2)).unwrap().registered_daa = 6;
         assert!(panel_payee::read_committed_close(&state, &chain, close.hash(), &freeze, &close).is_err());
         state.bonds.get_mut(&bond(2)).unwrap().registered_daa = 0;
@@ -1615,10 +1667,20 @@ mod gc_duty_tests {
         let table = super::super::qf1_terminal_court::TABLE;
         let key = |tag| [vec![tag], claim.as_bytes().to_vec()].concat();
         selected.reverse();
-        let duty = PanelReplayDuty { chain, original: claim, original_block: h(81), certificate: h(82), deadline: 12, duty: [8; 64], selected };
+        let duty = PanelReplayDuty {
+            chain,
+            original: claim,
+            original_block: h(81),
+            certificate: h(82),
+            deadline: 12,
+            duty: [8; 64],
+            selected,
+        };
         tb.write_kernel_row(table, key(b'R'), Some(borsh::to_vec(&(duty.original_block, duty.deadline)).unwrap())).unwrap();
         tb.write_kernel_row(table, key(b'D'), Some(borsh::to_vec(&duty).unwrap())).unwrap();
-        let seats = |state: &PalwChainStateV2, miner, rows: &[panel_payee::Payee]| panel_payee::selected_bonds(state, &chain, claim, miner, rows);
+        let seats = |state: &PalwChainStateV2, miner, rows: &[panel_payee::Payee]| {
+            panel_payee::selected_bonds(state, &chain, claim, miner, rows)
+        };
         assert!(seats(&tb.state, Some(bond(1)), &rows).is_err());
         tb.write_kernel_row(table, key(b'A'), Some(borsh::to_vec(&h(83)).unwrap())).unwrap();
         let payees = seats(&tb.state, Some(bond(1)), &rows).unwrap();
@@ -1643,7 +1705,8 @@ mod gc_duty_tests {
         super::super::palw_kernel_route_fold_v1::ensure_route_header(&mut tb, &parent).unwrap();
         tb.state.last_point = Some(parent);
         let source = Moe2AwardReference { claim: h(80), attempt: [9; 32], close: h(90), slot: 3, reservation: h(91) };
-        let subject = Fow1CertificationSubjectV1::from_qf1(&h(1).as_bytes(), h(82), 10, source, &h(92).as_bytes(), h(101), h(8), h(93), 12);
+        let subject =
+            Fow1CertificationSubjectV1::from_qf1(&h(1).as_bytes(), h(82), 10, source, &h(92).as_bytes(), h(101), h(8), h(93), 12);
         let table = super::super::qf1_terminal_court::TABLE;
         let key = |tag| [vec![tag], source.claim.as_bytes().to_vec()].concat();
         tb.write_kernel_row(table, key(b'A'), Some(borsh::to_vec(&h(83)).unwrap())).unwrap();
@@ -1721,10 +1784,28 @@ mod gc_duty_tests {
         tb.state.round_seed_anchor = Some(PalwExecSeedAnchorV1 { span: 2, block: h(84), execution_key: h(85) });
         // The fixture supplies the successful mining Final handoff. The
         // normal evaluation-only QF1 intake cannot create it.
-        let sign = |slot| std::sync::Arc::new(ml_dsa_87::sign(&producer_key.signing_key,
-            &producer_consent_message(&h(1).as_bytes(), &h(92).as_bytes(), slot), PRODUCER_CONSENT_DOMAIN, [42; 32]).unwrap());
-        let carrier = |n, slot| crate::tx::Transaction::new(0, vec![], vec![], 0, crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE, 0,
-            crate::palw_tb1::exec_registration::producer_consent_payload(&bond(n), &sign(slot)));
+        let sign = |slot| {
+            std::sync::Arc::new(
+                ml_dsa_87::sign(
+                    &producer_key.signing_key,
+                    &producer_consent_message(&h(1).as_bytes(), &h(92).as_bytes(), slot),
+                    PRODUCER_CONSENT_DOMAIN,
+                    [42; 32],
+                )
+                .unwrap(),
+            )
+        };
+        let carrier = |n, slot| {
+            crate::tx::Transaction::new(
+                0,
+                vec![],
+                vec![],
+                0,
+                crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+                0,
+                crate::palw_tb1::exec_registration::producer_consent_payload(&bond(n), &sign(slot)),
+            )
+        };
         let tx = carrier(1, 3);
         let missing = subject.with_original_producer(&tb.state, &[]).unwrap();
         assert!(missing.producer().is_none());
@@ -1750,10 +1831,21 @@ mod gc_duty_tests {
         let policy_budget = PalwBondBudgetPolicyV1::unapproved_probe_v1();
         let reserve = |class, expires_at| {
             let mut budget = PalwBondBudgetStateV1::new(0, &policy_budget);
-            budget.reserve_liable(&policy_budget, 10_000, subject.source.reservation, bond(4), Some((class, 0)), 3,
-                PalwBudgetVectorV1 { claims: 1, reward_sompi: 1000, ..Default::default() }, 1200,
-                PalwBudgetOriginV1::Moe2ExecBound { expires_at, close: subject.source.close, slot: subject.source.slot },
-                true, &mut Vec::new()).unwrap();
+            budget
+                .reserve_liable(
+                    &policy_budget,
+                    10_000,
+                    subject.source.reservation,
+                    bond(4),
+                    Some((class, 0)),
+                    3,
+                    PalwBudgetVectorV1 { claims: 1, reward_sompi: 1000, ..Default::default() },
+                    1200,
+                    PalwBudgetOriginV1::Moe2ExecBound { expires_at, close: subject.source.close, slot: subject.source.slot },
+                    true,
+                    &mut Vec::new(),
+                )
+                .unwrap();
             budget
         };
         for (class, expiry) in [(h(9), 30), (subject.class, final_daa)] {
@@ -1784,20 +1876,39 @@ mod gc_duty_tests {
             (5, PalwBudgetOriginV1::Moe2ExecBound { expires_at: 31, close: subject.source.close, slot: 4 }),
             (6, PalwBudgetOriginV1::Moe2ExecBound { expires_at: 32, close: h(94), slot: 1 }),
         ] {
-            mixed.reserve_liable(&policy_budget, 10_000, h(n), bond(u64::from(n)), Some((subject.class, 0)), 3,
-                PalwBudgetVectorV1 { claims: 1, reward_sompi: 1, ..Default::default() }, 1, origin, true, &mut Vec::new()).unwrap();
+            mixed
+                .reserve_liable(
+                    &policy_budget,
+                    10_000,
+                    h(n),
+                    bond(u64::from(n)),
+                    Some((subject.class, 0)),
+                    3,
+                    PalwBudgetVectorV1 { claims: 1, reward_sompi: 1, ..Default::default() },
+                    1,
+                    origin,
+                    true,
+                    &mut Vec::new(),
+                )
+                .unwrap();
         }
         let mut resolutions = 0;
-        assert_eq!(mixed.exec_reservation_pruning_ceiling(|close, _, _| {
-            resolutions += 1;
-            Ok(if close == h(94) { 3 } else { 5 })
-        }), Ok(Some(2)));
+        assert_eq!(
+            mixed.exec_reservation_pruning_ceiling(|close, _, _| {
+                resolutions += 1;
+                Ok(if close == h(94) { 3 } else { 5 })
+            }),
+            Ok(Some(2))
+        );
         assert_eq!(resolutions, 2);
         mixed.close(&h(6), &mut Vec::new());
-        assert_eq!(mixed.exec_reservation_pruning_ceiling(|close, _, _| {
-            assert_eq!(close, subject.source.close);
-            Ok(5)
-        }), Ok(Some(4)));
+        assert_eq!(
+            mixed.exec_reservation_pruning_ceiling(|close, _, _| {
+                assert_eq!(close, subject.source.close);
+                Ok(5)
+            }),
+            Ok(Some(4))
+        );
         outstanding.release_due(29, &mut Vec::new());
         assert_eq!(outstanding.exec_reservation_pruning_ceiling(read), Ok(Some(4)));
         outstanding.release_due(30, &mut Vec::new());
@@ -1807,18 +1918,33 @@ mod gc_duty_tests {
         if common {
             use crate::palw_tb1::panel_reply_carrier::PanelReplayDuty;
             let mut public = TransitionBuilder::new(&parent_state, &params, false, false, false, false, &extras);
-            public.write_class(subject.class, Some(PalwClassStateV2 {
-                artifact_root: h(97), slash_value_per_pwu: 1, pwu_rule: PalwPwuRuleV2::DerivedV1 { pwu_per_inference: 1 },
-                status: PalwClassStatusV2::Active, registered_daa: 0, registrant_bond: None, fused_attention: false,
-            })).unwrap();
+            public
+                .write_class(
+                    subject.class,
+                    Some(PalwClassStateV2 {
+                        artifact_root: h(97),
+                        slash_value_per_pwu: 1,
+                        pwu_rule: PalwPwuRuleV2::DerivedV1 { pwu_per_inference: 1 },
+                        status: PalwClassStatusV2::Active,
+                        registered_daa: 0,
+                        registrant_bond: None,
+                        fused_attention: false,
+                    }),
+                )
+                .unwrap();
             super::super::common_admission::install_genesis_market(&mut public, subject.class, h(97)).unwrap();
             let profile_key = [b"FOW1G14A".as_slice(), claim.as_byte_slice()].concat();
             public.write_kernel_row_encoded_v1(court_table, &profile_key, Some(&h(82))).unwrap();
             public.write_kernel_row_encoded_v1(court_table, &court_key(b'b'), Some(&bond(1))).unwrap();
             assert!(close_final(&mut public).is_err(), "a replay approval without its selected duty cannot authorize payment");
             let mut draw = PanelReplayDuty {
-                chain: h(1).as_bytes(), original: claim, original_block: h(82), certificate: h(88),
-                deadline: final_daa, duty: h(89).as_bytes(), selected: vec![h(3), h(4)],
+                chain: h(1).as_bytes(),
+                original: claim,
+                original_block: h(82),
+                certificate: h(88),
+                deadline: final_daa,
+                duty: h(89).as_bytes(),
+                selected: vec![h(3), h(4)],
             };
             public.write_kernel_row_encoded_v1(court_table, &court_key(b'D'), Some(&draw)).unwrap();
             assert!(close_final(&mut public).is_err(), "the new profile requires exactly one assigned replay");
@@ -1832,13 +1958,20 @@ mod gc_duty_tests {
             waiting.last_point = Some(at(final_daa));
             let mut late = TransitionBuilder::new(&waiting, &params, false, false, false, false, &extras);
             let later = at(final_daa + 1);
-            fold_terminal_court(&mut late, Some(at(final_daa).block), &later,
-                Qf1TerminalUpdate::SuccessFinal(Fow1SuccessfulFinalV1 { parent: at(final_daa).block, point: later, subject })).unwrap();
+            fold_terminal_court(
+                &mut late,
+                Some(at(final_daa).block),
+                &later,
+                Qf1TerminalUpdate::SuccessFinal(Fow1SuccessfulFinalV1 { parent: at(final_daa).block, point: later, subject }),
+            )
+            .unwrap();
             let late_payee = subject.certified_payment(&late.state, &params, later.daa_score).unwrap();
             assert!(subject.certified_payment(&late.state, &params, final_daa).is_none());
             close_final(&mut public).unwrap();
-            assert_eq!(late_payee.minimum_liability_until(),
-                subject.certified_payment(&public.state, &params, final_daa).unwrap().minimum_liability_until());
+            assert_eq!(
+                late_payee.minimum_liability_until(),
+                subject.certified_payment(&public.state, &params, final_daa).unwrap().minimum_liability_until()
+            );
             assert!(row_of::<PalwClaimCertificationRowV1>(&public.state, &key).is_none());
             assert!(!subject.is_security_certified(&public.state, &params, final_daa));
             assert_eq!(subject.certified_payment(&public.state, &params, final_daa).unwrap().miner, bond(1));
@@ -1848,7 +1981,10 @@ mod gc_duty_tests {
             assert_eq!(undo.state_root(), before);
             assert!(subject.certified_payment(&undo, &params, final_daa).is_none());
             let redo = apply_delta_v2(&undo, &delta, &params).unwrap();
-            assert_eq!(subject.certified_payment(&redo, &params, final_daa), subject.certified_payment(&public.state, &params, final_daa));
+            assert_eq!(
+                subject.certified_payment(&redo, &params, final_daa),
+                subject.certified_payment(&public.state, &params, final_daa)
+            );
             // Remove the fixture's fresh-mining authorization after Final. Only a
             // winner-policy close can still settle under the accepted Original.
             let genesis = super::super::qf1_terminal_court::key(b'z', &subject.class.as_bytes());
@@ -1927,7 +2063,10 @@ mod gc_duty_tests {
                 let mut dissent_state = TransitionBuilder::new(&tb.state, &params, false, false, false, false, &extras);
                 try_attest_claim_certification_v1(&mut dissent_state, &at(15), &bond(n), &dissent).unwrap().unwrap();
                 let dissent_row: PalwClaimCertificationRowV1 = row_of(&dissent_state.state, &key).unwrap();
-                assert_eq!(dissent_row.positive_positions(), row_of::<PalwClaimCertificationRowV1>(&tb.state, &key).unwrap().positive_positions());
+                assert_eq!(
+                    dissent_row.positive_positions(),
+                    row_of::<PalwClaimCertificationRowV1>(&tb.state, &key).unwrap().positive_positions()
+                );
                 assert_eq!(dissent_state.state.kernel_route.as_ref().unwrap().signer_locks_of_v1(&bond(n)), 0);
                 assert!(dissent_state.state.bmr1_source(bond(n)).is_none());
                 assert!(duties(&tb.state, 1, 15).is_empty());
@@ -1941,7 +2080,10 @@ mod gc_duty_tests {
                 let voted: PalwClaimCertificationRowV1 = row_of(&tb.state, &key).unwrap();
                 let held_lots = crate::palw_user_status_v1::held_gate_c_lots_v1(&tb.state, &voted);
                 if common {
-                    let found = held_lots.iter().find(|lot| lot["bond"] == crate::palw_user_views_v1::palw_bond_key_text_v1(&bond(n))).unwrap();
+                    let found = held_lots
+                        .iter()
+                        .find(|lot| lot["bond"] == crate::palw_user_views_v1::palw_bond_key_text_v1(&bond(n)))
+                        .unwrap();
                     assert_eq!(found["remainingSompi"], locked);
                     assert_eq!(found["lockedDaa"], 15);
                     assert_eq!(found["lotIndex"], 1);
@@ -1999,9 +2141,14 @@ mod gc_duty_tests {
         assert!(subject.certified_payment(&clock, &params, 21).is_none());
         use crate::palw_model_market_v1::moe2::settlement::Moe2WorkerRelease;
         let release = Moe2WorkerRelease {
-            reward: 100, miner_now: 40, panel_now: 10, liability_until: expiry - 1,
-            signed_hard_deadline: expiry + 10, material_ttl_until: expiry + 10,
-            vest_until: None, retire_not_before: expiry + 10,
+            reward: 100,
+            miner_now: 40,
+            panel_now: 10,
+            liability_until: expiry - 1,
+            signed_hard_deadline: expiry + 10,
+            material_ttl_until: expiry + 10,
+            vest_until: None,
+            retire_not_before: expiry + 10,
         };
         assert!(payment.check_release(expiry - 1, &release, true).is_err());
         assert!(payment.check_release(expiry, &release, true).is_ok());
@@ -2031,15 +2178,17 @@ mod gc_duty_tests {
         }
         write_row(&mut tb, key.clone(), Some(&frozen)).unwrap();
         let certified = tb.state.clone();
-        let payable = |parent: &PalwChainStateV2, current: &PalwChainStateV2, miner| super::super::private_moe2_settlement::check_award_court(
-            parent, current, &params, 21, claim, Some(subject), bond(miner),
-        );
+        let payable = |parent: &PalwChainStateV2, current: &PalwChainStateV2, miner| {
+            super::super::private_moe2_settlement::check_award_court(parent, current, &params, 21, claim, Some(subject), bond(miner))
+        };
         assert!(payable(&awaiting_decision, &certified, 1).is_err(), "award cannot bootstrap from a same-block certification");
         assert!(payable(&certified, &awaiting_decision, 1).is_err());
         assert!(payable(&certified, &certified, 1).is_ok());
-        assert!(super::super::private_moe2_settlement::check_award_court(
-            &certified, &certified, &params, 21, claim, None, bond(1),
-        ).is_err(), "a replay approval alone supplies no winning work");
+        assert!(
+            super::super::private_moe2_settlement::check_award_court(&certified, &certified, &params, 21, claim, None, bond(1),)
+                .is_err(),
+            "a replay approval alone supplies no winning work"
+        );
         assert!(payable(&certified, &certified, 4).is_err(), "the funding bond cannot take the miner leg");
         let mut moved_payee = certified.clone();
         moved_payee.bonds.get_mut(&bond(1)).unwrap().payout_payload = h(123);
@@ -2065,7 +2214,8 @@ mod gc_duty_tests {
             // mining lot. The Gate C conviction may collect that one once.
             let seat = (2..=4).map(bond).find(|b| tb.state.bmr1_source(*b).is_some()).unwrap();
             let mut short = TransitionBuilder::new(&tb.state, &params, false, false, false, false, &extras);
-            super::super::bmr1::duty_exposure(&mut short, super::super::bmr1::Duty::Producer, h(122), h(123), seat, 200, true).unwrap();
+            super::super::bmr1::duty_exposure(&mut short, super::super::bmr1::Duty::Producer, h(122), h(123), seat, 200, true)
+                .unwrap();
             let other = short.state.bmr1_lot(seat, 2).unwrap();
             let debit = short.state.bond(&seat).unwrap().collateral - 201;
             short.slash_bond(seat, debit.into()).unwrap();

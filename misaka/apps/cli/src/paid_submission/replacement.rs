@@ -205,9 +205,15 @@ pub(crate) async fn run(ctx: &Ctx, opts: Options) -> CliResult {
         Action::Review => {
             current(&node, tip, header.daa_score).await?;
             let owner = kaspa_consensus_core::mldsa87_primitives::mldsa87_key_id(review.owner());
-            let scope = node.params.palw_t12_enrollment.as_ref().ok_or_else(|| error("missing T12 profile"))?
-                .holder_scope(&node.params, owner, None).map_err(error)?
-                .filter(|s| s.seat == seat).ok_or_else(|| error("wrong replacement duty owner"))?;
+            let scope = node
+                .params
+                .palw_t12_enrollment
+                .as_ref()
+                .ok_or_else(|| error("missing T12 profile"))?
+                .holder_scope(&node.params, owner, None)
+                .map_err(error)?
+                .filter(|s| s.seat == seat)
+                .ok_or_else(|| error("wrong replacement duty owner"))?;
             let keys = public_roster(&roster).map_err(error)?;
             let slot = &keys[seat as usize];
             let channels = slot.channels.map(kaspa_consensus_core::palw_tb1::common_keys::channel_commitment);
@@ -218,7 +224,10 @@ pub(crate) async fn run(ctx: &Ctx, opts: Options) -> CliResult {
                 "owner":owner, "worker":kaspa_consensus_core::mldsa87_primitives::mldsa87_key_id(slot.signing), "channels":channels,
                 "serviceFromDaa":scope.service_from, "serviceUntilExclusive":scope.service_until,
                 "evidenceUntilExclusive":scope.evidence_until, "exposureSompi":scope.exposure});
-            println!("{}", json!({"review":request,"tip":tip,"endExclusive":deadline,"requiredDuty":duty,"signed":false,"submitted":false}));
+            println!(
+                "{}",
+                json!({"review":request,"tip":tip,"endExclusive":deadline,"requiredDuty":duty,"signed":false,"submitted":false})
+            );
             return Ok(());
         }
         Action::Possess { custody, output } => {

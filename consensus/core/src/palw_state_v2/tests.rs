@@ -41,8 +41,8 @@ mod settlement_liability_v1;
 mod paid_claim_reader_v1;
 mod paid_claim_trap_v1;
 // RFC08 08-B: native claim fees held from Final to the liability horizon (dormant; kernel route aux 144).
-mod native_liability_hold_v1;
 mod mad2_conflict;
+mod native_liability_hold_v1;
 // G14 lane r5-f02-wire: tag 178 dispatch, the F02 post-Final default / hold / recovery, the per-claim court index, bottom evidence.
 mod r5_f02_wire_v1;
 // G14 r6 D4: native post-Final duty clocks (text29 / funded v11).
@@ -8077,10 +8077,13 @@ fn r5_f03_colluders_refill_every_slot_and_one_outsider_reaches_a_verdict_in_time
         // This test isolates the session cap. The coalition must also fund the
         // four existing claims/seats and every possible court principal before
         // any ingress fee can be burned from its remaining free collateral.
-        let collateral = objects.iter_mut().find_map(|object| match object {
-            PalwConsensusObjectV2::BondRegistered { bond, collateral, .. } if *bond == bond_key(1) => Some(collateral),
-            _ => None,
-        }).expect("the coalition registration");
+        let collateral = objects
+            .iter_mut()
+            .find_map(|object| match object {
+                PalwConsensusObjectV2::BondRegistered { bond, collateral, .. } if *bond == bond_key(1) => Some(collateral),
+                _ => None,
+            })
+            .expect("the coalition registration");
         *collateral = 10_000;
         objects.push(PalwConsensusObjectV2::BondRegistered {
             bond: bond_key(2),
@@ -8618,7 +8621,8 @@ fn historical_claim_status_reports_capacity_audit_receipts_and_remaining_pool() 
     claim.phase = PalwClaimPhaseV2::ReceiptLicensed { licensed_daa: 110 };
     claim.escrowed_reward = 1;
     state.last_point = Some(ctx(3, 130, 3));
-    let credited = legacy.clone()
+    let credited = legacy
+        .clone()
         .with_capacity_liability(Some(PalwCapacityLiabilityV1 {
             activation: ForkActivation::new(100),
             steps: vec![PalwCapacityStepV1 { from_daa: 100, rho: 250, q_credit_permille: 1000 }],
@@ -8713,8 +8717,19 @@ fn active_base_direct_attempt_refuses_missing_common_mining_authority() {
     let extras = PalwTransitionExtrasV1 { private_common_admission: true, current_protocol_cut: Some(101), ..Default::default() };
     let observation = crate::palw_court_observation_v1::CourtObservationGuardV1::enter_candidate(ctx(2, 101, 2).block);
     let result = apply_palw_transition_v7(
-        &state, &p, None, &ctx(2, 101, 2), &[], PalwBlockWorkV3::Attempt(&env), &[],
-        Hash64::default(), false, false, false, false, &extras,
+        &state,
+        &p,
+        None,
+        &ctx(2, 101, 2),
+        &[],
+        PalwBlockWorkV3::Attempt(&env),
+        &[],
+        Hash64::default(),
+        false,
+        false,
+        false,
+        false,
+        &extras,
     );
     assert!(matches!(result, Err(PalwStateV2Error::FrozenClass(class)) if class == id));
     let rows = observation.take_work_refusals();
@@ -8765,9 +8780,21 @@ fn active_real_attempt_without_common_mining_authority_is_skipped_when_merged() 
     let extras = PalwTransitionExtrasV1 { private_common_admission: true, current_protocol_cut: Some(101), ..Default::default() };
     let fold = |work: &[PalwMergedWorkV1<'_>]| {
         apply_palw_transition_v7(
-            &state, &p, Some(&admission), &point, &[], PalwBlockWorkV3::None, work,
-            Hash64::default(), false, false, false, false, &extras,
-        ).unwrap()
+            &state,
+            &p,
+            Some(&admission),
+            &point,
+            &[],
+            PalwBlockWorkV3::None,
+            work,
+            Hash64::default(),
+            false,
+            false,
+            false,
+            false,
+            &extras,
+        )
+        .unwrap()
     };
     let observation = crate::palw_court_observation_v1::CourtObservationGuardV1::enter_candidate(point.block);
     let (after, _, skips) = fold(&merged);
@@ -25401,7 +25428,10 @@ pub(crate) mod aheld_held_dissection {
             palw_check_panel_false_valid_v2,
         };
         use crate::palw_offence_v1::{PalwOffenceVerifyError, PalwPanelContradictionV1};
-        let p = drill_params().with_fp_exposure_ceiling(500).expect("a ceiling").with_rcore_plus_mirrors(Some(0), 0, Vec::new())
+        let p = drill_params()
+            .with_fp_exposure_ceiling(500)
+            .expect("a ceiling")
+            .with_rcore_plus_mirrors(Some(0), 0, Vec::new())
             .with_reporter_share_v2_from_daa(Some(0));
         let door = PalwTransitionExtrasV1 {
             objective_offence_daa: Some(0),
@@ -25535,17 +25565,21 @@ pub(crate) mod aheld_held_dissection {
             let row = crate::palw_vesting_v1::palw_reporter_payout_key_v1(&key);
             let sweep = pending.reveal_until + 1;
             let queued = step(&end, &p, sweep, &[], None, &door).unwrap();
-            assert_eq!(queued.pending_payout(&row), Some(&PalwPayoutV2 {
-                amount: award, payload: before.bond(&challenger).unwrap().payout_payload,
-            }));
+            assert_eq!(
+                queued.pending_payout(&row),
+                Some(&PalwPayoutV2 { amount: award, payload: before.bond(&challenger).unwrap().payout_payload })
+            );
             assert_eq!(queued.reporter_counters().awarded_sompi - before.reporter_counters().awarded_sompi, u128::from(award));
             let drained = step(&queued, &p, sweep + 1, &[], None, &door).unwrap();
             assert!(drained.pending_payout(&row).is_none());
             let after = step(&drained, &p, sweep + 2, &[], None, &door).unwrap();
             assert!(after.pending_payout(&row).is_none() && after.reward_pending(&key).is_none());
             assert_eq!(after.reporter_counters(), queued.reporter_counters());
-            eprintln!("held Court {name}: collected={collected}, finder={award}, residual={}, payout_root={}",
-                      collected - award, queued.state_root());
+            eprintln!(
+                "held Court {name}: collected={collected}, finder={award}, residual={}, payout_root={}",
+                collected - award,
+                queued.state_root()
+            );
             for signer in [full, auditor] {
                 assert_eq!(end.bond(&signer).unwrap().collateral, before.bond(&signer).unwrap().collateral, "{name}: {signer:?}");
             }
@@ -26825,7 +26859,10 @@ mod model_market_virtual {
         let mut p = economy_params();
         if e.private_moe2_registration {
             p.model_tier_v1 = Some(crate::palw_model_tier_v1::PalwModelTierMirrorV1 {
-                from_daa: 0, catalogs: Default::default(), registered_permille: 300, registered_cap_permille: 300,
+                from_daa: 0,
+                catalogs: Default::default(),
+                registered_permille: 300,
+                registered_cap_permille: 300,
             });
         }
         let class = h64(2);
@@ -26880,7 +26917,10 @@ mod model_market_virtual {
         let point = ctx(1, 100, 1);
         assert!(matches!(fold_with(&parent, &p, &point, &objects, &extras), Err(PalwStateV2Error::InvalidParams(_))));
         p.model_tier_v1 = Some(crate::palw_model_tier_v1::PalwModelTierMirrorV1 {
-            from_daa: 100, catalogs: Default::default(), registered_permille: 300, registered_cap_permille: 300,
+            from_daa: 100,
+            catalogs: Default::default(),
+            registered_permille: 300,
+            registered_cap_permille: 300,
         });
         let (state, delta) = fold_with(&parent, &p, &point, &objects, &extras).unwrap();
         let initial = PalwModelMarketV1::open_virtual_v2(100, V);
@@ -26914,10 +26954,14 @@ mod model_market_virtual {
         };
         let mut book = Moe2SettlementBook::default();
         let mut changed = delta.clone();
-        let registered_row = changed.entries.iter_mut().find_map(|entry| match entry {
-            PalwDeltaEntryV2::Class { key, old: None, new: Some(row) } if *key == additional => Some(row),
-            _ => None,
-        }).unwrap();
+        let registered_row = changed
+            .entries
+            .iter_mut()
+            .find_map(|entry| match entry {
+                PalwDeltaEntryV2::Class { key, old: None, new: Some(row) } if *key == additional => Some(row),
+                _ => None,
+            })
+            .unwrap();
         registered_row.artifact_root = h64(99);
         assert_eq!(book.register_block(&state, &catalog, &changed), Err(Moe2SettlementError::UnknownRegistration));
         assert!(book.model(&core).is_none() && book.model(&additional).is_none());
@@ -26935,7 +26979,10 @@ mod model_market_virtual {
         assert_eq!(book.register_block(&state, &catalog, &delta), Err(Moe2SettlementError::DuplicateRegistration));
         let (funded, moved) = fold_with(&state, &p, &ctx(2, 101, 2), &[seed(additional, holder(5), 100 * MSK)], &armed()).unwrap();
         book.register_block(&funded, &catalog, &moved).unwrap();
-        assert_eq!(book.model(&additional).unwrap().allocation, Moe2ModelAllocation::Additional(*funded.model_market(&additional).unwrap()));
+        assert_eq!(
+            book.model(&additional).unwrap().allocation,
+            Moe2ModelAllocation::Additional(*funded.model_market(&additional).unwrap())
+        );
         assert_eq!(funded.model_market(&additional).unwrap().msk_reserve, 100 * MSK);
         assert_eq!(book.register_block(&funded, &catalog, &moved), Err(Moe2SettlementError::UnknownRegistration));
     }
@@ -27724,11 +27771,15 @@ mod model_benefits {
             max_lp_atoms: u128::MAX,
             expected_gross_atoms: None,
         };
-        let market = MarketAmounts { virtual_cash: 1, real_cash: 0, seed_floor: 0, inventory: 500, holders: 0, retired: 0, issued: 500 };
+        let market =
+            MarketAmounts { virtual_cash: 1, real_cash: 0, seed_floor: 0, inventory: 500, holders: 0, retired: 0, issued: 500 };
         assert_eq!(allocated.quote_market(model, &market, limits), Err(ErrKind::Accounting(Refusal::OutsideQuote)));
         assert_eq!(allocated.quote_market(h64(77), &market, limits), Err(ErrKind::UnknownModel));
         let budget = allocated.allocation().models[&model];
-        assert_eq!((allocated.allocation().verification, allocated.allocation().bft, budget.purchase(), budget.lp_leg()), (5, 5, 71, 20));
+        assert_eq!(
+            (allocated.allocation().verification, allocated.allocation().bft, budget.purchase(), budget.lp_leg()),
+            (5, 5, 71, 20)
+        );
         assert_eq!(allocated.verification_plan().unwrap()[&(panel.0, panel.1)], 5);
         assert_eq!(allocated.checkpoint(), (digest, data.clone()));
         assert_eq!(book.reserve(&a, 1, &[(h64(77), 1)], None), Err(ErrKind::SourceAlreadyAllocated));
@@ -29545,7 +29596,11 @@ mod evm_market {
             gc2_dealer_funding: None,
             tb1_booking: None,
             gc2_dealer_plan: None,
-            gc2_dealer_stage: None, gc2_dealer_stage_transfer: None, gc2_idle_source: None, gc2_claim_quota: None, gc2_dealer_stage_debits: Vec::new(),
+            gc2_dealer_stage: None,
+            gc2_dealer_stage_transfer: None,
+            gc2_idle_source: None,
+            gc2_claim_quota: None,
+            gc2_dealer_stage_debits: Vec::new(),
             fast_job_original_proposal: None,
             fast_job_original_debits: Vec::new(),
             minimal_review_fee_debits: Vec::new(),
@@ -29927,7 +29982,11 @@ mod evm_market {
             gc2_dealer_funding: None,
             tb1_booking: None,
             gc2_dealer_plan: None,
-            gc2_dealer_stage: None, gc2_dealer_stage_transfer: None, gc2_idle_source: None, gc2_claim_quota: None, gc2_dealer_stage_debits: Vec::new(),
+            gc2_dealer_stage: None,
+            gc2_dealer_stage_transfer: None,
+            gc2_idle_source: None,
+            gc2_claim_quota: None,
+            gc2_dealer_stage_debits: Vec::new(),
             fast_job_original_proposal: None,
             fast_job_original_debits: Vec::new(),
             minimal_review_fee_debits: Vec::new(),
@@ -31671,9 +31730,20 @@ mod rcore_s7_reporter {
         let (convicted, _, _) = convict(&state, &p, 110, key, PalwOffenceKindV1::PanelFalseValidV2, 100, 0, revealed(evidence));
         let extras = PalwTransitionExtrasV1 { private_common_admission: true, ..Default::default() };
         let point = ctx(111, 111, 111);
-        let fold = |reporter| apply_palw_transition_v2_with_extras(
-            &convicted, &p, &point, &[reveal(key, reporter)], None, false, false, false, false, &extras,
-        );
+        let fold = |reporter| {
+            apply_palw_transition_v2_with_extras(
+                &convicted,
+                &p,
+                &point,
+                &[reveal(key, reporter)],
+                None,
+                false,
+                false,
+                false,
+                false,
+                &extras,
+            )
+        };
         refused_reveal(fold(2), "cannot report itself");
         let (accepted, delta) = fold(3).unwrap();
         assert_eq!(accepted.reward_pending(&key).unwrap().best.unwrap().reporter, bond_key(3));
@@ -33627,8 +33697,8 @@ mod rcore_s1_api {
             let result = palw_status_view_json_v1(&state, &params, view, &clock).unwrap();
             assert_eq!(result["tipBlock"], tip.block.to_string());
             assert_eq!(result["bond"], palw_bond_key_text_v1(&executor));
-            let claims: Vec<Hash64> = result["claims"].as_array().unwrap().iter()
-                .map(|row| row["claimId"].as_str().unwrap().parse().unwrap()).collect();
+            let claims: Vec<Hash64> =
+                result["claims"].as_array().unwrap().iter().map(|row| row["claimId"].as_str().unwrap().parse().unwrap()).collect();
             let cursor: Option<Hash64> = serde_json::from_value(result["nextAfter"].clone()).unwrap();
             (claims, cursor)
         };

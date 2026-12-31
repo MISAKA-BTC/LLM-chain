@@ -170,7 +170,8 @@ mod tests {
             let grind = tokio::task::spawn_blocking(move || {
                 let mut first = Some(started);
                 grind_nonce_windows_v1(
-                    8, 4,
+                    8,
+                    4,
                     |window| {
                         assert_eq!(window, 0..4);
                         first.take().unwrap().send(()).unwrap();
@@ -196,7 +197,9 @@ mod tests {
                 std::future::ready(valid)
             });
             let better = template_refresh::on_admission((0, 0), || (0, 0), || async { panic!("no pool activity") });
-            let replacement = async { tokio::select! { () = better => (), () = installed => () } };
+            let replacement = async {
+                tokio::select! { () = better => (), () = installed => () }
+            };
             let outcome = refresh.join(grind, true, replacement).await.unwrap();
             assert_eq!(outcome, if solved { GrindOutcomeV1::Found(3) } else { GrindOutcomeV1::Superseded });
             packet.first.as_ref().unwrap().available(&path).unwrap();

@@ -485,10 +485,11 @@ mod tests {
     #[test]
     fn t51_a_dropped_connection_reads_as_a_node_older_than_op_241() {
         use kaspa_rpc_core::RpcError;
-        use kaspa_wrpc_client::client::WebSocketError;
         use kaspa_rpc_core::error::{DiagnosticCode, RetryClass, RpcDiagnostic};
+        use kaspa_wrpc_client::client::WebSocketError;
         for message in ["WebSocket disconnected".to_owned(), format!("WebSocket -> {}", WebSocketError::NotConnected)] {
-            let lost = RpcError::Diagnostic(Box::new(RpcDiagnostic::new(DiagnosticCode::Disconnected, RetryClass::Reconnect, message)));
+            let lost =
+                RpcError::Diagnostic(Box::new(RpcDiagnostic::new(DiagnosticCode::Disconnected, RetryClass::Reconnect, message)));
             let old = vesting_read_error(&lost);
             assert_eq!(old.code, exit::COMPONENT_DOWN, "{lost}");
             assert!(old.msg.contains("predates ADR-0152's vesting read"));

@@ -49,9 +49,7 @@ pub(crate) fn digest<T: Serialize>(value: &T) -> Result<Hash64, CliError> {
 }
 
 fn read_bytes(path: &Path, limit: usize) -> Result<Option<Vec<u8>>, CliError> {
-    let file = match OpenOptions::new().read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)
-    {
+    let file = match OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path) {
         Ok(file) => file,
         Err(why) if why.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(why) => return Err(error(why)),
@@ -62,7 +60,9 @@ fn read_bytes(path: &Path, limit: usize) -> Result<Option<Vec<u8>>, CliError> {
     }
     let mut bytes = Vec::new();
     file.take(limit as u64 + 1).read_to_end(&mut bytes).map_err(error)?;
-    if bytes.len() > limit { return Err(error("signing journal exceeds its bound")); }
+    if bytes.len() > limit {
+        return Err(error("signing journal exceeds its bound"));
+    }
     Ok(Some(bytes))
 }
 
@@ -93,7 +93,9 @@ pub(super) fn retain<T: Serialize>(path: &Path, value: &T, limit: usize) -> CliR
 fn private_directory(path: &Path) -> CliResult {
     match fs::DirBuilder::new().mode(0o700).create(path) {
         Ok(()) => {
-            if let Some(parent) = path.parent() { File::open(parent).and_then(|f| f.sync_all()).map_err(error)?; }
+            if let Some(parent) = path.parent() {
+                File::open(parent).and_then(|f| f.sync_all()).map_err(error)?;
+            }
         }
         Err(why) if why.kind() == io::ErrorKind::AlreadyExists => (),
         Err(why) => return Err(error(why)),
@@ -135,10 +137,10 @@ impl Journal {
         }
         let scope: Scope = read(&directory.join("scope.json"), 4096)?
             .ok_or_else(|| error("protected stop: reserved signing journal lost its original scope; no new signing is authorized"))?;
-        if scope != (Scope { version:1, binding }) {
+        if scope != (Scope { version: 1, binding }) {
             return Err(error("reserved signing scope differs from the original grant"));
         }
-        Ok(Self { directory:directory.to_path_buf(), binding })
+        Ok(Self { directory: directory.to_path_buf(), binding })
     }
 
     pub(crate) fn open(directory: &Path, binding: Hash64) -> Result<Self, CliError> {
@@ -155,7 +157,10 @@ impl Journal {
     }
 
     pub(crate) fn inspect<T: DeserializeOwned>(
-        &self, name: &str, request: &impl Serialize, limit: usize,
+        &self,
+        name: &str,
+        request: &impl Serialize,
+        limit: usize,
     ) -> Result<Option<T>, CliError> {
         if name.is_empty() || name.len() > 64 || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
             return Err(error("invalid signing journal stage name"));
@@ -169,10 +174,14 @@ impl Journal {
         let prior = read::<Intent>(&intent_path, MAX_INTENT_BYTES)?;
         let completed = read::<Completed>(&result_path, limit)?;
         if let Some(prior) = prior {
-            if prior != intent { return Err(error("signing stage request differs from its immutable intent")); }
+            if prior != intent {
+                return Err(error("signing stage request differs from its immutable intent"));
+            }
             if let Some(completed) = completed {
-                if completed.version != 1 || completed.binding != self.binding
-                    || completed.request != digest(&intent)? || completed.payload_digest != digest(&completed.payload)?
+                if completed.version != 1
+                    || completed.binding != self.binding
+                    || completed.request != digest(&intent)?
+                    || completed.payload_digest != digest(&completed.payload)?
                 {
                     return Err(error("completed signing stage differs from its original request or bytes"));
                 }
@@ -194,11 +203,11 @@ impl Journal {
         self.inspect::<serde_json::Value>(name, request, limit).map(|_| ())
     }
 
-    pub(crate) fn begin<T: DeserializeOwned>(
-        &self, name: &str, request: &impl Serialize, limit: usize,
-    ) -> Result<Step<T>, CliError> {
-        if let Some(value) = self.inspect(name, request, limit)? { return Ok(Step::Saved(value)); }
-        let intent = Intent { version:1, binding:self.binding, request:serde_json::to_value(request).map_err(error)? };
+    pub(crate) fn begin<T: DeserializeOwned>(&self, name: &str, request: &impl Serialize, limit: usize) -> Result<Step<T>, CliError> {
+        if let Some(value) = self.inspect(name, request, limit)? {
+            return Ok(Step::Saved(value));
+        }
+        let intent = Intent { version: 1, binding: self.binding, request: serde_json::to_value(request).map_err(error)? };
         let intent_path = self.directory.join(format!("{name}.intent.json"));
         let result_path = self.directory.join(format!("{name}.completed.json"));
         // Noclobber plus file/directory fsync precede every call to a signer.
@@ -215,8 +224,11 @@ impl Pending {
         }
         let payload = serde_json::to_value(value).map_err(error)?;
         let completed = Completed {
-            version: 1, binding: self.intent.binding, request: digest(&self.intent)?,
-            payload_digest: digest(&payload)?, payload,
+            version: 1,
+            binding: self.intent.binding,
+            request: digest(&self.intent)?,
+            payload_digest: digest(&payload)?,
+            payload,
         };
         if serde_json::to_vec(&completed).map_err(error)?.len() > self.limit {
             return Err(error("completed signature exceeds its journal bound; original intent remains reserved"));
@@ -238,7 +250,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let original = journal(dir.path(), 1);
         let request = serde_json::json!({"parent": 3, "deadline": 20, "key": 4});
-        let Step::<Vec<u8>>::Fresh(token) = original.begin("payee", &request, 4096).unwrap() else { panic!("fresh"); };
+        let Step::<Vec<u8>>::Fresh(token) = original.begin("payee", &request, 4096).unwrap() else {
+            panic!("fresh");
+        };
         drop(token); // Fault: external signer may already have exposed its response.
         drop(original);
         let reopened = journal(dir.path(), 1);
@@ -254,13 +268,15 @@ mod tests {
     fn crash_after_completed_stage_restores_identical_bytes_without_fresh_token() {
         let dir = tempfile::tempdir().unwrap();
         let request = serde_json::json!({"parent": 3, "expiry": 20, "fee": 4});
-        let Step::<Vec<u8>>::Fresh(token) = journal(dir.path(), 1).begin("fund", &request, 4096).unwrap()
-            else { panic!("fresh"); };
+        let Step::<Vec<u8>>::Fresh(token) = journal(dir.path(), 1).begin("fund", &request, 4096).unwrap() else {
+            panic!("fresh");
+        };
         let signed = vec![0, 255, 3, 4, 0, 88];
         token.complete(&signed).unwrap(); // Fault: outer packet was not published.
         for _ in 0..3 {
-            let Step::<Vec<u8>>::Saved(restored) = journal(dir.path(), 1).begin("fund", &request, 4096).unwrap()
-                else { panic!("completed stage must not sign"); };
+            let Step::<Vec<u8>>::Saved(restored) = journal(dir.path(), 1).begin("fund", &request, 4096).unwrap() else {
+                panic!("completed stage must not sign");
+            };
             assert_eq!(restored, signed);
         }
     }
@@ -270,7 +286,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let original = journal(dir.path(), 1);
         let request = serde_json::json!({"parent": 3, "expiry": 20, "key": 4, "fee": 5, "payload": 6});
-        let Step::<Vec<u8>>::Fresh(token) = original.begin("sign", &request, 4096).unwrap() else { panic!("fresh"); };
+        let Step::<Vec<u8>>::Fresh(token) = original.begin("sign", &request, 4096).unwrap() else {
+            panic!("fresh");
+        };
         token.complete(&vec![1u8, 2]).unwrap();
         assert!(Journal::open(&dir.path().join("signing"), Hash64::from_u64_word(2)).is_err());
         for field in ["parent", "expiry", "key", "fee", "payload"] {
@@ -284,7 +302,9 @@ mod tests {
     fn missing_or_corrupted_completion_cannot_be_replaced() {
         let dir = tempfile::tempdir().unwrap();
         let original = journal(dir.path(), 1);
-        let Step::<Vec<u8>>::Fresh(token) = original.begin("reply", &1, 4096).unwrap() else { panic!("fresh"); };
+        let Step::<Vec<u8>>::Fresh(token) = original.begin("reply", &1, 4096).unwrap() else {
+            panic!("fresh");
+        };
         token.complete(&vec![9u8]).unwrap();
         let path = dir.path().join("signing/reply.completed.json");
         let mut saved: serde_json::Value = read(&path, 4096).unwrap().unwrap();
@@ -299,10 +319,14 @@ mod tests {
     fn stage_bounds_and_lost_intent_preserve_the_reservation() {
         let dir = tempfile::tempdir().unwrap();
         let original = journal(dir.path(), 1);
-        let Step::<Vec<u8>>::Fresh(token) = original.begin("limited", &1, 64).unwrap() else { panic!("fresh"); };
+        let Step::<Vec<u8>>::Fresh(token) = original.begin("limited", &1, 64).unwrap() else {
+            panic!("fresh");
+        };
         assert!(token.complete(&vec![1u8; 80]).is_err());
         assert!(original.begin::<Vec<u8>>("limited", &1, 4096).is_err());
-        let Step::<Vec<u8>>::Fresh(token) = original.begin("kept", &1, 4096).unwrap() else { panic!("fresh"); };
+        let Step::<Vec<u8>>::Fresh(token) = original.begin("kept", &1, 4096).unwrap() else {
+            panic!("fresh");
+        };
         token.complete(&vec![1u8]).unwrap();
         fs::remove_file(dir.path().join("signing/kept.intent.json")).unwrap();
         assert!(original.begin::<Vec<u8>>("kept", &1, 4096).is_err());
@@ -312,10 +336,16 @@ mod tests {
     fn another_stage_can_start_only_after_its_own_unspent_intent_is_created() {
         let dir = tempfile::tempdir().unwrap();
         let original = journal(dir.path(), 1);
-        let Step::<Vec<u8>>::Fresh(token) = original.begin("first", &1, 4096).unwrap() else { panic!("fresh"); };
+        let Step::<Vec<u8>>::Fresh(token) = original.begin("first", &1, 4096).unwrap() else {
+            panic!("fresh");
+        };
         token.complete(&vec![1u8]).unwrap();
-        let Step::<Vec<u8>>::Saved(_) = original.begin("first", &1, 4096).unwrap() else { panic!("saved"); };
-        let Step::<Vec<u8>>::Fresh(token) = original.begin("second", &2, 4096).unwrap() else { panic!("fresh"); };
+        let Step::<Vec<u8>>::Saved(_) = original.begin("first", &1, 4096).unwrap() else {
+            panic!("saved");
+        };
+        let Step::<Vec<u8>>::Fresh(token) = original.begin("second", &2, 4096).unwrap() else {
+            panic!("fresh");
+        };
         drop(token);
         assert!(original.begin::<Vec<u8>>("second", &2, 4096).is_err());
         assert!(original.begin::<Vec<u8>>("../replacement", &2, 4096).is_err());
@@ -327,7 +357,9 @@ mod tests {
         let original = journal(dir.path(), 1);
         original.check("unstarted", &1, 4096).unwrap();
         assert!(!dir.path().join("signing/unstarted.intent.json").exists());
-        let Step::<Vec<u8>>::Fresh(token) = original.begin("ambiguous", &2, 4096).unwrap() else { panic!("fresh"); };
+        let Step::<Vec<u8>>::Fresh(token) = original.begin("ambiguous", &2, 4096).unwrap() else {
+            panic!("fresh");
+        };
         drop(token);
         let mut signer_calls = 0;
         let checked = (|| -> CliResult {
@@ -357,7 +389,6 @@ mod tests {
         assert_eq!(fs::read(&packet).unwrap(), bytes);
     }
 
-
     #[test]
     fn retained_grant_with_missing_scope_cannot_become_a_fresh_journal() {
         let dir = tempfile::tempdir().unwrap();
@@ -371,5 +402,4 @@ mod tests {
         assert!(Journal::resume(&path, binding).is_err());
         assert!(!path.exists());
     }
-
 }

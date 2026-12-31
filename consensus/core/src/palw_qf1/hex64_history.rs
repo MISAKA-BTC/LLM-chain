@@ -1,15 +1,20 @@
 //! Node-side evaluation of a registered HEX64 history lane. All tile coordinates
 //! are derived by the TIR evaluator, including rows read from earlier positions.
 use super::{decoder_spec::DecoderSpec, hex64_tiles::greedy::DecisionLogits};
-use crate::{Hash64, palw_artifact::{PalwArtifactOpeningV1, PalwArtifactOperandV1,
-    palw_artifact_opening_path_len_v1, verify_artifact_opening_v1}, palw_tir_court_v1::PalwTirInventoryIndexV1};
-use misaka_palw_tir::{TirError, TirErrorKind, TirProgramV1, TirResult,
+use crate::{
+    Hash64,
+    palw_artifact::{PalwArtifactOpeningV1, PalwArtifactOperandV1, palw_artifact_opening_path_len_v1, verify_artifact_opening_v1},
+    palw_tir_court_v1::PalwTirInventoryIndexV1,
+};
+use misaka_palw_tir::{
+    TirError, TirErrorKind, TirProgramV1, TirResult,
     demand::{DemandContext, DemandLimits, DemandRequest, DemandSource, DemandTarget, StateSupply, eval_demanded, hist_row_node_v1},
-    validate::{validate, ProgramInfo}};
+    validate::{ProgramInfo, validate},
+};
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
-pub(crate) mod packed;
 mod native;
+pub(crate) mod packed;
 use crate::palw_native_resource_v1::{NativeDecodeErrorV1, NativeRetainedV1};
 use native::{HistoryFailure, legacy_reason};
 
@@ -46,15 +51,22 @@ fn read_field<'a>(input: &mut &'a [u8]) -> Result<&'a [u8], String> {
 pub const PARAM_FRAGMENT_BYTES: usize = 4 + crate::palw_tir_artifact_v1::PALW_TIR_ROW_PIECE_BYTES_V1 as usize + 32 * 64;
 
 /// One canonical inventory fragment, including its leaf number and native path.
-fn read_piece<'a>(p: &TirProgramV1, index: &PalwTirInventoryIndexV1, root: Hash64, wire: &mut &'a [u8])
-    -> Result<(u32, u32, &'a [u8]), String> {
+fn read_piece<'a>(
+    p: &TirProgramV1,
+    index: &PalwTirInventoryIndexV1,
+    root: Hash64,
+    wire: &mut &'a [u8],
+) -> Result<(u32, u32, &'a [u8]), String> {
     let leaf = word(wire)?;
     let (j, layer, start, len) = index.piece_of(leaf).ok_or("invalid parameter leaf")?;
     let bytes = take(wire, len as usize)?;
     let depth = palw_artifact_opening_path_len_v1(index.leaf_count(), leaf).ok_or("invalid inventory path")?;
     let mut path = Vec::with_capacity(depth as usize);
-    for _ in 0..depth { path.push(Hash64::from_bytes(super::hex64_terminal::array(wire)?)); }
-    let operand = PalwArtifactOperandV1 { tensor_name: p.params[j as usize].name.clone(), layer, row_start: start, bytes: bytes.to_vec() };
+    for _ in 0..depth {
+        path.push(Hash64::from_bytes(super::hex64_terminal::array(wire)?));
+    }
+    let operand =
+        PalwArtifactOperandV1 { tensor_name: p.params[j as usize].name.clone(), layer, row_start: start, bytes: bytes.to_vec() };
     verify_artifact_opening_v1(&PalwArtifactOpeningV1 { operand, leaf_index: leaf, leaf_count: index.leaf_count(), path }, root)
         .map_err(|e| e.to_string())?;
     Ok((leaf, start, bytes))
@@ -67,11 +79,15 @@ pub fn verify_parameter_piece_native_v1(program: &[u8], root: Hash64, wire: &[u8
     verify_parameter_piece_impl_v1(program, root, wire).map_err(HistoryFailure::into_native)
 }
 fn verify_parameter_piece_impl_v1(program: &[u8], root: Hash64, mut wire: &[u8]) -> Result<u32, HistoryFailure> {
-    if wire.len() > PARAM_FRAGMENT_BYTES { return Err("parameter fragment too large".into()); }
+    if wire.len() > PARAM_FRAGMENT_BYTES {
+        return Err("parameter fragment too large".into());
+    }
     let p = TirProgramV1::decode_canonical(program).map_err(|e| e.to_string())?;
     let index = PalwTirInventoryIndexV1::new_native_v1(&p)?;
     let (leaf, _, _) = read_piece(&p, &index, root, &mut wire)?;
-    if !wire.is_empty() { return Err("trailing parameter fragment bytes".into()); }
+    if !wire.is_empty() {
+        return Err("trailing parameter fragment bytes".into());
+    }
     Ok(leaf)
 }
 
@@ -82,38 +98,53 @@ pub fn split_parameters_native_v1<'a>(wire: &'a [u8], spec: &[u8; 64]) -> Result
     split_parameters_impl_v1(wire, spec).map_err(HistoryFailure::into_native)
 }
 fn split_parameters_impl_v1<'a>(mut wire: &'a [u8], spec: &[u8; 64]) -> Result<Vec<(u32, &'a [u8])>, HistoryFailure> {
-    if wire.len() > MAX_COURT_BYTES || take(&mut wire, 8)? != b"PALWHIS1" { return Err("invalid parameter stream".into()); }
+    if wire.len() > MAX_COURT_BYTES || take(&mut wire, 8)? != b"PALWHIS1" {
+        return Err("invalid parameter stream".into());
+    }
     let base = read_field(&mut wire)?;
     let frame = read_field(&mut wire)?;
     let desc = DecoderSpec::from_hex64_preimages(spec, base, frame)?;
     let program = read_field(&mut wire)?;
-    if blake2b_simd::blake2b(program).as_bytes() != desc.program_digest { return Err("incorrect history program".into()); }
+    if blake2b_simd::blake2b(program).as_bytes() != desc.program_digest {
+        return Err("incorrect history program".into());
+    }
     let p = TirProgramV1::decode_canonical(program).map_err(|e| e.to_string())?;
     let index = PalwTirInventoryIndexV1::new_native_v1(&p)?;
     let n = usize::from(take(&mut wire, 1)?[0]);
-    if n > MAX_PIECES || desc.inventory_leaves != index.leaf_count() { return Err("invalid parameter inventory shape".into()); }
+    if n > MAX_PIECES || desc.inventory_leaves != index.leaf_count() {
+        return Err("invalid parameter inventory shape".into());
+    }
     let mut pieces = Vec::with_capacity(n);
     for _ in 0..n {
         let start = wire;
         let (leaf, _, _) = read_piece(&p, &index, Hash64::from_bytes(desc.inventory_root), &mut wire)?;
-        if pieces.last().is_some_and(|(prev, _)| *prev >= leaf) { return Err("unordered inventory fragments".into()); }
-        pieces.push((leaf, &start[..start.len()-wire.len()]));
+        if pieces.last().is_some_and(|(prev, _)| *prev >= leaf) {
+            return Err("unordered inventory fragments".into());
+        }
+        pieces.push((leaf, &start[..start.len() - wire.len()]));
     }
-    if !wire.is_empty() { return Err("trailing parameter stream".into()); }
+    if !wire.is_empty() {
+        return Err("trailing parameter stream".into());
+    }
     Ok(pieces)
 }
 
 pub fn with_parameters<T>(
-    spec: &[u8; 64], evidence: &[u8], tag: &[u8; 8],
+    spec: &[u8; 64],
+    evidence: &[u8],
+    tag: &[u8; 8],
     evaluate: impl FnOnce(&TirProgramV1, &mut Reader<'_>) -> Result<T, String>,
 ) -> Result<T, String> {
     with_parameters_native_v1(spec, evidence, tag, evaluate).map_err(legacy_reason)
 }
 pub fn with_parameters_native_v1<T>(
-    spec: &[u8; 64], evidence: &[u8], tag: &[u8; 8],
+    spec: &[u8; 64],
+    evidence: &[u8],
+    tag: &[u8; 8],
     evaluate: impl FnOnce(&TirProgramV1, &mut Reader<'_>) -> Result<T, String>,
 ) -> Result<T, NativeDecodeErrorV1<String>> {
-    with_parameters_index_v1(spec, evidence, tag, evaluate, PalwTirInventoryIndexV1::new_native_v1).map_err(HistoryFailure::into_native)
+    with_parameters_index_v1(spec, evidence, tag, evaluate, PalwTirInventoryIndexV1::new_native_v1)
+        .map_err(HistoryFailure::into_native)
 }
 fn with_parameters_index_v1<T>(
     spec: &[u8; 64],
@@ -166,7 +197,9 @@ fn with_parameters_index_v1<T>(
     Ok(expected)
 }
 
-fn missing() -> TirError { TirError::new(TirErrorKind::Missing, "missing HEX64 history operand") }
+fn missing() -> TirError {
+    TirError::new(TirErrorKind::Missing, "missing HEX64 history operand")
+}
 
 pub(crate) const MAX_TILES: usize = 512;
 /// No tree with a u32 tile count can contain this index.
@@ -179,7 +212,9 @@ pub fn token_position(inputs: u64, pos: u32) -> crate::palw_tb1::panel_material:
 }
 
 pub fn token_operand(counts: &[u64; 4], roots: &[Hash64; 4], record: &[u8], path: &[u8]) -> Result<Vec<u8>, String> {
-    if record.len() != 4 || path.len() > 64 * 64 || path.len() % 64 != 0 { return Err("invalid work token fragment".into()); }
+    if record.len() != 4 || path.len() > 64 * 64 || path.len() % 64 != 0 {
+        return Err("invalid work token fragment".into());
+    }
     let mut wire = Vec::with_capacity(288 + 4 + path.len());
     for (count, root) in counts.iter().zip(roots) {
         wire.extend(count.to_le_bytes());
@@ -192,13 +227,17 @@ pub fn token_operand(counts: &[u64; 4], roots: &[Hash64; 4], record: &[u8], path
 
 fn verify_token(q: &Request, pos: u32, mut wire: &[u8]) -> Result<u32, String> {
     let (counts, roots) = super::hex64_terminal::headers(&q.spec, &q.attempt, &q.ticket, &mut wire)?;
-    if u64::from(pos) >= counts[3] - 1 { return Err("no decoder step at token position".into()); }
+    if u64::from(pos) >= counts[3] - 1 {
+        return Err("no decoder step at token position".into());
+    }
     let opening = token_position(counts[0], pos);
     let kind = opening.tree as u8;
     let tree = usize::from(kind - 1);
     let bytes = super::hex64_terminal::array::<4>(&mut wire)?;
     super::hex64_terminal::verify_work_leaf(&q.spec, &q.attempt, kind, counts[tree], opening.index, &bytes, roots[tree], &mut wire)?;
-    if !wire.is_empty() { return Err("trailing token path".into()); }
+    if !wire.is_empty() {
+        return Err("trailing token path".into());
+    }
     Ok(u32::from_le_bytes(bytes))
 }
 pub(crate) const LIMITS: DemandLimits = DemandLimits { max_elements: 131072, max_terms: 131072 };
@@ -282,11 +321,19 @@ impl DemandSource for Source<'_, '_, '_> {
         self.node(DemandContext { pos: row, occurrence: occ }, node, i)
     }
     fn state(&mut self, pos: u32, state: u16, layer: Option<u16>, _: usize) -> TirResult<StateSupply> {
-        Ok(if pos == 0 || misaka_palw_tir::demand::state_writer_v1(self.p, state, layer).is_none() { StateSupply::Value(0) } else { StateSupply::Replay })
+        Ok(if pos == 0 || misaka_palw_tir::demand::state_writer_v1(self.p, state, layer).is_none() {
+            StateSupply::Value(0)
+        } else {
+            StateSupply::Replay
+        })
     }
     fn token(&mut self, pos: u32) -> TirResult<u32> {
-        if let Some(&token) = self.tokens.get(&pos) { return Ok(token); }
-        if self.tokens.len() + self.values.len() >= MAX_TILES { return Err(refused("history opening budget exceeded".into())); }
+        if let Some(&token) = self.tokens.get(&pos) {
+            return Ok(token);
+        }
+        if self.tokens.len() + self.values.len() >= MAX_TILES {
+            return Err(refused("history opening budget exceeded".into()));
+        }
         let token = match self.load.as_mut() {
             Some(load) => verify_token(self.q, pos, &load(pos, TOKEN_OPERAND).map_err(refused)?).map_err(refused)?,
             None => 0,
@@ -312,8 +359,17 @@ pub fn evaluate(p: &TirProgramV1, q: &Request, read: &mut Reader<'_>, load: Opti
     let ctx = DemandContext { pos: q.position, occurrence };
     let output = DecisionLogits::for_node(&q.spec, q.position, p, &info, ctx.occurrence as usize, q.node)?;
     let out_index = output.index(q.lane)?;
-    let mut source =
-        Source { p, info: &info, q, read, load, vectors: BTreeMap::new(), values: BTreeMap::new(), tokens: BTreeMap::new(), writers: BTreeMap::new() };
+    let mut source = Source {
+        p,
+        info: &info,
+        q,
+        read,
+        load,
+        vectors: BTreeMap::new(),
+        values: BTreeMap::new(),
+        tokens: BTreeMap::new(),
+        writers: BTreeMap::new(),
+    };
     let elements = [q.lane as usize];
     let (v, _) = eval_demanded(
         p,
@@ -340,7 +396,6 @@ pub fn check_native_v1(params: &[u8], q: &Request, load: &mut LoadTile<'_>) -> R
     })
 }
 
-
 /// The wire orders ticket openings by the evaluator's first demand. A missing,
 /// repeated or reordered opening fails authentication or leaves trailing bytes.
 pub const MAX_FILING_BYTES: usize = super::tir_court::MAX_DISCLOSURE_BYTES;
@@ -350,15 +405,23 @@ pub const MAX_HISTORY_STREAM_BYTES: usize = MAX_COURT_BYTES + (MAX_TILES + 1) * 
 
 fn committed_accesses(params: &[u8], q: &Request, load: &mut LoadTile<'_>) -> Result<(bool, [u8; 64]), HistoryFailure> {
     use sha3::{Digest, Sha3_512};
-    let mut digest = Sha3_512::new().chain_update(b"MISAKA/PALW/HEX64/history-openings/v1")
-        .chain_update(q.spec).chain_update(q.attempt).chain_update(q.ticket)
-        .chain_update(q.position.to_le_bytes()).chain_update(q.layer.to_le_bytes())
-        .chain_update(q.node.to_le_bytes()).chain_update(q.lane.to_le_bytes())
-        .chain_update((params.len() as u64).to_le_bytes()).chain_update(params);
+    let mut digest = Sha3_512::new()
+        .chain_update(b"MISAKA/PALW/HEX64/history-openings/v1")
+        .chain_update(q.spec)
+        .chain_update(q.attempt)
+        .chain_update(q.ticket)
+        .chain_update(q.position.to_le_bytes())
+        .chain_update(q.layer.to_le_bytes())
+        .chain_update(q.node.to_le_bytes())
+        .chain_update(q.lane.to_le_bytes())
+        .chain_update((params.len() as u64).to_le_bytes())
+        .chain_update(params);
     let mut seen = BTreeSet::new();
     let mut total = params.len();
     let (expected, claimed) = check_native_v1(params, q, &mut |pos, tile| {
-        if !seen.insert((pos, tile)) || seen.len() > MAX_TILES + 1 { return Err("duplicate or excessive history opening".into()); }
+        if !seen.insert((pos, tile)) || seen.len() > MAX_TILES + 1 {
+            return Err("duplicate or excessive history opening".into());
+        }
         let part = load(pos, tile)?;
         total = total.checked_add(part.len()).filter(|&n| n <= MAX_HISTORY_STREAM_BYTES).ok_or("history stream oversized")?;
         digest.update(pos.to_le_bytes());
@@ -376,7 +439,11 @@ fn committed_accesses(params: &[u8], q: &Request, load: &mut LoadTile<'_>) -> Re
 pub fn retained_filing(params: &[u8], q: &Request, load: &mut LoadTile<'_>) -> Result<Option<Vec<u8>>, String> {
     retained_filing_native_v1(params, q, load).map_err(legacy_reason)
 }
-pub fn retained_filing_native_v1(params: &[u8], q: &Request, load: &mut LoadTile<'_>) -> Result<Option<Vec<u8>>, NativeDecodeErrorV1<String>> {
+pub fn retained_filing_native_v1(
+    params: &[u8],
+    q: &Request,
+    load: &mut LoadTile<'_>,
+) -> Result<Option<Vec<u8>>, NativeDecodeErrorV1<String>> {
     assemble_filing(params, q, load, PARAM_FRAGMENT_BYTES).map_err(HistoryFailure::into_native)
 }
 
@@ -385,7 +452,11 @@ pub fn retained_filing_native_v1(params: &[u8], q: &Request, load: &mut LoadTile
 pub fn local_filing(params: &[u8], q: &Request, load: &mut LoadTile<'_>) -> Result<Option<Vec<u8>>, String> {
     local_filing_native_v1(params, q, load).map_err(legacy_reason)
 }
-pub fn local_filing_native_v1(params: &[u8], q: &Request, load: &mut LoadTile<'_>) -> Result<Option<Vec<u8>>, NativeDecodeErrorV1<String>> {
+pub fn local_filing_native_v1(
+    params: &[u8],
+    q: &Request,
+    load: &mut LoadTile<'_>,
+) -> Result<Option<Vec<u8>>, NativeDecodeErrorV1<String>> {
     local_filing_impl_v1(params, q, load).map_err(HistoryFailure::into_native)
 }
 fn local_filing_impl_v1(params: &[u8], q: &Request, load: &mut LoadTile<'_>) -> Result<Option<Vec<u8>>, HistoryFailure> {
@@ -396,7 +467,12 @@ fn local_filing_impl_v1(params: &[u8], q: &Request, load: &mut LoadTile<'_>) -> 
     Ok(wire)
 }
 
-fn assemble_filing(params: &[u8], q: &Request, load: &mut LoadTile<'_>, inline_limit: usize) -> Result<Option<Vec<u8>>, HistoryFailure> {
+fn assemble_filing(
+    params: &[u8],
+    q: &Request,
+    load: &mut LoadTile<'_>,
+    inline_limit: usize,
+) -> Result<Option<Vec<u8>>, HistoryFailure> {
     let mut direct = b"PALWHCW1".to_vec();
     direct.extend(q.position.to_le_bytes());
     direct.extend(q.layer.to_le_bytes());
@@ -419,8 +495,12 @@ fn assemble_filing(params: &[u8], q: &Request, load: &mut LoadTile<'_>, inline_l
         append(&part);
         Ok(part)
     })?;
-    if !mismatch { return Ok(None); }
-    if inline.is_some() { return Ok(inline); }
+    if !mismatch {
+        return Ok(None);
+    }
+    if inline.is_some() {
+        return Ok(inline);
+    }
     let indirect = params.len().checked_add(88).is_none_or(|n| n > PARAM_FRAGMENT_BYTES);
     let mut wire = (if indirect { b"PALWHCR2" } else { b"PALWHCR1" }).to_vec();
     wire.extend(q.position.to_le_bytes());
@@ -430,7 +510,9 @@ fn assemble_filing(params: &[u8], q: &Request, load: &mut LoadTile<'_>, inline_l
     if indirect {
         let pieces = split_parameters_native_v1(params, &q.spec)?;
         wire.push(pieces.len() as u8);
-        for (leaf, _) in pieces { wire.extend(leaf.to_le_bytes()); }
+        for (leaf, _) in pieces {
+            wire.extend(leaf.to_le_bytes());
+        }
     } else {
         wire.extend((params.len() as u32).to_le_bytes());
         wire.extend(params);
@@ -443,18 +525,30 @@ fn assemble_filing(params: &[u8], q: &Request, load: &mut LoadTile<'_>, inline_l
 /// Transport uses separately bounded native transactions.
 pub const MAX_LOCAL_FILING_BYTES: usize = MAX_HISTORY_STREAM_BYTES + 24 + 4 * (MAX_TILES + 1);
 
-pub(crate) fn unpack_direct_filing_native_v1<'a>(work: &crate::palw_tb1::qf1_terminal_carrier::HistoryWork, raw: &'a [u8],
-    visit: impl FnMut(crate::palw_tb1::panel_material::PublicOpening, &[u8], &[u8]) -> Result<(), String>)
-    -> Result<Option<(&'a [u8], Vec<u8>)>, NativeDecodeErrorV1<String>> {
+pub(crate) fn unpack_direct_filing_native_v1<'a>(
+    work: &crate::palw_tb1::qf1_terminal_carrier::HistoryWork,
+    raw: &'a [u8],
+    visit: impl FnMut(crate::palw_tb1::panel_material::PublicOpening, &[u8], &[u8]) -> Result<(), String>,
+) -> Result<Option<(&'a [u8], Vec<u8>)>, NativeDecodeErrorV1<String>> {
     unpack_direct_filing_impl_v1(work, raw, visit).map_err(HistoryFailure::into_native)
 }
-fn unpack_direct_filing_impl_v1<'a>(work: &crate::palw_tb1::qf1_terminal_carrier::HistoryWork, mut raw: &'a [u8],
-    mut visit: impl FnMut(crate::palw_tb1::panel_material::PublicOpening, &[u8], &[u8]) -> Result<(), String>)
-    -> Result<Option<(&'a [u8], Vec<u8>)>, HistoryFailure> {
-    if raw.len() > MAX_LOCAL_FILING_BYTES || take(&mut raw, 8)? != b"PALWHCW1" { return Err("invalid local witness".into()); }
-    let q = Request { spec: work.descriptor.as_bytes(), attempt: work.attempt, ticket: work.ticket,
-        position: word(&mut raw)?, layer: u16::from_le_bytes(super::hex64_terminal::array(&mut raw)?),
-        node: u16::from_le_bytes(super::hex64_terminal::array(&mut raw)?), lane: word(&mut raw)? };
+fn unpack_direct_filing_impl_v1<'a>(
+    work: &crate::palw_tb1::qf1_terminal_carrier::HistoryWork,
+    mut raw: &'a [u8],
+    mut visit: impl FnMut(crate::palw_tb1::panel_material::PublicOpening, &[u8], &[u8]) -> Result<(), String>,
+) -> Result<Option<(&'a [u8], Vec<u8>)>, HistoryFailure> {
+    if raw.len() > MAX_LOCAL_FILING_BYTES || take(&mut raw, 8)? != b"PALWHCW1" {
+        return Err("invalid local witness".into());
+    }
+    let q = Request {
+        spec: work.descriptor.as_bytes(),
+        attempt: work.attempt,
+        ticket: work.ticket,
+        position: word(&mut raw)?,
+        layer: u16::from_le_bytes(super::hex64_terminal::array(&mut raw)?),
+        node: u16::from_le_bytes(super::hex64_terminal::array(&mut raw)?),
+        lane: word(&mut raw)?,
+    };
     let params = read_field(&mut raw)?;
     let filing = retained_filing_native_v1(params, &q, &mut |pos, tile| {
         let wire = read_field(&mut raw)?;
@@ -466,7 +560,9 @@ fn unpack_direct_filing_impl_v1<'a>(work: &crate::palw_tb1::qf1_terminal_carrier
         }
         Ok(wire.to_vec())
     })?;
-    if !raw.is_empty() { return Err("trailing local history witness".into()); }
+    if !raw.is_empty() {
+        return Err("trailing local history witness".into());
+    }
     Ok(filing.map(|wire| (params, wire)))
 }
 
@@ -481,17 +577,35 @@ pub struct SelectedParts<'a> {
 impl SelectedParts<'_> {
     /// Check a locally assembled indirect filing against the selected public replies
     /// before the submitter spends a fee on the first model fragment.
-    pub(crate) fn checks_staged_filing_native_v1(&self, spec: [u8; 64], attempt: [u8; 32], ticket: [u8; 32],
-        params: &[u8], evidence: &[u8]) -> Result<bool, NativeDecodeErrorV1<String>> {
+    pub(crate) fn checks_staged_filing_native_v1(
+        &self,
+        spec: [u8; 64],
+        attempt: [u8; 32],
+        ticket: [u8; 32],
+        params: &[u8],
+        evidence: &[u8],
+    ) -> Result<bool, NativeDecodeErrorV1<String>> {
         self.checks_staged_filing_impl_v1(spec, attempt, ticket, params, evidence).map_err(HistoryFailure::into_native)
     }
 
-    fn checks_staged_filing_impl_v1(&self, spec: [u8; 64], attempt: [u8; 32], ticket: [u8; 32],
-        params: &[u8], evidence: &[u8]) -> Result<bool, HistoryFailure> {
+    fn checks_staged_filing_impl_v1(
+        &self,
+        spec: [u8; 64],
+        attempt: [u8; 32],
+        ticket: [u8; 32],
+        params: &[u8],
+        evidence: &[u8],
+    ) -> Result<bool, HistoryFailure> {
         let mut fields = evidence.strip_prefix(b"PALWHCR2").ok_or("invalid indirect history tag")?;
-        let request = Request { spec, attempt, ticket, position: word(&mut fields)?,
+        let request = Request {
+            spec,
+            attempt,
+            ticket,
+            position: word(&mut fields)?,
             layer: u16::from_le_bytes(super::hex64_terminal::array(&mut fields)?),
-            node: u16::from_le_bytes(super::hex64_terminal::array(&mut fields)?), lane: word(&mut fields)? };
+            node: u16::from_le_bytes(super::hex64_terminal::array(&mut fields)?),
+            lane: word(&mut fields)?,
+        };
         let canonical = retained_filing_native_v1(params, &request, &mut |position, tile| self.load(position, tile))?;
         Ok(canonical.as_deref() == Some(evidence))
     }
@@ -527,62 +641,104 @@ impl SelectedParts<'_> {
 }
 
 pub fn judge(
-    spec: &[u8; 64], attempt: &[u8; 32], ticket: &[u8; 32],
+    spec: &[u8; 64],
+    attempt: &[u8; 32],
+    ticket: &[u8; 32],
     registration: &crate::palw_tb1::exec_registration::ExecRegistration<'_>,
-    class: &crate::palw_tir_admission_v1::PalwTirClassRecordV1, selected: SelectedParts<'_>, wire: &[u8],
-) -> Result<bool,String> {
+    class: &crate::palw_tir_admission_v1::PalwTirClassRecordV1,
+    selected: SelectedParts<'_>,
+    wire: &[u8],
+) -> Result<bool, String> {
     judge_native_v1(spec, attempt, ticket, registration, class, selected, wire).map_err(legacy_reason)
 }
 
 pub fn judge_native_v1(
-    spec: &[u8; 64], attempt: &[u8; 32], ticket: &[u8; 32],
+    spec: &[u8; 64],
+    attempt: &[u8; 32],
+    ticket: &[u8; 32],
     registration: &crate::palw_tb1::exec_registration::ExecRegistration<'_>,
-    class: &crate::palw_tir_admission_v1::PalwTirClassRecordV1, selected: SelectedParts<'_>, wire: &[u8],
+    class: &crate::palw_tir_admission_v1::PalwTirClassRecordV1,
+    selected: SelectedParts<'_>,
+    wire: &[u8],
 ) -> Result<bool, NativeDecodeErrorV1<String>> {
     judge_bounded(spec, attempt, ticket, registration, class, selected, wire, MAX_FILING_BYTES).map_err(HistoryFailure::into_native)
 }
 
-
 pub(crate) fn judge_split_native_v1(
-    spec: &[u8; 64], attempt: &[u8; 32], ticket: &[u8; 32],
+    spec: &[u8; 64],
+    attempt: &[u8; 32],
+    ticket: &[u8; 32],
     registration: &crate::palw_tb1::exec_registration::ExecRegistration<'_>,
-    class: &crate::palw_tir_admission_v1::PalwTirClassRecordV1, selected: SelectedParts<'_>, wire: &[u8],
+    class: &crate::palw_tir_admission_v1::PalwTirClassRecordV1,
+    selected: SelectedParts<'_>,
+    wire: &[u8],
 ) -> Result<bool, NativeDecodeErrorV1<String>> {
-    if !wire.starts_with(b"PALWHCW1") { return Err(NativeDecodeErrorV1::Decode("split Court requires full HEX64 witness".into())); }
-    judge_bounded(spec, attempt, ticket, registration, class, selected, wire, MAX_LOCAL_FILING_BYTES).map_err(HistoryFailure::into_native)
+    if !wire.starts_with(b"PALWHCW1") {
+        return Err(NativeDecodeErrorV1::Decode("split Court requires full HEX64 witness".into()));
+    }
+    judge_bounded(spec, attempt, ticket, registration, class, selected, wire, MAX_LOCAL_FILING_BYTES)
+        .map_err(HistoryFailure::into_native)
 }
 
 fn judge_bounded(
-    spec: &[u8; 64], attempt: &[u8; 32], ticket: &[u8; 32],
+    spec: &[u8; 64],
+    attempt: &[u8; 32],
+    ticket: &[u8; 32],
     registration: &crate::palw_tb1::exec_registration::ExecRegistration<'_>,
-    class: &crate::palw_tir_admission_v1::PalwTirClassRecordV1, selected: SelectedParts<'_>, mut wire: &[u8], max_bytes: usize,
+    class: &crate::palw_tir_admission_v1::PalwTirClassRecordV1,
+    selected: SelectedParts<'_>,
+    mut wire: &[u8],
+    max_bytes: usize,
 ) -> Result<bool, HistoryFailure> {
-    if wire.starts_with(packed::TAG) { return packed::judge(spec, attempt, ticket, registration, class, selected, wire); }
+    if wire.starts_with(packed::TAG) {
+        return packed::judge(spec, attempt, ticket, registration, class, selected, wire);
+    }
     let indirect = wire.starts_with(b"PALWHCR2");
     let compact = indirect || wire.starts_with(b"PALWHCR1");
-    if wire.len() > max_bytes || take(&mut wire, 8)? != (if indirect { b"PALWHCR2" } else if compact { b"PALWHCR1" } else { b"PALWHCW1" }) {
+    if wire.len() > max_bytes
+        || take(&mut wire, 8)?
+            != (if indirect {
+                b"PALWHCR2"
+            } else if compact {
+                b"PALWHCR1"
+            } else {
+                b"PALWHCW1"
+            })
+    {
         return Err("invalid HEX64 history filing".into());
     }
-    let q = Request { spec: *spec, attempt: *attempt, ticket: *ticket,
-        position: word(&mut wire)?, layer: u16::from_le_bytes(super::hex64_terminal::array(&mut wire)?),
-        node: u16::from_le_bytes(super::hex64_terminal::array(&mut wire)?), lane: word(&mut wire)? };
+    let q = Request {
+        spec: *spec,
+        attempt: *attempt,
+        ticket: *ticket,
+        position: word(&mut wire)?,
+        layer: u16::from_le_bytes(super::hex64_terminal::array(&mut wire)?),
+        node: u16::from_le_bytes(super::hex64_terminal::array(&mut wire)?),
+        lane: word(&mut wire)?,
+    };
     let mut rebuilt = Vec::new();
     let params = if indirect {
         let (decoder, frame) = super::hex64_input::certified_decoder(selected.close, Hash64::from_bytes(*spec), registration)?;
         rebuilt.extend(b"PALWHIS1");
         let base = borsh::to_vec(&decoder.spec).map_err(|_| "invalid registered descriptor")?;
         for field in [base.as_slice(), frame, class.program.as_slice()] {
-            if rebuilt.len() + 4 + field.len() > MAX_COURT_BYTES { return Err("registered fields exceed history budget".into()); }
+            if rebuilt.len() + 4 + field.len() > MAX_COURT_BYTES {
+                return Err("registered fields exceed history budget".into());
+            }
             rebuilt.extend((field.len() as u32).to_le_bytes());
             rebuilt.extend(field);
         }
         let n = take(&mut wire, 1)?[0];
-        if usize::from(n) > MAX_PIECES { return Err("too many parameter fragments".into()); }
+        if usize::from(n) > MAX_PIECES {
+            return Err("too many parameter fragments".into());
+        }
         rebuilt.push(n);
         let mut previous = None;
         for _ in 0..n {
             let leaf = word(&mut wire)?;
-            if previous.is_some_and(|last| last >= leaf) { return Err("unordered parameter fragment".into()); }
+            if previous.is_some_and(|last| last >= leaf) {
+                return Err("unordered parameter fragment".into());
+            }
             previous = Some(leaf);
             let part = selected.state.qf1_parameter_piece(selected.claim, leaf).ok_or("missing parameter fragment")?;
             if part.get(..4) != Some(leaf.to_le_bytes().as_slice()) || rebuilt.len() + part.len() > MAX_COURT_BYTES {
@@ -591,9 +747,13 @@ fn judge_bounded(
             rebuilt.extend(part);
         }
         rebuilt.as_slice()
-    } else { read_field(&mut wire)? };
+    } else {
+        read_field(&mut wire)?
+    };
     let mut bound = params;
-    if take(&mut bound, 8)? != b"PALWHIS1" { return Err("unknown HEX64 operand encoding".into()); }
+    if take(&mut bound, 8)? != b"PALWHIS1" {
+        return Err("unknown HEX64 operand encoding".into());
+    }
     let base = read_field(&mut bound)?;
     let frame = read_field(&mut bound)?;
     super::decoder_spec::RegisteredDecoder::from_certified_exec(Hash64::from_bytes(*spec), registration, base, frame)?;
@@ -603,10 +763,14 @@ fn judge_bounded(
     if compact {
         let committed: [u8; 64] = wire.try_into().map_err(|_| "incorrect history stream digest length")?;
         let (refuted, digest) = committed_accesses(params, &q, &mut |pos, tile| selected.load(pos, tile))?;
-        if digest != committed { return Err("different ordered history fragments".into()); }
+        if digest != committed {
+            return Err("different ordered history fragments".into());
+        }
         return Ok(refuted);
     }
     let (computed, recorded) = check_native_v1(params, &q, &mut |_, _| Ok(read_field(&mut wire)?.to_vec()))?;
-    if !wire.is_empty() { return Err("trailing HEX64 history opening".into()); }
+    if !wire.is_empty() {
+        return Err("trailing HEX64 history opening".into());
+    }
     Ok(computed != recorded)
 }

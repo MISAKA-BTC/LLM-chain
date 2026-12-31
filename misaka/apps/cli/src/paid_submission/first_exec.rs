@@ -124,20 +124,34 @@ pub(super) fn review_verified(
 }
 
 pub(super) async fn review_position(
-    node: &wallet::NodeView, selected: &PalwChainStateV2, head: &kaspa_rpc_core::RpcHeader,
-    close: &ExecCloseCarrier<'_>, blue: u64, daa: u64,
+    node: &wallet::NodeView,
+    selected: &PalwChainStateV2,
+    head: &kaspa_rpc_core::RpcHeader,
+    close: &ExecCloseCarrier<'_>,
+    blue: u64,
+    daa: u64,
 ) -> CliResult {
-    if !selected.tb1_common_prepared_epoch(close.preparation).map_err(error)?.is_some_and(|e|e.has_selected_joint()) {
-        return close.closure.round.accepts_exec_close_at(blue, daa).then_some(())
-            .ok_or_else(||error("EXEC outside the original fixed close window"));
+    if !selected.tb1_common_prepared_epoch(close.preparation).map_err(error)?.is_some_and(|e| e.has_selected_joint()) {
+        return close
+            .closure
+            .round
+            .accepts_exec_close_at(blue, daa)
+            .then_some(())
+            .ok_or_else(|| error("EXEC outside the original fixed close window"));
     }
-    let point = selected.last_point().ok_or_else(||error("missing EXEC state point"))?;
-    let pair = selected.tb1_prepared_mining_pair(close.preparation, point.block).map_err(error)?
-        .ok_or_else(||error("missing EXEC qualification"))?;
-    if close.qualified_rounds.as_bytes() != pair.commitment() || close.closure.round.id() != pair.exec().id()
+    let point = selected.last_point().ok_or_else(|| error("missing EXEC state point"))?;
+    let pair = selected
+        .tb1_prepared_mining_pair(close.preparation, point.block)
+        .map_err(error)?
+        .ok_or_else(|| error("missing EXEC qualification"))?;
+    if close.qualified_rounds.as_bytes() != pair.commitment()
+        || close.closure.round.id() != pair.exec().id()
         || close.closure.qual_root != pair.exec_qual()
-        || misaka_cli::paid_registration::edge::review(&node.client,&node.params,selected,close.preparation,
-            &pair,head,blue,daa).await.map_err(error)?.is_none() {
+        || misaka_cli::paid_registration::edge::review(&node.client, &node.params, selected, close.preparation, &pair, head, blue, daa)
+            .await
+            .map_err(error)?
+            .is_none()
+    {
         return Err(error("EXEC differs from selected candidate or original qualification"));
     }
     Ok(())
@@ -151,7 +165,7 @@ pub(super) async fn review_saved(
     blue: u64,
     daa: u64,
 ) -> CliResult {
-    review_position(node,selected,head,close,blue,daa).await?;
+    review_position(node, selected, head, close, blue, daa).await?;
     let pinned = head.hash;
     if !active(&node.params, daa) {
         return Ok(());

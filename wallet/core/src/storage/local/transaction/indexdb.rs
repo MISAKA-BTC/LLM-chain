@@ -42,7 +42,8 @@ impl Inner {
                         &db_index_params,
                     )?;
                     // Multiple transactions in a block can have the same timestamp.
-                    object_store.create_index(TRANSACTIONS_STORE_TIMESTAMP_INDEX, &IdbKeyPath::str(TRANSACTIONS_STORE_TIMESTAMP_INDEX))?;
+                    object_store
+                        .create_index(TRANSACTIONS_STORE_TIMESTAMP_INDEX, &IdbKeyPath::str(TRANSACTIONS_STORE_TIMESTAMP_INDEX))?;
                     object_store.create_index_with_params(
                         TRANSACTIONS_STORE_DATA_INDEX,
                         &IdbKeyPath::str(TRANSACTIONS_STORE_DATA_INDEX),
@@ -367,16 +368,19 @@ impl TransactionRecordStore for TransactionStore {
             let db = inner.open_db(db_name).await?;
             let id = record.id.to_string();
             let value = transaction_record_to_js_value(&record, None, ENCRYPTION_KIND)?;
-            let tx = db.transaction_on_one_with_mode(TRANSACTIONS_STORE_NAME, IdbTransactionMode::Readwrite)
+            let tx = db
+                .transaction_on_one_with_mode(TRANSACTIONS_STORE_NAME, IdbTransactionMode::Readwrite)
                 .map_err(|e| Error::Custom(format!("Discovery transaction failed: {e:?}")))?;
-            let store = tx.object_store(TRANSACTIONS_STORE_NAME)
-                .map_err(|e| Error::Custom(format!("Discovery store failed: {e:?}")))?;
-            let present = store.get_owned(&id)
+            let store =
+                tx.object_store(TRANSACTIONS_STORE_NAME).map_err(|e| Error::Custom(format!("Discovery store failed: {e:?}")))?;
+            let present = store
+                .get_owned(&id)
                 .map_err(|e| Error::Custom(format!("Discovery lookup failed: {e:?}")))?
-                .await.map_err(|e| Error::Custom(format!("Discovery lookup failed: {e:?}")))?.is_some();
+                .await
+                .map_err(|e| Error::Custom(format!("Discovery lookup failed: {e:?}")))?
+                .is_some();
             if !present {
-                store.add_key_val_owned(id.as_str(), &value)
-                    .map_err(|e| Error::Custom(format!("Discovery insert failed: {e:?}")))?;
+                store.add_key_val_owned(id.as_str(), &value).map_err(|e| Error::Custom(format!("Discovery insert failed: {e:?}")))?;
             }
             tx.await.into_result().map_err(|e| Error::Custom(format!("Discovery commit failed: {e:?}")))?;
             Ok(!present)

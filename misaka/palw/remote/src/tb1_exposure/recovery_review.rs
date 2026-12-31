@@ -73,15 +73,27 @@ pub fn checked_recovery_template(
         (head.hash, head.daa_score, head.blue_score),
         (dag.sink, dag.virtual_daa_score, &dag.virtual_parent_hashes),
         h.parents_by_level.first().ok_or("missing recovery template parents")?,
-        h.daa_score, h.blue_score, h.palw_state_root,
+        h.daa_score,
+        h.blue_score,
+        h.palw_state_root,
     )?)
 }
 
-fn check_preview(response: &Value, tip: Hash64, assignment: Hash64, ruleset: kaspa_consensus_core::Hash,
-    root: Hash64, daa: u64, blue: u64) -> Result<()> {
-    if response["point"] != tip.to_string() || response["assignment"] != assignment.to_string()
-        || response["commonRecoveryRuleset"] != ruleset.to_string() || response["committedRoot"] != root.to_string()
-        || response["candidateClock"] != serde_json::json!([daa, blue]) {
+fn check_preview(
+    response: &Value,
+    tip: Hash64,
+    assignment: Hash64,
+    ruleset: kaspa_consensus_core::Hash,
+    root: Hash64,
+    daa: u64,
+    blue: u64,
+) -> Result<()> {
+    if response["point"] != tip.to_string()
+        || response["assignment"] != assignment.to_string()
+        || response["commonRecoveryRuleset"] != ruleset.to_string()
+        || response["committedRoot"] != root.to_string()
+        || response["candidateClock"] != serde_json::json!([daa, blue])
+    {
         return Err("recovery preview differs from the selected state, clock or approved assignment".into());
     }
     Ok(())
@@ -220,8 +232,10 @@ mod tests {
             "committedRoot":root, "candidateClock":[401, 815]});
         assert!(check_preview(&valid, tip, assignment, ruleset, root, 401, 815).is_ok());
         for (field, replacement) in [
-            ("committedRoot", serde_json::json!(tip)), ("candidateClock", serde_json::json!([401, 814])),
-            ("candidateClock", serde_json::json!([400, 815])), ("candidateClock", Value::Null),
+            ("committedRoot", serde_json::json!(tip)),
+            ("candidateClock", serde_json::json!([401, 814])),
+            ("candidateClock", serde_json::json!([400, 815])),
+            ("candidateClock", Value::Null),
         ] {
             let mut changed = valid.clone();
             changed[field] = replacement;

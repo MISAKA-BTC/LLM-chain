@@ -42,7 +42,9 @@ impl Registration {
                 return Err(error("PANEL payer authorization changed after miner reservation"));
             }
         }
-        if !grants.is_empty() { pin["panelFunding"] = json!(grants); }
+        if !grants.is_empty() {
+            pin["panelFunding"] = json!(grants);
+        }
         Ok(())
     }
 

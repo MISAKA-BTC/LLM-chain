@@ -38,23 +38,23 @@ fn minimum(row: &FastCycleLeaseReceipt) -> Result<u64, PalwStateV2Error> {
 /// live and backed at this point. A new service lot and its owner pointer use
 /// the same fixed-width codec (including an absent liability deadline).
 /// Existing source counters and holder balances are fixed-width overwrites.
-pub(super) fn first_preparation_stock(
-    state: &PalwChainStateV2, row: &FastCycleLeaseReceipt,
-) -> io::Result<u64> {
+pub(super) fn first_preparation_stock(state: &PalwChainStateV2, row: &FastCycleLeaseReceipt) -> io::Result<u64> {
     let assignment = row.lease.role_assignment;
     let mut indices = [0; 4];
     for (i, &(owner, bond)) in row.seats.iter().enumerate() {
         let lot = state.gc2_held_service_lot(assignment, bond).ok_or_else(|| invalid("missing original service hold"))?;
         let balance = state.tb1_holder_balance(bond).map_err(io::Error::other)?;
-        if lot.owner != owner || lot.liability_until.is_some() || balance < lot.remaining
+        if lot.owner != owner
+            || lot.liability_until.is_some()
+            || balance < lot.remaining
             || balance.checked_add(row.lease.per_seat_exposure_sompi).is_none()
         {
             return Err(invalid("inconsistent original service stock"));
         }
         indices[i] = lot.index;
     }
-    let seats = super::super::bmr1::common_tb1::cycle_retained_bytes(state, assignment, &row.seats, &indices)
-        .map_err(io::Error::other)?;
+    let seats =
+        super::super::bmr1::common_tb1::cycle_retained_bytes(state, assignment, &row.seats, &indices).map_err(io::Error::other)?;
     let id = row.id();
     [
         minimum(row).map_err(io::Error::other)?,
@@ -62,7 +62,9 @@ pub(super) fn first_preparation_stock(
         size(&due(&row.lease), Some(id.as_byte_slice())).map_err(io::Error::other)?,
         seats,
         super::super::fast_vss::independent_stock_floor(),
-    ].into_iter().try_fold(0u64, |total, bytes| total.checked_add(bytes).ok_or_else(|| invalid("first preparation stock overflow")))
+    ]
+    .into_iter()
+    .try_fold(0u64, |total, bytes| total.checked_add(bytes).ok_or_else(|| invalid("first preparation stock overflow")))
 }
 
 fn read(state: &PalwChainStateV2, id: Hash64) -> io::Result<Stock> {
@@ -72,16 +74,20 @@ fn read(state: &PalwChainStateV2, id: Hash64) -> io::Result<Stock> {
 }
 pub(super) fn outstanding(state: &PalwChainStateV2, row: &FastCycleLeaseReceipt) -> io::Result<u64> {
     let court = super::protected::remaining(state, row.id())?;
-    if !row.lease.independent() { return Ok(court); }
-    court.checked_add(super::super::fast_vss::prepared_stock(state, row.id())?)
+    if !row.lease.independent() {
+        return Ok(court);
+    }
+    court
+        .checked_add(super::super::fast_vss::prepared_stock(state, row.id())?)
         .ok_or_else(|| invalid("outstanding lease reservations overflow"))
 }
 pub fn retained_stock(state: &PalwChainStateV2, lease: Hash64) -> io::Result<u64> {
     let row = state.fast_cycle_lease(lease)?.ok_or_else(|| invalid("missing retained-stock lease"))?;
     let stock = read(state, lease)?;
-    if stock.initial == 0 || stock.used < minimum(&row).map_err(io::Error::other)?
-        || stock.used.checked_add(outstanding(state, &row)?)
-            .is_none_or(|n|n>row.lease.resources.0[5]) {
+    if stock.initial == 0
+        || stock.used < minimum(&row).map_err(io::Error::other)?
+        || stock.used.checked_add(outstanding(state, &row)?).is_none_or(|n| n > row.lease.resources.0[5])
+    {
         return Err(invalid("cycle retained stock differs from exact minimum or signed ceiling"));
     }
     Ok(stock.used)
@@ -119,7 +125,7 @@ fn actual(state: &PalwChainStateV2, row: &FastCycleLeaseReceipt) -> Result<u64, 
     sum = sum.checked_add(super::super::natural_target::retained_bytes(state, id).map_err(|_| INVALID)?).ok_or(INVALID)?;
     sum = sum.checked_add(super::super::minimal_review::retained_bytes(state, id).map_err(|_| INVALID)?).ok_or(INVALID)?;
     sum = sum.checked_add(super::super::minimal_review_fee::retained_bytes(state, id).map_err(|_| INVALID)?).ok_or(INVALID)?;
-    sum = sum.checked_add(super::protected::retained_bytes(state,id)?).ok_or(INVALID)?;
+    sum = sum.checked_add(super::protected::retained_bytes(state, id)?).ok_or(INVALID)?;
     Ok(sum)
 }
 pub(super) fn total(state: &PalwChainStateV2) -> io::Result<u64> {
@@ -168,9 +174,9 @@ pub(in crate::palw_state_v2) fn charge_retained_stock(
     let previous = read(&builder.state, lease).map_err(|_| INVALID)?;
     let change = |value: u64| if delta >= 0 { value.checked_add(delta as u64) } else { value.checked_sub(delta.unsigned_abs()) };
     let used = change(previous.used).ok_or(INVALID)?;
-    let protected=outstanding(&builder.state, &row).map_err(|_|INVALID)?;
-    if used < minimum(&row)? || used.checked_add(protected).is_none_or(|n|n>row.lease.resources.0[5])
-        || (row.closed() && delta > 0) {
+    let protected = outstanding(&builder.state, &row).map_err(|_| INVALID)?;
+    if used < minimum(&row)? || used.checked_add(protected).is_none_or(|n| n > row.lease.resources.0[5]) || (row.closed() && delta > 0)
+    {
         return Err(INVALID);
     }
     let total = change(total(&builder.state).map_err(|_| INVALID)?).ok_or(INVALID)?;

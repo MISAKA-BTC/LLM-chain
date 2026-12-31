@@ -1,16 +1,20 @@
 //! Bind custody keys to one already-assigned duty using its existing bond owner.
 use super::successor_dealer::common::retain_once;
-use std::{fs::OpenOptions, io::{self, Read}, os::unix::fs::{MetadataExt, OpenOptionsExt}};
+use kaspa_consensus_core::palw_tb1::split_contract::default_schedule::{DefaultScheduleProposal, PROPOSAL_BYTES};
 use kaspa_consensus_core::{
     Hash64,
     config::params::Params,
     palw_attempt_v2::palw_network_domain_v2_for,
     palw_state_v2::PalwChainStateV2,
-    palw_tb1::common_keys::{BODY_LEN, CHANNEL_DOMAINS, CHANNEL_ROW, BindingConsent, CommonDutyKeyBinding, channel_commitment},
+    palw_tb1::common_keys::{BODY_LEN, BindingConsent, CHANNEL_DOMAINS, CHANNEL_ROW, CommonDutyKeyBinding, channel_commitment},
 };
-use kaspa_consensus_core::palw_tb1::split_contract::default_schedule::{DefaultScheduleProposal, PROPOSAL_BYTES};
 use libcrux_ml_dsa::ml_dsa_87;
 use std::{error::Error, path::Path};
+use std::{
+    fs::OpenOptions,
+    io::{self, Read},
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
+};
 
 fn private_key_file(path: &Path) -> io::Result<std::fs::File> {
     let file = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
@@ -57,14 +61,28 @@ pub fn sign_common_role_keys(
     sign_common_role_keys_for(params, state, assignment, seat, owner_seed, custody, None)
 }
 
-pub fn sign_common_role_keys_for(params: &Params, state: &PalwChainStateV2, assignment: Hash64, seat: u8,
-    owner_seed: &Path, custody: &Path, terms: Option<Hash64>) -> Result<Vec<u8>, Box<dyn Error>> {
+pub fn sign_common_role_keys_for(
+    params: &Params,
+    state: &PalwChainStateV2,
+    assignment: Hash64,
+    seat: u8,
+    owner_seed: &Path,
+    custody: &Path,
+    terms: Option<Hash64>,
+) -> Result<Vec<u8>, Box<dyn Error>> {
     sign_common_role_keys_with_proposal(params, state, assignment, seat, owner_seed, custody, terms, None, None)
 }
 
 pub fn sign_common_role_keys_with_proposal(
-    params: &Params, state: &PalwChainStateV2, assignment: Hash64, seat: u8,
-    owner_seed: &Path, custody: &Path, terms: Option<Hash64>, proposal: Option<&DefaultScheduleProposal>, source: Option<&PalwChainStateV2>,
+    params: &Params,
+    state: &PalwChainStateV2,
+    assignment: Hash64,
+    seat: u8,
+    owner_seed: &Path,
+    custody: &Path,
+    terms: Option<Hash64>,
+    proposal: Option<&DefaultScheduleProposal>,
+    source: Option<&PalwChainStateV2>,
 ) -> Result<Vec<u8>, Box<dyn Error>> {
     let owner = selected_owner(state, assignment, seat, owner_seed)?;
     let proofs = prepare_common_role_key_proofs_with_proposal(params, state, assignment, seat, custody, terms, proposal, source)?;
@@ -87,19 +105,35 @@ pub const SCHEDULE_ROLE_KEY_PROOF_BYTES: usize = COMMON_ROLE_KEY_PROOF_BYTES + P
 
 /// Lock the role keyset to the selected duty and return its four proofs of possession.
 pub fn prepare_common_role_key_proofs(
-    params: &Params, state: &PalwChainStateV2, assignment: Hash64, seat: u8, custody: &Path,
+    params: &Params,
+    state: &PalwChainStateV2,
+    assignment: Hash64,
+    seat: u8,
+    custody: &Path,
 ) -> Result<Vec<u8>, Box<dyn Error>> {
     prepare_common_role_key_proofs_for(params, state, assignment, seat, custody, None)
 }
 
-pub fn prepare_common_role_key_proofs_for(params: &Params, state: &PalwChainStateV2, assignment: Hash64,
-    seat: u8, custody: &Path, terms: Option<Hash64>) -> Result<Vec<u8>, Box<dyn Error>> {
+pub fn prepare_common_role_key_proofs_for(
+    params: &Params,
+    state: &PalwChainStateV2,
+    assignment: Hash64,
+    seat: u8,
+    custody: &Path,
+    terms: Option<Hash64>,
+) -> Result<Vec<u8>, Box<dyn Error>> {
     prepare_common_role_key_proofs_with_proposal(params, state, assignment, seat, custody, terms, None, None)
 }
 
 pub fn prepare_common_role_key_proofs_with_proposal(
-    params: &Params, state: &PalwChainStateV2, assignment: Hash64,
-    seat: u8, custody: &Path, terms: Option<Hash64>, proposal: Option<&DefaultScheduleProposal>, source: Option<&PalwChainStateV2>,
+    params: &Params,
+    state: &PalwChainStateV2,
+    assignment: Hash64,
+    seat: u8,
+    custody: &Path,
+    terms: Option<Hash64>,
+    proposal: Option<&DefaultScheduleProposal>,
+    source: Option<&PalwChainStateV2>,
 ) -> Result<Vec<u8>, Box<dyn Error>> {
     let daa = state.last_point().ok_or("missing selected state")?.daa_score;
     if !params.palw_tb1_common_roles_active_at(daa) {
@@ -135,7 +169,8 @@ pub fn prepare_common_role_key_proofs_with_proposal(
     let message = consent.message(&body);
     // Using the same assignment/seat journal prevents switching the offer after signing.
     retain_once(custody, &format!("common-role-keys-{assignment}-{seat}"), &message)?;
-    let possession = ml_dsa_87::sign(&signer.signing_key, &message, consent.worker_domain(), [0; 32]).map_err(|_| "role key signing failed")?;
+    let possession =
+        ml_dsa_87::sign(&signer.signing_key, &message, consent.worker_domain(), [0; 32]).map_err(|_| "role key signing failed")?;
     let schedule = proposal.map(borsh::to_vec).transpose()?.unwrap_or_default();
     let mut proofs = [proof_tag(consent).as_slice(), body.as_slice(), schedule.as_slice(), possession.as_slice()].concat();
     for (key, context) in channel_keys.iter().zip(CHANNEL_DOMAINS) {
@@ -147,7 +182,10 @@ pub fn prepare_common_role_key_proofs_with_proposal(
 }
 
 fn selected_owner(
-    state: &PalwChainStateV2, assignment: Hash64, seat: u8, owner_seed: &Path,
+    state: &PalwChainStateV2,
+    assignment: Hash64,
+    seat: u8,
+    owner_seed: &Path,
 ) -> Result<ml_dsa_87::MLDSA87KeyPair, Box<dyn Error>> {
     let duty = state.tb1_common_service_duty(assignment)?.ok_or("missing selected duty")?;
     let &(operator, bond) = duty.seats.get(usize::from(seat)).ok_or("invalid duty seat")?;
@@ -162,20 +200,52 @@ fn selected_owner(
 /// On the Bond owner's host, authenticate the proof packet, lock its body in
 /// the owner's durable journal, then produce the ordinary TB1KEY02 payload.
 pub fn authorize_common_role_key_proofs(
-    params: &Params, state: &PalwChainStateV2, assignment: Hash64, seat: u8,
-    owner_seed: &Path, owner_journal: &Path, proofs: &[u8],
+    params: &Params,
+    state: &PalwChainStateV2,
+    assignment: Hash64,
+    seat: u8,
+    owner_seed: &Path,
+    owner_journal: &Path,
+    proofs: &[u8],
 ) -> Result<Vec<u8>, Box<dyn Error>> {
     authorize_common_role_key_proofs_for(params, state, assignment, seat, owner_seed, owner_journal, proofs, None)
 }
 
-pub fn authorize_common_role_key_proofs_for(params: &Params, state: &PalwChainStateV2, assignment: Hash64,
-    seat: u8, owner_seed: &Path, owner_journal: &Path, proofs: &[u8], terms: Option<Hash64>) -> Result<Vec<u8>, Box<dyn Error>> {
-    authorize_common_role_key_proofs_with_proposal(params, state, assignment, seat, owner_seed, owner_journal, proofs, terms, None, None)
+pub fn authorize_common_role_key_proofs_for(
+    params: &Params,
+    state: &PalwChainStateV2,
+    assignment: Hash64,
+    seat: u8,
+    owner_seed: &Path,
+    owner_journal: &Path,
+    proofs: &[u8],
+    terms: Option<Hash64>,
+) -> Result<Vec<u8>, Box<dyn Error>> {
+    authorize_common_role_key_proofs_with_proposal(
+        params,
+        state,
+        assignment,
+        seat,
+        owner_seed,
+        owner_journal,
+        proofs,
+        terms,
+        None,
+        None,
+    )
 }
 
 pub fn authorize_common_role_key_proofs_with_proposal(
-    params: &Params, state: &PalwChainStateV2, assignment: Hash64, seat: u8,
-    owner_seed: &Path, owner_journal: &Path, proofs: &[u8], terms: Option<Hash64>, proposal: Option<&DefaultScheduleProposal>, source: Option<&PalwChainStateV2>,
+    params: &Params,
+    state: &PalwChainStateV2,
+    assignment: Hash64,
+    seat: u8,
+    owner_seed: &Path,
+    owner_journal: &Path,
+    proofs: &[u8],
+    terms: Option<Hash64>,
+    proposal: Option<&DefaultScheduleProposal>,
+    source: Option<&PalwChainStateV2>,
 ) -> Result<Vec<u8>, Box<dyn Error>> {
     let owner = selected_owner(state, assignment, seat, owner_seed)?;
     authorize_proofs(params, state, assignment, seat, &owner, Some(owner_journal), proofs, terms, proposal, source, |_| Ok(()))
@@ -185,8 +255,13 @@ pub fn authorize_common_role_key_proofs_with_proposal(
 /// after the selected request and all four operational signatures are verified,
 /// immediately before the Bond owner's signature.
 pub fn authorize_checked_key02(
-    params: &Params, state: &PalwChainStateV2, assignment: Hash64, seat: u8,
-    owner_seed: &Path, owner_journal: &Path, proofs: &[u8],
+    params: &Params,
+    state: &PalwChainStateV2,
+    assignment: Hash64,
+    seat: u8,
+    owner_seed: &Path,
+    owner_journal: &Path,
+    proofs: &[u8],
     before_sign: impl FnOnce(&CommonDutyKeyBinding) -> io::Result<()>,
 ) -> Result<Vec<u8>, Box<dyn Error>> {
     let owner = selected_owner(state, assignment, seat, owner_seed)?;
@@ -196,19 +271,32 @@ pub fn authorize_checked_key02(
 /// Compare a retained TB1KPF01 request with a natively verified KEY02.
 /// The only additional field after the worker signature is the owner's signature.
 pub fn matches_key02_request(proofs: &[u8], packet: &[u8]) -> bool {
-    use kaspa_consensus_core::palw_tb1::common_keys::{TAG, PAYLOAD_LEN};
-    let Ok((body, possession, channels)) = open_key_proofs(proofs, BindingConsent::Original, None) else { return false; };
-    if packet.len() != PAYLOAD_LEN { return false; }
-    packet.strip_prefix(TAG.as_slice())
+    use kaspa_consensus_core::palw_tb1::common_keys::{PAYLOAD_LEN, TAG};
+    let Ok((body, possession, channels)) = open_key_proofs(proofs, BindingConsent::Original, None) else {
+        return false;
+    };
+    if packet.len() != PAYLOAD_LEN {
+        return false;
+    }
+    packet
+        .strip_prefix(TAG.as_slice())
         .and_then(|p| p.strip_prefix(body.as_slice()))
         .and_then(|p| p.strip_prefix(possession.as_slice()))
-        .and_then(|p| p.get(4627..)) == Some(channels)
+        .and_then(|p| p.get(4627..))
+        == Some(channels)
 }
 
 fn authorize_proofs(
-    params: &Params, state: &PalwChainStateV2, assignment: Hash64, seat: u8,
-    owner: &ml_dsa_87::MLDSA87KeyPair, owner_journal: Option<&Path>, proofs: &[u8], terms: Option<Hash64>,
-    proposal: Option<&DefaultScheduleProposal>, source: Option<&PalwChainStateV2>,
+    params: &Params,
+    state: &PalwChainStateV2,
+    assignment: Hash64,
+    seat: u8,
+    owner: &ml_dsa_87::MLDSA87KeyPair,
+    owner_journal: Option<&Path>,
+    proofs: &[u8],
+    terms: Option<Hash64>,
+    proposal: Option<&DefaultScheduleProposal>,
+    source: Option<&PalwChainStateV2>,
     before_sign: impl FnOnce(&CommonDutyKeyBinding) -> io::Result<()>,
 ) -> Result<Vec<u8>, Box<dyn Error>> {
     let daa = state.last_point().ok_or("missing selected state")?.daa_score;
@@ -228,16 +316,20 @@ fn authorize_proofs(
         retain_once(journal, &format!("common-role-keys-{assignment}-{seat}"), &message)?;
     }
     before_sign(&binding)?;
-    let authorization = ml_dsa_87::sign(&owner.signing_key, &message, consent.owner_domain(), [0; 32]).map_err(|_| "owner signing failed")?;
+    let authorization =
+        ml_dsa_87::sign(&owner.signing_key, &message, consent.owner_domain(), [0; 32]).map_err(|_| "owner signing failed")?;
     let schedule = proposal.map(borsh::to_vec).transpose()?.unwrap_or_default();
-    let wire = [consent.tag().as_slice(), body.as_slice(), schedule.as_slice(),
-        possession.as_slice(), authorization.as_slice(), channels].concat();
+    let wire =
+        [consent.tag().as_slice(), body.as_slice(), schedule.as_slice(), possession.as_slice(), authorization.as_slice(), channels]
+            .concat();
     CommonDutyKeyBinding::verify_at_with_source(params, &wire, state, network, daa, source)?;
     Ok(wire)
 }
 
 fn open_key_proofs<'a>(
-    proofs: &'a [u8], consent: BindingConsent, proposal: Option<&DefaultScheduleProposal>,
+    proofs: &'a [u8],
+    consent: BindingConsent,
+    proposal: Option<&DefaultScheduleProposal>,
 ) -> Result<(&'a [u8; BODY_LEN], &'a [u8; 4627], &'a [u8]), Box<dyn Error>> {
     let schedule = proposal.map(borsh::to_vec).transpose()?.unwrap_or_default();
     if proofs.len() != COMMON_ROLE_KEY_PROOF_BYTES + schedule.len()
@@ -246,7 +338,9 @@ fn open_key_proofs<'a>(
     {
         return Err("invalid TB1 duty proof length or schedule mode".into());
     }
-    let (body, rest) = proofs.strip_prefix(proof_tag(consent)).and_then(|p| p.split_first_chunk::<BODY_LEN>())
+    let (body, rest) = proofs
+        .strip_prefix(proof_tag(consent))
+        .and_then(|p| p.split_first_chunk::<BODY_LEN>())
         .ok_or("invalid TB1 duty proof envelope")?;
     let (proposed, rest) = rest.split_at(schedule.len());
     if proposed != schedule {
@@ -330,23 +424,31 @@ pub fn existing_common_role_keys(custody: &Path) -> Result<serde_json::Value, Bo
 /// Explicitly enroll or inspect the independent fourth channel. Existing three-purpose
 /// bindings keep their original serialization and commitments.
 pub fn schedule_channel_key(custody: &Path, existing_only: bool) -> Result<serde_json::Value, Box<dyn Error>> {
-    use std::{fs, io::{Read, Write}, os::unix::io::AsRawFd};
+    use std::{
+        fs,
+        io::{Read, Write},
+        os::unix::io::AsRawFd,
+    };
     let keys = existing_common_role_keys(custody)?;
     let directory = custody.join("common-87-keys");
     let lock = fs::File::open(&directory)?;
     // SAFETY: lock stays open until both the seed and its public commitment are durable.
-    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } != 0 {return Err(std::io::Error::last_os_error().into());}
+    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } != 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
     let path = directory.join("common-channel-SCHEDULE-87.seed");
     let marker = directory.join("schedule-channel.commitment");
     if let Err(e) = fs::symlink_metadata(&path) {
-        if e.kind() != std::io::ErrorKind::NotFound || existing_only { return Err(e.into()); }
+        if e.kind() != std::io::ErrorKind::NotFound || existing_only {
+            return Err(e.into());
+        }
         match fs::symlink_metadata(&marker) {
             Ok(_) => return Err("enrolled SCHEDULE channel seed missing".into()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
             Err(e) => return Err(e.into()),
         }
         let mut fresh = tempfile::NamedTempFile::new_in(&directory)?;
-        let mut seed = [0;32];
+        let mut seed = [0; 32];
         fs::File::open("/dev/urandom")?.read_exact(&mut seed)?;
         fresh.write_all(&seed)?;
         fresh.as_file().sync_all()?;
@@ -359,81 +461,120 @@ pub fn schedule_channel_key(custody: &Path, existing_only: bool) -> Result<serde
     let hex = faster_hex::hex_string(public.as_slice());
     if keys["signingKeyHex"].as_str() == Some(&hex)
         || keys["channels"].as_array().unwrap().iter().any(|key| key["publicKeyHex"].as_str() == Some(&hex))
-        || seed == read_key(&directory.join("storage.key"))? {
+        || seed == read_key(&directory.join("storage.key"))?
+    {
         return Err("SCHEDULE requires an independent communication key".into());
     }
     if existing_only {
-        let mut saved = [0;64];
+        let mut saved = [0; 64];
         let mut marker_file = fs::File::open(marker)?;
-        if marker_file.metadata()?.len()!=64 {return Err("invalid SCHEDULE channel commitment".into());}
+        if marker_file.metadata()?.len() != 64 {
+            return Err("invalid SCHEDULE channel commitment".into());
+        }
         marker_file.read_exact(&mut saved)?;
-        if saved!=commitment.as_bytes() {return Err("SCHEDULE channel differs from enrollment".into());}
-    } else {retain_once(&directory,"schedule-channel.commitment",commitment.as_byte_slice())?;}
+        if saved != commitment.as_bytes() {
+            return Err("SCHEDULE channel differs from enrollment".into());
+        }
+    } else {
+        retain_once(&directory, "schedule-channel.commitment", commitment.as_byte_slice())?;
+    }
     Ok(serde_json::json!({"purpose":"SCHEDULE","algorithm":"ML-DSA-87","publicKeyHex":hex,"commitment":commitment.to_string()}))
 }
 
-use kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::{SchedulePlanBody, SEAT_DOMAIN, CHANNEL_DOMAIN};
+use kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::{CHANNEL_DOMAIN, SEAT_DOMAIN, SchedulePlanBody};
 
 pub const SCHEDULE_ENROLLMENT_BYTES: usize = 2 * kaspa_consensus_core::mldsa87_primitives::MLDSA87_SIGNATURE_LEN;
 
-fn schedule_roster(params: &Params, state: &PalwChainStateV2, body: &SchedulePlanBody)
-    -> Result<[ml_dsa_87::MLDSA87VerificationKey; 4], Box<dyn Error>> {
+fn schedule_roster(
+    params: &Params,
+    state: &PalwChainStateV2,
+    body: &SchedulePlanBody,
+) -> Result<[ml_dsa_87::MLDSA87VerificationKey; 4], Box<dyn Error>> {
     use kaspa_consensus_core::palw_tb1::{bootstrap::Tb1BootstrapPlan, common_role::RoleSource, qualification::Tb1Roster};
     let Some(RoleSource::Common(epoch)) = RoleSource::for_schedule(state, body.assignment)? else {
         return Err("missing selected SCHEDULE service cohort".into());
     };
     let point = state.last_point().ok_or("missing selected service point")?;
     let duty = state.tb1_common_service_duty(body.assignment)?.ok_or("missing original service duty")?;
-    if !params.palw_tb1_common_roles_active_at(point.daa_score) || duty.service_until_exclusive<=point.daa_score
-        || duty.evidence_until_exclusive < body.evidence_until_exclusive_daa || duty.exposure_sompi==0
-        || epoch.authority_id!=Some(body.cohort_authority) || epoch.epoch_number!=body.generation
-        || epoch.plan.suite!=body.suite
-        || body.network!=palw_network_domain_v2_for(params.net.to_string().as_bytes(),Some(params.genesis.hash)) {
+    if !params.palw_tb1_common_roles_active_at(point.daa_score)
+        || duty.service_until_exclusive <= point.daa_score
+        || duty.evidence_until_exclusive < body.evidence_until_exclusive_daa
+        || duty.exposure_sompi == 0
+        || epoch.authority_id != Some(body.cohort_authority)
+        || epoch.epoch_number != body.generation
+        || epoch.plan.suite != body.suite
+        || body.network != palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash))
+    {
         return Err("SCHEDULE enrollment differs from selected service".into());
     }
-    let channels=body.channel_keys.each_ref().map(channel_commitment);
-    if channels.iter().enumerate().any(|(index,key)|channels[..index].contains(key))
-        || epoch.channels.iter().flatten().any(|key|channels.contains(key))
-        || epoch.keys.iter().any(|key|channels.contains(&channel_commitment(key))) {
+    let channels = body.channel_keys.each_ref().map(channel_commitment);
+    if channels.iter().enumerate().any(|(index, key)| channels[..index].contains(key))
+        || epoch.channels.iter().flatten().any(|key| channels.contains(key))
+        || epoch.keys.iter().any(|key| channels.contains(&channel_commitment(key)))
+    {
         return Err("SCHEDULE channels must be distinct from each other and the existing service keys".into());
     }
     let keys = epoch.keys.map(ml_dsa_87::MLDSA87VerificationKey::new);
     let roster = Tb1Roster { coordinates: &Tb1BootstrapPlan::coordinates(), holder_keys: &keys, f: 1 };
-    if roster.root().map_err(|_| "invalid SCHEDULE roster")? != body.roster.as_bytes() {return Err("SCHEDULE roster mismatch".into());}
+    if roster.root().map_err(|_| "invalid SCHEDULE roster")? != body.roster.as_bytes() {
+        return Err("SCHEDULE roster mismatch".into());
+    }
     Ok(keys)
 }
 
 /// Enroll one independently provisioned channel under the selected operational key.
-pub fn sign_schedule_enrollment(params: &Params, state: &PalwChainStateV2, body: &SchedulePlanBody, seat: u8, custody: &Path)
-    -> Result<Vec<u8>, Box<dyn Error>> {
-    let keys = schedule_roster(params,state,body)?;
+pub fn sign_schedule_enrollment(
+    params: &Params,
+    state: &PalwChainStateV2,
+    body: &SchedulePlanBody,
+    seat: u8,
+    custody: &Path,
+) -> Result<Vec<u8>, Box<dyn Error>> {
+    let keys = schedule_roster(params, state, body)?;
     let statement = body.signing_statement(seat)?;
-    let _public = schedule_channel_key(custody,true)?;
+    let _public = schedule_channel_key(custody, true)?;
     let duty = ml_dsa_87::generate_key_pair(read_key(&custody.join("common-87-keys/common-signing-87.seed"))?);
     let channel = ml_dsa_87::generate_key_pair(read_key(&custody.join("common-87-keys/common-channel-SCHEDULE-87.seed"))?);
-    if duty.verification_key.as_slice()!=keys[usize::from(seat)].as_slice()
-        || channel.verification_key.as_slice()!=body.channel_keys[usize::from(seat)].as_slice() {
+    if duty.verification_key.as_slice() != keys[usize::from(seat)].as_slice()
+        || channel.verification_key.as_slice() != body.channel_keys[usize::from(seat)].as_slice()
+    {
         return Err("SCHEDULE enrollment differs from custody".into());
     }
-    retain_once(custody,&format!("schedule-channel-{}-{seat}",body.assignment),&statement)?;
-    let vote=ml_dsa_87::sign(&duty.signing_key,&statement,SEAT_DOMAIN,[0;32]).map_err(|_|"SCHEDULE delegation signing failed")?;
-    let proof=ml_dsa_87::sign(&channel.signing_key,&statement,CHANNEL_DOMAIN,[0;32]).map_err(|_|"SCHEDULE channel signing failed")?;
-    body.verify_enrollment(seat,&duty.verification_key,vote.as_slice(),proof.as_slice())?;
-    Ok([vote.as_slice(),proof.as_slice()].concat())
+    retain_once(custody, &format!("schedule-channel-{}-{seat}", body.assignment), &statement)?;
+    let vote =
+        ml_dsa_87::sign(&duty.signing_key, &statement, SEAT_DOMAIN, [0; 32]).map_err(|_| "SCHEDULE delegation signing failed")?;
+    let proof =
+        ml_dsa_87::sign(&channel.signing_key, &statement, CHANNEL_DOMAIN, [0; 32]).map_err(|_| "SCHEDULE channel signing failed")?;
+    body.verify_enrollment(seat, &duty.verification_key, vote.as_slice(), proof.as_slice())?;
+    Ok([vote.as_slice(), proof.as_slice()].concat())
 }
 
-pub fn assemble_schedule_plan(params: &Params, candidate: Option<&kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy>, state: &PalwChainStateV2, blue:u64, body:&SchedulePlanBody, proofs:[&[u8];4])
-    -> Result<Vec<u8>, Box<dyn Error>> {
-    let keys=schedule_roster(params,state,body)?;
-    let policy=candidate.or(params.palw_exec_schedule.as_ref()).ok_or("missing SCHEDULE candidate profile")?;
-    if !params.palw_schedule_candidate_valid(policy) {return Err("invalid SCHEDULE candidate profile".into());}
-    body.check_candidate(policy,blue,&kaspa_consensus_core::palw_native_carriage_v22::NativeCarriageMassParamsV22::from_consensus_params(params))?;
-    if proofs.iter().any(|p|p.len()!=SCHEDULE_ENROLLMENT_BYTES){return Err("invalid SCHEDULE enrollment length".into());}
-    let halves=proofs.map(|p|p.split_at(SCHEDULE_ENROLLMENT_BYTES/2));
-    for (index,(vote,proof)) in halves.iter().enumerate(){
-        body.verify_enrollment(index as u8,&keys[index],vote,proof)?;
+pub fn assemble_schedule_plan(
+    params: &Params,
+    candidate: Option<&kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy>,
+    state: &PalwChainStateV2,
+    blue: u64,
+    body: &SchedulePlanBody,
+    proofs: [&[u8]; 4],
+) -> Result<Vec<u8>, Box<dyn Error>> {
+    let keys = schedule_roster(params, state, body)?;
+    let policy = candidate.or(params.palw_exec_schedule.as_ref()).ok_or("missing SCHEDULE candidate profile")?;
+    if !params.palw_schedule_candidate_valid(policy) {
+        return Err("invalid SCHEDULE candidate profile".into());
     }
-    Ok(body.encode(halves.map(|pair|pair.0),halves.map(|pair|pair.1))?)
+    body.check_candidate(
+        policy,
+        blue,
+        &kaspa_consensus_core::palw_native_carriage_v22::NativeCarriageMassParamsV22::from_consensus_params(params),
+    )?;
+    if proofs.iter().any(|p| p.len() != SCHEDULE_ENROLLMENT_BYTES) {
+        return Err("invalid SCHEDULE enrollment length".into());
+    }
+    let halves = proofs.map(|p| p.split_at(SCHEDULE_ENROLLMENT_BYTES / 2));
+    for (index, (vote, proof)) in halves.iter().enumerate() {
+        body.verify_enrollment(index as u8, &keys[index], vote, proof)?;
+    }
+    Ok(body.encode(halves.map(|pair| pair.0), halves.map(|pair| pair.1))?)
 }
 
 #[cfg(test)]
@@ -441,16 +582,16 @@ mod tests {
     use super::*;
     #[test]
     fn schedule_enrollment_does_not_replace_a_missing_seed() {
-        let dir=tempfile::tempdir().unwrap();
-        let ordinary=prepare_common_role_keys(dir.path()).unwrap();
-        assert!(schedule_channel_key(dir.path(),true).is_err());
-        let fourth=schedule_channel_key(dir.path(),false).unwrap();
-        assert_eq!(schedule_channel_key(dir.path(),true).unwrap(),fourth);
-        assert_eq!(existing_common_role_keys(dir.path()).unwrap(),ordinary);
-        assert!(ordinary["channels"].as_array().unwrap().iter().all(|key|key["commitment"]!=fourth["commitment"]));
-        let seed=dir.path().join("common-87-keys/common-channel-SCHEDULE-87.seed");
+        let dir = tempfile::tempdir().unwrap();
+        let ordinary = prepare_common_role_keys(dir.path()).unwrap();
+        assert!(schedule_channel_key(dir.path(), true).is_err());
+        let fourth = schedule_channel_key(dir.path(), false).unwrap();
+        assert_eq!(schedule_channel_key(dir.path(), true).unwrap(), fourth);
+        assert_eq!(existing_common_role_keys(dir.path()).unwrap(), ordinary);
+        assert!(ordinary["channels"].as_array().unwrap().iter().all(|key| key["commitment"] != fourth["commitment"]));
+        let seed = dir.path().join("common-87-keys/common-channel-SCHEDULE-87.seed");
         std::fs::remove_file(&seed).unwrap();
-        assert!(schedule_channel_key(dir.path(),false).is_err());
+        assert!(schedule_channel_key(dir.path(), false).is_err());
         assert!(!seed.exists());
     }
 
@@ -521,7 +662,10 @@ mod tests {
 
     #[test]
     fn operator_seed_accepts_deployed_hex_and_custody_stays_raw() {
-        use std::{fs, os::unix::fs::{PermissionsExt, symlink}};
+        use std::{
+            fs,
+            os::unix::fs::{PermissionsExt, symlink},
+        };
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("owner");
         let seed = [0xab; 32];

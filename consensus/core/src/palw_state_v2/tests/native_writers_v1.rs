@@ -76,8 +76,7 @@ fn autonomous_genesis_market_without_committee_survives_reorg_and_snapshot() {
         ..Default::default()
     };
     let fold = |parent: &PalwChainStateV2, height, daa, extras: &PalwTransitionExtrasV1| {
-        apply_palw_transition_v2_with_extras(parent, &p, &ctx(height, daa, height), &[], None,
-            false, false, false, false, extras)
+        apply_palw_transition_v2_with_extras(parent, &p, &ctx(height, daa, height), &[], None, false, false, false, false, extras)
     };
     assert!(parent.mad2_admission_authority().is_none());
     assert!(!parent.model_mining_authorized_at_cut(h64(1), 102, Some(101)));

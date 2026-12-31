@@ -13,41 +13,16 @@ fn cross(lots: u64, tick: u32) -> Clearing {
         retired: 0,
         issued: 200,
     };
-    let mut book = Book::open(
-        h(8),
-        0,
-        Rules {
-            lot_atoms: 1,
-            max_tick: 200,
-            max_orders: 32,
-            max_lots: 500,
-        },
-    )
-    .unwrap();
+    let mut book = Book::open(h(8), 0, Rules { lot_atoms: 1, max_tick: 200, max_orders: 32, max_lots: 500 }).unwrap();
     for (i, side) in [(1, Side::Buy), (2, Side::Sell)] {
-        book.admit(
-            359999,
-            h(i),
-            Limit {
-                owner: h(i),
-                side,
-                tick,
-                lots,
-                expires_ms: 360000,
-                max_fee: 1_000_000,
-            },
-            LegacyRegistered,
-        )
-        .unwrap();
+        book.admit(359999, h(i), Limit { owner: h(i), side, tick, lots, expires_ms: 360000, max_fee: 1_000_000 }, LegacyRegistered)
+            .unwrap();
     }
     let out = book.clear(360000, market, LegacyRegistered, |_| true).unwrap();
     assert_eq!((out.matched, out.pool_lots, out.after), (lots, 0, market));
     assert_eq!(out.proceeds[&h(1)].atoms, u128::from(lots));
     // The seller's net plus registrant fees is the buyer's gross less burn.
-    assert_eq!(
-        out.proceeds[&h(2)].sompi + out.creator + out.burn,
-        lots * 100 * u64::from(tick)
-    );
+    assert_eq!(out.proceeds[&h(2)].sompi + out.creator + out.burn, lots * 100 * u64::from(tick));
     out
 }
 
@@ -61,16 +36,12 @@ fn earned(out: &Clearing, delay: u64, gets: impl Fn(u64) -> bool) -> i128 {
         let time = PERIOD_MS + k * TICK;
         ledger.advance(time).unwrap();
         if k == delay {
-            ledger
-                .record_settled(id(7), out, out.burn, true, true)
-                .unwrap()
+            ledger.record_settled(id(7), out, out.burn, true, true).unwrap()
         }
         let full = ledger.available();
         let extra = ledger.extra();
         assert_eq!(full, ledger.base() + extra);
-        ledger
-            .reserve(source(1000 + k), full, full, time, &[(h(8), 1)])
-            .unwrap();
+        ledger.reserve(source(1000 + k), full, full, time, &[(h(8), 1)]).unwrap();
         assert_eq!(ledger.issue(source(1000 + k)).unwrap(), full);
         if gets(k) {
             profit += i128::from(extra)

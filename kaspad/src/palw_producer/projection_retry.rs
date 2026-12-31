@@ -17,11 +17,7 @@ struct Scope {
 
 impl Scope {
     fn of(template: &BlockTemplate) -> Self {
-        Self {
-            parent:template.selected_parent_hash,
-            daa:template.block.header.daa_score,
-            blue:template.block.header.blue_score,
-        }
+        Self { parent: template.selected_parent_hash, daa: template.block.header.daa_score, blue: template.block.header.blue_score }
     }
 }
 
@@ -99,10 +95,7 @@ pub(super) fn next_nonce_bucket_v1(cursor: &mut Option<(Hash64, u64)>, pre_pow: 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kaspa_consensus_core::{
-        block::MutableBlock, coinbase::MinerData, header::Header,
-        palw_state_v2::PalwOrderedReplayLimitsV1,
-    };
+    use kaspa_consensus_core::{block::MutableBlock, coinbase::MinerData, header::Header, palw_state_v2::PalwOrderedReplayLimitsV1};
 
     fn template(root: u64, parent: u64, daa: u64, blue: u64, source: u8) -> BlockTemplate {
         // A local cache/cursor fixture; these header-only values are never
@@ -114,8 +107,18 @@ mod tests {
         header.blue_score = blue;
         header.finalize();
         let miner = MinerData::new(kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(&[1; 64]), vec![source]);
-        BlockTemplate::new(MutableBlock::from_header(header), miner, false, Vec::new(), 0, 10,
-            parent, Vec::new(), Vec::new(), Vec::new())
+        BlockTemplate::new(
+            MutableBlock::from_header(header),
+            miner,
+            false,
+            Vec::new(),
+            0,
+            10,
+            parent,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        )
     }
 
     #[test]
@@ -127,8 +130,8 @@ mod tests {
         retry.budget.begin_v1(Hash64::from_u64_word(1), 11, 12).unwrap();
         assert_eq!(retry.budget.utxo_allowance_v1(4), 4);
         retry.budget.retain_utxo_v1(3).unwrap();
-        let initial = PalwOrderedReplayLimitsV1 { passes:8, candidate_visits:100 };
-        let remaining = PalwOrderedReplayLimitsV1 { passes:6, candidate_visits:70 };
+        let initial = PalwOrderedReplayLimitsV1 { passes: 8, candidate_visits: 100 };
+        let remaining = PalwOrderedReplayLimitsV1 { passes: 6, candidate_visits: 70 };
         retry.budget.replay_allowance_v1(initial);
         retry.budget.retain_replay_v1(remaining).unwrap();
 
@@ -153,7 +156,9 @@ mod tests {
         assert_eq!(retry.budget.replay_allowance_v1(initial), remaining);
 
         // A poll/nonce/signature cannot reopen the four signed-pass allowance.
-        for _ in 0..3 { retry.budget.begin_v1(Hash64::from_u64_word(1), 11, 12).unwrap(); }
+        for _ in 0..3 {
+            retry.budget.begin_v1(Hash64::from_u64_word(1), 11, 12).unwrap();
+        }
         assert!(!retry.budget.has_signed_pass_v1());
         assert!(retry.select(template(10, 1, 11, 12, 1)).is_err());
     }
@@ -164,12 +169,16 @@ mod tests {
             let mut retry = ProjectionRetryV1::default();
             retry.select(template(10, 1, 11, 12, 1)).unwrap();
             retry.hold_unsigned(template(20, 1, 11, 12, 1)).unwrap();
-            for _ in 0..4 { retry.budget.begin_v1(Hash64::from_u64_word(1), 11, 12).unwrap(); }
+            for _ in 0..4 {
+                retry.budget.begin_v1(Hash64::from_u64_word(1), 11, 12).unwrap();
+            }
             assert!(!retry.budget.has_signed_pass_v1());
             let current = retry.select(template(30, parent, daa, blue, 1)).unwrap();
             assert_eq!(current.block.header.utxo_commitment, Hash64::from_u64_word(30));
             assert!(retry.budget.has_signed_pass_v1());
-            for _ in 0..4 { retry.budget.begin_v1(Hash64::from_u64_word(parent), daa, blue).unwrap(); }
+            for _ in 0..4 {
+                retry.budget.begin_v1(Hash64::from_u64_word(parent), daa, blue).unwrap();
+            }
             assert!(!retry.budget.has_signed_pass_v1());
         }
     }
@@ -186,7 +195,9 @@ mod tests {
         assert_eq!(changed.miner_data.extra_data, vec![2]);
         assert_eq!(changed.block.header.utxo_commitment, Hash64::from_u64_word(30));
         assert_eq!(retry.budget.utxo_allowance_v1(100), 3);
-        for _ in 0..3 { retry.budget.begin_v1(Hash64::from_u64_word(1), 11, 12).unwrap(); }
+        for _ in 0..3 {
+            retry.budget.begin_v1(Hash64::from_u64_word(1), 11, 12).unwrap();
+        }
         assert!(!retry.budget.has_signed_pass_v1());
     }
 
@@ -197,8 +208,7 @@ mod tests {
         assert!(retry.hold_unsigned(template(20, 2, 11, 12, 1)).is_err());
         assert!(retry.hold_unsigned(template(20, 1, 12, 12, 1)).is_err());
         assert!(retry.hold_unsigned(template(20, 1, 11, 13, 1)).is_err());
-        assert_eq!(retry.select(template(30, 1, 11, 12, 1)).unwrap().block.header.utxo_commitment,
-            Hash64::from_u64_word(30));
+        assert_eq!(retry.select(template(30, 1, 11, 12, 1)).unwrap().block.header.utxo_commitment, Hash64::from_u64_word(30));
     }
 
     #[test]
@@ -223,10 +233,21 @@ mod tests {
 
     #[test]
     fn changed_signed_body_invalidates_pending_even_if_ids_and_cached_merkle_are_equal() {
-        use kaspa_consensus_core::{subnets::SUBNETWORK_ID_NATIVE, tx::{Transaction, TransactionInput, TransactionOutpoint}};
-        let packet = |signature| Transaction::new(0,
-            vec![TransactionInput::new(TransactionOutpoint::new(Hash64::from_u64_word(50), 0), vec![signature], 0, 1)],
-            Vec::new(), 0, SUBNETWORK_ID_NATIVE, 0, vec![60]);
+        use kaspa_consensus_core::{
+            subnets::SUBNETWORK_ID_NATIVE,
+            tx::{Transaction, TransactionInput, TransactionOutpoint},
+        };
+        let packet = |signature| {
+            Transaction::new(
+                0,
+                vec![TransactionInput::new(TransactionOutpoint::new(Hash64::from_u64_word(50), 0), vec![signature], 0, 1)],
+                Vec::new(),
+                0,
+                SUBNETWORK_ID_NATIVE,
+                0,
+                vec![60],
+            )
+        };
         let mut fresh = template(10, 1, 11, 12, 1);
         fresh.block.transactions.push(packet(1));
         let id = fresh.block.transactions[0].id();
@@ -243,7 +264,9 @@ mod tests {
         let selected = retry.select(changed).unwrap();
         assert_eq!(selected.block.header.utxo_commitment, Hash64::from_u64_word(10));
         assert_eq!(selected.block.transactions[0].inputs[0].signature_script, vec![2]);
-        for _ in 0..3 { retry.budget.begin_v1(Hash64::from_u64_word(1), 11, 12).unwrap(); }
+        for _ in 0..3 {
+            retry.budget.begin_v1(Hash64::from_u64_word(1), 11, 12).unwrap();
+        }
         assert!(!retry.budget.has_signed_pass_v1());
     }
 }

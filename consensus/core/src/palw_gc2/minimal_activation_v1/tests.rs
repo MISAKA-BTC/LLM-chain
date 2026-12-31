@@ -9,7 +9,8 @@ fn explicit_activation_json_rejects_empty_trailing_unknown_and_incomplete_polici
     assert_eq!(IsolatedMinimalActivationV1::from_json(&raw).unwrap(), value);
     assert!(IsolatedMinimalActivationV1::from_json(b"").is_err());
     assert!(IsolatedMinimalActivationV1::from_json(&vec![b' '; MAX_BYTES + 1]).is_err());
-    let mut trailing = raw.clone(); trailing.extend_from_slice(b" {}");
+    let mut trailing = raw.clone();
+    trailing.extend_from_slice(b" {}");
     assert!(IsolatedMinimalActivationV1::from_json(&trailing).is_err());
     let mut unknown: serde_json::Value = serde_json::from_slice(&raw).unwrap();
     unknown["ignoredAuthority"] = true.into();
@@ -20,11 +21,14 @@ fn explicit_activation_json_rejects_empty_trailing_unknown_and_incomplete_polici
     let mut unknown: serde_json::Value = serde_json::from_slice(&raw).unwrap();
     unknown["schedule"]["carrier_meter"]["block"]["ignoredBudget"] = 1.into();
     assert!(IsolatedMinimalActivationV1::from_json(&serde_json::to_vec(&unknown).unwrap()).is_err());
-    let mut incomplete = value; incomplete.profile.review = None;
+    let mut incomplete = value;
+    incomplete.profile.review = None;
     assert!(IsolatedMinimalActivationV1::from_json(&serde_json::to_vec(&incomplete).unwrap()).is_err());
-    let mut backward = value; backward.adoption_anchor.daa_score = backward.activation_daa;
+    let mut backward = value;
+    backward.adoption_anchor.daa_score = backward.activation_daa;
     assert!(backward.validate().is_err());
-    let mut clock = value; clock.schedule.rate_clock = NativeRateClockPolicy::SelectedParentTimestampV1 { origin_ms: value.profile.origin_ms };
+    let mut clock = value;
+    clock.schedule.rate_clock = NativeRateClockPolicy::SelectedParentTimestampV1 { origin_ms: value.profile.origin_ms };
     assert!(clock.validate().is_err());
 }
 
@@ -41,8 +45,9 @@ fn native_descriptor_codec_is_complete_and_legacy_profile_and_capacity_bytes_are
     assert_eq!(configured.without_minimal_activation(), base);
     let raw = borsh::to_vec(&value).unwrap();
     assert_eq!(borsh::from_slice::<IsolatedMinimalActivationV1>(&raw).unwrap(), value);
-    assert!(borsh::from_slice::<IsolatedMinimalActivationV1>(&raw[..raw.len()-1]).is_err());
-    let mut trailing = raw.clone(); trailing.push(0);
+    assert!(borsh::from_slice::<IsolatedMinimalActivationV1>(&raw[..raw.len() - 1]).is_err());
+    let mut trailing = raw.clone();
+    trailing.push(0);
     assert!(borsh::from_slice::<IsolatedMinimalActivationV1>(&trailing).is_err());
     use crate::palw_native_resource_v1::{NativeWireReaderV1, NativeWireScanV1};
     let mut reader = NativeWireReaderV1::new(raw.as_slice(), raw.len() as u64);
@@ -54,9 +59,11 @@ fn native_descriptor_codec_is_complete_and_legacy_profile_and_capacity_bytes_are
     let configured = prior.with_minimal_activation(value).unwrap();
     assert_eq!(configured.capacity().unwrap().to_bytes().unwrap(), capacity.to_bytes().unwrap());
     assert_eq!(configured.without_minimal_activation(), prior);
-    let mut replacement = value; replacement.profile.max_jobs_per_cycle += 1;
+    let mut replacement = value;
+    replacement.profile.max_jobs_per_cycle += 1;
     assert!(configured.with_minimal_activation(replacement).is_err());
-    let mut wrong = value; wrong.genesis = Hash64::from_u64_word(999);
+    let mut wrong = value;
+    wrong.genesis = Hash64::from_u64_word(999);
     assert!(base.with_minimal_activation(wrong).is_err());
 }
 
@@ -66,11 +73,28 @@ fn reopening_historical_original_never_restores_new_activation_authority() {
     let configured = base.with_minimal_activation(value).unwrap();
     let h = Hash64::from_u64_word;
     let work = crate::palw_gc2::WorkContext {
-        network_id: base.manifest().network, genesis_hash: base.manifest().genesis, protocol_profile: base.id(),
-        original_contract:h(1),registration_id:h(2),registration_slot_key:h(3),execution_anchor:h(4),
-        execution_anchor_state:h(5),execution_anchor_order:h(6),model_artifact:h(7),model_descriptor:h(8),
-        rule:h(9),decoder:h(10),runtime_semantics:h(11),input_generator:h(12),prompt:h(13),exec_round:h(14),
-        exec_slot:1,exec_entropy_commitment:h(15),ticket_target:[1;33],resource_envelope:h(16),expiry_policy:h(17),
+        network_id: base.manifest().network,
+        genesis_hash: base.manifest().genesis,
+        protocol_profile: base.id(),
+        original_contract: h(1),
+        registration_id: h(2),
+        registration_slot_key: h(3),
+        execution_anchor: h(4),
+        execution_anchor_state: h(5),
+        execution_anchor_order: h(6),
+        model_artifact: h(7),
+        model_descriptor: h(8),
+        rule: h(9),
+        decoder: h(10),
+        runtime_semantics: h(11),
+        input_generator: h(12),
+        prompt: h(13),
+        exec_round: h(14),
+        exec_slot: 1,
+        exec_entropy_commitment: h(15),
+        ticket_target: [1; 33],
+        resource_envelope: h(16),
+        expiry_policy: h(17),
     };
     let signed_scope = borsh::to_vec(&work).unwrap();
     let reopened = Gc2Profile::from_retained_original(*configured.manifest(), &work, None).unwrap();
@@ -95,15 +119,17 @@ fn first_addition_preserves_legacy_identity_and_rejects_old_pins_or_existing_sch
     for field in 0..3 {
         let mut wrong = value;
         match field {
-            0 => wrong.prior_params_id = kaspa_hashes::Hash::from_bytes([91;32]),
-            1 => wrong.prior_schedule_id = kaspa_hashes::Hash::from_bytes([92;32]),
-            _ => wrong.prior_identity_id = kaspa_hashes::Hash::from_bytes([93;32]),
+            0 => wrong.prior_params_id = kaspa_hashes::Hash::from_bytes([91; 32]),
+            1 => wrong.prior_schedule_id = kaspa_hashes::Hash::from_bytes([92; 32]),
+            _ => wrong.prior_identity_id = kaspa_hashes::Hash::from_bytes([93; 32]),
         }
         assert!(wrong.check_predecessor_fingerprints(&prior).is_err());
     }
-    let mut existing = prior.clone(); existing.palw_exec_schedule = Some(value.schedule);
+    let mut existing = prior.clone();
+    existing.palw_exec_schedule = Some(value.schedule);
     assert!(value.check_predecessor_fingerprints(&existing).is_err());
-    let mut changed = prior.clone(); changed.max_block_mass += 1;
+    let mut changed = prior.clone();
+    changed.max_block_mass += 1;
     assert!(value.check_predecessor_fingerprints(&changed).is_err());
     let mut current = prior.clone();
     current.isolated_gc2 = Some(base.with_minimal_activation(value).unwrap());
@@ -119,10 +145,14 @@ fn first_addition_preserves_legacy_identity_and_rejects_old_pins_or_existing_sch
     assert_eq!(restored.consensus_params_id(), prior.consensus_params_id());
     assert_eq!(restored.consensus_schedule_id(), prior.consensus_schedule_id());
     assert_eq!(restored.isolated_gc2, prior.isolated_gc2);
-    assert_eq!(crate::fork_id_v1::fork_id_v1(&current, value.activation_daa - 1).fired,
-        crate::fork_id_v1::fork_id_v1(&prior, value.activation_daa - 1).fired);
-    assert_ne!(crate::fork_id_v1::fork_id_v1(&current, value.activation_daa).fired,
-        crate::fork_id_v1::fork_id_v1(&prior, value.activation_daa).fired);
+    assert_eq!(
+        crate::fork_id_v1::fork_id_v1(&current, value.activation_daa - 1).fired,
+        crate::fork_id_v1::fork_id_v1(&prior, value.activation_daa - 1).fired
+    );
+    assert_ne!(
+        crate::fork_id_v1::fork_id_v1(&current, value.activation_daa).fired,
+        crate::fork_id_v1::fork_id_v1(&prior, value.activation_daa).fired
+    );
 }
 
 #[test]
@@ -141,14 +171,33 @@ fn tx_profile_envelope_binds_every_comparison_and_keeps_v1_readable() {
     for permits in [100, 200, 300, 600] {
         for provisional in [false, true] {
             let tx = TxProfile {
-                external_lock: None, external_payout: None,
-                activation_daa: value.activation_daa, permits, provisional,
-                recovery: RecoveryPolicy { idle_ms: 3000, interval_ms: 2000, burst_limit: 2, cooldown_ms: 7000, max_inactivity_ms: 9000 },
+                external_lock: None,
+                external_payout: None,
+                activation_daa: value.activation_daa,
+                permits,
+                provisional,
+                recovery: RecoveryPolicy {
+                    idle_ms: 3000,
+                    interval_ms: 2000,
+                    burst_limit: 2,
+                    cooldown_ms: 7000,
+                    max_inactivity_ms: 9000,
+                },
                 market: MarketLimitsV1 {
-                    max_blocks: 100, max_orders: 500, max_cash_flows: 100, max_account_orders: 50, max_model_orders: 100,
-                    max_delta_bytes: 1 << 24, max_changed_keys: 4096, max_ram_bytes: 1 << 24, max_disk_bytes: 1 << 26,
-                    max_io_bytes: 1 << 27, max_replay_ops: 10000, max_replay_millis: 1000,
-                    reserve_bytes_per_order: 1024, reserve_keys_per_order: 16,
+                    max_blocks: 100,
+                    max_orders: 500,
+                    max_cash_flows: 100,
+                    max_account_orders: 50,
+                    max_model_orders: 100,
+                    max_delta_bytes: 1 << 24,
+                    max_changed_keys: 4096,
+                    max_ram_bytes: 1 << 24,
+                    max_disk_bytes: 1 << 26,
+                    max_io_bytes: 1 << 27,
+                    max_replay_ops: 10000,
+                    max_replay_millis: 1000,
+                    reserve_bytes_per_order: 1024,
+                    reserve_keys_per_order: 16,
                 },
             };
             assert!(ids.insert(tx.id()));
@@ -163,9 +212,18 @@ fn tx_profile_envelope_binds_every_comparison_and_keeps_v1_readable() {
             let h = Hash64::from_u64_word;
             let mut isolated = TxEnvelope { version: 2, minimal: value, tx };
             isolated.tx.external_lock = Some(crate::market_external_v1::LockPolicy {
-                network: value.network, genesis: value.genesis, tx_profile: tx.base_id(),
-                activation_daa: value.activation_daa, service: h(5101), asset: h(5102),
-                destination: h(5103), escrow: h(5104), max_amount: 100, max_pending: 4, max_rows: 8, max_bytes: 65536,
+                network: value.network,
+                genesis: value.genesis,
+                tx_profile: tx.base_id(),
+                activation_daa: value.activation_daa,
+                service: h(5101),
+                asset: h(5102),
+                destination: h(5103),
+                escrow: h(5104),
+                max_amount: 100,
+                max_pending: 4,
+                max_rows: 8,
+                max_bytes: 65536,
             });
             assert_ne!(tx.id(), isolated.tx.id());
             assert!(parse_policy(&serde_json::to_vec(&isolated).unwrap()).is_err());
@@ -177,19 +235,37 @@ fn tx_profile_envelope_binds_every_comparison_and_keeps_v1_readable() {
                 f.minimal.profile.retarget.as_mut().unwrap().clock_policy = clock;
             };
             bind(&mut isolated);
-            assert_eq!(parse_policy(&serde_json::to_vec(&isolated).unwrap()).unwrap(), (isolated.minimal,Some(isolated.tx)));
+            assert_eq!(parse_policy(&serde_json::to_vec(&isolated).unwrap()).unwrap(), (isolated.minimal, Some(isolated.tx)));
             for legacy in [tx, isolated.tx] {
-                let old = borsh::to_vec(&(legacy.activation_daa, legacy.permits, legacy.provisional, legacy.market,
-                    legacy.recovery, legacy.external_lock)).unwrap();
+                let old = borsh::to_vec(&(
+                    legacy.activation_daa,
+                    legacy.permits,
+                    legacy.provisional,
+                    legacy.market,
+                    legacy.recovery,
+                    legacy.external_lock,
+                ))
+                .unwrap();
                 assert_eq!(borsh::to_vec(&legacy).unwrap(), old);
                 assert_eq!(borsh::from_slice::<TxProfile>(&old).unwrap(), legacy);
             }
             let mut payout = TxEnvelope { version: 3, minimal: value, tx };
             payout.tx.external_payout = Some(crate::market_external_v2::PayoutPolicy {
-                network: value.network, genesis: value.genesis, tx_profile: tx.base_id(),
-                activation_daa: value.activation_daa, service: h(5101), asset: h(5102),
-                destination: h(5103), escrow: h(5104), owner: h(5106), max_amount: 100, max_lock_fee: 2,
-                max_payout_fee: 3, max_pending: 4, max_rows: 8, max_bytes: 65536,
+                network: value.network,
+                genesis: value.genesis,
+                tx_profile: tx.base_id(),
+                activation_daa: value.activation_daa,
+                service: h(5101),
+                asset: h(5102),
+                destination: h(5103),
+                escrow: h(5104),
+                owner: h(5106),
+                max_amount: 100,
+                max_lock_fee: 2,
+                max_payout_fee: 3,
+                max_pending: 4,
+                max_rows: 8,
+                max_bytes: 65536,
             });
             bind(&mut payout);
             assert_ne!(payout.tx.id(), isolated.tx.id());

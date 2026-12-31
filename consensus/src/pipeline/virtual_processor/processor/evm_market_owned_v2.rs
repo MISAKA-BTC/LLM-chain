@@ -55,8 +55,10 @@ impl VirtualStateProcessor {
     ) -> Result<Option<NativeChainStateV1>, PalwLocalTransitionFaultV1> {
         // Market projection and execution-round gas are independent consumers
         // of the same exact parent. A dormant market must not erase round gas.
-        if !self.palw_evm_market_fences_at(child_daa).evm_active && self.palw_execution_lane_at(child_daa).is_none()
-            && !self.native_redemption_params_v33.native_pq_launch().is_some_and(|p| child_daa >= p.activation_daa) {
+        if !self.palw_evm_market_fences_at(child_daa).evm_active
+            && self.palw_execution_lane_at(child_daa).is_none()
+            && !self.native_redemption_params_v33.native_pq_launch().is_some_and(|p| child_daa >= p.activation_daa)
+        {
             return Ok(None);
         }
         let params = self.palw_state_params_v2.as_ref().ok_or(PalwLocalTransitionFaultV1::Context(Context::HistoryUnavailable))?;
@@ -72,14 +74,19 @@ impl VirtualStateProcessor {
         self.evm_check_parent_point_v2(&state, parent)?;
         Ok(Some(state))
     }
-    pub(super) fn pq_execution_authority<'s>(&self, state: Option<&'s NativeChainStateV1>, parent: BlockHash, daa: u64)
-        -> Result<Option<kaspa_evm::executor::PqExecutionAuthority<'s>>, PalwLocalTransitionFaultV1> {
+    pub(super) fn pq_execution_authority<'s>(
+        &self,
+        state: Option<&'s NativeChainStateV1>,
+        parent: BlockHash,
+        daa: u64,
+    ) -> Result<Option<kaspa_evm::executor::PqExecutionAuthority<'s>>, PalwLocalTransitionFaultV1> {
         let Some(profile) = self.evm_pq_launch.filter(|p| daa >= p.activation_daa) else { return Ok(None) };
         let state = state.ok_or(PalwLocalTransitionFaultV1::Context(Context::HistoryUnavailable))?;
         self.evm_check_parent_point_v2(state, parent)?;
         let registry = state.kernel_route().ok_or(PalwLocalTransitionFaultV1::Context(Context::HistoryUnavailable))?;
         kaspa_evm::executor::PqExecutionAuthority::from_profile(registry, &profile, self.genesis.hash)
-            .map(Some).ok_or(PalwLocalTransitionFaultV1::Context(Context::StoreUnreadable))
+            .map(Some)
+            .ok_or(PalwLocalTransitionFaultV1::Context(Context::StoreUnreadable))
     }
 
     fn evm_check_parent_point_v2(&self, state: &NativeChainStateV1, parent: BlockHash) -> Result<(), PalwLocalTransitionFaultV1> {

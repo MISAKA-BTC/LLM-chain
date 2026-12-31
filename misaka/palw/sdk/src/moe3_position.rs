@@ -1,10 +1,19 @@
 //! Signed transaction payload preparation for the native eight-decimal POSITION ledger.
-use kaspa_consensus_core::{Hash64, palw_state_v2::{PalwBondKeyV2, moe3_order::{Order, Side}}};
+use kaspa_consensus_core::{
+    Hash64,
+    palw_state_v2::{
+        PalwBondKeyV2,
+        moe3_order::{Order, Side},
+    },
+};
 use serde::Deserialize;
 
 pub fn atoms(value: &str) -> Result<u128, &'static str> {
-    if value.is_empty() || value.len() > 39 || (value.len() > 1 && value.starts_with('0'))
-        || !value.bytes().all(|b| b.is_ascii_digit()) {
+    if value.is_empty()
+        || value.len() > 39
+        || (value.len() > 1 && value.starts_with('0'))
+        || !value.bytes().all(|b| b.is_ascii_digit())
+    {
         return Err("expected canonical unsigned decimal atoms");
     }
     value.parse().map_err(|_| "POSITION atoms exceed u128")
@@ -19,22 +28,28 @@ pub enum PositionAction {
 }
 
 pub fn position_order(
-    genesis: Hash64, model: Hash64, bond: Option<PalwBondKeyV2>, deadline: u64, nonce: u64, action: PositionAction,
+    genesis: Hash64,
+    model: Hash64,
+    bond: Option<PalwBondKeyV2>,
+    deadline: u64,
+    nonce: u64,
+    action: PositionAction,
 ) -> Result<Order, &'static str> {
     let side = match action {
         PositionAction::Transfer { recipient, atoms: value } => Side::Transfer { recipient, atoms: atoms(&value)?, nonce },
         PositionAction::Approve { spender, atoms: value } => Side::Approve { spender, atoms: atoms(&value)?, nonce },
-        PositionAction::TransferFrom { owner, recipient, atoms: value } =>
-            Side::TransferFrom { owner, recipient, atoms: atoms(&value)?, nonce },
+        PositionAction::TransferFrom { owner, recipient, atoms: value } => {
+            Side::TransferFrom { owner, recipient, atoms: atoms(&value)?, nonce }
+        }
     };
     Ok(Order { genesis, model, bond, deadline, side })
 }
 
 /// Decode the same atom quantities and reserve constraints used by the native quote.
 #[cfg(feature = "native-rpc")]
-pub fn market_amounts(response: &kaspa_rpc_core::GetMoe3PositionResponse)
-    -> Result<kaspa_consensus_core::palw_model_market_v1::moe3::MarketAmounts, &'static str>
-{
+pub fn market_amounts(
+    response: &kaspa_rpc_core::GetMoe3PositionResponse,
+) -> Result<kaspa_consensus_core::palw_model_market_v1::moe3::MarketAmounts, &'static str> {
     use kaspa_consensus_core::palw_model_market_v1::moe3::MarketAmounts;
     if response.quantity_profile != "MOE3" || response.decimals != 8 {
         return Err("unexpected MOE3 quantity profile or decimals");
@@ -70,9 +85,12 @@ pub async fn read_position(
         diagnostic.root = root;
         RpcError::Diagnostic(Box::new(diagnostic))
     };
-    if parent.is_none() || response.parent.parse::<Hash64>().ok() != parent
-        || model.is_none() || response.model.parse::<Hash64>().ok() != model
-        || root.is_none() {
+    if parent.is_none()
+        || response.parent.parse::<Hash64>().ok() != parent
+        || model.is_none()
+        || response.model.parse::<Hash64>().ok() != model
+        || root.is_none()
+    {
         return Err(invalid("MOE3 response has an invalid root or differs from the requested parent or model"));
     }
     let quantity = |field: &str| atoms(field).map_err(invalid);
@@ -85,13 +103,20 @@ pub async fn read_position(
         let valid = match report.status {
             PositionStatus::Pending => report.settled.is_none() && settled.is_none(),
             PositionStatus::SafetyStop => report.safe.is_none() && report.settled.is_none() && settled.is_none(),
-            PositionStatus::Provisional => report.safe.is_some() && settled.is_some()
-                && report.settled.is_some_and(|p| Some(p.block) != parent),
-            PositionStatus::Settled => report.safe.is_some() && settled == Some(balance)
-                && report.settled.is_some_and(|p| Some(p.block) == parent && Some(p.root) == root),
+            PositionStatus::Provisional => {
+                report.safe.is_some() && settled.is_some() && report.settled.is_some_and(|p| Some(p.block) != parent)
+            }
+            PositionStatus::Settled => {
+                report.safe.is_some()
+                    && settled == Some(balance)
+                    && report.settled.is_some_and(|p| Some(p.block) == parent && Some(p.root) == root)
+            }
         };
-        if !valid || report.profile == Hash64::default() || external > balance.min(settled.unwrap_or_default())
-            || [report.safe, report.settled].into_iter().flatten().any(|p| p.block == Hash64::default() || p.root == Hash64::default()) {
+        if !valid
+            || report.profile == Hash64::default()
+            || external > balance.min(settled.unwrap_or_default())
+            || [report.safe, report.settled].into_iter().flatten().any(|p| p.block == Hash64::default() || p.root == Hash64::default())
+        {
             return Err(invalid("inconsistent POSITION settlement or external amount"));
         }
     }
@@ -99,8 +124,7 @@ pub async fn read_position(
     if balance > market.holders {
         return Err(invalid("POSITION balance exceeds aggregate holdings"));
     }
-    u64::try_from(atoms(&response.next_nonce).map_err(invalid)?)
-        .map_err(|_| invalid("MOE3 signer nonce exceeds u64"))?;
+    u64::try_from(atoms(&response.next_nonce).map_err(invalid)?).map_err(|_| invalid("MOE3 signer nonce exceeds u64"))?;
     Ok(response)
 }
 
@@ -112,9 +136,16 @@ mod market_tests {
     #[test]
     fn live_quote_requires_curve_inventory_and_cash_backing() {
         let mut response = GetMoe3PositionResponse {
-            quantity_profile: "MOE3".into(), decimals: 8, inventory_atoms: "1".into(), holder_atoms: "3".into(), retired_atoms: "1".into(),
-            issued_atoms: "5".into(), real_sompi: "0".into(), virtual_sompi: "1".into(),
-            seed_floor_sompi: "0".into(), ..Default::default()
+            quantity_profile: "MOE3".into(),
+            decimals: 8,
+            inventory_atoms: "1".into(),
+            holder_atoms: "3".into(),
+            retired_atoms: "1".into(),
+            issued_atoms: "5".into(),
+            real_sompi: "0".into(),
+            virtual_sompi: "1".into(),
+            seed_floor_sompi: "0".into(),
+            ..Default::default()
         };
         assert_eq!(market_amounts(&response).unwrap().issued, 5);
         response.virtual_sompi = "0".into();

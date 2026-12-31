@@ -1890,7 +1890,8 @@ async fn sanity_test() {
             KaspadPayloadOps::GetPrecommitDuty => {
                 let rpc_client = client.clone();
                 tst!(op, {
-                    let request = GetPrecommitDutyRequest { validator_id: "11".repeat(64), bond_outpoint: format!("{}:0", "22".repeat(64)) };
+                    let request =
+                        GetPrecommitDutyRequest { validator_id: "11".repeat(64), bond_outpoint: format!("{}:0", "22".repeat(64)) };
                     assert!(rpc_client.get_precommit_duty_call(None, request).await.is_err());
                 })
             }

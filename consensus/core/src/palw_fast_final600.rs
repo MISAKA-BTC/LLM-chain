@@ -43,9 +43,7 @@ pub const PREPARED_CYCLES_AHEAD: u64 = 2;
 /// authenticate each action against its original selected-state contract.
 pub fn native_activation_ready(profile: &FastFinalProfileV1) -> Result<(), &'static str> {
     profile.validate()?;
-    let (Some(_), Some(_), Some(_), Some(review)) =
-        (profile.economics, profile.meter, profile.retarget, profile.review)
-    else {
+    let (Some(_), Some(_), Some(_), Some(review)) = (profile.economics, profile.meter, profile.retarget, profile.review) else {
         return Err("MinimalGC2 activation requires CCU, target and complete review policies");
     };
     if review.candidate_rules != crate::palw_minimal_review_v1::hash_order_rule_id()
@@ -54,13 +52,16 @@ pub fn native_activation_ready(profile: &FastFinalProfileV1) -> Result<(), &'sta
     {
         return Err("MinimalGC2 activation requires the implemented candidate order and finite funded replacement policy");
     }
-    let probe_service = u64::from(review.supply.probes_per_tree).checked_mul(4)
+    let probe_service = u64::from(review.supply.probes_per_tree)
+        .checked_mul(4)
         .and_then(|n| n.checked_mul(profile.court.claim_service_interval_ms().ok()?))
         .ok_or("MinimalGC2 initial supply service bound overflows")?;
     if probe_service >= review.supply.startup_timeout_ms {
         return Err("MinimalGC2 initial supply cannot fit its explicit protected service interval");
     }
-    let first_supply = profile.origin_ms.checked_add(review.randomness.certificate_end_ms)
+    let first_supply = profile
+        .origin_ms
+        .checked_add(review.randomness.certificate_end_ms)
         .and_then(|n| n.checked_add(review.response_timeout_ms))
         .and_then(|n| n.checked_add(review.supply.startup_timeout_ms))
         .ok_or("MinimalGC2 review and initial supply clocks overflow")?;
@@ -69,7 +70,9 @@ pub fn native_activation_ready(profile: &FastFinalProfileV1) -> Result<(), &'sta
 }
 
 #[cfg(test)]
-pub(crate) fn test_native_profile() -> FastFinalProfileV1 { tests::profile() }
+pub(crate) fn test_native_profile() -> FastFinalProfileV1 {
+    tests::profile()
+}
 
 /// Deliberately distinct from DAA, blue score and a local wall clock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, BorshSerialize, BorshDeserialize)]
@@ -105,17 +108,23 @@ impl FastFinalProfileV1 {
         }
         if let Some(policy) = self.review {
             policy.validate()?;
-            if policy.clock_policy != self.carrier_policy { return Err("review clock differs from the adopted schedule"); }
+            if policy.clock_policy != self.carrier_policy {
+                return Err("review clock differs from the adopted schedule");
+            }
         }
-        if let Some(meter) = self.meter { meter.validate()?; }
+        if let Some(meter) = self.meter {
+            meter.validate()?;
+        }
         if let Some(retarget) = self.retarget {
             retarget.validate()?;
-            if retarget.clock_policy != self.carrier_policy { return Err("retarget clock differs from the adopted schedule"); }
+            if retarget.clock_policy != self.carrier_policy {
+                return Err("retarget clock differs from the adopted schedule");
+            }
         }
         match (self.economics, self.meter, self.retarget) {
-            (Some(e),Some(m),Some(_)) if e.meter == m.id() && e.reference_job == m.reference_job_id()
-                && e.work_unit == m.work_unit => {},
-            (None,None,None) => {},
+            (Some(e), Some(m), Some(_))
+                if e.meter == m.id() && e.reference_job == m.reference_job_id() && e.work_unit == m.work_unit => {}
+            (None, None, None) => {}
             _ => return Err("incomplete or inconsistent common CCU/target profile"),
         }
         if [self.network, self.capacity_commitment, self.carrier_policy, self.job_class].contains(&Hash64::default())
@@ -138,8 +147,7 @@ impl FastFinalProfileV1 {
     }
 
     pub fn id(&self) -> Hash64 {
-        let fixed =
-            [EXECUTION_CYCLE_MS, MEAN_NATURAL_WIN_INTERVAL_MS, PUBLIC_REFUTATION_WINDOW_MS, PREPARED_CYCLES_AHEAD];
+        let fixed = [EXECUTION_CYCLE_MS, MEAN_NATURAL_WIN_INTERVAL_MS, PUBLIC_REFUTATION_WINDOW_MS, PREPARED_CYCLES_AHEAD];
         let mut hash =
             Sha3_512::new().chain_update(PROFILE_DOMAIN).chain_update(borsh::to_vec(self).expect("fixed-width MinimalGC2 profile"));
         for value in fixed {

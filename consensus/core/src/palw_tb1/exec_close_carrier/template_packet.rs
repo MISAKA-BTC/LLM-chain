@@ -9,9 +9,7 @@ use crate::{
     mass::MassCalculator,
     palw_state_v2::PalwChainStateV2,
     palw_tb1::{
-        exec_registration::ExecRegistrationProfile,
-        moe2_exec_close::BALLOT_PROGRAM_TAG,
-        panel_payee, panel_policy,
+        exec_registration::ExecRegistrationProfile, moe2_exec_close::BALLOT_PROGRAM_TAG, panel_payee, panel_policy,
         panel_reply_carrier::actor_id,
     },
     subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
@@ -26,10 +24,16 @@ pub const MAX_ROWS_PER_ROLE: usize = 8;
 const MAX_VERIFICATION_WORK: usize = 64;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ExecTemplateRole { Close, Program, Payee }
+pub enum ExecTemplateRole {
+    Close,
+    Program,
+    Payee,
+}
 
 pub fn exec_template_role(tx: &Transaction) -> Option<ExecTemplateRole> {
-    if tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE { return None; }
+    if tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE {
+        return None;
+    }
     match tx.payload.get(..8)? {
         tag if tag == EXEC_CLOSE_CARRIER_TAG => Some(ExecTemplateRole::Close),
         tag if tag == BALLOT_PROGRAM_TAG => Some(ExecTemplateRole::Program),
@@ -55,9 +59,13 @@ impl PaidExecTemplatePacket {
         }
     }
 
-    pub fn member_ids(&self) -> &[TransactionId] { &self.member_ids }
+    pub fn member_ids(&self) -> &[TransactionId] {
+        &self.member_ids
+    }
 
-    pub fn contains(&self, tx: &Transaction) -> bool { self.members.contains(&hash(tx)) }
+    pub fn contains(&self, tx: &Transaction) -> bool {
+        self.members.contains(&hash(tx))
+    }
 
     pub fn all_members_present(&self, txs: &[&Transaction]) -> bool {
         self.member_ids.iter().zip(&self.members).all(|(id, expected)| txs.iter().any(|tx| tx.id() == *id && hash(tx) == *expected))
@@ -67,7 +75,9 @@ impl PaidExecTemplatePacket {
         let mut seen = HashSet::new();
         for tx in txs.iter().filter(|tx| exec_template_role(tx).is_some()) {
             let digest = hash(tx);
-            if !self.members.contains(&digest) || !seen.insert(digest) { return false; }
+            if !self.members.contains(&digest) || !seen.insert(digest) {
+                return false;
+            }
         }
         seen.len() == self.members.len()
     }
@@ -75,13 +85,18 @@ impl PaidExecTemplatePacket {
     /// A later ordinary producer filter can defer the whole group without
     /// reporting a valid pending transaction as invalid or misaligning its fee.
     pub fn remove_if_incomplete(&self, txs: &mut Vec<Transaction>, fees: &mut Vec<u64>) {
-        if self.complete(txs) { return; }
+        if self.complete(txs) {
+            return;
+        }
         assert_eq!(txs.len(), fees.len(), "template fee follows selected transaction");
         let mut index = 0;
         let mut retained = 0;
         txs.retain(|tx| {
             let keep = !self.contains(tx);
-            if keep { fees[retained] = fees[index]; retained += 1; }
+            if keep {
+                fees[retained] = fees[index];
+                retained += 1;
+            }
             index += 1;
             keep
         });
@@ -91,7 +106,9 @@ impl PaidExecTemplatePacket {
     /// Applied only for the current paid common path. Legacy non-paid closes
     /// retain the existing template path at the call site's activation gate.
     pub fn permits(selection: Option<&Self>, tx: &Transaction) -> bool {
-        if exec_template_role(tx).is_some() { return selection.is_some_and(|packet| packet.contains(tx)); }
+        if exec_template_role(tx).is_some() {
+            return selection.is_some_and(|packet| packet.contains(tx));
+        }
         selection.is_none_or(|packet| !tx.inputs.iter().any(|input| packet.protected_inputs.contains(&input.previous_outpoint)))
     }
 }
@@ -100,18 +117,30 @@ impl PaidExecTemplatePacket {
 /// carrier. Missing common history or malformed paid bytes cannot obtain the
 /// legacy exception and leave an incomplete funded group in the template.
 pub fn has_legacy_nonpaid_exec(tx: &Transaction, params: &Params) -> bool {
-    if exec_template_role(tx) != Some(ExecTemplateRole::Close) { return false; }
+    if exec_template_role(tx) != Some(ExecTemplateRole::Close) {
+        return false;
+    }
     let Ok(close) = ExecCloseCarrier::decode(&tx.payload, usize::from(u16::MAX), params.max_block_mass as usize) else { return false };
     !close.records.is_empty()
-        && close.records.iter().all(|record| close.proposed_registration(record.slot).is_ok_and(|(_, row)| {
-            row.quote.is_none()
-                && !matches!(row.profile, ExecRegistrationProfile::RegisteredPaidHex64 { .. } | ExecRegistrationProfile::PrivatePaidQf1 { .. })
-        }))
+        && close.records.iter().all(|record| {
+            close.proposed_registration(record.slot).is_ok_and(|(_, row)| {
+                row.quote.is_none()
+                    && !matches!(
+                        row.profile,
+                        ExecRegistrationProfile::RegisteredPaidHex64 { .. } | ExecRegistrationProfile::PrivatePaidQf1 { .. }
+                    )
+            })
+        })
 }
 
 fn payee_options<'a>(
-    rows: &[&'a Transaction], state: &PalwChainStateV2, actors: &[Hash64],
-    chain: &[u8; 64], freeze: &[u8; 64], daa: u64, work: &mut usize,
+    rows: &[&'a Transaction],
+    state: &PalwChainStateV2,
+    actors: &[Hash64],
+    chain: &[u8; 64],
+    freeze: &[u8; 64],
+    daa: u64,
+    work: &mut usize,
 ) -> Option<Vec<Vec<(&'a Transaction, TransactionOutpoint)>>> {
     let mut choices = vec![Vec::new(); actors.len()];
     for &tx in rows {
@@ -122,7 +151,9 @@ fn payee_options<'a>(
         *work = work.checked_sub(2)?;
         let Ok(verified) = panel_payee::verify_payloads(state, chain, freeze, daa, [tx.payload.as_slice()]) else { continue };
         let [(verified_actor, bond, _)] = verified.as_slice() else { continue };
-        if *verified_actor == actor { choices[index].push((tx, bond.0)); }
+        if *verified_actor == actor {
+            choices[index].push((tx, bond.0));
+        }
     }
     choices.iter().all(|options| !options.is_empty()).then_some(choices)
 }
@@ -131,7 +162,9 @@ fn payee_options<'a>(
 /// Mass axis. Ordinary transaction validation, including native signatures and
 /// the committed storage Mass, is performed by the template caller first.
 fn native_group_fits(
-    rows: &[&Transaction], params: &Params, protected_inputs: &HashSet<TransactionOutpoint>,
+    rows: &[&Transaction],
+    params: &Params,
+    protected_inputs: &HashSet<TransactionOutpoint>,
     lookup_utxo: &mut impl FnMut(&TransactionOutpoint) -> Option<UtxoEntry>,
 ) -> bool {
     let calculator = MassCalculator::new_with_consensus_params(params);
@@ -139,13 +172,22 @@ fn native_group_fits(
     let mut ids = HashSet::new();
     let mut totals = [0u64; 3];
     for &tx in rows {
-        if !ids.insert(tx.id()) || tx.inputs.is_empty()
-            || tx.inputs.iter().any(|input| protected_inputs.contains(&input.previous_outpoint)
-                || !inputs.insert(input.previous_outpoint) || lookup_utxo(&input.previous_outpoint).is_none()) { return false; }
+        if !ids.insert(tx.id())
+            || tx.inputs.is_empty()
+            || tx.inputs.iter().any(|input| {
+                protected_inputs.contains(&input.previous_outpoint)
+                    || !inputs.insert(input.previous_outpoint)
+                    || lookup_utxo(&input.previous_outpoint).is_none()
+            })
+        {
+            return false;
+        }
         let masses = calculator.calc_non_contextual_masses(tx);
         for (total, mass) in totals.iter_mut().zip([masses.compute_mass, masses.transient_mass, tx.mass()]) {
             let Some(sum) = total.checked_add(mass) else { return false };
-            if sum > params.max_block_mass { return false; }
+            if sum > params.max_block_mass {
+                return false;
+            }
             *total = sum;
         }
     }
@@ -155,7 +197,9 @@ fn native_group_fits(
 fn next_choices(indices: &mut [usize], choices: &[Vec<&Transaction>]) -> bool {
     for (index, options) in indices.iter_mut().zip(choices).rev() {
         *index += 1;
-        if *index < options.len() { return true; }
+        if *index < options.len() {
+            return true;
+        }
         *index = 0;
     }
     false
@@ -171,7 +215,11 @@ fn next_choices(indices: &mut [usize], choices: &[Vec<&Transaction>]) -> bool {
 #[allow(clippy::too_many_arguments)]
 pub fn select_paid_exec_packet<'a>(
     transactions: impl IntoIterator<Item = &'a Transaction>,
-    params: &Params, state: &PalwChainStateV2, parent: Hash64, blue: u64, daa: u64,
+    params: &Params,
+    state: &PalwChainStateV2,
+    parent: Hash64,
+    blue: u64,
+    daa: u64,
     mut lookup_utxo: impl FnMut(&TransactionOutpoint) -> Option<UtxoEntry>,
     mut verify_complete: impl FnMut(&[&Transaction]) -> bool,
 ) -> Option<PaidExecTemplatePacket> {
@@ -179,7 +227,9 @@ pub fn select_paid_exec_packet<'a>(
     for tx in transactions {
         if let Some(role) = exec_template_role(tx) {
             let rows = &mut roles[role as usize];
-            if rows.len() == MAX_ROWS_PER_ROLE { return None; }
+            if rows.len() == MAX_ROWS_PER_ROLE {
+                return None;
+            }
             rows.push(tx);
         }
     }
@@ -190,39 +240,74 @@ pub fn select_paid_exec_packet<'a>(
     for close_tx in closes {
         // This local cap is the selected policy's maximum number of paid
         // Originals; it does not replace the canonical admission limits.
-        let Ok(close) = ExecCloseCarrier::decode(&close_tx.payload, usize::from(policy.max_originals), params.max_block_mass as usize) else { continue };
+        let Ok(close) = ExecCloseCarrier::decode(&close_tx.payload, usize::from(policy.max_originals), params.max_block_mass as usize)
+        else {
+            continue;
+        };
         let r = &close.closure.round;
-        if close.records.is_empty() || blue < r.close_blue_score || daa >= r.release_from_daa
-            || r.release_from_daa >= r.deadline_exclusive_daa { continue; }
+        if close.records.is_empty()
+            || blue < r.close_blue_score
+            || daa >= r.release_from_daa
+            || r.release_from_daa >= r.deadline_exclusive_daa
+        {
+            continue;
+        }
         let Ok(Some(epoch)) = state.tb1_common_prepared_epoch(close.preparation) else { continue };
         // A floor only admits a candidate for full selected-parent replay.
-        if !epoch.has_selected_joint() && !r.accepts_exec_close_at(blue, daa) { continue; }
+        if !epoch.has_selected_joint() && !r.accepts_exec_close_at(blue, daa) {
+            continue;
+        }
         let Some(rounds) = state.tb1_prepared_mining_pair(close.preparation, parent).ok().flatten() else { continue };
-        if close.qualified_rounds.as_bytes() != rounds.commitment() || close.closure.round.id() != rounds.exec().id() { continue; }
+        if close.qualified_rounds.as_bytes() != rounds.commitment() || close.closure.round.id() != rounds.exec().id() {
+            continue;
+        }
         let mut descriptors = BTreeSet::new();
         let mut protected_inputs = HashSet::new();
         let mut paid = true;
         for record in &close.records {
-            let Ok((_, row)) = close.proposed_registration(record.slot) else { paid = false; break };
+            let Ok((_, row)) = close.proposed_registration(record.slot) else {
+                paid = false;
+                break;
+            };
             let descriptor = match row.profile {
                 ExecRegistrationProfile::RegisteredPaidHex64 { descriptor, .. }
                 | ExecRegistrationProfile::PrivatePaidQf1 { descriptor, .. } => descriptor,
-                _ => { paid = false; break },
+                _ => {
+                    paid = false;
+                    break;
+                }
             };
-            let Some(quote) = row.quote else { paid = false; break };
+            let Some(quote) = row.quote else {
+                paid = false;
+                break;
+            };
             descriptors.insert(descriptor);
             protected_inputs.insert(quote.funding_bond.0);
         }
-        if !paid || descriptors.is_empty() || descriptors.len() > MAX_ROWS_PER_ROLE { continue; }
-        let mut choices: Vec<Vec<&Transaction>> = descriptors.iter().map(|descriptor| {
-            programs.iter().copied().filter(|tx| {
-                tx.payload.strip_prefix(BALLOT_PROGRAM_TAG)
-                    .and_then(|bytes| bytes.get(..64)) == Some(descriptor.as_byte_slice())
-            }).collect()
-        }).collect();
-        if choices.iter().any(Vec::is_empty) { continue; }
+        if !paid || descriptors.is_empty() || descriptors.len() > MAX_ROWS_PER_ROLE {
+            continue;
+        }
+        let mut choices: Vec<Vec<&Transaction>> = descriptors
+            .iter()
+            .map(|descriptor| {
+                programs
+                    .iter()
+                    .copied()
+                    .filter(|tx| {
+                        tx.payload.strip_prefix(BALLOT_PROGRAM_TAG).and_then(|bytes| bytes.get(..64))
+                            == Some(descriptor.as_byte_slice())
+                    })
+                    .collect()
+            })
+            .collect();
+        if choices.iter().any(Vec::is_empty) {
+            continue;
+        }
         let freeze = close.closure.commitment(parent);
-        let Some(payee_choices) = payee_options(&payees, state, &actors, &close.closure.round.chain_id, &freeze, daa, &mut work) else { continue };
+        let Some(payee_choices) = payee_options(&payees, state, &actors, &close.closure.round.chain_id, &freeze, daa, &mut work)
+        else {
+            continue;
+        };
         // Keep the authenticated bond with each row so shared bonds cannot
         // be counted twice and no fee input can consume a promised payee bond.
         let payee_bonds: Vec<_> = payee_choices.iter().flatten().map(|(tx, bond)| (tx.id(), *bond)).collect();
@@ -243,9 +328,13 @@ pub fn select_paid_exec_packet<'a>(
                 // close verifier; model openings are checked at both cuts.
                 let cost = close.records.len().checked_mul(2)?.checked_add(descriptors.len().checked_mul(2)?)?;
                 work = work.checked_sub(cost)?;
-                if verify_complete(&rows) { return Some(PaidExecTemplatePacket::from_members(&rows, protected)); }
+                if verify_complete(&rows) {
+                    return Some(PaidExecTemplatePacket::from_members(&rows, protected));
+                }
             }
-            if !next_choices(&mut indices, &choices) { break; }
+            if !next_choices(&mut indices, &choices) {
+                break;
+            }
         }
     }
     None

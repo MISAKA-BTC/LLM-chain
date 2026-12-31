@@ -21,7 +21,7 @@ use sha3::{Digest, Sha3_512};
 use std::sync::Arc;
 
 mod publication_v2;
-pub(crate) use publication_v2::{Gc2VirtualPublication, Gc2VirtualSidecarV2, GC2_VIRTUAL_MAX_BYTES};
+pub(crate) use publication_v2::{GC2_VIRTUAL_MAX_BYTES, Gc2VirtualPublication, Gc2VirtualSidecarV2};
 
 const VIRTUAL_MAGIC: &[u8; 8] = b"MSKGCV01";
 const LINK_MAGIC: &[u8; 8] = b"MSKGCL02";
@@ -235,11 +235,16 @@ pub(crate) struct PreparedGc2AcceptedLinkV2 {
     stored: Gc2StoredLinkV2,
 }
 impl PreparedGc2AcceptedLinkV2 {
-    pub fn from_actual_fold(link: &Gc2AcceptedLink, parent: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
-        params: &kaspa_consensus_core::config::params::Params) -> StoreResult<Self> {
+    pub fn from_actual_fold(
+        link: &Gc2AcceptedLink,
+        parent: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+        params: &kaspa_consensus_core::config::params::Params,
+    ) -> StoreResult<Self> {
         Ok(Self { stored: Gc2StoredLinkV2::from_parent(link, parent, params)? })
     }
-    pub fn block(&self) -> BlockHash { self.stored.record.block }
+    pub fn block(&self) -> BlockHash {
+        self.stored.record.block
+    }
 }
 
 #[derive(Clone)]
@@ -529,7 +534,11 @@ mod tests {
     fn gc2_publication_upgrade_preserves_generation_and_refuses_confirmation_downgrade() {
         let dir = kaspa_database::utils::get_kaspa_tempdir();
         let db = kaspa_database::prelude::ConnBuilder::default()
-            .with_files_limit(10).with_db_path(dir.path().to_path_buf()).with_create_if_missing(true).build().unwrap();
+            .with_files_limit(10)
+            .with_db_path(dir.path().to_path_buf())
+            .with_create_if_missing(true)
+            .build()
+            .unwrap();
         let store = DbGc2LedgerStore::new(db.clone());
         let legacy = row();
         let mut batch = WriteBatch::default();

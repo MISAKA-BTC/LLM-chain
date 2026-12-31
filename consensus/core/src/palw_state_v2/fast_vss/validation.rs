@@ -40,9 +40,9 @@ pub fn retained_bytes(state: &PalwChainStateV2, lease: Hash64) -> io::Result<u64
 fn check_cycle(state: &PalwChainStateV2, row: &CycleVssStateV1) -> io::Result<()> {
     let profile = if row.plan.version == 2 {
         let scope = review::check_scope(state, row)?;
-        if row.initialized.blue_score <= scope.frozen_at.blue_score
-            || row.initialized.daa_score < scope.frozen_at.daa_score
-        { return Err(invalid("review preparation precedes accepted candidate freeze")); }
+        if row.initialized.blue_score <= scope.frozen_at.blue_score || row.initialized.daa_score < scope.frozen_at.daa_score {
+            return Err(invalid("review preparation precedes accepted candidate freeze"));
+        }
         row.profile
     } else {
         let (plan, profile) = derive_plan(state, row.plan.lease, row.plan.cycle_sequence)?;
@@ -62,7 +62,8 @@ fn check_cycle(state: &PalwChainStateV2, row: &CycleVssStateV1) -> io::Result<()
         || row.initialized.daa_score > point.daa_score
         || row.initialized.clock_ms > now
         || row.initialized.clock_ms < boundaries[0]
-        || (lease.lease.independent() && row.plan.is_execution()
+        || (lease.lease.independent()
+            && row.plan.is_execution()
             && (row.initialized.clock_ms > boundaries[1]
                 || row.initialized.daa_score >= lease.lease.original_service_until_exclusive_daa))
     {
@@ -242,7 +243,9 @@ pub(in crate::palw_state_v2) fn validate_state(state: &PalwChainStateV2) -> Resu
             let id = Hash64::from_bytes(suffix.try_into().map_err(|_| INVALID)?);
             if k.starts_with(review::SCOPE) {
                 let scope: crate::palw_minimal_randomness_v1::ReviewRandomnessScopeV1 = borsh::from_slice(raw).map_err(|_| INVALID)?;
-                if scope.cycle_id() != id { return Err(INVALID) }
+                if scope.cycle_id() != id {
+                    return Err(INVALID);
+                }
             }
             id
         } else if let Some(suffix) = k.strip_prefix(ACTIVE) {
@@ -319,10 +322,13 @@ pub(in crate::palw_state_v2) fn check_delta(
         } else if k.starts_with(review::SCOPE) {
             let scope: crate::palw_minimal_randomness_v1::ReviewRandomnessScopeV1 =
                 borsh::from_slice(new.as_ref().ok_or(INVALID)?).map_err(|_| INVALID)?;
-            if old.is_some() || key(review::SCOPE, scope.cycle_id()) != *k
+            if old.is_some()
+                || key(review::SCOPE, scope.cycle_id()) != *k
                 || scope.frozen_at.blue_score >= delta.point.blue_score
                 || scope.frozen_at.daa_score > delta.point.daa_score
-            { return Err(INVALID) }
+            {
+                return Err(INVALID);
+            }
         } else if k.starts_with(ROUND) {
             if old.is_some() || new.is_none() {
                 return Err(INVALID);

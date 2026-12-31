@@ -13,7 +13,9 @@ use super::PeriodicCourtStages;
 /// inside the phase. Repeated DAA scores do not count as extra opportunities.
 /// There is no wall-time or inclusion guarantee if progress or supply stops.
 fn periodic_stage_span(count: u64, period: u8, width: u64) -> Option<u64> {
-    if count == 0 || !(2..=16).contains(&period) || width == 0 { return None; }
+    if count == 0 || !(2..=16).contains(&period) || width == 0 {
+        return None;
+    }
     let cycle = width.checked_mul(u64::from(period))?;
     count.checked_mul(cycle)?.checked_add(width - 1)
 }
@@ -23,8 +25,11 @@ fn periodic_stage_span(count: u64, period: u8, width: u64) -> Option<u64> {
 /// remains available between acquisition and filing. Earlier untaken turns
 /// cannot be borrowed to satisfy a later segment.
 pub(in crate::palw_tb1) fn check_periodic_deadlines(
-    clock: super::super::winner_clock::Policy, local: super::LocalEvidencePolicy,
-    split: super::SplitFilingPolicy, period: u8, width: u64,
+    clock: super::super::winner_clock::Policy,
+    local: super::LocalEvidencePolicy,
+    split: super::SplitFilingPolicy,
+    period: u8,
+    width: u64,
 ) -> Result<(), &'static str> {
     if !clock.valid() || !local.valid() || !split.valid() {
         return Err("invalid signed Court stage terms");
@@ -35,21 +40,24 @@ pub(in crate::palw_tb1) fn check_periodic_deadlines(
         (filing, clock.filing, "reserved phase cannot carry the latest funded filing"),
         (decisions, clock.adjudication, "reserved phase cannot carry all funded decisions"),
     ] {
-        if periodic_stage_span(count, period, width).is_none_or(|span| span > window) { return Err(reason); }
+        if periodic_stage_span(count, period, width).is_none_or(|span| span > window) {
+            return Err(reason);
+        }
     }
     Ok(())
 }
 
 fn stage_counts(local: super::LocalEvidencePolicy, split: super::SplitFilingPolicy) -> Result<[u64; 3], &'static str> {
-    if !local.valid() || !split.valid() { return Err("invalid signed Court stage bounds"); }
+    if !local.valid() || !split.valid() {
+        return Err("invalid signed Court stage bounds");
+    }
     let cases = u64::from(local.concurrent_cases);
     let requests = cases * u64::from(local.openings_per_case);
     let acquisition = requests.checked_mul(2).ok_or("Court request/reply count overflow")?;
     let pieces = cases * u64::from(local.parameter_pieces_per_case);
     let split_cases = u64::from(split.cases_per_claim);
     let fragments = split_cases * u64::from(split.witness_bytes.div_ceil(split.chunk_bytes));
-    let filing = pieces.checked_add(cases).and_then(|n| n.checked_add(fragments))
-        .ok_or("Court filing count overflow")?;
+    let filing = pieces.checked_add(cases).and_then(|n| n.checked_add(fragments)).ok_or("Court filing count overflow")?;
     Ok([acquisition, filing, cases + split_cases])
 }
 
@@ -60,8 +68,10 @@ impl PeriodicCourtStages {
     }
 
     pub fn from_signed(
-        clock: super::super::winner_clock::Policy, local: super::LocalEvidencePolicy,
-        split: super::SplitFilingPolicy, post: super::super::exec_registration::PostFinalTerms,
+        clock: super::super::winner_clock::Policy,
+        local: super::LocalEvidencePolicy,
+        split: super::SplitFilingPolicy,
+        post: super::super::exec_registration::PostFinalTerms,
     ) -> Result<Self, &'static str> {
         Ok(Self {
             notice: post.notice_until(post.last_final_daa).ok_or("invalid last Court notice")?,
@@ -78,24 +88,36 @@ impl PeriodicCourtStages {
 
     /// A pre-existing TB1 close may occupy the first eligible acquisition turn.
     /// Move whole phase windows beyond it while preserving every signed deadline.
-    pub(crate) fn placement_after(self, (period, phase, width): (u8, u8, u64), hard: u64, occupied_through: u64)
-        -> Result<[[u64; 3]; 3], &'static str> {
+    pub(crate) fn placement_after(
+        self,
+        (period, phase, width): (u8, u8, u64),
+        hard: u64,
+        occupied_through: u64,
+    ) -> Result<[[u64; 3]; 3], &'static str> {
         let overflow = "Court placement exceeds DAA range";
-        if !(2..=16).contains(&period) || phase >= period || width == 0
-            || self.windows.contains(&0) || self.markers.contains(&0) { return Err("invalid Court placement terms"); }
+        if !(2..=16).contains(&period) || phase >= period || width == 0 || self.windows.contains(&0) || self.markers.contains(&0) {
+            return Err("invalid Court placement terms");
+        }
         let cycle = width.checked_mul(u64::from(period)).ok_or(overflow)?;
         let mut anchor = self.notice;
         let mut placements = [[0; 3]; 3];
         for (index, window) in [self.windows[0], self.windows[2], self.windows[3]].into_iter().enumerate() {
-            if index == 1 { anchor = anchor.checked_add(self.windows[1]).ok_or(overflow)?; }
+            if index == 1 {
+                anchor = anchor.checked_add(self.windows[1]).ok_or(overflow)?;
+            }
             let deadline = anchor.checked_add(window).ok_or(overflow)?;
             let bucket = anchor.max(occupied_through) / width;
             let distance = (u64::from(phase) + u64::from(period) - bucket % u64::from(period)) % u64::from(period);
             let advance = if distance == 0 { u64::from(period) } else { distance };
             let first = bucket.checked_add(advance).and_then(|b| b.checked_mul(width)).ok_or(overflow)?;
-            let last = (self.markers[index] - 1).checked_mul(cycle).and_then(|d| first.checked_add(d))
-                .and_then(|d| d.checked_add(width - 1)).ok_or(overflow)?;
-            if last > deadline || deadline > hard { return Err("Court placement misses signed deadline"); }
+            let last = (self.markers[index] - 1)
+                .checked_mul(cycle)
+                .and_then(|d| first.checked_add(d))
+                .and_then(|d| d.checked_add(width - 1))
+                .ok_or(overflow)?;
+            if last > deadline || deadline > hard {
+                return Err("Court placement misses signed deadline");
+            }
             placements[index] = [first, last, deadline];
             anchor = deadline;
         }
@@ -328,20 +350,12 @@ mod tests {
 
     #[test]
     fn short_devnet_court_windows_fit_after_known_successor_closes() {
-        let stages = PeriodicCourtStages {
-            notice: 2140,
-            windows: [140_926, 640, 23_502, 214],
-            markers: [3436, 572, 4],
-        };
+        let stages = PeriodicCourtStages { notice: 2140, windows: [140_926, 640, 23_502, 214], markers: [3436, 572, 4] };
         let turn = (4, 0, 10);
         let hard = 170_784;
         let retained = [[2160, 139_569, 143_066], [143_720, 166_569, 167_208], [167_240, 167_369, 167_422]];
         assert_eq!(stages.placement(turn, hard), Ok(retained));
-        for (close_bound, next_start, next_end) in [
-            (2188, 2200, 139_609),
-            (2528, 2560, 139_969),
-            (2868, 2880, 140_289),
-        ] {
+        for (close_bound, next_start, next_end) in [(2188, 2200, 139_609), (2528, 2560, 139_969), (2868, 2880, 140_289)] {
             let mut placed = retained;
             placed[0] = [next_start, next_end, retained[0][2]];
             assert_eq!(stages.placement_after(turn, hard, close_bound), Ok(placed));
@@ -351,19 +365,12 @@ mod tests {
 
     #[test]
     fn isolated_v5_court_geometry_preserves_all_windows_after_rolling_handover_bound() {
-        let stages = PeriodicCourtStages {
-            notice: 2136,
-            windows: [140_926, 640, 23_502, 214],
-            markers: [3436, 572, 4],
-        };
+        let stages = PeriodicCourtStages { notice: 2136, windows: [140_926, 640, 23_502, 214], markers: [3436, 572, 4] };
         let turn = (4, 1, 10);
         let hard = 170_780;
         let recorded = [[2170, 139_579, 143_062], [143_730, 166_579, 167_204], [167_210, 167_339, 167_418]];
         assert_eq!(stages.placement(turn, hard), Ok(recorded));
-        assert_eq!(
-            stages.placement_after(turn, hard, 2868),
-            Ok([[2890, 140_299, 143_062], recorded[1], recorded[2]]),
-        );
+        assert_eq!(stages.placement_after(turn, hard, 2868), Ok([[2890, 140_299, 143_062], recorded[1], recorded[2]]),);
     }
 
     #[test]
@@ -402,29 +409,39 @@ mod tests {
 
     #[test]
     fn latest_notice_requires_each_stage_to_fit_its_own_window() {
-        use crate::palw_tb1::winner_clock::Policy;
         use crate::palw_tb1::winner_capacity::{LocalEvidencePolicy, SplitFilingPolicy};
+        use crate::palw_tb1::winner_clock::Policy;
         let local = LocalEvidencePolicy {
-            from_daa: 1, concurrent_cases: 1, openings_per_case: 1,
-            parameter_pieces_per_case: 1, parallel_openings: 1,
+            from_daa: 1,
+            concurrent_cases: 1,
+            openings_per_case: 1,
+            parameter_pieces_per_case: 1,
+            parallel_openings: 1,
         };
-        let split = SplitFilingPolicy {
-            from_daa: 1, cases_per_claim: 1, witness_bytes: 2,
-            chunk_bytes: 1, min_fee_per_part: 1,
-        };
+        let split = SplitFilingPolicy { from_daa: 1, cases_per_claim: 1, witness_bytes: 2, chunk_bytes: 1, min_fee_per_part: 1 };
         // Two acquisition, four filing and two decision opportunities. A
         // two-phase cycle of width three can overshoot its start by two DAA.
         let clock = Policy {
-            from_daa: 1, notice: 6, hard: 100, material: 110, liability: 110,
-            data: 14, reexecution: 1, filing: 26, adjudication: 14, inclusion: 6,
-            daa_per_service_unit: 6, replay_units_per_daa: 1,
-            network_stock_bytes: 1 << 30, evidence_bytes: 100, source_body_bytes: 100,
+            from_daa: 1,
+            notice: 6,
+            hard: 100,
+            material: 110,
+            liability: 110,
+            data: 14,
+            reexecution: 1,
+            filing: 26,
+            adjudication: 14,
+            inclusion: 6,
+            daa_per_service_unit: 6,
+            replay_units_per_daa: 1,
+            network_stock_bytes: 1 << 30,
+            evidence_bytes: 100,
+            source_body_bytes: 100,
             max_position_tiles: 1,
         };
         let check = |clock| check_periodic_deadlines(clock, local, split, 2, 3);
         assert_eq!(check(clock), Ok(()));
-        for short in [Policy { data: 13, ..clock }, Policy { filing: 25, ..clock },
-                      Policy { adjudication: 13, ..clock }] {
+        for short in [Policy { data: 13, ..clock }, Policy { filing: 25, ..clock }, Policy { adjudication: 13, ..clock }] {
             assert!(short.valid());
             assert!(check(short).is_err());
         }

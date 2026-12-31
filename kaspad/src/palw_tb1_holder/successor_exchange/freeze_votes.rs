@@ -39,11 +39,16 @@ impl Exchange {
         self.ballots.insert((statement.assignment, statement.purpose.ordinal()), Ballot { view, statement, own_vote });
     }
 
-    pub fn funded_packet(&self, view: (Hash64, u64),
+    pub fn funded_packet(
+        &self,
+        view: (Hash64, u64),
         epoch: &kaspa_consensus_core::palw_tb1::vss_public::successor_ready::CommonVssEpoch,
-        purpose: kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose, dir: &Path) -> io::Result<Option<Vec<u8>>> {
+        purpose: kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose,
+        dir: &Path,
+    ) -> io::Result<Option<Vec<u8>>> {
         let Some(ballot) = self.ballots.get(&(epoch.assignment, purpose.ordinal())) else { return Ok(None) };
-        if ballot.view != view || ballot.statement.assignment != epoch.assignment || ballot.statement.round != epoch.round_ref(purpose) {
+        if ballot.view != view || ballot.statement.assignment != epoch.assignment || ballot.statement.round != epoch.round_ref(purpose)
+        {
             return Ok(None);
         }
         let name = format!("freeze-certificate-{}.packet", ballot.statement.round);
@@ -71,7 +76,9 @@ impl Exchange {
         if signer >= 4 || signer == local || usize::from(route[1]) != local {
             return Err(bad());
         }
-        let ballot = self.ballots.range((assignment, 0)..=(assignment, u64::MAX))
+        let ballot = self
+            .ballots
+            .range((assignment, 0)..=(assignment, u64::MAX))
             .map(|(_, ballot)| ballot)
             .find(|b| b.view == view && b.statement.round == Hash64::from_bytes(round))
             .ok_or_else(bad)?;
@@ -105,7 +112,9 @@ impl Exchange {
         let next = (0..routes).find_map(|offset| {
             let route = (prior.map_or(0, |(next, _, _)| next) + offset) % routes;
             let purpose = RecoveryPurpose::ORDERED[route / 4];
-            let ballot = self.ballots.get(&(assignment, purpose.ordinal()))
+            let ballot = self
+                .ballots
+                .get(&(assignment, purpose.ordinal()))
                 .filter(|b| b.view == view && super::role_route::peer(route, epoch_number, 1) != seat)?;
             Some((route, ballot))
         });
@@ -121,12 +130,16 @@ impl Exchange {
         self.routes.insert(assignment, (cursor, charged, held));
         ready?;
         let timeout = Duration::from_millis(500);
-        let sent = super::timing::timed("freeze_vote_connect_write_us", ||
+        let sent = super::timing::timed("freeze_vote_connect_write_us", || {
             TcpStream::connect_timeout(&peers[peer], timeout).and_then(|s| TimedStream::new(s, timeout)).and_then(|mut stream| {
                 let (tag, id): (&[u8], &[u8]) = if original { (ORIGINAL_TAG, assignment.as_byte_slice()) } else { (TAG, &[][..]) };
-                super::write_checked_frame(&mut stream, [tag, id, &[seat as u8, peer as u8],
-                    ballot.statement.round.as_byte_slice(), &ballot.own_vote], current)
-            }));
+                super::write_checked_frame(
+                    &mut stream,
+                    [tag, id, &[seat as u8, peer as u8], ballot.statement.round.as_byte_slice(), &ballot.own_vote],
+                    current,
+                )
+            })
+        });
         quorum.and(sent)
     }
 }
@@ -173,7 +186,13 @@ mod tests {
         let view = (h(9), 11);
         let assignment = h(14);
         let statement = ShortFreeze {
-            network: h(1), ruleset: h(2), assignment, purpose: RecoveryPurpose::Role, round: h(22), close: h(61), freeze_id: h(91),
+            network: h(1),
+            ruleset: h(2),
+            assignment,
+            purpose: RecoveryPurpose::Role,
+            round: h(22),
+            close: h(61),
+            freeze_id: h(91),
         };
         let root = tempfile::tempdir().unwrap();
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();

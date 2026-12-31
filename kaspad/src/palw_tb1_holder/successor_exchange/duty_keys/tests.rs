@@ -2,7 +2,9 @@ use super::*;
 use libcrux_ml_dsa::ml_dsa_87;
 use std::{fs::OpenOptions, io::Write, os::unix::fs::OpenOptionsExt};
 
-fn h(n: u64) -> Hash64 { Hash64::from_u64_word(n) }
+fn h(n: u64) -> Hash64 {
+    Hash64::from_u64_word(n)
+}
 fn seed(path: &Path, byte: u8) {
     let mut file = OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path).unwrap();
     file.write_all(&[byte; 32]).unwrap();
@@ -10,30 +12,70 @@ fn seed(path: &Path, byte: u8) {
 fn worker(root: &Path) -> Worker {
     let params = kaspa_consensus_core::config::params::DEVNET_PARAMS;
     let keys = [ml_dsa_87::generate_key_pair([41; 32]), ml_dsa_87::generate_key_pair([42; 32])]
-        .each_ref().map(|k| *k.verification_key.as_ref());
-    let channels = std::array::from_fn(|i| common_keys::channel_commitment(
-        ml_dsa_87::generate_key_pair([43 + i as u8; 32]).verification_key.as_ref()));
+        .each_ref()
+        .map(|k| *k.verification_key.as_ref());
+    let channels = std::array::from_fn(|i| {
+        common_keys::channel_commitment(ml_dsa_87::generate_key_pair([43 + i as u8; 32]).verification_key.as_ref())
+    });
     let width = common_keys::SCHEDULE_PAYLOAD_LEN as u64;
-    let terms = DutyKeyPolicyTermsV1 { version: 1, genesis: params.genesis.hash,
-        consensus_params: params.consensus_params_id(), consensus_schedule: params.consensus_schedule_id(),
-        profile: h(2), initial_assignment: h(3), initial_authority: h(4),
+    let terms = DutyKeyPolicyTermsV1 {
+        version: 1,
+        genesis: params.genesis.hash,
+        consensus_params: params.consensus_params_id(),
+        consensus_schedule: params.consensus_schedule_id(),
+        profile: h(2),
+        initial_assignment: h(3),
+        initial_authority: h(4),
         owner: kaspa_consensus_core::mldsa87_primitives::mldsa87_key_id(&keys[0]),
-        worker: kaspa_consensus_core::mldsa87_primitives::mldsa87_key_id(&keys[1]), channels,
-        maximum_successor_generations: 2, not_before_daa: 5, expires_daa: 10, drain_until_daa: 20,
-        maximum_bindings: 2, maximum_signed_bytes: 2 * width, maximum_retained_bytes: 4 * width,
-        maximum_role_exposure_sompi: 100, maximum_service_until_daa: 900, maximum_evidence_until_daa: 1000 };
-    Worker { root: root.into(), journal: root.into(), params, id: terms.id().unwrap(), terms, keys, transition: None, activation: None, intents: Vec::new(),
-        role_cursor: 0, role_references: BTreeMap::new() }
+        worker: kaspa_consensus_core::mldsa87_primitives::mldsa87_key_id(&keys[1]),
+        channels,
+        maximum_successor_generations: 2,
+        not_before_daa: 5,
+        expires_daa: 10,
+        drain_until_daa: 20,
+        maximum_bindings: 2,
+        maximum_signed_bytes: 2 * width,
+        maximum_retained_bytes: 4 * width,
+        maximum_role_exposure_sompi: 100,
+        maximum_service_until_daa: 900,
+        maximum_evidence_until_daa: 1000,
+    };
+    Worker {
+        root: root.into(),
+        journal: root.into(),
+        params,
+        id: terms.id().unwrap(),
+        terms,
+        keys,
+        transition: None,
+        activation: None,
+        intents: Vec::new(),
+        role_cursor: 0,
+        role_references: BTreeMap::new(),
+    }
 }
 fn intent(parent: u64, assignment: u64, generation: u16) -> Intent {
     use kaspa_consensus_core::palw_tb1::{common_role::handover::ScheduleOpening, rebootstrap::RecoveryRound};
-    let opening = ScheduleOpening { rounds: std::array::from_fn(|i| RecoveryRound {
-        vss_and_freeze_blue: [1, 2, 3, 4, 5, 6].map(|n| n + i as u64 * 20),
-        release_from_daa: 10 + i as u64 * 20, deadline_exclusive_daa: 20 + i as u64 * 20,
-        freeze_policy: h(20 + i as u64) }), blue_stride: 100, daa_stride: 100 };
+    let opening = ScheduleOpening {
+        rounds: std::array::from_fn(|i| RecoveryRound {
+            vss_and_freeze_blue: [1, 2, 3, 4, 5, 6].map(|n| n + i as u64 * 20),
+            release_from_daa: 10 + i as u64 * 20,
+            deadline_exclusive_daa: 20 + i as u64 * 20,
+            freeze_policy: h(20 + i as u64),
+        }),
+        blue_stride: 100,
+        daa_stride: 100,
+    };
     let proposal = DefaultScheduleProposal { source_parent: h(6), rules_version: 1, opening };
-    Intent { parent_assignment: h(3), parent_authority: h(parent), generation, assignment: h(assignment),
-        seat: 0, terms: h(7), proposal: borsh::to_vec(&proposal).unwrap() }
+    Intent {
+        parent_assignment: h(3),
+        parent_authority: h(parent),
+        generation,
+        assignment: h(assignment),
+        seat: 0,
+        terms: h(7),
+        proposal: borsh::to_vec(&proposal).unwrap(),
+    }
 }
 
 #[test]
@@ -48,9 +90,11 @@ fn duty_key_restart_replays_the_original_intent_without_replenishing_its_allowan
     assert_eq!(restarted.intents, vec![original.clone()]);
     assert_eq!(restarted.reserve_intent(&original, 19).unwrap(), 0);
     assert_eq!(std::fs::read(dir.path().join(first.name(0, "intent"))).unwrap(), bytes);
-    let mut changed = original.clone(); changed.terms = h(999);
+    let mut changed = original.clone();
+    changed.terms = h(999);
     assert!(restarted.reserve_intent(&changed, 6).is_err());
-    let mut changed = original.clone(); changed.proposal[0] ^= 1;
+    let mut changed = original.clone();
+    changed.proposal[0] ^= 1;
     assert!(restarted.reserve_intent(&changed, 6).is_err());
     assert!(restarted.reserve_intent(&intent(9, 10, 2), 10).is_err(), "expiry closes fresh signatures");
     assert_eq!(restarted.reserve_intent(&intent(9, 10, 2), 9).unwrap(), 1);
@@ -81,10 +125,16 @@ fn duty_key_recovery_refuses_gap_duplicate_predecessor_and_packet_without_intent
 fn duty_key_runtime_checks_existing_owner_worker_and_every_channel_before_signing() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir(dir.path().join("common-87-keys")).unwrap();
-    let paths = ["resident-duty-owner-87.seed", "common-87-keys/common-signing-87.seed",
-        "common-87-keys/common-channel-EXEC-87.seed", "common-87-keys/common-channel-PANEL-87.seed",
-        "common-87-keys/common-channel-ROLE-87.seed"];
-    for (i, name) in paths.iter().enumerate() { seed(&dir.path().join(name), 41 + i as u8); }
+    let paths = [
+        "resident-duty-owner-87.seed",
+        "common-87-keys/common-signing-87.seed",
+        "common-87-keys/common-channel-EXEC-87.seed",
+        "common-87-keys/common-channel-PANEL-87.seed",
+        "common-87-keys/common-channel-ROLE-87.seed",
+    ];
+    for (i, name) in paths.iter().enumerate() {
+        seed(&dir.path().join(name), 41 + i as u8);
+    }
     let source = worker(dir.path());
     source.check_local_keys().unwrap();
     for (i, name) in paths.iter().enumerate() {
@@ -102,16 +152,21 @@ fn duty_key_runtime_checks_existing_owner_worker_and_every_channel_before_signin
 fn duty_key_scope_rejects_unknown_native_authority_and_out_of_range_intents() {
     let dir = tempfile::tempdir().unwrap();
     let source = worker(dir.path());
-    assert!(source.permitted_generation(&PalwChainStateV2::genesis(), h(3)).is_err(),
-        "a local policy cannot manufacture the initial native key authority");
+    assert!(
+        source.permitted_generation(&PalwChainStateV2::genesis(), h(3)).is_err(),
+        "a local policy cannot manufacture the initial native key authority"
+    );
     for generation in [0, 3, u16::MAX] {
         assert!(source.check_shape(&intent(4, 8, generation)).is_err());
     }
-    let mut changed = intent(4, 8, 1); changed.seat = 4;
+    let mut changed = intent(4, 8, 1);
+    changed.seat = 4;
     assert!(source.check_shape(&changed).is_err());
-    let mut changed = intent(4, 8, 1); changed.parent_authority = Hash64::default();
+    let mut changed = intent(4, 8, 1);
+    changed.parent_authority = Hash64::default();
     assert!(source.check_shape(&changed).is_err());
-    let mut changed = intent(4, 8, 1); changed.proposal.pop();
+    let mut changed = intent(4, 8, 1);
+    changed.proposal.pop();
     assert!(source.check_shape(&changed).is_err());
 }
 
@@ -139,9 +194,9 @@ fn original_v7_and_schedule_intents_are_disjoint_after_restart() {
 }
 
 fn ordinary_params() -> Params {
-    let overrides = serde_json::from_slice(include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"), "/../misaka/apps/dnsseeder/tests/t12-24618.json"
-    ))).unwrap();
+    let overrides =
+        serde_json::from_slice(include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../misaka/apps/dnsseeder/tests/t12-24618.json")))
+            .unwrap();
     kaspa_consensus_core::config::params::palw_t12_shipped_params().override_params(overrides).unwrap()
 }
 
@@ -206,7 +261,9 @@ fn ordinary_t12_rejects_other_networks_profiles_and_reused_keys() {
     invalid(DutyKeyPolicyTermsV1 { profile: h(9), ..terms.clone() });
     invalid(DutyKeyPolicyTermsV1 { genesis: h(9), ..terms.clone() });
     invalid(DutyKeyPolicyTermsV1 { maximum_bindings: 3, ..terms.clone() });
-    assert!(check_profile(&params, &DutyKeyPolicyTermsV1 { consensus_schedule: kaspa_hashes::Hash::default(), ..terms.clone() }).is_err());
+    assert!(
+        check_profile(&params, &DutyKeyPolicyTermsV1 { consensus_schedule: kaspa_hashes::Hash::default(), ..terms.clone() }).is_err()
+    );
     params.palw_tb1_common_capacity = None;
     assert!(!ordinary_scope(&params, terms.profile, terms.not_before_daa));
 }
@@ -268,9 +325,16 @@ fn ordinary_t12_unsigned_intent_cannot_reopen_intake_after_restart() {
     assert!(source.signing_record(&original, 32_101, true).is_err(), "missing keys");
     assert!(!path.exists());
     std::fs::create_dir(dir.path().join("common-87-keys")).unwrap();
-    for (i, name) in ["resident-duty-owner-87.seed", "common-87-keys/common-signing-87.seed",
-        "common-87-keys/common-channel-EXEC-87.seed", "common-87-keys/common-channel-PANEL-87.seed",
-        "common-87-keys/common-channel-ROLE-87.seed"].iter().enumerate() {
+    for (i, name) in [
+        "resident-duty-owner-87.seed",
+        "common-87-keys/common-signing-87.seed",
+        "common-87-keys/common-channel-EXEC-87.seed",
+        "common-87-keys/common-channel-PANEL-87.seed",
+        "common-87-keys/common-channel-ROLE-87.seed",
+    ]
+    .iter()
+    .enumerate()
+    {
         seed(&dir.path().join(name), 41 + i as u8);
     }
     assert!(source.signing_record(&original, 32_101, true).is_err(), "missing storage key");
@@ -342,9 +406,13 @@ fn ordinary_t12_owner_checks_the_retained_request_before_signing() {
     let original = Intent { terms: Hash64::default(), proposal: Vec::new(), ..intent(4, 8, 1) };
     let index = source.reserve_intent(&original, 32_101).unwrap();
     let binding = CommonDutyKeyBinding {
-        network: h(1), assignment: original.assignment, seat: original.seat, operator: h(10),
+        network: h(1),
+        assignment: original.assignment,
+        seat: original.seat,
+        operator: h(10),
         bond: PalwBondKeyV2(TransactionOutpoint::new(h(30), 0)),
-        signing_key: source.keys[1], channels: source.terms.channels,
+        signing_key: source.keys[1],
+        channels: source.terms.channels,
     };
     // Exercise the policy and journal part of the guard only. Native
     // possession and selection checks run before it in authorize_proofs.
@@ -370,8 +438,7 @@ fn ordinary_t12_owner_checks_the_retained_request_before_signing() {
     assert!(source.check_owner_request(index, &original, &binding, &changed).is_err());
     let mut restarted = ordinary_worker(dir.path());
     restarted.restore_intents().unwrap();
-    assert!(restarted.signing_record(&original, 32_102, true).is_err(),
-        "a request alone must never trigger a second signature");
+    assert!(restarted.signing_record(&original, 32_102, true).is_err(), "a request alone must never trigger a second signature");
     retain_once(dir.path(), &source.name(index, "packet"), &original.quote_packet()).unwrap();
     assert!(check(&binding).is_err(), "an existing original closes owner signing");
 }
@@ -428,11 +495,17 @@ fn ordinary_t12_incoming_authority_is_bound_to_one_enrolled_successor_seat() {
     let dir = tempfile::tempdir().unwrap();
     let source = ordinary_worker(dir.path());
     let next = h(9);
-    let mut roster: Vec<_> = (0u8..4).map(|seat| CommonDutyKeyBinding {
-        network: h(1), assignment: next, seat, operator: h(10 + u64::from(seat)),
-        bond: PalwBondKeyV2(TransactionOutpoint::new(h(30), u32::from(seat))),
-        signing_key: [seat; 2592], channels: source.terms.channels,
-    }).collect();
+    let mut roster: Vec<_> = (0u8..4)
+        .map(|seat| CommonDutyKeyBinding {
+            network: h(1),
+            assignment: next,
+            seat,
+            operator: h(10 + u64::from(seat)),
+            bond: PalwBondKeyV2(TransactionOutpoint::new(h(30), u32::from(seat))),
+            signing_key: [seat; 2592],
+            channels: source.terms.channels,
+        })
+        .collect();
     assert_eq!(source.incoming_seat(Some(1), next, &roster).unwrap(), None);
     roster[2].signing_key = source.keys[1];
     assert_eq!(source.incoming_seat(Some(1), next, &roster).unwrap(), Some(2));
@@ -458,8 +531,12 @@ fn ordinary_t12_changed_candidate_cannot_create_a_binding_intent() {
     use super::super::funding::CandidateGuard;
     struct Moving;
     impl ConsensusApi for Moving {
-        fn palw_producer_read_generation_v1(&self) -> Option<u64> { Some(9) }
-        fn get_virtual_daa_score(&self) -> u64 { 32_150 }
+        fn palw_producer_read_generation_v1(&self) -> Option<u64> {
+            Some(9)
+        }
+        fn get_virtual_daa_score(&self) -> u64 {
+            32_150
+        }
     }
     let dir = tempfile::tempdir().unwrap();
     let mut source = ordinary_worker(dir.path());
@@ -568,8 +645,13 @@ fn isolated_316_six_role_windows_restore_exactly_six_bindings_through_g7() {
         let n = u64::from(g);
         let end = 5 + n * 316;
         let original = Intent {
-            parent_assignment: h(n + 2), parent_authority: h(20 + n), generation: g,
-            assignment: h(n + 3), seat: (g % 4) as u8, terms: Hash64::default(), proposal: vec![],
+            parent_assignment: h(n + 2),
+            parent_authority: h(20 + n),
+            generation: g,
+            assignment: h(n + 3),
+            seat: (g % 4) as u8,
+            terms: Hash64::default(),
+            proposal: vec![],
         };
         let mut w = reopen();
         let i = w.reserve_intent(&original, end - 2).unwrap();

@@ -2,7 +2,6 @@
 //! The body after TAG is a two-row TB1REL03 or plan-bound SCHEDULE TB1REL01 batch. Publication replay, an
 //! omitted response, and a different freeze are not contradictions.
 mod native;
-pub use native::NativeEvidence;
 use super::{decode_successor_rows, release_message};
 use crate::{
     Hash64,
@@ -13,6 +12,7 @@ use crate::{
     },
 };
 use libcrux_ml_dsa::ml_dsa_87::{MLDSA87Signature, MLDSA87VerificationKey, portable};
+pub use native::NativeEvidence;
 use std::io;
 
 pub const TAG: &[u8; 8] = b"TB1CEV02";
@@ -45,12 +45,14 @@ fn compose(first: &[u8], second: &[u8], tag: &[u8; 8]) -> Option<Vec<u8>> {
         std::cmp::Ordering::Greater => (second, b, first, a),
         std::cmp::Ordering::Equal => return None,
     };
-    let batch = [tag.as_slice(), &2u32.to_be_bytes(),
-        &(left_len as u32).to_be_bytes(), left, &(right_len as u32).to_be_bytes(), right].concat();
+    let batch =
+        [tag.as_slice(), &2u32.to_be_bytes(), &(left_len as u32).to_be_bytes(), left, &(right_len as u32).to_be_bytes(), right]
+            .concat();
     let rows = super::decode_bounded_rows(&batch, 2, MAX_BATCH, tag, super::SIGNATURE_BYTES).ok()?;
     let [a, b] = rows.as_slice() else { return None };
-    if a.holder_slot != b.holder_slot || a.context != b.context ||
-        !a.shares.iter().map(|s| s.0).eq(b.shares.iter().map(|s| s.0)) { return None; }
+    if a.holder_slot != b.holder_slot || a.context != b.context || !a.shares.iter().map(|s| s.0).eq(b.shares.iter().map(|s| s.0)) {
+        return None;
+    }
     Some([TAG.as_slice(), &batch].concat())
 }
 
@@ -58,8 +60,14 @@ fn compose(first: &[u8], second: &[u8], tag: &[u8; 8]) -> Option<Vec<u8>> {
 /// is repackaged or the reporter uses another funding transaction.
 pub fn offence_id(assignment: Hash64, seat: u8) -> Hash64 {
     use sha3::{Digest, Sha3_512};
-    Hash64::from_bytes(Sha3_512::new().chain_update(b"MISAKA/TB1/common-duty/release-offence/v1")
-        .chain_update(assignment.as_byte_slice()).chain_update([seat]).finalize().into())
+    Hash64::from_bytes(
+        Sha3_512::new()
+            .chain_update(b"MISAKA/TB1/common-duty/release-offence/v1")
+            .chain_update(assignment.as_byte_slice())
+            .chain_update([seat])
+            .finalize()
+            .into(),
+    )
 }
 
 /// Selected-chain filing and actual disposition of its common service lot.
@@ -76,12 +84,19 @@ pub struct ConflictStatus {
 
 impl PalwChainStateV2 {
     pub fn tb1_conflict_status(&self, assignment: Hash64, seat: u8) -> io::Result<Option<ConflictStatus>> {
-        if seat >= 4 { return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid TB1 seat")); }
+        if seat >= 4 {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid TB1 seat"));
+        }
         let Some(filing_block) = self.tb1_common_release_conflict(assignment, seat)? else { return Ok(None) };
         let filing = self.tb1_common_release_filing(assignment, seat)?;
         let offence = offence_id(assignment, seat);
-        Ok(Some(ConflictStatus { offence, filing_block, filing_transaction: filing.as_ref().map(|(tx, _)| *tx),
-            retained_bytes: filing.as_ref().map_or(0, |(_, bytes)| bytes.len()), collection: self.qf1_bmr1_recovery(offence) }))
+        Ok(Some(ConflictStatus {
+            offence,
+            filing_block,
+            filing_transaction: filing.as_ref().map(|(tx, _)| *tx),
+            retained_bytes: filing.as_ref().map_or(0, |(_, bytes)| bytes.len()),
+            collection: self.qf1_bmr1_recovery(offence),
+        }))
     }
 }
 
@@ -114,15 +129,31 @@ pub fn verify(
 }
 
 fn checked_transaction(
-    state: &PalwChainStateV2, block: Hash64, parent: Hash64, assignment: Hash64, seat: u8, tx: &crate::tx::Transaction,
+    state: &PalwChainStateV2,
+    block: Hash64,
+    parent: Hash64,
+    assignment: Hash64,
+    seat: u8,
+    tx: &crate::tx::Transaction,
     mut lookup: impl FnMut(&crate::tx::TransactionOutpoint) -> Option<crate::tx::UtxoEntry>,
 ) -> io::Result<Option<VerifiedConflict>> {
-    let duty = state.tb1_common_service_duty(assignment).map_err(io::Error::other)?
+    let duty = state
+        .tb1_common_service_duty(assignment)
+        .map_err(io::Error::other)?
         .ok_or_else(|| io::Error::other("verified common service duty is missing"))?;
     let input = duty.seats[usize::from(seat)].1.0;
     let backing_value = lookup(&input).map(|entry| entry.amount);
     let filing = crate::palw_tb1::qf1_terminal_carrier::Qf1FilingSource::from_transaction(tx, lookup);
-    Ok(Some(VerifiedConflict { backing_value, filing_payer: filing.funding.map(|(_, owner)| owner), block, parent, assignment, seat, transaction: tx.id(), payload: tx.payload.clone() }))
+    Ok(Some(VerifiedConflict {
+        backing_value,
+        filing_payer: filing.funding.map(|(_, owner)| owner),
+        block,
+        parent,
+        assignment,
+        seat,
+        transaction: tx.id(),
+        payload: tx.payload.clone(),
+    }))
 }
 
 /// Validate the signed evidence before an operator funds its carrier.
@@ -145,22 +176,33 @@ pub fn verify_payload(state: &PalwChainStateV2, parent: Hash64, daa: u64, payloa
     let round = Hash64::from_bytes(left.context.round_ref.try_into().expect("bounded 64-byte release RoundRef"));
     let (epoch, qualified) = if let Some(freeze) = state.tb1_common_role_freeze(round)? {
         let Some(epoch) = CommonVssEpoch::for_role_round(state, round)? else { return Ok(None) };
-        if freeze.round != round || epoch.round_ref(RecoveryPurpose::Role) != round
+        if freeze.round != round
+            || epoch.round_ref(RecoveryPurpose::Role) != round
             || freeze.terms.policy_root() != epoch.plan.rounds[RecoveryPurpose::Role.ordinal() as usize].freeze_policy
-            || left.context.freeze_id != freeze.id().as_bytes() || left.context.qual_root != freeze.qual_root.as_bytes()
-            || freeze.qualified_dealer_mask > 15 || freeze.qualified_dealer_mask.count_ones() < 3 {
+            || left.context.freeze_id != freeze.id().as_bytes()
+            || left.context.qual_root != freeze.qual_root.as_bytes()
+            || freeze.qualified_dealer_mask > 15
+            || freeze.qualified_dealer_mask.count_ones() < 3
+        {
             return Ok(None);
         }
         (epoch, freeze.qualified_dealer_mask)
     } else {
         let Some([_, close, freeze]) = state.tb1_short_freeze(round)? else { return Ok(None) };
-        if freeze.as_bytes() != left.context.freeze_id { return Ok(None); }
-        let purpose = if state.tb1_exec_close_receipt(close).is_some() { RecoveryPurpose::Exec }
-            else if state.tb1_panel_close(close).is_some() { RecoveryPurpose::Panel }
-            else { return Ok(None) };
+        if freeze.as_bytes() != left.context.freeze_id {
+            return Ok(None);
+        }
+        let purpose = if state.tb1_exec_close_receipt(close).is_some() {
+            RecoveryPurpose::Exec
+        } else if state.tb1_panel_close(close).is_some() {
+            RecoveryPurpose::Panel
+        } else {
+            return Ok(None);
+        };
         let original = super::resolve_release(state, purpose, close, false)?;
         let crate::palw_tb1::common_role::RoleSource::Common(epoch) = original.source else { return Ok(None) };
-        if original.round_ref != round || original.freeze_id != left.context.freeze_id || original.qual_root != left.context.qual_root {
+        if original.round_ref != round || original.freeze_id != left.context.freeze_id || original.qual_root != left.context.qual_root
+        {
             return Ok(None);
         }
         let mask = original.qualified.into_iter().fold(0u8, |bits, dealer| bits | (1 << dealer));

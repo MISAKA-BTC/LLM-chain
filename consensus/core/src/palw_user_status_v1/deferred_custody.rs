@@ -1,8 +1,7 @@
 //! Read-only amounts from v5 custody records. A later selected block is not a
 //! payment receipt. The checked caller propagates malformed state as an error.
 use crate::palw_state_v2::moe3_award::{
-    DeferredCustodyAmounts, DeferredCustodyDebitView, DeferredCustodyPoint,
-    DeferredCustodyView, WorkerForfeitureView,
+    DeferredCustodyAmounts, DeferredCustodyDebitView, DeferredCustodyPoint, DeferredCustodyView, WorkerForfeitureView,
 };
 use crate::tx::TransactionOutpoint;
 use serde_json::{Value, json};
@@ -12,9 +11,13 @@ fn point(value: DeferredCustodyPoint) -> Value {
 }
 
 fn output(value: Option<(TransactionOutpoint, u64)>) -> Value {
-    value.map(|(out, amount)| json!({
-        "transactionId": out.transaction_id, "index": out.index, "sompi": amount.to_string(),
-    })).unwrap_or(Value::Null)
+    value
+        .map(|(out, amount)| {
+            json!({
+                "transactionId": out.transaction_id, "index": out.index, "sompi": amount.to_string(),
+            })
+        })
+        .unwrap_or(Value::Null)
 }
 
 fn retained(value: DeferredCustodyAmounts) -> Value {
@@ -80,35 +83,53 @@ pub(super) fn apply(doc: &mut Value, value: DeferredCustodyView, cumulative_work
     doc["currentCustodyOutput"] = output(value.remainder);
     doc["workerForfeiture"] = value.worker_forfeiture.map(forfeiture).unwrap_or(Value::Null);
     doc["cumulativeWorkerForfeitureSompi"] = cumulative_worker_burn.to_string().into();
-    doc["serviceFunding"] = value.service.filter(|v| v.debit > 0).map(|v| {
-        let mut actual = debit(v);
-        actual["awardBlock"] = json!(value.award);
-        actual["appliedBlock"] = json!(v.point.block);
-        actual
-    }).unwrap_or(Value::Null);
-    doc["marketReserveFunding"] = value.market_reserve.map(|v| {
-        let mut actual = debit(v);
-        actual["reserveSompi"] = v.debit.to_string().into();
-        actual["marketFillBlock"] = json!(v.point.block);
-        actual
-    }).unwrap_or(Value::Null);
-    doc["marketBurn"] = value.expiry_burn.map(|v| json!({
-        "block": v.point.block, "burnedSompi": v.debit.to_string(),
-        "deadlineDaa": value.original_quote_deadline.to_string(),
-        "spentTransactionId": v.input.transaction_id, "spentIndex": v.input.index,
-        "remainder": output(v.remainder),
-    })).unwrap_or(Value::Null);
+    doc["serviceFunding"] = value
+        .service
+        .filter(|v| v.debit > 0)
+        .map(|v| {
+            let mut actual = debit(v);
+            actual["awardBlock"] = json!(value.award);
+            actual["appliedBlock"] = json!(v.point.block);
+            actual
+        })
+        .unwrap_or(Value::Null);
+    doc["marketReserveFunding"] = value
+        .market_reserve
+        .map(|v| {
+            let mut actual = debit(v);
+            actual["reserveSompi"] = v.debit.to_string().into();
+            actual["marketFillBlock"] = json!(v.point.block);
+            actual
+        })
+        .unwrap_or(Value::Null);
+    doc["marketBurn"] = value
+        .expiry_burn
+        .map(|v| {
+            json!({
+                "block": v.point.block, "burnedSompi": v.debit.to_string(),
+                "deadlineDaa": value.original_quote_deadline.to_string(),
+                "spentTransactionId": v.input.transaction_id, "spentIndex": v.input.index,
+                "remainder": output(v.remainder),
+            })
+        })
+        .unwrap_or(Value::Null);
     if let Some(receipt) = doc.get_mut("receipt").filter(|r| r.is_object()) {
         let bft_allocated = receipt.get("bftSompi").and_then(Value::as_str).is_some_and(|amount| amount != "0");
         let bft_paid = value.service.is_some() && value.bft_plan_present && bft_allocated;
         receipt["bftPlanPresent"] = value.bft_plan_present.into();
         receipt["bftPaid"] = bft_paid.into();
         receipt["bftHeldSompi"] = value.retained.bft.to_string().into();
-        receipt["serviceDisposition"] = if !bft_allocated { "noAllocation" }
-            else if bft_paid { "allocatedToPayout" } else { "heldAtSource" }.into();
+        receipt["serviceDisposition"] = if !bft_allocated {
+            "noAllocation"
+        } else if bft_paid {
+            "allocatedToPayout"
+        } else {
+            "heldAtSource"
+        }
+        .into();
         receipt["marketTerminal"] = value.market_terminal.map(|v| v.block).map_or(Value::Null, |hash| json!(hash));
-        let market_held = u128::from(value.retained.worker_purchase)
-            + u128::from(value.retained.lp_purchase) + u128::from(value.retained.lp_cash);
+        let market_held =
+            u128::from(value.retained.worker_purchase) + u128::from(value.retained.lp_purchase) + u128::from(value.retained.lp_cash);
         receipt["unallocatedSompi"] = market_held.to_string().into();
     }
 }

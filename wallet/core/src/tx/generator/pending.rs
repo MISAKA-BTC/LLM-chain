@@ -231,9 +231,7 @@ impl PendingTransaction {
         if let Some(utxo_context) = self.inner.generator.source_utxo_context() {
             // lock UtxoProcessor notification ingest
             let processor = utxo_context.processor();
-            if processor.requires_palw_locks()
-                && !processor.try_rpc_api().is_some_and(|bound| Arc::ptr_eq(&bound, rpc))
-            {
+            if processor.requires_palw_locks() && !processor.try_rpc_api().is_some_and(|bound| Arc::ptr_eq(&bound, rpc)) {
                 return Err(Error::Custom("submit with the RPC bound to the PALW wallet".into()));
             }
             processor.refresh_palw_locks().await?;

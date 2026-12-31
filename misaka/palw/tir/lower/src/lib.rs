@@ -57,7 +57,6 @@ pub mod attempt_frame;
 pub mod calib;
 pub mod cfg;
 pub mod convert;
-pub mod leased_stage;
 pub mod detmath;
 pub mod diffusion;
 /// RFC-0003 step 7: a bidirectional encoder as the pieces of a registered Embedding class.
@@ -75,6 +74,7 @@ pub mod hf_schema;
 pub mod hf_weights;
 pub mod hl;
 pub mod layout_pass15;
+pub mod leased_stage;
 pub mod lora;
 pub mod lower;
 pub mod model;

@@ -1,14 +1,14 @@
 //! A finite set of operator-authorized shared EXEC closes, driven by selected state.
 //! The usual assembler, funded submission and receipts remain the only work path.
-use super::{assemble_stages, DraftInbox, ExecCloseCarrier};
 use super::super::{
-    assignment::Assignment, check_paid_profile, contains_signed_group, error, panel_directions,
-    qf1_source_body, selected_carriage, signing_journal, submit_saved_stage, worker_sink, write_new_json,
-    PaidCheckpoint, PaidCheckpointPin, SignedStage,
+    PaidCheckpoint, PaidCheckpointPin, SignedStage, assignment::Assignment, check_paid_profile, contains_signed_group, error,
+    panel_directions, qf1_source_body, selected_carriage, signing_journal, submit_saved_stage, worker_sink, write_new_json,
 };
+use super::{DraftInbox, ExecCloseCarrier, assemble_stages};
 use crate::{CliError, CliResult, exit, node::Ctx, wallet};
 use kaspa_consensus_core::{
-    Hash64, palw_state_carriage_rpc_v1::PalwStateCarriageVerifiedV1,
+    Hash64,
+    palw_state_carriage_rpc_v1::PalwStateCarriageVerifiedV1,
     palw_tb1::{exec_close_carrier::carrier_transaction, panel_policy::MAX_ORIGINALS, rebootstrap::RecoveryPurpose},
     tx::{Transaction, TransactionOutpoint},
 };
@@ -80,7 +80,9 @@ fn optional_json<T: DeserializeOwned>(path: &Path, cap: usize) -> Result<Option<
     }
     let mut bytes = Vec::new();
     file.by_ref().take(cap as u64 + 1).read_to_end(&mut bytes).map_err(error)?;
-    if bytes.len() > cap { return Err(error("EXEC outbox entry exceeds its byte budget")); }
+    if bytes.len() > cap {
+        return Err(error("EXEC outbox entry exceeds its byte budget"));
+    }
     serde_json::from_slice(&bytes).map(Some).map_err(error)
 }
 
@@ -89,7 +91,9 @@ fn pin_json(path: &Path, expected: &impl Serialize) -> CliResult {
     let expected = serde_json::to_value(expected).map_err(error)?;
     if optional_json::<serde_json::Value>(path, 1 << 20)?.is_none() {
         if let Err(e) = write_new_json(path, &expected) {
-            if !path.try_exists().map_err(error)? { return Err(e); }
+            if !path.try_exists().map_err(error)? {
+                return Err(e);
+            }
         }
     }
     if optional_json::<serde_json::Value>(path, 1 << 20)?.as_ref() != Some(&expected) {
@@ -122,7 +126,9 @@ impl Inputs {
     // Keep the v1 digest of canonical paths and raw bytes. Derive the payer
     // pins from those very same bytes, before inspecting any signing key.
     fn snapshot(
-        funding: PathBuf, signers: PathBuf, expected_signers: Option<Hash64>,
+        funding: PathBuf,
+        signers: PathBuf,
+        expected_signers: Option<Hash64>,
     ) -> Result<(Self, Funding, Vec<panel_directions::Signer>), CliError> {
         let fee_bytes = read(&funding, 64 << 10).map_err(error)?;
         let fee: Funding = serde_json::from_slice(&fee_bytes).map_err(error)?;
@@ -135,7 +141,9 @@ impl Inputs {
         panel_directions::from_bytes(&signer_bytes)?;
         // Signer funding paths retain the existing CLI's working-directory semantics.
         #[derive(Deserialize)]
-        struct FeePath { funding: PathBuf }
+        struct FeePath {
+            funding: PathBuf,
+        }
         let paths: Vec<FeePath> = serde_json::from_slice(&signer_bytes).map_err(error)?;
         let mut files = vec![(funding.clone(), digest(&fee_bytes)), (signers.clone(), signer_digest)];
         let mut pins = Vec::new();
@@ -251,9 +259,13 @@ pub(super) struct AssemblyGrant<'a> {
 }
 
 impl AssemblyGrant<'_> {
-    pub(super) fn resuming(&self) -> bool { self.original.is_some() }
+    pub(super) fn resuming(&self) -> bool {
+        self.original.is_some()
+    }
 
-    pub(super) fn assignment(&self) -> Hash64 { self.schedule.assignment }
+    pub(super) fn assignment(&self) -> Hash64 {
+        self.schedule.assignment
+    }
 
     pub(super) fn approved(&self) -> Result<(Funding, Vec<panel_directions::Signer>), CliError> {
         self.inputs.approved()
@@ -261,15 +273,24 @@ impl AssemblyGrant<'_> {
 
     pub(super) fn clock(&self, current: (u64, u64)) -> Result<(u64, u64), CliError> {
         if self.original.is_some_and(|plan| (plan.blue, plan.daa) != current) {
-            return Err(error("protected stop: unfinished EXEC has a different original candidate clock; preserve its freeze and signing stages"));
+            return Err(error(
+                "protected stop: unfinished EXEC has a different original candidate clock; preserve its freeze and signing stages",
+            ));
         }
         Ok(current)
     }
 
     pub(super) fn reserve(
-        &self, params: &kaspa_consensus_core::config::params::Params,
-        parent: Hash64, state_parent: Hash64, close: &ExecCloseCarrier<'_>,
-        payload: &[u8], fee: TransactionOutpoint, slots: &[u64], blue: u64, daa: u64,
+        &self,
+        params: &kaspa_consensus_core::config::params::Params,
+        parent: Hash64,
+        state_parent: Hash64,
+        close: &ExecCloseCarrier<'_>,
+        payload: &[u8],
+        fee: TransactionOutpoint,
+        slots: &[u64],
+        blue: u64,
+        daa: u64,
         stages: &[SignedStage],
     ) -> Result<signing_journal::Journal, CliError> {
         if !self.schedule.binds(close) || fee != self.inputs.fee {
@@ -277,19 +298,33 @@ impl AssemblyGrant<'_> {
         }
         self.inputs.check_unchanged()?;
         let attempt = Attempt {
-            genesis:params.genesis.hash, assignment:self.schedule.assignment, grant_digest:self.inputs.digest,
-            parent, state_parent, preparation:close.preparation, freeze:Hash64::from_bytes(close.closure.commitment(parent)),
-            carrier:digest(payload), fee, slots:slots.to_vec(),
+            genesis: params.genesis.hash,
+            assignment: self.schedule.assignment,
+            grant_digest: self.inputs.digest,
+            parent,
+            state_parent,
+            preparation: close.preparation,
+            freeze: Hash64::from_bytes(close.closure.commitment(parent)),
+            carrier: digest(payload),
+            fee,
+            slots: slots.to_vec(),
         };
         let reserved = optional_json::<Attempt>(self.attempt_path, 8192)?.is_some();
-        if reserved && optional_json::<AssemblyPlan>(self.plan_path, 4 << 20)?.is_none()
-        {
-            return Err(error("protected stop: legacy EXEC attempt has no staged signing plan; recover its original completed packet"));
+        if reserved && optional_json::<AssemblyPlan>(self.plan_path, 4 << 20)?.is_none() {
+            return Err(error(
+                "protected stop: legacy EXEC attempt has no staged signing plan; recover its original completed packet",
+            ));
         }
         let plan = AssemblyPlan {
-            version:1, params:params.consensus_params_id(), consensus_schedule:params.consensus_schedule_id(),
-            isolated_profile:params.isolated_gc2_profile().map(|profile| profile.id()), blue, daa,
-            watch_until_daa:self.watch_until_daa, attempt:attempt.clone(), stages:stages.to_vec(),
+            version: 1,
+            params: params.consensus_params_id(),
+            consensus_schedule: params.consensus_schedule_id(),
+            isolated_profile: params.isolated_gc2_profile().map(|profile| profile.id()),
+            blue,
+            daa,
+            watch_until_daa: self.watch_until_daa,
+            attempt: attempt.clone(),
+            stages: stages.to_vec(),
         };
         // This public-input snapshot is durable before the grant or any signer is reserved.
         signing_journal::retain(self.plan_path, &plan, 4 << 20)?;
@@ -305,7 +340,10 @@ impl AssemblyGrant<'_> {
     }
 
     pub(super) fn publish(
-        &self, output: &Path, parent: Hash64, params: &kaspa_consensus_core::config::params::Params,
+        &self,
+        output: &Path,
+        parent: Hash64,
+        params: &kaspa_consensus_core::config::params::Params,
         packet: &serde_json::Value,
     ) -> CliResult {
         let ready = self.attempt_path.with_file_name("exec-ready.json");
@@ -316,19 +354,29 @@ impl AssemblyGrant<'_> {
 }
 
 fn check_plan(
-    plan: &AssemblyPlan, attempt: Option<&Attempt>, schedule: &Schedule, inputs: &Inputs,
-    params: &kaspa_consensus_core::config::params::Params, until: u64,
+    plan: &AssemblyPlan,
+    attempt: Option<&Attempt>,
+    schedule: &Schedule,
+    inputs: &Inputs,
+    params: &kaspa_consensus_core::config::params::Params,
+    until: u64,
 ) -> CliResult {
-    if plan.version != 1 || plan.params != params.consensus_params_id()
+    if plan.version != 1
+        || plan.params != params.consensus_params_id()
         || plan.consensus_schedule != params.consensus_schedule_id()
         || plan.isolated_profile != params.isolated_gc2_profile().map(|profile| profile.id())
-        || plan.watch_until_daa != until || plan.attempt.genesis != params.genesis.hash
-        || plan.attempt.assignment != schedule.assignment || plan.attempt.preparation != schedule.preparation
-        || plan.attempt.grant_digest != inputs.digest || plan.attempt.fee != inputs.fee
+        || plan.watch_until_daa != until
+        || plan.attempt.genesis != params.genesis.hash
+        || plan.attempt.assignment != schedule.assignment
+        || plan.attempt.preparation != schedule.preparation
+        || plan.attempt.grant_digest != inputs.digest
+        || plan.attempt.fee != inputs.fee
         || attempt.is_some_and(|attempt| *attempt != plan.attempt)
         || !(2..=MAX_ORIGINALS).contains(&plan.stages.len())
-        || plan.stages.iter().any(|stage| (stage.genesis, stage.pinned_block, stage.source_parent)
-            != (plan.attempt.genesis, plan.attempt.parent, plan.attempt.state_parent))
+        || plan.stages.iter().any(|stage| {
+            (stage.genesis, stage.pinned_block, stage.source_parent)
+                != (plan.attempt.genesis, plan.attempt.parent, plan.attempt.state_parent)
+        })
     {
         return Err(error("EXEC signing plan differs from its original profile, grant, parent or signed drafts"));
     }
@@ -336,7 +384,8 @@ fn check_plan(
 }
 
 fn packet_program_inputs(
-    stage: &SignedStage, reserved: &HashSet<TransactionOutpoint>,
+    stage: &SignedStage,
+    reserved: &HashSet<TransactionOutpoint>,
 ) -> Result<HashSet<TransactionOutpoint>, CliError> {
     let programs = stage.transactions.iter().filter(|tx| tx.payload.starts_with(super::BALLOT_PROGRAM_TAG));
     super::check_exec_inputs(programs.flat_map(|tx| tx.inputs.iter().map(|i| i.previous_outpoint.into())), reserved)
@@ -345,7 +394,8 @@ fn packet_program_inputs(
 // A reorg may reopen an earlier unsigned window while a later grant already
 // has a signed packet or a partial journal. Reserve both before the first job.
 fn retained_program_inputs(
-    directory: &Path, reserved: &HashSet<TransactionOutpoint>,
+    directory: &Path,
+    reserved: &HashSet<TransactionOutpoint>,
 ) -> Result<HashSet<TransactionOutpoint>, CliError> {
     for name in ["exec.json", "exec-ready.json"] {
         if let Some(stage) = optional_json::<SignedStage>(&directory.join(name), 2 << 20)? {
@@ -355,9 +405,14 @@ fn retained_program_inputs(
     let Some(plan) = optional_json::<AssemblyPlan>(&directory.join("assembly-plan.json"), 4 << 20)? else {
         return Ok(HashSet::new());
     };
-    let drafts = plan.stages.into_iter().flat_map(|stage| stage.transactions)
+    let drafts = plan
+        .stages
+        .into_iter()
+        .flat_map(|stage| stage.transactions)
         .filter(|tx| tx.payload.starts_with(super::BALLOT_PROGRAM_TAG))
-        .map(Transaction::try_from).collect::<Result<Vec<_>, _>>().map_err(error)?;
+        .map(Transaction::try_from)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(error)?;
     let mut programs = std::collections::BTreeMap::new();
     for tx in &drafts {
         super::select_program(&mut programs, tx)?;
@@ -366,7 +421,11 @@ fn retained_program_inputs(
 }
 
 fn restore_packet(
-    packet: &Path, attempt: &Attempt, schedule: &Schedule, inputs: &Inputs, node: &wallet::NodeView,
+    packet: &Path,
+    attempt: &Attempt,
+    schedule: &Schedule,
+    inputs: &Inputs,
+    node: &wallet::NodeView,
     reserved: &HashSet<TransactionOutpoint>,
 ) -> Result<SignedStage, CliError> {
     let stage: SignedStage = optional_json(packet, 2 << 20)?
@@ -376,13 +435,19 @@ fn restore_packet(
     let close = ExecCloseCarrier::decode(&carrier.payload, MAX_ORIGINALS, node.params.max_block_mass as usize)
         .map_err(|e| error(format!("saved EXEC close: {e:?}")))?;
     if (stage.genesis, stage.pinned_block, stage.source_parent) != (attempt.genesis, attempt.parent, attempt.state_parent)
-        || stage.genesis != node.params.genesis.hash || attempt.assignment != schedule.assignment
-        || attempt.grant_digest != inputs.digest || attempt.fee != inputs.fee
-        || stage.common_panel_close.is_some() || stage.g14_approval.is_some() || stage.public_final.is_some()
-        || !schedule.binds(&close) || close.preparation != attempt.preparation
+        || stage.genesis != node.params.genesis.hash
+        || attempt.assignment != schedule.assignment
+        || attempt.grant_digest != inputs.digest
+        || attempt.fee != inputs.fee
+        || stage.common_panel_close.is_some()
+        || stage.g14_approval.is_some()
+        || stage.public_final.is_some()
+        || !schedule.binds(&close)
+        || close.preparation != attempt.preparation
         || Hash64::from_bytes(close.closure.commitment(stage.pinned_block)) != attempt.freeze
         || digest(&carrier.payload) != attempt.carrier
-        || carrier.inputs.len() != 1 || carrier.inputs[0].previous_outpoint != attempt.fee
+        || carrier.inputs.len() != 1
+        || carrier.inputs[0].previous_outpoint != attempt.fee
         || close.registration_count() != attempt.slots.len()
         || attempt.slots.iter().any(|slot| close.proposed_registration(*slot).is_err())
     {
@@ -393,7 +458,9 @@ fn restore_packet(
         if tx.subnetwork_id != super::SUBNETWORK_ID_PALW_LIFECYCLE {
             return Err(error("saved shared EXEC contains a non-lifecycle transaction"));
         }
-        if std::ptr::eq(tx, carrier) || tx.payload.starts_with(super::BALLOT_PROGRAM_TAG) { continue; }
+        if std::ptr::eq(tx, carrier) || tx.payload.starts_with(super::BALLOT_PROGRAM_TAG) {
+            continue;
+        }
         if !tx.payload.starts_with(super::panel_payee::TAG) {
             return Err(error("unexpected transaction in saved shared EXEC"));
         }
@@ -408,32 +475,46 @@ fn restore_packet(
 }
 
 async fn accepted_close(
-    node: &wallet::NodeView, view: &PalwStateCarriageVerifiedV1, schedule: &Schedule,
-    attempt: &Attempt, stage: &SignedStage, completed: Option<Hash64>,
+    node: &wallet::NodeView,
+    view: &PalwStateCarriageVerifiedV1,
+    schedule: &Schedule,
+    attempt: &Attempt,
+    stage: &SignedStage,
+    completed: Option<Hash64>,
 ) -> Result<Option<Hash64>, CliError> {
     let indexed = view.state.tb1_short_freeze(schedule.round_ref).map_err(error)?.map(|[_, block, _]| block);
     let mut candidates = Vec::new();
-    if let Some(block) = completed { candidates.push(block); }
+    if let Some(block) = completed {
+        candidates.push(block);
+    }
     if let Some(block) = indexed {
-        if !candidates.contains(&block) { candidates.push(block); }
+        if !candidates.contains(&block) {
+            candidates.push(block);
+        }
     } else {
         // Native-finality profiles have no short-freeze index. Bound the old
         // registration-parent lookup and fail with a cause instead of scanning the DAG.
         let parent = read_with_transport_retry(|| node.client.get_block(attempt.parent, false)).await.map_err(error)?;
         let verbose = parent.verbose_data.ok_or_else(|| error("saved EXEC parent lacks DAG metadata"))?;
-        if verbose.hash != attempt.parent { return Err(error("EXEC parent RPC hash mismatch")); }
+        if verbose.hash != attempt.parent {
+            return Err(error("EXEC parent RPC hash mismatch"));
+        }
         if verbose.children_hashes.len() > MAX_CLOSE_CHILDREN {
             return Err(error("EXEC parent child lookup exceeds the local bound; preserve the outbox for indexed receipt recovery"));
         }
         for child in verbose.children_hashes {
-            if !candidates.contains(&child) { candidates.push(child); }
+            if !candidates.contains(&child) {
+                candidates.push(child);
+            }
         }
     }
     let native = stage.transactions.iter().cloned().map(Transaction::try_from).collect::<Result<Vec<_>, _>>().map_err(error)?;
     for block in candidates {
         let Some(receipt) = view.state.tb1_exec_close_receipt(block) else { continue };
-        if receipt.selected_parent() != attempt.parent || receipt.preparation_for(block) != Some(attempt.preparation)
-            || Hash64::from_bytes(receipt.freeze_id) != attempt.freeze {
+        if receipt.selected_parent() != attempt.parent
+            || receipt.preparation_for(block) != Some(attempt.preparation)
+            || Hash64::from_bytes(receipt.freeze_id) != attempt.freeze
+        {
             continue;
         }
         let body = qf1_source_body(node, &view.state, block).await?;
@@ -457,8 +538,15 @@ fn status(last: &mut Option<(Hash64, &'static str)>, tip: Hash64, assignment: As
 }
 
 async fn run_grant(
-    ctx: &Ctx, node: &wallet::NodeView, grant: &Grant, inputs: &Inputs, inbox: &Path, directory: &Path,
-    checkpoint: Option<PaidCheckpoint>, resolved: &mut HashSet<Hash64>, observed: &mut [Observed],
+    ctx: &Ctx,
+    node: &wallet::NodeView,
+    grant: &Grant,
+    inputs: &Inputs,
+    inbox: &Path,
+    directory: &Path,
+    checkpoint: Option<PaidCheckpoint>,
+    resolved: &mut HashSet<Hash64>,
+    observed: &mut [Observed],
     reserved: &HashSet<TransactionOutpoint>,
 ) -> CliResult {
     let packet = directory.join("exec.json");
@@ -470,8 +558,10 @@ async fn run_grant(
     let mut schedule: Option<Schedule> = optional_json(&schedule_path, 4096)?;
     let mut attempt: Option<Attempt> = optional_json(&attempt_path, 8192)?;
     let completed: Option<Hash64> = optional_json(&completion_path, 1024)?;
-    if (attempt.is_some() && schedule.is_none()) || (completed.is_some() && attempt.is_none())
-        || (packet.try_exists().map_err(error)? && attempt.is_none()) {
+    if (attempt.is_some() && schedule.is_none())
+        || (completed.is_some() && attempt.is_none())
+        || (packet.try_exists().map_err(error)? && attempt.is_none())
+    {
         return Err(error("incomplete or foreign EXEC outbox binding"));
     }
     let plan: Option<AssemblyPlan> = optional_json(&plan_path, 4 << 20)?;
@@ -492,7 +582,9 @@ async fn run_grant(
             } else if plan.is_some() {
                 None
             } else {
-                return Err(error("protected stop: legacy EXEC attempt has no completed packet or staged signing plan; recover its original completed bytes"));
+                return Err(error(
+                    "protected stop: legacy EXEC attempt has no completed packet or staged signing plan; recover its original completed bytes",
+                ));
             }
         }
         _ => {
@@ -507,7 +599,9 @@ async fn run_grant(
     }
     let mut registered = schedule.as_ref().map(|schedule| schedule.assignment);
     if let Some(assignment) = registered {
-        if !resolved.insert(assignment) { return Err(error("two EXEC grants resolve to the same saved assignment")); }
+        if !resolved.insert(assignment) {
+            return Err(error("two EXEC grants resolve to the same saved assignment"));
+        }
     }
     let mut cached = None;
     let mut last_status = None;
@@ -517,8 +611,12 @@ async fn run_grant(
         if cached.as_ref().is_none_or(|(known, _, _)| *known != tip) {
             check_paid_profile(node).await?;
             let (view, header) = selected_carriage(node, tip).await?;
-            if let Some(anchor) = checkpoint { anchor.check(node).await?; }
-            if worker_sink(node).await? != tip { continue; }
+            if let Some(anchor) = checkpoint {
+                anchor.check(node).await?;
+            }
+            if worker_sink(node).await? != tip {
+                continue;
+            }
             audit_observed(node, &view, header.daa_score, tip, observed).await?;
             cached = Some((tip, view, header));
         }
@@ -530,19 +628,31 @@ async fn run_grant(
                 return Err(error("selected EXEC assignment replaced the saved authorization"));
             }
             if registered != Some(assignment) {
-                if !resolved.insert(assignment) { return Err(error("two EXEC grants resolve to the same assignment")); }
+                if !resolved.insert(assignment) {
+                    return Err(error("two EXEC grants resolve to the same assignment"));
+                }
                 registered = Some(assignment);
             }
             if let Some(ready) = view.state.tb1_common_joint_ready(assignment).map_err(error)? {
-                let epoch = view.state.tb1_common_prepared_epoch(ready.block).map_err(error)?
+                let epoch = view
+                    .state
+                    .tb1_common_prepared_epoch(ready.block)
+                    .map_err(error)?
                     .filter(|epoch| epoch.assignment == assignment)
                     .ok_or_else(|| error("EXEC Ready differs from its authenticated PREPARED assignment"))?;
-                let rounds = view.state.tb1_prepared_mining_pair(ready.block, view.parent).map_err(error)?
+                let rounds = view
+                    .state
+                    .tb1_prepared_mining_pair(ready.block, view.parent)
+                    .map_err(error)?
                     .ok_or_else(|| error("missing qualified rounds for the authorized EXEC"))?;
                 let expected = Schedule {
-                    assignment, preparation: ready.block, round: Hash64::from_bytes(rounds.exec().id()),
-                    round_ref: epoch.round_ref(RecoveryPurpose::Exec), qualified: Hash64::from_bytes(rounds.commitment()),
-                    close_blue: rounds.exec().close_blue_score, release_daa: rounds.exec().release_from_daa,
+                    assignment,
+                    preparation: ready.block,
+                    round: Hash64::from_bytes(rounds.exec().id()),
+                    round_ref: epoch.round_ref(RecoveryPurpose::Exec),
+                    qualified: Hash64::from_bytes(rounds.commitment()),
+                    close_blue: rounds.exec().close_blue_score,
+                    release_daa: rounds.exec().release_from_daa,
                     deadline_daa: rounds.exec().deadline_exclusive_daa,
                 };
                 pin_json(&schedule_path, &expected)?;
@@ -552,25 +662,35 @@ async fn run_grant(
         }
         if let (Some(schedule), Some(attempt), Some(stage)) = (&schedule, &attempt, &saved) {
             if let Some(close) = accepted_close(node, view, schedule, attempt, stage, completed).await? {
-                if worker_sink(node).await? != tip { continue; }
+                if worker_sink(node).await? != tip {
+                    continue;
+                }
                 if completed.is_some_and(|prior| prior != close) {
                     return Err(error("selected EXEC close replaced the previously observed receipt; preserve the original freeze"));
                 }
                 pin_json(&completion_path, &close)?;
-                println!("{}", serde_json::json!({"outcome":"shared_exec_accepted","assignment":schedule.assignment,
+                println!(
+                    "{}",
+                    serde_json::json!({"outcome":"shared_exec_accepted","assignment":schedule.assignment,
                     "close":close,"freeze":attempt.freeze,"slots":attempt.slots,"sink":tip,"stateAt":view.parent,
-                    "stateRoot":view.committed_root,"finalized":false,"watchUntilDaa":grant.watch_until_daa}));
+                    "stateRoot":view.committed_root,"finalized":false,"watchUntilDaa":grant.watch_until_daa})
+                );
                 return Ok(());
             }
             if view.parent_daa >= schedule.deadline_daa {
                 return Err(error("saved EXEC has no matching selected receipt at its original publication deadline"));
             }
-            if tip == stage.pinned_block && selected == Some(schedule.assignment) && live_schedule
+            if tip == stage.pinned_block
+                && selected == Some(schedule.assignment)
+                && live_schedule
                 && header.daa_score < grant.watch_until_daa
-                && !schedule.registration_closed(header.blue_score, header.daa_score) {
+                && !schedule.registration_closed(header.blue_score, header.daa_score)
+            {
                 if last_submission.is_none_or(|(parent, at)| parent != tip || at.elapsed() >= Duration::from_secs(5)) {
                     inputs.check_unchanged()?;
-                    if let Some(anchor) = checkpoint { anchor.check(node).await?; }
+                    if let Some(anchor) = checkpoint {
+                        anchor.check(node).await?;
+                    }
                     if let Err(e) = submit_saved_stage(ctx, stage).await {
                         if e.code == exit::PAID_SUBMISSION_UNCONFIRMED {
                             status(&mut last_status, tip, grant.assignment, "submission_unconfirmed_reobserving_exact_packet");
@@ -586,13 +706,20 @@ async fn run_grant(
             }
         } else if let Some(schedule) = &schedule {
             if live_schedule && schedule.registration_closed(header.blue_score, header.daa_score) {
-                if worker_sink(node).await? != tip { continue; }
-                if attempt.is_some() || plan.is_some() {
-                    return Err(error("protected stop: unfinished EXEC reached its original registration deadline; retain its one-time grant and stages"));
+                if worker_sink(node).await? != tip {
+                    continue;
                 }
-                println!("{}", serde_json::json!({"outcome":"shared_exec_expired","reason":"unsigned_registration_window_closed",
+                if attempt.is_some() || plan.is_some() {
+                    return Err(error(
+                        "protected stop: unfinished EXEC reached its original registration deadline; retain its one-time grant and stages",
+                    ));
+                }
+                println!(
+                    "{}",
+                    serde_json::json!({"outcome":"shared_exec_expired","reason":"unsigned_registration_window_closed",
                     "assignment":schedule.assignment,"preparation":schedule.preparation,"closeBlue":schedule.close_blue,
-                    "releaseDaa":schedule.release_daa,"sink":tip,"stateAt":view.parent}));
+                    "releaseDaa":schedule.release_daa,"sink":tip,"stateAt":view.parent})
+                );
                 return Ok(());
             }
             if live_schedule && selected == Some(schedule.assignment) && header.daa_score < grant.watch_until_daa {
@@ -600,35 +727,58 @@ async fn run_grant(
                     // An overwritten/current inbox cannot replace the reserved freeze.
                     (plan.attempt.parent == tip).then(|| plan.stages.clone())
                 } else if let Some(data) = optional_json::<DraftInbox>(inbox, 2 << 20)? {
-                    if data.genesis != node.params.genesis.hash { return Err(error("EXEC inbox genesis differs from the manifest")); }
+                    if data.genesis != node.params.genesis.hash {
+                        return Err(error("EXEC inbox genesis differs from the manifest"));
+                    }
                     (data.pinned_block == tip && data.drafts.len() >= grant.expected_drafts)
                         .then(|| data.drafts.into_values().collect())
-                } else { None };
+                } else {
+                    None
+                };
                 if let Some(stages) = stages {
-                        inputs.check_unchanged()?;
-                        if let Some(anchor) = checkpoint { anchor.check(node).await?; }
-                        let guard = AssemblyGrant { schedule, inputs, reserved, attempt_path: &attempt_path,
-                            plan_path:&plan_path, original:plan.as_ref(), watch_until_daa:grant.watch_until_daa };
-                        let result = assemble_stages(node, tip, stages,
-                            &inputs.funding, &inputs.signers, &packet, Some(&guard)).await;
-                        if let Err(e) = result {
-                            // Before a durable plan, a moving parent is a wait. A retained
-                            // plan or reservation never authorizes a replacement freeze.
-                            if !attempt_path.try_exists().map_err(error)? && !plan_path.try_exists().map_err(error)?
-                                && worker_sink(node).await? != tip { continue; }
-                            return Err(e);
+                    inputs.check_unchanged()?;
+                    if let Some(anchor) = checkpoint {
+                        anchor.check(node).await?;
+                    }
+                    let guard = AssemblyGrant {
+                        schedule,
+                        inputs,
+                        reserved,
+                        attempt_path: &attempt_path,
+                        plan_path: &plan_path,
+                        original: plan.as_ref(),
+                        watch_until_daa: grant.watch_until_daa,
+                    };
+                    let result = assemble_stages(node, tip, stages, &inputs.funding, &inputs.signers, &packet, Some(&guard)).await;
+                    if let Err(e) = result {
+                        // Before a durable plan, a moving parent is a wait. A retained
+                        // plan or reservation never authorizes a replacement freeze.
+                        if !attempt_path.try_exists().map_err(error)?
+                            && !plan_path.try_exists().map_err(error)?
+                            && worker_sink(node).await? != tip
+                        {
+                            continue;
                         }
-                        let stored: Attempt = optional_json(&attempt_path, 8192)?
-                            .ok_or_else(|| error("missing EXEC attempt journal after assembly"))?;
-                        let stage = restore_packet(&packet, &stored, schedule, inputs, node, reserved)?;
-                        pin_json(&directory.join("packet-seal.json"), &digest(&serde_json::to_vec(&stage).map_err(error)?))?;
-                        attempt = Some(stored);
-                        saved = Some(stage);
-                        continue;
+                        return Err(e);
+                    }
+                    let stored: Attempt =
+                        optional_json(&attempt_path, 8192)?.ok_or_else(|| error("missing EXEC attempt journal after assembly"))?;
+                    let stage = restore_packet(&packet, &stored, schedule, inputs, node, reserved)?;
+                    pin_json(&directory.join("packet-seal.json"), &digest(&serde_json::to_vec(&stage).map_err(error)?))?;
+                    attempt = Some(stored);
+                    saved = Some(stage);
+                    continue;
                 }
-                status(&mut last_status, tip, grant.assignment,
-                    if plan.is_some() { "original_freeze_not_current_retaining_partial_signatures" }
-                    else { "waiting_for_authorized_signed_drafts" });
+                status(
+                    &mut last_status,
+                    tip,
+                    grant.assignment,
+                    if plan.is_some() {
+                        "original_freeze_not_current_retaining_partial_signatures"
+                    } else {
+                        "waiting_for_authorized_signed_drafts"
+                    },
+                );
             } else {
                 status(&mut last_status, tip, grant.assignment, "waiting_for_original_prepared_assignment");
             }
@@ -654,43 +804,58 @@ struct Observed {
 /// Continue checking earlier receipts while a later authorized assignment waits.
 /// Loss of the old receipt never authorizes a replacement freeze or another spend.
 async fn audit_observed(
-    node: &wallet::NodeView, view: &PalwStateCarriageVerifiedV1, daa: u64, tip: Hash64, observed: &mut [Observed],
+    node: &wallet::NodeView,
+    view: &PalwStateCarriageVerifiedV1,
+    daa: u64,
+    tip: Hash64,
+    observed: &mut [Observed],
 ) -> CliResult {
     for observation in observed {
-        let current = accepted_close(node, view, &observation.schedule, &observation.attempt,
-            &observation.stage, Some(observation.close)).await?;
+        let current =
+            accepted_close(node, view, &observation.schedule, &observation.attempt, &observation.stage, Some(observation.close))
+                .await?;
         if current.is_some_and(|close| close != observation.close) {
             return Err(error("observed EXEC receipt was replaced by another close; retain the original outbox"));
         }
         let present = current == Some(observation.close);
         if present != observation.present {
-            println!("{}", serde_json::json!({"outcome":"shared_exec_observation_changed","assignment":observation.schedule.assignment,
+            println!(
+                "{}",
+                serde_json::json!({"outcome":"shared_exec_observation_changed","assignment":observation.schedule.assignment,
                 "close":observation.close,"present":present,"finalized":false,"sink":tip,
-                "watchUntilDaa":observation.watch_until_daa}));
+                "watchUntilDaa":observation.watch_until_daa})
+            );
             observation.present = present;
         }
         if !present && daa >= observation.watch_until_daa {
-            return Err(error("EXEC watch limit reached while its previously observed receipt is absent; no replacement was authorized"));
+            return Err(error(
+                "EXEC watch limit reached while its previously observed receipt is absent; no replacement was authorized",
+            ));
         }
     }
     Ok(())
 }
 
-async fn watch_observed(
-    node: &wallet::NodeView, observed: &mut [Observed], checkpoint: Option<PaidCheckpoint>,
-) -> CliResult {
+async fn watch_observed(node: &wallet::NodeView, observed: &mut [Observed], checkpoint: Option<PaidCheckpoint>) -> CliResult {
     let mut last = None;
     loop {
         let tip = worker_sink(node).await?;
         if last != Some(tip) {
             check_paid_profile(node).await?;
             let (view, header) = selected_carriage(node, tip).await?;
-            if let Some(anchor) = checkpoint { anchor.check(node).await?; }
-            if worker_sink(node).await? != tip { continue; }
+            if let Some(anchor) = checkpoint {
+                anchor.check(node).await?;
+            }
+            if worker_sink(node).await? != tip {
+                continue;
+            }
             audit_observed(node, &view, header.daa_score, tip, observed).await?;
             if observed.iter().all(|entry| header.daa_score >= entry.watch_until_daa) {
-                println!("{}", serde_json::json!({"outcome":"shared_exec_watch_complete","sink":tip,
-                    "observed":observed.len(),"finalized":false}));
+                println!(
+                    "{}",
+                    serde_json::json!({"outcome":"shared_exec_watch_complete","sink":tip,
+                    "observed":observed.len(),"finalized":false})
+                );
                 return Ok(());
             }
             last = Some(tip);
@@ -700,21 +865,35 @@ async fn watch_observed(
 }
 
 async fn run_session(
-    ctx: &Ctx, manifest_bytes: &[u8], manifest: &Manifest, inputs: &[Inputs], inbox: &Path,
-    root: &Path, checkpoint_pin: Option<PaidCheckpointPin>, mut reserved: HashSet<TransactionOutpoint>,
+    ctx: &Ctx,
+    manifest_bytes: &[u8],
+    manifest: &Manifest,
+    inputs: &[Inputs],
+    inbox: &Path,
+    root: &Path,
+    checkpoint_pin: Option<PaidCheckpointPin>,
+    mut reserved: HashSet<TransactionOutpoint>,
 ) -> CliResult {
     let node = wallet::connect(ctx).await?;
     let result = async {
         check_paid_profile(&node).await?;
-        if node.params.genesis.hash != manifest.genesis { return Err(error("EXEC manifest belongs to another genesis")); }
-        pin_json(&root.join("authorization.json"), &serde_json::json!({
-            "version":1, "genesis":manifest.genesis, "params":node.params.consensus_params_id(),
-            "schedule":node.params.consensus_schedule_id(), "manifest":digest(manifest_bytes),
-            "grants":inputs.iter().map(|input| input.digest).collect::<Vec<_>>(),
-            "cwd":std::env::current_dir().map_err(error)?, "inbox":inbox,
-            "checkpoint":checkpoint_pin.map(|pin| serde_json::json!({"hash":pin.hash,"daa":pin.daa}))
-        }))?;
-        let checkpoint = match checkpoint_pin { Some(pin) => Some(pin.open(&node).await?), None => None };
+        if node.params.genesis.hash != manifest.genesis {
+            return Err(error("EXEC manifest belongs to another genesis"));
+        }
+        pin_json(
+            &root.join("authorization.json"),
+            &serde_json::json!({
+                "version":1, "genesis":manifest.genesis, "params":node.params.consensus_params_id(),
+                "schedule":node.params.consensus_schedule_id(), "manifest":digest(manifest_bytes),
+                "grants":inputs.iter().map(|input| input.digest).collect::<Vec<_>>(),
+                "cwd":std::env::current_dir().map_err(error)?, "inbox":inbox,
+                "checkpoint":checkpoint_pin.map(|pin| serde_json::json!({"hash":pin.hash,"daa":pin.daa}))
+            }),
+        )?;
+        let checkpoint = match checkpoint_pin {
+            Some(pin) => Some(pin.open(&node).await?),
+            None => None,
+        };
         let mut resolved = HashSet::new();
         let mut observed = Vec::new();
         let mut pending = Vec::with_capacity(manifest.entries.len());
@@ -725,7 +904,9 @@ async fn run_session(
         }
         for ((grant, inputs), own) in manifest.entries.iter().zip(inputs).zip(pending) {
             // Only this grant may resume its own retained inputs.
-            for point in own { reserved.remove(&point); }
+            for point in own {
+                reserved.remove(&point);
+            }
             let directory = root.join(grant.assignment.directory_name());
             fs::create_dir_all(&directory).map_err(error)?;
             File::open(root).and_then(|parent| parent.sync_all()).map_err(error)?;
@@ -738,43 +919,57 @@ async fn run_session(
                 let stage = restore_packet(&directory.join("exec.json"), &attempt, &schedule, inputs, &node, &reserved)?;
                 let programs = packet_program_inputs(&stage, &reserved)?;
                 reserved.extend(programs);
-                observed.push(Observed { schedule, attempt, stage, close, watch_until_daa:grant.watch_until_daa, present:true });
+                observed.push(Observed { schedule, attempt, stage, close, watch_until_daa: grant.watch_until_daa, present: true });
             }
         }
         watch_observed(&node, &mut observed, checkpoint).await
-    }.await;
+    }
+    .await;
     // Some shared readers retain a textual error. An observed disconnected
     // transport permits a reconnect, never acceptance or a replacement signature.
-    let result = result.map_err(|e: CliError| {
-        if !node.client.is_connected() { CliError::new(exit::CONNECTION, e.msg) } else { e }
-    });
+    let result = result.map_err(|e: CliError| if !node.client.is_connected() { CliError::new(exit::CONNECTION, e.msg) } else { e });
     let _ = node.client.disconnect().await;
     result
 }
 
 pub(crate) async fn run_manifest(
-    ctx: &Ctx, manifest: &Path, inbox: &Path, outbox: &Path, checkpoint: Option<PaidCheckpointPin>,
+    ctx: &Ctx,
+    manifest: &Path,
+    inbox: &Path,
+    outbox: &Path,
+    checkpoint: Option<PaidCheckpointPin>,
 ) -> CliResult {
     let bytes = read(manifest, 64 << 10).map_err(error)?;
     let manifest_data: Manifest = serde_json::from_slice(&bytes).map_err(error)?;
     manifest_data.validate()?;
     let base = manifest.parent().unwrap_or(Path::new("."));
     let root = outbox.canonicalize().map_err(error)?;
-    if !root.is_dir() { return Err(error("EXEC outbox must be an existing directory")); }
-    let lock = OpenOptions::new().create(true).truncate(false).read(true).write(true).mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(root.join(".assembler.lock")).map_err(error)?;
+    if !root.is_dir() {
+        return Err(error("EXEC outbox must be an existing directory"));
+    }
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(root.join(".assembler.lock"))
+        .map_err(error)?;
     // SAFETY: lock owns this descriptor for the lifetime of the finite worker.
     if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         return Err(error("another EXEC worker owns this outbox"));
     }
     let mut spent = HashSet::new();
-    let inputs = manifest_data.entries.iter().map(|grant| Inputs::load(grant, base, &mut spent))
-        .collect::<Result<Vec<_>, _>>()?;
+    let inputs = manifest_data.entries.iter().map(|grant| Inputs::load(grant, base, &mut spent)).collect::<Result<Vec<_>, _>>()?;
     loop {
         match run_session(ctx, &bytes, &manifest_data, &inputs, inbox, &root, checkpoint, spent.clone()).await {
             Err(e) if e.code == exit::CONNECTION => {
-                println!("{}", serde_json::json!({"outcome":"shared_exec_reconnecting","reason":e.msg,
-                    "nextAction":"recheck_profile_checkpoint_and_original_outbox"}));
+                println!(
+                    "{}",
+                    serde_json::json!({"outcome":"shared_exec_reconnecting","reason":e.msg,
+                    "nextAction":"recheck_profile_checkpoint_and_original_outbox"})
+                );
                 tokio::time::sleep(Duration::from_secs(2)).await;
             }
             result => return result,
@@ -787,10 +982,15 @@ mod tests {
     use super::*;
 
     fn fee_file(path: &Path, point: TransactionOutpoint, cap: u64) {
-        fs::write(path, serde_json::to_vec(&serde_json::json!({
-            "point":point, "output":{"value":1000,"scriptPublicKey":"000051"},
-            "accepting_daa":3, "payer_seed":"DO-NOT-OPEN", "fee_cap":cap
-        })).unwrap()).unwrap();
+        fs::write(
+            path,
+            serde_json::to_vec(&serde_json::json!({
+                "point":point, "output":{"value":1000,"scriptPublicKey":"000051"},
+                "accepting_daa":3, "payer_seed":"DO-NOT-OPEN", "fee_cap":cap
+            }))
+            .unwrap(),
+        )
+        .unwrap();
     }
 
     #[test]
@@ -808,9 +1008,14 @@ mod tests {
         fee_file(&first, point(2), 20);
         fee_file(&next, point(3), 20);
         symlink(&first, &link).unwrap();
-        fs::write(&signers, serde_json::to_vec(&serde_json::json!([{
-            "program":"DO-NOT-RUN", "actor":Hash64::from_u64_word(4), "bond":point(5), "funding":link
-        }])).unwrap()).unwrap();
+        fs::write(
+            &signers,
+            serde_json::to_vec(&serde_json::json!([{
+                "program":"DO-NOT-RUN", "actor":Hash64::from_u64_word(4), "bond":point(5), "funding":link
+            }]))
+            .unwrap(),
+        )
+        .unwrap();
 
         let (inputs, _, initial) = Inputs::snapshot(producer.clone(), signers.clone(), None).unwrap();
         let v1 = [&producer, &signers, &first].map(|path| (path, digest(&fs::read(path).unwrap())));
@@ -852,8 +1057,10 @@ mod tests {
     #[test]
     fn finite_grants_reject_duplicate_authorities_and_unbounded_drafts() {
         let id = Hash64::from_u64_word(1);
-        let entry = |count| serde_json::json!({"assignment":id,"expected_drafts":count,
-            "funding":"fee.json","panel_signers":"signers.json","watch_until_daa":30});
+        let entry = |count| {
+            serde_json::json!({"assignment":id,"expected_drafts":count,
+            "funding":"fee.json","panel_signers":"signers.json","watch_until_daa":30})
+        };
         let manifest = |entries| serde_json::from_value::<Manifest>(serde_json::json!({"genesis":id,"entries":entries})).unwrap();
         assert!(manifest(vec![entry(2)]).validate().is_ok());
         assert!(manifest(vec![entry(2), entry(2)]).validate().is_err());
@@ -880,8 +1087,16 @@ mod tests {
     #[test]
     fn registration_window_keeps_blue_and_daa_as_separate_bounds() {
         let id = Hash64::default();
-        let schedule = Schedule { assignment:id, preparation:id, round:id, round_ref:id, qualified:id,
-            close_blue:50, release_daa:30, deadline_daa:40 };
+        let schedule = Schedule {
+            assignment: id,
+            preparation: id,
+            round: id,
+            round_ref: id,
+            qualified: id,
+            close_blue: 50,
+            release_daa: 30,
+            deadline_daa: 40,
+        };
         assert!(!schedule.registration_closed(49, 29));
         assert!(schedule.registration_closed(50, 29));
         assert!(schedule.registration_closed(49, 30));
@@ -890,22 +1105,61 @@ mod tests {
     fn plan_fixture() -> (kaspa_consensus_core::config::params::Params, Schedule, Inputs, AssemblyPlan) {
         let params = kaspa_consensus_core::config::params::palw_t12_shipped_params();
         let id = Hash64::from_u64_word;
-        let schedule = Schedule { assignment:id(1), preparation:id(2), round:id(5), round_ref:id(6), qualified:id(7),
-            close_blue:50, release_daa:30, deadline_daa:40 };
-        let inputs = Inputs { funding:PathBuf::from("fee.json"), signers:PathBuf::from("signers.json"),
-            fee:TransactionOutpoint::new(id(8), 0), panel_fees:HashSet::new(), signer_digest:id(7), digest:id(9) };
+        let schedule = Schedule {
+            assignment: id(1),
+            preparation: id(2),
+            round: id(5),
+            round_ref: id(6),
+            qualified: id(7),
+            close_blue: 50,
+            release_daa: 30,
+            deadline_daa: 40,
+        };
+        let inputs = Inputs {
+            funding: PathBuf::from("fee.json"),
+            signers: PathBuf::from("signers.json"),
+            fee: TransactionOutpoint::new(id(8), 0),
+            panel_fees: HashSet::new(),
+            signer_digest: id(7),
+            digest: id(9),
+        };
         let attempt = Attempt {
-            genesis:params.genesis.hash, assignment:schedule.assignment, grant_digest:inputs.digest,
-            parent:id(3), state_parent:id(4), preparation:schedule.preparation, freeze:id(10),
-            carrier:id(11), fee:inputs.fee, slots:vec![1, 2],
+            genesis: params.genesis.hash,
+            assignment: schedule.assignment,
+            grant_digest: inputs.digest,
+            parent: id(3),
+            state_parent: id(4),
+            preparation: schedule.preparation,
+            freeze: id(10),
+            carrier: id(11),
+            fee: inputs.fee,
+            slots: vec![1, 2],
         };
         // Public-input binding fixture only; empty bodies are never passed to
         // assemble_stages or treated as valid registrations/consensus evidence.
-        let stage = SignedStage { genesis:params.genesis.hash, pinned_block:attempt.parent, source_parent:attempt.state_parent,
-            expected_producer_peer: None, common_panel_close:None, g14_approval:None, public_final:None, model_admission:None, fresh_commitment:None, transactions:Vec::new() };
-        let plan = AssemblyPlan { version:1, params:params.consensus_params_id(), consensus_schedule:params.consensus_schedule_id(),
-            isolated_profile:params.isolated_gc2_profile().map(|profile| profile.id()), blue:49, daa:29, watch_until_daa:35,
-            attempt, stages:vec![stage.clone(), stage] };
+        let stage = SignedStage {
+            genesis: params.genesis.hash,
+            pinned_block: attempt.parent,
+            source_parent: attempt.state_parent,
+            expected_producer_peer: None,
+            common_panel_close: None,
+            g14_approval: None,
+            public_final: None,
+            model_admission: None,
+            fresh_commitment: None,
+            transactions: Vec::new(),
+        };
+        let plan = AssemblyPlan {
+            version: 1,
+            params: params.consensus_params_id(),
+            consensus_schedule: params.consensus_schedule_id(),
+            isolated_profile: params.isolated_gc2_profile().map(|profile| profile.id()),
+            blue: 49,
+            daa: 29,
+            watch_until_daa: 35,
+            attempt,
+            stages: vec![stage.clone(), stage],
+        };
         (params, schedule, inputs, plan)
     }
 
@@ -915,7 +1169,13 @@ mod tests {
         payload.extend_from_slice(&[descriptor; 64]);
         let input = TransactionInput::new(point, Vec::new(), 0, 0);
         kaspa_rpc_core::RpcTransaction::from(&Transaction::new(
-            0, vec![input], Vec::new(), 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, payload,
+            0,
+            vec![input],
+            Vec::new(),
+            0,
+            SUBNETWORK_ID_PALW_LIFECYCLE,
+            0,
+            payload,
         ))
     }
 
@@ -929,7 +1189,9 @@ mod tests {
         let b = program(1, point(2));
         let (selected, unused) = if Transaction::try_from(a.clone()).unwrap().id() < Transaction::try_from(b.clone()).unwrap().id() {
             (point(1), point(2))
-        } else { (point(2), point(1)) };
+        } else {
+            (point(2), point(1))
+        };
         plan.stages[0].transactions = vec![a];
         plan.stages[1].transactions = vec![b];
         fs::write(&path, serde_json::to_vec(&plan).unwrap()).unwrap();
@@ -980,7 +1242,8 @@ mod tests {
         assert!(check_plan(&replacement, Some(&plan.attempt), &schedule, &inputs, &params, 35).is_err());
         assert!(signing_journal::retain(&path, &replacement, 4 << 20).is_err());
         assert_eq!(fs::read(&path).unwrap(), original);
-        let mut replacement = plan.clone(); replacement.isolated_profile = Some(Hash64::from_u64_word(98));
+        let mut replacement = plan.clone();
+        replacement.isolated_profile = Some(Hash64::from_u64_word(98));
         assert!(check_plan(&replacement, None, &schedule, &inputs, &params, 35).is_err());
         assert!(check_plan(&plan, None, &schedule, &inputs, &params, 36).is_err());
         inputs.digest = Hash64::from_u64_word(97);
@@ -994,8 +1257,15 @@ mod tests {
         let attempt_path = dir.path().join("attempt.json");
         let plan_path = dir.path().join("assembly-plan.json");
         let reserved = HashSet::from([inputs.fee]);
-        let grant = AssemblyGrant { schedule:&schedule, inputs:&inputs, reserved:&reserved, attempt_path:&attempt_path,
-            plan_path:&plan_path, original:Some(&plan), watch_until_daa:35 };
+        let grant = AssemblyGrant {
+            schedule: &schedule,
+            inputs: &inputs,
+            reserved: &reserved,
+            attempt_path: &attempt_path,
+            plan_path: &plan_path,
+            original: Some(&plan),
+            watch_until_daa: 35,
+        };
         assert_eq!(grant.clock((49, 29)).unwrap(), (49, 29));
         assert!(grant.clock((50, 29)).is_err());
         assert!(grant.clock((49, 30)).is_err());
@@ -1003,5 +1273,4 @@ mod tests {
         assert!(schedule.registration_closed(49, 30));
         assert!(!attempt_path.exists());
     }
-
 }

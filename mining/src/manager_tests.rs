@@ -47,9 +47,8 @@ mod tests {
     #[test]
     fn dag_saved_spend_matches_only_the_exact_pooled_witness() {
         let consensus = ConsensusMock::new();
-        let manager = Arc::new(MiningManager::new(
-            TARGET_TIME_PER_BLOCK, false, MAX_BLOCK_MASS, None, Arc::new(MiningCounters::default()),
-        ));
+        let manager =
+            Arc::new(MiningManager::new(TARGET_TIME_PER_BLOCK, false, MAX_BLOCK_MASS, None, Arc::new(MiningCounters::default())));
         let proxy = crate::manager::MiningManagerProxy::new(manager.clone());
         let funding = create_transaction_without_input(vec![500 * SOMPI_PER_KASPA]);
         let saved = create_transaction(&funding, DEFAULT_MINIMUM_RELAY_TRANSACTION_FEE);
@@ -57,9 +56,9 @@ mod tests {
         let other = create_transaction(&funding, 5 * DEFAULT_MINIMUM_RELAY_TRANSACTION_FEE);
         consensus.add_transaction(funding, 1);
         assert!(!proxy.conflicts_with_saved_spend(&point, &saved));
-        manager.validate_and_insert_transaction(
-            &consensus, saved.clone(), Priority::Low, Orphan::Forbidden, RbfPolicy::Forbidden,
-        ).unwrap();
+        manager
+            .validate_and_insert_transaction(&consensus, saved.clone(), Priority::Low, Orphan::Forbidden, RbfPolicy::Forbidden)
+            .unwrap();
         let exact = manager.get_transaction(&saved.id(), TransactionQuery::TransactionsOnly).unwrap().tx;
         assert!(proxy.outpoint_is_spent_in_mempool(&point));
         assert!(!proxy.conflicts_with_saved_spend(&point, &exact));

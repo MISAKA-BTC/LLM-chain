@@ -14,8 +14,8 @@ use crate::{
     palw_fork_choice_rule_e_leaf_v3::palw_committed_state_root_v2,
     palw_native_resource_v1::{NativeChainStateV1, NativeStateDeltaV1},
     palw_state_v2::{
-        PALW_STATE_V2_MODEL_PAYOUT_KEY_PREFIX, PALW_V2_MAX_PAYOUTS_PER_BLOCK, PalwChainStateV2, PalwDeltaEntryV2,
-        PalwPayoutV2, PalwStateParamsV2, palw_model_refund_payout_key_v1, qf1_terminal_court::TABLE,
+        PALW_STATE_V2_MODEL_PAYOUT_KEY_PREFIX, PALW_V2_MAX_PAYOUTS_PER_BLOCK, PalwChainStateV2, PalwDeltaEntryV2, PalwPayoutV2,
+        PalwStateParamsV2, palw_model_refund_payout_key_v1, qf1_terminal_court::TABLE,
     },
     tx::TransactionOutput,
 };
@@ -89,7 +89,8 @@ fn verify_acceptance(api: &dyn ConsensusApi, params: &Params, block: &Block, par
             }
             seen = true;
             check_acceptance(data, block, parent, |id| checked_block(api, id)).map_err(io::Error::other)
-        }).map_err(|e| e.to_string())?;
+        })
+        .map_err(|e| e.to_string())?;
         if !seen {
             return Err("missing retained acceptance".into());
         }
@@ -136,9 +137,7 @@ fn check_payouts(
             }
             // The funded-refund journal moves a row into the regular queue
             // under the source transaction key, with the original payee and amount.
-            PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key, old: Some(bytes), new }
-                if key.starts_with(DEFERRED) =>
-            {
+            PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key, old: Some(bytes), new } if key.starts_with(DEFERRED) => {
                 let suffix = &key[DEFERRED.len()..];
                 if new.is_some() || suffix.len() != 8 + 64 {
                     return Err("malformed deferred refund discharge");
@@ -146,9 +145,17 @@ fn check_payouts(
                 let txid = Hash64::from_slice(&suffix[8..]);
                 let key = palw_model_refund_payout_key_v1(&txid);
                 let row: PalwPayoutV2 = borsh::from_slice(bytes).map_err(|_| "invalid deferred refund amount or payee")?;
-                if row.amount == 0 || entries.iter().filter(|e| matches!(
-                    e, PalwDeltaEntryV2::Payout { key: k, old: None, new: Some(p) } if *k == key && *p == row
-                )).count() != 1 {
+                if row.amount == 0
+                    || entries
+                        .iter()
+                        .filter(|e| {
+                            matches!(
+                                e, PalwDeltaEntryV2::Payout { key: k, old: None, new: Some(p) } if *k == key && *p == row
+                            )
+                        })
+                        .count()
+                        != 1
+                {
                     return Err("deferred refund lost or paid to a different recipient");
                 }
             }
@@ -231,15 +238,18 @@ pub fn reconcile_market_close_with_progress_v1(
     mut report: impl FnMut(u64, Hash64, u64),
 ) -> Result<MarketCloseV1, String> {
     let genesis = params.genesis.hash;
-    if !params.is_palw_testnet12_genesis() || params.evm_pq_launch.is_some() || params.t12_pq_rules.is_some()
-        || anchor.block == genesis || state.state_root() != anchor.palw_state
+    if !params.is_palw_testnet12_genesis()
+        || params.evm_pq_launch.is_some()
+        || params.t12_pq_rules.is_some()
+        || anchor.block == genesis
+        || state.state_root() != anchor.palw_state
         || !api.is_chain_block(anchor.block).map_err(|e| e.to_string())?
     {
         return Err("expected the verified T12 pre-cut selected parent".into());
     }
     check_pq_market_drain(&state).map_err(|e| format!("market drain at {} DAA {}: {e}", anchor.block, anchor.daa_score))?;
-    let mut block = checked_block(api, anchor.block)
-        .map_err(|e| format!("read market anchor {} DAA {}: {e}", anchor.block, anchor.daa_score))?;
+    let mut block =
+        checked_block(api, anchor.block).map_err(|e| format!("read market anchor {} DAA {}: {e}", anchor.block, anchor.daa_score))?;
     if (block.header.daa_score, block.header.blue_score) != (anchor.daa_score, anchor.blue_score) {
         return Err("selected parent clock mismatch".into());
     }
@@ -261,9 +271,12 @@ pub fn reconcile_market_close_with_progress_v1(
         }
         let parent_id = api.get_selected_parent_hash(id).map_err(|e| at("read market selected parent", &e.to_string()))?;
         let parent = checked_block(api, parent_id).map_err(|e| at("read market parent body", &format!("{parent_id}: {e}")))?;
-        if root != state.state_root() || state.last_point() != Some(&delta.point)
-            || (delta.point.block, delta.point.daa_score, delta.point.blue_score) != (id, block.header.daa_score, block.header.blue_score)
-            || parent.header.blue_score >= block.header.blue_score || parent.header.daa_score > block.header.daa_score
+        if root != state.state_root()
+            || state.last_point() != Some(&delta.point)
+            || (delta.point.block, delta.point.daa_score, delta.point.blue_score)
+                != (id, block.header.daa_score, block.header.blue_score)
+            || parent.header.blue_score >= block.header.blue_score
+            || parent.header.daa_score > block.header.daa_score
         {
             return Err(at("verify market PALW delta", "mixed or incomplete delta"));
         }
@@ -318,9 +331,8 @@ mod tests {
         ];
         prefix.sort_by_key(|(key, _)| *key);
         let entries: Vec<_> = prefix.iter().map(|&(key, row)| PalwDeltaEntryV2::Payout { key, old: Some(row), new: None }).collect();
-        let outputs: Vec<_> = prefix.iter().map(|(_, row)| {
-            TransactionOutput::new(row.amount, p2pkh_mldsa87_spk(&row.payload.as_bytes()))
-        }).collect();
+        let outputs: Vec<_> =
+            prefix.iter().map(|(_, row)| TransactionOutput::new(row.amount, p2pkh_mldsa87_spk(&row.payload.as_bytes()))).collect();
         assert!(check_payouts(&prefix, &entries, &outputs, false).is_ok());
         assert!(check_payouts(&prefix, &entries, &outputs, true).is_err());
         for i in 0..prefix.len() {
@@ -390,9 +402,7 @@ mod tests {
         let block = Block::from_header(child);
         let mut data = vec![MergesetBlockAcceptanceData {
             block_hash: parent.hash(),
-            accepted_transactions: vec![
-                AcceptedTxEntry { transaction_id: coinbase, index_within_block: 0 },
-            ],
+            accepted_transactions: vec![AcceptedTxEntry { transaction_id: coinbase, index_within_block: 0 }],
         }];
         let check = |rows: &AcceptanceData| check_acceptance(rows, &block, &parent, |_| Err("source absent".into()));
         assert!(check(&data).is_ok());

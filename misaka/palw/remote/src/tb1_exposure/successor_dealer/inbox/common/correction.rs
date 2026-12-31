@@ -66,7 +66,8 @@ pub fn prepare_packets_checked(
     }
     let name = format!("vss-{round}-{dealer}-{seat}-{phase}");
     signing::Group::correction(name, &messages)?.publish(
-        &dir, key,
+        &dir,
+        key,
         || {
             current()?;
             if native.get_sink() != tip {

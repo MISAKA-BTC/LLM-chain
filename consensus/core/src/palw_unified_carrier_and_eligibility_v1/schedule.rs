@@ -4,23 +4,27 @@ pub mod allocation;
 pub mod checkpoint;
 pub mod meter;
 mod plan;
-pub use plan::{CHANNEL_DOMAIN, SEAT_DOMAIN, SchedulePlan, SchedulePlanBody, ScheduleLimits};
+pub use plan::{CHANNEL_DOMAIN, SEAT_DOMAIN, ScheduleLimits, SchedulePlan, SchedulePlanBody};
 mod receipt;
 pub use receipt::{PublishedSchedule, ScheduleSlotAuthority};
 pub mod history;
 use crate::palw_claim_admission_difficulty_v1::Cad1FlowVectorV1;
-use serde::{Deserialize, Serialize};
 use crate::{Hash64, palw_state_v2::PalwBondKeyV2};
+use serde::{Deserialize, Serialize};
 
 /// Candidate native clock. The variant and epoch are committed by the
 /// network profile before use. No shipped network selects this rule.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, borsh::BorshSerialize, borsh::BorshDeserialize)]
 #[serde(deny_unknown_fields)]
 pub enum NativeRateClockPolicy {
-    SelectedParentTimestampV1 { origin_ms: u64 },
+    SelectedParentTimestampV1 {
+        origin_ms: u64,
+    },
     /// Max of the selected prefix's retained clock and the next selected
     /// parent timestamp. Reorg replay restores the branch-local clock row.
-    SelectedPrefixMonotonicV2 { origin_ms: u64 },
+    SelectedPrefixMonotonicV2 {
+        origin_ms: u64,
+    },
 }
 
 impl NativeRateClockPolicy {
@@ -87,11 +91,12 @@ impl SchedulePolicy {
     pub fn calendar_can_progress(&self) -> bool {
         let width = super::UAI1_CARRIER_SLOT_MS_V1;
         let origin_ms = self.rate_clock.origin_ms();
-        (64u64..128).all(|slot| self.control_slot(slot * width).is_some()) &&
-            (64u64..128).filter(|&slot| self.exec_slot(slot)).all(|slot| {
-                self.control_slot(slot * width).and_then(|control| self.next_control_timestamp(control))
-                    .and_then(|stamp| stamp.checked_sub(origin_ms)).is_some_and(|after|
-                        (after / width).saturating_sub(slot) <= self.permit_lifetime_slots)
+        (64u64..128).all(|slot| self.control_slot(slot * width).is_some())
+            && (64u64..128).filter(|&slot| self.exec_slot(slot)).all(|slot| {
+                self.control_slot(slot * width)
+                    .and_then(|control| self.next_control_timestamp(control))
+                    .and_then(|stamp| stamp.checked_sub(origin_ms))
+                    .is_some_and(|after| (after / width).saturating_sub(slot) <= self.permit_lifetime_slots)
             })
     }
 
@@ -103,12 +108,16 @@ impl SchedulePolicy {
         let width = super::UAI1_CARRIER_SLOT_MS_V1;
         let accepting = self.control_slot(accepting_ms)?;
         let anchor_slot = anchor_ms / width;
-        let first = closed?.checked_add(1)?.max(anchor_slot.saturating_sub(63))
+        let first = closed?
+            .checked_add(1)?
+            .max(anchor_slot.saturating_sub(63))
             .max((accepting_ms / width).saturating_sub(self.permit_lifetime_slots))
             .max(anchor_slot.saturating_sub(self.permit_lifetime_slots));
         let mut rounds = Vec::new();
         for slot in first..=anchor_slot.min(accepting.checked_sub(1)?) {
-            if !self.exec_slot(slot) { continue; }
+            if !self.exec_slot(slot) {
+                continue;
+            }
             let start = origin_ms.checked_add(slot.checked_mul(width)?)?;
             let round = start.saturating_sub(genesis).div_ceil(width);
             if genesis.checked_add(round.checked_mul(width)?)?.checked_sub(origin_ms)? / width == slot {
@@ -155,9 +164,16 @@ impl ScheduleFreeze {
     pub fn schedule_id(&self, freeze_block: Hash64, seed: &[u8; 32], allocation_root: Hash64) -> Hash64 {
         use sha3::{Digest, Sha3_512};
         let freeze = borsh::to_vec(self).expect("fixed-width SCHEDULE freeze");
-        Hash64::from_bytes(Sha3_512::new().chain_update(b"MISAKA/PALW/SCHEDULE/id/v1")
-            .chain_update(freeze).chain_update(freeze_block.as_byte_slice())
-            .chain_update(seed).chain_update(allocation_root.as_byte_slice()).finalize().into())
+        Hash64::from_bytes(
+            Sha3_512::new()
+                .chain_update(b"MISAKA/PALW/SCHEDULE/id/v1")
+                .chain_update(freeze)
+                .chain_update(freeze_block.as_byte_slice())
+                .chain_update(seed)
+                .chain_update(allocation_root.as_byte_slice())
+                .finalize()
+                .into(),
+        )
     }
 }
 
@@ -189,13 +205,21 @@ impl ScheduleTimingPlan {
 
     pub fn commitment(&self) -> std::io::Result<Hash64> {
         use sha3::{Digest, Sha3_512};
-        if !(self.exchange_through < self.complaints_through && self.complaints_through < self.reveals_through
-            && self.reveals_through < self.ready_after && self.ready_after < self.ready_through && self.ready_through.checked_add(3).is_some_and(|earliest_signing_tip| self.has_freeze_vote_room(earliest_signing_tip))
-            && self.deadline_exclusive.saturating_sub(self.release_from) >= 4) {
-            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "SCHEDULE timing cannot fit freeze confirmation and publication"));
+        if !(self.exchange_through < self.complaints_through
+            && self.complaints_through < self.reveals_through
+            && self.reveals_through < self.ready_after
+            && self.ready_after < self.ready_through
+            && self.ready_through.checked_add(3).is_some_and(|earliest_signing_tip| self.has_freeze_vote_room(earliest_signing_tip))
+            && self.deadline_exclusive.saturating_sub(self.release_from) >= 4)
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "SCHEDULE timing cannot fit freeze confirmation and publication",
+            ));
         }
-        Ok(Hash64::from_bytes(Sha3_512::new().chain_update(b"MISAKA/TB1/SCHEDULE/timing/v2")
-            .chain_update(borsh::to_vec(self)?).finalize().into()))
+        Ok(Hash64::from_bytes(
+            Sha3_512::new().chain_update(b"MISAKA/TB1/SCHEDULE/timing/v2").chain_update(borsh::to_vec(self)?).finalize().into(),
+        ))
     }
 }
 
@@ -225,9 +249,16 @@ impl<'a> SchedulePreparation<'a> {
         &self.qualification
     }
 
-    fn at_freeze(&self, freeze: &ScheduleFreeze, block: Hash64) -> std::io::Result<&crate::palw_tb1::qualification::Tb1Qualification<'a>> {
+    fn at_freeze(
+        &self,
+        freeze: &ScheduleFreeze,
+        block: Hash64,
+    ) -> std::io::Result<&crate::palw_tb1::qualification::Tb1Qualification<'a>> {
         if self.freeze_block != block || &self.freeze != freeze || (self.needs_approved_plan && self.plan_anchor.is_none()) {
-            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "SCHEDULE preparation differs from the selected reservation freeze"));
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "SCHEDULE preparation differs from the selected reservation freeze",
+            ));
         }
         Ok(&self.qualification)
     }
@@ -236,44 +267,75 @@ impl<'a> SchedulePreparation<'a> {
 impl ScheduleRound {
     pub fn round_ref(&self) -> Hash64 {
         use sha3::{Digest, Sha3_512};
-        Hash64::from_bytes(Sha3_512::new().chain_update(b"MISAKA/TB1/SCHEDULE/round/v1")
-            .chain_update(self.network.as_byte_slice()).chain_update(self.suite.as_byte_slice())
-            .chain_update(self.generation.to_be_bytes()).chain_update(self.round.to_be_bytes())
-            .chain_update(self.roster.as_byte_slice()).chain_update(self.timing_plan.as_byte_slice())
-            .finalize().into())
+        Hash64::from_bytes(
+            Sha3_512::new()
+                .chain_update(b"MISAKA/TB1/SCHEDULE/round/v1")
+                .chain_update(self.network.as_byte_slice())
+                .chain_update(self.suite.as_byte_slice())
+                .chain_update(self.generation.to_be_bytes())
+                .chain_update(self.round.to_be_bytes())
+                .chain_update(self.roster.as_byte_slice())
+                .chain_update(self.timing_plan.as_byte_slice())
+                .finalize()
+                .into(),
+        )
     }
 
     /// Read canonical acceptance positions from this instance (active or IBD
     /// staging). A Ready carried in a merge block counts at its accepting
     /// selected block, and a body entry without acceptance does not count.
     pub fn prepare_on_branch<'a>(
-        &self, native: &dyn crate::api::ConsensusApi, freeze_block: Hash64, state: &crate::palw_state_v2::PalwChainStateV2,
-        roster: crate::palw_tb1::qualification::Tb1Roster<'a>, round_ref: &'a [u8; 64], timing: &ScheduleTimingPlan,
-        dealers: &'a [usize], max_span: u64, max_entries: usize, max_ready: usize,
+        &self,
+        native: &dyn crate::api::ConsensusApi,
+        freeze_block: Hash64,
+        state: &crate::palw_state_v2::PalwChainStateV2,
+        roster: crate::palw_tb1::qualification::Tb1Roster<'a>,
+        round_ref: &'a [u8; 64],
+        timing: &ScheduleTimingPlan,
+        dealers: &'a [usize],
+        max_span: u64,
+        max_entries: usize,
+        max_ready: usize,
     ) -> std::io::Result<SchedulePreparation<'a>> {
         self.prepare_cut(native, freeze_block, state, roster, round_ref, timing, Some(dealers), max_span, max_entries, max_ready)
     }
 
     fn prepare_cut<'a>(
-        &self, native: &dyn crate::api::ConsensusApi, freeze_block: Hash64,
+        &self,
+        native: &dyn crate::api::ConsensusApi,
+        freeze_block: Hash64,
         state: &crate::palw_state_v2::PalwChainStateV2,
-        roster: crate::palw_tb1::qualification::Tb1Roster<'a>, round_ref: &'a [u8; 64],
-        timing: &ScheduleTimingPlan, dealers: Option<&'a [usize]>,
-        max_span: u64, max_entries: usize, max_ready: usize,
+        roster: crate::palw_tb1::qualification::Tb1Roster<'a>,
+        round_ref: &'a [u8; 64],
+        timing: &ScheduleTimingPlan,
+        dealers: Option<&'a [usize]>,
+        max_span: u64,
+        max_entries: usize,
+        max_ready: usize,
     ) -> std::io::Result<SchedulePreparation<'a>> {
-        use crate::palw_tb1::{qualification::{Tb1PreparationCut, Tb1Ready, Tb1Qualification}, ready_carrier};
+        use crate::palw_tb1::{
+            qualification::{Tb1PreparationCut, Tb1Qualification, Tb1Ready},
+            ready_carrier,
+        };
         use std::io::{Error, ErrorKind};
         let invalid = |msg| Error::new(ErrorKind::InvalidData, msg);
         let after = timing.ready_after;
         let deadline = timing.ready_through;
-        if round_ref != &self.round_ref().as_bytes() || roster.root().map_err(|_| invalid("invalid SCHEDULE roster"))? != self.roster.as_bytes()
-            || self.timing_plan != timing.commitment()? || roster.f != 1 || roster.coordinates.len() != 4 {
+        if round_ref != &self.round_ref().as_bytes()
+            || roster.root().map_err(|_| invalid("invalid SCHEDULE roster"))? != self.roster.as_bytes()
+            || self.timing_plan != timing.commitment()?
+            || roster.f != 1
+            || roster.coordinates.len() != 4
+        {
             return Err(invalid("inconsistent SCHEDULE preparation inputs"));
         }
-        let (sealed_at, freeze) = state.pending_schedule_freeze(self.generation, self.round)?
+        let (sealed_at, freeze) = state
+            .pending_schedule_freeze(self.generation, self.round)?
             .ok_or_else(|| invalid("missing pending SCHEDULE reservation at freeze"))?;
-        if state.last_point().map(|point| point.block) != Some(freeze_block) || sealed_at != freeze_block
-            || freeze.tb1_round_ref(self.suite, self.timing_plan) != self.round_ref() {
+        if state.last_point().map(|point| point.block) != Some(freeze_block)
+            || sealed_at != freeze_block
+            || freeze.tb1_round_ref(self.suite, self.timing_plan) != self.round_ref()
+        {
             return Err(invalid("SCHEDULE preparation requires the accepted freeze state on this branch"));
         }
         let mut header = native.get_header(freeze_block).map_err(Error::other)?;
@@ -282,15 +344,25 @@ impl ScheduleRound {
             return Err(invalid("selected prefix does not cover bounded SCHEDULE Ready window"));
         }
         let mut remaining = max_entries;
-        let dealer_ends = crate::palw_tb1::vss_public::schedule_dealer_ends(native, freeze_block, roster, round_ref,
-            [timing.exchange_through, timing.complaints_through, timing.reveals_through, after], max_span, &mut remaining)?;
+        let dealer_ends = crate::palw_tb1::vss_public::schedule_dealer_ends(
+            native,
+            freeze_block,
+            roster,
+            round_ref,
+            [timing.exchange_through, timing.complaints_through, timing.reveals_through, after],
+            max_span,
+            &mut remaining,
+        )?;
         let mut records = Vec::new();
         while header.blue_score > after {
             if header.blue_score <= deadline {
                 visit_schedule_carriers(native, header.hash, &mut remaining, |tx| {
                     if let Some(row) = ready_carrier::decode_ready(&tx.payload, header.blue_score)
-                        && row.round_ref == round_ref {
-                        if records.len() >= max_ready { return Err(invalid("SCHEDULE Ready rows exceed budget")); }
+                        && row.round_ref == round_ref
+                    {
+                        if records.len() >= max_ready {
+                            return Err(invalid("SCHEDULE Ready rows exceed budget"));
+                        }
                         records.push((row.dealer_slot, row.holder_slot, row.position, row.end, row.signature.to_vec()));
                     }
                     Ok(())
@@ -298,32 +370,64 @@ impl ScheduleRound {
             }
             let prev = native.get_selected_parent_hash(header.hash).map_err(Error::other)?;
             let prior = native.get_header(prev).map_err(Error::other)?;
-            if prior.hash != prev || prior.blue_score >= header.blue_score { return Err(invalid("invalid SCHEDULE Ready ancestry")); }
+            if prior.hash != prev || prior.blue_score >= header.blue_score {
+                return Err(invalid("invalid SCHEDULE Ready ancestry"));
+            }
             header = prior;
         }
-        let ready: Vec<_> = records.iter().map(|(dealer, holder, position, end, signature)| Tb1Ready {
-            round_ref, dealer_slot: *dealer, holder_slot: *holder, position: *position, end: *end, signature,
-        }).collect();
-        let cut = Tb1PreparationCut { round_ref, deadline_position: deadline, observed_through, dealer_ends: &dealer_ends, ready: &ready };
-        let qualification = Tb1Qualification::resolve_set(roster, round_ref, timing.resources.as_bytes(), dealers, &cut, max_ready, ready_carrier::READY_MESSAGE_BYTES)
-            .map_err(|_| invalid("invalid selected SCHEDULE qualification"))?;
+        let ready: Vec<_> = records
+            .iter()
+            .map(|(dealer, holder, position, end, signature)| Tb1Ready {
+                round_ref,
+                dealer_slot: *dealer,
+                holder_slot: *holder,
+                position: *position,
+                end: *end,
+                signature,
+            })
+            .collect();
+        let cut =
+            Tb1PreparationCut { round_ref, deadline_position: deadline, observed_through, dealer_ends: &dealer_ends, ready: &ready };
+        let qualification = Tb1Qualification::resolve_set(
+            roster,
+            round_ref,
+            timing.resources.as_bytes(),
+            dealers,
+            &cut,
+            max_ready,
+            ready_carrier::READY_MESSAGE_BYTES,
+        )
+        .map_err(|_| invalid("invalid selected SCHEDULE qualification"))?;
         let needs_approved_plan = state.frozen_exec_inventory(&freeze, freeze_block)?.is_some();
         Ok(SchedulePreparation { freeze, freeze_block, qualification, needs_approved_plan, plan_anchor: None })
     }
-
 }
 
 impl ScheduleFreeze {
     fn tb1_round_ref(&self, suite: Hash64, timing_plan: Hash64) -> Hash64 {
-        ScheduleRound { network: self.network, suite, generation: self.generation, round: self.round,
-            roster: self.roster, timing_plan }.round_ref()
+        ScheduleRound {
+            network: self.network,
+            suite,
+            generation: self.generation,
+            round: self.round,
+            roster: self.roster,
+            timing_plan,
+        }
+        .round_ref()
     }
 
     pub fn tb1_freeze_id(&self, round: Hash64, qualification: &[u8; 64], block: Hash64) -> Hash64 {
         use sha3::{Digest, Sha3_512};
-        Hash64::from_bytes(Sha3_512::new().chain_update(b"MISAKA/TB1/SCHEDULE/freeze/v1")
-            .chain_update(round.as_byte_slice()).chain_update(qualification).chain_update(block.as_byte_slice())
-            .chain_update(borsh::to_vec(self).expect("fixed-width SCHEDULE freeze")).finalize().into())
+        Hash64::from_bytes(
+            Sha3_512::new()
+                .chain_update(b"MISAKA/TB1/SCHEDULE/freeze/v1")
+                .chain_update(round.as_byte_slice())
+                .chain_update(qualification)
+                .chain_update(block.as_byte_slice())
+                .chain_update(borsh::to_vec(self).expect("fixed-width SCHEDULE freeze"))
+                .finalize()
+                .into(),
+        )
     }
 }
 
@@ -351,16 +455,16 @@ pub const SCHEDULE_FREEZE_TAG: &[u8; 8] = b"TB1SFS01";
 type FreezeKeys = [libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey; 4];
 
 fn valid_schedule_vote(keys: &FreezeKeys, freeze: Hash64, seat: usize, vote: &[u8]) -> bool {
-    vote.len() == crate::palw_tb1::short_freeze::VOTE_BYTES && usize::from(vote[0]) == seat
-        && keys.get(seat).is_some_and(|key| crate::palw_tb1::signatures::verify(
-            key, &vote[1..], freeze.as_byte_slice(), SCHEDULE_FREEZE_DOMAIN))
+    vote.len() == crate::palw_tb1::short_freeze::VOTE_BYTES
+        && usize::from(vote[0]) == seat
+        && keys
+            .get(seat)
+            .is_some_and(|key| crate::palw_tb1::signatures::verify(key, &vote[1..], freeze.as_byte_slice(), SCHEDULE_FREEZE_DOMAIN))
 }
 
 /// Combine votes received for this prepared roster. Invalid peer input does
 /// not prevent three other seats from completing the same statement.
-pub fn schedule_freeze_packet(
-    keys: &FreezeKeys, freeze: Hash64, votes: [Option<&[u8]>; 4],
-) -> Option<Vec<u8>> {
+pub fn schedule_freeze_packet(keys: &FreezeKeys, freeze: Hash64, votes: [Option<&[u8]>; 4]) -> Option<Vec<u8>> {
     let mut packet = SCHEDULE_FREEZE_TAG.to_vec();
     packet.extend_from_slice(freeze.as_byte_slice());
     let mut valid = 0;
@@ -368,7 +472,9 @@ pub fn schedule_freeze_packet(
         if let Some(vote) = vote.filter(|v| valid_schedule_vote(keys, freeze, seat, v)) {
             packet.extend_from_slice(vote);
             valid += 1;
-            if valid == 3 { return Some(packet); }
+            if valid == 3 {
+                return Some(packet);
+            }
         }
     }
     None
@@ -377,9 +483,11 @@ pub fn schedule_freeze_packet(
 fn verify_schedule_freeze_packet(keys: &FreezeKeys, freeze: Hash64, packet: &[u8]) -> std::io::Result<()> {
     use crate::palw_tb1::short_freeze::VOTE_BYTES;
     let invalid = || std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid SCHEDULE freeze quorum");
-    let votes = packet.strip_prefix(SCHEDULE_FREEZE_TAG.as_slice())
+    let votes = packet
+        .strip_prefix(SCHEDULE_FREEZE_TAG.as_slice())
         .and_then(|bytes| bytes.strip_prefix(freeze.as_byte_slice()))
-        .filter(|bytes| bytes.len() == 3 * VOTE_BYTES).ok_or_else(invalid)?;
+        .filter(|bytes| bytes.len() == 3 * VOTE_BYTES)
+        .ok_or_else(invalid)?;
     let mut previous = None;
     for vote in votes.chunks_exact(VOTE_BYTES) {
         let seat = usize::from(vote[0]);
@@ -393,22 +501,32 @@ fn verify_schedule_freeze_packet(keys: &FreezeKeys, freeze: Hash64, packet: &[u8
 
 impl ScheduleRound {
     pub fn freeze_vote_id(
-        &self, native: &dyn crate::api::ConsensusApi, tip: Hash64, state: &crate::palw_state_v2::PalwChainStateV2,
-        freeze: &ScheduleFreeze, block: Hash64, timing: &ScheduleTimingPlan,
+        &self,
+        native: &dyn crate::api::ConsensusApi,
+        tip: Hash64,
+        state: &crate::palw_state_v2::PalwChainStateV2,
+        freeze: &ScheduleFreeze,
+        block: Hash64,
+        timing: &ScheduleTimingPlan,
         prepared: &SchedulePreparation<'_>,
     ) -> std::io::Result<Hash64> {
         use std::io::{Error, ErrorKind};
         let prepared = prepared.at_freeze(freeze, block)?;
         let round = self.round_ref();
-        if timing.commitment()? != self.timing_plan || freeze.tb1_round_ref(self.suite, self.timing_plan) != round
+        if timing.commitment()? != self.timing_plan
+            || freeze.tb1_round_ref(self.suite, self.timing_plan) != round
             || prepared.round_ref() != round.as_byte_slice()
-            || prepared.roster_root().map_err(|_| Error::new(ErrorKind::InvalidData, "invalid SCHEDULE signing roster"))? != self.roster.as_bytes()
+            || prepared.roster_root().map_err(|_| Error::new(ErrorKind::InvalidData, "invalid SCHEDULE signing roster"))?
+                != self.roster.as_bytes()
             || state.last_point().is_none_or(|point| point.block != tip)
-            || !state.has_pending_schedule_freeze(freeze, block) {
+            || !state.has_pending_schedule_freeze(freeze, block)
+        {
             return Err(Error::new(ErrorKind::InvalidData, "SCHEDULE vote differs from selected freeze or preparation"));
         }
         let header = native.get_header(tip).map_err(Error::other)?;
-        if !timing.has_freeze_vote_room(header.blue_score) || native.get_header(block).map_err(Error::other)?.blue_score < timing.ready_through {
+        if !timing.has_freeze_vote_room(header.blue_score)
+            || native.get_header(block).map_err(Error::other)?.blue_score < timing.ready_through
+        {
             return Err(Error::new(ErrorKind::InvalidData, "SCHEDULE freeze approval outside preparation window"));
         }
         crate::palw_tb1::short_freeze::check_selected_depth(native, block, tip)?;
@@ -430,7 +548,8 @@ fn verified_schedule_body(native: &dyn crate::api::ConsensusApi, carrier: Hash64
     let body = match native.get_block(carrier) {
         Err(crate::errors::consensus::ConsensusError::BlockNotFound(_)) => native.palw_qf1_source_body(carrier),
         result => result,
-    }.map_err(Error::other)?;
+    }
+    .map_err(Error::other)?;
     crate::palw_tb1::verify_accepted_body(&body, carrier).map_err(|err| match err {
         NativeDecodeErrorV1::Decode(()) => Error::new(ErrorKind::InvalidData, "SCHEDULE block body commitment mismatch"),
         NativeDecodeErrorV1::Resource(reason) => Error::other(reason.to_string()),
@@ -441,7 +560,9 @@ fn verified_schedule_body(native: &dyn crate::api::ConsensusApi, carrier: Hash64
 /// Recover an authenticated prefix of the selected parent body. The only
 /// provable prefixes here are its coinbase alone and its complete body.
 fn retained_schedule_acceptance(
-    native: &dyn crate::api::ConsensusApi, accepting: Hash64, max_entries: usize,
+    native: &dyn crate::api::ConsensusApi,
+    accepting: Hash64,
+    max_entries: usize,
 ) -> std::io::Result<(crate::block::Block, usize)> {
     use std::io::{Error, ErrorKind};
     if max_entries == 0 {
@@ -453,7 +574,10 @@ fn retained_schedule_acceptance(
         return Err(Error::new(ErrorKind::InvalidData, "SCHEDULE accepting header or selected parent differs"));
     }
     let body = verified_schedule_body(native, parent)?;
-    let coinbase = body.transactions.first().filter(|tx| tx.is_coinbase() && tx.id_is_current())
+    let coinbase = body
+        .transactions
+        .first()
+        .filter(|tx| tx.is_coinbase() && tx.id_is_current())
         .ok_or_else(|| Error::new(ErrorKind::InvalidData, "missing selected parent coinbase"))?;
     let parent_root = body.header.accepted_id_merkle_root;
     if crate::merkle::chained_accepted_id_root(parent_root, vec![coinbase.id()]) == header.accepted_id_merkle_root {
@@ -469,12 +593,13 @@ fn retained_schedule_acceptance(
     if count > max_entries {
         return Err(Error::new(ErrorKind::InvalidData, "SCHEDULE acceptance scan exceeds budget"));
     }
-    let bytes = count.checked_next_power_of_two()
+    let bytes = count
+        .checked_next_power_of_two()
         .and_then(|n| n.checked_mul(2 * size_of::<Option<Hash64>>()))
         .and_then(|nodes| nodes.checked_add(count.checked_mul(size_of::<Hash64>())?))
         .ok_or_else(|| Error::new(ErrorKind::InvalidData, "SCHEDULE acceptance tree exceeds address space"))?;
-    let _lease = crate::palw_native_resource_v1::reserve_native_requests_v1(bytes as u64)
-        .map_err(|reason| Error::other(reason.to_string()))?;
+    let _lease =
+        crate::palw_native_resource_v1::reserve_native_requests_v1(bytes as u64).map_err(|reason| Error::other(reason.to_string()))?;
     if !body.transactions.iter().all(|tx| tx.id_is_current()) {
         return Err(Error::new(ErrorKind::InvalidData, "SCHEDULE parent contains a stale transaction ID"));
     }
@@ -491,38 +616,49 @@ pub(crate) struct SchedulePayload<'a> {
 }
 
 impl SchedulePayload<'_> {
-    pub(crate) fn id(&self) -> Hash64 { self.id }
+    pub(crate) fn id(&self) -> Hash64 {
+        self.id
+    }
 }
 
 /// Visit funded lifecycle records in native acceptance order at this selected block.
 pub(crate) fn visit_schedule_carriers(
-    native: &dyn crate::api::ConsensusApi, accepting: Hash64, remaining: &mut usize,
+    native: &dyn crate::api::ConsensusApi,
+    accepting: Hash64,
+    remaining: &mut usize,
     mut visit: impl FnMut(SchedulePayload<'_>) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
     visit_schedule_carriers_at(native, accepting, remaining, |_, tx| visit(tx))
 }
 
 fn visit_schedule_plan_carriers_at(
-    native: &dyn crate::api::ConsensusApi, anchor: Hash64, remaining: &mut usize,
+    native: &dyn crate::api::ConsensusApi,
+    anchor: Hash64,
+    remaining: &mut usize,
     mut visit: impl FnMut(Hash64, SchedulePayload<'_>) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
     if let Some(history) = native.palw_schedule_plan_acceptance(anchor)? {
         let count = usize::try_from(history.entries).map_err(std::io::Error::other)?;
         *remaining = remaining.checked_sub(count).ok_or_else(|| std::io::Error::other("SCHEDULE anchor exceeds scan budget"))?;
-        for (source, _, id, bytes) in &history.rows { visit(*source, SchedulePayload { id: *id, payload: bytes })?; }
+        for (source, _, id, bytes) in &history.rows {
+            visit(*source, SchedulePayload { id: *id, payload: bytes })?;
+        }
         return Ok(());
     }
     visit_schedule_carriers_at(native, anchor, remaining, visit)
 }
 
 fn visit_schedule_carriers_at(
-    native: &dyn crate::api::ConsensusApi, accepting: Hash64, remaining: &mut usize,
+    native: &dyn crate::api::ConsensusApi,
+    accepting: Hash64,
+    remaining: &mut usize,
     mut visit: impl FnMut(Hash64, SchedulePayload<'_>) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
     use std::io::{Error, ErrorKind};
     if let Some(history) = native.palw_schedule_acceptance(accepting)? {
         let count = usize::try_from(history.entries).map_err(Error::other)?;
-        *remaining = remaining.checked_sub(count)
+        *remaining = remaining
+            .checked_sub(count)
             .ok_or_else(|| Error::new(ErrorKind::InvalidData, "SCHEDULE acceptance scan exceeds budget"))?;
         for (carrier, _, id, payload) in &history.rows {
             visit(*carrier, SchedulePayload { id: *id, payload })?;
@@ -543,7 +679,8 @@ fn visit_schedule_carriers_at(
         result => result.map_err(Error::other)?,
     };
     for group in acceptance.iter().filter(|group| !group.accepted_transactions.is_empty()) {
-        *remaining = remaining.checked_sub(group.accepted_transactions.len())
+        *remaining = remaining
+            .checked_sub(group.accepted_transactions.len())
             .ok_or_else(|| Error::new(ErrorKind::InvalidData, "SCHEDULE acceptance scan exceeds budget"))?;
         // The native acceptance writer records index zero for the selected parent's
         // validated coinbase. A coinbase-only group cannot contain a funded lifecycle
@@ -553,7 +690,9 @@ fn visit_schedule_carriers_at(
         }
         let body = verified_schedule_body(native, group.block_hash)?;
         for entry in &group.accepted_transactions {
-            let tx = body.transactions.get(entry.index_within_block as usize)
+            let tx = body
+                .transactions
+                .get(entry.index_within_block as usize)
                 .filter(|tx| tx.id() == entry.transaction_id)
                 .ok_or_else(|| Error::new(ErrorKind::InvalidData, "SCHEDULE acceptance differs from body"))?;
             if tx.subnetwork_id == crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE && !tx.inputs.is_empty() {
@@ -567,31 +706,45 @@ fn visit_schedule_carriers_at(
 /// Resolve the funded lifecycle transaction from native acceptance, then
 /// verify the full body before reading the signed payload at that index.
 fn accepted_publication(
-    native: &dyn crate::api::ConsensusApi, carrier: Hash64, accepting: Hash64, transaction: Hash64,
+    native: &dyn crate::api::ConsensusApi,
+    carrier: Hash64,
+    accepting: Hash64,
+    transaction: Hash64,
 ) -> std::io::Result<(u32, Vec<u8>)> {
     use std::io::{Error, ErrorKind};
     let invalid = |message| Error::new(ErrorKind::InvalidData, message);
     if let Some(history) = native.palw_schedule_acceptance(accepting)? {
         let mut rows = history.rows.into_iter().filter(|(block, _, id, _)| *block == carrier && *id == transaction);
         let (_, index, _, payload) = rows.next().ok_or_else(|| invalid("missing retained SCHEDULE publication"))?;
-        if rows.next().is_some() { return Err(invalid("ambiguous retained SCHEDULE publication")); }
+        if rows.next().is_some() {
+            return Err(invalid("ambiguous retained SCHEDULE publication"));
+        }
         return Ok((index, payload));
     }
     let (body, index) = match native.get_block_acceptance_data(accepting) {
         Ok(acceptance) => {
-            let mut entries = acceptance.iter().filter(|group| group.block_hash == carrier)
-                .flat_map(|group| &group.accepted_transactions).filter(|entry| entry.transaction_id == transaction);
+            let mut entries = acceptance
+                .iter()
+                .filter(|group| group.block_hash == carrier)
+                .flat_map(|group| &group.accepted_transactions)
+                .filter(|entry| entry.transaction_id == transaction);
             let index = entries.next().ok_or_else(|| invalid("missing accepted SCHEDULE publication"))?.index_within_block as usize;
-            if entries.next().is_some() { return Err(invalid("ambiguous SCHEDULE publication")); }
+            if entries.next().is_some() {
+                return Err(invalid("ambiguous SCHEDULE publication"));
+            }
             (verified_schedule_body(native, carrier)?, index)
         }
         Err(crate::errors::consensus::ConsensusError::MissingData(hash)) if hash == accepting => {
             // A single publication lookup covers at most this one native block.
             let (body, count) = retained_schedule_acceptance(native, accepting, usize::MAX)?;
-            if body.hash() != carrier { return Err(invalid("SCHEDULE publication carrier differs from selected parent")); }
+            if body.hash() != carrier {
+                return Err(invalid("SCHEDULE publication carrier differs from selected parent"));
+            }
             let mut positions = body.transactions.iter().take(count).enumerate().filter(|(_, tx)| tx.id() == transaction);
             let (index, _) = positions.next().ok_or_else(|| invalid("missing accepted SCHEDULE publication"))?;
-            if positions.next().is_some() { return Err(invalid("ambiguous SCHEDULE publication")); }
+            if positions.next().is_some() {
+                return Err(invalid("ambiguous SCHEDULE publication"));
+            }
             (body, index)
         }
         Err(error) => return Err(Error::other(error)),
@@ -605,13 +758,19 @@ fn accepted_publication(
 
 impl ScheduleStability {
     fn verified_id(
-        &self, native: &dyn crate::api::ConsensusApi, freeze: &ScheduleFreeze, block: Hash64,
-        round: Hash64, prepared: &SchedulePreparation<'_>,
+        &self,
+        native: &dyn crate::api::ConsensusApi,
+        freeze: &ScheduleFreeze,
+        block: Hash64,
+        round: Hash64,
+        prepared: &SchedulePreparation<'_>,
     ) -> std::io::Result<Hash64> {
         use std::io::{Error, ErrorKind};
         let prepared = prepared.at_freeze(freeze, block)?;
         if prepared.round_ref() != round.as_byte_slice()
-            || prepared.roster_root().map_err(|_| Error::new(ErrorKind::InvalidData, "invalid SCHEDULE roster"))? != freeze.roster.as_bytes() {
+            || prepared.roster_root().map_err(|_| Error::new(ErrorKind::InvalidData, "invalid SCHEDULE roster"))?
+                != freeze.roster.as_bytes()
+        {
             return Err(Error::new(ErrorKind::InvalidData, "SCHEDULE qualification differs from freeze"));
         }
         let id = freeze.tb1_freeze_id(round, &prepared.root(), block);
@@ -621,25 +780,39 @@ impl ScheduleStability {
 
     /// Custody-side gate, checked before any share packet can leave its holder.
     pub fn release_id(
-        &self, native: &dyn crate::api::ConsensusApi, tip: Hash64, state: &crate::palw_state_v2::PalwChainStateV2,
-        freeze: &ScheduleFreeze, block: Hash64, suite: Hash64, timing: &ScheduleTimingPlan,
+        &self,
+        native: &dyn crate::api::ConsensusApi,
+        tip: Hash64,
+        state: &crate::palw_state_v2::PalwChainStateV2,
+        freeze: &ScheduleFreeze,
+        block: Hash64,
+        suite: Hash64,
+        timing: &ScheduleTimingPlan,
         prepared: &SchedulePreparation<'_>,
     ) -> std::io::Result<Hash64> {
         use std::io::{Error, ErrorKind};
         let round = freeze.tb1_round_ref(suite, timing.commitment()?);
         let blue = native.get_header(tip).map_err(Error::other)?.blue_score;
-        if state.last_point().is_none_or(|p| p.block != tip) || !state.has_pending_schedule_freeze(freeze, block)
+        if state.last_point().is_none_or(|p| p.block != tip)
+            || !state.has_pending_schedule_freeze(freeze, block)
             || !native.is_chain_ancestor_of(self.accepted_in, tip).map_err(Error::other)?
-            || !timing.permits_freeze(native.get_header(block).map_err(Error::other)?.blue_score,
-                native.get_header(self.accepted_in).map_err(Error::other)?.blue_score)
-            || blue < timing.release_from || timing.deadline_exclusive.saturating_sub(blue) < 4 {
+            || !timing.permits_freeze(
+                native.get_header(block).map_err(Error::other)?.blue_score,
+                native.get_header(self.accepted_in).map_err(Error::other)?.blue_score,
+            )
+            || blue < timing.release_from
+            || timing.deadline_exclusive.saturating_sub(blue) < 4
+        {
             return Err(Error::new(ErrorKind::InvalidData, "SCHEDULE share release outside certified selected window"));
         }
         self.verified_id(native, freeze, block, round, prepared)
     }
 
     fn verify(
-        &self, native: &dyn crate::api::ConsensusApi, freeze_block: Hash64, freeze_id: Hash64,
+        &self,
+        native: &dyn crate::api::ConsensusApi,
+        freeze_block: Hash64,
+        freeze_id: Hash64,
         roster: crate::palw_tb1::qualification::Tb1Roster<'_>,
     ) -> std::io::Result<()> {
         use crate::palw_tb1::short_freeze;
@@ -688,8 +861,12 @@ impl ScheduleBatch<'_> {
     /// Build the marker against the selected parent of a candidate template.
     /// The producer cannot obtain an authenticated ScheduleSeed from this API.
     pub fn template_marker(
-        &self, native: &dyn crate::api::ConsensusApi, template_parent: Hash64, candidate_blue: u64,
-        prepared: &SchedulePreparation<'_>, limits: crate::palw_tb1::publication::PublicationLimits,
+        &self,
+        native: &dyn crate::api::ConsensusApi,
+        template_parent: Hash64,
+        candidate_blue: u64,
+        prepared: &SchedulePreparation<'_>,
+        limits: crate::palw_tb1::publication::PublicationLimits,
     ) -> std::io::Result<ScheduleTemplateMarker> {
         let (marker, _) = self.reconstruct(native, template_parent, candidate_blue, prepared, limits)?;
         Ok(ScheduleTemplateMarker { parent: template_parent, blue_score: candidate_blue, marker })
@@ -697,8 +874,13 @@ impl ScheduleBatch<'_> {
 
     /// Authenticate the certificate at signing and again on the accepting branch.
     pub fn published_seed(
-        &self, native: &dyn crate::api::ConsensusApi, parent: Hash64, signed_anchor: Hash64, certificate_block: Hash64,
-        prepared: &SchedulePreparation<'_>, limits: crate::palw_tb1::publication::PublicationLimits,
+        &self,
+        native: &dyn crate::api::ConsensusApi,
+        parent: Hash64,
+        signed_anchor: Hash64,
+        certificate_block: Hash64,
+        prepared: &SchedulePreparation<'_>,
+        limits: crate::palw_tb1::publication::PublicationLimits,
     ) -> std::io::Result<ScheduleSeed> {
         use std::io::{Error, ErrorKind};
         if certificate_block != parent && !native.is_chain_ancestor_of(certificate_block, parent).map_err(Error::other)? {
@@ -707,8 +889,10 @@ impl ScheduleBatch<'_> {
         if signed_anchor != parent && !native.is_chain_ancestor_of(signed_anchor, parent).map_err(Error::other)? {
             return Err(Error::new(ErrorKind::InvalidData, "SCHEDULE signed anchor outside accepting prefix"));
         }
-        if signed_anchor != parent && signed_anchor != certificate_block
-            && !native.is_chain_ancestor_of(certificate_block, signed_anchor).map_err(Error::other)? {
+        if signed_anchor != parent
+            && signed_anchor != certificate_block
+            && !native.is_chain_ancestor_of(certificate_block, signed_anchor).map_err(Error::other)?
+        {
             return Err(Error::new(ErrorKind::InvalidData, "SCHEDULE certificate outside signed anchor prefix"));
         }
         let blue = native.get_header(certificate_block).map_err(Error::other)?.blue_score;
@@ -717,20 +901,28 @@ impl ScheduleBatch<'_> {
         if !native.palw_coinbase_commits_to(self.freeze.network.as_bytes(), certificate_block, &marker).map_err(Error::other)? {
             return Err(Error::new(ErrorKind::InvalidData, "SCHEDULE certificate commitment missing"));
         }
-        Ok(ScheduleSeed { reconstructed: seed, selected_parent: parent, signed_anchor, certificate_block, certificate_id: Hash64::from_bytes(marker) })
+        Ok(ScheduleSeed {
+            reconstructed: seed,
+            selected_parent: parent,
+            signed_anchor,
+            certificate_block,
+            certificate_id: Hash64::from_bytes(marker),
+        })
     }
 
     fn reconstruct(
-        &self, native: &dyn crate::api::ConsensusApi, template_parent: Hash64, certificate_at: u64,
-        prepared: &SchedulePreparation<'_>, limits: crate::palw_tb1::publication::PublicationLimits,
+        &self,
+        native: &dyn crate::api::ConsensusApi,
+        template_parent: Hash64,
+        certificate_at: u64,
+        prepared: &SchedulePreparation<'_>,
+        limits: crate::palw_tb1::publication::PublicationLimits,
     ) -> std::io::Result<([u8; 64], ReconstructedSeed)> {
         let Self { freeze, freeze_block, stability, suite, timing, carrier, batch_tx, accepting } = *self;
         let stable_block = stability.accepted_in;
         let timing_plan = timing.commitment()?;
         let ScheduleTimingPlan { release_from, deadline_exclusive, .. } = timing;
-        use crate::palw_tb1::{
-            releases::{Tb1ReleaseContext, Tb1ReleaseCut},
-        };
+        use crate::palw_tb1::releases::{Tb1ReleaseContext, Tb1ReleaseCut};
         use std::io::{Error, ErrorKind};
         let invalid = |msg| Error::new(ErrorKind::InvalidData, msg);
         let path = [freeze_block, stable_block, carrier, accepting];
@@ -753,8 +945,7 @@ impl ScheduleBatch<'_> {
         }
         let (_, payload) = accepted_publication(native, carrier, accepting, batch_tx)?;
         let carrier_parent = native.get_selected_parent_hash(carrier).map_err(Error::other)?;
-        if score(carrier_parent)? < release_from
-            || !(release_from..deadline_exclusive).contains(&score(carrier)?) {
+        if score(carrier_parent)? < release_from || !(release_from..deadline_exclusive).contains(&score(carrier)?) {
             return Err(invalid("invalid SCHEDULE release carrier or publication window"));
         }
         let round = freeze.tb1_round_ref(suite, timing_plan);
@@ -763,8 +954,7 @@ impl ScheduleBatch<'_> {
         let qualification = prepared.root();
         let round_bytes = round.as_bytes();
         let context = Tb1ReleaseContext { round_ref: &round_bytes, qual_root: qualification, freeze_id: freeze_id.as_bytes() };
-        let cut = Tb1ReleaseCut { context, closed_at, stable_at,
-            release_from, deadline_exclusive, certificate_at };
+        let cut = Tb1ReleaseCut { context, closed_at, stable_at, release_from, deadline_exclusive, certificate_at };
         let accepted_position = score(accepting)?;
         let (marker, bytes) = reconstruct_release(&cut, prepared, &payload, batch_tx, accepted_position, limits)?;
         Ok((marker, ReconstructedSeed { bytes, round, qualification, freeze_id }))
@@ -772,17 +962,29 @@ impl ScheduleBatch<'_> {
 }
 
 fn reconstruct_release(
-    cut: &crate::palw_tb1::releases::Tb1ReleaseCut<'_>, prepared: &crate::palw_tb1::qualification::Tb1Qualification<'_>,
-    payload: &[u8], batch_tx: Hash64, accepted_position: u64, limits: crate::palw_tb1::publication::PublicationLimits,
-) -> std::io::Result<([u8; 64], [u8;32])> {
-    use crate::palw_tb1::{publication::certificate_commitment, release_batch_carrier::decode_release_batch, releases::{Tb1ReleaseSet, Tb1SignedRelease}};
+    cut: &crate::palw_tb1::releases::Tb1ReleaseCut<'_>,
+    prepared: &crate::palw_tb1::qualification::Tb1Qualification<'_>,
+    payload: &[u8],
+    batch_tx: Hash64,
+    accepted_position: u64,
+    limits: crate::palw_tb1::publication::PublicationLimits,
+) -> std::io::Result<([u8; 64], [u8; 32])> {
+    use crate::palw_tb1::{
+        publication::certificate_commitment,
+        release_batch_carrier::decode_release_batch,
+        releases::{Tb1ReleaseSet, Tb1SignedRelease},
+    };
     let invalid = |msg| std::io::Error::new(std::io::ErrorKind::InvalidData, msg);
     let records = decode_release_batch(payload, limits.records, limits.message_bytes)
         .map_err(|_| invalid("invalid SCHEDULE release batch encoding"))?;
-    let releases = records.iter().enumerate().map(|(i, retained)| {
-        let signed = retained.view();
-        (i, Tb1SignedRelease { row: signed.row, accepted_position, signature: signed.signature.as_slice() })
-    }).collect();
+    let releases = records
+        .iter()
+        .enumerate()
+        .map(|(i, retained)| {
+            let signed = retained.view();
+            (i, Tb1SignedRelease { row: signed.row, accepted_position, signature: signed.signature.as_slice() })
+        })
+        .collect();
     let set = Tb1ReleaseSet::new(cut, prepared, &releases, limits.records, limits.message_bytes)
         .map_err(|_| invalid("invalid SCHEDULE release cut"))?;
     let certificate = set.assemble(limits.matrix_cells).map_err(|_| invalid("incomplete SCHEDULE release quorum"))?;
@@ -801,18 +1003,48 @@ impl ScheduleSeed {
         self.certificate_id
     }
 
-    pub fn for_publication(&self, selected_parent: Hash64, signed_anchor: Hash64, freeze: &ScheduleFreeze, block: Hash64, certificate_block: Hash64, certificate_id: Hash64) -> Option<&[u8; 32]> {
+    pub fn for_publication(
+        &self,
+        selected_parent: Hash64,
+        signed_anchor: Hash64,
+        freeze: &ScheduleFreeze,
+        block: Hash64,
+        certificate_block: Hash64,
+        certificate_id: Hash64,
+    ) -> Option<&[u8; 32]> {
         let seed = &self.reconstructed;
-        (self.selected_parent == selected_parent && self.signed_anchor == signed_anchor
-            && self.certificate_block == certificate_block && self.certificate_id == certificate_id
-            && seed.freeze_id == freeze.tb1_freeze_id(seed.round, &seed.qualification, block)).then_some(&seed.bytes)
+        (self.selected_parent == selected_parent
+            && self.signed_anchor == signed_anchor
+            && self.certificate_block == certificate_block
+            && self.certificate_id == certificate_id
+            && seed.freeze_id == freeze.tb1_freeze_id(seed.round, &seed.qualification, block))
+        .then_some(&seed.bytes)
     }
 
     #[cfg(test)]
-    pub(crate) fn fixture(selected_parent: Hash64, signed_anchor: Hash64, freeze: &ScheduleFreeze, block: Hash64, certificate_block: Hash64, certificate_id: Hash64, bytes: [u8; 32]) -> Self {
+    pub(crate) fn fixture(
+        selected_parent: Hash64,
+        signed_anchor: Hash64,
+        freeze: &ScheduleFreeze,
+        block: Hash64,
+        certificate_block: Hash64,
+        certificate_id: Hash64,
+        bytes: [u8; 32],
+    ) -> Self {
         let round = freeze.tb1_round_ref(Hash64::default(), Hash64::default());
         let qualification = [0; 64];
-        Self { reconstructed: ReconstructedSeed { bytes, round, qualification, freeze_id: freeze.tb1_freeze_id(round, &qualification, block) }, selected_parent, signed_anchor, certificate_block, certificate_id }
+        Self {
+            reconstructed: ReconstructedSeed {
+                bytes,
+                round,
+                qualification,
+                freeze_id: freeze.tb1_freeze_id(round, &qualification, block),
+            },
+            selected_parent,
+            signed_anchor,
+            certificate_block,
+            certificate_id,
+        }
     }
 }
 
@@ -830,8 +1062,13 @@ pub struct ScheduledSpend {
     pub purpose: ExecPurpose,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, borsh::BorshSerialize, borsh::BorshDeserialize)]
-pub enum ExecPurpose { Transactions, Slice }
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, borsh::BorshSerialize, borsh::BorshDeserialize,
+)]
+pub enum ExecPurpose {
+    Transactions,
+    Slice,
+}
 
 /// Slots read from the authenticated freeze and publication carriers on the selected branch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -862,12 +1099,20 @@ pub trait ScheduleAuthority {
     /// Authenticate the publication and derive the sole TX permit (if any) from
     /// its frozen allocation at the producer's signed template anchor.
     fn verify_assignment(
-        &self, parent: Hash64, anchor: Hash64, round: u64, certificate_block: Hash64,
-        publication: &Self::Publication, policy: &SchedulePolicy,
+        &self,
+        parent: Hash64,
+        anchor: Hash64,
+        round: u64,
+        certificate_block: Hash64,
+        publication: &Self::Publication,
+        policy: &SchedulePolicy,
     ) -> Result<Option<crate::palw_state_v2::exec_carrier::PlannedPermit>, Self::Error>;
     fn verify_spend(
-        &self, selected_parent: Hash64, certificate_block: Hash64,
-        publication: &Self::Publication, spend: &ScheduledSpend,
+        &self,
+        selected_parent: Hash64,
+        certificate_block: Hash64,
+        publication: &Self::Publication,
+        spend: &ScheduledSpend,
     ) -> Result<VerifiedScheduleSpend, Self::Error>;
 }
 
@@ -900,7 +1145,9 @@ mod tests {
         use crate::{api::ConsensusApi, block::Block, config::genesis::PALW_T12_GENESIS, errors::consensus::ConsensusResult};
         struct History(Block);
         impl ConsensusApi for History {
-            fn get_block(&self, _: Hash64) -> ConsensusResult<Block> { Ok(self.0.clone()) }
+            fn get_block(&self, _: Hash64) -> ConsensusResult<Block> {
+                Ok(self.0.clone())
+            }
         }
         let block = Block::from(&PALW_T12_GENESIS);
         let hash = block.hash();
@@ -913,13 +1160,21 @@ mod tests {
 
     #[test]
     fn pruned_schedule_body_requires_an_authenticated_retained_copy() {
-        use crate::{api::ConsensusApi, block::Block, config::genesis::PALW_T12_GENESIS,
-            errors::consensus::{ConsensusError, ConsensusResult}};
+        use crate::{
+            api::ConsensusApi,
+            block::Block,
+            config::genesis::PALW_T12_GENESIS,
+            errors::consensus::{ConsensusError, ConsensusResult},
+        };
 
         struct Pruned(Block);
         impl ConsensusApi for Pruned {
-            fn get_block(&self, hash: Hash64) -> ConsensusResult<Block> { Err(ConsensusError::BlockNotFound(hash)) }
-            fn palw_qf1_source_body(&self, _: Hash64) -> ConsensusResult<Block> { Ok(self.0.clone()) }
+            fn get_block(&self, hash: Hash64) -> ConsensusResult<Block> {
+                Err(ConsensusError::BlockNotFound(hash))
+            }
+            fn palw_qf1_source_body(&self, _: Hash64) -> ConsensusResult<Block> {
+                Ok(self.0.clone())
+            }
         }
         let block = Block::from(&PALW_T12_GENESIS);
         let hash = block.hash();
@@ -931,12 +1186,19 @@ mod tests {
 
     #[test]
     fn schedule_phase_scans_share_the_entry_budget_and_verify_acceptance_before_filtering() {
-        use crate::{acceptance_data::{AcceptanceData, AcceptedTxEntry, MergesetBlockAcceptanceData},
-            api::ConsensusApi, block::Block, config::genesis::PALW_T12_GENESIS, errors::consensus::ConsensusResult};
+        use crate::{
+            acceptance_data::{AcceptanceData, AcceptedTxEntry, MergesetBlockAcceptanceData},
+            api::ConsensusApi,
+            block::Block,
+            config::genesis::PALW_T12_GENESIS,
+            errors::consensus::ConsensusResult,
+        };
         use std::sync::Arc;
         struct History(Block, AcceptanceData);
         impl ConsensusApi for History {
-            fn get_block(&self, _: Hash64) -> ConsensusResult<Block> { Ok(self.0.clone()) }
+            fn get_block(&self, _: Hash64) -> ConsensusResult<Block> {
+                Ok(self.0.clone())
+            }
             fn get_block_acceptance_data(&self, _: Hash64) -> ConsensusResult<Arc<AcceptanceData>> {
                 Ok(Arc::new(self.1.clone()))
             }
@@ -946,7 +1208,8 @@ mod tests {
         let entry = AcceptedTxEntry { transaction_id: block.transactions[0].id(), index_within_block: 0 };
         let mut history = History(block, vec![MergesetBlockAcceptanceData { block_hash: hash, accepted_transactions: vec![entry] }]);
         let mut remaining = 1;
-        visit_schedule_carriers(&history, hash, &mut remaining, |_| unreachable!("coinbase must never supply a SCHEDULE record")).unwrap();
+        visit_schedule_carriers(&history, hash, &mut remaining, |_| unreachable!("coinbase must never supply a SCHEDULE record"))
+            .unwrap();
         assert_eq!(remaining, 0);
         assert!(visit_schedule_carriers(&history, hash, &mut remaining, |_| Ok(())).is_err());
         history.1[0].accepted_transactions[0].index_within_block = u32::MAX;
@@ -956,17 +1219,32 @@ mod tests {
 
     #[test]
     fn pruned_schedule_acceptance_requires_the_committed_set_and_unambiguous_order() {
-        use crate::{acceptance_data::AcceptanceData, api::ConsensusApi, block::Block, config::genesis::PALW_T12_GENESIS,
-            errors::consensus::{ConsensusError, ConsensusResult}, header::Header};
+        use crate::{
+            acceptance_data::AcceptanceData,
+            api::ConsensusApi,
+            block::Block,
+            config::genesis::PALW_T12_GENESIS,
+            errors::consensus::{ConsensusError, ConsensusResult},
+            header::Header,
+        };
         use std::sync::Arc;
-        struct Pruned { parent: Block, accepting: Header }
+        struct Pruned {
+            parent: Block,
+            accepting: Header,
+        }
         impl ConsensusApi for Pruned {
             fn get_block_acceptance_data(&self, hash: Hash64) -> ConsensusResult<Arc<AcceptanceData>> {
                 Err(ConsensusError::MissingData(hash))
             }
-            fn get_header(&self, _: Hash64) -> ConsensusResult<Arc<Header>> { Ok(Arc::new(self.accepting.clone())) }
-            fn get_selected_parent_hash(&self, _: Hash64) -> ConsensusResult<Hash64> { Ok(self.parent.hash()) }
-            fn get_block(&self, _: Hash64) -> ConsensusResult<Block> { Ok(self.parent.clone()) }
+            fn get_header(&self, _: Hash64) -> ConsensusResult<Arc<Header>> {
+                Ok(Arc::new(self.accepting.clone()))
+            }
+            fn get_selected_parent_hash(&self, _: Hash64) -> ConsensusResult<Hash64> {
+                Ok(self.parent.hash())
+            }
+            fn get_block(&self, _: Hash64) -> ConsensusResult<Block> {
+                Ok(self.parent.clone())
+            }
         }
         let parent = Block::from(&PALW_T12_GENESIS);
         let mut accepting = (*parent.header).clone();
@@ -983,8 +1261,10 @@ mod tests {
         history.accepting.accepted_id_merkle_root = crate::merkle::chained_accepted_id_root(root, vec![coinbase, Hash64::default()]);
         history.accepting.finalize();
         remaining = 2;
-        assert_eq!(visit_schedule_carriers(&history, history.accepting.hash, &mut remaining, |_| unreachable!())
-            .unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        assert_eq!(
+            visit_schedule_carriers(&history, history.accepting.hash, &mut remaining, |_| unreachable!()).unwrap_err().kind(),
+            std::io::ErrorKind::NotFound
+        );
 
         let mut transactions = vec![history.parent.transactions[0].clone()];
         for index in [2, 1] {
@@ -1004,7 +1284,11 @@ mod tests {
         history.accepting.finalize();
         remaining = ids.len();
         let mut seen = Vec::new();
-        visit_schedule_carriers(&history, history.accepting.hash, &mut remaining, |tx| { seen.push(tx.id()); Ok(()) }).unwrap();
+        visit_schedule_carriers(&history, history.accepting.hash, &mut remaining, |tx| {
+            seen.push(tx.id());
+            Ok(())
+        })
+        .unwrap();
         assert_eq!(seen.as_slice(), &ids[1..]);
         let carrier = history.parent.hash();
         let accepting = history.accepting.hash;
@@ -1029,8 +1313,13 @@ mod tests {
 
     #[test]
     fn schedule_phase_scans_charge_coinbase_and_require_the_body_for_other_entries() {
-        use crate::{acceptance_data::{AcceptanceData, AcceptedTxEntry, MergesetBlockAcceptanceData},
-            api::ConsensusApi, block::Block, config::genesis::PALW_T12_GENESIS, errors::consensus::ConsensusResult};
+        use crate::{
+            acceptance_data::{AcceptanceData, AcceptedTxEntry, MergesetBlockAcceptanceData},
+            api::ConsensusApi,
+            block::Block,
+            config::genesis::PALW_T12_GENESIS,
+            errors::consensus::ConsensusResult,
+        };
         use std::sync::Arc;
         struct History(AcceptanceData, std::sync::atomic::AtomicUsize);
         impl ConsensusApi for History {
@@ -1048,9 +1337,11 @@ mod tests {
         let block = Block::from(&PALW_T12_GENESIS);
         let hash = block.hash();
         let entry = AcceptedTxEntry { transaction_id: block.transactions[0].id(), index_within_block: 0 };
-        let mut history = History(vec![MergesetBlockAcceptanceData { block_hash: hash, accepted_transactions: vec![entry] }], 0.into());
+        let mut history =
+            History(vec![MergesetBlockAcceptanceData { block_hash: hash, accepted_transactions: vec![entry] }], 0.into());
         let mut remaining = 1;
-        visit_schedule_carriers(&history, hash, &mut remaining, |_| unreachable!("coinbase must never supply a SCHEDULE record")).unwrap();
+        visit_schedule_carriers(&history, hash, &mut remaining, |_| unreachable!("coinbase must never supply a SCHEDULE record"))
+            .unwrap();
         assert_eq!(remaining, 0);
         assert!(visit_schedule_carriers(&history, hash, &mut remaining, |_| Ok(())).is_err());
         assert_eq!(history.1.load(std::sync::atomic::Ordering::Relaxed), 0);
@@ -1065,9 +1356,11 @@ mod tests {
         use libcrux_ml_dsa::ml_dsa_87;
         let freeze = Hash64::from_bytes([7; 64]);
         let pairs = [1, 2, 3, 4].map(|seed| ml_dsa_87::generate_key_pair([seed; 32]));
-        let keys = pairs.each_ref().map(|pair| ml_dsa_87::MLDSA87VerificationKey::new(pair.verification_key.as_slice().try_into().unwrap()));
+        let keys =
+            pairs.each_ref().map(|pair| ml_dsa_87::MLDSA87VerificationKey::new(pair.verification_key.as_slice().try_into().unwrap()));
         let votes: [Vec<u8>; 4] = std::array::from_fn(|seat| {
-            let signature = ml_dsa_87::sign(&pairs[seat].signing_key, freeze.as_byte_slice(), SCHEDULE_FREEZE_DOMAIN, [0; 32]).unwrap();
+            let signature =
+                ml_dsa_87::sign(&pairs[seat].signing_key, freeze.as_byte_slice(), SCHEDULE_FREEZE_DOMAIN, [0; 32]).unwrap();
             [[seat as u8].as_slice(), signature.as_slice()].concat()
         });
         let mut rows = votes.each_ref().map(|v| Some(v.as_slice()));
@@ -1085,12 +1378,26 @@ mod tests {
 
     #[test]
     fn release_window_and_ready_capacity_are_committed_before_vss() {
-        let plan = ScheduleTimingPlan { governing_plan: Hash64::from_bytes([1; 64]), resources: Hash64::from_bytes([2; 64]),
-            exchange_through: 0, complaints_through: 1, reveals_through: 2, ready_after: 4, ready_through: 6, release_from: 14, deadline_exclusive: 19 };
+        let plan = ScheduleTimingPlan {
+            governing_plan: Hash64::from_bytes([1; 64]),
+            resources: Hash64::from_bytes([2; 64]),
+            exchange_through: 0,
+            complaints_through: 1,
+            reveals_through: 2,
+            ready_after: 4,
+            ready_through: 6,
+            release_from: 14,
+            deadline_exclusive: 19,
+        };
         let commitment = plan.commitment().unwrap();
-        for changed in [ScheduleTimingPlan { ready_after: 3, ..plan }, ScheduleTimingPlan { ready_through: 7, ..plan },
-            ScheduleTimingPlan { release_from: 13, ..plan }, ScheduleTimingPlan { deadline_exclusive: 20, ..plan },
-            ScheduleTimingPlan { resources: Hash64::default(), ..plan }, ScheduleTimingPlan { governing_plan: Hash64::default(), ..plan }] {
+        for changed in [
+            ScheduleTimingPlan { ready_after: 3, ..plan },
+            ScheduleTimingPlan { ready_through: 7, ..plan },
+            ScheduleTimingPlan { release_from: 13, ..plan },
+            ScheduleTimingPlan { deadline_exclusive: 20, ..plan },
+            ScheduleTimingPlan { resources: Hash64::default(), ..plan },
+            ScheduleTimingPlan { governing_plan: Hash64::default(), ..plan },
+        ] {
             assert_ne!(commitment, changed.commitment().unwrap());
         }
         assert!(ScheduleTimingPlan { reveals_through: plan.ready_after, ..plan }.commitment().is_err());
@@ -1121,9 +1428,7 @@ mod tests {
     #[test]
     fn schedule_preparation_round_is_known_before_credit_freeze() {
         let id = |byte| Hash64::from_bytes([byte; 64]);
-        let round = ScheduleRound {
-            network: id(1), suite: id(2), generation: 3, round: 4, roster: id(5), timing_plan: id(6),
-        };
+        let round = ScheduleRound { network: id(1), suite: id(2), generation: 3, round: 4, roster: id(5), timing_plan: id(6) };
         assert_eq!(round.round_ref(), "86bb2004a2fe1a3b7502f647377c9451b9c341484e64aea9a61c16c14c9a9926d082391a7ee4a153d3526c4b08a1e42e30be8dfdfe6b0be88fc5fb8a8d3964fa".parse::<Hash64>().unwrap());
         assert_ne!(ScheduleRound { timing_plan: id(7), ..round }.round_ref(), round.round_ref());
     }

@@ -26,7 +26,9 @@ pub fn verify_tile<'a>(
     opening: &'a PalwArtifactMultiproofV1,
 ) -> TirResult<&'a [u8]> {
     let bytes = authenticate_tile(key, pos, index, expected_root, opening)?;
-    if bytes.len() > MAX_NUMERIC_TILE_BYTES { return Err(invalid("oversized numerical tile")); }
+    if bytes.len() > MAX_NUMERIC_TILE_BYTES {
+        return Err(invalid("oversized numerical tile"));
+    }
     if bytes.get(..4) != Some(pos.to_le_bytes().as_slice()) {
         return Err(invalid("incorrect decoder trace tile position"));
     }
@@ -153,7 +155,12 @@ pub fn open_ticket_tile<'a>(
 
 /// Authenticate a disclosed tile even when its own position field is the disputed byte range.
 pub fn authenticate_ticket_tile<'a>(
-    spec: &[u8; 64], attempt: &[u8; 32], ticket: &[u8; 32], pos: u32, index: u32, witness: &'a [u8],
+    spec: &[u8; 64],
+    attempt: &[u8; 32],
+    ticket: &[u8; 32],
+    pos: u32,
+    index: u32,
+    witness: &'a [u8],
 ) -> Result<&'a [u8], String> {
     Ok(open_position_tile(spec, attempt, ticket, pos, TileIndex::Geometry(index), witness)?.bytes)
 }
@@ -253,9 +260,15 @@ fn open_position_tile<'a>(
 }
 
 /// Decompose an authenticated local ticket witness into its two canonical ledger records.
-pub(super) fn visit_ticket_opening(spec: &[u8;64], attempt: &[u8;32], ticket: &[u8;32],
-    pos: u32, tile: u32, witness: &[u8], visit: &mut impl FnMut(crate::palw_tb1::panel_material::PublicOpening, &[u8], &[u8]) -> Result<(), String>)
-    -> Result<(), String> {
+pub(super) fn visit_ticket_opening(
+    spec: &[u8; 64],
+    attempt: &[u8; 32],
+    ticket: &[u8; 32],
+    pos: u32,
+    tile: u32,
+    witness: &[u8],
+    visit: &mut impl FnMut(crate::palw_tb1::panel_material::PublicOpening, &[u8], &[u8]) -> Result<(), String>,
+) -> Result<(), String> {
     use crate::palw_tb1::panel_material::PublicOpening;
     let opened = open_position_tile(spec, attempt, ticket, pos, TileIndex::Absolute(tile), witness)?;
     let mut record = vec![1];
@@ -269,7 +282,8 @@ pub(super) fn visit_ticket_opening(spec: &[u8;64], attempt: &[u8;32], ticket: &[
 
 /// Header, two paths of at most 32 siblings each and at most 2048 bytes of tile data.
 const MAX_NUMERIC_TILE_BYTES: usize = 2048;
-pub const MAX_GEOMETRY_TILE_BYTES: usize = MAX_TICKET_TILE_BYTES - MAX_NUMERIC_TILE_BYTES + crate::palw_tb1::panel_material::MAX_TRACE_RECORD_BYTES;
+pub const MAX_GEOMETRY_TILE_BYTES: usize =
+    MAX_TICKET_TILE_BYTES - MAX_NUMERIC_TILE_BYTES + crate::palw_tb1::panel_material::MAX_TRACE_RECORD_BYTES;
 pub const MAX_TICKET_TILE_BYTES: usize = 8 + 4 * 72 + 4 + 64 + 1 + 8 + 2 * 32 * 64 + 2 + MAX_NUMERIC_TILE_BYTES;
 
 pub struct ReadoutDifference {
@@ -390,13 +404,19 @@ pub fn judge_geometry(
         let index = u64::from_le_bytes(array(&mut wire)?);
         let (counts, roots) = headers(spec, attempt, ticket, &mut wire)?;
         let len = usize::from(u16::from_le_bytes(array(&mut wire)?));
-        if len > 4096 || !(2..=4).contains(&kind) { return Err("invalid work record relation".into()); }
+        if len > 4096 || !(2..=4).contains(&kind) {
+            return Err("invalid work record relation".into());
+        }
         let record = take(&mut wire, len)?;
         let tree = usize::from(kind - 1);
         super::hex64_terminal::verify_work_leaf(spec, attempt, kind, counts[tree], index, record, roots[tree], &mut wire)?;
-        if !wire.is_empty() { return Err("trailing work record proof".into()); }
+        if !wire.is_empty() {
+            return Err("trailing work record proof".into());
+        }
         if kind == 4 {
-            if index != counts[3] - 1 { return Err("expected terminal record".into()); }
+            if index != counts[3] - 1 {
+                return Err("expected terminal record".into());
+            }
             return Ok(len != 210);
         }
         class.check_program_v1()?;
@@ -407,15 +427,20 @@ pub fn judge_geometry(
         let layer = *p.schedule.layers.last().ok_or("missing Readout layer")?;
         let block = p.blocks.get(usize::from(layer)).ok_or("invalid Readout layer")?;
         let carry = *block.carry_out.first().ok_or("missing Readout carry")?;
-        let [misaka_palw_tir::Dim::Fixed(width)] = block.nodes.get(usize::from(carry)).ok_or("invalid Readout carry")?.out.shape.as_slice() else {
+        let [misaka_palw_tir::Dim::Fixed(width)] =
+            block.nodes.get(usize::from(carry)).ok_or("invalid Readout carry")?.out.shape.as_slice()
+        else {
             return Err("variable Readout width".into());
         };
         let chunks = u64::from(width.div_ceil(64));
-        if chunks == 0 { return Err("empty Readout vector".into()); }
+        if chunks == 0 {
+            return Err("empty Readout vector".into());
+        }
         let decision = u32::try_from(index / chunks).map_err(|_| "decision overflow")?;
         let lane = (index % chunks) as u32 * 64;
-        return Ok(len != 8 + 4 * (*width - lane).min(64) as usize ||
-            record.get(..4) != Some(decision.to_le_bytes().as_slice()) || record.get(4..8) != Some(lane.to_le_bytes().as_slice()));
+        return Ok(len != 8 + 4 * (*width - lane).min(64) as usize
+            || record.get(..4) != Some(decision.to_le_bytes().as_slice())
+            || record.get(4..8) != Some(lane.to_le_bytes().as_slice()));
     }
     if mode > 1 {
         return Err("unknown geometry opening mode".into());

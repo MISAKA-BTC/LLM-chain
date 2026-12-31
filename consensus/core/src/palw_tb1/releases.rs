@@ -268,10 +268,15 @@ pub(super) fn verify_successor_certificate(
 }
 
 pub(super) fn verify_release_roster(
-    batch: crate::Hash64, round: crate::Hash64, schedule: &super::rebootstrap::RecoveryRound, source: &super::common_role::RoleSource,
-    cut: &Tb1ReleaseCut<'_>, qualified: &[usize], resolved: &BTreeMap<usize, Tb1SignedRelease<'_, '_>>,
+    batch: crate::Hash64,
+    round: crate::Hash64,
+    schedule: &super::rebootstrap::RecoveryRound,
+    source: &super::common_role::RoleSource,
+    cut: &Tb1ReleaseCut<'_>,
+    qualified: &[usize],
+    resolved: &BTreeMap<usize, Tb1SignedRelease<'_, '_>>,
     limits: super::publication::PublicationLimits,
-) -> Result<([u8;64], Tb1BeaconSeed), Tb1PolynomialError> {
+) -> Result<([u8; 64], Tb1BeaconSeed), Tb1PolynomialError> {
     if cut.context.round_ref != round.as_byte_slice() || qualified.len() < 3 {
         return Err(Tb1PolynomialError::ReleaseContext);
     }
@@ -279,8 +284,10 @@ pub(super) fn verify_release_roster(
     let start = super::publication::daa_start(schedule.release_from_daa).map_err(timing)?;
     let after_stability = cut.stable_at.checked_add(1).ok_or(Tb1PolynomialError::ReleaseTiming)?;
     let deadline = super::publication::daa_start(schedule.deadline_exclusive_daa).map_err(timing)?;
-    if cut.release_from != start.max(after_stability) || cut.deadline_exclusive != deadline
-        || cut.closed_at > cut.stable_at || cut.stable_at >= cut.release_from
+    if cut.release_from != start.max(after_stability)
+        || cut.deadline_exclusive != deadline
+        || cut.closed_at > cut.stable_at
+        || cut.stable_at >= cut.release_from
         || !(cut.release_from..cut.deadline_exclusive).contains(&cut.certificate_at)
     {
         return Err(Tb1PolynomialError::ReleaseTiming);
@@ -293,7 +300,15 @@ pub(super) fn verify_release_roster(
     for (&id, signed) in resolved {
         let row = signed.row;
         if (cut.release_from..cut.certificate_at).contains(&signed.accepted_position)
-            && roster_signature_matches(source.release_key(row.holder_slot), source.common_suite(), cut.context, qualified, row, signed.signature, limits.message_bytes)
+            && roster_signature_matches(
+                source.release_key(row.holder_slot),
+                source.common_suite(),
+                cut.context,
+                qualified,
+                row,
+                signed.signature,
+                limits.message_bytes,
+            )
         {
             releases.insert(id, row);
         }
@@ -307,15 +322,32 @@ pub(super) fn verify_release_roster(
 }
 
 pub(super) fn successor_signature_matches(
-    recovery: &super::rebootstrap::RecoveryReceipt, expected: Tb1ReleaseContext<'_>, qualified: &[usize],
-    row: Tb1HolderRelease<'_>, signature: &[u8], max_bytes: usize,
+    recovery: &super::rebootstrap::RecoveryReceipt,
+    expected: Tb1ReleaseContext<'_>,
+    qualified: &[usize],
+    row: Tb1HolderRelease<'_>,
+    signature: &[u8],
+    max_bytes: usize,
 ) -> bool {
-    roster_signature_matches(recovery.holders.get(row.holder_slot).map(|h| h.key.as_slice()), false, expected, qualified, row, signature, max_bytes)
+    roster_signature_matches(
+        recovery.holders.get(row.holder_slot).map(|h| h.key.as_slice()),
+        false,
+        expected,
+        qualified,
+        row,
+        signature,
+        max_bytes,
+    )
 }
 
 pub(super) fn roster_signature_matches(
-    key: Option<&[u8]>, common: bool, expected: Tb1ReleaseContext<'_>, qualified: &[usize],
-    row: Tb1HolderRelease<'_>, signature: &[u8], max_bytes: usize,
+    key: Option<&[u8]>,
+    common: bool,
+    expected: Tb1ReleaseContext<'_>,
+    qualified: &[usize],
+    row: Tb1HolderRelease<'_>,
+    signature: &[u8],
+    max_bytes: usize,
 ) -> bool {
     use libcrux_ml_dsa::ml_dsa_65::{MLDSA65Signature, MLDSA65VerificationKey, portable};
     if row.context != expected || !row.shares.iter().map(|(dealer, _)| dealer).eq(qualified.iter()) {
@@ -325,8 +357,12 @@ pub(super) fn roster_signature_matches(
     let Some(message) = signatures::release_message(&row, max_bytes) else { return false };
     if common {
         let Ok(key) = key.try_into() else { return false };
-        return signatures::verify(&libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey::new(key),
-            signature, &message, signatures::COMMON_RELEASE_CONTEXT);
+        return signatures::verify(
+            &libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey::new(key),
+            signature,
+            &message,
+            signatures::COMMON_RELEASE_CONTEXT,
+        );
     }
     let Ok(raw) = signature.try_into() else { return false };
     let Ok(key) = key.try_into() else { return false };
@@ -418,13 +454,19 @@ mod tests {
         for dealers in [3, 4] {
             let qualified: Vec<_> = (0..dealers).collect();
             let constants: Vec<_> = qualified.iter().map(|&d| (d, coefficient(31 + d as u8))).collect();
-            let shares: Vec<Vec<_>> = roster.iter().map(|&x| constants.iter().map(|&(dealer, constant)| {
-                (dealer, coefficient(87 + dealer as u8).mul_add(x, constant))
-            }).collect()).collect();
+            let shares: Vec<Vec<_>> = roster
+                .iter()
+                .map(|&x| {
+                    constants.iter().map(|&(dealer, constant)| (dealer, coefficient(87 + dealer as u8).mul_add(x, constant))).collect()
+                })
+                .collect();
             for holders in [3, 4] {
-                let releases = shares.iter().take(holders).enumerate().map(|(holder_slot, shares)| {
-                    (holder_slot, Tb1HolderRelease { context, holder_slot, shares })
-                }).collect();
+                let releases = shares
+                    .iter()
+                    .take(holders)
+                    .enumerate()
+                    .map(|(holder_slot, shares)| (holder_slot, Tb1HolderRelease { context, holder_slot, shares }))
+                    .collect();
                 let set = Tb1ReleaseSet { context, roster: &roster, f: 1, qualified: &qualified, releases };
                 let budget = dealers * super::super::reconstruction::matrix_cells(1, holders - 3, holders).unwrap();
                 let certificate = set.assemble(budget).unwrap();
@@ -440,8 +482,12 @@ mod tests {
                         black_box(set.verify_seed(black_box(&certificate)).unwrap());
                     }
                     let verification = start.elapsed();
-                    println!("release_polynomials holders={holders} dealers={dealers} sample={sample} batches=32 reconstruction_ns={} verify_seed_ns={} debug_assertions={}",
-                        reconstruction.as_nanos(), verification.as_nanos(), cfg!(debug_assertions));
+                    println!(
+                        "release_polynomials holders={holders} dealers={dealers} sample={sample} batches=32 reconstruction_ns={} verify_seed_ns={} debug_assertions={}",
+                        reconstruction.as_nanos(),
+                        verification.as_nanos(),
+                        cfg!(debug_assertions)
+                    );
                 }
             }
         }

@@ -50,9 +50,7 @@ pub fn select_standalone_backend(name: &str) -> Result<bool, String> {
 /// Resolve the local physical backend before quotation. The initial automatic
 /// policy stays on CPU pending device/profile performance and duty-deadline
 /// qualification. A device allowance alone does not qualify a profile.
-pub fn select_budgeted_standalone_backend(
-    name: &str, host: Option<std::num::NonZeroU64>, heap: Option<u64>,
-) -> Result<bool, String> {
+pub fn select_budgeted_standalone_backend(name: &str, host: Option<std::num::NonZeroU64>, heap: Option<u64>) -> Result<bool, String> {
     if heap == Some(0) {
         return Err("device heap budget must be positive".into());
     }
@@ -70,7 +68,10 @@ pub fn select_budgeted_standalone_backend(
 /// Select weight placement before touching the artifact. A zero cache requests
 /// row streaming; the weight budget includes any projection cache.
 pub fn standalone_weight_policy(
-    budget: Option<u64>, cache: Option<u64>, batch: u32, host: Option<std::num::NonZeroU64>,
+    budget: Option<u64>,
+    cache: Option<u64>,
+    batch: u32,
+    host: Option<std::num::NonZeroU64>,
 ) -> Result<TirResidencyPolicyV1, String> {
     use TirResidencyPolicyV1::*;
     if host.zip(budget).is_some_and(|(host, weight)| weight > host.get()) {
@@ -123,7 +124,10 @@ pub fn standalone_memory_limits_with_pool_check(
 
 /// Install a local scheduling class and fixed reserve bands in the shared host ledger.
 pub fn standalone_memory_limits_with_admission(
-    host: Option<std::num::NonZeroU64>, metal: bool, heap: Option<u64>, directory: Option<&std::path::Path>,
+    host: Option<std::num::NonZeroU64>,
+    metal: bool,
+    heap: Option<u64>,
+    directory: Option<&std::path::Path>,
     check: Option<misaka_palw_tir_exec::node::memory::AdmissionCheck>,
     admission: Option<misaka_palw_tir_exec::node::memory::SharedHostAdmission>,
 ) -> Result<Option<std::sync::Arc<misaka_palw_tir_exec::node::memory::ProcessMemoryBudget>>, String> {
@@ -323,7 +327,9 @@ impl TirLineageV1 {
     }
 
     fn open_referenced_section(
-        parent: &PalwTirClassEntryV1, path: &Path, r: &PalwTirCompositeRefV1,
+        parent: &PalwTirClassEntryV1,
+        path: &Path,
+        r: &PalwTirCompositeRefV1,
     ) -> Result<PalwTirClassEntryV1, String> {
         if parent.artifact.composite_ref().is_some() || parent.artifact_root != r.parent_root || parent.class_id() != r.parent_class {
             return Err(format!(

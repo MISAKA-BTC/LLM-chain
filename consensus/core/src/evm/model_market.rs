@@ -208,7 +208,9 @@ pub enum PalwEvmMarketActionKindV1 {
     },
     /// ADR-0090: the whole `gross_sompi` is the seed.
     Seed,
-    ClaimLegacyPosition { recipient: Hash64 },
+    ClaimLegacyPosition {
+        recipient: Hash64,
+    },
 }
 
 impl PalwEvmMarketActionKindV1 {

@@ -58,11 +58,15 @@ fn check_profile(profile: Gc2Profile, header: &Header) -> Result<(), HeaderBindi
         if !profile.exec_annex_at(header.daa_score) || header.direct_parents().len() != 1 {
             return Err(HeaderBindingError::Profile);
         }
-        let envelope = crate::palw_exec_v2::PalwExecV2Envelope::decode(&header.palw_commitment)
-            .map_err(|_| HeaderBindingError::Shape)?;
-        if envelope.validate_shape().is_err() || envelope.tx_permit.is_none() || envelope.work_slice.is_some()
-            || envelope.anchor != header.gc2_extension.security_parent || envelope.network_domain != profile.manifest().network
-            || envelope.expected_payload_root(header.hash_merkle_root) != Some(envelope.payload_root) {
+        let envelope =
+            crate::palw_exec_v2::PalwExecV2Envelope::decode(&header.palw_commitment).map_err(|_| HeaderBindingError::Shape)?;
+        if envelope.validate_shape().is_err()
+            || envelope.tx_permit.is_none()
+            || envelope.work_slice.is_some()
+            || envelope.anchor != header.gc2_extension.security_parent
+            || envelope.network_domain != profile.manifest().network
+            || envelope.expected_payload_root(header.hash_merkle_root) != Some(envelope.payload_root)
+        {
             return Err(HeaderBindingError::Shape);
         }
     }
@@ -90,7 +94,10 @@ pub fn finalize_template(profile: Gc2Profile, header: &mut Header, fold: &Securi
     let extension = Gc2HeaderExtension {
         contract_id: profile.id(),
         security_parent: fold.order.security_parent(),
-        ordered_acceptance_root: fold.order.commitment(profile, header.daa_score, fold.acceptance).map_err(HeaderBindingError::Acceptance)?,
+        ordered_acceptance_root: fold
+            .order
+            .commitment(profile, header.daa_score, fold.acceptance)
+            .map_err(HeaderBindingError::Acceptance)?,
     };
     let previous = header.gc2_extension;
     header.gc2_extension = extension;
@@ -148,7 +155,9 @@ impl<'a> PinnedGc2Header<'a> {
         {
             return Err(HeaderBindingError::WrongFoldState);
         }
-        if fold.order.commitment(self.profile, self.header.daa_score, fold.acceptance).map_err(HeaderBindingError::Acceptance)? != self.effective_order() {
+        if fold.order.commitment(self.profile, self.header.daa_score, fold.acceptance).map_err(HeaderBindingError::Acceptance)?
+            != self.effective_order()
+        {
             return Err(HeaderBindingError::WrongFoldOrder);
         }
         Ok(Gc2AcceptedLink {
@@ -213,29 +222,49 @@ impl Gc2AcceptedLink {
 
 /// Portable only in-process: the child and anchor can be attached to the tip
 /// solely by consuming consecutive native accepted links of this profile.
-#[derive(Clone,Copy,Debug,Eq,PartialEq)]
-pub struct Gc2AcceptedAncestryV1{tip:Hash64,anchor:Gc2AcceptedLink,child:Gc2AcceptedLink}
-impl Gc2AcceptedAncestryV1{
-    pub fn tip(&self)->Hash64{self.tip}
-    pub fn anchor(&self)->Gc2AcceptedLink{self.anchor}
-    pub fn child(&self)->Gc2AcceptedLink{self.child}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Gc2AcceptedAncestryV1 {
+    tip: Hash64,
+    anchor: Gc2AcceptedLink,
+    child: Gc2AcceptedLink,
 }
-#[derive(Clone,Copy,Debug)]
-pub struct Gc2AcceptedWalkV1{profile:Hash64,tip:Hash64,cursor:Hash64,last:Option<Gc2AcceptedLink>}
-impl Gc2AcceptedWalkV1{
-    pub fn new(profile:Gc2Profile,tip:Hash64)->Self{Self{profile:profile.id(),tip,cursor:tip,last:None}}
-    pub fn push(&mut self,link:Gc2AcceptedLink)->bool{
-        if link.profile()!=self.profile||link.block()!=self.cursor||link.parent()==self.cursor{return false}
-        self.cursor=link.parent();self.last=Some(link);true
+impl Gc2AcceptedAncestryV1 {
+    pub fn tip(&self) -> Hash64 {
+        self.tip
     }
-    pub fn finish(&self,anchor:Gc2AcceptedLink)->Option<Gc2AcceptedAncestryV1>{
-        let child=self.last?;
-        (anchor.profile()==self.profile && anchor.block()==self.cursor && child.parent()==anchor.block())
-            .then_some(Gc2AcceptedAncestryV1{tip:self.tip,anchor,child})
+    pub fn anchor(&self) -> Gc2AcceptedLink {
+        self.anchor
     }
-    pub fn join(&self,tail:Gc2AcceptedAncestryV1)->Option<Gc2AcceptedAncestryV1>{
-        (tail.tip==self.cursor && tail.anchor.profile()==self.profile)
-            .then_some(Gc2AcceptedAncestryV1{tip:self.tip,..tail})
+    pub fn child(&self) -> Gc2AcceptedLink {
+        self.child
+    }
+}
+#[derive(Clone, Copy, Debug)]
+pub struct Gc2AcceptedWalkV1 {
+    profile: Hash64,
+    tip: Hash64,
+    cursor: Hash64,
+    last: Option<Gc2AcceptedLink>,
+}
+impl Gc2AcceptedWalkV1 {
+    pub fn new(profile: Gc2Profile, tip: Hash64) -> Self {
+        Self { profile: profile.id(), tip, cursor: tip, last: None }
+    }
+    pub fn push(&mut self, link: Gc2AcceptedLink) -> bool {
+        if link.profile() != self.profile || link.block() != self.cursor || link.parent() == self.cursor {
+            return false;
+        }
+        self.cursor = link.parent();
+        self.last = Some(link);
+        true
+    }
+    pub fn finish(&self, anchor: Gc2AcceptedLink) -> Option<Gc2AcceptedAncestryV1> {
+        let child = self.last?;
+        (anchor.profile() == self.profile && anchor.block() == self.cursor && child.parent() == anchor.block())
+            .then_some(Gc2AcceptedAncestryV1 { tip: self.tip, anchor, child })
+    }
+    pub fn join(&self, tail: Gc2AcceptedAncestryV1) -> Option<Gc2AcceptedAncestryV1> {
+        (tail.tip == self.cursor && tail.anchor.profile() == self.profile).then_some(Gc2AcceptedAncestryV1 { tip: self.tip, ..tail })
     }
 }
 
@@ -278,48 +307,81 @@ mod tests {
 
     #[test]
     fn gc2_ancestry_proof_requires_contiguous_accepted_links_of_the_original_tip_and_profile() {
-        let profile=fixture_profile(h(1));
-        let link=|id,u|Gc2AcceptedLink{record:Gc2LinkRecord{version:1,profile:profile.id(),block:h(id),parent:h(u),
-            parent_palw_commitment:h(10),utxo_commitment:h(11),ordered_acceptance_root:h(12)}};
-        let mut tail=Gc2AcceptedWalkV1::new(profile,h(3));
-        assert!(tail.finish(link(2,1)).is_none());
-        assert!(!tail.push(link(4,2)));
-        assert!(tail.push(link(3,2)));
-        let verified=tail.finish(link(2,1)).unwrap();
-        assert_eq!((verified.tip(),verified.child().block(),verified.anchor().block()),(h(3),h(3),h(2)));
-        let mut prefix=Gc2AcceptedWalkV1::new(profile,h(5));
+        let profile = fixture_profile(h(1));
+        let link = |id, u| Gc2AcceptedLink {
+            record: Gc2LinkRecord {
+                version: 1,
+                profile: profile.id(),
+                block: h(id),
+                parent: h(u),
+                parent_palw_commitment: h(10),
+                utxo_commitment: h(11),
+                ordered_acceptance_root: h(12),
+            },
+        };
+        let mut tail = Gc2AcceptedWalkV1::new(profile, h(3));
+        assert!(tail.finish(link(2, 1)).is_none());
+        assert!(!tail.push(link(4, 2)));
+        assert!(tail.push(link(3, 2)));
+        let verified = tail.finish(link(2, 1)).unwrap();
+        assert_eq!((verified.tip(), verified.child().block(), verified.anchor().block()), (h(3), h(3), h(2)));
+        let mut prefix = Gc2AcceptedWalkV1::new(profile, h(5));
         assert!(prefix.join(verified).is_none());
-        let mut foreign=link(5,4);foreign.record.profile=h(99);
+        let mut foreign = link(5, 4);
+        foreign.record.profile = h(99);
         assert!(!prefix.push(foreign));
-        assert!(prefix.push(link(5,4)));
+        assert!(prefix.push(link(5, 4)));
         assert!(prefix.join(verified).is_none());
-        assert!(prefix.push(link(4,3)));
-        let joined=prefix.join(verified).unwrap();
-        assert_eq!((joined.tip(),joined.child(),joined.anchor()),(h(5),link(3,2),link(2,1)));
-        assert!(prefix.finish(link(2,1)).is_none());
+        assert!(prefix.push(link(4, 3)));
+        let joined = prefix.join(verified).unwrap();
+        assert_eq!((joined.tip(), joined.child(), joined.anchor()), (h(5), link(3, 2), link(2, 1)));
+        assert!(prefix.finish(link(2, 1)).is_none());
     }
 
     #[test]
     fn gc2_exec_annex_header_can_never_publish_an_accepted_link() {
-        use crate::{palw_exec_v2::*, palw_execution_lane_v1::{PALW_EXEC_MLDSA87_PUBKEY_LEN, PALW_EXEC_MLDSA87_SIGNATURE_LEN}};
+        use crate::{
+            palw_exec_v2::*,
+            palw_execution_lane_v1::{PALW_EXEC_MLDSA87_PUBKEY_LEN, PALW_EXEC_MLDSA87_SIGNATURE_LEN},
+        };
         let p = crate::palw_gc2::profile::fixture_exec_annex_profile();
         let parent = h(42);
         let daa = p.manifest().exec_annex.unwrap().activation_daa;
         let order = effective_acceptance_order(p, parent, &[parent], |_| Ok::<_, ()>(None), |_, _| Ok(Some(false))).unwrap();
         let groups = [MergesetBlockAcceptanceData {
-            block_hash: parent, accepted_transactions: vec![AcceptedTxEntry { transaction_id: h(43), index_within_block: 0 }],
+            block_hash: parent,
+            accepted_transactions: vec![AcceptedTxEntry { transaction_id: h(43), index_within_block: 0 }],
         }];
         let fold = SecurityParentFold { order: &order, parent_palw_commitment: h(48), utxo_commitment: h(46), acceptance: &groups };
         let e = PalwExecV2Envelope {
-            version: PALW_EXEC_V2_WIRE_VERSION, network_domain: p.manifest().network, anchor: parent,
-            subtype: PalwExecSubtypeV2::Tx, tx_permit: Some(PalwExecTxPermitV2 { round: 42, permit_index: 0 }),
-            work_slice: None, payload_root: h(44),
+            version: PALW_EXEC_V2_WIRE_VERSION,
+            network_domain: p.manifest().network,
+            anchor: parent,
+            subtype: PalwExecSubtypeV2::Tx,
+            tx_permit: Some(PalwExecTxPermitV2 { round: 42, permit_index: 0 }),
+            work_slice: None,
+            payload_root: h(44),
             executor_bond: crate::palw_state_v2::PalwBondKeyV2(crate::tx::TransactionOutpoint::new(h(8), 0)),
-            pubkey: vec![5; PALW_EXEC_MLDSA87_PUBKEY_LEN], signature: vec![6; PALW_EXEC_MLDSA87_SIGNATURE_LEN],
+            pubkey: vec![5; PALW_EXEC_MLDSA87_PUBKEY_LEN],
+            signature: vec![6; PALW_EXEC_MLDSA87_SIGNATURE_LEN],
         };
-        let mut header = Header::new_finalized(GC2_HEADER_VERSION, vec![vec![parent]].try_into().unwrap(),
-            h(44), h(45), h(46), 100, 0x207fffff, 17, crate::pow_layer0::POW_ALGO_ID_PALW_ROUND_V1,
-            daa, 0u64.into(), 20, h(47)).with_palw_state_root(h(48)).with_palw_commitment(e.encode());
+        let mut header = Header::new_finalized(
+            GC2_HEADER_VERSION,
+            vec![vec![parent]].try_into().unwrap(),
+            h(44),
+            h(45),
+            h(46),
+            100,
+            0x207fffff,
+            17,
+            crate::pow_layer0::POW_ALGO_ID_PALW_ROUND_V1,
+            daa,
+            0u64.into(),
+            20,
+            h(47),
+        )
+        .with_palw_state_root(h(48))
+        .with_palw_commitment(e.encode());
         finalize_template(p, &mut header, &fold).unwrap();
         let pinned = PinnedGc2Header::read(p, &header, header.hash).unwrap();
         assert_eq!(pinned.bind_accepted_fold(&fold), Err(HeaderBindingError::Parent));

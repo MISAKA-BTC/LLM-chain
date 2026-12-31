@@ -3565,10 +3565,13 @@ mod profile_plan_tests {
         let plan = engine.plan_from_profile(&qwen25_a16_profile_v2(geometry(&artifact)).unwrap()).unwrap();
         let run = || engine.forward_prefill_planned(&plan, &mut A16Cache::new(2), &[0, 1], 0, true);
         let checks = std::cell::Cell::new(0);
-        let interrupted = crate::cancel::with_abort_check_v1(move || {
-            checks.set(checks.get() + 1);
-            checks.get() == 3
-        }, run);
+        let interrupted = crate::cancel::with_abort_check_v1(
+            move || {
+                checks.set(checks.get() + 1);
+                checks.get() == 3
+            },
+            run,
+        );
         assert_eq!(interrupted.unwrap_err(), A16EngineError::OpRefused(crate::cancel::CANCELLED_V1));
         assert!(run().is_ok());
     }

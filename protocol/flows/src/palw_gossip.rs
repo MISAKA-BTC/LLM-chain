@@ -177,7 +177,8 @@ impl MaterialSlot {
     fn reserve(owners: &MaterialOwners, peer: PeerKey, claim: Hash64) -> Option<Self> {
         let mut held = owners.lock().unwrap();
         let key = (peer, claim);
-        if held.len() >= MATERIAL_READ_SLOTS || held.contains(&key)
+        if held.len() >= MATERIAL_READ_SLOTS
+            || held.contains(&key)
             || held.iter().filter(|(reader, _)| *reader == peer).count() >= PEER_READ_SLOTS
         {
             return None;
@@ -204,7 +205,13 @@ struct MaterialRead {
 impl MaterialRead {
     fn take(&mut self) -> Vec<MaterialReply> {
         self.finished = true;
-        self.reads.flights.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.claim).map(|(_, replies)| replies).unwrap_or_default()
+        self.reads
+            .flights
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.claim)
+            .map(|(_, replies)| replies)
+            .unwrap_or_default()
     }
 
     fn start(
@@ -1921,12 +1928,19 @@ mod tests {
 
     #[tokio::test]
     async fn retained_answers_follow_claim_readership_after_resolution() {
-        use kaspa_consensus_core::palw_freeprompt_v3::{PALW_FP_PRIVACY_PANEL_DA, PALW_FP_PRIVACY_PUBLIC_DA, palw_fp_answer_encode_v1};
+        use kaspa_consensus_core::palw_freeprompt_v3::{
+            PALW_FP_PRIVACY_PANEL_DA, PALW_FP_PRIVACY_PUBLIC_DA, palw_fp_answer_encode_v1,
+        };
         let (key, sig) = signed_request();
-        for (mode, reader, allowed) in [(PALW_FP_PRIVACY_PANEL_DA, false, false), (PALW_FP_PRIVACY_PANEL_DA, true, true),
-            (PALW_FP_PRIVACY_PUBLIC_DA, false, true)] {
+        for (mode, reader, allowed) in [
+            (PALW_FP_PRIVACY_PANEL_DA, false, false),
+            (PALW_FP_PRIVACY_PANEL_DA, true, true),
+            (PALW_FP_PRIVACY_PUBLIC_DA, false, true),
+        ] {
             let center = PalwGossipCenter::default();
-            center.set_opening_authorizer(std::sync::Arc::new(move |_| Ok(PalwServingBondV1 { rate_key: h64(7), claim_reader: reader })));
+            center.set_opening_authorizer(std::sync::Arc::new(move |_| {
+                Ok(PalwServingBondV1 { rate_key: h64(7), claim_reader: reader })
+            }));
             let claim = h64(42);
             let mut job = job_in_mode(mode);
             let ids = [1, 2, 3];
@@ -1934,8 +1948,14 @@ mod tests {
             let answer = palw_fp_answer_encode_v1(&job, &ids, &[3]);
             let stored = answer.clone();
             center.set_material_resolver(std::sync::Arc::new(move |id| (id == claim).then(|| stored.clone())));
-            let request = PalwOpeningRequestV1 { claim, interval_index: None, leaf_index: None, requested_daa: 8,
-                requester_pubkey: &key, signature: &sig };
+            let request = PalwOpeningRequestV1 {
+                claim,
+                interval_index: None,
+                leaf_index: None,
+                requested_daa: 8,
+                requester_pubkey: &key,
+                signature: &sig,
+            };
             let expected = if allowed { Ok(answer) } else { Err(PalwServeRefusalV1::NotAReader) };
             assert_eq!(center.resolve_material_for_serve_signed(peer(1), &request).await, expected);
         }

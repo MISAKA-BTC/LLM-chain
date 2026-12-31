@@ -80,9 +80,16 @@ pub fn restore_peer_snapshot_v1(
     check: impl FnOnce(&crate::palw_state_v2::PalwChainStateV2) -> Result<(), PalwStateV2Error>,
 ) -> Result<NativeChainStateV1, NativeStateMutationErrorV1> {
     restore_with_reservation_and_check_v1(
-        point, carriage, params, expected_root, uncertified_weightless, canonical_work_daa,
+        point,
+        carriage,
+        params,
+        expected_root,
+        uncertified_weightless,
+        canonical_work_daa,
         native_logical_admission_enabled_v1() || native_resource_admission_enabled_v1(),
-        reserve_native_requests_v1, Some(network), check,
+        reserve_native_requests_v1,
+        Some(network),
+        check,
     )
 }
 
@@ -125,8 +132,11 @@ fn restore_with_reservation_and_check_v1(
     check: impl FnOnce(&crate::palw_state_v2::PalwChainStateV2) -> Result<(), PalwStateV2Error>,
 ) -> Result<NativeChainStateV1, NativeStateMutationErrorV1> {
     use crate::palw_state_v2::t12_expired::SnapshotCodec;
-    let codec = network.map(SnapshotCodec::for_network).transpose()
-        .map_err(|e| NativeDecodeErrorV1::Resource(restore_fault_v1(e)))?.unwrap_or_default();
+    let codec = network
+        .map(SnapshotCodec::for_network)
+        .transpose()
+        .map_err(|e| NativeDecodeErrorV1::Resource(restore_fault_v1(e)))?
+        .unwrap_or_default();
     let mut lease = None;
     let mut codec_lease = None;
     let mut consistency_lease = None;
@@ -167,11 +177,13 @@ fn restore_with_reservation_and_check_v1(
         }
         let shape = if codec.pinned() {
             super::wire::preflight_carriage_route_v1::<crate::palw_state_v2::t12_expired::SavedRoute<false>>(
-                canonical.as_slice(), bytes as u64,
+                canonical.as_slice(),
+                bytes as u64,
             )
         } else {
             preflight_native_carriage_v1(canonical.as_slice(), bytes as u64)
-        }.map_err(|e| NativeDecodeErrorV1::Resource(restore_fault_v1(e)))?;
+        }
+        .map_err(|e| NativeDecodeErrorV1::Resource(restore_fault_v1(e)))?;
         let restore = shape.memory_requests_v1().map_err(|e| NativeDecodeErrorV1::Resource(restore_fault_v1(e)))?;
         ticket.grow_pending_memory_v1(restore).map_err(NativeDecodeErrorV1::Resource)?;
     }

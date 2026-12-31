@@ -13,8 +13,8 @@ use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87KeyPair, MLDSA87Signature, MLDSA87V
 use sha3::{Digest, Sha3_512};
 use std::{collections::BTreeSet, io};
 
-pub use kaspa_consensus_core::palw_tb1::mad2_quorum::SIGN_DOMAIN;
 use kaspa_consensus_core::palw_tb1::mad2_admission::{self, AdmissionProposal};
+pub use kaspa_consensus_core::palw_tb1::mad2_quorum::SIGN_DOMAIN;
 
 pub struct AdmissionRoster<'a> {
     pub chain_id: &'a str,
@@ -82,39 +82,74 @@ pub struct OpenProposal<'a> {
 
 impl<'a> OpenProposal<'a> {
     /// Open only an assigned, retained RFC-0007 ballot in the selected ledger.
-    pub fn read_common(native: &dyn ConsensusApi, roster: &'a AdmissionRoster<'a>, enrollment: &AdmissionEnrollment, proposal: &AdmissionProposal, anchor: Hash64) -> io::Result<Self> {
+    pub fn read_common(
+        native: &dyn ConsensusApi,
+        roster: &'a AdmissionRoster<'a>,
+        enrollment: &AdmissionEnrollment,
+        proposal: &AdmissionProposal,
+        anchor: Hash64,
+    ) -> io::Result<Self> {
         let epoch = stable_import_epoch(native)?;
         let tip = native.get_sink();
         let authority = kaspa_consensus_core::palw_tb1::mad2_authority::AdmissionAuthorityReceipt {
-            block: enrollment.accepting_block, marker: enrollment.authorized_marker, policy: proposal.policy, version: proposal.policy_version,
+            block: enrollment.accepting_block,
+            marker: enrollment.authorized_marker,
+            policy: proposal.policy,
+            version: proposal.policy_version,
         };
-        if authority.marker != roster.commitment(enrollment.max_roster)? { return Err(invalid("wrong opening roster")); }
+        if authority.marker != roster.commitment(enrollment.max_roster)? {
+            return Err(invalid("wrong opening roster"));
+        }
         // The pending marker authenticates this exact receipt at the opening,
         // even when signing continues after a committee handover.
         let marker = proposal.commitment(authority);
         if native.palw_mad2_pending_marker(tip, roster.network(), anchor)? != Some(marker) {
             return Err(invalid("no matching pending common proposal"));
         }
-        if native.get_sink() != tip || stable_import_epoch(native)? != epoch { return Err(io::ErrorKind::WouldBlock.into()); }
+        if native.get_sink() != tip || stable_import_epoch(native)? != epoch {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
         Ok(Self::common(roster, authority, proposal, anchor))
     }
 
-    fn common(roster: &'a AdmissionRoster<'a>, authority: kaspa_consensus_core::palw_tb1::mad2_authority::AdmissionAuthorityReceipt,
-        proposal: &AdmissionProposal, anchor: Hash64) -> Self {
+    fn common(
+        roster: &'a AdmissionRoster<'a>,
+        authority: kaspa_consensus_core::palw_tb1::mad2_authority::AdmissionAuthorityReceipt,
+        proposal: &AdmissionProposal,
+        anchor: Hash64,
+    ) -> Self {
         let marker = proposal.commitment(authority);
         // Replacing a proposal or anchor on a fork cannot create another signing slot.
         let vote_key = proposal.vote_key(authority);
-        Self { roster, anchor, proposal: marker, vote_key, deadline: proposal.deadline_exclusive, ballot_ledger: true, common: true, registered: None }
+        Self {
+            roster,
+            anchor,
+            proposal: marker,
+            vote_key,
+            deadline: proposal.deadline_exclusive,
+            ballot_ledger: true,
+            common: true,
+            registered: None,
+        }
     }
 
     /// Read the same pending proposal from a node-verified carriage pinned by its child header.
-    pub fn read_common_carriage(roster: &'a AdmissionRoster<'a>, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
-        anchor: Hash64) -> io::Result<Self> {
+    pub fn read_common_carriage(
+        roster: &'a AdmissionRoster<'a>,
+        state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+        anchor: Hash64,
+    ) -> io::Result<Self> {
         let point = state.last_point().ok_or_else(|| invalid("empty common admission carriage"))?;
-        let authority = state.frozen_admission_authority(anchor).or_else(|| state.mad2_admission_authority())
+        let authority = state
+            .frozen_admission_authority(anchor)
+            .or_else(|| state.mad2_admission_authority())
             .ok_or_else(|| invalid("missing admission authority"))?;
-        let proposal = state.common_admission_pending(anchor, point.daa_score).ok_or_else(|| invalid("missing active common proposal"))?;
-        if authority.marker != roster.commitment(roster.keys.len())? || authority.policy != proposal.policy || authority.version != proposal.policy_version {
+        let proposal =
+            state.common_admission_pending(anchor, point.daa_score).ok_or_else(|| invalid("missing active common proposal"))?;
+        if authority.marker != roster.commitment(roster.keys.len())?
+            || authority.policy != proposal.policy
+            || authority.version != proposal.policy_version
+        {
             return Err(invalid("common carriage differs from assigned authority"));
         }
         Ok(Self::common(roster, authority, &proposal, anchor))
@@ -126,11 +161,21 @@ impl<'a> OpenProposal<'a> {
 
     /// Sign only after re-opening this proposal on the supplied pinned state. Share
     /// the immutable per-authority, model and generation journal with the online signer.
-    pub fn sign_common_carriage(&self, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2, directory: &std::path::Path,
-        slot: u32, key: &MLDSA87KeyPair, decision: Vote, randomness: [u8; 32]) -> io::Result<MLDSA87Signature> {
+    pub fn sign_common_carriage(
+        &self,
+        state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+        directory: &std::path::Path,
+        slot: u32,
+        key: &MLDSA87KeyPair,
+        decision: Vote,
+        randomness: [u8; 32],
+    ) -> io::Result<MLDSA87Signature> {
         let open = Self::read_common_carriage(self.roster, state, self.anchor)?;
-        if !self.common || self.proposal != open.proposal || self.vote_key != open.vote_key
-            || self.roster.keys.get(slot as usize).map(|k|k.as_slice()) != Some(key.verification_key.as_slice()) {
+        if !self.common
+            || self.proposal != open.proposal
+            || self.vote_key != open.vote_key
+            || self.roster.keys.get(slot as usize).map(|k| k.as_slice()) != Some(key.verification_key.as_slice())
+        {
             return Err(invalid("different common proposal or assigned signer"));
         }
         sign_reserved(directory, self.vote_key, slot, key, self.ballot(decision), self.sign_domain(), randomness)
@@ -193,7 +238,16 @@ impl<'a> OpenProposal<'a> {
             .chain_update(proposal.generation.to_be_bytes())
             .finalize()
             .into();
-        Ok(Self { roster, anchor, proposal: marker, vote_key, deadline: proposal.deadline_exclusive, ballot_ledger, common: false, registered: None })
+        Ok(Self {
+            roster,
+            anchor,
+            proposal: marker,
+            vote_key,
+            deadline: proposal.deadline_exclusive,
+            ballot_ledger,
+            common: false,
+            registered: None,
+        })
     }
 
     /// Open an additional-model ballot only for the exact registered QF1
@@ -234,7 +288,9 @@ impl<'a> OpenProposal<'a> {
     }
 
     pub fn ballot(&self, decision: Vote) -> [u8; 64] {
-        if self.common { return mad2_admission::ballot(self.proposal, self.anchor, decision == Vote::Yes); }
+        if self.common {
+            return mad2_admission::ballot(self.proposal, self.anchor, decision == Vote::Yes);
+        }
         kaspa_consensus_core::palw_tb1::mad2_quorum::ballot(self.proposal, self.anchor, decision as u8)
     }
 
@@ -278,15 +334,17 @@ impl<'a> OpenProposal<'a> {
     }
 
     pub fn quorum_marker(&self, vote: Vote, rows: &[AdmissionSignature<'_>]) -> io::Result<[u8; 64]> {
-        let quorum_domain = if self.common { mad2_admission::QUORUM_DOMAIN } else {
-            kaspa_consensus_core::palw_tb1::mad2_quorum::QUORUM_DOMAIN
-        };
+        let quorum_domain =
+            if self.common { mad2_admission::QUORUM_DOMAIN } else { kaspa_consensus_core::palw_tb1::mad2_quorum::QUORUM_DOMAIN };
         kaspa_consensus_core::palw_tb1::mad2_quorum::verify_ordered_signatures(
             self.roster.keys.len(),
             |slot| self.roster.keys.get(slot)?.as_slice().try_into().ok(),
             rows.iter().map(|row| (row.slot, &row.signature.as_slice()[..])),
-            self.ballot(vote), self.sign_domain(), quorum_domain,
-        ).ok_or_else(|| invalid("invalid MAD2 quorum or signer rows"))
+            self.ballot(vote),
+            self.sign_domain(),
+            quorum_domain,
+        )
+        .ok_or_else(|| invalid("invalid MAD2 quorum or signer rows"))
     }
 
     /// Match an included admission vote to the exact registered instance of a
@@ -332,7 +390,9 @@ impl<'a> OpenProposal<'a> {
         self.check_registered(native, parent)?;
         let digest = self.quorum_marker(vote, rows)?;
         let included = if self.common {
-            native.palw_common_admission_decision(parent, accepted)?.is_some_and(|row| row.anchor == self.anchor && row.marker == digest && row.yes == (vote == Vote::Yes))
+            native
+                .palw_common_admission_decision(parent, accepted)?
+                .is_some_and(|row| row.anchor == self.anchor && row.marker == digest && row.yes == (vote == Vote::Yes))
         } else if self.ballot_ledger {
             native
                 .palw_mad2_verified_ballot(parent, self.roster.network(), accepted)
@@ -355,8 +415,13 @@ impl<'a> OpenProposal<'a> {
 }
 
 fn sign_reserved(
-    directory: &std::path::Path, vote_key: [u8; 64], slot: u32, key: &MLDSA87KeyPair,
-    ballot: [u8; 64], domain: &[u8], randomness: [u8; 32],
+    directory: &std::path::Path,
+    vote_key: [u8; 64],
+    slot: u32,
+    key: &MLDSA87KeyPair,
+    ballot: [u8; 64],
+    domain: &[u8],
+    randomness: [u8; 32],
 ) -> io::Result<MLDSA87Signature> {
     use std::{
         fs::File,
@@ -399,9 +464,10 @@ fn sign_reserved(
             MLDSA87Signature::new(bytes)
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            let sig = ml_dsa_87::sign(&key.signing_key, &ballot, domain, randomness)
-                .map_err(|_| invalid("MAD2 ballot signing failed"))?;
-            ml_dsa_87::portable::verify(&key.verification_key, &ballot, domain, &sig).map_err(|_| invalid("MAD2 signer key mismatch"))?;
+            let sig =
+                ml_dsa_87::sign(&key.signing_key, &ballot, domain, randomness).map_err(|_| invalid("MAD2 ballot signing failed"))?;
+            ml_dsa_87::portable::verify(&key.verification_key, &ballot, domain, &sig)
+                .map_err(|_| invalid("MAD2 signer key mismatch"))?;
             let staging = path.with_extension("sig.pending");
             let mut output = super::options().create(true).truncate(true).open(&staging)?;
             output.write_all(sig.as_slice())?;

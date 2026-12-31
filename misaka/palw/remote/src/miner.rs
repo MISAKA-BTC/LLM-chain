@@ -1687,8 +1687,7 @@ mod tests {
     /// The state the chain commits: class h(30) (the base class) over `root`, and the miner's bond (h(21):0) holding `pubkey`.
     fn vstate(pubkey: &[u8], root: Hash64) -> kaspa_consensus_core::palw_state_v2::PalwChainStateV2 {
         use kaspa_consensus_core::palw_state_v2::{
-            PalwBlockContextV2, PalwChainStateV2, PalwConsensusObjectV2 as Obj, PalwPwuRuleV2,
-            apply_palw_transition_v2,
+            PalwBlockContextV2, PalwChainStateV2, PalwConsensusObjectV2 as Obj, PalwPwuRuleV2, apply_palw_transition_v2,
         };
         let params = vstate_params();
         let objects = vec![

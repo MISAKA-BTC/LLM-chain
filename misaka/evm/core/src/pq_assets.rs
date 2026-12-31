@@ -73,7 +73,9 @@ pub(crate) trait AssetContext {
 }
 
 impl AssetContext for Option<&crate::executor::PqExecutionAuthority<'_>> {
-    fn authority(&self) -> Option<&crate::executor::PqExecutionAuthority<'_>> { *self }
+    fn authority(&self) -> Option<&crate::executor::PqExecutionAuthority<'_>> {
+        *self
+    }
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]

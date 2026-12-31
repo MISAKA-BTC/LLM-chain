@@ -27,7 +27,7 @@ use sha3::{Digest, Sha3_512};
 use std::{collections::BTreeSet, io};
 
 pub mod consent;
-pub use consent::{FreezeFundingAuthorization, TAG_V2, CONSENT_DOMAIN_V2, is_funding_payload};
+pub use consent::{CONSENT_DOMAIN_V2, FreezeFundingAuthorization, TAG_V2, is_funding_payload};
 pub const TAG: &[u8; 8] = b"GC2DEAL1";
 pub const CONSENT_DOMAIN: &[u8] = b"MISAKA/PALW/GC2/TB1/dealer-funding-consent/v1";
 pub(super) const FUNDING_KEY: &[u8] = b"gc2/dealer-funded-positions/v1/";
@@ -84,9 +84,13 @@ impl FundingPolicy {
         {
             return Err(invalid("GC2 funding or VSS phase capacity is unspecified"));
         }
-        let stock = self.stage.iter().try_fold(self.retained_extra_bytes, |stock, stage| {
-            stock.checked_add(u64::from(stage.units).checked_mul(stage.envelope.max_payload_bytes)?)
-        }).ok_or_else(|| invalid("GC2 resource totals overflow"))?;
+        let stock = self
+            .stage
+            .iter()
+            .try_fold(self.retained_extra_bytes, |stock, stage| {
+                stock.checked_add(u64::from(stage.units).checked_mul(stage.envelope.max_payload_bytes)?)
+            })
+            .ok_or_else(|| invalid("GC2 resource totals overflow"))?;
         let (fees, _) = self.service_fee_reserves()?;
         Ok((fees, stock))
     }
@@ -97,7 +101,9 @@ impl FundingPolicy {
         let mut fees = [0u64; STAGES];
         let mut total = 0u64;
         for (fee, stage) in fees.iter_mut().zip(&self.stage) {
-            *fee = self.fees_per_service_unit.checked_mul(u64::from(stage.units))
+            *fee = self
+                .fees_per_service_unit
+                .checked_mul(u64::from(stage.units))
                 .ok_or_else(|| invalid("GC2 stage service fee reserve overflows"))?;
             total = total.checked_add(*fee).ok_or_else(|| invalid("GC2 future fees overflow"))?;
         }
@@ -200,7 +206,8 @@ pub fn verify_dealer_funding(
     }
     let (full_profile, body) = consent::split(&carrier.tx().payload)?;
     if let Some(full_profile) = full_profile {
-        let adopted = params.isolated_gc2_profile_at(context.daa_score)
+        let adopted = params
+            .isolated_gc2_profile_at(context.daa_score)
             .ok_or_else(|| invalid("GC2 freeze consent requires the active independent contract"))?;
         if adopted.id() != full_profile || adopted.dealer_id() != profile.id {
             return Err(invalid("GC2 freeze funding changes full or dealer scope"));
@@ -213,12 +220,13 @@ pub fn verify_dealer_funding(
     let route = state.kernel_route.as_ref().ok_or_else(|| invalid("GC2 native funding state unavailable"))?;
     let plan_opening = super::gc2_dealer_lifecycle::plan2::opening_for_funding(route, grant)?;
     let descriptor = params.isolated_gc2_dealer_descriptor().ok_or_else(|| invalid("GC2 funding descriptor missing"))?;
-    if !crate::palw_gc2::shared_court_schedule::retained_policy_matches(params, descriptor.capacity_policy, policy.id()?, plan_opening) {
+    if !crate::palw_gc2::shared_court_schedule::retained_policy_matches(params, descriptor.capacity_policy, policy.id()?, plan_opening)
+    {
         return Err(invalid("GC2 funding changes its signed original capacity policy"));
     }
-    let conditional = plan_opening.is_some_and(|p|super::gc2_dealer_lifecycle::plan2::uses_conditional_funding(p.version));
+    let conditional = plan_opening.is_some_and(|p| super::gc2_dealer_lifecycle::plan2::uses_conditional_funding(p.version));
     super::gc2_dealer_lifecycle::source_parent::verify(native, conditional, source, terms.parent, parent)?;
-    if let Some(plan) = plan_opening.filter(|_|conditional) {
+    if let Some(plan) = plan_opening.filter(|_| conditional) {
         if !native.palw_gc2_checked_ancestor_v1(plan.accepted_block, terms.parent)? {
             return Err(invalid("GC2DEAL2 source precedes its original accepted PLAN3"));
         }
@@ -243,9 +251,12 @@ pub fn verify_dealer_funding(
     }
 
     if let Some(opening) = plan_opening {
-        if full_profile != Some(opening.protocol_profile) || opening.accepted_daa > context.daa_score
+        if full_profile != Some(opening.protocol_profile)
+            || opening.accepted_daa > context.daa_score
             || opening.grant != grant.round.authorization
-        { return Err(invalid("PLAN2 requires its own full-profile DEAL2 funding consent")); }
+        {
+            return Err(invalid("PLAN2 requires its own full-profile DEAL2 funding consent"));
+        }
     }
     check_admission_fee(carrier, route, &terms.bonds, &[], full_profile.is_some(), policy.minimum_admission_fee)?;
     let mass = NativeCarriageMassParamsV22::from_consensus_params(params);
@@ -289,14 +300,37 @@ pub fn verify_dealer_funding(
         if let Some(opening) = plan_opening.filter(|a| super::gc2_dealer_lifecycle::plan2::uses_selected_funding(a.version)) {
             use super::gc2_dealer_lifecycle::{plan2, selected_history, selected_slots};
             let booked = selected_slots::read(route, reservation)?.ok_or_else(|| invalid("missing selected calendar at funding"))?;
-            if booked.version != opening.version { return Err(invalid("funding calendar has a different signed version")); }
+            if booked.version != opening.version {
+                return Err(invalid("funding calendar has a different signed version"));
+            }
             let checked = if booked.version == plan2::EVENT_VERSION {
-                selected_history::event_funding_parent(params, native, state, parent, context.daa_score,
-                    &booking, &booked, grant, policy)?
+                selected_history::event_funding_parent(
+                    params,
+                    native,
+                    state,
+                    parent,
+                    context.daa_score,
+                    &booking,
+                    &booked,
+                    grant,
+                    policy,
+                )?
             } else {
-                let (fresh, origin, edges) = selected_history::quote(params, native, state, booked.origin, context.daa_score,
-                    grant, policy, &terms.stages, Some(reservation), booked.version)?;
-                if fresh != booked { return Err(invalid("funding changed the original selected allocation")); }
+                let (fresh, origin, edges) = selected_history::quote(
+                    params,
+                    native,
+                    state,
+                    booked.origin,
+                    context.daa_score,
+                    grant,
+                    policy,
+                    &terms.stages,
+                    Some(reservation),
+                    booked.version,
+                )?;
+                if fresh != booked {
+                    return Err(invalid("funding changed the original selected allocation"));
+                }
                 selected_history::CheckedParent::new(params, context.daa_score, origin, edges, booked.version)?
             };
             selected_parent = Some(checked);
@@ -306,8 +340,16 @@ pub fn verify_dealer_funding(
         // selected-parent positions in the reservation created at PLAN admission.
         (Vec::new(), booking.retained_bytes())
     } else {
-        check_capacity_schedule(params, point.daa_score, context, grant, &terms, policy, calendar,
-            plan_opening.map_or(0, |_| super::gc2_dealer_lifecycle::plan2::PlanAuthorizationV2::RETAINED_BYTES))?
+        check_capacity_schedule(
+            params,
+            point.daa_score,
+            context,
+            grant,
+            &terms,
+            policy,
+            calendar,
+            plan_opening.map_or(0, |_| super::gc2_dealer_lifecycle::plan2::PlanAuthorizationV2::RETAINED_BYTES),
+        )?
     };
     let capacity = DealerCapacityReservation {
         reservation,
@@ -318,16 +360,22 @@ pub fn verify_dealer_funding(
     };
     let record =
         FundingRecord { transaction: carrier.id(), terms, positions, principal_per_seat: policy.dealer_principal, retained_bytes };
-    let freeze_authorization = full_profile.map(|protocol_profile| -> io::Result<_> {
-        let row = FreezeFundingAuthorization {
-            version: crate::palw_tb1::publication::gc2::freeze_consent::FREEZE_CONSENT_VERSION,
-            protocol_profile, reservation: record.terms.reservation, grant: record.terms.grant,
-            transaction: carrier.id(), accepted_block: context.block, accepted_daa: context.daa_score,
-            packet_commitment: commitment(b"MISAKA/PALW/GC2/TB1/dealer-funding-packet/v2", &carrier.tx().payload)?,
-        };
-        row.validate()?;
-        Ok(row)
-    }).transpose()?;
+    let freeze_authorization = full_profile
+        .map(|protocol_profile| -> io::Result<_> {
+            let row = FreezeFundingAuthorization {
+                version: crate::palw_tb1::publication::gc2::freeze_consent::FREEZE_CONSENT_VERSION,
+                protocol_profile,
+                reservation: record.terms.reservation,
+                grant: record.terms.grant,
+                transaction: carrier.id(),
+                accepted_block: context.block,
+                accepted_daa: context.daa_score,
+                packet_commitment: commitment(b"MISAKA/PALW/GC2/TB1/dealer-funding-packet/v2", &carrier.tx().payload)?,
+            };
+            row.validate()?;
+            Ok(row)
+        })
+        .transpose()?;
     Ok(AcceptedDealerFunding { parent, context: *context, capacity, record, freeze_authorization, selected_parent })
 }
 
@@ -346,8 +394,7 @@ pub(super) fn check_admission_fee(
     let mut paid = 0u64;
     for (index, input) in carrier.inputs().iter().enumerate() {
         let outpoint = input.previous_outpoint;
-        if !seen.insert(PalwBondKeyV2(outpoint)) || principal.contains(&PalwBondKeyV2(outpoint))
-            || future_inputs.contains(&outpoint) {
+        if !seen.insert(PalwBondKeyV2(outpoint)) || principal.contains(&PalwBondKeyV2(outpoint)) || future_inputs.contains(&outpoint) {
             return Err(invalid("GC2 admission repeats or spends a principal or future service input"));
         }
         if full_profile && route.aux.contains_key(&(TABLE, super::gc2_shared_calendar::fee_lock_key(&outpoint)?)) {
@@ -356,7 +403,10 @@ pub(super) fn check_admission_fee(
         let entry = carrier.utxo(index).ok_or_else(|| invalid("GC2 admission payment input is unavailable"))?;
         paid = paid.checked_add(entry.amount).ok_or_else(|| invalid("GC2 admission input sum overflows"))?;
     }
-    let output_total = carrier.outputs().iter().try_fold(0u64, |sum, output| sum.checked_add(output.value))
+    let output_total = carrier
+        .outputs()
+        .iter()
+        .try_fold(0u64, |sum, output| sum.checked_add(output.value))
         .ok_or_else(|| invalid("GC2 admission output sum overflows"))?;
     if paid.checked_sub(output_total).is_none_or(|fee| fee < minimum) {
         return Err(invalid("GC2 admission does not pay its original fee"));
@@ -375,8 +425,8 @@ pub(super) fn check_capacity_schedule(
     extra_retained_bytes: u64,
 ) -> io::Result<(Vec<ReservedStage>, u64)> {
     let (future_fees, retained_bytes) = policy.quote()?;
-    let retained_bytes = retained_bytes.checked_add(extra_retained_bytes)
-        .ok_or_else(|| invalid("GC2 original metadata retention overflows"))?;
+    let retained_bytes =
+        retained_bytes.checked_add(extra_retained_bytes).ok_or_else(|| invalid("GC2 original metadata retention overflows"))?;
     if future_fees > calendar.service_fee_budget {
         return Err(invalid("GC2 funded service budget cannot cover its future carrier units"));
     }
@@ -416,7 +466,8 @@ pub(super) fn selected_profile<'a>(
         .filter(|d| (d.from_daa..d.enroll_until_daa).contains(&daa))
         .ok_or_else(|| invalid("GC2 dealer funding requires a pinned isolated profile"))?;
     let id = policy.id()?;
-    let capacity = params.isolated_gc2_profile_at(daa)
+    let capacity = params
+        .isolated_gc2_profile_at(daa)
         .filter(|profile| &profile.manifest().dealer == descriptor)
         .and_then(|profile| profile.capacity_at(daa))
         .filter(|capacity| capacity.funding_policy_id == id);
@@ -427,9 +478,11 @@ pub(super) fn selected_profile<'a>(
             return Err(invalid("capacity funding policy differs from the adopted shared supply"));
         }
         policy.original_service_quote()?;
-    } else if descriptor.capacity_policy != id && !(crate::palw_gc2::shared_court_schedule::selected(params, daa)
-        && descriptor.capacity_policy == crate::palw_gc2::shared_court_schedule::predecessor_id()
-        && crate::palw_gc2::shared_court_schedule::is_shared_id(id)) {
+    } else if descriptor.capacity_policy != id
+        && !(crate::palw_gc2::shared_court_schedule::selected(params, daa)
+            && descriptor.capacity_policy == crate::palw_gc2::shared_court_schedule::predecessor_id()
+            && crate::palw_gc2::shared_court_schedule::is_shared_id(id))
+    {
         return Err(invalid("unadopted GC2 capacity policy opening"));
     }
     if let Some(activation) = params.isolated_gc2_profile_at(daa).and_then(|p| p.public_activation()) {
@@ -469,11 +522,12 @@ pub(super) fn fold_dealer_funding(
         use super::gc2_dealer_lifecycle::{conditional, plan2, selected_slots};
         let route = builder.state.kernel_route.as_ref().ok_or_else(|| invalid.clone())?;
         let id = funding.capacity.reservation;
-        let pending = plan2::read_pending(route, id).map_err(|_|invalid.clone())?.ok_or_else(||invalid.clone())?;
-        let booking = conditional::read(route, id).map_err(|_|invalid.clone())?.ok_or_else(||invalid.clone())?;
-        let allocation = selected_slots::read(route, id).map_err(|_|invalid.clone())?.ok_or_else(||invalid.clone())?;
-        let signed = allocation.commitment().map_err(|_|invalid.clone())?;
-        checked.recheck(&builder.state, point.daa_score, &pending.grant, &pending.policy, &booking, signed, Some(id), None)
+        let pending = plan2::read_pending(route, id).map_err(|_| invalid.clone())?.ok_or_else(|| invalid.clone())?;
+        let booking = conditional::read(route, id).map_err(|_| invalid.clone())?.ok_or_else(|| invalid.clone())?;
+        let allocation = selected_slots::read(route, id).map_err(|_| invalid.clone())?.ok_or_else(|| invalid.clone())?;
+        let signed = allocation.commitment().map_err(|_| invalid.clone())?;
+        checked
+            .recheck(&builder.state, point.daa_score, &pending.grant, &pending.policy, &booking, signed, Some(id), None)
             .map_err(|_| invalid.clone())?;
     }
     let principal = funding.record.principal_per_seat;
@@ -488,12 +542,23 @@ pub(super) fn fold_dealer_funding(
         bmr1::common_tb1::reserve_service_seat(builder, funding.capacity.reservation, bond, principal)?;
     }
     if let Some(authorization) = &funding.freeze_authorization {
-        if authorization.accepted_block != point.block || authorization.accepted_daa != point.daa_score
-            || authorization.reservation != funding.capacity.reservation || authorization.transaction != funding.record.transaction
-            || builder.state.kernel_route.as_ref().is_none_or(|route|
-                route.aux.contains_key(&(TABLE, row_key(consent::AUTHORIZATION_KEY, authorization.reservation))))
-        { return Err(invalid); }
-        builder.write_kernel_row_encoded_v1(TABLE, &row_key(consent::AUTHORIZATION_KEY, authorization.reservation), Some(authorization))?;
+        if authorization.accepted_block != point.block
+            || authorization.accepted_daa != point.daa_score
+            || authorization.reservation != funding.capacity.reservation
+            || authorization.transaction != funding.record.transaction
+            || builder
+                .state
+                .kernel_route
+                .as_ref()
+                .is_none_or(|route| route.aux.contains_key(&(TABLE, row_key(consent::AUTHORIZATION_KEY, authorization.reservation))))
+        {
+            return Err(invalid);
+        }
+        builder.write_kernel_row_encoded_v1(
+            TABLE,
+            &row_key(consent::AUTHORIZATION_KEY, authorization.reservation),
+            Some(authorization),
+        )?;
     }
     bmr1::qf1::bind_service(builder, funding.capacity.reservation, point.daa_score)?;
     super::gc2_dealer_economic::bind_original_dealer_lots(builder, &funding.record)?;
@@ -556,7 +621,9 @@ mod tests {
         terms.parent = id(11);
         assert_eq!(terms.reservation_id(id(8), id(9)).unwrap(), first);
         let other_parent = terms.consent_message(0, &dealer.verification_key, &owner.verification_key).unwrap();
-        assert!(ml_dsa_87::portable::verify(&owner.verification_key, other_parent.as_byte_slice(), CONSENT_DOMAIN, &signature).is_err());
+        assert!(
+            ml_dsa_87::portable::verify(&owner.verification_key, other_parent.as_byte_slice(), CONSENT_DOMAIN, &signature).is_err()
+        );
         terms.parent = previous_parent;
         terms.until_daa += 1;
         assert_ne!(terms.reservation_id(id(8), id(9)).unwrap(), first);

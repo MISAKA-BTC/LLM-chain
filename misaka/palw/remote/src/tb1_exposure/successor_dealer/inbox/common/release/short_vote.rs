@@ -58,7 +58,12 @@ pub(super) fn record(
 }
 
 pub(super) fn record_bound(
-    dir: &Path, round: Hash64, seat: u8, key: &MLDSA87KeyPair, message: &[u8], domain: &[u8],
+    dir: &Path,
+    round: Hash64,
+    seat: u8,
+    key: &MLDSA87KeyPair,
+    message: &[u8],
+    domain: &[u8],
     check: impl Fn() -> io::Result<()>,
 ) -> io::Result<Vec<u8>> {
     use libcrux_ml_dsa::ml_dsa_87;
@@ -73,7 +78,9 @@ pub(super) fn record_bound(
             let mut vote = vec![0; VOTE_BYTES];
             file.read_exact(&mut vote)?;
             check_reservation(dir, round, message, false)?;
-            if vote[0] != seat { return Err(invalid("incorrect stored freeze ballot seat")); }
+            if vote[0] != seat {
+                return Err(invalid("incorrect stored freeze ballot seat"));
+            }
             let signature = ml_dsa_87::MLDSA87Signature::new(vote[1..].try_into().map_err(|_| invalid("incorrect signature width"))?);
             ml_dsa_87::verify(&key.verification_key, message, domain, &signature)
                 .map_err(|_| invalid("stored freeze ballot differs from original statement"))?;
@@ -91,8 +98,7 @@ pub(super) fn record_bound(
     // The durable reservation can span the final DAA edge. Keep the lock
     // even when the original view has closed before signing.
     check()?;
-    let signature =
-        ml_dsa_87::sign(&key.signing_key, message, domain, [0; 32]).map_err(|_| invalid("short freeze signing failed"))?;
+    let signature = ml_dsa_87::sign(&key.signing_key, message, domain, [0; 32]).map_err(|_| invalid("short freeze signing failed"))?;
     ml_dsa_87::verify(&key.verification_key, message, domain, &signature).map_err(|_| invalid("short freeze signature mismatch"))?;
     let mut vote = Vec::with_capacity(1 + signature.as_slice().len());
     vote.push(seat);
@@ -110,8 +116,15 @@ mod tests {
     fn a_retained_ballot_requires_the_original_durable_lock() {
         let dir = tempfile::tempdir().unwrap();
         let h = Hash64::from_u64_word;
-        let mut statement = ShortFreeze { network: h(1), ruleset: h(2), assignment: h(3), purpose: RecoveryPurpose::Exec,
-            round: h(4), close: h(5), freeze_id: h(6) };
+        let mut statement = ShortFreeze {
+            network: h(1),
+            ruleset: h(2),
+            assignment: h(3),
+            purpose: RecoveryPurpose::Exec,
+            round: h(4),
+            close: h(5),
+            freeze_id: h(6),
+        };
         let key = libcrux_ml_dsa::ml_dsa_87::generate_key_pair([8; 32]);
         provision(dir.path(), statement.round).unwrap();
         let first = record(dir.path(), &statement, 1, &key, || Ok(())).unwrap();
@@ -132,7 +145,9 @@ mod tests {
         let lock = dir.path().join(format!("vote-lock-{id}"));
         let initial = std::fs::metadata(&lock).unwrap().len();
         let blocked = record_bound(dir.path(), id, 0, &key, b"role", DOMAIN, || {
-            if std::fs::metadata(&lock)?.len() > initial { return Err(io::ErrorKind::WouldBlock.into()); }
+            if std::fs::metadata(&lock)?.len() > initial {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
             Ok(())
         });
         assert_eq!(blocked.unwrap_err().kind(), io::ErrorKind::WouldBlock);
@@ -146,18 +161,21 @@ mod tests {
     fn lost_response_restores_vote_but_orphaned_intent_never_resigns() {
         let dir = tempfile::tempdir().unwrap();
         let id = Hash64::from_u64_word(7);
-        let key = libcrux_ml_dsa::ml_dsa_87::generate_key_pair([8;32]);
-        provision(dir.path(),id).unwrap();
+        let key = libcrux_ml_dsa::ml_dsa_87::generate_key_pair([8; 32]);
+        provision(dir.path(), id).unwrap();
         let calls = std::cell::Cell::new(0);
-        assert!(record_bound(dir.path(),id,0,&key,b"one",DOMAIN,|| {
-            calls.set(calls.get()+1);
-            if calls.get()==4 {Err(io::ErrorKind::WouldBlock.into())} else {Ok(())}
-        }).is_err());
+        assert!(
+            record_bound(dir.path(), id, 0, &key, b"one", DOMAIN, || {
+                calls.set(calls.get() + 1);
+                if calls.get() == 4 { Err(io::ErrorKind::WouldBlock.into()) } else { Ok(()) }
+            })
+            .is_err()
+        );
         let saved = dir.path().join(format!("freeze-vote-{id}-0"));
         let bytes = std::fs::read(&saved).unwrap();
-        assert_eq!(record_bound(dir.path(),id,0,&key,b"one",DOMAIN,||Ok(())).unwrap(),bytes);
+        assert_eq!(record_bound(dir.path(), id, 0, &key, b"one", DOMAIN, || Ok(())).unwrap(), bytes);
         std::fs::remove_file(&saved).unwrap();
-        let err = record_bound(dir.path(),id,0,&key,b"one",DOMAIN,||Ok(())).unwrap_err();
+        let err = record_bound(dir.path(), id, 0, &key, b"one", DOMAIN, || Ok(())).unwrap_err();
         assert!(err.to_string().contains("SigningStateUncertain"));
         assert!(!saved.exists());
     }

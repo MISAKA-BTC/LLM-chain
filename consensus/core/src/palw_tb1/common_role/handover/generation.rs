@@ -12,11 +12,11 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use std::io;
 
 mod clock;
+pub mod edge_contract;
 mod fresh_intake;
+mod plan_wire;
 pub mod receipt;
 pub mod selected_edges;
-pub mod edge_contract;
-mod plan_wire;
 pub use plan_wire::FollowPlan;
 
 pub(crate) const ROW: &[u8; 8] = b"TB1GEN01";
@@ -77,7 +77,8 @@ impl Params {
         let (rules, exec) = match serde_json::from_slice::<Rules>(&bytes) {
             Ok(r) => (r, None),
             Err(_) => {
-                let input: PaidV4 = serde_json::from_slice(&bytes).map_err(|e| format!("invalid isolated TB1 generation rules: {e}"))?;
+                let input: PaidV4 =
+                    serde_json::from_slice(&bytes).map_err(|e| format!("invalid isolated TB1 generation rules: {e}"))?;
                 (input.tb1, Some(input.first_exec_v4_daa))
             }
         };
@@ -88,7 +89,8 @@ impl Params {
         next.palw_tb1_generation = Some(rules);
         if let Some(at) = exec {
             use crate::palw_bond_budget_v1::first_lead::Testnet12Fence;
-            let fence = Testnet12Fence::isolated(&next).filter(|f| f.activation_daa == at)
+            let fence = Testnet12Fence::isolated(&next)
+                .filter(|f| f.activation_daa == at)
                 .ok_or("first EXEC requires the ordinary pinned paid devnet calendar")?;
             next.palw_first_lead_t12 = Some(fence);
             next.sync_palw_bond_budget_v1();
@@ -138,8 +140,10 @@ impl Rules {
         let original = digest(domain, &borsh::to_vec(self).expect("fixed generation rules"));
         let edges = match self.edge_commitments {
             None => original,
-            Some(terms) => digest(b"MISAKA/TB1/selected-generation/edges/v1",
-                &borsh::to_vec(&(original, terms)).expect("fixed service commitments")),
+            Some(terms) => digest(
+                b"MISAKA/TB1/selected-generation/edges/v1",
+                &borsh::to_vec(&(original, terms)).expect("fixed service commitments"),
+            ),
         };
         self.follow_plan.map_or(edges, |plan| plan.commit(edges))
     }
@@ -164,8 +168,8 @@ impl Rules {
     }
 
     pub(crate) fn valid(&self, prior: &Params) -> bool {
-        let public = prior.is_palw_testnet12_genesis()
-            && prior.palw_mad2_first.is_some_and(|s| s.activation_daa < self.activation_daa);
+        let public =
+            prior.is_palw_testnet12_genesis() && prior.palw_mad2_first.is_some_and(|s| s.activation_daa < self.activation_daa);
         // Public adoption is deliberately separate from contract preflight.
         // Both builds enforce the same pinned public descriptor.
         let allowed = if public {
@@ -193,9 +197,9 @@ impl Rules {
     pub fn preflight_contract(&self, prior: &Params) -> Option<CloseClock> {
         (self.matches_context(prior)
             && prior.palw_tb1_generation.is_none()
-            && prior.palw_tb1_stage_capacity_policy().is_some_and(|p| {
-                p.authenticated_handover && p.short_freeze && p.fits_generation_vss(prior, &self.blue_after_result)
-            })
+            && prior
+                .palw_tb1_stage_capacity_policy()
+                .is_some_and(|p| p.authenticated_handover && p.short_freeze && p.fits_generation_vss(prior, &self.blue_after_result))
             && self.prior_params == prior.consensus_params_id()
             && self.prior_schedule == prior.consensus_schedule_id()
             && !prior.fence_schedule_v1().contains(&self.activation_daa)
@@ -222,16 +226,17 @@ impl Rules {
             && prior.palw_common_recovery_cut().is_some_and(|cut| cut < self.activation_daa)
             && prior.palw_common_admission_active_at(self.activation_daa)
             && crate::palw_tb1::common_rebootstrap::authorized_ruleset(prior).is_some()
-            && prior.palw_tb1_stage_capacity_policy().is_some_and(|p| p.id() == crate::palw_tb1::stage_capacity::TESTNET12_INITIAL_POLICY.id())
+            && prior
+                .palw_tb1_stage_capacity_policy()
+                .is_some_and(|p| p.id() == crate::palw_tb1::stage_capacity::TESTNET12_INITIAL_POLICY.id())
     }
 
     /// Exact T12 successor contract. The embedded template has no usable
     /// activation. Each real activation is independently committed by id().
     pub(crate) fn public_edge_contract(&self, params: &Params) -> bool {
         static TEMPLATE: std::sync::OnceLock<Option<Rules>> = std::sync::OnceLock::new();
-        let template = TEMPLATE.get_or_init(|| serde_json::from_slice(
-            include_bytes!("../../common_rebootstrap/g1/edge316.json")
-        ).ok());
+        let template =
+            TEMPLATE.get_or_init(|| serde_json::from_slice(include_bytes!("../../common_rebootstrap/g1/edge316.json")).ok());
         params.is_palw_testnet12_genesis()
             && self.activation_daa > 33_520
             && self.activation_daa.checked_add(7 * 316 + 144).is_some_and(|last| last < u64::MAX)
@@ -254,7 +259,8 @@ impl Rules {
 
     pub(crate) fn ordinary_edge_supply_at(params: &Params, daa: u64) -> bool {
         Self::public_edge_active_at(params, daa)
-            || Self::edge_profile_at(params, daa).is_some_and(|rules| rules.matches_context(params) && rules.isolated_predecessor(params))
+            || Self::edge_profile_at(params, daa)
+                .is_some_and(|rules| rules.matches_context(params) && rules.isolated_predecessor(params))
     }
 
     pub(crate) fn fits(&self, terms: &CommonRoleTerms) -> bool {
@@ -466,7 +472,9 @@ pub fn derive(
         if !anchor.follows(clock::Point { blue: parent.blue_score, daa: parent.daa_score })
             || !(role.release_from_daa..role.deadline_exclusive_daa).contains(&daa)
             || state.tb1_common_role_freeze(selected.round)?.is_none_or(|r| r.block != freeze.block || r.id() != selected.freeze)
-            || state.tb1_short_freeze(selected.round)?.is_none_or(|[cert, block, id]| cert == block || block != freeze.block || id != selected.freeze)
+            || state
+                .tb1_short_freeze(selected.round)?
+                .is_none_or(|[cert, block, id]| cert == block || block != freeze.block || id != selected.freeze)
             || state.tb1_common_role_assignment(selected.round)?.is_some()
         {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "missing selected ROLE prerequisite"));
@@ -654,8 +662,11 @@ mod tests {
             palw_state_v2::{PalwBlockContextV2, qf1_terminal_court::TABLE},
             palw_tb1::{
                 common_role::handover::{Handover, RECORD, authorization::AUTHORITY},
-                rebootstrap::RecoveryPurpose::Role, short_freeze, split_windows::Service,
-                stage_capacity, vss_public::successor_ready::common_round_ref,
+                rebootstrap::RecoveryPurpose::Role,
+                short_freeze,
+                split_windows::Service,
+                stage_capacity,
+                vss_public::successor_ready::common_round_ref,
             },
         };
         let (mut params, activation) = crate::palw_tb1::mad2_first::fixture();
@@ -665,22 +676,39 @@ mod tests {
         params.palw_tb1_generation = Some(rules);
         let mut state = PalwChainStateV2::genesis();
         let terms = CommonRoleTerms {
-            next_schedule: rules.id(), service_from_daa: now, service_until_exclusive: now + 200,
-            evidence_until_exclusive: now + 240, ..terms()
+            next_schedule: rules.id(),
+            service_from_daa: now,
+            service_until_exclusive: now + 200,
+            evidence_until_exclusive: now + 240,
+            ..terms()
         };
         let assignment = id(111);
         let opening = rules.candidate(&terms, policies(), 1100, 0).unwrap();
         let decision = Decision { source: id(112), predecessor: id(113), rules: rules.id(), refusal: 0, opening: opening.clone() };
         let receipt = Handover {
-            epoch_number: 2, block: id(114), parent: id(115), source_round: common_round_ref(decision.predecessor, Role),
-            assignment, plan: plan(&opening, &terms, &seats()).unwrap(), seats: seats(), opening,
+            epoch_number: 2,
+            block: id(114),
+            parent: id(115),
+            source_round: common_round_ref(decision.predecessor, Role),
+            assignment,
+            plan: plan(&opening, &terms, &seats()).unwrap(),
+            seats: seats(),
+            opening,
         };
         let allocation = Allocation::review(&params, &state, assignment, &receipt.plan, 1110, now, terms.evidence_until_exclusive)
-            .unwrap().ok().unwrap();
+            .unwrap()
+            .ok()
+            .unwrap();
         let result = CommonRoleAssignment {
-            block: decision.source, parent: id(110), round: receipt.source_round, freeze: assignment, seats: receipt.seats,
+            block: decision.source,
+            parent: id(110),
+            round: receipt.source_round,
+            freeze: assignment,
+            seats: receipt.seats,
         };
-        let matches = |started: &super::super::Handover, outcome: &CommonRoleAssignment| decision.matches_handover(assignment, receipt.source_round, started, outcome).unwrap();
+        let matches = |started: &super::super::Handover, outcome: &CommonRoleAssignment| {
+            decision.matches_handover(assignment, receipt.source_round, started, outcome).unwrap()
+        };
         assert!(matches(&receipt, &result));
         let mut different = receipt.clone();
         different.opening.rounds[0].vss_and_freeze_blue[5] += 1;
@@ -696,8 +724,14 @@ mod tests {
         let blue = round.vss_and_freeze_blue[5] + 5;
         let daa = round.release_from_daa;
         let freeze = CommonRoleFreeze {
-            block: id(116), parent: id(117), round: role, ready_cut: id(118), qual_root: id(119),
-            qualified_dealer_mask: 15, terms: next_terms(&terms).unwrap(), candidates: seats().to_vec(),
+            block: id(116),
+            parent: id(117),
+            round: role,
+            ready_cut: id(118),
+            qual_root: id(119),
+            qualified_dealer_mask: 15,
+            terms: next_terms(&terms).unwrap(),
+            candidates: seats().to_vec(),
         };
         let key = |prefix: &[u8], value: Hash64| [prefix, value.as_byte_slice()].concat();
         for (k, bytes) in [
@@ -710,7 +744,8 @@ mod tests {
         ] {
             state.set_kernel_aux_row_for_tests(TABLE, k, Some(bytes));
         }
-        let allowed = |state: &PalwChainStateV2, service, at| receipt::permits(&params, state, assignment, Role, service, blue, at).unwrap();
+        let allowed =
+            |state: &PalwChainStateV2, service, at| receipt::permits(&params, state, assignment, Role, service, blue, at).unwrap();
         state.set_last_point_for_tests(Some(PalwBlockContextV2 { block: id(121), blue_score: blue - 1, daa_score: daa, subsidy: 0 }));
         assert!(allowed(&state, Service::ShortFreeze, daa));
         assert!(!allowed(&state, Service::Release, daa));
@@ -747,10 +782,11 @@ mod tests {
             let short = rules().candidate(&next, policies(), blue, 0).unwrap();
             let crowded = plan(&short, &next, &seats()).unwrap();
             assert_eq!(review(&crowded, blue, next.service_from_daa - 10).unwrap(), Some(AllocationRefusal::CarrierCapacity));
-            let (opening, refusal) =
-                search(&carrier_rules(), &next, policies(), blue, &seats(), |candidate| review(candidate, blue, next.service_from_daa - 10))
-                    .unwrap()
-                    .unwrap();
+            let (opening, refusal) = search(&carrier_rules(), &next, policies(), blue, &seats(), |candidate| {
+                review(candidate, blue, next.service_from_daa - 10)
+            })
+            .unwrap()
+            .unwrap();
             assert_eq!(refusal, 0);
             let plan = plan(&opening, &next, &seats()).unwrap();
             assert!(review(&plan, blue + 10, next.service_from_daa).unwrap().is_none());
@@ -799,8 +835,11 @@ mod tests {
     fn recurring_terms_reopen_only_the_selected_edge_beyond_256_generations() {
         use crate::{
             palw_state_v2::qf1_terminal_court::TABLE,
-            palw_tb1::{common_role::handover::{CURRENT, Handover, RECORD}, rebootstrap::RecoveryPurpose,
-                vss_public::successor_ready::common_round_ref},
+            palw_tb1::{
+                common_role::handover::{CURRENT, Handover, RECORD},
+                rebootstrap::RecoveryPurpose,
+                vss_public::successor_ready::common_round_ref,
+            },
         };
         let mut state = PalwChainStateV2::genesis();
         let key = |prefix: &[u8], value: Hash64| [prefix, value.as_byte_slice()].concat();
@@ -811,18 +850,26 @@ mod tests {
         for generation in 2u64..=258 {
             let source_round = common_round_ref(previous, RecoveryPurpose::Role);
             let selected = CommonRoleAssignment {
-                block: id(2000 + generation), parent: id(3000 + generation),
-                round: source_round, freeze: id(1000 + generation), seats: seats(),
+                block: id(2000 + generation),
+                parent: id(3000 + generation),
+                round: source_round,
+                freeze: id(1000 + generation),
+                seats: seats(),
             };
             blue += 403 + generation % 17;
             let shift = (generation % 4) as u8;
             let opening = rules().candidate(&current, policies(), blue, shift).unwrap();
-            let decision = Decision { source: selected.block, predecessor: previous,
-                rules: rules().id(), refusal: 0, opening: opening.clone() };
+            let decision =
+                Decision { source: selected.block, predecessor: previous, rules: rules().id(), refusal: 0, opening: opening.clone() };
             let receipt = Handover {
-                epoch_number: generation, block: id(4000 + generation), parent: id(5000 + generation),
-                source_round, assignment: selected.freeze, plan: plan(&opening, &current, &selected.seats).unwrap(),
-                seats: selected.seats, opening: opening.clone(),
+                epoch_number: generation,
+                block: id(4000 + generation),
+                parent: id(5000 + generation),
+                source_round,
+                assignment: selected.freeze,
+                plan: plan(&opening, &current, &selected.seats).unwrap(),
+                seats: selected.seats,
+                opening: opening.clone(),
             };
             let round = receipt.round();
             let result_key = key(b"TB1CRA01", source_round);
@@ -847,7 +894,10 @@ mod tests {
                 state.set_kernel_aux_row_for_tests(TABLE, result_key, Some(borsh::to_vec(&selected).unwrap()));
                 let changed = CommonRoleTerms { evidence_until_exclusive: current.evidence_until_exclusive + 1, ..current.clone() };
                 assert!(opening.following_terms(&state, selected.freeze, &changed).unwrap().is_none());
-                assert_eq!(opening.following_terms(&state, selected.freeze, &current).unwrap().unwrap().policy_root(), next.policy_root());
+                assert_eq!(
+                    opening.following_terms(&state, selected.freeze, &current).unwrap().unwrap().policy_root(),
+                    next.policy_root()
+                );
             }
             prior = Some((opening, selected.freeze, current));
             current = next;
@@ -951,8 +1001,8 @@ mod tests {
         let input = |name| PathBuf::from(std::env::var_os(name).unwrap());
         let manifest = input("TB1_TEST_MANIFEST");
         let pin = std::env::var("TB1_TEST_MANIFEST_SHA256").unwrap();
-        let load = || GenesisManifest::load_pinned("devnet-1", &manifest, &pin).unwrap()
-            .assemble(&input("TB1_TEST_ECONOMICS")).unwrap();
+        let load =
+            || GenesisManifest::load_pinned("devnet-1", &manifest, &pin).unwrap().assemble(&input("TB1_TEST_ECONOMICS")).unwrap();
         let prior = load();
         let file = input("TB1_TEST_RULES");
         let digest = std::env::var("TB1_TEST_RULES_SHA256").unwrap();
@@ -988,9 +1038,9 @@ mod tests {
         assert!(!Rules::ordinary_edge_supply_at(&edge, at));
         assert!(next.install_isolated_tb1_generation_file(&file, &digest).is_err());
         assert_eq!(next.consensus_identity_id(), prior.consensus_identity_id());
-        assert_eq!(next.consensus_params_id_at_role_cut(at-1), prior.consensus_params_id());
+        assert_eq!(next.consensus_params_id_at_role_cut(at - 1), prior.consensus_params_id());
         assert_ne!(next.consensus_params_id_at_role_cut(at), prior.consensus_params_id());
-        assert_eq!(fork_id_v1(&next, at-1).fired, fork_id_v1(&prior, at-1).fired);
+        assert_eq!(fork_id_v1(&next, at - 1).fired, fork_id_v1(&prior, at - 1).fired);
         assert_ne!(fork_id_v1(&next, at).fired, fork_id_v1(&prior, at).fired);
         let mut restored = load();
         restored.install_isolated_tb1_generation_file(&file, &digest).unwrap();

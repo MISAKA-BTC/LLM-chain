@@ -39,22 +39,29 @@ impl Params {
         }
         // Rows keep the actual writer's exact preimage across all staged cuts.
         if let Some(stage) = self.palw_mad2_first {
-            if write_daa < stage.activation_daa && let Some(prior) = self.mad2_first_predecessor() {
+            if write_daa < stage.activation_daa
+                && let Some(prior) = self.mad2_first_predecessor()
+            {
                 return prior.consensus_params_id_at_role_cut(write_daa);
             }
         }
         if let Some(stage) = self.palw_public_court {
-            if write_daa < stage.activation_daa && let Some(prior) = self.public_court_predecessor() {
+            if write_daa < stage.activation_daa
+                && let Some(prior) = self.public_court_predecessor()
+            {
                 return prior.consensus_params_id();
             }
         }
         if self.palw_public_court.is_some() || self.palw_mad2_first.is_some() {
             if let Some(p) = self.palw_public_gc2 {
-                if write_daa < p.manifest().activation_daa && let Some(prior) = self.public_gc2_predecessor() {
+                if write_daa < p.manifest().activation_daa
+                    && let Some(prior) = self.public_gc2_predecessor()
+                {
                     return prior.consensus_params_id();
                 }
                 if p.public_minimal_activation().is_some_and(|a| write_daa < a.activation_daa)
-                    && let Some(mut prior) = self.public_minimal_predecessor() {
+                    && let Some(mut prior) = self.public_minimal_predecessor()
+                {
                     prior.palw_common_role_release_v2 = None;
                     return prior.consensus_params_id();
                 }
@@ -96,13 +103,16 @@ impl Params {
         // Capacity is a future isolated rule; the base profile and legacy
         // identity remain exact until the candidate's separately hashed fence.
         #[cfg(feature = "private-integration-config")]
-        { self.isolated_gc2 = self.isolated_gc2.map(|profile| profile.without_capacity()); }
+        {
+            self.isolated_gc2 = self.isolated_gc2.map(|profile| profile.without_capacity());
+        }
         // The immutable public capability carries its schedule with it. Drop it
         // only from this identity-only clone; a future deployment must still peer
         // with its predecessor before activation. Full params/schedule retain it.
         // The fence visitor has normalized every future activation to MAX.
         // Leave isolated launches and genesis rules untouched.
-        if self.is_palw_testnet12_genesis() && self.t12_pq_rules.is_some()
+        if self.is_palw_testnet12_genesis()
+            && self.t12_pq_rules.is_some()
             && self.evm_pq_launch.is_some_and(|p| p.activation_daa == u64::MAX)
         {
             self.evm_pq_launch = None;
@@ -814,7 +824,9 @@ impl Params {
         if self.palw_ticket_qualified_panel_v1 == Some(ForkActivation::never()) {
             self.palw_ticket_qualified_panel_v1 = None;
         }
-        if self.palw_batch_auction.is_some_and(|p|p.activation_daa==u64::MAX) {self.palw_batch_auction=None;}
+        if self.palw_batch_auction.is_some_and(|p| p.activation_daa == u64::MAX) {
+            self.palw_batch_auction = None;
+        }
         if self.palw_moe3_burn_only == Some(ForkActivation::never()) {
             self.palw_moe3_burn_only = None;
         }
@@ -1358,7 +1370,7 @@ impl Params {
             palw_current_protocol_v1,
             palw_tb1_common_capacity: _,
             #[cfg(feature = "private-integration-config")]
-            paid_devnet: _, // The genesis hash commits the complete public manifest.
+                paid_devnet: _, // The genesis hash commits the complete public manifest.
             palw_mainnet_paid_tb1: _,
             palw_tb1_common_roles_v1,
             palw_common_role_release_v2,
@@ -1562,7 +1574,7 @@ impl Params {
             t12_pq_rules: _,
             // Isolated GC2 has a separately pinned profile/handshake; retain legacy identity bytes.
             #[cfg(feature = "private-integration-config")]
-            isolated_gc2: _,
+                isolated_gc2: _,
             // Public capability is hashed separately in full; predecessor is audit-only
             // configuration whose exact consensus pins are already in that capability.
             palw_public_gc2: _,
@@ -1901,17 +1913,28 @@ impl Params {
             ("palw_current_protocol_v1", palw_current_protocol_v1.filter(|f| *f != ForkActivation::never())),
             ("palw_tb1_common_roles_v1", palw_tb1_common_roles_v1.filter(|f| *f != ForkActivation::never())),
             ("palw_t12_initial_recovery_v1", palw_t12_initial_recovery_v1.filter(|f| *f != ForkActivation::never())),
-            ("palw_exec_schedule", palw_exec_schedule.filter(|p| p.activation_daa != u64::MAX).map(|p| ForkActivation::new(p.activation_daa))),
+            (
+                "palw_exec_schedule",
+                palw_exec_schedule.filter(|p| p.activation_daa != u64::MAX).map(|p| ForkActivation::new(p.activation_daa)),
+            ),
             ("palw_public_court", self.palw_public_court.map(|a| ForkActivation::new(a.activation_daa))),
             ("palw_public_gc2", self.palw_public_gc2.map(|profile| ForkActivation::new(profile.manifest().activation_daa))),
-            ("palw_gc2_capacity_v1", self.isolated_gc2_profile().and_then(|p| p.capacity()).map(|c| ForkActivation::new(c.activation_daa))),
-            ("palw_public_gc2_maturity", self.palw_public_gc2.and_then(|profile|
-                profile.manifest().maturity.map(|rules| ForkActivation::new(rules.from_daa)))),
-            ("palw_public_gc2_forfeiture", self.palw_public_gc2.and_then(|profile|
-                profile.manifest().forfeiture.map(|rules| ForkActivation::new(rules.from_daa)))),
+            (
+                "palw_gc2_capacity_v1",
+                self.isolated_gc2_profile().and_then(|p| p.capacity()).map(|c| ForkActivation::new(c.activation_daa)),
+            ),
+            (
+                "palw_public_gc2_maturity",
+                self.palw_public_gc2.and_then(|profile| profile.manifest().maturity.map(|rules| ForkActivation::new(rules.from_daa))),
+            ),
+            (
+                "palw_public_gc2_forfeiture",
+                self.palw_public_gc2
+                    .and_then(|profile| profile.manifest().forfeiture.map(|rules| ForkActivation::new(rules.from_daa))),
+            ),
             ("palw_fast_final600", palw_fast_final600.map(|p| ForkActivation::new(p.activation_daa))),
             ("palw_ticket_qualified_panel_v1", palw_ticket_qualified_panel_v1.filter(|f| *f != ForkActivation::never())),
-            ("palw_batch_auction", palw_batch_auction.map(|p|ForkActivation::new(p.activation_daa))),
+            ("palw_batch_auction", palw_batch_auction.map(|p| ForkActivation::new(p.activation_daa))),
             ("palw_moe3_burn_only", palw_moe3_burn_only.filter(|f| *f != ForkActivation::never())),
             ("palw_moe3_market_burn_v2", palw_moe3_market_burn_v2.filter(|f| *f != ForkActivation::never())),
             ("palw_court_clock_v2", *palw_court_clock_v2),
@@ -1990,7 +2013,8 @@ impl Params {
         if let Some(native) = self.native_pq_v1 {
             fences.push(("native_pq_v1", Some(ForkActivation::new(native.activation_daa))));
         }
-        if self.is_palw_testnet12_genesis() && self.t12_pq_rules.is_some()
+        if self.is_palw_testnet12_genesis()
+            && self.t12_pq_rules.is_some()
             && let Some(profile) = self.evm_pq_launch
         {
             fences.push(("t12_pq_rules", Some(ForkActivation::new(profile.activation_daa))));
@@ -2009,7 +2033,13 @@ impl Params {
         }
         if let Some(policy) = self.palw_post_final_policy {
             h.write(b"palw_post_final_policy_v1");
-            for value in [policy.from_daa, policy.notice_width_daa, policy.miner_liability_sompi, policy.panel_liability_sompi, policy.max_reward_sompi] {
+            for value in [
+                policy.from_daa,
+                policy.notice_width_daa,
+                policy.miner_liability_sompi,
+                policy.panel_liability_sompi,
+                policy.max_reward_sompi,
+            ] {
                 h.write(value.to_le_bytes());
             }
             if let Some(award) = policy.deferred_award {
@@ -2030,7 +2060,9 @@ impl Params {
         if let Some(policy) = self.palw_local_evidence_policy.filter(|policy| policy.from_daa != u64::MAX) {
             h.write(b"palw_local_evidence_policy_v1");
             h.write(policy.from_daa.to_le_bytes());
-            for value in [policy.concurrent_cases, policy.openings_per_case, policy.parameter_pieces_per_case, policy.parallel_openings] {
+            for value in
+                [policy.concurrent_cases, policy.openings_per_case, policy.parameter_pieces_per_case, policy.parallel_openings]
+            {
                 h.write(value.to_le_bytes());
             }
         }
@@ -2065,11 +2097,15 @@ impl Params {
         if let Some(schedule) = self.palw_exec_schedule.filter(|policy| policy.activation_daa != u64::MAX) {
             h.write(b"palw_winner_exec_schedule_v1");
             match schedule.rate_clock {
-                crate::palw_unified_carrier_and_eligibility_v1::schedule::NativeRateClockPolicy::SelectedParentTimestampV1 { origin_ms } => {
+                crate::palw_unified_carrier_and_eligibility_v1::schedule::NativeRateClockPolicy::SelectedParentTimestampV1 {
+                    origin_ms,
+                } => {
                     h.write(b"rate_clock_selected_parent_timestamp_v1");
                     h.write(origin_ms.to_le_bytes());
                 }
-                crate::palw_unified_carrier_and_eligibility_v1::schedule::NativeRateClockPolicy::SelectedPrefixMonotonicV2 { origin_ms } => {
+                crate::palw_unified_carrier_and_eligibility_v1::schedule::NativeRateClockPolicy::SelectedPrefixMonotonicV2 {
+                    origin_ms,
+                } => {
                     h.write(b"rate_clock_selected_prefix_monotonic_v2");
                     h.write(origin_ms.to_le_bytes());
                 }
@@ -2082,7 +2118,9 @@ impl Params {
             h.write(schedule.allocation_policy.as_byte_slice());
             h.write(schedule.plan_anchor.as_byte_slice());
             h.write(schedule.max_plan_entries.to_le_bytes());
-            for value in schedule.schedule_partition.0 { h.write(value.to_le_bytes()); }
+            for value in schedule.schedule_partition.0 {
+                h.write(value.to_le_bytes());
+            }
             h.write(schedule.credit_lifetime_daa.to_le_bytes());
             h.write(schedule.permit_lifetime_slots.to_le_bytes());
             h.write(schedule.publication_lead_slots.to_le_bytes());
@@ -2092,9 +2130,13 @@ impl Params {
             h.write(schedule.carrier_network);
             h.write(b"native_carrier_borsh_mass_meter_v1");
             for row in schedule.carrier_meter.rows() {
-                for dimension in row.as_array() { h.write(dimension.to_le_bytes()); }
+                for dimension in row.as_array() {
+                    h.write(dimension.to_le_bytes());
+                }
             }
-            for dimension in schedule.flow_cap.as_array() { h.write(dimension.to_le_bytes()); }
+            for dimension in schedule.flow_cap.as_array() {
+                h.write(dimension.to_le_bytes());
+            }
         }
     }
 
@@ -2105,7 +2147,9 @@ impl Params {
         let mut h = ConsensusParamsId::new();
         h.write(CONSENSUS_FINGERPRINT_DOMAIN_V1);
         h.write(b"schedule");
-        if self.native_pq_v1.is_some() { h.write(b"native-utxo-account-pq/cut/v1"); }
+        if self.native_pq_v1.is_some() {
+            h.write(b"native-utxo-account-pq/cut/v1");
+        }
         if let Some(f) = self.evm_pq_launch.and_then(|p| p.falcon) {
             h.write(b"evm-pq-auth/falcon-padded-512/cuts/v2");
             h.write(f.register_from.to_le_bytes());
@@ -3592,7 +3636,7 @@ impl Params {
             palw_current_protocol_v1,
             palw_tb1_common_capacity: _,
             #[cfg(feature = "private-integration-config")]
-            paid_devnet: _, // The genesis hash commits the complete public manifest.
+                paid_devnet: _, // The genesis hash commits the complete public manifest.
             palw_mainnet_paid_tb1: _,
             palw_tb1_common_roles_v1,
             palw_common_role_release_v2,
@@ -3867,9 +3911,14 @@ impl Params {
         }
         if let Some(profile) = *palw_public_gc2 {
             let manifest = profile.manifest();
-            for mut coordinate in [Some(manifest.activation_daa),
+            for mut coordinate in [
+                Some(manifest.activation_daa),
                 manifest.maturity.map(|rules| rules.from_daa),
-                manifest.forfeiture.map(|rules| rules.from_daa)].into_iter().flatten() {
+                manifest.forfeiture.map(|rules| rules.from_daa),
+            ]
+            .into_iter()
+            .flatten()
+            {
                 visit(&mut coordinate);
             }
         }
@@ -3892,8 +3941,12 @@ impl Params {
         }
         visit(evm_f003_mldsa_verify_activation_daa_score);
         visit(evm_typed_receipt_root_activation_daa_score);
-        if let Some(native) = native_pq_v1 { visit(&mut native.activation_daa); }
-        if let Some(profile) = evm_pq_launch { visit(&mut profile.activation_daa); }
+        if let Some(native) = native_pq_v1 {
+            visit(&mut native.activation_daa);
+        }
+        if let Some(profile) = evm_pq_launch {
+            visit(&mut profile.activation_daa);
+        }
 
         // Some-only fences, so a network that installs neither still hashes as it did before the
         // fields existed. A sentinel stands in for `None` so absence cannot alias a present value.
@@ -4757,14 +4810,28 @@ impl Params {
         }
         if let Some(policy) = palw_post_final_policy.as_mut() {
             visit(&mut policy.from_daa);
-            if let Some(award) = policy.deferred_award.as_mut() { visit(&mut award.from_daa); }
+            if let Some(award) = policy.deferred_award.as_mut() {
+                visit(&mut award.from_daa);
+            }
         }
-        if let Some(policy) = palw_split_filing_policy.as_mut() { visit(&mut policy.from_daa); }
-        if let Some(policy) = palw_local_evidence_policy.as_mut() { visit(&mut policy.from_daa); }
-        if let Some(policy) = palw_qf1_supplier_attribution.as_mut() { visit(&mut policy.from_daa); }
-        if let Some(policy) = palw_winner_court_clock.as_mut() { visit(&mut policy.from_daa); }
-        if let Some(profile) = palw_t12_model_governance.as_mut() { visit(&mut profile.activation_daa); }
-        if let Some(policy) = palw_bmr1_policy.as_mut() { visit(&mut policy.from_daa); }
+        if let Some(policy) = palw_split_filing_policy.as_mut() {
+            visit(&mut policy.from_daa);
+        }
+        if let Some(policy) = palw_local_evidence_policy.as_mut() {
+            visit(&mut policy.from_daa);
+        }
+        if let Some(policy) = palw_qf1_supplier_attribution.as_mut() {
+            visit(&mut policy.from_daa);
+        }
+        if let Some(policy) = palw_winner_court_clock.as_mut() {
+            visit(&mut policy.from_daa);
+        }
+        if let Some(profile) = palw_t12_model_governance.as_mut() {
+            visit(&mut profile.activation_daa);
+        }
+        if let Some(policy) = palw_bmr1_policy.as_mut() {
+            visit(&mut policy.from_daa);
+        }
         if let Some(at) = palw_current_protocol_v1.as_mut()
             && *at != ForkActivation::never()
         {
@@ -4801,7 +4868,9 @@ impl Params {
         {
             fork(at, visit);
         }
-        if let Some(profile) = palw_batch_auction.as_mut() {visit(&mut profile.activation_daa);}
+        if let Some(profile) = palw_batch_auction.as_mut() {
+            visit(&mut profile.activation_daa);
+        }
         if let Some(at) = palw_moe3_burn_only.as_mut()
             && *at != ForkActivation::never()
         {
@@ -5412,7 +5481,7 @@ impl Params {
             palw_current_protocol_v1,
             palw_tb1_common_capacity,
             #[cfg(feature = "private-integration-config")]
-            paid_devnet: _, // Authenticated by the hashed genesis header.
+                paid_devnet: _, // Authenticated by the hashed genesis header.
             palw_mainnet_paid_tb1,
             palw_tb1_common_roles_v1,
             palw_common_role_release_v2,
@@ -5626,7 +5695,7 @@ impl Params {
             t12_pq_rules,
             // Isolated GC2 has a separately pinned profile/handshake; retain legacy identity bytes.
             #[cfg(feature = "private-integration-config")]
-            isolated_gc2: _,
+                isolated_gc2: _,
             // Public capability is hashed separately in full; predecessor is audit-only
             // configuration whose exact consensus pins are already in that capability.
             palw_public_gc2: _,
@@ -5713,7 +5782,9 @@ impl Params {
             h.write(native.activation_daa.to_le_bytes());
             h.write(native.recovery_generation.to_le_bytes());
             h.write((native.recovery_roster.len() as u64).to_le_bytes());
-            for seat in native.recovery_roster { h.write(seat); }
+            for seat in native.recovery_roster {
+                h.write(seat);
+            }
         }
         if let Some(pin) = t12_pq_rules {
             h.write(b"testnet-12/pq-rules/v1");
@@ -5733,15 +5804,21 @@ impl Params {
             h.write(profile.slh_verify_gas.get().to_le_bytes());
             h.write(profile.recovery_generation.to_le_bytes());
             h.write((profile.recovery_roster.len() as u64).to_le_bytes());
-            for seat in profile.recovery_roster { h.write(seat); }
+            for seat in profile.recovery_roster {
+                h.write(seat);
+            }
             h.write((profile.legacy_reserved.len() as u64).to_le_bytes());
-            for address in profile.legacy_reserved { h.write(address); }
+            for address in profile.legacy_reserved {
+                h.write(address);
+            }
             h.write((profile.contracts.len() as u64).to_le_bytes());
             for pin in profile.contracts {
                 h.write(pin.address);
                 h.write(pin.runtime_hash);
                 h.write((pin.delegates.len() as u64).to_le_bytes());
-                for delegate in pin.delegates { h.write(delegate); }
+                for delegate in pin.delegates {
+                    h.write(delegate);
+                }
             }
         }
 

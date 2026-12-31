@@ -20,8 +20,10 @@ impl CarrierMeter {
     }
 
     pub fn valid(self, cap: Cad1FlowVectorV1) -> bool {
-        self.block.carrier_space > 0 && self.byte.wire_bytes > 0
-            && self.compute_mass.deterministic_work > 0 && self.transient_mass.parse_and_expand_bytes > 0
+        self.block.carrier_space > 0
+            && self.byte.wire_bytes > 0
+            && self.compute_mass.deterministic_work > 0
+            && self.transient_mass.parse_and_expand_bytes > 0
             && self.lifecycle.control_operations > 0
             && self.rows().iter().all(|row| row.fits_within(&cap))
             && cap.as_array().iter().all(|&v| v != 0)
@@ -31,7 +33,8 @@ impl CarrierMeter {
     pub fn measure(self, block: &Block, masses: &MassCalculator) -> Option<(u64, Cad1FlowVectorV1)> {
         // Length prefixes for the native transaction vector; hash caches in
         // header/transaction are treated exactly as in their Borsh codec.
-        let mut bytes = 4u64.checked_add(u64::try_from(borsh::object_length(&*block.header).ok()?).ok()?)?
+        let mut bytes = 4u64
+            .checked_add(u64::try_from(borsh::object_length(&*block.header).ok()?).ok()?)?
             .checked_add(u64::try_from(borsh::object_length(&*block.evm_payload).ok()?).ok()?)?;
         let (mut compute, mut transient, mut lifecycle) = (0u64, 0u64, 0u64);
         for tx in block.transactions.iter() {

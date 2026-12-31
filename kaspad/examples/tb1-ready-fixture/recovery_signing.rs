@@ -18,10 +18,21 @@ pub(super) fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     if let Some(params) = local {
         return runtime.block_on(misaka_palw_remote::tb1_exposure::recovery_authorization::sign_common_recovery_file_for(
-            &params, port, directory.as_ref(), packet.as_ref(), approved_digest.parse()?, slot.parse()?, output.as_ref(),
+            &params,
+            port,
+            directory.as_ref(),
+            packet.as_ref(),
+            approved_digest.parse()?,
+            slot.parse()?,
+            output.as_ref(),
         ));
     }
     runtime.block_on(misaka_palw_remote::tb1_exposure::recovery_authorization::sign_common_recovery_file(
-        port, directory.as_ref(), packet.as_ref(), approved_digest.parse()?, slot.parse()?, output.as_ref(),
+        port,
+        directory.as_ref(),
+        packet.as_ref(),
+        approved_digest.parse()?,
+        slot.parse()?,
+        output.as_ref(),
     ))
 }

@@ -271,7 +271,9 @@ fn check_rider_obligations(p: PalwStateParamsV2, tagged: bool) {
     let extras = PalwTransitionExtrasV1 { private_common_admission: tagged, ..lane() };
     if tagged {
         use crate::palw_kernel_route_v1::{PalwKernelRouteStateV1, palw_kernel_route_policy_v1};
-        s.kernel_route.get_or_insert_with(|| PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(h64(999),h64(998)), None, Default::default()));
+        s.kernel_route.get_or_insert_with(|| {
+            PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(h64(999), h64(998)), None, Default::default())
+        });
         let mut init = TransitionBuilder::new(&s, &p, false, false, false, false, &extras);
         common_admission::install_genesis_market(&mut init, h64(1), h64(11)).unwrap();
         s = init.state;

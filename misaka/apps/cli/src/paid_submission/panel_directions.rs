@@ -131,17 +131,24 @@ pub(crate) async fn sign(ctx: &Ctx, authority: &Path) -> CliResult {
     let early = if payee_session::warming() {
         let node = wallet::connect(ctx).await?;
         check_paid_profile(&node).await?;
-        if node.params.genesis.hash != local.genesis { return Err(error("PANEL warmup genesis mismatch")); }
+        if node.params.genesis.hash != local.genesis {
+            return Err(error("PANEL warmup genesis mismatch"));
+        }
         payee_session::announce()?;
         Some(node)
-    } else { None };
+    } else {
+        None
+    };
     // The CLI runtime is single threaded. Keep the wRPC connection alive
     // while this child waits for the originally authorized request.
     let bytes = tokio::task::spawn_blocking(|| {
         let mut bytes = Vec::new();
         std::io::stdin().lock().take(8193).read_to_end(&mut bytes)?;
         Ok::<_, std::io::Error>(bytes)
-    }).await.map_err(error)?.map_err(error)?;
+    })
+    .await
+    .map_err(error)?
+    .map_err(error)?;
     if bytes.len() > 8192 {
         return Err(error("PANEL payee request exceeds input limit"));
     }
@@ -159,7 +166,9 @@ pub(crate) async fn sign(ctx: &Ctx, authority: &Path) -> CliResult {
         None => wallet::connect(ctx).await?,
     };
     check_paid_profile(&node).await?;
-    if node.params.genesis.hash != local.genesis { return Err(error("PANEL direction genesis differs from local authority")); }
+    if node.params.genesis.hash != local.genesis {
+        return Err(error("PANEL direction genesis differs from local authority"));
+    }
     let sink = node.client.get_block_dag_info().await.map_err(error)?.sink;
     if sink != request.parent {
         return Err(error(format!("PANEL before signing: requested parent {}, selected tip {sink}", request.parent)));
@@ -188,24 +197,47 @@ pub(crate) async fn sign(ctx: &Ctx, authority: &Path) -> CliResult {
         return Err(error("PANEL direction differs from the qualified EXEC schedule"));
     }
     if let Some(blue) = request.candidate_blue
-        && misaka_cli::paid_registration::edge::review(&node.client,&node.params,&view.state,request.preparation,
-            &pair,&head,blue,request.candidate_daa).await.map_err(error)?.is_none() {
+        && misaka_cli::paid_registration::edge::review(
+            &node.client,
+            &node.params,
+            &view.state,
+            request.preparation,
+            &pair,
+            &head,
+            blue,
+            request.candidate_daa,
+        )
+        .await
+        .map_err(error)?
+        .is_none()
+    {
         return Err(error("PANEL direction missed the selected EXEC edge"));
     }
     let policy = public_panel_policy(&node.params, request.candidate_daa).map_err(error)?;
     let bond = PalwBondKeyV2(local.bond);
     let record = view.state.bond(&bond).ok_or_else(|| error("missing PANEL bond"))?;
-    if !policy.candidates.iter().any(|(candidate, _)| *candidate == request.actor)
-        || record.registered_daa > request.candidate_daa
-    {
+    if !policy.candidates.iter().any(|(candidate, _)| *candidate == request.actor) || record.registered_daa > request.candidate_daa {
         return Err(error("PANEL actor or registered bond differs from local authority"));
     }
     if local.assignment.resolve(&view.state, local.genesis, authority)? != Some(request.assignment) {
         return Err(error("PANEL request is outside the selected assignment authority"));
     }
-    let digest = panel_payee::message(&closure.round.chain_id, &closure.commitment(request.parent), request.actor, bond, record.payout_payload);
+    let digest =
+        panel_payee::message(&closure.round.chain_id, &closure.commitment(request.parent), request.actor, bond, record.payout_payload);
     let payload = if let Some(scope) = &local.split {
-        split::consent(&node, authority, &authority_bytes, &local, scope, policy.id(), &request, &record.pubkey, record.payout_payload, &digest).await?
+        split::consent(
+            &node,
+            authority,
+            &authority_bytes,
+            &local,
+            scope,
+            policy.id(),
+            &request,
+            &record.pubkey,
+            record.payout_payload,
+            &digest,
+        )
+        .await?
     } else {
         let (Some(actor_seed), Some(bond_seed)) = (&local.actor_seed, &local.bond_seed) else {
             return Err(error("missing local PANEL key pair"));
@@ -220,17 +252,23 @@ pub(crate) async fn sign(ctx: &Ctx, authority: &Path) -> CliResult {
             ml_dsa_87::sign(key, &digest, panel_payee::DOMAIN, randomness().map_err(error)?)
                 .map_err(|_| error("PANEL payee signature failed"))
         };
-        payee_session::sign_once(&request, || Ok(panel_payee::payload(
-            &actor.verification_key,
-            bond,
-            record.payout_payload,
-            &consent(&actor.signing_key)?,
-            &consent(&owner.signing_key)?,
-        ).to_vec()))?
+        payee_session::sign_once(&request, || {
+            Ok(panel_payee::payload(
+                &actor.verification_key,
+                bond,
+                record.payout_payload,
+                &consent(&actor.signing_key)?,
+                &consent(&owner.signing_key)?,
+            )
+            .to_vec())
+        })?
     };
     let sink = super::worker_sink(&node).await?;
     if sink != request.parent {
-        return Err(error(format!("PANEL after signing: requested parent {}, selected tip {sink}; preserve the pending intent", request.parent)));
+        return Err(error(format!(
+            "PANEL after signing: requested parent {}, selected tip {sink}; preserve the pending intent",
+            request.parent
+        )));
     }
     std::io::stdout().lock().write_all(&payload).map_err(error)
 }
@@ -312,8 +350,11 @@ pub(super) async fn attach_journaled(
             assignment,
             preparation,
             parent,
-            candidate_blue: state.tb1_common_prepared_epoch(preparation).map_err(error)?
-                .filter(|e|e.has_selected_joint()).map(|_|blue),
+            candidate_blue: state
+                .tb1_common_prepared_epoch(preparation)
+                .map_err(error)?
+                .filter(|e| e.has_selected_joint())
+                .map(|_| blue),
             candidate_daa: daa,
             closure: borsh::to_vec(&closure).map_err(error)?,
             actor: signer.actor,
@@ -333,7 +374,8 @@ pub(super) async fn attach_journaled(
                     signing_journal::Step::Saved(reply) => reply,
                     signing_journal::Step::Fresh(stage) => {
                         let reply = tokio::time::timeout(std::time::Duration::from_secs(15), call(signer, &request, expected.2))
-                            .await.map_err(error)??;
+                            .await
+                            .map_err(error)??;
                         // Persist inside this task; another signer failing must not
                         // discard responses that this signer has already completed.
                         stage.complete(&reply)?;
@@ -359,7 +401,9 @@ pub(super) async fn attach_journaled(
         let request = serde_json::json!({"actor":expected.0,"bond":expected.1.0,"payout":expected.2,
             "fee":fee.point,"funding":fee_digest,"reply":signing_journal::digest(&reply)?});
         let name = format!("payee-{index}-fee");
-        if let Some(journal) = journal { journal.check(&name, &request, 512 << 10)?; }
+        if let Some(journal) = journal {
+            journal.check(&name, &request, 512 << 10)?;
+        }
         validated.push((name, request, fee, reply));
     }
     for (name, request, fee, reply) in validated {
@@ -378,7 +422,9 @@ pub(super) async fn attach_journaled(
                     tx
                 }
             }
-        } else { fund(&config, fee, reply).map_err(error)? };
+        } else {
+            fund(&config, fee, reply).map_err(error)?
+        };
         native.push(Transaction::try_from(tx.clone()).map_err(error)?);
         wire.push(tx);
     }
@@ -393,11 +439,7 @@ pub(super) async fn attach_journaled(
     Ok(Attachment::Complete)
 }
 
-fn add_direction(
-    candidates: &[(Hash64, u64)],
-    payees: &mut Vec<panel_payee::Payee>,
-    expected: panel_payee::Payee,
-) -> CliResult {
+fn add_direction(candidates: &[(Hash64, u64)], payees: &mut Vec<panel_payee::Payee>, expected: panel_payee::Payee) -> CliResult {
     if !candidates.iter().any(|(actor, _)| *actor == expected.0)
         || payees.len() >= 3
         || payees.iter().any(|(actor, bond, _)| *actor == expected.0 || *bond == expected.1)
@@ -442,7 +484,9 @@ pub(super) fn check_before_registration(
     let mut planned = Vec::with_capacity(signers.len());
     for signer in signers {
         let bond = PalwBondKeyV2(signer.bond);
-        let row = state.bond(&bond).filter(|row| row.registered_daa <= daa)
+        let row = state
+            .bond(&bond)
+            .filter(|row| row.registered_daa <= daa)
             .ok_or_else(|| error("missing PANEL payee bond at EXEC close"))?;
         planned.push((signer.actor, bond, row.payout_payload));
     }

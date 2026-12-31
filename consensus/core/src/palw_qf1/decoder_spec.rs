@@ -37,20 +37,35 @@ pub struct RegisteredDecoder {
 impl RegisteredDecoder {
     /// Reopen the immutable decoder after the caller authenticates the historical EXEC close and its signed slot.
     pub(crate) fn from_certified_exec(
-        descriptor: Hash64, registration: &crate::palw_tb1::exec_registration::ExecRegistration<'_>, base: &[u8], frame: &[u8],
+        descriptor: Hash64,
+        registration: &crate::palw_tb1::exec_registration::ExecRegistration<'_>,
+        base: &[u8],
+        frame: &[u8],
     ) -> Result<Self, &'static str> {
         let spec = DecoderSpec::from_hex64_preimages(&descriptor.as_bytes(), base, frame).map_err(|_| "incorrect HEX64 preimages")?;
-        if spec.inventory_root != registration.model_root.as_bytes() || spec.tokenizer_id != registration.tokenizer.as_bytes()
-            || spec.max_new_tokens != registration.decode_tokens {
+        if spec.inventory_root != registration.model_root.as_bytes()
+            || spec.tokenizer_id != registration.tokenizer.as_bytes()
+            || spec.max_new_tokens != registration.decode_tokens
+        {
             return Err("HEX64 decoder differs from certified registration");
         }
         let frame_tokens = validate_frame(&frame[64..], registration.vocab, registration.max_positions, registration.decode_tokens)
             .map_err(|_| "invalid certified HEX64 frame")?;
-        Ok(Self { descriptor, class_id: registration.class_id, spec, vocab: registration.vocab, max_positions: registration.max_positions, frame_tokens })
+        Ok(Self {
+            descriptor,
+            class_id: registration.class_id,
+            spec,
+            vocab: registration.vocab,
+            max_positions: registration.max_positions,
+            frame_tokens,
+        })
     }
 
     pub fn accepts_exec(&self, vocab: u32, positions: u32, job: u32, limit: u32) -> bool {
-        self.vocab == vocab && self.max_positions == positions && self.spec.max_new_tokens == limit && job > 0
+        self.vocab == vocab
+            && self.max_positions == positions
+            && self.spec.max_new_tokens == limit
+            && job > 0
             && self.frame_tokens.checked_add(job).and_then(|n| n.checked_add(limit.checked_sub(1)?)).is_some_and(|n| n <= positions)
     }
 
@@ -65,9 +80,15 @@ impl RegisteredDecoder {
         u64::from(self.frame_tokens) + u64::from(job_tokens) + u64::from(answers)
     }
 
-    pub fn winner_storage_policy(&self, job_tokens: u32, service: Option<crate::palw_tb1::winner_clock::Policy>,
-        local: Option<crate::palw_tb1::winner_capacity::LocalEvidencePolicy>) -> Result<Option<crate::palw_tb1::winner_clock::Policy>, &'static str> {
-        let Some(local) = local else { return Ok(service); };
+    pub fn winner_storage_policy(
+        &self,
+        job_tokens: u32,
+        service: Option<crate::palw_tb1::winner_clock::Policy>,
+        local: Option<crate::palw_tb1::winner_capacity::LocalEvidencePolicy>,
+    ) -> Result<Option<crate::palw_tb1::winner_clock::Policy>, &'static str> {
+        let Some(local) = local else {
+            return Ok(service);
+        };
         let mut policy = service.ok_or("local evidence requires a funded Court clock")?;
         let input = u64::from(self.frame_tokens) + u64::from(job_tokens);
         let answers = u64::from(self.spec.max_new_tokens);
@@ -76,15 +97,22 @@ impl RegisteredDecoder {
         Ok(Some(policy))
     }
 
-    pub fn winner_reserved_bytes(&self, job_tokens: u32, service: Option<crate::palw_tb1::winner_clock::Policy>,
+    pub fn winner_reserved_bytes(
+        &self,
+        job_tokens: u32,
+        service: Option<crate::palw_tb1::winner_clock::Policy>,
         local: Option<crate::palw_tb1::winner_capacity::LocalEvidencePolicy>,
-        split: Option<crate::palw_tb1::winner_capacity::SplitFilingPolicy>) -> Result<u64, &'static str> {
+        split: Option<crate::palw_tb1::winner_capacity::SplitFilingPolicy>,
+    ) -> Result<u64, &'static str> {
         let base = self.maximum_work_material_bytes(job_tokens)?;
-        if split.is_some() && (local.is_none() || service.is_none()) { return Err("independent witness requires a local Court contract"); }
-        let Some(policy) = self.winner_storage_policy(job_tokens, service, local)? else { return Ok(base); };
+        if split.is_some() && (local.is_none() || service.is_none()) {
+            return Err("independent witness requires a local Court contract");
+        }
+        let Some(policy) = self.winner_storage_policy(job_tokens, service, local)? else {
+            return Ok(base);
+        };
         let dedicated = split.map(|s| s.reserved_bytes()).transpose()?.unwrap_or(0);
-        policy.reserved_bytes(base).and_then(|n| n.checked_add(dedicated))
-            .ok_or("winner data and evidence reservation overflows")
+        policy.reserved_bytes(base).and_then(|n| n.checked_add(dedicated)).ok_or("winner data and evidence reservation overflows")
     }
 
     /// Canonical bytes of one full-length paid Original and its four sets of leaf preimages.
@@ -110,9 +138,12 @@ impl RegisteredDecoder {
         let [input, answers, readout, trace] = counts;
         let limit = u64::from(self.spec.max_new_tokens);
         if input != u64::from(self.frame_tokens) + u64::from(job_tokens)
-            || answers == 0 || answers > limit || (self.spec.eos.is_none() && answers != limit)
+            || answers == 0
+            || answers > limit
+            || (self.spec.eos.is_none() && answers != limit)
             || answers.checked_mul(u64::from(self.spec.width.div_ceil(64))) != Some(readout)
-            || input.checked_add(answers) != Some(trace) || trace > max_leaves
+            || input.checked_add(answers) != Some(trace)
+            || trace > max_leaves
         {
             return Err("HEX64 tree counts differ from the registered frame, decode limit or signed trace bound");
         }
@@ -124,7 +155,9 @@ impl RegisteredDecoder {
     }
 
     pub fn job_input_offset(&self, frame: &[u8]) -> Result<u64, String> {
-        if !self.matches_frame(frame) { return Err("different registered frame".into()); }
+        if !self.matches_frame(frame) {
+            return Err("different registered frame".into());
+        }
         let mut wire = frame.get(64..).ok_or("short HEX64 frame")?;
         let prefix = frame_segment(&mut wire)?;
         frame_segment(&mut wire)?;
@@ -298,10 +331,23 @@ mod trace_capacity_tests {
     #[test]
     fn winner_registration_covers_late_eos_but_accepts_an_early_end() {
         let mut decoder = RegisteredDecoder {
-            descriptor: Hash64::default(), class_id: Hash64::default(), vocab: 32, max_positions: 128, frame_tokens: 64,
+            descriptor: Hash64::default(),
+            class_id: Hash64::default(),
+            vocab: 32,
+            max_positions: 128,
+            frame_tokens: 64,
             spec: DecoderSpec {
-                program_digest: [0; 64], inventory_root: [0; 64], inventory_leaves: 1, tokenizer_id: [0; 64],
-                max_new_tokens: 8, eos: Some(2), block: 0, layer: 0, node: 0, slot: 0, width: 65,
+                program_digest: [0; 64],
+                inventory_root: [0; 64],
+                inventory_leaves: 1,
+                tokenizer_id: [0; 64],
+                max_new_tokens: 8,
+                eos: Some(2),
+                block: 0,
+                layer: 0,
+                node: 0,
+                slot: 0,
+                width: 65,
             },
         };
         assert_eq!(decoder.minimum_trace_leaves(3), 68);

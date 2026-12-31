@@ -206,7 +206,9 @@ impl SchedulePlan {
     pub fn limits(&self) -> ScheduleLimits {
         self.body.limits
     }
-    pub(super) fn approved_anchor(&self) -> Hash64 { self.policy.plan_anchor }
+    pub(super) fn approved_anchor(&self) -> Hash64 {
+        self.policy.plan_anchor
+    }
     pub fn assignment(&self) -> Hash64 {
         self.body.assignment
     }
@@ -216,7 +218,9 @@ impl SchedulePlan {
     pub fn channel_keys(&self) -> &[[u8; 2592]; 4] {
         &self.body.channel_keys
     }
-    pub fn reservation_intent(&self) -> Hash64 { self.body.reservation_intent }
+    pub fn reservation_intent(&self) -> Hash64 {
+        self.body.reservation_intent
+    }
     pub fn phase_resources(&self) -> &[Resources; 9] {
         &self.body.phases
     }
@@ -232,7 +236,8 @@ impl SchedulePlan {
         let deadline_exclusive = timing.deadline_exclusive;
         if body.carrier_network != policy.carrier_network
             || body.policy_generation != policy.generation
-            || [body.network, body.roster, body.suite, body.assignment, body.cohort_authority, body.reservation_intent].contains(&Hash64::default())
+            || [body.network, body.roster, body.suite, body.assignment, body.cohort_authority, body.reservation_intent]
+                .contains(&Hash64::default())
             || anchor_blue >= exchange_through
             || u64::from(policy.history_blocks) < deadline_exclusive - exchange_through
             || body.limits.max_span < deadline_exclusive - exchange_through
@@ -292,11 +297,15 @@ impl SchedulePlan {
         let anchor_blue = match native.palw_schedule_plan_blue_at(parent, policy.plan_anchor)? {
             Some(blue) => blue,
             None => {
-                if parent != policy.plan_anchor && !native.is_chain_ancestor_of(policy.plan_anchor, parent).map_err(io::Error::other)? {
+                if parent != policy.plan_anchor
+                    && !native.is_chain_ancestor_of(policy.plan_anchor, parent).map_err(io::Error::other)?
+                {
                     return Ok(Vec::new());
                 }
                 let header = native.get_header(policy.plan_anchor).map_err(io::Error::other)?;
-                if crate::hashing::header::hash(&header) != policy.plan_anchor { return Err(invalid("SCHEDULE plan anchor header differs")); }
+                if crate::hashing::header::hash(&header) != policy.plan_anchor {
+                    return Err(invalid("SCHEDULE plan anchor header differs"));
+                }
                 header.blue_score
             }
         };
@@ -489,7 +498,9 @@ fn check_plan_calendar(plans: &[SchedulePlan], anchor_blue: u64, policy: &Schedu
         for (phase, count, bytes, width) in plan.carriage_demands() {
             // The coinbase marker in phase 7 is verified in its own native
             // block. Phases 1–6 share the rolling acceptance projection.
-            if phase == 7 { continue; }
+            if phase == 7 {
+                continue;
+            }
             let required = i128::from(count.div_ceil(width) * (ROW_BYTES + bytes));
             *projected_bytes.entry(bounds[phase]).or_default() += required;
             *projected_bytes.entry(bounds[phase + 1]).or_default() -= required;

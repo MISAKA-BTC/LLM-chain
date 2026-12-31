@@ -399,10 +399,8 @@ pub(super) fn convict(
     } else {
         builder.state.bond(&c.producer).map(|bond| bond.collateral)
     };
-    let collectible = crate::palw_g14_lane_closure_v1::palw_native_producer_collectible_v1(
-        available,
-        u64::try_from(exposure).unwrap_or(u64::MAX),
-    );
+    let collectible =
+        crate::palw_g14_lane_closure_v1::palw_native_producer_collectible_v1(available, u64::try_from(exposure).unwrap_or(u64::MAX));
     let collected = if collectible == 0 { 0 } else { builder.slash_bond(c.producer, collectible as u128)? };
     let finder_credit = match finder {
         Some(_) => {
@@ -688,11 +686,13 @@ mod tests {
         palw_native_mining_fold_v39::write_claim(&mut first, &claim).unwrap();
         first.write_kernel_row(MINING, mk(MINING_JOB_HOLD_KIND_V39, &[19u8; 64]), Some(b(&(claim.id, 200u64)))).unwrap();
         // The released writer derives F1 and V20 from the same actual row delta.
-        history::retain_changed_claim_context_v1(&mut first, &base, &born, &[], PalwBlockWorkV3::None, &[], Hash64::default()).unwrap();
+        history::retain_changed_claim_context_v1(&mut first, &base, &born, &[], PalwBlockWorkV3::None, &[], Hash64::default())
+            .unwrap();
         checkpoint::write_claim_local_checkpoint_v1(&mut first, &base, &born, &[], PalwBlockWorkV3::None, &[]).unwrap();
         first.state.set_last_point_for_tests(Some(born));
         let born_key = (PALW_CLAIM_LOCAL_TABLE_V1, palw_claim_liability_frame_key_v1(born.block).to_vec());
-        let original_f1 = first.state.kernel_route.as_ref().unwrap().aux.get(&born_key).expect("the actual legacy writer emitted birth F1");
+        let original_f1 =
+            first.state.kernel_route.as_ref().unwrap().aux.get(&born_key).expect("the actual legacy writer emitted birth F1");
         let original = first.state.native_mining_source_summary_v20(id).unwrap().unwrap();
         assert_eq!((original.birth, original.liability_until, original.original_root), (born, 200, Hash64::from_bytes(claim.root())));
 
@@ -724,14 +724,12 @@ mod tests {
 
     #[test]
     fn native39_open_scoped_checkpoint_binds_real_hold_material_with_empty_legacy_image() {
-        use crate::palw_claim_local_v1::PalwClaimLocalWorkRefV1 as W;
-        use crate::palw_state_v2::{
-            palw_claim_local_checkpoint_snapshot_v2, palw_claim_local_owned_checkpoint_v1,
-        };
         use super::super::super::{
             palw_claim_local_checkpoint_fold_v1 as checkpoint, palw_claim_local_native_mining_birth_v20 as birth,
             palw_kernel_route_fold_v1, palw_native_mining_fold_v39,
         };
+        use crate::palw_claim_local_v1::PalwClaimLocalWorkRefV1 as W;
+        use crate::palw_state_v2::{palw_claim_local_checkpoint_snapshot_v2, palw_claim_local_owned_checkpoint_v1};
 
         let (state, params, extras) = (state(), params().with_claim_local_settlement_from_daa(Some(0)), extras());
         let mut tb = TransitionBuilder::new(&state, &params, false, false, false, false, &extras);
@@ -742,7 +740,8 @@ mod tests {
         current.closed = None;
         let id = Hash64::from_bytes(current.id);
         palw_native_mining_fold_v39::write_claim(&mut tb, &current).unwrap();
-        tb.write_kernel_row(MINING, mk(MINING_JOB_HOLD_KIND_V39, &[19u8; 64]), Some(borsh::to_vec(&(current.id, 200u64)).unwrap())).unwrap();
+        tb.write_kernel_row(MINING, mk(MINING_JOB_HOLD_KIND_V39, &[19u8; 64]), Some(borsh::to_vec(&(current.id, 200u64)).unwrap()))
+            .unwrap();
         // Reward metadata preflights the persisted route, including action 75's actual job hold.
         let route = tb.state.kernel_route.as_ref().unwrap();
         let wire = borsh::to_vec(route).unwrap();
@@ -765,10 +764,17 @@ mod tests {
         assert_eq!(before, borsh::to_vec(&*after).unwrap());
 
         let route = tb.state.kernel_route.as_mut().unwrap();
-        let key = route.aux.keys().find(|(table, key)| {
-            *table == crate::palw_claim_local_v1::PALW_CLAIM_LOCAL_TABLE_V1 && key.len() == 65 && key[0] == b'B'
-                && image.records[&work].material.contains(&Hash64::from_bytes(key[1..].try_into().unwrap()))
-        }).unwrap().clone();
+        let key = route
+            .aux
+            .keys()
+            .find(|(table, key)| {
+                *table == crate::palw_claim_local_v1::PALW_CLAIM_LOCAL_TABLE_V1
+                    && key.len() == 65
+                    && key[0] == b'B'
+                    && image.records[&work].material.contains(&Hash64::from_bytes(key[1..].try_into().unwrap()))
+            })
+            .unwrap()
+            .clone();
         route.aux.remove(&key);
         assert!(checkpoint::assert_claim_local_checkpoint_v1(&tb.state, &params).is_err());
     }
@@ -1116,22 +1122,30 @@ mod tests {
     #[test]
     fn mining_demand_finder_payment_uses_the_admission_destination() {
         for (common, reserved, expected_debit) in [(false, 0, 4_000), (true, 0, 4_000), (true, 9_401, 599), (true, 10_000, 0)] {
-            use crate::{config::params::ForkActivation, palw_bond_budget_v1::PalwBondBudgetMirrorV1,
-                palw_rfc0018_v1::PalwRfc0018MirrorV1};
-            let params = params().with_bond_budget(Some(PalwBondBudgetMirrorV1 {
-                from_daa: 0, policy: crate::palw_values_p4_v1::palw_bond_budget_policy_provisional_v1(), allocation: None,
-            })).with_rfc0018_v1(Some(PalwRfc0018MirrorV1 {
-                gate_c_from_daa: Some(0),
-                certification: crate::palw_security_certification_v1::PalwSecurityCertificationPolicyV1::design_unapproved_v1(100),
-                ..Default::default()
-            }));
+            use crate::{
+                config::params::ForkActivation, palw_bond_budget_v1::PalwBondBudgetMirrorV1, palw_rfc0018_v1::PalwRfc0018MirrorV1,
+            };
+            let params = params()
+                .with_bond_budget(Some(PalwBondBudgetMirrorV1 {
+                    from_daa: 0,
+                    policy: crate::palw_values_p4_v1::palw_bond_budget_policy_provisional_v1(),
+                    allocation: None,
+                }))
+                .with_rfc0018_v1(Some(PalwRfc0018MirrorV1 {
+                    gate_c_from_daa: Some(0),
+                    certification: crate::palw_security_certification_v1::PalwSecurityCertificationPolicyV1::design_unapproved_v1(100),
+                    ..Default::default()
+                }));
             let mut extras = extras();
             let mut fence = PalwNativeMiningFenceV39::unapproved_probe_at(ForkActivation::always(), h(1).as_bytes());
             fence.policy.assumption_review = [11; 64];
             fence.policy.qualification = [12; 64];
             extras.kernel_route.as_mut().unwrap().native_mining39 = Some(fence);
             let policies = crate::palw_native_execution_v39::PalwNativeExecutionFenceV39::unapproved_probe_at(
-                ForkActivation::always(), h(1).as_bytes()).policies;
+                ForkActivation::always(),
+                h(1).as_bytes(),
+            )
+            .policies;
             let mut state = state();
             state.bonds.get_mut(&bond(2)).unwrap().collateral = 1_000_000_000;
             extras.private_common_admission = common;
@@ -1152,7 +1166,8 @@ mod tests {
             let mut changed = tb.state.bonds[&d.accuser].clone();
             changed.payout_payload = h(203);
             tb.write_bond(d.accuser, Some(changed)).unwrap();
-            let wire = super::b(&NativeMiningAccusationWireV39 { version: 39, kind: 3, claim: c.id, stage: d.stage, body: id.to_vec() });
+            let wire =
+                super::b(&NativeMiningAccusationWireV39 { version: 39, kind: 3, claim: c.id, stage: d.stage, body: id.to_vec() });
             let before = tb.state.state_root();
             assert!(apply(&mut tb, &ctx(d.deadline), &bond(2), &policies, &wire).is_err());
             assert_eq!(tb.state.state_root(), before);
@@ -1162,8 +1177,10 @@ mod tests {
             let reward = tb.state.pending_payouts.get(&key(b"misaka-palw/native/g14-mining-finder/v39", &c.id));
             assert_eq!((refund.amount, refund.payload), (50, admitted));
             let finder_amount = expected_debit * 49 / 100;
-            assert_eq!(reward.map(|p| (p.amount, p.payload)),
-                (finder_amount > 0).then_some((finder_amount, if common { admitted } else { h(203) })));
+            assert_eq!(
+                reward.map(|p| (p.amount, p.payload)),
+                (finder_amount > 0).then_some((finder_amount, if common { admitted } else { h(203) }))
+            );
             assert_eq!(tb.state.bonds[&c.producer].collateral, 10_000 - expected_debit);
             assert_eq!(tb.state.bonds[&c.producer].slashed, expected_debit);
             assert_eq!((tb.state.bmr1_source(c.producer), tb.state.bmr1_lot(c.producer, 1)), protected);

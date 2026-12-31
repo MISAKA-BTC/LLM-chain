@@ -2,8 +2,8 @@
 //! Auxiliary model rows share the existing journal, undo and carriage.
 use super::*;
 mod plans;
-pub(crate) use plans::{plan_opening, reject_plan};
 use crate::palw_state_v2::PalwChainStateV2;
+pub(crate) use plans::{plan_opening, reject_plan};
 type Row = PalwModelBudgetRowV1;
 type Book = PalwBondBudgetStateV1;
 type Writes = Vec<PalwBudgetWriteV1>;
@@ -79,7 +79,12 @@ fn enroll(b: &mut Book, id: Hash64, rank: u64, used: bool, j: &mut Writes) {
     }
 }
 pub(crate) fn on_admitted_opening(
-    b: &mut Book, id: Hash64, position: u64, anchor: Hash64, now: u64, j: &mut Writes,
+    b: &mut Book,
+    id: Hash64,
+    position: u64,
+    anchor: Hash64,
+    now: u64,
+    j: &mut Writes,
 ) -> Result<(), &'static str> {
     plans::check_opening(b, id, anchor, now)?;
     on_opening(b, id, position, j)
@@ -327,7 +332,9 @@ fn advance(
             r.capital = u128::from(price) << 64;
         }
         let target = (r.capital >> 64) as u64;
-        if target != price { return Err("changed first EXEC price"); }
+        if target != price {
+            return Err("changed first EXEC price");
+        }
         let need = target.checked_sub(r.capital as u64).ok_or("first EXEC overfunded")?;
         let reused = need.min(bank);
         bank -= reused;
@@ -613,9 +620,8 @@ mod tests {
             let id = h(7);
             assert!(b.model_row(&id).is_none());
             let ask = PalwBudgetAskV1 { block_units: 1, ..Default::default() };
-            let grant = b
-                .reserve_claim_v1(&p, crate::constants::MAX_SOMPI, h(21), bond(), Some(id), 1441, ask, origin, &mut j)
-                .unwrap();
+            let grant =
+                b.reserve_claim_v1(&p, crate::constants::MAX_SOMPI, h(21), bond(), Some(id), 1441, ask, origin, &mut j).unwrap();
             assert_eq!(grant.reward_sompi, 0);
             if origin == PalwBudgetOriginV1::Attempt {
                 assert_eq!(b.consume(&h(21), PalwBudgetDimV1::BlockUnits, 1, true, &mut j), Some(Ok(1)));
@@ -650,7 +656,8 @@ mod tests {
         let (p, mut b) = book();
         let mut j = vec![];
         let cap = crate::constants::MAX_SOMPI;
-        b.reserve_claim_v1(&p, cap, h(21), bond(), None, 1441, PalwBudgetAskV1::default(), PalwBudgetOriginV1::Attempt, &mut j).unwrap();
+        b.reserve_claim_v1(&p, cap, h(21), bond(), None, 1441, PalwBudgetAskV1::default(), PalwBudgetOriginV1::Attempt, &mut j)
+            .unwrap();
         let cohort = vec![(0, h(1)), (1, h(2))];
         let history = first_lead::ExecHistory {
             through_daa: 1441,

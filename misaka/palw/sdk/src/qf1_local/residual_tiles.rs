@@ -122,9 +122,12 @@ impl Candidate {
         let split = super::program()?.program.params.len();
         let tiers = TirTiersV1::of(&program()?.program, Default::default());
         tiers.params[split..].iter().try_fold(0u64, |total, param| {
-            param.instance_bytes.checked_next_multiple_of(8)
+            param
+                .instance_bytes
+                .checked_next_multiple_of(8)
                 .and_then(|n| n.checked_mul(param.instances.len() as u64))
-                .and_then(|n| total.checked_add(n)).ok_or_else(|| "QF1 adapter extent overflow".into())
+                .and_then(|n| total.checked_add(n))
+                .ok_or_else(|| "QF1 adapter extent overflow".into())
         })
     }
 
@@ -133,8 +136,11 @@ impl Candidate {
         let split = super::program()?.program.params.len();
         let model = program()?;
         let largest = (split..model.program.params.len())
-            .map(|j| misaka_palw_tir_artifact::tensor_bytes_v1(&model.program, j as u16)).max().unwrap_or(0);
-        Self::adapter_bytes()?.checked_add(largest)
+            .map(|j| misaka_palw_tir_artifact::tensor_bytes_v1(&model.program, j as u16))
+            .max()
+            .unwrap_or(0);
+        Self::adapter_bytes()?
+            .checked_add(largest)
             .and_then(|n| n.checked_add(misaka_palw_tir_artifact::section::SECTION_WRITE_BUFFER_BYTES as u64))
             .ok_or_else(|| "QF1 section writer workspace overflow".into())
     }

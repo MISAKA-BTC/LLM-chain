@@ -930,11 +930,8 @@ impl Params {
     pub fn palw_rfc0018_expected_mirror_v1(&self) -> Option<PalwRfc0018MirrorV1> {
         // The short paid genesis schedules all legacy certificate duties on the same private
         // ten-DAA epoch. Their original signed horizons remain binding on this chain.
-        let day_daa = if self.has_private_paid_qf1_fast_genesis() {
-            10
-        } else {
-            (86_400_000u64 / self.target_time_per_block().max(1)).max(1)
-        };
+        let day_daa =
+            if self.has_private_paid_qf1_fast_genesis() { 10 } else { (86_400_000u64 / self.target_time_per_block().max(1)).max(1) };
         let mut certification =
             crate::palw_security_certification_v1::PalwSecurityCertificationPolicyV1::design_unapproved_v1(day_daa);
         if self.has_protected_lifecycle_drill_genesis_v1() {
@@ -1074,7 +1071,9 @@ impl Params {
         }
         for fence in PalwRfc0018GatedFenceV1::ALL {
             if let Some(at) = fence.armed(self) {
-                if self.paid_devnet_g14_start_at(at) && fence == PalwRfc0018GatedFenceV1::IndependentlyWorkCertifiedV1 { continue; }
+                if self.paid_devnet_g14_start_at(at) && fence == PalwRfc0018GatedFenceV1::IndependentlyWorkCertifiedV1 {
+                    continue;
+                }
                 palw_rfc0018_arming_record_admits_v1(fence, self.palw_arming_record_genesis_v1(), at, records)
                     .map_err(PalwModeV2Error::Invalid)?;
             }

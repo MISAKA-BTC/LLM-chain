@@ -363,8 +363,8 @@ impl UtxoProcessor {
         if let Err(error) = result {
             log_trace!("PALW collateral refresh: {error}");
         }
-        let contexts: HashMap<_, _> = self.inner.address_to_utxo_context_map.iter()
-            .map(|entry| (entry.value().id(), entry.value().clone())).collect();
+        let contexts: HashMap<_, _> =
+            self.inner.address_to_utxo_context_map.iter().map(|entry| (entry.value().id(), entry.value().clone())).collect();
         for context in contexts.into_values() {
             if let Err(error) = context.update_balance().await {
                 log_trace!("PALW balance refresh: {error}");
@@ -907,13 +907,7 @@ impl UtxoProcessor {
         })
     }
 
-    fn install_listener(
-        &self,
-        started: u64,
-        id: ListenerId,
-        receiver: Receiver<Notification>,
-        subscribed: Result<()>,
-    ) -> Result<()> {
+    fn install_listener(&self, started: u64, id: ListenerId, receiver: Receiver<Notification>, subscribed: Result<()>) -> Result<()> {
         subscribed?;
         self.with_utxo_observation_generation(started, || {
             *self.inner.listener.lock().unwrap() = Some(Listener { id, generation: started, receiver });
@@ -1329,9 +1323,8 @@ mod dns_observation_generation_tests {
         let old = processor.utxo_observation_generation();
         let channel = Channel::unbounded();
         processor.install_listener(old, 7, channel.receiver.clone(), Ok(())).unwrap();
-        let event = || Notification::VirtualDaaScoreChanged(kaspa_rpc_core::VirtualDaaScoreChangedNotification {
-            virtual_daa_score: 999,
-        });
+        let event =
+            || Notification::VirtualDaaScoreChanged(kaspa_rpc_core::VirtualDaaScoreChangedNotification { virtual_daa_score: 999 });
         channel.sender.try_send(event()).unwrap();
         processor.bind_rpc(None).await.unwrap();
         assert!(channel.sender.try_send(event()).is_err());
@@ -1343,10 +1336,7 @@ mod dns_observation_generation_tests {
         processor.inner.current_daa_score.store(123, Ordering::SeqCst);
         processor.mock_set_palw_locks(vec![]);
         assert!(matches!(processor.handle_notification(old, stale).await, Err(Error::StaleUtxoObservation)));
-        assert!(matches!(
-            processor.handle_rpc_state(old_binding, RpcState::Disconnected).await,
-            Err(Error::StaleUtxoObservation)
-        ));
+        assert!(matches!(processor.handle_rpc_state(old_binding, RpcState::Disconnected).await, Err(Error::StaleUtxoObservation)));
         assert!(matches!(processor.handle_daa_for_generation(old, 999).await, Err(Error::StaleUtxoObservation)));
         assert!(matches!(processor.handle_pending_for_generation(999, old).await, Err(Error::StaleUtxoObservation)));
         assert!(matches!(processor.handle_outgoing(999, old).await, Err(Error::StaleUtxoObservation)));
@@ -1729,9 +1719,16 @@ mod dns_observation_generation_tests {
         let daa: u64 = snapshot.first.2.parse().expect("invalid snapshot DAA");
 
         let sdk_rows = |rows: &[(String, String, String, bool)]| -> HashSet<_> {
-            rows.iter().map(|(outpoint, amount, daa, coinbase)| {
-                (outpoint.clone(), amount.parse::<u64>().expect("invalid SDK amount"), daa.parse::<u64>().expect("invalid SDK UTXO DAA"), *coinbase)
-            }).collect()
+            rows.iter()
+                .map(|(outpoint, amount, daa, coinbase)| {
+                    (
+                        outpoint.clone(),
+                        amount.parse::<u64>().expect("invalid SDK amount"),
+                        daa.parse::<u64>().expect("invalid SDK UTXO DAA"),
+                        *coinbase,
+                    )
+                })
+                .collect()
         };
         let expected_sdk = sdk_rows(&snapshot.direct);
         assert_eq!(expected_sdk.len(), 86);
@@ -1775,7 +1772,11 @@ mod dns_observation_generation_tests {
         processor.mock_set_connected(true);
         processor.inner.current_daa_score.store(daa, Ordering::SeqCst);
         let facts = GetPalwProducerFactsResponse {
-            available: true, chain_point: sink.to_string(), daa_score: daa, locked_bond_outpoints: locked, ..Default::default()
+            available: true,
+            chain_point: sink.to_string(),
+            daa_score: daa,
+            locked_bond_outpoints: locked,
+            ..Default::default()
         };
         processor.inner.palw_locks.lock().unwrap().replace(Arc::new(PalwLocks::parse(facts, sink, daa).unwrap()));
         for row in &audit.rows {

@@ -63,8 +63,12 @@ impl PalwChainStateV2 {
         self.opening_lot_scope_with_limit(model, daa, PRIVATE_UNWIND_UNITS)
     }
 
-    pub(in crate::palw_state_v2) fn opening_lot_scope_with_limit(&self, model: Hash64, daa: u64, limit: u32)
-        -> Option<crate::palw_bmr1::RetirementLotScope> {
+    pub(in crate::palw_state_v2) fn opening_lot_scope_with_limit(
+        &self,
+        model: Hash64,
+        daa: u64,
+        limit: u32,
+    ) -> Option<crate::palw_bmr1::RetirementLotScope> {
         let route = self.kernel_route.as_ref()?;
         let start = scheduled(daa.checked_add(1)?, Hash64::default());
         let used = route
@@ -127,7 +131,11 @@ fn each_lot(builder: &mut TransitionBuilder<'_>, r: Record, units: u32, open: bo
     Ok(())
 }
 
-pub(in crate::palw_state_v2) fn open(builder: &mut TransitionBuilder<'_>, r: Record, daa: u64) -> Result<crate::palw_bmr1::RetirementLotScope, PalwStateV2Error> {
+pub(in crate::palw_state_v2) fn open(
+    builder: &mut TransitionBuilder<'_>,
+    r: Record,
+    daa: u64,
+) -> Result<crate::palw_bmr1::RetirementLotScope, PalwStateV2Error> {
     let limit = builder.extras.bmr1_policy.map_or(PRIVATE_UNWIND_UNITS, |policy| policy.unwind_units);
     let scope = builder.state.opening_lot_scope_with_limit(r.terms.model, daa, limit).ok_or(INVALID)?;
     if builder.extras.bmr1_policy.is_some() {
@@ -135,7 +143,11 @@ pub(in crate::palw_state_v2) fn open(builder: &mut TransitionBuilder<'_>, r: Rec
     }
     let units = scope.count.checked_add(1).ok_or(INVALID)?;
     each_lot(builder, r, units, true)?;
-    builder.write_kernel_row(TABLE, scheduled(r.terms.deadline, r.terms.model), Some(borsh::to_vec(&units).expect("fixed capacity")))?;
+    builder.write_kernel_row(
+        TABLE,
+        scheduled(r.terms.deadline, r.terms.model),
+        Some(borsh::to_vec(&units).expect("fixed capacity")),
+    )?;
     Ok(scope)
 }
 
@@ -168,7 +180,8 @@ pub(in crate::palw_state_v2) fn burn_lots(
     for group in debits.chunk_by(|a, b| a.lot.funding == b.lot.funding) {
         let bond = group[0].lot.funding;
         let balance = balance_key(bond, record);
-        let (held, detached): (u64, u64) = builder.state.kernel_route.as_ref().ok_or(INVALID)?.aux_row(TABLE, &balance).ok_or(INVALID)?;
+        let (held, detached): (u64, u64) =
+            builder.state.kernel_route.as_ref().ok_or(INVALID)?.aux_row(TABLE, &balance).ok_or(INVALID)?;
         let total = group.iter().try_fold(0u64, |n, debit| n.checked_add(debit.lot.remaining)).ok_or(INVALID)?;
         if held != total || detached > held {
             return Err(INVALID);
@@ -242,9 +255,15 @@ pub(super) fn reattach(builder: &mut TransitionBuilder<'_>, r: Record, lot: Lot)
 
 /// The post-Final producer's original budget still owns this lot. A Court
 /// debit during a model review reduces the amount a later vote may burn.
-pub(super) fn collect_held(builder: &mut TransitionBuilder<'_>, record: Record, lot: Lot, amount: u64) -> Result<(), PalwStateV2Error> {
+pub(super) fn collect_held(
+    builder: &mut TransitionBuilder<'_>,
+    record: Record,
+    lot: Lot,
+    amount: u64,
+) -> Result<(), PalwStateV2Error> {
     let k = balance_key(lot.funding, record);
-    let (total, detached): (u64, u64) = builder.state.kernel_route.as_ref().and_then(|route| route.aux_row(TABLE, &k)).ok_or(INVALID)?;
+    let (total, detached): (u64, u64) =
+        builder.state.kernel_route.as_ref().and_then(|route| route.aux_row(TABLE, &k)).ok_or(INVALID)?;
     let left = total.checked_sub(amount).filter(|n| *n >= detached).ok_or(INVALID)?;
     if !lot.held || amount > lot.remaining {
         return Err(INVALID);

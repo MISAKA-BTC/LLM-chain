@@ -125,7 +125,6 @@ impl PalwChainStateV2 {
         out
     }
 
-
     /// UTXO validation and producer preflight use the same first-fence legacy
     /// seeds and clock release as the native fold, before any fee is collected.
     /// Only a dormant budget returns `Ok(None)`.
@@ -1089,9 +1088,12 @@ impl TransitionBuilder<'_> {
                 &empty
             }
         };
-        let candidate = model.filter(|_| origin == PalwBudgetOriginV1::Attempt && !native_unreduced_reward)
+        let candidate = model
+            .filter(|_| origin == PalwBudgetOriginV1::Attempt && !native_unreduced_reward)
             .map(|m| first_lead::selected_plan(self.params, &self.state, budget, ctx.daa_score, m))
-            .transpose().map_err(PalwStateV2Error::InvalidParams)?.flatten();
+            .transpose()
+            .map_err(PalwStateV2Error::InvalidParams)?
+            .flatten();
         let first_lead = candidate.filter(|p| p.matches(budget, ctx.daa_score, ask));
         let reservation = if first_lead.is_some() {
             // A dedicated grant was reserved at allocation activation. The
@@ -1218,7 +1220,8 @@ impl TransitionBuilder<'_> {
         out.map_err(|why| {
             PalwStateV2Error::BondBudgetRefused(format!("bond {bond:?}: the planned reservation could not be committed: {why}"))
         })?;
-        if self.extras.private_common_admission && self.params.bond_formula_v2_applies_at(plan.accepted_daa)
+        if self.extras.private_common_admission
+            && self.params.bond_formula_v2_applies_at(plan.accepted_daa)
             && matches!(plan.origin, PalwBudgetOriginV1::Attempt | PalwBudgetOriginV1::Rider | PalwBudgetOriginV1::FreePrompt)
         {
             super::bmr1::formula::bind_budget(self, bond, claim_id)?;
@@ -2130,8 +2133,8 @@ impl TransitionBuilder<'_> {
         let hold_until = self.bond_budget_liability_hold_until_v1(ctx.daa_score);
         // In the private priced cohort the last spend closes the same native
         // liability (including its retention floor) as any other terminal.
-        let priced = last_quantum && self.extras.private_common_admission
-            && super::bmr1::formula::tracked(&self.state, bond, *claim_id)?;
+        let priced =
+            last_quantum && self.extras.private_common_admission && super::bmr1::formula::tracked(&self.state, bond, *claim_id)?;
         // Strict: checked whole before either is taken.
         let budget = self.state.bond_budget.as_ref().expect("checked");
         let short = |dim, need: u128| budget.remaining(claim_id, dim).is_some_and(|left| left < need);
@@ -2161,7 +2164,7 @@ impl TransitionBuilder<'_> {
             })?
             .expect("checked");
         if last_quantum && priced {
-            self.bond_budget_close_v1(claim_id,ctx.daa_score)?;
+            self.bond_budget_close_v1(claim_id, ctx.daa_score)?;
         } else if last_quantum && self.extras.private_common_admission {
             super::bmr1::producer::budget_closed(self, *claim_id, bond, ctx.daa_score, hold_until)?;
         }
@@ -2285,7 +2288,9 @@ impl TransitionBuilder<'_> {
     /// **A claim is terminal** (an attempt's Final, a void, a conviction) at `now`: no further consumption; nothing returns to the window;
     /// the bond's liability hold runs to `now + H_L` (PESG §6).
     pub(super) fn bond_budget_close_v1(&mut self, claim_id: &Hash64, now: u64) -> Result<(), PalwStateV2Error> {
-        let tagged = self.state.bond_budget()
+        let tagged = self
+            .state
+            .bond_budget()
             .and_then(|budget| budget.claim_row(claim_id))
             .filter(|row| self.extras.private_common_admission && row.open && row.liability_sompi > 0)
             .map(|row| row.bond);
@@ -2460,8 +2465,7 @@ pub(super) fn tick_bond_budget_v1(builder: &mut TransitionBuilder<'_>, ctx: &Pal
     // Deferred expiry runs before this clock. Its exact still-pinned Minimal
     // reserves must also survive the generic EXEC and reuse release events.
     let preserved = super::qf1_terminal_court::pinned_minimal_award_reservations(&builder.state, now)?;
-    builder.bond_budget_op(PalwBudgetGrowthV1::rows(due_rows), |budget, _, j|
-        budget.release_due_preserving(now, &preserved, j))?;
+    builder.bond_budget_op(PalwBudgetGrowthV1::rows(due_rows), |budget, _, j| budget.release_due_preserving(now, &preserved, j))?;
     super::palw_court_capacity_fold_v1::release_elapsed_winner_buckets(builder, now)?;
     super::palw_native_budget_binding_fold_v1::sweep_native_budget_bindings_v1(builder, now)?;
     // Funded court debt is redeemed only after the real queue drain and its
@@ -2630,25 +2634,38 @@ pub(super) fn tick_bond_budget_v1(builder: &mut TransitionBuilder<'_>, ctx: &Pal
         if let Some(fence) = builder.params.first_lead_testnet12.filter(|f| f.exec_v4() && now >= f.activation_daa) {
             let price = builder.params.first_lead_policy.ok_or(PalwStateV2Error::InvalidParams("missing EXEC policy"))?.lead_reward;
             let cut = builder.extras.current_protocol_cut;
-            let n = builder.state.bond_budget.as_ref()
+            let n = builder
+                .state
+                .bond_budget
+                .as_ref()
                 .filter(|b| crate::palw_bond_budget_v1::first_exec::needs_census(b))
                 .map_or(0, |b| b.claims.len());
             // The seven migration rows, the pool and the epoch refund counter
             // may all be new. Proposal pairs are already counted in model_rows.
             let growth = PalwBudgetGrowthV1::rows(model_rows.saturating_add(n).saturating_add(9));
-            builder.bond_budget_op(growth, |book, state, j| {
-                crate::palw_bond_budget_v1::first_exec::tick(book, state, &mirror, fence, price, now, cut, carve, j)
-            })?.ok_or(PalwStateV2Error::InvalidParams("missing first EXEC budget"))?
+            builder
+                .bond_budget_op(growth, |book, state, j| {
+                    crate::palw_bond_budget_v1::first_exec::tick(book, state, &mirror, fence, price, now, cut, carve, j)
+                })?
+                .ok_or(PalwStateV2Error::InvalidParams("missing first EXEC budget"))?
                 .map_err(PalwStateV2Error::InvalidParams)?;
         }
-        let rule = builder.state.bond_budget.as_ref()
+        let rule = builder
+            .state
+            .bond_budget
+            .as_ref()
             .map(|book| first_lead::approved_rule(builder.params, &builder.state, book, now, pending.as_ref()))
-            .transpose().map_err(PalwStateV2Error::InvalidParams)?.flatten();
+            .transpose()
+            .map_err(PalwStateV2Error::InvalidParams)?
+            .flatten();
         if let Some(rule) = rule {
             let cut = builder.extras.current_protocol_cut;
-            builder.bond_budget_op(PalwBudgetGrowthV1::rows(model_rows.saturating_add(rule.plans.len()).saturating_add(1)), |budget, state, j| {
-                rule.apply(budget, &mirror, now, |m| state.model_mining_authorized_at_cut(m, now, cut), j)
-            })?.ok_or(PalwStateV2Error::InvalidParams("missing first Lead budget"))?
+            builder
+                .bond_budget_op(
+                    PalwBudgetGrowthV1::rows(model_rows.saturating_add(rule.plans.len()).saturating_add(1)),
+                    |budget, state, j| rule.apply(budget, &mirror, now, |m| state.model_mining_authorized_at_cut(m, now, cut), j),
+                )?
+                .ok_or(PalwStateV2Error::InvalidParams("missing first Lead budget"))?
                 .map_err(PalwStateV2Error::InvalidParams)?;
         }
     }

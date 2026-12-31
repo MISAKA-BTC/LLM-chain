@@ -25,13 +25,23 @@ fn check_pq_request(request: &misaka_pq_auth::evm::EvmRequest<'_>) -> Result<Add
     Ok(Address::from(destination))
 }
 
-pub fn check_pq_payload(raw: &[u8], genesis: kaspa_hashes::Hash64, daa: u64, falcon: Option<kaspa_consensus_core::pq_accounts::FalconSchedule>) -> Result<(), String> {
+pub fn check_pq_payload(
+    raw: &[u8],
+    genesis: kaspa_hashes::Hash64,
+    daa: u64,
+    falcon: Option<kaspa_consensus_core::pq_accounts::FalconSchedule>,
+) -> Result<(), String> {
     checked_priority_fee(raw, genesis, daa, falcon).map(|_| ())
 }
 
 /// Stateless body check only. Producers additionally resolve the binding
 /// through PqExecutionAuthority::template_priority_fee at template time.
-pub fn checked_priority_fee(raw: &[u8], genesis: kaspa_hashes::Hash64, daa: u64, falcon: Option<kaspa_consensus_core::pq_accounts::FalconSchedule>) -> Result<u128, String> {
+pub fn checked_priority_fee(
+    raw: &[u8],
+    genesis: kaspa_hashes::Hash64,
+    daa: u64,
+    falcon: Option<kaspa_consensus_core::pq_accounts::FalconSchedule>,
+) -> Result<u128, String> {
     let request = misaka_pq_auth::evm::verify_at(raw, genesis, kaspa_consensus_core::evm::EVM_CHAIN_ID, daa, pq_tx_limit(), falcon)
         .ok_or_else(|| "invalid PQ payload envelope or signature".to_owned())?;
     check_pq_request(&request).map(|_| request.priority_fee).map_err(|e| e.to_string())
@@ -47,8 +57,8 @@ pub fn decode_pq_tx_to_env(
     if raw.len() > tx_limit {
         return Err(TxDecodeError::Decode("PQ transaction exceeds payload budget".into()));
     }
-    let (owner, sender) = misaka_pq_auth::evm::claimed_binding(raw)
-        .ok_or_else(|| TxDecodeError::Decode("invalid PQ envelope header".to_owned()))?;
+    let (owner, sender) =
+        misaka_pq_auth::evm::claimed_binding(raw).ok_or_else(|| TxDecodeError::Decode("invalid PQ envelope header".to_owned()))?;
     let context = lookup(owner, sender).ok_or_else(|| TxDecodeError::Decode("missing branch owner binding".to_owned()))?;
     let request = misaka_pq_auth::evm::authorize(raw, &context, tx_limit)
         .ok_or_else(|| TxDecodeError::Decode("invalid PQ authorization or envelope".to_owned()))?;
@@ -70,15 +80,23 @@ pub fn decode_pq_tx_to_env(
 /// Admission metadata for PQ mempool and payload consumers. Execution and
 /// admission use the same envelope, registry lookup, gas limits and expiry.
 pub fn admit_pq_tx_info(
-    raw: &[u8], lookup: impl FnOnce(kaspa_hashes::Hash64, [u8; 20]) -> Option<misaka_pq_auth::evm::SpendContext>,
+    raw: &[u8],
+    lookup: impl FnOnce(kaspa_hashes::Hash64, [u8; 20]) -> Option<misaka_pq_auth::evm::SpendContext>,
 ) -> Result<AdmittedEvmTx, TxDecodeError> {
     let tx = decode_pq_tx_to_env(raw, lookup)?;
     let intrinsic_gas = revm::interpreter::gas::validate_initial_tx_gas(
-        revm::primitives::SpecId::SHANGHAI, &tx.data, tx.transact_to.is_create(), &[], 0,
+        revm::primitives::SpecId::SHANGHAI,
+        &tx.data,
+        tx.transact_to.is_create(),
+        &[],
+        0,
     );
     Ok(AdmittedEvmTx {
-        hash: tx_hash(raw), sender: kaspa_consensus_core::evm::EvmAddress::from_bytes(tx.caller.into_array()),
-        nonce: tx.nonce.expect("PQ decoder sets nonce"), gas_limit: tx.gas_limit, intrinsic_gas,
+        hash: tx_hash(raw),
+        sender: kaspa_consensus_core::evm::EvmAddress::from_bytes(tx.caller.into_array()),
+        nonce: tx.nonce.expect("PQ decoder sets nonce"),
+        gas_limit: tx.gas_limit,
+        intrinsic_gas,
         max_fee_per_gas: tx.gas_price.to::<u128>(),
         max_priority_fee_per_gas: tx.gas_priority_fee.expect("PQ decoder sets priority fee").to::<u128>(),
     })

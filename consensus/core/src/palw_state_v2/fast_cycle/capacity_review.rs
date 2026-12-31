@@ -68,19 +68,26 @@ fn cycle_usage(state: &PalwChainStateV2) -> io::Result<CycleUsage> {
         leases.push(entry);
     }
     let closed = total.checked_sub(active_used).ok_or_else(|| invalid("native cycle total is below active retained stock"))?;
-    Ok(CycleUsage { active_signed, closed, view: json!({
-        "nativeTotalBytes": total.to_string(), "activeUsedBytes": active_used.to_string(),
-        "closedRetainedBytes": closed.to_string(),
-        "nativeAdmissionMetadataReserveBytes": stock::GLOBAL_OVERHEAD.to_string(),
-        "activeSignedResources": resources(active_signed), "activeLeaseCount": leases.len(), "activeLeases": leases,
-        "source": "native stock total / fast_cycle_leases / retained_stock / protected::remaining / available_retained_stock",
-        "qualification": "Closed rows remain charged. Signed lease stock includes actual rows and protected future Court rows; the native metadata reserve is an admission deduction, not a claim about measured physical file size."
-    }) })
+    Ok(CycleUsage {
+        active_signed,
+        closed,
+        view: json!({
+            "nativeTotalBytes": total.to_string(), "activeUsedBytes": active_used.to_string(),
+            "closedRetainedBytes": closed.to_string(),
+            "nativeAdmissionMetadataReserveBytes": stock::GLOBAL_OVERHEAD.to_string(),
+            "activeSignedResources": resources(active_signed), "activeLeaseCount": leases.len(), "activeLeases": leases,
+            "source": "native stock total / fast_cycle_leases / retained_stock / protected::remaining / available_retained_stock",
+            "qualification": "Closed rows remain charged. Signed lease stock includes actual rows and protected future Court rows; the native metadata reserve is an admission deduction, not a claim about measured physical file size."
+        }),
+    })
 }
 fn tb1_usage(state: &PalwChainStateV2, params: &Params) -> io::Result<Value> {
     let point = state.last_point().ok_or_else(|| invalid("native capacity review lacks a selected point"))?;
     let bounds = stage_capacity::SelectedPositionBounds {
-        blue_min: point.blue_score, blue_max: point.blue_score, daa_min: point.daa_score, daa_max: point.daa_score,
+        blue_min: point.blue_score,
+        blue_max: point.blue_score,
+        daa_min: point.daa_score,
+        daa_max: point.daa_score,
     };
     let mut at = stage_capacity::selected_position_upper_bounds(state, &[bounds])?;
     let current = at.pop().ok_or_else(|| invalid("native TB1 point projection is missing"))?;
@@ -96,7 +103,11 @@ fn tb1_usage(state: &PalwChainStateV2, params: &Params) -> io::Result<Value> {
     }))
 }
 fn schedule_usage(
-    params: &Params, native: &dyn ConsensusApi, state: &PalwChainStateV2, daa: u64, cycle: &CycleUsage,
+    params: &Params,
+    native: &dyn ConsensusApi,
+    state: &PalwChainStateV2,
+    daa: u64,
+    cycle: &CycleUsage,
 ) -> io::Result<Option<Value>> {
     let Some(policy) = params.palw_exec_schedule else { return Ok(None) };
     let point = state.last_point().ok_or_else(|| invalid("native SCHEDULE review lacks selected parent"))?;
@@ -112,7 +123,9 @@ fn schedule_usage(
         "source": "actual installed Params.palw_exec_schedule only; no proposed descriptor is used",
         "unavailable": ["SCHEDULE is configured but not active at the candidate DAA"]
     });
-    if daa < policy.activation_daa { return Ok(Some(view)); }
+    if daa < policy.activation_daa {
+        return Ok(Some(view));
+    }
     if point.block != policy.plan_anchor && !native.is_chain_ancestor_of(policy.plan_anchor, point.block).map_err(io::Error::other)? {
         return Err(invalid("native SCHEDULE anchor is outside the selected history"));
     }
@@ -149,10 +162,15 @@ fn schedule_usage(
 /// Call only inside the existing checked native source read. This function
 /// neither creates an admission witness nor reads a prospective configuration.
 pub fn native_capacity_review_v1(
-    params: &Params, native: &dyn ConsensusApi, state: &PalwChainStateV2, candidate_daa: u64,
+    params: &Params,
+    native: &dyn ConsensusApi,
+    state: &PalwChainStateV2,
+    candidate_daa: u64,
 ) -> io::Result<Value> {
     let point = state.last_point().ok_or_else(|| invalid("native capacity review lacks selected source"))?;
-    if candidate_daa < point.daa_score { return Err(invalid("native capacity review precedes selected source")); }
+    if candidate_daa < point.daa_score {
+        return Err(invalid("native capacity review precedes selected source"));
+    }
     let cycle = cycle_usage(state)?;
     let schedule = schedule_usage(params, native, state, candidate_daa, &cycle)?;
     Ok(json!({
@@ -179,8 +197,8 @@ mod tests {
 
     #[test]
     fn independent_round_capacity_accounts_for_prepared_packets_once() {
-        use crate::palw_state_v2::fast_vss;
         use crate::palw_fast_final600::EXECUTION_CYCLE_MS;
+        use crate::palw_state_v2::fast_vss;
         let keys = std::array::from_fn(|i| [1 + i as u8; 2592]);
         let (params, prior, id, extras) = super::super::tests::independent_fixture(keys);
         let mut b = TransitionBuilder::new(&prior, &params, false, false, false, false, &extras);
@@ -192,8 +210,13 @@ mod tests {
         assert_eq!(read("nextPreparationFloorBytes"), fast_vss::independent_stock_floor());
         assert_eq!(read("preparationReservedBytes"), fast_vss::prepared_stock(&b.state, id).unwrap());
         assert!(read("preparationReservedBytes") > 0);
-        assert_eq!(read("retainedUsedBytes") + read("protectedRemainingBytes") + read("preparationReservedBytes")
-            + read("availableRetainedBytes"), usage.active_signed.0[5]);
+        assert_eq!(
+            read("retainedUsedBytes")
+                + read("protectedRemainingBytes")
+                + read("preparationReservedBytes")
+                + read("availableRetainedBytes"),
+            usage.active_signed.0[5]
+        );
     }
 
     fn legacy_window(first: u64, last: u64, deadline: u64, bytes: u64) -> PalwChainStateV2 {

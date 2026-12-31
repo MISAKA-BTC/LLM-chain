@@ -557,12 +557,17 @@ fn inspect_at(
         |bond: &PalwBondKeyV2| state.bond(bond).map_or((0, false), |b| (b.collateral, matches!(b.status, PalwBondStatusV2::Active)));
     let authorized = |model, daa| state.model_mining_authorized_at_cut(model, daa, network.palw_current_protocol_cut());
     let projection = Projection {
-        exec: params.first_lead_testnet12.filter(|f| f.exec_v4()).zip(params.first_lead_policy)
+        exec: params
+            .first_lead_testnet12
+            .filter(|f| f.exec_v4())
+            .zip(params.first_lead_policy)
             .map(|(f, card)| (state, f, card.lead_reward, network.palw_current_protocol_cut())),
-        migration: &|book, index| if let Some(fence) = params.first_lead_testnet12 {
-            first_lead::t12::migration(state, book, mirror, index, fence).map(Some)
-        } else {
-            Ok(None)
+        migration: &|book, index| {
+            if let Some(fence) = params.first_lead_testnet12 {
+                first_lead::t12::migration(state, book, mirror, index, fence).map(Some)
+            } else {
+                Ok(None)
+            }
         },
         rule: &|book, daa, pending| first_lead::approved_rule(params, state, book, daa, pending),
         mirror,

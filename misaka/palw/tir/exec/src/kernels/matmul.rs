@@ -165,17 +165,31 @@ impl ProjectionKernel for ScalarProjection {
 pub trait GpuProjectionKernel: ProjectionKernel {
     /// Hold invocation-owned resources while this job's workspace is reserved.
     /// Providers that own no per-job resources need no guard.
-    fn job_guard(&self) -> Option<Box<dyn Send + '_>> { None }
+    fn job_guard(&self) -> Option<Box<dyn Send + '_>> {
+        None
+    }
 
     /// Providers may choose smaller physical dispatches as the job deadline approaches.
     /// The control callback remains authoritative for cancellation and deadline checks.
-    fn project_before(&self, weights: &[i8], activation: &[i16], out: &mut [i64],
-        _deadline: Option<std::time::Instant>, check: &dyn Fn() -> TirResult<()>) -> TirResult<u64> {
+    fn project_before(
+        &self,
+        weights: &[i8],
+        activation: &[i16],
+        out: &mut [i64],
+        _deadline: Option<std::time::Instant>,
+        check: &dyn Fn() -> TirResult<()>,
+    ) -> TirResult<u64> {
         self.project(weights, activation, out, check)
     }
 
     /// Optional device nanoseconds for a single completed dispatch in this request.
-    fn project_sample(&self, weights: &[i8], activation: &[i16], out: &mut [i64], check: &dyn Fn() -> TirResult<()>) -> TirResult<(u64, Option<u64>)> {
+    fn project_sample(
+        &self,
+        weights: &[i8],
+        activation: &[i16],
+        out: &mut [i64],
+        check: &dyn Fn() -> TirResult<()>,
+    ) -> TirResult<(u64, Option<u64>)> {
         self.project(weights, activation, out, check).map(|calls| (calls, None))
     }
 
@@ -296,7 +310,12 @@ macro_rules! mm_dispatch {
 }
 
 fn fast64(
-    a: Slice<'_>, b: Slice<'_>, g: &Geo, res: &mut [i64], projection: Option<&dyn ProjectionKernel>, check: &dyn Fn() -> TirResult<()>,
+    a: Slice<'_>,
+    b: Slice<'_>,
+    g: &Geo,
+    res: &mut [i64],
+    projection: Option<&dyn ProjectionKernel>,
+    check: &dyn Fn() -> TirResult<()>,
 ) -> TirResult<()> {
     if (projection.is_some() || crate::fused::metal::metal_enabled())
         && g.n == 1
@@ -322,9 +341,13 @@ fn fast64(
                 kernel.project(w, x, output, check)? > 0
             } else {
                 #[cfg(all(feature = "metal", target_os = "macos"))]
-                { crate::fused::metal::gemv(w, x, output, check)? }
+                {
+                    crate::fused::metal::gemv(w, x, output, check)?
+                }
                 #[cfg(not(all(feature = "metal", target_os = "macos")))]
-                { false }
+                {
+                    false
+                }
             };
             if !answered {
                 completed = false;
@@ -335,7 +358,9 @@ fn fast64(
                 crate::fused::metal::record_batched_projection();
             }
         }
-        if completed { return check(); }
+        if completed {
+            return check();
+        }
         // A provider can decline after earlier matrices succeeded. The CPU
         // path below overwrites every output before the node is observed.
     }
@@ -607,7 +632,9 @@ mod tests {
         let checks = std::cell::Cell::new(0);
         let stop = || {
             checks.set(checks.get() + 1);
-            if checks.get() == 3 { return Err(TirError::new(TirErrorKind::Operand, "cancelled")); }
+            if checks.get() == 3 {
+                return Err(TirError::new(TirErrorKind::Operand, "cancelled"));
+            }
             Ok(())
         };
         assert!(kernel.project(&rows, &x, &mut out, &stop).is_err());
@@ -626,7 +653,9 @@ mod tests {
         let checks = std::cell::Cell::new(0);
         let result = kernel.project(&weights, &activation, &mut out, &|| {
             checks.set(checks.get() + 1);
-            if checks.get() == 3 { return Err(TirError::new(TirErrorKind::Operand, "cancelled")); }
+            if checks.get() == 3 {
+                return Err(TirError::new(TirErrorKind::Operand, "cancelled"));
+            }
             Ok(())
         });
         assert!(result.is_err());
@@ -639,7 +668,10 @@ mod tests {
     #[test]
     fn routed_projections_handle_broadcasts_and_late_handoffs() {
         use std::sync::atomic::{AtomicUsize, Ordering};
-        struct Provider { calls: AtomicUsize, decline_second: bool }
+        struct Provider {
+            calls: AtomicUsize,
+            decline_second: bool,
+        }
         impl ProjectionKernel for Provider {
             fn project(&self, w: &[i8], x: &[i16], out: &mut [i64], _: &dyn Fn() -> TirResult<()>) -> TirResult<u64> {
                 let i = self.calls.fetch_add(1, Ordering::Relaxed);

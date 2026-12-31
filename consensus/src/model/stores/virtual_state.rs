@@ -16,9 +16,9 @@ use kaspa_muhash::MuHash;
 use rocksdb::WriteBatch;
 use serde::{Deserialize, Serialize};
 
-use super::gc2_ledger::{DbGc2LedgerStore, Gc2VirtualPublication, Gc2VirtualSidecarV2};
 #[cfg(test)]
 use super::gc2_ledger::Gc2VirtualSidecarV1;
+use super::gc2_ledger::{DbGc2LedgerStore, Gc2VirtualPublication, Gc2VirtualSidecarV2};
 use super::ghostdag::GhostdagData;
 use super::utxo_set::DbUtxoSetStore;
 use kaspa_consensus_core::palw_gc2::profile::Gc2Profile;
@@ -275,16 +275,15 @@ impl DbVirtualStateStore {
         let gc2 = DbGc2LedgerStore::new(db.clone())
             .virtual_record()
             .expect("GC2 virtual sidecar is malformed; restore the matching stopped-node checkpoint");
-        let state = access
-                .read()
-                .optional()
-                .expect(
-                    "consensus DB VirtualState failed to decode — the store format changed \
+        let state = access.read().optional().expect(
+            "consensus DB VirtualState failed to decode — the store format changed \
                      (incompatible data directory from an older binary); wipe the data directory \
                      to re-genesis onto the current chain",
-                );
-        assert!(gc2.is_none() || state.is_some(),
-            "GC2 virtual sidecar has no matching VirtualState; restore the matching stopped-node checkpoint");
+        );
+        assert!(
+            gc2.is_none() || state.is_some(),
+            "GC2 virtual sidecar has no matching VirtualState; restore the matching stopped-node checkpoint"
+        );
         lkg_virtual_state.store_with_gc2(state.unwrap_or_default(), gc2);
         Self { db, access, lkg_virtual_state }
     }
@@ -316,11 +315,15 @@ impl DbVirtualStateStore {
         let changed = || StoreError::LocalResourceUnavailable("selected TB1 UTXO funding parent changed".into());
         match (profile, self.gc2_publication_for_funding()?) {
             (None, None) => {
-                if state.ghostdag_data.selected_parent != tip { return Err(changed()); }
+                if state.ghostdag_data.selected_parent != tip {
+                    return Err(changed());
+                }
             }
             (Some(profile), Some(row)) => {
                 row.check_view(profile, state)?;
-                if row.ledger_tip != tip { return Err(changed()); }
+                if row.ledger_tip != tip {
+                    return Err(changed());
+                }
                 if row.parent_palw_commitment != native_commitment() {
                     return Err(StoreError::DataInconsistency("GC2 funding native parent commitment differs".into()));
                 }
@@ -445,21 +448,25 @@ mod gc2_publication_tests {
         BlockHash::from_bytes([n; 64])
     }
     fn row(generation: u64) -> Gc2VirtualPublication {
-        Gc2VirtualSidecarV2 { base: Gc2VirtualSidecarV1 {
-            version: 1,
-            protocol_profile: h(1),
-            network: h(2),
-            genesis: h(3),
-            ledger_tip: h(4),
-            secure_head: h(5),
-            parent_palw_commitment: h(6),
-            parent_utxo_commitment: h(7),
-            parent_evm_commitment: BlockHash::default(),
-            effective_order: h(8),
-            virtual_binding: h(9),
-            certified_index: h(10),
-            generation,
-        }, confirmed_head: h(11) }.into()
+        Gc2VirtualSidecarV2 {
+            base: Gc2VirtualSidecarV1 {
+                version: 1,
+                protocol_profile: h(1),
+                network: h(2),
+                genesis: h(3),
+                ledger_tip: h(4),
+                secure_head: h(5),
+                parent_palw_commitment: h(6),
+                parent_utxo_commitment: h(7),
+                parent_evm_commitment: BlockHash::default(),
+                effective_order: h(8),
+                virtual_binding: h(9),
+                certified_index: h(10),
+                generation,
+            },
+            confirmed_head: h(11),
+        }
+        .into()
     }
     #[test]
     fn gc2_lkg_and_cache_publish_only_after_the_exact_batch_commit() {
@@ -522,9 +529,14 @@ mod gc2_publication_tests {
     #[test]
     fn gc2_v2_cold_reopen_restores_one_state_and_confirmation_publication() {
         let dir = kaspa_database::utils::get_kaspa_tempdir();
-        let open = |create| kaspa_database::prelude::ConnBuilder::default()
-            .with_files_limit(10).with_db_path(dir.path().to_path_buf())
-            .with_create_if_missing(create).build().unwrap();
+        let open = |create| {
+            kaspa_database::prelude::ConnBuilder::default()
+                .with_files_limit(10)
+                .with_db_path(dir.path().to_path_buf())
+                .with_create_if_missing(create)
+                .build()
+                .unwrap()
+        };
         let db = open(true);
         let lkg = LkgVirtualState::default();
         let store = DbVirtualStateStore::new(db.clone(), lkg.clone());
@@ -557,9 +569,14 @@ mod gc2_publication_tests {
     fn gc2_cold_reopen_rejects_a_sidecar_without_virtual_state_before_lkg_publication() {
         for format in [1, 2] {
             let dir = kaspa_database::utils::get_kaspa_tempdir();
-            let open = |create| kaspa_database::prelude::ConnBuilder::default()
-                .with_files_limit(10).with_db_path(dir.path().to_path_buf())
-                .with_create_if_missing(create).build().unwrap();
+            let open = |create| {
+                kaspa_database::prelude::ConnBuilder::default()
+                    .with_files_limit(10)
+                    .with_db_path(dir.path().to_path_buf())
+                    .with_create_if_missing(create)
+                    .build()
+                    .unwrap()
+            };
             let db = open(true);
             let publication = if format == 1 { Gc2VirtualPublication::Legacy(*row(1)) } else { row(1) };
             let mut batch = WriteBatch::default();
@@ -568,9 +585,7 @@ mod gc2_publication_tests {
             drop(db);
             let db = open(false);
             let lkg = LkgVirtualState::default();
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                DbVirtualStateStore::new(db.clone(), lkg.clone())
-            }));
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| DbVirtualStateStore::new(db.clone(), lkg.clone())));
             assert!(result.is_err());
             assert_eq!(lkg.load_versioned().0, 0);
             assert_eq!(lkg.load().gc2_sidecar(), None);

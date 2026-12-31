@@ -24,8 +24,7 @@ pub(crate) static HEARTBEAT_CLOCK_CHANGED: tokio::sync::Notify = tokio::sync::No
 // It is not persistent state and cannot be initialized by a runtime JSON root.
 // The guard below owns the controller until shutdown; startup shares its lock
 // with command polling so both paths can only advance one process clock.
-static NATIVE_CLOCK: std::sync::Mutex<Option<std::sync::Weak<NativeClockControlV1>>> =
-    std::sync::Mutex::new(None);
+static NATIVE_CLOCK: std::sync::Mutex<Option<std::sync::Weak<NativeClockControlV1>>> = std::sync::Mutex::new(None);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct ClockIdentityV1 {
@@ -45,7 +44,10 @@ fn clock_upper_bound_v1(now: u64, accelerated_origin: Option<u64>) -> u64 {
     accelerated_origin.map_or(now, |origin| origin.saturating_add(now.saturating_sub(origin).saturating_mul(100)))
 }
 fn checked_native_resume_target_v1(
-    initial_command_ms: u64, accepted_native_ms: u64, genesis_ms: u64, upper_bound: u64,
+    initial_command_ms: u64,
+    accepted_native_ms: u64,
+    genesis_ms: u64,
+    upper_bound: u64,
 ) -> Result<u64, String> {
     let target = initial_command_ms.max(accepted_native_ms);
     if accepted_native_ms < genesis_ms || target < genesis_ms || target > upper_bound {
@@ -54,8 +56,7 @@ fn checked_native_resume_target_v1(
     Ok(target)
 }
 fn active_native_control_v1() -> Result<Option<Arc<NativeClockControlV1>>, String> {
-    let control = NATIVE_CLOCK.lock().map_err(|_| "private clock registry is poisoned")?
-        .as_ref().and_then(std::sync::Weak::upgrade);
+    let control = NATIVE_CLOCK.lock().map_err(|_| "private clock registry is poisoned")?.as_ref().and_then(std::sync::Weak::upgrade);
     if kaspa_core::time::test_clock::active() != control.is_some() {
         return Err("isolated process clock is not owned by its validated private clock guard".into());
     }
@@ -72,7 +73,9 @@ pub(super) struct NativeClockResumeV1 {
 pub(super) fn prepare_native_resume_v1(
     witness: &super::native_startup_v1::NativeStartupWitnessV1,
 ) -> Result<Option<NativeClockResumeV1>, String> {
-    let Some(control) = active_native_control_v1()? else { return Ok(None); };
+    let Some(control) = active_native_control_v1()? else {
+        return Ok(None);
+    };
     let identity = ClockIdentityV1 {
         genesis: witness.genesis(),
         consensus_params: witness.consensus_params(),
@@ -166,7 +169,11 @@ impl PrivateHistoricalClockV1 {
     /// Only the manifest-authenticated private node can pair this clock with its owned loopback DB.
     /// The persisted wall origin lets all peers resume the same bounded time range on restart.
     pub fn start_paid_devnet(args: &Args, config: &Config, path: &Path, origin_ms: u64) -> Result<Self, String> {
-        if !config.params.is_paid_devnet() || !args.paid_devnet_manifest_selected || origin_ms < config.params.genesis.timestamp || origin_ms > real_now() {
+        if !config.params.is_paid_devnet()
+            || !args.paid_devnet_manifest_selected
+            || origin_ms < config.params.genesis.timestamp
+            || origin_ms > real_now()
+        {
             return Err("invalid paid Devnet clock identity or wall origin".into());
         }
         super::prepare_private_integration_probe(args, config)?;
@@ -300,7 +307,8 @@ mod native_resume_tests {
         let real = initial + 6 * 60 * 1000;
         let bytes = serde_json::to_vec(&serde_json::json!({
             "version": 1, "genesis": genesis, "timestampMs": initial
-        })).unwrap();
+        }))
+        .unwrap();
         fs::write(&path, &bytes).unwrap();
         let bound = clock_upper_bound_v1(real, Some(initial));
         // A cold process reads exactly the same original command on each run.
@@ -322,10 +330,7 @@ mod native_resume_tests {
         let bound = genesis + 60_000;
         assert!(checked_native_resume_target_v1(genesis, bound + 1, genesis, bound).is_err());
         assert!(checked_native_resume_target_v1(genesis, genesis - 1, genesis, bound).is_err());
-        assert_eq!(
-            checked_native_resume_target_v1(genesis + 40_000, genesis + 20_000, genesis, bound).unwrap(),
-            genesis + 40_000
-        );
+        assert_eq!(checked_native_resume_target_v1(genesis + 40_000, genesis + 20_000, genesis, bound).unwrap(), genesis + 40_000);
         assert_eq!(clock_upper_bound_v1(genesis + 600, Some(genesis)), genesis + 60_000);
         assert_eq!(clock_upper_bound_v1(genesis + 600, None), genesis + 600);
     }

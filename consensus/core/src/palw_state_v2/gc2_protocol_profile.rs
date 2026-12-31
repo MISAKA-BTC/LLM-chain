@@ -23,10 +23,10 @@ pub const PUBLIC_ACTIVATION_KEY: &[u8] = b"gc2/public-activation/v1";
 pub const CAPACITY_KEY: &[u8] = b"gc2/isolated-capacity/v1";
 pub const MINIMAL_ACTIVATION_KEY: &[u8] = b"gc2/isolated-minimal-activation/v1";
 pub const PUBLIC_MINIMAL_KEY: &[u8] = b"gc2/public-minimal-activation/v1";
-use crate::palw_gc2::minimal_activation_v1::IsolatedMinimalActivationV1;
-use crate::palw_gc2::public_minimal_activation_v1::PublicMinimalActivationV1;
 use crate::palw_gc2::capacity_v1::IsolatedCapacityV1;
+use crate::palw_gc2::minimal_activation_v1::IsolatedMinimalActivationV1;
 use crate::palw_gc2::public_activation::PublicActivationV1;
+use crate::palw_gc2::public_minimal_activation_v1::PublicMinimalActivationV1;
 
 /// The public activation is separate from the historical profile row so old
 /// manifests, Originals and carriage bytes retain their original framing.
@@ -34,24 +34,30 @@ pub(crate) fn read_public_activation(
     route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1,
 ) -> io::Result<Option<PublicActivationV1>> {
     let Some(raw) = route.aux.get(&(TABLE, PUBLIC_ACTIVATION_KEY.to_vec())) else { return Ok(None) };
-    if raw.len() > crate::palw_gc2::public_activation::MAX_BYTES { return Err(invalid()) }
+    if raw.len() > crate::palw_gc2::public_activation::MAX_BYTES {
+        return Err(invalid());
+    }
     let activation: PublicActivationV1 = borsh::from_slice(raw)?;
     activation.validate().map_err(|_| invalid())?;
-    if read(route)?.map(|row| row.manifest) != Some(activation.manifest) { return Err(invalid()) }
+    if read(route)?.map(|row| row.manifest) != Some(activation.manifest) {
+        return Err(invalid());
+    }
     Ok(Some(activation))
 }
 
 /// One immutable prospective descriptor is retained independently of the base
 /// manifest. Snapshot decoding cannot promote it to an unconfigured capability.
-pub(crate) fn read_capacity(
-    route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1,
-) -> io::Result<Option<IsolatedCapacityV1>> {
+pub(crate) fn read_capacity(route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1) -> io::Result<Option<IsolatedCapacityV1>> {
     let Some(raw) = route.aux.get(&(TABLE, CAPACITY_KEY.to_vec())) else { return Ok(None) };
-    if raw.len() > crate::palw_gc2::capacity_v1::MAX_BYTES { return Err(invalid()) }
+    if raw.len() > crate::palw_gc2::capacity_v1::MAX_BYTES {
+        return Err(invalid());
+    }
     let capacity: IsolatedCapacityV1 = borsh::from_slice(raw)?;
     let manifest = read(route)?.ok_or_else(invalid)?.manifest;
     capacity.validate_for_profile(&manifest)?;
-    if route.aux.contains_key(&(TABLE, PUBLIC_ACTIVATION_KEY.to_vec())) { return Err(invalid()) }
+    if route.aux.contains_key(&(TABLE, PUBLIC_ACTIVATION_KEY.to_vec())) {
+        return Err(invalid());
+    }
     Ok(Some(capacity))
 }
 
@@ -59,11 +65,15 @@ pub(crate) fn read_minimal_activation(
     route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1,
 ) -> io::Result<Option<IsolatedMinimalActivationV1>> {
     let Some(raw) = route.aux.get(&(TABLE, MINIMAL_ACTIVATION_KEY.to_vec())) else { return Ok(None) };
-    if raw.len() > crate::palw_gc2::minimal_activation_v1::MAX_BYTES { return Err(invalid()) }
+    if raw.len() > crate::palw_gc2::minimal_activation_v1::MAX_BYTES {
+        return Err(invalid());
+    }
     let value: IsolatedMinimalActivationV1 = borsh::from_slice(raw)?;
     let manifest = read(route)?.ok_or_else(invalid)?.manifest;
     value.validate_for_profile(&manifest)?;
-    if route.aux.contains_key(&(TABLE, PUBLIC_ACTIVATION_KEY.to_vec())) { return Err(invalid()) }
+    if route.aux.contains_key(&(TABLE, PUBLIC_ACTIVATION_KEY.to_vec())) {
+        return Err(invalid());
+    }
     Ok(Some(value))
 }
 
@@ -78,14 +88,16 @@ pub enum MinimalContract {
 impl std::ops::Deref for MinimalContract {
     type Target = IsolatedMinimalActivationV1;
     fn deref(&self) -> &Self::Target {
-        match self { Self::Isolated(value) => value, Self::Public(value) => &value.common }
+        match self {
+            Self::Isolated(value) => value,
+            Self::Public(value) => &value.common,
+        }
     }
 }
 
 impl MinimalContract {
     pub fn configured(profile: Gc2Profile) -> Option<Self> {
-        profile.public_minimal_activation().map(Self::Public)
-            .or_else(|| profile.minimal_activation().map(Self::Isolated))
+        profile.public_minimal_activation().map(Self::Public).or_else(|| profile.minimal_activation().map(Self::Isolated))
     }
 
     pub fn at(profile: Gc2Profile, daa: u64) -> Option<Self> {
@@ -93,15 +105,23 @@ impl MinimalContract {
     }
 
     pub fn id(&self) -> io::Result<Hash64> {
-        match self { Self::Isolated(v) => v.id(), Self::Public(v) => v.id() }
+        match self {
+            Self::Isolated(v) => v.id(),
+            Self::Public(v) => v.id(),
+        }
     }
 
     pub(super) fn check_parent(&self, state: &PalwChainStateV2) -> io::Result<()> {
-        match self { Self::Isolated(v) => v.check_adoption_parent(state), Self::Public(v) => v.check_adoption_parent(state) }
+        match self {
+            Self::Isolated(v) => v.check_adoption_parent(state),
+            Self::Public(v) => v.check_adoption_parent(state),
+        }
     }
 
     fn decode(key: &[u8], raw: &[u8]) -> io::Result<Self> {
-        if raw.len() > crate::palw_gc2::minimal_activation_v1::MAX_BYTES { return Err(invalid()); }
+        if raw.len() > crate::palw_gc2::minimal_activation_v1::MAX_BYTES {
+            return Err(invalid());
+        }
         match key {
             MINIMAL_ACTIVATION_KEY => {
                 let value: IsolatedMinimalActivationV1 = borsh::from_slice(raw)?;
@@ -118,13 +138,23 @@ impl MinimalContract {
     }
 }
 
-pub(crate) fn read_minimal_contract(route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1) -> io::Result<Option<MinimalContract>> {
+pub(crate) fn read_minimal_contract(
+    route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1,
+) -> io::Result<Option<MinimalContract>> {
     let isolated = read_minimal_activation(route)?;
-    let Some(raw) = route.aux.get(&(TABLE, PUBLIC_MINIMAL_KEY.to_vec())) else { return Ok(isolated.map(MinimalContract::Isolated)); };
-    let Some(public) = read_public_activation(route)? else { return Err(invalid()); };
-    if isolated.is_some() { return Err(invalid()); }
+    let Some(raw) = route.aux.get(&(TABLE, PUBLIC_MINIMAL_KEY.to_vec())) else {
+        return Ok(isolated.map(MinimalContract::Isolated));
+    };
+    let Some(public) = read_public_activation(route)? else {
+        return Err(invalid());
+    };
+    if isolated.is_some() {
+        return Err(invalid());
+    }
     let value = MinimalContract::decode(PUBLIC_MINIMAL_KEY, raw)?;
-    let MinimalContract::Public(descriptor) = value else { return Err(invalid()); };
+    let MinimalContract::Public(descriptor) = value else {
+        return Err(invalid());
+    };
     descriptor.validate_for_public(&public)?;
     Ok(Some(value))
 }
@@ -132,7 +162,10 @@ pub(crate) fn read_minimal_contract(route: &crate::palw_kernel_route_v1::PalwKer
 /// Both replay directions consume the original forward journal. A reorg may
 /// undo its insertion; it cannot replace or delete an adopted descriptor.
 pub(super) fn check_minimal_activation_journal(
-    table: u8, key: &[u8], old: &Option<Vec<u8>>, new: &Option<Vec<u8>>,
+    table: u8,
+    key: &[u8],
+    old: &Option<Vec<u8>>,
+    new: &Option<Vec<u8>>,
 ) -> Result<(), PalwStateV2Error> {
     if table == TABLE && key == PUBLIC_COURT_KEY {
         public_court::decode_insertion(old, new)?;
@@ -162,49 +195,70 @@ pub(super) fn check_minimal_activation_replay_boundary(
     let mut stage = None;
     for entry in &delta.entries {
         if let PalwDeltaEntryV2::KernelRouteRow { table, key, old, new } = entry
-            && *table == TABLE && key.as_slice() == PUBLIC_COURT_KEY
+            && *table == TABLE
+            && key.as_slice() == PUBLIC_COURT_KEY
         {
-            if stage.is_some() { return Err(bad()); }
+            if stage.is_some() {
+                return Err(bad());
+            }
             stage = Some(public_court::decode_insertion(old, new)?);
         }
         if let PalwDeltaEntryV2::KernelRouteRow { table, key, old, new } = entry
-            && *table == TABLE && (key.as_slice() == MINIMAL_ACTIVATION_KEY || key.as_slice() == PUBLIC_MINIMAL_KEY)
+            && *table == TABLE
+            && (key.as_slice() == MINIMAL_ACTIVATION_KEY || key.as_slice() == PUBLIC_MINIMAL_KEY)
         {
             check_minimal_activation_journal(*table, key, old, new)?;
-            if adopted.is_some() { return Err(bad()); }
+            if adopted.is_some() {
+                return Err(bad());
+            }
             let raw = new.as_deref().ok_or_else(bad)?;
-            if raw.len() > crate::palw_gc2::minimal_activation_v1::MAX_BYTES { return Err(bad()); }
+            if raw.len() > crate::palw_gc2::minimal_activation_v1::MAX_BYTES {
+                return Err(bad());
+            }
             adopted = Some(MinimalContract::decode(key, raw).map_err(|_| bad())?);
         }
     }
     if let Some(stage) = stage {
-        if adopted.is_some() { return Err(bad()); }
+        if adopted.is_some() {
+            return Err(bad());
+        }
         return public_court::check_boundary(stage, state, delta, expect_child);
     }
     let Some(value) = adopted else { return Ok(()) };
     if delta.point.daa_score < value.activation_daa
         || delta.point.blue_score <= value.adoption_anchor.blue_score
         || delta.point.block == value.adoption_anchor.block
-    { return Err(bad()); }
-    if let MinimalContract::Public(v) = value { v.check_child_daa(delta.point.daa_score).map_err(|_| bad())?; }
+    {
+        return Err(bad());
+    }
+    if let MinimalContract::Public(v) = value {
+        v.check_child_daa(delta.point.daa_score).map_err(|_| bad())?;
+    }
     let mut saw_point = false;
     for entry in &delta.entries {
         if let PalwDeltaEntryV2::LastPoint { old, new } = entry {
             let old = old.as_ref().ok_or_else(bad)?;
-            if saw_point || *new != Some(delta.point)
+            if saw_point
+                || *new != Some(delta.point)
                 || (old.block, old.daa_score, old.blue_score)
                     != (value.adoption_anchor.block, value.adoption_anchor.daa_score, value.adoption_anchor.blue_score)
-            { return Err(bad()); }
+            {
+                return Err(bad());
+            }
             saw_point = true;
         }
     }
-    if !saw_point { return Err(bad()); }
+    if !saw_point {
+        return Err(bad());
+    }
     if expect_child {
-        if state.last_point() != Some(&delta.point)
-            || state.gc2_minimal_contract().map_err(|_| bad())? != Some(value)
-        { return Err(bad()); }
+        if state.last_point() != Some(&delta.point) || state.gc2_minimal_contract().map_err(|_| bad())? != Some(value) {
+            return Err(bad());
+        }
     } else {
-        if state.gc2_minimal_contract().map_err(|_| bad())?.is_some() { return Err(bad()); }
+        if state.gc2_minimal_contract().map_err(|_| bad())?.is_some() {
+            return Err(bad());
+        }
         value.check_parent(state).map_err(|_| bad())?;
     }
     Ok(())
@@ -216,10 +270,7 @@ pub(super) struct ProtocolProfileRow {
     pub manifest: IsolatedGc2Manifest,
 }
 fn invalid() -> io::Error {
-    io::Error::new(
-        io::ErrorKind::InvalidData,
-        "inconsistent GC2 protocol profile checkpoint",
-    )
+    io::Error::new(io::ErrorKind::InvalidData, "inconsistent GC2 protocol profile checkpoint")
 }
 
 impl ProtocolProfileRow {
@@ -239,9 +290,7 @@ impl ProtocolProfileRow {
     }
 }
 
-pub(super) fn read(
-    route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1,
-) -> io::Result<Option<ProtocolProfileRow>> {
+pub(super) fn read(route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1) -> io::Result<Option<ProtocolProfileRow>> {
     let Some(raw) = route.aux.get(&(TABLE, PROFILE_KEY.to_vec())) else {
         return Ok(None);
     };
@@ -265,9 +314,7 @@ pub(super) fn read(
     Ok(Some(row))
 }
 
-pub(super) fn validate_snapshot(
-    route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1,
-) -> io::Result<()> {
+pub(super) fn validate_snapshot(route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1) -> io::Result<()> {
     let profile = read(route)?;
     let public = read_public_activation(route)?;
     read_capacity(route)?;
@@ -277,9 +324,7 @@ pub(super) fn validate_snapshot(
             public.ok_or_else(invalid)?.validate_court_stage(&stage).map_err(|_| invalid())?;
         }
     }
-    if profile.is_some_and(|row| row.manifest.genesis == crate::config::genesis::PALW_T12_GENESIS.hash)
-        && public.is_none()
-    {
+    if profile.is_some_and(|row| row.manifest.genesis == crate::config::genesis::PALW_T12_GENESIS.hash) && public.is_none() {
         return Err(invalid());
     }
     Ok(())
@@ -300,11 +345,17 @@ impl PalwChainStateV2 {
                 let active = self.last_point().is_some_and(|point| profile.active_at(point.daa_score));
                 let exact_capacity = self.last_point().and_then(|point| profile.capacity_at(point.daa_score));
                 let exact_minimal = self.last_point().and_then(|point| MinimalContract::at(profile, point.daa_score));
-                if (active && retained == Some(*profile.manifest()) && public == profile.public_activation()
-                    && capacity == exact_capacity && minimal == exact_minimal)
-                    || (!active && retained.is_none() && public.is_none() && capacity.is_none() && minimal.is_none()) {
+                if (active
+                    && retained == Some(*profile.manifest())
+                    && public == profile.public_activation()
+                    && capacity == exact_capacity
+                    && minimal == exact_minimal)
+                    || (!active && retained.is_none() && public.is_none() && capacity.is_none() && minimal.is_none())
+                {
                     Ok(())
-                } else { Err(invalid()) }
+                } else {
+                    Err(invalid())
+                }
             }
         }
     }
@@ -326,9 +377,7 @@ impl PalwChainStateV2 {
     }
 
     pub fn gc2_protocol_manifest(&self) -> io::Result<Option<IsolatedGc2Manifest>> {
-        self.kernel_route
-            .as_ref()
-            .map_or(Ok(None), |route| Ok(read(route)?.map(|row| row.manifest)))
+        self.kernel_route.as_ref().map_or(Ok(None), |route| Ok(read(route)?.map(|row| row.manifest)))
     }
 }
 
@@ -342,8 +391,8 @@ pub(super) fn fold_capacity(
     profile: Option<Gc2Profile>,
 ) -> Result<(), PalwStateV2Error> {
     let mismatch = || PalwStateV2Error::DeltaMismatch("GC2 capacity differs from its selected activation parent");
-    if let Some(activation) = profile.filter(|p| p.active_at(point.daa_score)).and_then(Gc2Profile::public_activation)
-        .filter(|a| a.adoption_v2.is_some())
+    if let Some(activation) =
+        profile.filter(|p| p.active_at(point.daa_score)).and_then(Gc2Profile::public_activation).filter(|a| a.adoption_v2.is_some())
     {
         match parent.gc2_public_activation().map_err(|_| mismatch())? {
             None => activation.check_adoption_parent(parent).map_err(|_| mismatch())?,
@@ -369,7 +418,9 @@ pub(super) fn fold_capacity(
         (None, Some(value)) => {
             if let MinimalContract::Public(v) = value {
                 v.check_child_daa(point.daa_score).map_err(|_| mismatch())?;
-                if point.blue_score <= v.adoption_anchor.blue_score || point.block == v.adoption_anchor.block { return Err(mismatch()); }
+                if point.blue_score <= v.adoption_anchor.blue_score || point.block == v.adoption_anchor.block {
+                    return Err(mismatch());
+                }
             }
             value.check_parent(parent).map_err(|_| mismatch())?;
             match value {
@@ -390,16 +441,11 @@ pub(super) fn fold(
     point: &PalwBlockContextV2,
     profile: Gc2Profile,
 ) -> Result<(), PalwStateV2Error> {
-    let mismatch = || {
-        PalwStateV2Error::DeltaMismatch("GC2 protocol profile differs from the original activation")
-    };
+    let mismatch = || PalwStateV2Error::DeltaMismatch("GC2 protocol profile differs from the original activation");
     if !profile.active_at(point.daa_score) {
         return Err(mismatch());
     }
-    let expected = ProtocolProfileRow {
-        version: 1,
-        manifest: *profile.manifest(),
-    };
+    let expected = ProtocolProfileRow { version: 1, manifest: *profile.manifest() };
     let route = builder.state.kernel_route.as_ref().ok_or_else(mismatch)?;
     let retained = read(route).map_err(|_| mismatch())?;
     let public = read_public_activation(route).map_err(|_| mismatch())?;
@@ -411,26 +457,26 @@ pub(super) fn fold(
     }
     let retained_capacity = read_capacity(route).map_err(|_| mismatch())?;
     let expected_capacity = profile.capacity_at(point.daa_score);
-    if retained_capacity != expected_capacity { return Err(mismatch()); }
+    if retained_capacity != expected_capacity {
+        return Err(mismatch());
+    }
     if read_minimal_contract(route).map_err(|_| mismatch())? != MinimalContract::at(profile, point.daa_score) {
         return Err(mismatch());
     }
-    if retained.is_some() { return Ok(()) }
+    if retained.is_some() {
+        return Ok(());
+    }
     if let Some(raw) = route.aux.get(&(TABLE, DEALER_PROFILE_KEY.to_vec())) {
         let old: DealerProfile = borsh::from_slice(raw).map_err(|_| mismatch())?;
-        if (
-            old.genesis,
-            old.network,
-            old.id,
-            old.from_daa,
-            old.max_active_slots,
-        ) != (
-            profile.manifest().genesis,
-            profile.manifest().network,
-            profile.dealer_id(),
-            profile.manifest().dealer.from_daa,
-            profile.manifest().dealer.max_active_slots,
-        ) {
+        if (old.genesis, old.network, old.id, old.from_daa, old.max_active_slots)
+            != (
+                profile.manifest().genesis,
+                profile.manifest().network,
+                profile.dealer_id(),
+                profile.manifest().dealer.from_daa,
+                profile.manifest().dealer.max_active_slots,
+            )
+        {
             return Err(mismatch());
         }
     }
@@ -451,20 +497,14 @@ mod tests {
         palw_gc2::profile::fixture_profile,
         palw_kernel_route_v1::{PalwKernelRouteStateV1, palw_kernel_route_policy_v1},
         palw_mode_v2::PalwConsensusMode,
-        palw_state_v2::{
-            PalwStateDeltaV2, PalwTransitionExtrasV1, apply_delta_v2, revert_delta_v2,
-        },
+        palw_state_v2::{PalwStateDeltaV2, PalwTransitionExtrasV1, apply_delta_v2, revert_delta_v2},
     };
 
     #[test]
     fn gc2_protocol_profile_has_separate_scope_and_is_not_a_dealer_alias() {
         let h = Hash64::from_u64_word;
         let profile = fixture_profile(h(42));
-        let mut route = PalwKernelRouteStateV1::new(
-            palw_kernel_route_policy_v1(h(41), h(42)),
-            None,
-            Default::default(),
-        );
+        let mut route = PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(h(41), h(42)), None, Default::default());
         let mut dealer = DealerProfile {
             genesis: profile.manifest().genesis,
             network: profile.manifest().network,
@@ -472,32 +512,17 @@ mod tests {
             from_daa: profile.manifest().dealer.from_daa,
             max_active_slots: profile.manifest().dealer.max_active_slots,
         };
-        route.aux.insert(
-            (TABLE, DEALER_PROFILE_KEY.to_vec()),
-            borsh::to_vec(&dealer).unwrap(),
-        );
+        route.aux.insert((TABLE, DEALER_PROFILE_KEY.to_vec()), borsh::to_vec(&dealer).unwrap());
         assert_eq!(read(&route).unwrap(), None);
-        let row = ProtocolProfileRow {
-            version: 1,
-            manifest: *profile.manifest(),
-        };
-        route
-            .aux
-            .insert((TABLE, PROFILE_KEY.to_vec()), borsh::to_vec(&row).unwrap());
+        let row = ProtocolProfileRow { version: 1, manifest: *profile.manifest() };
+        route.aux.insert((TABLE, PROFILE_KEY.to_vec()), borsh::to_vec(&row).unwrap());
         assert_eq!(read(&route).unwrap(), Some(row));
         dealer.id = profile.id();
-        route.aux.insert(
-            (TABLE, DEALER_PROFILE_KEY.to_vec()),
-            borsh::to_vec(&dealer).unwrap(),
-        );
+        route.aux.insert((TABLE, DEALER_PROFILE_KEY.to_vec()), borsh::to_vec(&dealer).unwrap());
         assert!(validate_snapshot(&route).is_err());
         route.aux.remove(&(TABLE, DEALER_PROFILE_KEY.to_vec()));
         assert_eq!(read(&route).unwrap(), Some(row));
-        route
-            .aux
-            .get_mut(&(TABLE, PROFILE_KEY.to_vec()))
-            .unwrap()
-            .push(0);
+        route.aux.get_mut(&(TABLE, PROFILE_KEY.to_vec())).unwrap().push(0);
         assert!(validate_snapshot(&route).is_err());
     }
 
@@ -506,52 +531,21 @@ mod tests {
         let h = Hash64::from_u64_word;
         let profile = fixture_profile(h(42));
         let params = palw_t12_shipped_params();
-        let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else {
-            panic!("expected v2")
-        };
+        let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else { panic!("expected v2") };
         let extras = PalwTransitionExtrasV1::default();
         let mut parent = PalwChainStateV2::genesis();
-        parent.kernel_route = Some(PalwKernelRouteStateV1::new(
-            palw_kernel_route_policy_v1(h(41), h(42)),
-            None,
-            Default::default(),
-        ));
-        let mut builder =
-            TransitionBuilder::new(&parent, &bundle.state, false, false, false, false, &extras);
-        let point = PalwBlockContextV2 {
-            block: h(50),
-            daa_score: 20,
-            blue_score: 20,
-            subsidy: 0,
-        };
-        assert!(
-            fold(
-                &mut builder,
-                &PalwBlockContextV2 {
-                    daa_score: 19,
-                    ..point
-                },
-                profile
-            )
-            .is_err()
-        );
+        parent.kernel_route = Some(PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(h(41), h(42)), None, Default::default()));
+        let mut builder = TransitionBuilder::new(&parent, &bundle.state, false, false, false, false, &extras);
+        let point = PalwBlockContextV2 { block: h(50), daa_score: 20, blue_score: 20, subsidy: 0 };
+        assert!(fold(&mut builder, &PalwBlockContextV2 { daa_score: 19, ..point }, profile).is_err());
         assert!(builder.entries.is_empty());
         fold(&mut builder, &point, profile).unwrap();
         fold(&mut builder, &point, profile).unwrap();
         assert_eq!(builder.entries.len(), 1);
-        assert_eq!(
-            builder.state.gc2_protocol_manifest().unwrap(),
-            Some(*profile.manifest())
-        );
-        let delta = PalwStateDeltaV2 {
-            point,
-            entries: builder.entries,
-        };
+        assert_eq!(builder.state.gc2_protocol_manifest().unwrap(), Some(*profile.manifest()));
+        let delta = PalwStateDeltaV2 { point, entries: builder.entries };
         let child = apply_delta_v2(&parent, &delta, &bundle.state).unwrap();
-        assert_eq!(
-            child.gc2_protocol_manifest().unwrap(),
-            Some(*profile.manifest())
-        );
+        assert_eq!(child.gc2_protocol_manifest().unwrap(), Some(*profile.manifest()));
         let reverted = revert_delta_v2(&child, &delta, &bundle.state).unwrap();
         assert_eq!(reverted.kernel_route, parent.kernel_route);
         assert_eq!(reverted.gc2_protocol_manifest().unwrap(), None);
@@ -576,7 +570,6 @@ mod tests {
         assert!(state.check_gc2_protocol_profile(Some(profile)).is_err());
     }
 
-
     #[test]
     fn public_profile_rows_require_exact_capability_across_restart_and_rollback() {
         let (params, activation) = crate::palw_gc2::public_activation::fixture();
@@ -586,7 +579,10 @@ mod tests {
         let extras = PalwTransitionExtrasV1::default();
         let mut parent = PalwChainStateV2::genesis();
         parent.kernel_route = Some(PalwKernelRouteStateV1::new(
-            palw_kernel_route_policy_v1(activation.manifest.network, activation.manifest.genesis), None, Default::default()));
+            palw_kernel_route_policy_v1(activation.manifest.network, activation.manifest.genesis),
+            None,
+            Default::default(),
+        ));
         let mut builder = TransitionBuilder::new(&parent, &bundle.state, false, false, false, false, &extras);
         let point = PalwBlockContextV2 { block: h(950), daa_score: activation.manifest.activation_daa, blue_score: 3_000, subsidy: 0 };
         assert!(fold(&mut builder, &PalwBlockContextV2 { daa_score: point.daa_score - 1, ..point }, profile).is_err());
@@ -613,8 +609,7 @@ mod tests {
         assert!(validate_snapshot(cold.kernel_route.as_ref().unwrap()).is_err());
         let mut substituted = activation;
         substituted.rules.first_assignment = h(999);
-        cold.kernel_route.as_mut().unwrap().aux.insert(
-            (TABLE, PUBLIC_ACTIVATION_KEY.to_vec()), borsh::to_vec(&substituted).unwrap());
+        cold.kernel_route.as_mut().unwrap().aux.insert((TABLE, PUBLIC_ACTIVATION_KEY.to_vec()), borsh::to_vec(&substituted).unwrap());
         assert!(cold.check_gc2_protocol_profile(Some(profile)).is_err());
         let mut orphan = route.clone();
         orphan.aux.remove(&(TABLE, PROFILE_KEY.to_vec()));
@@ -633,10 +628,17 @@ mod tests {
         let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else { panic!("expected v2") };
         let h = Hash64::from_u64_word;
         let mut parent = PalwChainStateV2::genesis();
-        parent.last_point = Some(PalwBlockContextV2 { block: capacity.adoption_anchor.block,
-            daa_score: capacity.adoption_anchor.daa_score, blue_score: capacity.adoption_anchor.blue_score, subsidy: 0 });
+        parent.last_point = Some(PalwBlockContextV2 {
+            block: capacity.adoption_anchor.block,
+            daa_score: capacity.adoption_anchor.daa_score,
+            blue_score: capacity.adoption_anchor.blue_score,
+            subsidy: 0,
+        });
         let mut route = PalwKernelRouteStateV1::new(
-            palw_kernel_route_policy_v1(base.manifest().network, base.manifest().genesis), None, Default::default());
+            palw_kernel_route_policy_v1(base.manifest().network, base.manifest().genesis),
+            None,
+            Default::default(),
+        );
         let row = ProtocolProfileRow { version: 1, manifest: *base.manifest() };
         route.aux.insert((TABLE, PROFILE_KEY.to_vec()), borsh::to_vec(&row).unwrap());
         parent.kernel_route = Some(route);
@@ -671,7 +673,8 @@ mod tests {
         let route = child.kernel_route.as_ref().unwrap();
         let restored: PalwKernelRouteStateV1 = borsh::from_slice(&borsh::to_vec(route).unwrap()).unwrap();
         validate_snapshot(&restored).unwrap();
-        let mut cold = child.clone(); cold.kernel_route = Some(restored);
+        let mut cold = child.clone();
+        cold.kernel_route = Some(restored);
         cold.check_gc2_protocol_profile(Some(profile)).unwrap();
         assert_eq!(cold.state_root(), child.state_root());
         cold.last_point.as_mut().unwrap().daa_score = capacity.activation_daa - 1;
@@ -679,9 +682,11 @@ mod tests {
         let mut wrong = route.clone();
         wrong.aux.get_mut(&(TABLE, CAPACITY_KEY.to_vec())).unwrap().push(0);
         assert!(validate_snapshot(&wrong).is_err());
-        let mut wrong = route.clone(); wrong.aux.remove(&(TABLE, PROFILE_KEY.to_vec()));
+        let mut wrong = route.clone();
+        wrong.aux.remove(&(TABLE, PROFILE_KEY.to_vec()));
         assert!(validate_snapshot(&wrong).is_err());
-        let mut wrong = capacity; wrong.rules.first_assignment = h(999);
+        let mut wrong = capacity;
+        wrong.rules.first_assignment = h(999);
         let mut substituted = child.clone();
         substituted.kernel_route.as_mut().unwrap().aux.insert((TABLE, CAPACITY_KEY.to_vec()), borsh::to_vec(&wrong).unwrap());
         assert!(substituted.check_gc2_protocol_profile(Some(profile)).is_err());
@@ -692,7 +697,6 @@ mod tests {
         assert_eq!(reverted.gc2_capacity().unwrap(), None);
         assert_eq!(apply_delta_v2(&reverted, &delta, &bundle.state).unwrap().state_root(), child.state_root());
     }
-
 }
 
 #[cfg(test)]

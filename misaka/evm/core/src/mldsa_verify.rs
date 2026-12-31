@@ -105,7 +105,13 @@ fn run_slh_verify(input: &[u8]) -> bool {
     if input.first() != Some(&F003_SLH_VERSION) || input.len() != 1 + 64 + 64 + 29792 {
         return false;
     }
-    misaka_pq_auth::verify(misaka_pq_auth::SignaturePolicy::SlhDsaShake256s, &input[1..65], &input[129..], &input[65..129], F003_SLH_DOMAIN)
+    misaka_pq_auth::verify(
+        misaka_pq_auth::SignaturePolicy::SlhDsaShake256s,
+        &input[1..65],
+        &input[129..],
+        &input[65..129],
+        F003_SLH_DOMAIN,
+    )
 }
 
 /// The 32-byte ABI-bool output (`0x…01` for `true`, all-zero for `false`).

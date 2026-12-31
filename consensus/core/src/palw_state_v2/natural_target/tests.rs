@@ -1,23 +1,22 @@
-use super::*;
 use super::super::{apply_delta_v2, revert_delta_v2};
+use super::*;
 
-fn h(n: u64) -> Hash64 { Hash64::from_u64_word(n) }
+fn h(n: u64) -> Hash64 {
+    Hash64::from_u64_word(n)
+}
 fn point(n: u64) -> PalwBlockContextV2 {
     PalwBlockContextV2 { block: h(n), daa_score: n, blue_score: n, subsidy: 0 }
 }
-fn finish(mut b: TransitionBuilder<'_>, p: PalwBlockContextV2, elapsed: u64)
-    -> (PalwChainStateV2, PalwStateDeltaV2)
-{
+fn finish(mut b: TransitionBuilder<'_>, p: PalwBlockContextV2, elapsed: u64) -> (PalwChainStateV2, PalwStateDeltaV2) {
     let raw = borsh::to_vec(&(2u8, p.block, 0u64, elapsed, true)).unwrap();
     b.write_kernel_row(TABLE, super::super::exec_carrier::CURSOR.to_vec(), Some(raw)).unwrap();
     b.entries.push(PalwDeltaEntryV2::LastPoint { old: b.state.last_point, new: Some(p) });
     b.state.last_point = Some(p);
     (b.state, PalwStateDeltaV2 { point: p, entries: b.entries })
 }
-fn initial(capacity: Option<u64>) -> (
-    PalwStateParamsV2, PalwChainStateV2, PalwChainStateV2, PalwStateDeltaV2,
-    LiveWindow, NativeTargetSnapshotV1, u64,
-) {
+fn initial(
+    capacity: Option<u64>,
+) -> (PalwStateParamsV2, PalwChainStateV2, PalwChainStateV2, PalwStateDeltaV2, LiveWindow, NativeTargetSnapshotV1, u64) {
     let (params, parent, verified, extras) = super::super::fast_cycle::tests::fixture_with_retained_stock(capacity);
     let id = verified.receipt().id();
     let profile = verified.receipt().profile;
@@ -26,13 +25,27 @@ fn initial(capacity: Option<u64>) -> (
     super::super::fast_cycle::bind(&mut b, &p, &verified).unwrap();
     let original_stock = super::super::fast_cycle::retained_stock(&b.state, id).unwrap();
     let s = NativeTargetSnapshotV1 {
-        version: 1, profile: profile.id(), policy: profile.retarget.unwrap(), lease_source: id,
-        sequence: 0, accepted: p, opened_ms: profile.origin_ms, target: profile.retarget.unwrap().initial_target,
-        previous: None, update: None, completed_winners: Vec::new(),
+        version: 1,
+        profile: profile.id(),
+        policy: profile.retarget.unwrap(),
+        lease_source: id,
+        sequence: 0,
+        accepted: p,
+        opened_ms: profile.origin_ms,
+        target: profile.retarget.unwrap().initial_target,
+        previous: None,
+        update: None,
+        completed_winners: Vec::new(),
     };
     let w = LiveWindow {
-        version: 1, profile, lease_source: id, snapshot: s.id(), last_clock_ms: s.opened_ms,
-        winners: BTreeMap::new(), incomplete: false, hold: None,
+        version: 1,
+        profile,
+        lease_source: id,
+        snapshot: s.id(),
+        last_clock_ms: s.opened_ms,
+        winners: BTreeMap::new(),
+        incomplete: false,
+        hold: None,
     };
     assert!(can_write(&b.state, &w, Some(&s)).unwrap());
     commit_window(&mut b, &w, Some(&s)).unwrap();
@@ -48,8 +61,10 @@ fn target_frames_are_charged_to_real_lease_and_replay_undo_preserve_state() {
     assert_eq!(child.natural_target_current_snapshot().unwrap(), Some(s));
     child.check_current_fast_job_target(&w.profile, w.snapshot).unwrap();
     assert!(child.check_current_fast_job_target(&w.profile, h(999)).is_err());
-    assert_eq!(super::super::fast_cycle::retained_stock(&child, w.lease_source).unwrap() - original_stock,
-        retained_bytes(&child, w.lease_source).unwrap());
+    assert_eq!(
+        super::super::fast_cycle::retained_stock(&child, w.lease_source).unwrap() - original_stock,
+        retained_bytes(&child, w.lease_source).unwrap()
+    );
     check_delta(&child, &delta).unwrap();
     let replay = apply_delta_v2(&parent, &delta, &params).unwrap();
     assert_eq!(replay.state_root(), child.state_root());
@@ -64,8 +79,17 @@ fn exhausted_stock_can_record_capacity_hold_without_growing_v1_codec() {
     assert_eq!(super::super::fast_cycle::available_retained_stock(&parent, w.lease_source).unwrap(), 0);
     let old_raw = borsh::to_vec(&w).unwrap();
     let mut larger = w.clone();
-    larger.winners.insert(h(900), NativeWinnerV1 { claim: h(900), original_block: h(122),
-        registration: h(901), offer: h(902), target_snapshot: w.snapshot, accepted_clock_ms: w.last_clock_ms });
+    larger.winners.insert(
+        h(900),
+        NativeWinnerV1 {
+            claim: h(900),
+            original_block: h(122),
+            registration: h(901),
+            offer: h(902),
+            target_snapshot: w.snapshot,
+            accepted_clock_ms: w.last_clock_ms,
+        },
+    );
     assert!(!can_write(&parent, &larger, None).unwrap());
     w.incomplete = true;
     w.hold = Some(TargetHoldReasonV1::ObservationCapacity);
@@ -91,9 +115,19 @@ fn closing_window_is_immutable_and_zero_target_hold_cannot_freeze_positive_targe
     let (params, _, parent, _, mut w, prior, _) = initial(None);
     let elapsed = prior.policy.observation_window_ms;
     let update = retarget(&prior.policy, prior.target, WindowMeasurementV1::Complete { elapsed_ms: elapsed, winners: 0 }).unwrap();
-    let s = NativeTargetSnapshotV1 { version: 1, profile: prior.profile, policy: prior.policy,
-        lease_source: prior.lease_source, sequence: 1, accepted: point(122), opened_ms: prior.opened_ms + elapsed,
-        target: update.next, previous: Some(prior.id()), update: Some(update), completed_winners: Vec::new() };
+    let s = NativeTargetSnapshotV1 {
+        version: 1,
+        profile: prior.profile,
+        policy: prior.policy,
+        lease_source: prior.lease_source,
+        sequence: 1,
+        accepted: point(122),
+        opened_ms: prior.opened_ms + elapsed,
+        target: update.next,
+        previous: Some(prior.id()),
+        update: Some(update),
+        completed_winners: Vec::new(),
+    };
     w.last_clock_ms = s.opened_ms;
     w.snapshot = s.id();
     assert!(can_write(&parent, &w, Some(&s)).unwrap());
@@ -121,8 +155,14 @@ fn closing_window_is_immutable_and_zero_target_hold_cannot_freeze_positive_targe
 #[test]
 fn native_clock_delta_must_cover_live_window_and_its_same_block_snapshot() {
     let (params, parent, child, mut delta, w, _, _) = initial(None);
-    let entry = delta.entries.iter_mut().find(|entry| matches!(entry,
-        PalwDeltaEntryV2::KernelRouteRow { table, key, .. } if *table == TABLE && key.as_slice() == LIVE)).unwrap();
+    let entry = delta
+        .entries
+        .iter_mut()
+        .find(|entry| {
+            matches!(entry,
+        PalwDeltaEntryV2::KernelRouteRow { table, key, .. } if *table == TABLE && key.as_slice() == LIVE)
+        })
+        .unwrap();
     let PalwDeltaEntryV2::KernelRouteRow { new, .. } = entry else { unreachable!() };
     let mut changed = w.clone();
     changed.last_clock_ms += 1;

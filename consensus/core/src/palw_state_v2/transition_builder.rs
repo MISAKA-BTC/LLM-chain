@@ -10,7 +10,9 @@ impl<'a> TransitionBuilder<'a> {
         if !self.extras.private_common_admission {
             return true;
         }
-        self.state.bond(&accused).zip(self.state.bond(&reporter))
+        self.state
+            .bond(&accused)
+            .zip(self.state.bond(&reporter))
             .is_some_and(|(accused, reporter)| accused.operator_id != reporter.operator_id)
     }
 
@@ -678,7 +680,12 @@ impl<'a> TransitionBuilder<'a> {
     /// **ADR-0056 Decision 3: take the registry's price, or give it back.** One function for both
     /// directions so the two can never disagree about the amount — the reservation is the
     /// parameter's value at the moment it is taken, and release subtracts exactly that.
-    pub(super) fn move_registration_exposure(&mut self, model: Hash64, bond: PalwBondKeyV2, take: bool) -> Result<(), PalwStateV2Error> {
+    pub(super) fn move_registration_exposure(
+        &mut self,
+        model: Hash64,
+        bond: PalwBondKeyV2,
+        take: bool,
+    ) -> Result<(), PalwStateV2Error> {
         let recorded = super::bmr1::qf1::registrant_amount(&self.state, model)?;
         let public_price = if take { self.extras.bmr1_policy.map(|p| p.registrant_principal) } else { recorded };
         let amount = u128::from(public_price.unwrap_or(self.params.registration_exposure_sompi()));
@@ -3281,8 +3288,13 @@ impl<'a> TransitionBuilder<'a> {
     ) -> Result<u64, PalwStateV2Error> {
         let collection = self.extras.private_common_admission.then(|| self.state.bmr1_court_collection(key)).flatten();
         let collected = match collection {
-            Some(row) if row.claim == claim_id && row.funding == accused
-                && kind == crate::palw_offence_v1::PalwOffenceKindV1::CourtConviction => row.offence.collected,
+            Some(row)
+                if row.claim == claim_id
+                    && row.funding == accused
+                    && kind == crate::palw_offence_v1::PalwOffenceKindV1::CourtConviction =>
+            {
+                row.offence.collected
+            }
             Some(_) => return Err(PalwStateV2Error::DeltaMismatch("Court collection differs from the conviction")),
             None => self.conviction_collected_v1(conv, counted),
         };
@@ -3625,8 +3637,14 @@ impl<'a> TransitionBuilder<'a> {
 
     #[allow(clippy::too_many_arguments)]
     fn post_final_producer_action(
-        &mut self, conv: &PalwConvictionV1, claim_id: Hash64, producer: PalwBondKeyV2, offence_id: Hash64,
-        kind: crate::palw_offence_v1::PalwOffenceKindV1, g: u128, fp_first: Option<u128>,
+        &mut self,
+        conv: &PalwConvictionV1,
+        claim_id: Hash64,
+        producer: PalwBondKeyV2,
+        offence_id: Hash64,
+        kind: crate::palw_offence_v1::PalwOffenceKindV1,
+        g: u128,
+        fp_first: Option<u128>,
     ) -> Result<u128, PalwStateV2Error> {
         Ok(match (self.burn_vesting_row(claim_id, offence_id, kind)?, fp_first) {
             (Some(_), _) => palw_rcore_s3s4_action_v1(conv.c0(&producer), g),
@@ -3637,8 +3655,14 @@ impl<'a> TransitionBuilder<'a> {
 
     #[allow(clippy::too_many_arguments)]
     fn post_final_court_leg(
-        &mut self, conv: &PalwConvictionV1, claim_id: Hash64, producer: PalwBondKeyV2, offence_id: Hash64,
-        challenger: PalwBondKeyV2, g: u128, fp_first: Option<u128>,
+        &mut self,
+        conv: &PalwConvictionV1,
+        claim_id: Hash64,
+        producer: PalwBondKeyV2,
+        offence_id: Hash64,
+        challenger: PalwBondKeyV2,
+        g: u128,
+        fp_first: Option<u128>,
     ) -> Result<u128, PalwStateV2Error> {
         let kind = crate::palw_offence_v1::PalwOffenceKindV1::CourtConviction;
         if !self.extras.private_common_admission {
@@ -3648,7 +3672,8 @@ impl<'a> TransitionBuilder<'a> {
         let indexed = bmr1::producer::indexed_contract(&self.state, claim_id);
         let action = self.post_final_producer_action(conv, claim_id, producer, offence_id, kind, g, fp_first)?;
         if action > 0 && conv.bonds.iter().any(|(bond, _, locked)| *bond == producer && *locked) {
-            let collected = bmr1::producer::collect_post_final(self, claim_id, producer, offence_id, challenger, action, conv.now_daa)?;
+            let collected =
+                bmr1::producer::collect_post_final(self, claim_id, producer, offence_id, challenger, action, conv.now_daa)?;
             if collected.is_none() && !indexed {
                 let free = self.state.collateral_outside_bmr1_lots(producer)?.unwrap_or(0);
                 self.slash_bond(producer, action.min(u128::from(free)))?;
@@ -4278,8 +4303,13 @@ impl<'a> TransitionBuilder<'a> {
         } else {
             let collection = self.extras.private_common_admission.then(|| self.state.bmr1_court_collection(offence_key)).flatten();
             match collection {
-                Some(row) if row.offence.collected == collected && extracted == 0
-                    && matches!(basis, PalwConvictionBasisV1::CourtVerdict { .. }) => row.finder_allocation,
+                Some(row)
+                    if row.offence.collected == collected
+                        && extracted == 0
+                        && matches!(basis, PalwConvictionBasisV1::CourtVerdict { .. }) =>
+                {
+                    row.finder_allocation
+                }
                 Some(_) => return refuse("Court finder allocation differs from the collected source"),
                 None => palw_reporter_reward_amount_at_bps_v1(collected, extracted, self.params.reporter_reward_bps_at(now_daa)),
             }
@@ -4745,7 +4775,10 @@ impl<'a> TransitionBuilder<'a> {
                 }
                 PalwOffenceKindV1::ExecutorEquivocation | PalwOffenceKindV1::CourtExecutorGuilty => {}
                 // Refused above; listed so a routing change that forgets them fails to compile.
-                PalwOffenceKindV1::Tb1ReleaseConflict | PalwOffenceKindV1::DaDefault | PalwOffenceKindV1::CourtConviction | PalwOffenceKindV1::PrefixExportRefuted => {}
+                PalwOffenceKindV1::Tb1ReleaseConflict
+                | PalwOffenceKindV1::DaDefault
+                | PalwOffenceKindV1::CourtConviction
+                | PalwOffenceKindV1::PrefixExportRefuted => {}
             }
         } else if matches!(
             kind,
@@ -8218,7 +8251,8 @@ impl<'a> TransitionBuilder<'a> {
             let current = self.state.reserved_exposure.get(&seat.bond).copied().unwrap_or(0);
             let next = current.checked_add(seat_exposure).ok_or(PalwStateV2Error::Overflow("seat exposure"))?;
             if self.extras.private_common_admission && seat_exposure != 0 {
-                let model = self.state.claim(&claim_id).ok_or(PalwStateV2Error::DeltaMismatch("BMR1 panel duty claim missing"))?.class_id;
+                let model =
+                    self.state.claim(&claim_id).ok_or(PalwStateV2Error::DeltaMismatch("BMR1 panel duty claim missing"))?.class_id;
                 super::bmr1::duty_exposure(self, super::bmr1::Duty::PanelSeat, claim_id, model, seat.bond, seat_exposure, true)?;
             }
             self.write_exposure(seat.bond, Some(next))?;
@@ -8247,7 +8281,10 @@ impl<'a> TransitionBuilder<'a> {
         // and any receipt credited to this duty row also bound the reservation time.
         // A redraw replaces the duty row, so receipts from prior draws cannot qualify.
         let bound = self.state.panels.get(claim_id).map(|panel| {
-            let recorded = self.state.panel_v3.as_ref()
+            let recorded = self
+                .state
+                .panel_v3
+                .as_ref()
                 .and_then(|state| state.claim(claim_id))
                 .and_then(|record| record.binding_history.last())
                 .filter(|binding| binding.panel_seed_v3 == panel.anchor)
@@ -8261,7 +8298,8 @@ impl<'a> TransitionBuilder<'a> {
             if self.extras.private_common_admission && row.seat_exposure != 0 {
                 let pointer = super::bmr1::duty_pointer_present(&self.state, super::bmr1::Duty::PanelSeat, *claim_id, *seat);
                 if pointer || super::bmr1::bmr1_reservation_required_v1(&self.extras, bound) {
-                    let model = self.state.claim(claim_id).ok_or(PalwStateV2Error::DeltaMismatch("BMR1 panel duty claim missing"))?.class_id;
+                    let model =
+                        self.state.claim(claim_id).ok_or(PalwStateV2Error::DeltaMismatch("BMR1 panel duty claim missing"))?.class_id;
                     super::bmr1::duty_exposure(self, super::bmr1::Duty::PanelSeat, *claim_id, model, *seat, row.seat_exposure, false)?;
                 }
             }
@@ -11340,8 +11378,13 @@ impl<'a> TransitionBuilder<'a> {
     }
 
     pub(super) fn distribute_model_leg(
-        &mut self, ctx: &PalwBlockContextV2, line_id: &Hash64, holder: &Hash64, tag: &[u8],
-        line: &crate::palw_model_lines_v1::PalwModelLineV1, leg: u64,
+        &mut self,
+        ctx: &PalwBlockContextV2,
+        line_id: &Hash64,
+        holder: &Hash64,
+        tag: &[u8],
+        line: &crate::palw_model_lines_v1::PalwModelLineV1,
+        leg: u64,
     ) -> Result<(u64, u64, u64), PalwStateV2Error> {
         let owner_bond = line.owner.filter(|b| self.state.bonds.contains_key(b));
         let owner = owner_bond.and_then(|b| self.state.bonds.get(&b)).map(|b| b.payout_payload);

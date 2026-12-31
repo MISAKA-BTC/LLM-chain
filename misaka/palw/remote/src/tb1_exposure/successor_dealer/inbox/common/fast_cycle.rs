@@ -45,8 +45,10 @@ impl<'a> DealerCustody<'a> {
         let roster = Tb1Roster { coordinates: &Tb1BootstrapPlan::coordinates(), holder_keys: plan.roster_keys, f: 1 };
         roster.root().map_err(|_| invalid("invalid cycle holder roster"))?;
         let purpose_and_time = if let Some(claim) = plan.review_claim {
-            claim != Hash64::default() && matches!(plan.round.purpose, PurposeV2::Panel | PurposeV2::GateC)
-                && plan.phases_ms[0] == plan.round.start_ms && plan.phases_ms[5] < plan.round.end_exclusive_ms
+            claim != Hash64::default()
+                && matches!(plan.round.purpose, PurposeV2::Panel | PurposeV2::GateC)
+                && plan.phases_ms[0] == plan.round.start_ms
+                && plan.phases_ms[5] < plan.round.end_exclusive_ms
         } else {
             matches!(plan.round.purpose, PurposeV2::Exec | PurposeV2::Panel) && plan.phases_ms[5] < plan.round.start_ms
         };
@@ -62,15 +64,25 @@ impl<'a> DealerCustody<'a> {
         // Slot excludes fork-specific plan hashes: another fork cannot obtain
         // new coefficients for the same signed lease/sequence/purpose.
         let slot = if let Some(claim) = plan.review_claim {
-            Hash64::from_bytes(Sha3_512::new()
-                .chain_update(b"MISAKA/PALW/MinimalGC2/local-dealer-slot/v2")
-                .chain_update(plan.lease.as_byte_slice()).chain_update(claim.as_byte_slice())
-                .chain_update(plan.round.purpose.domain()).finalize().into())
+            Hash64::from_bytes(
+                Sha3_512::new()
+                    .chain_update(b"MISAKA/PALW/MinimalGC2/local-dealer-slot/v2")
+                    .chain_update(plan.lease.as_byte_slice())
+                    .chain_update(claim.as_byte_slice())
+                    .chain_update(plan.round.purpose.domain())
+                    .finalize()
+                    .into(),
+            )
         } else {
-            Hash64::from_bytes(Sha3_512::new()
-                .chain_update(b"MISAKA/PALW/FastFinal600/local-dealer-slot/v1")
-                .chain_update(plan.lease.as_byte_slice()).chain_update(plan.round.cycle_sequence.to_be_bytes())
-                .chain_update(plan.round.purpose.domain()).finalize().into())
+            Hash64::from_bytes(
+                Sha3_512::new()
+                    .chain_update(b"MISAKA/PALW/FastFinal600/local-dealer-slot/v1")
+                    .chain_update(plan.lease.as_byte_slice())
+                    .chain_update(plan.round.cycle_sequence.to_be_bytes())
+                    .chain_update(plan.round.purpose.domain())
+                    .finalize()
+                    .into(),
+            )
         };
         let mut binding = Sha3_512::new()
             .chain_update(b"MISAKA/PALW/FastFinal600/local-dealer-binding/v1")

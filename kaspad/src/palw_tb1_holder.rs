@@ -28,13 +28,13 @@ use misaka_palw_remote::tb1_exposure::holder_key;
 pub use misaka_palw_remote::tb1_exposure::recovery_authorization::sign_common_recovery;
 #[cfg(feature = "private-integration-config")]
 pub use misaka_palw_remote::tb1_exposure::recovery_review::review_common_recovery_funding;
-mod gateway_delivery;
-mod material_lane;
-mod gc2_panel_gateway;
-mod minimal_review_gateway;
-mod minimal_miner_gateway;
-mod managed_gc;
 mod claim_scan;
+mod gateway_delivery;
+mod gc2_panel_gateway;
+mod managed_gc;
+mod material_lane;
+mod minimal_miner_gateway;
+mod minimal_review_gateway;
 mod operation;
 mod ready_fees;
 mod reconnect;
@@ -410,11 +410,23 @@ impl ConfiguredHolder {
             if fees.is_some() || root.join("minimal-review-gateway.json").try_exists()? {
                 return Err(io::Error::other("Original owner needs its own key and authority directory"));
             }
-            return Ok(Self { service_name: "palw-minimal-owner", worker: Worker::MinimalMiner(worker), managed_gc, _directory_lease: lease });
+            return Ok(Self {
+                service_name: "palw-minimal-owner",
+                worker: Worker::MinimalMiner(worker),
+                managed_gc,
+                _directory_lease: lease,
+            });
         }
         if let Some(worker) = minimal_review_gateway::Gateway::open(root, params)? {
-            if fees.is_some() { return Err(io::Error::other("minimal replay needs its own key and authority directory")); }
-            return Ok(Self { service_name: "palw-minimal-review", worker: Worker::Minimal(worker), managed_gc, _directory_lease: lease });
+            if fees.is_some() {
+                return Err(io::Error::other("minimal replay needs its own key and authority directory"));
+            }
+            return Ok(Self {
+                service_name: "palw-minimal-review",
+                worker: Worker::Minimal(worker),
+                managed_gc,
+                _directory_lease: lease,
+            });
         }
         if let Some(panel) = gc2_panel_gateway::Gateway::open(root, params)? {
             if fees.is_some() {
@@ -502,11 +514,11 @@ impl AsyncService for HolderService {
                 let config = self.config.clone();
                 // A busy collector or unknown inventory closes new payload
                 // admission without holding up already accepted obligations.
-                let archive_admission = self.managed_gc.as_ref()
-                    .and_then(|gc|gc.try_lock().ok().map(|gc|gc.admission_available())).unwrap_or(false);
+                let archive_admission =
+                    self.managed_gc.as_ref().and_then(|gc| gc.try_lock().ok().map(|gc| gc.admission_available())).unwrap_or(false);
                 let collect_material = lane.idle();
-                let (exchange_open, fees_open, material_tasks, transfer_work, delivery) = lane.drive(session
-                    .spawn_blocking(move |api| {
+                let (exchange_open, fees_open, material_tasks, transfer_work, delivery) = lane
+                    .drive(session.spawn_blocking(move |api| {
                         if api.is_consensus_in_transitional_ibd_state() {
                             return (false, false, Vec::new(), None, None);
                         }
@@ -546,7 +558,9 @@ impl AsyncService for HolderService {
                                 }
                                 return (false, false, Vec::new(), None, None);
                             }
-                            _ if holder_plan_at(&config.params, head.daa_score).is_none() => return (false, false, Vec::new(), None, None),
+                            _ if holder_plan_at(&config.params, head.daa_score).is_none() => {
+                                return (false, false, Vec::new(), None, None);
+                            }
                             Worker::Bootstrap { release, fees } => (release, fees.as_ref()),
                         };
                         let mut holder = release.lock().unwrap();
@@ -566,7 +580,8 @@ impl AsyncService for HolderService {
                             None,
                             None,
                         )
-                    })).await;
+                    }))
+                    .await;
                 if let Some(delivery) = delivery {
                     if let Err(e) = delivery.send(&self.manager).await {
                         warn!("[palw-tb1-holder] gateway delivery: {e}");
@@ -581,7 +596,9 @@ impl AsyncService for HolderService {
                     lane.start(async move {
                         let mut last = material_warning;
                         for task in material_tasks {
-                            if service.shutdown.listener.is_triggered() { break; }
+                            if service.shutdown.listener.is_triggered() {
+                                break;
+                            }
                             if let Err(e) = service.publish_material(task).await {
                                 if last.is_none_or(|at: Instant| at.elapsed() >= Duration::from_secs(30)) {
                                     warn!("[palw-tb1-holder] PANEL material: {e}");
@@ -609,7 +626,8 @@ impl AsyncService for HolderService {
                         } else {
                             self.publish_funded(&mut last_fee_warning, &mut pending, None).await;
                         }
-                    }).await;
+                    })
+                    .await;
                 }
                 let delay = if exchange_open {
                     let holder = self.holder.clone();
@@ -643,13 +661,20 @@ impl AsyncService for HolderService {
                 } else {
                     successor_exchange::after_transfer(transfer_work)
                 };
-                if lane.drive(async {
-                    tokio::select! {_=self.shutdown.listener.clone()=>true,_=tokio::time::sleep(delay)=>false}
-                }).await { break; }
+                if lane
+                    .drive(async {
+                        tokio::select! {_=self.shutdown.listener.clone()=>true,_=tokio::time::sleep(delay)=>false}
+                    })
+                    .await
+                {
+                    break;
+                }
             }
             lane.drain().await;
             if let Some(task) = gc_task {
-                task.await.map_err(|error| kaspa_core::task::service::AsyncServiceError::Service(format!("managed archive task failed: {error}")))?;
+                task.await.map_err(|error| {
+                    kaspa_core::task::service::AsyncServiceError::Service(format!("managed archive task failed: {error}"))
+                })?;
             }
             Ok(())
         })
@@ -725,9 +750,12 @@ impl HolderService {
                     MaterialTask::Answer(i) => fees.answer_pair(i, api, &config, tip)?,
                 };
                 let Some(pair) = pair else { return Ok(None) };
-                if api.get_sink() != tip || !api.pruning_import_status().is_ok_and(|(s, stable)| {
-                    stable && s.epoch == status.epoch && s.active.is_none() && !s.utxos_started && !s.utxos_imported
-                }) || api.is_consensus_in_transitional_ibd_state() {
+                if api.get_sink() != tip
+                    || !api.pruning_import_status().is_ok_and(|(s, stable)| {
+                        stable && s.epoch == status.epoch && s.active.is_none() && !s.utxos_started && !s.utxos_imported
+                    })
+                    || api.is_consensus_in_transitional_ibd_state()
+                {
                     return Ok(None);
                 }
                 // Journal the pair once on the blocking worker before any socket exposure.
@@ -749,10 +777,15 @@ impl HolderService {
         let instance = self.manager.consensus();
         let session = instance.session().await;
         let current = || session.with_consensus_api_v1(|api| notice.current(api));
-        if !current() { return; }
-        let Some(row) = self.flow.mining_manager().clone().get_transaction(notice.id, TransactionQuery::TransactionsOnly).await
-            else { return };
-        if !notice.matches(row.tx.as_ref()) || !current() { return; }
+        if !current() {
+            return;
+        }
+        let Some(row) = self.flow.mining_manager().clone().get_transaction(notice.id, TransactionQuery::TransactionsOnly).await else {
+            return;
+        };
+        if !notice.matches(row.tx.as_ref()) || !current() {
+            return;
+        }
         if !self.flow.hub().has_peers() {
             pending.remember(notice);
             return;
@@ -777,8 +810,12 @@ impl HolderService {
         // Re-read after the journal sync. An inventory announcement cannot
         // reinsert, sign or fund a transaction dropped from the live pool.
         let Some(still) = self.flow.mining_manager().clone().get_transaction(notice.id, TransactionQuery::TransactionsOnly).await
-            else { return };
-        if !notice.matches(still.tx.as_ref()) || !current() { return; }
+        else {
+            return;
+        };
+        if !notice.matches(still.tx.as_ref()) || !current() {
+            return;
+        }
         if !self.flow.hub().has_peers() {
             pending.remember(notice);
             return;
@@ -787,7 +824,10 @@ impl HolderService {
     }
 
     async fn publish_funded(
-        &self, last_warning: &mut Option<Instant>, pending: &mut reconnect::Pending, announcing: Option<reconnect::Notice>,
+        &self,
+        last_warning: &mut Option<Instant>,
+        pending: &mut reconnect::Pending,
+        announcing: Option<reconnect::Notice>,
     ) {
         let mut warn_pending = |reason: std::fmt::Arguments<'_>| {
             if last_warning.is_none_or(|at| at.elapsed() >= Duration::from_secs(30)) {
@@ -812,15 +852,17 @@ impl HolderService {
                     }
                     // Funding runs in a different session from the poll that observed admission.
                     // A busy controller may still drain signed obligations.
-                    let admission = managed_gc.as_ref().and_then(|gc| {
-                        gc.try_lock().ok().map(|gc| gc.admission_available())
-                    }).unwrap_or(false);
+                    let admission =
+                        managed_gc.as_ref().and_then(|gc| gc.try_lock().ok().map(|gc| gc.admission_available())).unwrap_or(false);
                     exchange.set_new_payload_admission(admission);
                     let generation = api.palw_producer_read_generation_v1();
                     let Some((tip, epoch, tx)) = exchange.funded(api, &config, |point, saved| match saved {
                         Some(tx) => flow.mining_manager().conflicts_with_saved_spend(&point, tx),
                         None => flow.mining_manager().outpoint_is_spent_in_mempool(&point),
-                    })? else { return Ok(None) };
+                    })?
+                    else {
+                        return Ok(None);
+                    };
                     if announcing.is_some_and(|n| n.id == tx.id() && n.current(api)) {
                         return Ok(None);
                     }
@@ -853,7 +895,8 @@ impl HolderService {
                     };
                     if session.with_consensus_api_v1(|api| {
                         !api.is_consensus_in_transitional_ibd_state()
-                            && api.get_sink() == tip && clock.check(api).is_ok()
+                            && api.get_sink() == tip
+                            && clock.check(api).is_ok()
                             && api.pruning_import_status().is_ok_and(|(s, stable)| {
                                 stable && s.active.is_none() && !s.utxos_started && !s.utxos_imported && s.epoch == epoch
                             })
@@ -879,7 +922,8 @@ impl HolderService {
                         // Journal fsync can span a selected/import transition.
                         if !session.with_consensus_api_v1(|api| {
                             !api.is_consensus_in_transitional_ibd_state()
-                                && api.get_sink() == tip && clock.check(api).is_ok()
+                                && api.get_sink() == tip
+                                && clock.check(api).is_ok()
                                 && api.pruning_import_status().is_ok_and(|(s, stable)| {
                                     stable && s.active.is_none() && !s.utxos_started && !s.utxos_imported && s.epoch == epoch
                                 })
@@ -909,7 +953,9 @@ impl HolderService {
                             Ok(Err(e)) => warn_pending(format_args!("funded common duty relay: {e}")),
                             Err(_) => warn_pending(format_args!("funded common duty relay timed out")),
                         }
-                        if (offline || !self.flow.hub().has_peers()) && let Some(notice) = notice {
+                        if (offline || !self.flow.hub().has_peers())
+                            && let Some(notice) = notice
+                        {
                             pending.remember(notice);
                         }
                     }

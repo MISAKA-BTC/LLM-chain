@@ -253,18 +253,13 @@ mod pq_generation_tests {
 
     #[test]
     fn new_wallet_generation_rejects_twelve_words_in_native_and_wasm_apis() {
-        assert!(matches!(
-            Mnemonic::random(WordCount::Words12, Language::English),
-            Err(Error::MnemonicGenerationWordCount(12))
-        ));
+        assert!(matches!(Mnemonic::random(WordCount::Words12, Language::English), Err(Error::MnemonicGenerationWordCount(12))));
         assert!(matches!(Mnemonic::create_random_js(Some(12)), Err(Error::MnemonicGenerationWordCount(12))));
     }
 
     #[test]
     fn new_wallet_generation_uses_twenty_four_words_and_256_bits() {
-        for mnemonic in
-            [Mnemonic::random(WordCount::Words24, Language::English).unwrap(), Mnemonic::create_random_js(None).unwrap()]
-        {
+        for mnemonic in [Mnemonic::random(WordCount::Words24, Language::English).unwrap(), Mnemonic::create_random_js(None).unwrap()] {
             assert_eq!(mnemonic.entropy().len(), 32);
             assert_eq!(mnemonic.phrase().split_whitespace().count(), 24);
             let recovered = Mnemonic::new(mnemonic.phrase(), Language::English).unwrap();

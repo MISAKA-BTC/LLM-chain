@@ -21,8 +21,8 @@ use std::{collections::VecDeque, thread::JoinHandle};
 
 mod palw_mergeset_view;
 mod round_observer_snapshot_v1;
-mod template_parent_snapshot_v1;
 mod tb1_default_proposal_origin;
+mod template_parent_snapshot_v1;
 mod tir_original_quote_parent_v1;
 // RFC-0018 §10 T-1/T-2: three models × three miners from the same parents; arrival-order independence (unbuilt source).
 mod rfc0018_dag_siblings;
@@ -67,8 +67,12 @@ fn t12_direct_consensus_construction_refuses_unpaired_pq_pin() {
 async fn native_rbf_uses_largest_mass_and_writes_fee_only_after_success() {
     use crate::processes::transaction_validator::tx_validation_in_utxo_context::TxValidationFlags;
     use kaspa_consensus_core::{
-        Hash64, api::args::TransactionValidationArgs, errors::tx::TxRuleError, mass::MassCalculator,
-        tx::{MutableTransaction, UtxoEntry}, utxo::utxo_collection::UtxoCollection,
+        Hash64,
+        api::args::TransactionValidationArgs,
+        errors::tx::TxRuleError,
+        mass::MassCalculator,
+        tx::{MutableTransaction, UtxoEntry},
+        utxo::utxo_collection::UtxoCollection,
     };
 
     // Only this fixture has a registry fence. Neither the running Devnet nor its profile changes.
@@ -9077,11 +9081,7 @@ async fn evm_active_chain_executes_persists_and_moves_heads() {
     consensus.validate_and_insert_block(b4.to_immutable()).virtual_state_task.await.unwrap();
 
     assert_eq!(storage.evm_header_store.get(b4_hash).unwrap().evm_number, 3, "b4 is EVM block 3 on the selected chain");
-    assert_eq!(
-        storage.evm_heads_store.read().get().unwrap().latest,
-        b4_hash,
-        "heads recovered past the disqualified block"
-    );
+    assert_eq!(storage.evm_heads_store.read().get().unwrap().latest, b4_hash, "heads recovered past the disqualified block");
 
     // ---- b5: the node's OWN template (§15 producer path) — the builder must
     // declare v2, commit the (empty) payload hash and the REAL acceptance
@@ -9375,11 +9375,7 @@ async fn evm_active_canonical_number_map_follows_reorg() {
 
     // The reorg detached x3 and attached y3(#3) + y4(#4):
     assert_eq!(storage.evm_heads_store.read().get().unwrap().latest, y4_hash, "sink reorged to y4");
-    assert_eq!(
-        storage.evm_number_store.get(3).unwrap(),
-        Some(y3_hash),
-        "#3 now resolves to y3 (canonical), not the detached x3"
-    );
+    assert_eq!(storage.evm_number_store.get(3).unwrap(), Some(y3_hash), "#3 now resolves to y3 (canonical), not the detached x3");
     assert_eq!(storage.evm_number_store.get(4).unwrap(), Some(y4_hash), "y4 claimed #4");
     assert_eq!(storage.evm_number_store.get(2).unwrap(), Some(b2_hash), "#2 (below the fork) is unchanged");
     assert_ne!(storage.evm_number_store.get(3).unwrap(), Some(x3_hash), "the detached x3 no longer owns #3");
@@ -10081,7 +10077,11 @@ async fn run_the_bft_gate(script: BftGateScript) -> BftGateRun {
     for _ in 0..4 {
         ctx.mine_block(new_miner_data(), vec![]).await;
     }
-    let duty_after_attesting = ctx.consensus.virtual_processor().dns_bft_precommit_duty(ctx.consensus.get_sink(), v.validator_id, bond_outpoint).expect("the network runs an overlay");
+    let duty_after_attesting = ctx
+        .consensus
+        .virtual_processor()
+        .dns_bft_precommit_duty(ctx.consensus.get_sink(), v.validator_id, bond_outpoint)
+        .expect("the network runs an overlay");
 
     // ---- Round two, from the duty — or, below the fence, from the commitment the rules would ask
     //      for, so every run that precommits carries the same transactions. ----
@@ -10130,7 +10130,12 @@ async fn run_the_bft_gate(script: BftGateScript) -> BftGateRun {
         ctx.mine_block(new_miner_data(), vec![]).await;
     }
     if script.precommit {
-        duty_after_precommitting = Some(ctx.consensus.virtual_processor().dns_bft_precommit_duty(ctx.consensus.get_sink(), v.validator_id, bond_outpoint).expect("overlay"));
+        duty_after_precommitting = Some(
+            ctx.consensus
+                .virtual_processor()
+                .dns_bft_precommit_duty(ctx.consensus.get_sink(), v.validator_id, bond_outpoint)
+                .expect("overlay"),
+        );
     }
     if script.punch_a_hole {
         ctx.consensus.virtual_processor().acceptance_data_store.delete(bond_block.header.hash).unwrap();

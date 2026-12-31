@@ -12,7 +12,7 @@ use crate::{
     config::params::Params,
     palw_fast_final600::{
         ConsensusTimeMs, FastFinalProfileV1,
-        cycle::{CycleLeaseV1, verify_consent, check_source_unsigned, check_selected_duty, LEASE_TAG},
+        cycle::{CycleLeaseV1, LEASE_TAG, check_selected_duty, check_source_unsigned, verify_consent},
     },
     palw_native_resource_v1::{NativeWireReaderV1, NativeWireScanV1, NativeWireShapeV1},
     palw_tb1::stage_capacity::Resources,
@@ -20,13 +20,15 @@ use crate::{
 };
 use borsh::{BorshDeserialize, BorshSerialize};
 use std::{collections::BTreeSet, io};
-mod stock;
-mod protected;
 mod capacity_review;
+mod protected;
+mod stock;
 pub use capacity_review::native_capacity_review_v1;
-pub use stock::retained_stock;
 pub use protected::{ReviewCourtStockKindV1, available_retained_stock};
-pub(in crate::palw_state_v2) use protected::{check_review_court_stock,reserve_review_court_stock,consume_review_court_stock,release_review_court_stock};
+pub(in crate::palw_state_v2) use protected::{
+    check_review_court_stock, consume_review_court_stock, release_review_court_stock, reserve_review_court_stock,
+};
+pub use stock::retained_stock;
 pub(super) use stock::{charge_retained_rows, charge_retained_stock};
 
 pub const PREFIX: &[u8] = b"FastCycle/v1/";
@@ -363,9 +365,13 @@ fn project_admission(
     let lease = *lease;
     let mut source_checked = false;
     let mut check_source = |source: &PalwChainStateV2| -> io::Result<()> {
-        if source_checked || source.last_point().is_none_or(|source_point|
-            source_point.block != lease.source_anchor || source_point.blue_score > point.blue_score
-                || source_point.daa_score > point.daa_score) {
+        if source_checked
+            || source.last_point().is_none_or(|source_point| {
+                source_point.block != lease.source_anchor
+                    || source_point.blue_score > point.blue_score
+                    || source_point.daa_score > point.daa_score
+            })
+        {
             return Err(invalid("cycle lease source differs from authenticated selected history"));
         }
         if let Some(payload) = payload {
@@ -386,7 +392,9 @@ fn project_admission(
         }
         native.palw_tb1_read_schedule_state(point.block, lease.source_anchor, &mut check_source)?;
     }
-    if !source_checked { return Err(io::ErrorKind::WouldBlock.into()); }
+    if !source_checked {
+        return Err(io::ErrorKind::WouldBlock.into());
+    }
     // Ownership and service eligibility are still current at inclusion; a
     // historical signature cannot revive a replaced or expired ROLE.
     check_selected_duty(&profile, state, clock, &lease)?;
@@ -410,8 +418,8 @@ fn project_admission(
                 return Err(invalid("cycle lease preflight needs native v2 state parameters"));
             };
             if !palw_bond_may_take_work_v2(backing, bundle.state.min_collateral_sompi)
-                || unsigned_current_work_headroom(params, state, &bond, accepted_daa)?
-                    < u128::from(lease.per_seat_exposure_sompi) {
+                || unsigned_current_work_headroom(params, state, &bond, accepted_daa)? < u128::from(lease.per_seat_exposure_sompi)
+            {
                 return Err(invalid("cycle lease preflight lacks current native work headroom"));
             }
         }
@@ -455,15 +463,10 @@ fn project_admission(
 /// Read only the configured clocks and held-court charge flags needed by the
 /// fold's work gate. These extras contain no admission or authority proofs.
 /// The signed fold still repeats its exact gate against its in-flight state.
-fn unsigned_current_work_headroom(
-    params: &Params,
-    state: &PalwChainStateV2,
-    bond: &PalwBondKeyV2,
-    daa: u64,
-) -> io::Result<u128> {
+fn unsigned_current_work_headroom(params: &Params, state: &PalwChainStateV2, bond: &PalwBondKeyV2, daa: u64) -> io::Result<u128> {
     use super::{
-        PalwFoldReadV1, PalwTransitionExtrasV1, palw_bond_accuser_reserve_v1,
-        palw_bond_committed_checked_v2, palw_bond_off_ceiling_v1, palw_rcore_gate_room_split_of_v1,
+        PalwFoldReadV1, PalwTransitionExtrasV1, palw_bond_accuser_reserve_v1, palw_bond_committed_checked_v2,
+        palw_bond_off_ceiling_v1, palw_rcore_gate_room_split_of_v1,
     };
     let crate::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else {
         return Err(invalid("cycle lease preflight needs native v2 state parameters"));
@@ -473,9 +476,9 @@ fn unsigned_current_work_headroom(
         audit_2026_09_23_active: params.palw_audit_2026_09_23_active_at(daa),
         settled_anchor_depth: params.palw_settled_anchor_depth,
         offence_attribution_active: params.palw_offence_attribution_active_at(daa),
-        held_context_ladder: params.palw_held_context_active_at(daa).then(|| {
-            crate::palw_court_v2::palw_refutation_leaf_cap_v2(&bundle.court, params.palw_court_ladder_active_at(daa))
-        }),
+        held_context_ladder: params
+            .palw_held_context_active_at(daa)
+            .then(|| crate::palw_court_v2::palw_refutation_leaf_cap_v2(&bundle.court, params.palw_court_ladder_active_at(daa))),
         ..Default::default()
     };
     let read = PalwFoldReadV1::outside(state, &bundle.state, &extras);
@@ -569,13 +572,15 @@ pub(super) fn evidence_case(
     charge_retained_rows(builder, id, start)
 }
 
-fn pending_cycle_key(id:Hash64,sequence:u64)->Vec<u8>{[PENDING,id.as_byte_slice(),&sequence.to_be_bytes()].concat()}
-pub(super) fn pending_cycle_row_growth(state:&PalwChainStateV2,id:Hash64,sequence:u64)->io::Result<u64>{
-    let k=pending_cycle_key(id,sequence);
-    if state.kernel_route.as_ref().ok_or_else(||invalid("pending cycle lacks native rows"))?.aux.contains_key(&(TABLE,k.clone())){
-        return Err(invalid("first Job cannot reopen an existing pending cycle"))
+fn pending_cycle_key(id: Hash64, sequence: u64) -> Vec<u8> {
+    [PENDING, id.as_byte_slice(), &sequence.to_be_bytes()].concat()
+}
+pub(super) fn pending_cycle_row_growth(state: &PalwChainStateV2, id: Hash64, sequence: u64) -> io::Result<u64> {
+    let k = pending_cycle_key(id, sequence);
+    if state.kernel_route.as_ref().ok_or_else(|| invalid("pending cycle lacks native rows"))?.aux.contains_key(&(TABLE, k.clone())) {
+        return Err(invalid("first Job cannot reopen an existing pending cycle"));
     }
-    u64::try_from(9+k.len()+borsh::object_length(&sequence)?).map_err(|_|invalid("pending cycle extent overflow"))
+    u64::try_from(9 + k.len() + borsh::object_length(&sequence)?).map_err(|_| invalid("pending cycle extent overflow"))
 }
 
 /// A cycle cannot disappear from the lease just because a VSS or Final timed
@@ -590,7 +595,7 @@ pub(super) fn pending_cycle(
     if row.closed() || !row.lease.admits_sequence(sequence) {
         return Err(INVALID);
     }
-    let k = pending_cycle_key(id,sequence);
+    let k = pending_cycle_key(id, sequence);
     let exists = builder.state.kernel_route.as_ref().ok_or(INVALID)?.aux.contains_key(&(TABLE, k.clone()));
     if exists == open {
         return Err(INVALID);
@@ -623,8 +628,7 @@ pub(super) fn sweep(builder: &mut TransitionBuilder<'_>, daa: u64, elapsed_clock
             continue;
         }
         let id = row.id();
-        if has_prefix(&builder.state, &key(PENDING, id))?
-            || protected::remaining(&builder.state,id).map_err(|_|INVALID)? != 0 {
+        if has_prefix(&builder.state, &key(PENDING, id))? || protected::remaining(&builder.state, id).map_err(|_| INVALID)? != 0 {
             continue;
         }
         let expected = due(&lease);
@@ -666,7 +670,9 @@ pub(super) fn sweep(builder: &mut TransitionBuilder<'_>, daa: u64, elapsed_clock
 }
 
 pub(crate) fn scan_row<R: io::Read>(key: &[u8], frame: &mut NativeWireReaderV1<R>) -> io::Result<NativeWireShapeV1> {
-    if let Some(result) = protected::scan(key, frame) { return result; }
+    if let Some(result) = protected::scan(key, frame) {
+        return result;
+    }
     if let Some(result) = stock::scan(key, frame) {
         return result;
     }
@@ -797,8 +803,12 @@ fn validate_live(state: &PalwChainStateV2) -> Result<(), PalwStateV2Error> {
         return Err(INVALID);
     }
     for (index, row) in rows.iter().enumerate() {
-        if rows[..index].iter().any(|prior| (row.lease.independent() || prior.lease.independent())
-            && row.lease.conflicts(&prior.lease)) { return Err(INVALID); }
+        if rows[..index]
+            .iter()
+            .any(|prior| (row.lease.independent() || prior.lease.independent()) && row.lease.conflicts(&prior.lease))
+        {
+            return Err(INVALID);
+        }
         for (seat, &(owner, bond)) in row.seats.iter().enumerate() {
             if row.released_seats & (1 << seat) == 0 {
                 let lot = state.gc2_held_service_lot(row.id(), bond).ok_or(INVALID)?;

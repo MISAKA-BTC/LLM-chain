@@ -33,13 +33,19 @@ struct FrozenPanelData {
 /// authentication. It has no Borsh/serde decoder.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Gc2PanelFreeze {
-    profile:crate::palw_gc2::profile::Gc2Profile,
+    profile: crate::palw_gc2::profile::Gc2Profile,
     inner: Arc<NativeRetainedV1<FrozenPanelData>>,
 }
 impl Gc2PanelFreeze {
-    pub fn profile(&self)->crate::palw_gc2::profile::Gc2Profile{self.profile}
-    pub fn authenticated_exec(&self)->Hash64{self.inner.authenticated_exec}
-    pub fn computation(&self)->&crate::palw_gc2::CanonicalComputation{&self.inner.computation}
+    pub fn profile(&self) -> crate::palw_gc2::profile::Gc2Profile {
+        self.profile
+    }
+    pub fn authenticated_exec(&self) -> Hash64 {
+        self.inner.authenticated_exec
+    }
+    pub fn computation(&self) -> &crate::palw_gc2::CanonicalComputation {
+        &self.inner.computation
+    }
     pub fn work(&self) -> &WorkContext {
         &self.inner.work
     }
@@ -186,7 +192,8 @@ pub fn prepare_gc2_panel_freeze(
         let route = parent.kernel_route().ok_or_else(|| pending("GC2 conditional freeze parent state absent"))?;
         let funding = super::super::gc2_dealer_lifecycle::plan2::read_pending(route, id)?
             .ok_or_else(|| invalid("GC2 conditional close lost its signed funding"))?;
-        if funding.grant.round != *round || super::super::gc2_dealer_lifecycle::selected_slots::completed_claim(route, id)? != Some(claim)
+        if funding.grant.round != *round
+            || super::super::gc2_dealer_lifecycle::selected_slots::completed_claim(route, id)? != Some(claim)
             || parent.gc2_event_stage_state(id)?.is_none_or(|cut| cut.next_stage != Some(4))
             || !parent.gc2_conditional_service_at(id, point.blue_score, point.daa_score, 4)?
         {
@@ -197,7 +204,11 @@ pub fn prepare_gc2_panel_freeze(
         false
     };
     let replay_from_daa = replay_opening(
-        conditional, point.daa_score, round.release_from_daa, round.deadline_exclusive_daa, profile.manifest().certification.max_replay_window_daa,
+        conditional,
+        point.daa_score,
+        round.release_from_daa,
+        round.deadline_exclusive_daa,
+        profile.manifest().certification.max_replay_window_daa,
     )?;
     for block in [source.original_block, receipt.g14_block, preparation] {
         if !native.palw_gc2_checked_ancestor_v1(block, selected)? {
@@ -206,33 +217,51 @@ pub fn prepare_gc2_panel_freeze(
     }
     // Reopen the signatures on their native bodies. A matching imported row
     // identifies the source but cannot stand in for the owner or G14 signer.
-    let body=super::super::gc2_dealer_publication::checked_source_body(native,source.original_block)?;
-    let exec_body=super::super::gc2_dealer_publication::checked_source_body(native,source.work.execution_anchor)?;
-    let award=crate::palw_model_market_v1::moe2::award_reference::Moe2AwardSource::from_transactions(body.transactions.iter())
-        .map_err(|_|invalid("GC2 historical Original lacks its paid registration reference"))?;
-    if award.reference.claim!=claim || award.reference.close!=exec_body.hash() || award.reference.attempt!=crate::palw_gc2::container_attempt_label(source.subject.attempt){
+    let body = super::super::gc2_dealer_publication::checked_source_body(native, source.original_block)?;
+    let exec_body = super::super::gc2_dealer_publication::checked_source_body(native, source.work.execution_anchor)?;
+    let award = crate::palw_model_market_v1::moe2::award_reference::Moe2AwardSource::from_transactions(body.transactions.iter())
+        .map_err(|_| invalid("GC2 historical Original lacks its paid registration reference"))?;
+    if award.reference.claim != claim
+        || award.reference.close != exec_body.hash()
+        || award.reference.attempt != crate::palw_gc2::container_attempt_label(source.subject.attempt)
+    {
         return Err(invalid("GC2 historical Original changes its paid EXEC reference"));
     }
-    let (original,_,funding,_)=crate::palw_tb1::qf1_original_carrier::authenticate_certified_original(
-        &source.work.network_id.as_bytes(),parent,award,&exec_body,&body)
-        .map_err(|_|invalid("GC2 historical Original owner, registration or ticket differs"))?;
-    source.check_carrier(&original).map_err(|_|invalid("GC2 historical Original differs from the full-width binding"))?;
-    if Hash64::from_bytes(funding)!=source.funding_ref{return Err(invalid("GC2 Original changed its funding reference"));}
-    let g14=super::super::gc2_dealer_publication::checked_source_body(native,receipt.g14_block)?;
-    let mut verified=false;
-    native.palw_gc2_read_parent_state_v1(selected,receipt.g14_block,&mut |prior|{
-        let before=prior.last_point().ok_or_else(||pending("GC2 G14 exact prestate unavailable"))?.block;
-        let approval=prior.qf1_panel_reply_for_candidate(source.work.network_id.as_bytes(),claim,before,&g14)
-            .ok_or_else(||invalid("GC2 G14 source does not carry the original authorized panel reply"))?;
-        let duty=prior.qf1_panel_draw(claim).ok_or_else(||invalid("GC2 original G14 duty unavailable"))?;
-        if verified || approval.original()!=claim || approval.original_block()!=source.original_block
-            || approval.selected_parent()!=before || approval.accepting_block()!=g14.hash()
-            || super::super::gc2_original_receipt::g14_approval(&source,&duty)?!=receipt.g14_approval {
+    let (original, _, funding, _) = crate::palw_tb1::qf1_original_carrier::authenticate_certified_original(
+        &source.work.network_id.as_bytes(),
+        parent,
+        award,
+        &exec_body,
+        &body,
+    )
+    .map_err(|_| invalid("GC2 historical Original owner, registration or ticket differs"))?;
+    source.check_carrier(&original).map_err(|_| invalid("GC2 historical Original differs from the full-width binding"))?;
+    if Hash64::from_bytes(funding) != source.funding_ref {
+        return Err(invalid("GC2 Original changed its funding reference"));
+    }
+    let g14 = super::super::gc2_dealer_publication::checked_source_body(native, receipt.g14_block)?;
+    let mut verified = false;
+    native.palw_gc2_read_parent_state_v1(selected, receipt.g14_block, &mut |prior| {
+        let before = prior.last_point().ok_or_else(|| pending("GC2 G14 exact prestate unavailable"))?.block;
+        let approval = prior
+            .qf1_panel_reply_for_candidate(source.work.network_id.as_bytes(), claim, before, &g14)
+            .ok_or_else(|| invalid("GC2 G14 source does not carry the original authorized panel reply"))?;
+        let duty = prior.qf1_panel_draw(claim).ok_or_else(|| invalid("GC2 original G14 duty unavailable"))?;
+        if verified
+            || approval.original() != claim
+            || approval.original_block() != source.original_block
+            || approval.selected_parent() != before
+            || approval.accepting_block() != g14.hash()
+            || super::super::gc2_original_receipt::g14_approval(&source, &duty)? != receipt.g14_approval
+        {
             return Err(invalid("GC2 historical G14 proof changes the selected duty"));
         }
-        verified=true;Ok(())
+        verified = true;
+        Ok(())
     })?;
-    if !verified{return Err(pending("GC2 selected G14 source state unavailable"));}
+    if !verified {
+        return Err(pending("GC2 selected G14 source state unavailable"));
+    }
     let rules = profile.manifest().certification;
     let registry = parent.gc2_panel_population_checked_v2(params, source.work.registration_id, source.work.exec_slot)?;
     if registry.retained_until() < round.deadline_exclusive_daa
@@ -331,7 +360,8 @@ pub fn prepare_gc2_panel_freeze(
         .tb1_prepared_mining_pair(exec.preparation, selected)?
         .ok_or_else(|| invalid("GC2 freeze original independent EXEC/PANEL material absent"))?;
     let resources = registry.resources_and_cost();
-    let original_deadlines = (source.work.expiry_policy, source.open_daa, source.deadline, round.release_from_daa, round.deadline_exclusive_daa);
+    let original_deadlines =
+        (source.work.expiry_policy, source.open_daa, source.deadline, round.release_from_daa, round.deadline_exclusive_daa);
     let deadline_contract = if conditional {
         digest(
             b"MISAKA/PALW/GC2/conditional-original-replay-deadlines/v6",
@@ -341,7 +371,7 @@ pub fn prepare_gc2_panel_freeze(
         digest(b"MISAKA/PALW/GC2/native-original-replay-deadlines/v1", &original_deadlines)?
     };
     let policy = DrawPolicy {
-        freeze_position: round.freeze_position_for_contract(point.daa_score,point.blue_score,conditional)?,
+        freeze_position: round.freeze_position_for_contract(point.daa_score, point.blue_score, conditional)?,
         exec: SeedMaterial { session: Hash64::from_bytes(pair.exec().id()), material: Hash64::from_bytes(pair.exec_qual()) },
         g14_panel: SeedMaterial { session: Hash64::from_bytes(pair.panel().id()), material: Hash64::from_bytes(pair.panel_qual()) },
         gate_c: round.prepared_source(qualified)?,
@@ -391,7 +421,7 @@ pub fn prepare_gc2_panel_freeze(
         crate::palw_gc2::draw::population_root(&candidates(&data)).map_err(|_| invalid("GC2 native common population malformed"))?;
     crate::palw_gc2::draw::prepare_draw(&data.selection, &data.policy, &candidates(&data))
         .map_err(|_| invalid("GC2 native common draw has insufficient real independent reservations"))?;
-    Ok(Gc2PanelFreeze { profile,inner: Arc::new(NativeRetainedV1::from_owner_reserved_v1(data, owner)) })
+    Ok(Gc2PanelFreeze { profile, inner: Arc::new(NativeRetainedV1::from_owner_reserved_v1(data, owner)) })
 }
 
 #[cfg(test)]

@@ -208,7 +208,16 @@ fn positive_aux_coverage_v1(aux: &std::collections::BTreeMap<(u8, Vec<u8>), Vec<
 }
 impl NativeHeapV1 for crate::palw_kernel_route_v1::PalwKernelRouteStateV1 {
     fn native_heap_v1(&self, path: &str) -> NativeCoverageV1 {
-        let Self { header, rows, aux, ledger_cache, retirement_lots, duty_lot_owners, positive_job_owners_v2, positive_gate_c_schedule_v2 } = self;
+        let Self {
+            header,
+            rows,
+            aux,
+            ledger_cache,
+            retirement_lots,
+            duty_lot_owners,
+            positive_job_owners_v2,
+            positive_gate_c_schedule_v2,
+        } = self;
         let mut sum = NativeCoverageV1::zero();
         sum = sum.add::<Self>(header.native_heap_v1(path), path);
         sum = sum.add::<Self>(rows.native_heap_v1(path), path);
@@ -221,7 +230,16 @@ impl NativeHeapV1 for crate::palw_kernel_route_v1::PalwKernelRouteStateV1 {
         sum.add::<Self>(positive_aux_coverage_v1(aux, path).1, path)
     }
     fn native_members_v1(&self) -> Option<u64> {
-        let Self { header, rows, aux, ledger_cache, retirement_lots, duty_lot_owners, positive_job_owners_v2, positive_gate_c_schedule_v2 } = self;
+        let Self {
+            header,
+            rows,
+            aux,
+            ledger_cache,
+            retirement_lots,
+            duty_lot_owners,
+            positive_job_owners_v2,
+            positive_gate_c_schedule_v2,
+        } = self;
         header
             .native_members_v1()?
             .checked_add(rows.native_members_v1()?)?
@@ -233,7 +251,16 @@ impl NativeHeapV1 for crate::palw_kernel_route_v1::PalwKernelRouteStateV1 {
             .checked_add(positive_gate_c_schedule_v2.native_members_v1()?)
     }
     fn native_components_v1(&self) -> Vec<super::NativeFieldInventoryV1> {
-        let Self { header, rows, aux, ledger_cache, retirement_lots, duty_lot_owners, positive_job_owners_v2, positive_gate_c_schedule_v2 } = self;
+        let Self {
+            header,
+            rows,
+            aux,
+            ledger_cache,
+            retirement_lots,
+            duty_lot_owners,
+            positive_job_owners_v2,
+            positive_gate_c_schedule_v2,
+        } = self;
         let derived = "PalwKernelRouteStateV1.aux151.typed-workspace";
         let (entries, heap) = positive_aux_coverage_v1(aux, derived);
         vec![

@@ -169,21 +169,29 @@ impl PalwRoundProducerService {
             let tip = session.async_get_sink().await;
             let rounds = match session.async_palw_schedule_signing_rounds(tip).await {
                 Ok(Some(rounds)) => {
-                    if polled_tip == Some(tip) { continue; }
+                    if polled_tip == Some(tip) {
+                        continue;
+                    }
                     polled_tip = Some(tip);
                     rounds
                 }
                 Ok(None) => {
-                    if now_round <= last_round || now_round <= polled_round { continue; }
-                    let Some(status) = session.async_palw_round_lane_status_v1(now_round).await else { continue; };
+                    if now_round <= last_round || now_round <= polled_round {
+                        continue;
+                    }
+                    let Some(status) = session.async_palw_round_lane_status_v1(now_round).await else {
+                        continue;
+                    };
                     polled_round = now_round;
                     rounds_to_sign_v1(status.tickets_only.then_some(status.schedule.as_ref()).flatten(), &bond, last_round, now_round)
                 }
                 Err(_) => continue,
             };
             for round in rounds {
-                if session.async_get_sink().await != tip { break; }
-                let Some(view) = session.palw_round_view_v1(round) else {continue};
+                if session.async_get_sink().await != tip {
+                    break;
+                }
+                let Some(view) = session.palw_round_view_v1(round) else { continue };
                 let Some(permit) = view.permits.iter().find(|permit| permit.bond == bond && !view.used.contains(&permit.index)) else {
                     continue;
                 };
@@ -220,8 +228,9 @@ impl PalwRoundProducerService {
         let payload =
             session.palw_bond_payout_payload_v2(bond).ok_or_else(|| "the bond is not registered on this node's chain".to_string())?;
         let payout = kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(&payload.as_bytes());
-        let marker = scheduled.map(|plan| plan.tx_binding()
-            .map(|binding| binding.marker()).ok_or("SCHEDULE permit has the wrong purpose")).transpose()?;
+        let marker = scheduled
+            .map(|plan| plan.tx_binding().map(|binding| binding.marker()).ok_or("SCHEDULE permit has the wrong purpose"))
+            .transpose()?;
         let extra = marker.map(|id| id.to_vec()).unwrap_or_default();
         let template = self
             .mining_manager
@@ -238,7 +247,10 @@ impl PalwRoundProducerService {
             e => format!("the lane refused the template: {e}"),
         })?;
         if let Some(expected) = marker {
-            let carried = adapted.block.transactions.first()
+            let carried = adapted
+                .block
+                .transactions
+                .first()
                 .and_then(|tx| kaspa_consensus_core::coinbase::coinbase_payload_extra_data(&tx.payload))
                 .and_then(kaspa_consensus_core::coinbase::palw_coinbase_marker);
             if carried != Some(expected) {
@@ -262,10 +274,13 @@ impl PalwRoundProducerService {
             && self.flow_context.config.params.palw_tx_profile_at(adapted.block.header.daa_score).is_some()
         {
             let current = async { session.async_get_sink().await == plan.selected_parent };
-            let guard = crate::palw_producer::palw_until_exit_v1(&self.shutdown.listener, gate.enter(current)).await
+            let guard = crate::palw_producer::palw_until_exit_v1(&self.shutdown.listener, gate.enter(current))
+                .await
                 .ok_or_else(|| format!("{}: waiting for EXEC publication", crate::palw_producer::PALW_PRODUCER_EXITING))?;
             Some(guard.ok_or("SCHEDULE parent changed before acquiring publication turn")?)
-        } else { None };
+        } else {
+            None
+        };
         let view = session.palw_round_view_v1(round).ok_or("permit view unavailable before signing")?;
         if view.scheduled.as_ref() != scheduled || !view.permits.contains(permit) || view.used.contains(&permit.index) {
             return Err("permit or schedule changed before signing".into());
@@ -273,18 +288,27 @@ impl PalwRoundProducerService {
         let permit_index = permit.index;
         let exec_v2 = self.config.exec_v2_fence.is_some_and(|fence| fence.is_active(adapted.block.header.daa_score));
         if let Some(plan) = scheduled {
-            if !exec_v2 || adapted.selected_parent_hash != plan.template_anchor
-                || plan.producer != bond || plan.index != permit_index || plan.signed_round != round {
+            if !exec_v2
+                || adapted.selected_parent_hash != plan.template_anchor
+                || plan.producer != bond
+                || plan.index != permit_index
+                || plan.signed_round != round
+            {
                 return Err("scheduled permit differs from the template signing context".into());
             }
-            reserve_global_slot(&self.config.last_signed_round_path,plan.slot)?;
+            reserve_global_slot(&self.config.last_signed_round_path, plan.slot)?;
         }
         record_signed_round(&self.config.last_signed_round_path, round)?;
-        if let Some(plan)=scheduled {
-            let current=session.with_consensus_api_v1(|api|self.consensus_manager.is_current_consensus_v1(api)
-                && !api.is_consensus_in_transitional_ibd_state() && api.get_sink()==plan.selected_parent
-                && api.palw_round_view_v1(round).is_some_and(|v|v.scheduled.as_ref()==Some(plan)));
-            if !current {return Err("SCHEDULE changed while reserving the transaction slot".into());}
+        if let Some(plan) = scheduled {
+            let current = session.with_consensus_api_v1(|api| {
+                self.consensus_manager.is_current_consensus_v1(api)
+                    && !api.is_consensus_in_transitional_ibd_state()
+                    && api.get_sink() == plan.selected_parent
+                    && api.palw_round_view_v1(round).is_some_and(|v| v.scheduled.as_ref() == Some(plan))
+            });
+            if !current {
+                return Err("SCHEDULE changed while reserving the transaction slot".into());
+            }
         }
         // The anchor a v2 envelope signs is the chain block the round block hangs from: the template's own selected parent.
         let anchor = adapted.selected_parent_hash;
@@ -314,7 +338,10 @@ impl PalwRoundProducerService {
         let block: kaspa_consensus_core::block::Block =
             adapted.into_immutable_v3().map_err(|e| format!("local coinbase export capacity unavailable: {e:?}"))?;
         if let Some(plan) = scheduled {
-            session.async_palw_preflight_common_carrier(plan.selected_parent,&block).await.map_err(|e| format!("signed SCHEDULE carrier: {e}"))?;
+            session
+                .async_palw_preflight_common_carrier(plan.selected_parent, &block)
+                .await
+                .map_err(|e| format!("signed SCHEDULE carrier: {e}"))?;
         }
         let hash = block.hash();
         // T12-049: a submit past the exit signal waits on a stopped pipeline forever.

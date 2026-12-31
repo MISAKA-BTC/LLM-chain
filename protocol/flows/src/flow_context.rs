@@ -713,7 +713,11 @@ mod tests {
         };
         println!(
             "fee follow: retained={} capacity={} projected={} JSON array bytes {} -> {}",
-            full.len(), book.inner.read().capacity(), compact.len(), array_bytes(&full), array_bytes(&compact)
+            full.len(),
+            book.inner.read().capacity(),
+            compact.len(),
+            array_bytes(&full),
+            array_bytes(&compact)
         );
     }
 
@@ -2800,7 +2804,8 @@ impl FlowContext {
 
     #[cfg(feature = "evm")]
     pub(crate) async fn pq_context_for_ingress(
-        &self, raw: &[u8],
+        &self,
+        raw: &[u8],
     ) -> Result<Option<kaspa_consensus_core::pq_accounts::SpendContext>, EvmMempoolError> {
         let Some(cut) = self.config.params.evm_pq_launch.map(|p| p.activation_daa) else { return Ok(None) };
         if raw.len() > kaspa_consensus_core::evm::MAX_EVM_PAYLOAD_BYTES_PER_DAG_BLOCK {
@@ -2808,16 +2813,20 @@ impl FlowContext {
         }
         let binding = kaspa_consensus_core::pq_accounts::claimed_binding(raw);
         let session = self.consensus().session().await;
-        session.spawn_blocking(move |c| {
-            let tip = c.get_sink();
-            let daa = c.get_virtual_daa_score();
-            if daa < cut { return Ok(None) }
-            let (owner, sender) = binding.ok_or_else(|| EvmMempoolError::Inadmissible("PQ envelope required".into()))?;
-            c.pq_evm_spend_context(tip, daa, owner, sender)
-                .map_err(|e| EvmMempoolError::StateUnavailable(e.to_string()))?
-                .ok_or_else(|| EvmMempoolError::StateUnavailable("no selected-branch owner binding".into()))
-                .map(Some)
-        }).await
+        session
+            .spawn_blocking(move |c| {
+                let tip = c.get_sink();
+                let daa = c.get_virtual_daa_score();
+                if daa < cut {
+                    return Ok(None);
+                }
+                let (owner, sender) = binding.ok_or_else(|| EvmMempoolError::Inadmissible("PQ envelope required".into()))?;
+                c.pq_evm_spend_context(tip, daa, owner, sender)
+                    .map_err(|e| EvmMempoolError::StateUnavailable(e.to_string()))?
+                    .ok_or_else(|| EvmMempoolError::StateUnavailable("no selected-branch owner binding".into()))
+                    .map(Some)
+            })
+            .await
     }
 
     /// Adds the rpc-submitted EVM transaction to the EVM mempool (class-1
@@ -2852,8 +2861,9 @@ impl FlowContext {
         // holds value on public testnet-12, admitted here, would be valid there at the same nonce
         // and could be lifted out of a drill block by anyone who reaches the drill's P2P port. A
         // public node (no salt) never enters this branch.
-        if pq.is_none() && let Some(why) =
-            kaspa_evm::tx::palw_drill_evm_sender_refusal_v1(self.config.palw_drill_genesis_salt.as_ref(), &sender.as_bytes())
+        if pq.is_none()
+            && let Some(why) =
+                kaspa_evm::tx::palw_drill_evm_sender_refusal_v1(self.config.palw_drill_genesis_salt.as_ref(), &sender.as_bytes())
         {
             return Err(EvmMempoolError::Inadmissible(why));
         }
@@ -2981,7 +2991,9 @@ impl ConnectionInitializer for FlowContext {
             let daa = self.consensus().unguarded_session().get_virtual_daa_score();
             if daa >= at {
                 return Err(ProtocolError::WrongForkId(
-                    self.config.network_name(), daa, at,
+                    self.config.network_name(),
+                    daa,
+                    at,
                     kaspa_consensus_core::fork_id_v1::ForkIdMismatch::T12PqParamsDiffer.to_string(),
                 ));
             }
@@ -3051,9 +3063,7 @@ impl ConnectionInitializer for FlowContext {
         if peer_version.network != network_name {
             return Err(ProtocolError::WrongNetwork(network_name, peer_version.network));
         }
-        handshake_isolated_gc2_profile_verdict_v1(
-            &self.isolated_gc2_profile_id(), &peer_version.isolated_gc2_profile_id,
-        )?;
+        handshake_isolated_gc2_profile_verdict_v1(&self.isolated_gc2_profile_id(), &peer_version.isolated_gc2_profile_id)?;
         if let Some(profile) = self.isolated_gc2_profile() {
             if !peer_version.gc2_certificate_relay || peer_version.protocol_version < PROTOCOL_VERSION_PALW_PREFIX_HISTORY {
                 return Err(ProtocolError::Other("isolated GC2 peer lacks carrier-independent certificate relay"));

@@ -124,7 +124,10 @@ fn exact_retained_bytes(file: &mut std::fs::File, bytes: &[u8]) -> std::io::Resu
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn stage_matching_capture(
-    builder: &tempfile::Builder<'_, '_>, dir: &Path, name: &std::ffi::OsStr, bytes: &[u8],
+    builder: &tempfile::Builder<'_, '_>,
+    dir: &Path,
+    name: &std::ffi::OsStr,
+    bytes: &[u8],
 ) -> Option<tempfile::NamedTempFile> {
     use std::{fs::OpenOptions, os::unix::fs::OpenOptionsExt};
     let sibling_dir = if dir.file_name()? == "foreign" { dir.parent()?.to_owned() } else { dir.join("foreign") };
@@ -145,7 +148,9 @@ fn stage_matching_capture(
 
 #[cfg(target_os = "macos")]
 fn clone_retained_file(
-    builder: &tempfile::Builder<'_, '_>, dir: &Path, source: &std::fs::File,
+    builder: &tempfile::Builder<'_, '_>,
+    dir: &Path,
+    source: &std::fs::File,
 ) -> std::io::Result<tempfile::NamedTempFile> {
     use std::{ffi::CString, fs::File, os::fd::AsRawFd, os::unix::ffi::OsStrExt};
     builder.make_in(dir, |path| {
@@ -154,13 +159,17 @@ fn clone_retained_file(
         if unsafe { libc::fclonefileat(source.as_raw_fd(), libc::AT_FDCWD, dst.as_ptr(), 0) } != 0 {
             return Err(std::io::Error::last_os_error());
         }
-        File::open(path).inspect_err(|_| { let _ = std::fs::remove_file(path); })
+        File::open(path).inspect_err(|_| {
+            let _ = std::fs::remove_file(path);
+        })
     })
 }
 
 #[cfg(target_os = "linux")]
 fn clone_retained_file(
-    builder: &tempfile::Builder<'_, '_>, dir: &Path, source: &std::fs::File,
+    builder: &tempfile::Builder<'_, '_>,
+    dir: &Path,
+    source: &std::fs::File,
 ) -> std::io::Result<tempfile::NamedTempFile> {
     use std::os::fd::AsRawFd;
     let clone = builder.tempfile_in(dir)?;
@@ -494,8 +503,16 @@ fn retention_prune_plan_with_material_v1(
     free: u64,
     reserve: u64,
 ) -> (Vec<usize>, u64) {
-    plan_retention_for_horizons(claims, chain, |row| GcCheck::unattributed(material_owed(row)), attempt_horizon,
-                                crate::palw_producer::PALW_RETENTION_HORIZON, free, reserve, &mut ReclaimInventory::default())
+    plan_retention_for_horizons(
+        claims,
+        chain,
+        |row| GcCheck::unattributed(material_owed(row)),
+        attempt_horizon,
+        crate::palw_producer::PALW_RETENTION_HORIZON,
+        free,
+        reserve,
+        &mut ReclaimInventory::default(),
+    )
 }
 
 // Local pins short-circuit the oracle. Never infer a branch from the pass clock.
@@ -652,7 +669,12 @@ impl GcSample {
         format!(
             "gc_sample pass_virtual_daa={pass_daa} branch=unknown sample_claim={} kind={:?} material={} answer={} replay={} \
              plan={plan} recheck={recheck} outcome={outcome} decision_groups={}",
-            row.claim, row.kind, has("material"), has("answer"), has("replay"), self.groups,
+            row.claim,
+            row.kind,
+            has("material"),
+            has("answer"),
+            has("replay"),
+            self.groups,
         )
     }
 }
@@ -680,8 +702,14 @@ impl TrackedGc {
         format!(
             "gc_claim pass_virtual_daa={pass_daa} claim={} kind={:?} material={} answer={} replay={} \
              plan={plan} plan_cut={} recheck={recheck} recheck_cut={} outcome={outcome} first_unlink_error={:?}",
-            row.claim, row.kind, has("material"), has("answer"), has("replay"),
-            at(self.cuts[0]), at(self.cuts[1]), self.first_unlink_error,
+            row.claim,
+            row.kind,
+            has("material"),
+            has("answer"),
+            has("replay"),
+            at(self.cuts[0]),
+            at(self.cuts[1]),
+            self.first_unlink_error,
         )
     }
 }
@@ -953,11 +981,22 @@ impl PalwRetentionJanitor {
         attempt_horizon: Duration,
         rcore_plus: Option<kaspa_consensus_core::config::params::ForkActivation>,
     ) -> Self {
-        Self { consensus_manager, dir, attempt_horizon, rcore_plus, free_prompt_horizon: crate::palw_producer::PALW_RETENTION_HORIZON, shutdown: kaspa_utils::triggers::SingleTrigger::default() }
+        Self {
+            consensus_manager,
+            dir,
+            attempt_horizon,
+            rcore_plus,
+            free_prompt_horizon: crate::palw_producer::PALW_RETENTION_HORIZON,
+            shutdown: kaspa_utils::triggers::SingleTrigger::default(),
+        }
     }
 
-    pub fn for_params(consensus_manager: Arc<ConsensusManager>, dir: PathBuf, attempt_horizon: Duration,
-                      params: &kaspa_consensus_core::config::params::Params) -> Self {
+    pub fn for_params(
+        consensus_manager: Arc<ConsensusManager>,
+        dir: PathBuf,
+        attempt_horizon: Duration,
+        params: &kaspa_consensus_core::config::params::Params,
+    ) -> Self {
         let mut janitor = Self::new(consensus_manager, dir, attempt_horizon, params.palw_rcore_plus_fence());
         janitor.free_prompt_horizon = crate::palw_producer::free_prompt_horizon(params);
         janitor
@@ -991,15 +1030,14 @@ impl PalwRetentionJanitor {
             }
         };
         let (removed, allocated, budget_shortfall, free_prompts) = self.pass_with(free, reserve);
-        if removed == 0 { return (removed, allocated, budget_shortfall); }
+        if removed == 0 {
+            return (removed, allocated, budget_shortfall);
+        }
         let free_after = self.report_reclaim(removed, allocated, free_prompts, volume_before.map(|(free, _)| free));
         // Shared extents or concurrent writers can absorb most of an unlink.
         // The physical floor is met only by observed free space on this volume.
-        let short = if budget.is_none() {
-            free_after.map_or(reserve, |after| reserve.saturating_sub(after))
-        } else {
-            budget_shortfall
-        };
+        let short =
+            if budget.is_none() { free_after.map_or(reserve, |after| reserve.saturating_sub(after)) } else { budget_shortfall };
         (removed, allocated, short)
     }
 
@@ -1012,7 +1050,9 @@ impl PalwRetentionJanitor {
         // `free = need, reserve = 2·need` asks the space rule for exactly `need` bytes (0: time rule only).
         let before = volume_space_v1(&self.dir).map(|(free, _)| free);
         let (removed, bytes, short, free_prompts) = self.pass_with(need, need.saturating_mul(2));
-        if removed > 0 { self.report_reclaim(removed, bytes, free_prompts, before); }
+        if removed > 0 {
+            self.report_reclaim(removed, bytes, free_prompts, before);
+        }
         if short > 0 {
             warn!(
                 "[{PALW_RETENTION}] the storage budget asked for {need} bytes; {short} bytes of requested allocation remain after pruning eligible files"
@@ -1025,9 +1065,13 @@ impl PalwRetentionJanitor {
         let after = volume_space_v1(&self.dir).map(|(free, _)| free);
         if let (Some(before), Some(after)) = (before, after) {
             let daa = self.consensus_manager.consensus().unguarded_session().get_virtual_daa_score();
-            info!("[{PALW_RETENTION}] GC removed_groups={removed} unlinked_allocated_bytes={allocated} volume_free_before={before} volume_free_after={after} virtual_daa={daa} free_prompt_removed={free_prompts}");
+            info!(
+                "[{PALW_RETENTION}] GC removed_groups={removed} unlinked_allocated_bytes={allocated} volume_free_before={before} volume_free_after={after} virtual_daa={daa} free_prompt_removed={free_prompts}"
+            );
         } else {
-            warn!("[{PALW_RETENTION}] GC removed_groups={removed} unlinked_allocated_bytes={allocated} volume measurement unavailable");
+            warn!(
+                "[{PALW_RETENTION}] GC removed_groups={removed} unlinked_allocated_bytes={allocated} volume measurement unavailable"
+            );
         }
         after
     }
@@ -1084,24 +1128,38 @@ impl PalwRetentionJanitor {
             GcCheck::Oracle(session.with_consensus_api_v1(|consensus| consensus.palw_material_gc_observed_v1(row.claim, false)))
         };
         let (doomed, _) = plan_retention_for_horizons(
-            &claims, chain, owed, self.attempt_horizon, self.free_prompt_horizon, free, reserve, &mut inventory,
+            &claims,
+            chain,
+            owed,
+            self.attempt_horizon,
+            self.free_prompt_horizon,
+            free,
+            reserve,
+            &mut inventory,
         );
         for row in &claims {
             if row.age.is_none() {
                 inventory.pending(row);
             }
         }
-        let (removed, bytes) = prune_with_inventory(&claims, doomed, |row| {
-            if free < reserve && attempt_pressure_grace_v1(row, std::time::SystemTime::now(), self.attempt_horizon) {
-                return GcCheck::PressureGrace;
-            }
-            // Planning can race a new income hold or DA obligation. The
-            // resident oracle checks both rules at the current branch and DAA.
-            GcCheck::Oracle(self.consensus_manager
-                .consensus()
-                .unguarded_session()
-                .with_consensus_api_v1(|consensus| consensus.palw_material_gc_observed_v1(row.claim, true)))
-        }, &mut inventory);
+        let (removed, bytes) = prune_with_inventory(
+            &claims,
+            doomed,
+            |row| {
+                if free < reserve && attempt_pressure_grace_v1(row, std::time::SystemTime::now(), self.attempt_horizon) {
+                    return GcCheck::PressureGrace;
+                }
+                // Planning can race a new income hold or DA obligation. The
+                // resident oracle checks both rules at the current branch and DAA.
+                GcCheck::Oracle(
+                    self.consensus_manager
+                        .consensus()
+                        .unguarded_session()
+                        .with_consensus_api_v1(|consensus| consensus.palw_material_gc_observed_v1(row.claim, true)),
+                )
+            },
+            &mut inventory,
+        );
         // Formatting and logging happen only after the publication locks are released.
         for (index, trace) in &inventory.tracked {
             log::debug!(target: GC_LOG, "[{PALW_RETENTION}] {}", trace.line(&claims[*index], now_daa));
@@ -1112,8 +1170,10 @@ impl PalwRetentionJanitor {
             }
         }
         if self.free_prompt_horizon != crate::palw_producer::PALW_RETENTION_HORIZON {
-            info!("[{PALW_RETENTION}] GC inventory virtual_daa={now_daa} pending_groups={} pending_bytes={} free_prompt_removed={}",
-                  inventory.pending_groups, inventory.pending_bytes, inventory.free_prompt_removed);
+            info!(
+                "[{PALW_RETENTION}] GC inventory virtual_daa={now_daa} pending_groups={} pending_bytes={} free_prompt_removed={}",
+                inventory.pending_groups, inventory.pending_bytes, inventory.free_prompt_removed
+            );
         }
         (removed + removed_abandoned, bytes, reserve.saturating_sub(free.saturating_add(bytes)), inventory.free_prompt_removed)
     }
@@ -1239,7 +1299,10 @@ mod tests {
         let newly_owed = |row: &RetainedClaimV1| Ok(row.claim == claims[0].claim);
         let allocated = claims.each_ref().map(|claim| kaspa_utils::storage_budget::disk_usage(&claim.files[0].path));
         let mut inventory = ReclaimInventory::default();
-        assert_eq!(prune_with_inventory(&claims, doomed, |row| GcCheck::unattributed(newly_owed(row)), &mut inventory), (2, allocated[1] + allocated[2]));
+        assert_eq!(
+            prune_with_inventory(&claims, doomed, |row| GcCheck::unattributed(newly_owed(row)), &mut inventory),
+            (2, allocated[1] + allocated[2])
+        );
         assert_eq!((inventory.pending_groups, inventory.pending_bytes, inventory.free_prompt_removed), (0, 0, 1));
         assert!(claims[0].files[0].path.is_file());
         assert_eq!(prune_retained_claims_v1(&claims, vec![0], unowed), (1, allocated[0]));
@@ -1266,23 +1329,35 @@ mod tests {
         let mut inventory = ReclaimInventory { samples: Some(Vec::new()), ..Default::default() };
         let reads = Cell::new(0);
         let (doomed, short) = plan_retention_for_horizons(
-            &rows, |_| None, |row| {
+            &rows,
+            |_| None,
+            |row| {
                 reads.set(reads.get() + 1);
                 if row.claim == rows[4].claim { GcCheck::PressureGrace } else { GcCheck::unattributed(Ok(false)) }
-            }, MIN * 60, MIN * 60, 0, 30, &mut inventory,
+            },
+            MIN * 60,
+            MIN * 60,
+            0,
+            30,
+            &mut inventory,
         );
         assert_eq!((doomed.as_slice(), short, reads.get()), (&[0, 1, 2][..], 0, 5));
         let checks = Cell::new(0);
-        let (removed, _) = prune_with_inventory(&rows, doomed, |row| {
-            checks.set(checks.get() + 1);
-            if row.claim == rows[0].claim {
-                GcCheck::unattributed(Ok(true))
-            } else if row.claim == rows[1].claim {
-                GcCheck::unattributed(Err("private-error".into()))
-            } else {
-                GcCheck::unattributed(Ok(false))
-            }
-        }, &mut inventory);
+        let (removed, _) = prune_with_inventory(
+            &rows,
+            doomed,
+            |row| {
+                checks.set(checks.get() + 1);
+                if row.claim == rows[0].claim {
+                    GcCheck::unattributed(Ok(true))
+                } else if row.claim == rows[1].claim {
+                    GcCheck::unattributed(Err("private-error".into()))
+                } else {
+                    GcCheck::unattributed(Ok(false))
+                }
+            },
+            &mut inventory,
+        );
         assert_eq!((removed, checks.get(), inventory.pending_groups), (1, 3, 1));
         assert!(rows.iter().enumerate().all(|(i, row)| row.files[0].path.exists() == (i != 2)));
         let samples = inventory.samples.unwrap();
@@ -1293,7 +1368,10 @@ mod tests {
             ("pressure_clear", "oracle_clear", "unlinked"),
             ("pressure_not_needed", "not_run", "kept"),
             ("pressure_grace", "not_run", "kept"),
-        ].into_iter().enumerate() {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let sample = samples.iter().find(|sample| sample.index == index).unwrap();
             assert_eq!(sample.decision, expected);
             let line = sample.line(&rows, 17);
@@ -1323,17 +1401,28 @@ mod tests {
         let before = Hash64::from_u64_word(21);
         let after = Hash64::from_u64_word(22);
         let (doomed, short) = plan_retention_for_horizons(
-            &rows, |_| None, |_| GcCheck::Oracle(Ok((false, Some((before, 30714)), "clear"))),
-            MIN, MIN, 0, 30, &mut inventory,
+            &rows,
+            |_| None,
+            |_| GcCheck::Oracle(Ok((false, Some((before, 30714)), "clear"))),
+            MIN,
+            MIN,
+            0,
+            30,
+            &mut inventory,
         );
         assert_eq!((doomed.len(), short), (3, 0));
-        let (removed, bytes) = prune_with_inventory(&rows, doomed, |row| {
-            if row.kind == RetainedKindV1::Foreign {
-                GcCheck::Oracle(Err("private oracle error".into()))
-            } else {
-                GcCheck::Oracle(Ok((true, Some((after, 30714)), "reversible")))
-            }
-        }, &mut inventory);
+        let (removed, bytes) = prune_with_inventory(
+            &rows,
+            doomed,
+            |row| {
+                if row.kind == RetainedKindV1::Foreign {
+                    GcCheck::Oracle(Err("private oracle error".into()))
+                } else {
+                    GcCheck::Oracle(Ok((true, Some((after, 30714)), "reversible")))
+                }
+            },
+            &mut inventory,
+        );
         assert_eq!((removed, bytes, inventory.pending_groups), (0, 0, 1));
         let own = inventory.tracked[&0].line(&rows[0], 30713);
         let foreign = inventory.tracked[&1].line(&rows[1], 30713);
@@ -1348,8 +1437,14 @@ mod tests {
         let rows: Vec<_> = (0..1000).map(|n| claim(n, RetainedKindV1::Foreign, 7, 80)).collect();
         let mut inventory = ReclaimInventory { samples: Some(Vec::new()), ..Default::default() };
         let (doomed, short) = plan_retention_for_horizons(
-            &rows, |_| panic!("no chain read after unavailable oracle"), |_| GcCheck::unattributed(Err("unavailable".into())),
-            MIN, MIN, 0, 500, &mut inventory,
+            &rows,
+            |_| panic!("no chain read after unavailable oracle"),
+            |_| GcCheck::unattributed(Err("unavailable".into())),
+            MIN,
+            MIN,
+            0,
+            500,
+            &mut inventory,
         );
         assert!(doomed.is_empty());
         assert_eq!((short, inventory.pending_groups, inventory.pending_bytes), (500, 1000, 7000));
@@ -1558,7 +1653,11 @@ mod tests {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn identical_owned_and_foreign_captures_use_independent_clone_clocks() {
-        use std::{fs::{self, File}, os::unix::fs::MetadataExt, time::SystemTime};
+        use std::{
+            fs::{self, File},
+            os::unix::fs::MetadataExt,
+            time::SystemTime,
+        };
         let dir = tempfile::tempdir().unwrap();
         let foreign = dir.path().join("foreign");
         fs::create_dir(&foreign).unwrap();
@@ -1584,8 +1683,10 @@ mod tests {
         }
         assert!(publish_retained_file(&other, &bytes, RetainedPublication::KeepExisting).unwrap());
         assert!(!publish_retained_file(&other, &bytes, RetainedPublication::KeepExisting).unwrap());
-        assert_eq!(publish_retained_file(&other, &[4; 48 * 1024], RetainedPublication::KeepExisting).unwrap_err().kind(),
-                   std::io::ErrorKind::InvalidData);
+        assert_eq!(
+            publish_retained_file(&other, &[4; 48 * 1024], RetainedPublication::KeepExisting).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidData
+        );
         assert!(fs::metadata(&other).unwrap().modified().unwrap() > fs::metadata(&own).unwrap().modified().unwrap());
         fs::remove_file(&own).unwrap();
         assert_eq!(fs::read(&other).unwrap(), bytes);

@@ -50,9 +50,8 @@ pub(crate) fn read(api: &dyn ConsensusApi, params: &Params, key: &str, joint: bo
         Err(_) => None,
     };
     // Paid failure must remain observable without disabling the ROLE guard.
-    let next_role = projection.next_role_clock(api)?.map(|(blue, daa, status)| {
-        json!({"blue":blue,"daa":daa,"status":format!("{status:?}")})
-    });
+    let next_role =
+        projection.next_role_clock(api)?.map(|(blue, daa, status)| json!({"blue":blue,"daa":daa,"status":format!("{status:?}")}));
     let candidate = if joint {
         let (blue, clock) = api.palw_tb1_candidate_clock(tip)?;
         let observed = projection.joint_for_signing(api, params, blue, clock)?;

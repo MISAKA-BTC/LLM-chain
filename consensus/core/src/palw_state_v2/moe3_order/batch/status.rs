@@ -13,8 +13,8 @@ impl PalwChainStateV2 {
                 .map_err(|_| DeltaMismatch("bad auction clock"))?;
         value["burnOnly"] = json!(burn_only_book(route));
         if profile.listing.is_some() {
-            value["period"]=Value::Null;
-            value["contract"]=json!("listing-clob-v1");
+            value["period"] = Value::Null;
+            value["contract"] = json!("listing-clob-v1");
         }
         let migration = mdc::history::migration(Hash64::from_bytes(route.header.policy.network_domain), profile)?;
         value["reservedBudget"] = json!(profile.budget_with_history(open_count(self) as u64, migration));
@@ -36,7 +36,10 @@ impl PalwChainStateV2 {
     /// Read the requested rows against one clock and one replay of the MDC ledger.
     /// The caller must still verify that every order belongs to the same clearing.
     pub fn auction_orders(&self, ids: &[Hash64]) -> Result<Value, PalwStateV2Error> {
-        let raw = self.kernel_route.as_ref().and_then(|r| r.aux.get(&(TABLE, CLOCK.to_vec())))
+        let raw = self
+            .kernel_route
+            .as_ref()
+            .and_then(|r| r.aux.get(&(TABLE, CLOCK.to_vec())))
             .ok_or(DeltaMismatch("missing auction clock"))?;
         let (_, _, p): Clock = borsh::from_slice(raw).map_err(|_| DeltaMismatch("bad auction clock"))?;
         if ids.is_empty() || ids.len() > p.max_orders as usize || ids.iter().collect::<BTreeSet<_>>().len() != ids.len() {
@@ -55,7 +58,9 @@ impl PalwChainStateV2 {
 
     fn auction_order_row(&self, id: Hash64) -> Result<Value, PalwStateV2Error> {
         let route = self.kernel_route.as_ref().ok_or(DeltaMismatch("missing auction state"))?;
-        if let Some(result)=venue::order_view(route,id)? {return Ok(result);}
+        if let Some(result) = venue::order_view(route, id)? {
+            return Ok(result);
+        }
         let row = |prefix: &[u8]| route.aux.get(&(TABLE, index(prefix, id)));
         let corrupt = || DeltaMismatch("inconsistent auction result");
         Ok(match (row(OPEN), row(CANCEL), row(FILL)) {
@@ -64,9 +69,13 @@ impl PalwChainStateV2 {
                 let ((model, owner, period, buy), (tick, lots, max_fee, expires), (deadline, registered)) = decode(raw)?;
                 // Report the actual origin even when the book no longer pays a creator.
                 let registered = if burn_only_book(route) {
-                    if registered { return Err(corrupt()); }
+                    if registered {
+                        return Err(corrupt());
+                    }
                     self.class(&model).ok_or_else(corrupt)?.registrant_bond.is_some()
-                } else { registered };
+                } else {
+                    registered
+                };
                 let (cash, atoms) = reservations::balances(self, model, owner)?;
                 json!({"ownerReservedSompi":cash.to_string(),"ownerReservedModelAtoms":atoms.to_string(),"status":"open","model":model,"owner":owner,"period":period,"buy":buy,"tick":tick,
                     "lots":lots,"maxFeeSompi":max_fee,"expiresMs":expires,"deadlineDaa":deadline,"registered":registered})

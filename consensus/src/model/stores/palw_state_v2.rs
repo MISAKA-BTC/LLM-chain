@@ -46,9 +46,7 @@ use bincode::Options;
 use kaspa_consensus_core::BlockHash;
 use kaspa_consensus_core::Hash64;
 use kaspa_consensus_core::config::params::ForkActivation;
-use kaspa_consensus_core::palw_native_resource_v1::{
-    NativeChainStateV1, NativeStateCarriageV1,
-};
+use kaspa_consensus_core::palw_native_resource_v1::{NativeChainStateV1, NativeStateCarriageV1};
 use kaspa_consensus_core::palw_state_v2::{PalwChainStateV2, PalwStateCarriageV2, PalwStateDeltaV2, PalwStateParamsV2};
 use kaspa_database::prelude::CachePolicy;
 use kaspa_database::prelude::DB;
@@ -63,9 +61,9 @@ use serde::{Deserialize, Serialize};
 pub mod assignment_journal;
 pub(crate) mod funding_relay;
 mod moe3_reservation;
+pub mod positive_journal;
 #[cfg(feature = "private-integration-config")]
 pub mod recovery_votes;
-pub mod positive_journal;
 
 /// The layout the rows were written under. Bump on ANY change to the wrapped Borsh types or to
 /// the record shapes below, so old rows are discarded for rebuilding instead of read as absent.
@@ -1872,7 +1870,11 @@ mod tests {
         for point in [Some(c.block), None] {
             assert!(store.collect_court_pins(&p, point, &mut warm).unwrap());
         }
-        println!("Court pin pair cold_us={cold_us} resident_us={} reused_bytes={}", started.elapsed().as_micros(), tip_len + snapshot_len);
+        println!(
+            "Court pin pair cold_us={cold_us} resident_us={} reused_bytes={}",
+            started.elapsed().as_micros(),
+            tip_len + snapshot_len
+        );
         assert_eq!(warm, pins);
         assert!(store.collect_court_pins(&p, Some(Hash64::from_u64_word(0xBAD)), &mut warm).is_err());
         let snapshot_key: Vec<u8> = DatabaseStorePrefixes::PalwPruningPointState.into();

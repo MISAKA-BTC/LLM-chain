@@ -63,9 +63,10 @@ async fn receive_pruning_trusted_data(route: &mut IncomingRoute) -> Result<kaspa
 
 /// A missing header in the local import context cannot select a fence or a time baseline.
 async fn import_context_header(consensus: &ConsensusProxy, hash: BlockHash) -> Result<Arc<Header>, ProtocolError> {
-    consensus.async_get_header(hash).await.map_err(|error| {
-        PruningImportError::PruningPointImportContextUnavailable(hash, format!("IBD chain header: {error}")).into()
-    })
+    consensus
+        .async_get_header(hash)
+        .await
+        .map_err(|error| PruningImportError::PruningPointImportContextUnavailable(hash, format!("IBD chain header: {error}")).into())
 }
 
 /// How often a waiting proof fetch re-checks that its lease is still its own.
@@ -254,15 +255,17 @@ impl IbdFlow {
                 let pinned_session = &session;
                 let policy = &ctx.config.params;
                 let flow = &mut *self;
-                ctx.qf1_cold_material.refill(&session, |tip| async move {
-                    // Use the selected tip of the same stable import view as the material inventory.
-                    let daa = pinned_session.async_get_header(tip).await?.daa_score;
-                    if policy.palw_tb1_panel_policy_at(daa).is_none() {
-                        return Ok(false);
-                    }
-                    flow.sync_qf1_original_material(pinned_session, tip).await?;
-                    Ok(true)
-                }).await?;
+                ctx.qf1_cold_material
+                    .refill(&session, |tip| async move {
+                        // Use the selected tip of the same stable import view as the material inventory.
+                        let daa = pinned_session.async_get_header(tip).await?.daa_score;
+                        if policy.palw_tb1_panel_policy_at(daa).is_none() {
+                            return Ok(false);
+                        }
+                        flow.sync_qf1_original_material(pinned_session, tip).await?;
+                        Ok(true)
+                    })
+                    .await?;
             }
             // Two things can wake this flow. Its peer offering a chain to sync from, or a
             // nomination to go check what some peer is claiming. Only one IBD runs at a time, but
@@ -441,13 +444,19 @@ impl IbdFlow {
                             continue;
                         }
                         self.prepared_utxo_import_v1 = None;
-                        if matches!(e, ProtocolError::UnexpectedMessage(..) | ProtocolError::IbdChainLocatorTimeout(_) | ProtocolError::Timeout(_)) {
+                        if matches!(
+                            e,
+                            ProtocolError::UnexpectedMessage(..)
+                                | ProtocolError::IbdChainLocatorTimeout(_)
+                                | ProtocolError::Timeout(_)
+                        ) {
                             // Close this connection before retrying on a clean route.
                             // An incomplete adopted import must stay held and retryable.
                             self.ctx.finish_ibd_after_local_resource_failure();
                             return Err(e);
                         }
-                        let sidecar_shortfall = matches!(e, ProtocolError::PruningSidecarUnavailable(..) | ProtocolError::Qf1OriginalUnavailable(_));
+                        let sidecar_shortfall =
+                            matches!(e, ProtocolError::PruningSidecarUnavailable(..) | ProtocolError::Qf1OriginalUnavailable(_));
                         if self.ctx.finish_ibd_after_failure_kind(sidecar_shortfall) {
                             warn!(
                                 "IBD with {} failed AFTER the active consensus had already been replaced. This node is now on a \
@@ -1926,23 +1935,34 @@ impl IbdFlow {
         highest_known_syncer_chain_hash: Option<BlockHash>,
         syncer_pruning_point: BlockHash,
     ) -> Result<IbdType, ProtocolError> {
-        if let Some(profile)=self.ctx.config.params.isolated_gc2_profile() {
-            let local_daa=consensus.async_get_sink_daa_score_timestamp().await.daa_score;
+        if let Some(profile) = self.ctx.config.params.isolated_gc2_profile() {
+            let local_daa = consensus.async_get_sink_daa_score_timestamp().await.daa_score;
             if profile.active_at(relay_header.daa_score) || profile.active_at(local_daa) {
                 // No post-activation pruned checkpoint is adopted by this profile.
                 // A locator only starts ordinary header/body downloads; every block
                 // and its SecurityParent/credit history still passes native execution.
-                let checkpoint=profile.manifest().bootstrap.block;
-                let stable=consensus.async_is_pruning_utxoset_stable().await;
-                let anticone=consensus.async_is_pruning_point_anticone_fully_synced().await;
+                let checkpoint = profile.manifest().bootstrap.block;
+                let stable = consensus.async_is_pruning_utxoset_stable().await;
+                let anticone = consensus.async_is_pruning_point_anticone_fully_synced().await;
                 if !stable || !anticone {
-                    return Err(PruningImportError::PruningPointImportContextUnavailable(checkpoint,
-                        "GC2 archival replay needs a complete local starting state".into()).into());
+                    return Err(PruningImportError::PruningPointImportContextUnavailable(
+                        checkpoint,
+                        "GC2 archival replay needs a complete local starting state".into(),
+                    )
+                    .into());
                 }
-                let locator=if let Some(shared)=highest_known_syncer_chain_hash {shared}
-                    else if consensus.async_get_block_status(checkpoint).await.is_some_and(|s|s.has_block_body()) {checkpoint}
-                    else {profile.manifest().genesis};
-                return Ok(IbdType::Sync{highest_known_syncer_chain_hash:locator,is_utxo_stable:stable,is_pp_anticone_synced:anticone});
+                let locator = if let Some(shared) = highest_known_syncer_chain_hash {
+                    shared
+                } else if consensus.async_get_block_status(checkpoint).await.is_some_and(|s| s.has_block_body()) {
+                    checkpoint
+                } else {
+                    profile.manifest().genesis
+                };
+                return Ok(IbdType::Sync {
+                    highest_known_syncer_chain_hash: locator,
+                    is_utxo_stable: stable,
+                    is_pp_anticone_synced: anticone,
+                });
             }
         }
         if let Some(highest_known_syncer_chain_hash) = highest_known_syncer_chain_hash {
@@ -2410,14 +2430,22 @@ impl IbdFlow {
         let receive_started = Instant::now();
         let history_checks_ms = receive_started.duration_since(history_received).as_millis();
         let received = receive_pruning_trusted_data(&mut self.incoming_route).await;
-        info!("IBD trusted data peer={} point={proof_pruning_point} stage=receiver_dequeue elapsed_ms={} history_checks_ms={history_checks_ms} ok={}",
-            self.router, receive_started.elapsed().as_millis(), received.is_ok());
+        info!(
+            "IBD trusted data peer={} point={proof_pruning_point} stage=receiver_dequeue elapsed_ms={} history_checks_ms={history_checks_ms} ok={}",
+            self.router,
+            receive_started.elapsed().as_millis(),
+            received.is_ok()
+        );
         let msg = received?;
         info!("IBD received pruning trusted data");
         let decode_started = Instant::now();
         let decoded = TrustedDataPackage::try_from(Versioned(self.header_format, msg));
-        info!("IBD trusted data peer={} point={proof_pruning_point} stage=receiver_convert elapsed_ms={} ok={}",
-            self.router, decode_started.elapsed().as_millis(), decoded.is_ok());
+        info!(
+            "IBD trusted data peer={} point={proof_pruning_point} stage=receiver_convert elapsed_ms={} ok={}",
+            self.router,
+            decode_started.elapsed().as_millis(),
+            decoded.is_ok()
+        );
         let pkg = decoded?;
         debug!("received trusted data with {} daa entries and {} ghostdag entries", pkg.daa_window.len(), pkg.ghostdag_window.len());
 
@@ -2441,8 +2469,12 @@ impl IbdFlow {
         // and their daa windows headers
         let validation_started = Instant::now();
         let validated = pkg.build_trusted_subdag(entries);
-        info!("IBD trusted data peer={} point={proof_pruning_point} stage=receiver_subdag elapsed_ms={} ok={}",
-            self.router, validation_started.elapsed().as_millis(), validated.is_ok());
+        info!(
+            "IBD trusted data peer={} point={proof_pruning_point} stage=receiver_subdag elapsed_ms={} ok={}",
+            self.router,
+            validation_started.elapsed().as_millis(),
+            validated.is_ok()
+        );
         let trusted_set = validated?;
 
         let apply_started = Instant::now();
@@ -2489,8 +2521,12 @@ impl IbdFlow {
                 })
                 .await
         };
-        info!("IBD trusted data peer={} point={proof_pruning_point} stage=receiver_apply_import elapsed_ms={} ok={}",
-            self.router, apply_started.elapsed().as_millis(), applied.is_ok());
+        info!(
+            "IBD trusted data peer={} point={proof_pruning_point} stage=receiver_apply_import elapsed_ms={} ok={}",
+            self.router,
+            apply_started.elapsed().as_millis(),
+            applied.is_ok()
+        );
         let trusted_set = applied?;
 
         // The proof is applied, so staging has level-0 GHOSTDAG data: every checkpoint the proof covers
@@ -2922,13 +2958,18 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
         let first = multiset.clone();
         match consensus.clone().spawn_blocking(move |c| c.import_pruning_point_utxo_set_for_session(import_session, first)).await {
             Ok(()) => {}
-            Err(kaspa_consensus_core::errors::pruning::PruningImportError::MissingPqPruningParent(point, parent)) if point == pruning_point => {
+            Err(kaspa_consensus_core::errors::pruning::PruningImportError::MissingPqPruningParent(point, parent))
+                if point == pruning_point =>
+            {
                 let body = self.request_pq_pruning_parent(consensus, parent).await?;
                 let lease = self.native_palw_receive_lease_v1.take();
-                consensus.clone().spawn_blocking(move |c| {
-                    let _lease = lease;
-                    c.import_pruning_utxos_with_pq_parent(import_session, multiset, body)
-                }).await?;
+                consensus
+                    .clone()
+                    .spawn_blocking(move |c| {
+                        let _lease = lease;
+                        c.import_pruning_utxos_with_pq_parent(import_session, multiset, body)
+                    })
+                    .await?;
             }
             Err(other) => return Err(other.into()),
         }
@@ -3243,13 +3284,19 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
     async fn sync_qf1_original_material(&mut self, consensus: &ConsensusProxy, tip: BlockHash) -> Result<(), ProtocolError> {
         let mut after = None;
         loop {
-            let (missing, next) = consensus.clone().spawn_blocking(move |c| c.palw_qf1_missing_original_page(tip, after)).await
+            let (missing, next) = consensus
+                .clone()
+                .spawn_blocking(move |c| c.palw_qf1_missing_original_page(tip, after))
+                .await
                 .map_err(|error| ProtocolError::LocalNativeResourceUnavailable(format!("QF1 Original inventory: {error}")))?;
             // Each retained Claim may need both its Original and its EXEC close.
             for chunk in missing.chunks(IBD_BATCH_SIZE) {
-                self.router.enqueue(make_message!(Payload::RequestIbdBlocks, RequestIbdBlocksMessage {
-                    hashes: chunk.iter().map(|(_, hash)| hash.into()).collect()
-                })).await?;
+                self.router
+                    .enqueue(make_message!(
+                        Payload::RequestIbdBlocks,
+                        RequestIbdBlocksMessage { hashes: chunk.iter().map(|(_, hash)| hash.into()).collect() }
+                    ))
+                    .await?;
                 for &(claim, expected) in chunk {
                     let msg = dequeue_with_timeout!(self.incoming_route, Payload::IbdBlock)?;
                     let block: Block = Versioned(self.header_format, msg).try_into()?;
@@ -3257,14 +3304,17 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
                         return Err(ProtocolError::Other("incorrect QF1 Original body"));
                     }
                     crate::evm_payload_delivery::check_delivered_evm_payload(&block)?;
-                    consensus.clone().spawn_blocking(move |c| c.palw_qf1_import_original(tip, claim, block)).await
-                        .map_err(|error| match error.kind() {
+                    consensus.clone().spawn_blocking(move |c| c.palw_qf1_import_original(tip, claim, block)).await.map_err(
+                        |error| match error.kind() {
                             std::io::ErrorKind::InvalidData => ProtocolError::OtherOwned(format!("invalid QF1 Original: {error}")),
                             _ => ProtocolError::LocalNativeResourceUnavailable(format!("QF1 Original import: {error}")),
-                        })?;
+                        },
+                    )?;
                 }
             }
-            if next.is_none() { return Ok(()); }
+            if next.is_none() {
+                return Ok(());
+            }
             after = next;
         }
     }
@@ -3485,7 +3535,10 @@ mod switch_budget_tests {
     #[tokio::test]
     async fn trusted_data_receive_consumes_only_its_frame_and_preserves_order_errors() {
         use super::{IncomingRoute, Payload, ProtocolError, receive_pruning_trusted_data};
-        use kaspa_p2p_lib::{make_message, pb::{DoneBlocksWithTrustedDataMessage, TrustedDataMessage}};
+        use kaspa_p2p_lib::{
+            make_message,
+            pb::{DoneBlocksWithTrustedDataMessage, TrustedDataMessage},
+        };
 
         let (tx, rx) = tokio::sync::mpsc::channel(2);
         let mut route = IncomingRoute::new(rx);

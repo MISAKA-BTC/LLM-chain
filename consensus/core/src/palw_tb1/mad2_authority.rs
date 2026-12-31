@@ -117,7 +117,6 @@ pub(super) fn decode_terms(terms: &[u8], network: [u8; 64]) -> Option<([u8; 64],
     Some((roster_marker(network, u64::from_be_bytes(*epoch), f, rows), Hash64::from_bytes(*policy), u64::from_be_bytes(*version)))
 }
 
-
 /// Bond owners authorize the exact dedicated ballot key, slot, term and exposure.
 /// The assignment itself is selected by the genesis plan.
 #[derive(Clone)]
@@ -135,24 +134,42 @@ pub const BOND_CONSENT_DOMAIN: &[u8] = b"MISAKA/model-service-bond/consent/v1";
 
 /// Digest signed by the native bond owner before submitting MAD2BD01.
 pub fn bond_consent_message(
-    profile: super::mad2_profile::ModelGovernanceProfile, network: [u8; 64], marker: [u8; 64],
-    slot: u64, bond: &crate::palw_state_v2::PalwBondKeyV2,
-    ballot_key: &[u8], stop_key: &[u8], resume_key: &[u8],
+    profile: super::mad2_profile::ModelGovernanceProfile,
+    network: [u8; 64],
+    marker: [u8; 64],
+    slot: u64,
+    bond: &crate::palw_state_v2::PalwBondKeyV2,
+    ballot_key: &[u8],
+    stop_key: &[u8],
+    resume_key: &[u8],
 ) -> Option<[u8; 64]> {
-    if [ballot_key, stop_key, resume_key].iter().any(|key| key.len() != KEY_BYTES) { return None; }
-    Some(Sha3_512::new().chain_update(BOND_CONSENT_DOMAIN).chain_update(network)
-            .chain_update(profile.admission_plan.as_bytes()).chain_update(marker)
-            .chain_update(slot.to_be_bytes()).chain_update(ballot_key).chain_update(stop_key).chain_update(resume_key)
-            .chain_update(borsh::to_vec(bond).ok()?).chain_update(profile.service_bond_sompi.to_be_bytes())
-            .chain_update(profile.service_until_exclusive.to_be_bytes()).chain_update(profile.evidence_window_daa.to_be_bytes())
-            .finalize().into())
+    if [ballot_key, stop_key, resume_key].iter().any(|key| key.len() != KEY_BYTES) {
+        return None;
+    }
+    Some(
+        Sha3_512::new()
+            .chain_update(BOND_CONSENT_DOMAIN)
+            .chain_update(network)
+            .chain_update(profile.admission_plan.as_bytes())
+            .chain_update(marker)
+            .chain_update(slot.to_be_bytes())
+            .chain_update(ballot_key)
+            .chain_update(stop_key)
+            .chain_update(resume_key)
+            .chain_update(borsh::to_vec(bond).ok()?)
+            .chain_update(profile.service_bond_sompi.to_be_bytes())
+            .chain_update(profile.service_until_exclusive.to_be_bytes())
+            .chain_update(profile.evidence_window_daa.to_be_bytes())
+            .finalize()
+            .into(),
+    )
 }
 
 /// Outpoints that must be read from the candidate's funding view. Framing only;
 /// funded_roster separately authenticates the slot, owner signatures and ordered role keys.
 pub fn consent_outpoints(payload: &[u8]) -> Option<Vec<crate::tx::TransactionOutpoint>> {
-    use borsh::BorshDeserialize;
     use crate::palw_state_v2::PalwBondKeyV2;
+    use borsh::BorshDeserialize;
     use libcrux_ml_dsa::ml_dsa_87::MLDSA87Signature;
     let mut bytes = payload.strip_prefix(BOND_CONSENT_TAG)?;
     let mut bonds = Vec::new();
@@ -164,29 +181,45 @@ pub fn consent_outpoints(payload: &[u8]) -> Option<Vec<crate::tx::TransactionOut
 }
 
 pub fn funded_roster(
-    txs: &[Transaction], profile: super::mad2_profile::ModelGovernanceProfile, network: [u8; 64],
-    authority: AdmissionAuthorityReceipt, state: &crate::palw_state_v2::PalwChainStateV2, daa: u64,
+    txs: &[Transaction],
+    profile: super::mad2_profile::ModelGovernanceProfile,
+    network: [u8; 64],
+    authority: AdmissionAuthorityReceipt,
+    state: &crate::palw_state_v2::PalwChainStateV2,
+    daa: u64,
     unspent: impl FnMut(&crate::tx::TransactionOutpoint) -> Option<u64>,
 ) -> Option<FundedRoster> {
     use borsh::BorshDeserialize;
-    if authority.policy != profile.policy_id || daa >= profile.service_until_exclusive { return None; }
+    if authority.policy != profile.policy_id || daa >= profile.service_until_exclusive {
+        return None;
+    }
     let terms = super::mad2_admission::carrier(txs, TAG)?;
     let mut input = terms;
     let plan = Tb1BootstrapPlan::deserialize(&mut input).ok()?;
-    if plan.id() != profile.admission_plan || assignment_digest(input) != plan.isolation
-        || decode_terms(input, network)? != (authority.marker, authority.policy, authority.version) { return None; }
+    if plan.id() != profile.admission_plan
+        || assignment_digest(input) != plan.isolation
+        || decode_terms(input, network)? != (authority.marker, authority.policy, authority.version)
+    {
+        return None;
+    }
     fund_terms(input, txs, profile, network, authority, state, unspent)
 }
 
 pub(super) fn fund_terms(
-    input: &[u8], txs: &[Transaction], profile: super::mad2_profile::ModelGovernanceProfile, network: [u8; 64],
-    authority: AdmissionAuthorityReceipt, state: &crate::palw_state_v2::PalwChainStateV2,
+    input: &[u8],
+    txs: &[Transaction],
+    profile: super::mad2_profile::ModelGovernanceProfile,
+    network: [u8; 64],
+    authority: AdmissionAuthorityReceipt,
+    state: &crate::palw_state_v2::PalwChainStateV2,
     mut unspent: impl FnMut(&crate::tx::TransactionOutpoint) -> Option<u64>,
 ) -> Option<FundedRoster> {
-    use borsh::BorshDeserialize;
     use crate::palw_state_v2::PalwBondKeyV2;
+    use borsh::BorshDeserialize;
     use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87Signature};
-    if decode_terms(input, network)? != (authority.marker, authority.policy, authority.version) { return None; }
+    if decode_terms(input, network)? != (authority.marker, authority.policy, authority.version) {
+        return None;
+    }
     let mut consent = super::mad2_admission::carrier(txs, BOND_CONSENT_TAG)?;
     let keys = input.get(64 + 8 + 8 + 4..)?.chunks_exact(KEY_BYTES);
     let count = keys.len();
@@ -200,16 +233,21 @@ pub(super) fn fund_terms(
         let (stop_key, tail) = consent.split_at_checked(KEY_BYTES)?;
         let (resume_key, tail) = tail.split_at_checked(KEY_BYTES)?;
         consent = tail;
-        if !role_keys.insert(stop_key) || !role_keys.insert(resume_key) { return None; }
+        if !role_keys.insert(stop_key) || !role_keys.insert(resume_key) {
+            return None;
+        }
         safety.push(stop_key);
         resumes.push(resume_key);
         let backing = state.bond(&bond)?;
         if txs.iter().flat_map(|tx| &tx.inputs).any(|input| input.previous_outpoint == bond.0)
-            || backing.pubkey.as_slice() == ballot_key || !owners.insert(backing.operator_id)
+            || backing.pubkey.as_slice() == ballot_key
+            || !owners.insert(backing.operator_id)
             || state.bond_freeze_of_v1(&bond).is_some()
-            || unspent(&bond.0).is_none_or(|value| value < backing.collateral) { return None; }
-        let message = bond_consent_message(profile, network, authority.marker, slot as u64,
-            &bond, ballot_key, stop_key, resume_key)?;
+            || unspent(&bond.0).is_none_or(|value| value < backing.collateral)
+        {
+            return None;
+        }
+        let message = bond_consent_message(profile, network, authority.marker, slot as u64, &bond, ballot_key, stop_key, resume_key)?;
         let (signature, tail) = consent.split_first_chunk()?;
         let key = MLDSA87VerificationKey::new(backing.pubkey.as_slice().try_into().ok()?);
         ml_dsa_87::verify(&key, &message, BOND_CONSENT_DOMAIN, &MLDSA87Signature::new(*signature)).ok()?;
@@ -221,13 +259,21 @@ pub(super) fn fund_terms(
     if super::mad2_admission::control::assignment(epoch, faults, safety)? != profile.safety_assignment
         || super::mad2_admission::control::assignment(epoch, faults, resumes)? != profile.resume_assignment
         || seats.iter().any(|(_, bond)| state.bond(bond).is_none_or(|b| role_keys.contains(b.pubkey.as_slice())))
-    { return None; }
-    consent.is_empty().then_some(FundedRoster { seats, authority, exposure: profile.service_bond_sompi,
+    {
+        return None;
+    }
+    consent.is_empty().then_some(FundedRoster {
+        seats,
+        authority,
+        exposure: profile.service_bond_sompi,
         generation: (epoch, profile.safety_assignment, profile.resume_assignment, profile.service_until_exclusive),
         opening: [input, super::mad2_admission::carrier(txs, BOND_CONSENT_TAG)?].concat(),
-        release_daa: profile.service_until_exclusive.checked_add(profile.evidence_window_daa)? })
+        release_daa: profile.service_until_exclusive.checked_add(profile.evidence_window_daa)?,
+    })
 }
 
 /// Elapsed native clock since an authenticated activity observation. DNS replay
 /// applies its historical leak threshold; model governance uses the age only.
-pub(crate) fn silence_daa(now: u64, last: u64) -> u64 { now.saturating_sub(last) }
+pub(crate) fn silence_daa(now: u64, last: u64) -> u64 {
+    now.saturating_sub(last)
+}

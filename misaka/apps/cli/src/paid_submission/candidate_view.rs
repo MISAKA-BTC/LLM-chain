@@ -17,8 +17,12 @@ impl View {
 
     fn follows(&self, selected: (Hash64, u64, u64), parents: &[Hash64], next: (u64, u64)) -> bool {
         let (tip, blue, daa) = selected;
-        tip == self.tip && next.0 > blue && next.1 >= daa && next.1 == self.daa
-            && self.parents.contains(&tip) && self.parents.windows(2).all(|pair| pair[0] != pair[1])
+        tip == self.tip
+            && next.0 > blue
+            && next.1 >= daa
+            && next.1 == self.daa
+            && self.parents.contains(&tip)
+            && self.parents.windows(2).all(|pair| pair[0] != pair[1])
             && *self == Self::new(tip, next.1, parents.to_vec())
     }
 
@@ -30,8 +34,7 @@ impl View {
     // against both observations and compare the state root again after I/O.
     pub fn exec(&self, selected: (Hash64, u64, u64), header: &Header, current: &Self) -> Option<Exec> {
         let next = (header.blue_score, header.daa_score);
-        (self == current && self.matches_template(selected, header))
-            .then_some(Exec { clock: next, root: header.palw_state_root })
+        (self == current && self.matches_template(selected, header)).then_some(Exec { clock: next, root: header.palw_state_root })
     }
 }
 
@@ -52,9 +55,15 @@ mod tests {
         // Real T12 clocks with an illustrative EXEC deadline.
         let head = (tip, 131_035, 32_129);
         let round = Tb1MiningRound {
-            chain_id: [0; 64], roster_root: [0; 64], role_epoch: 1, logical_round: 0,
-            purpose: Tb1MiningPurpose::Exec, schedule_id: [0; 64], close_blue_score: 131_037,
-            release_from_daa: 32_131, deadline_exclusive_daa: 32_135,
+            chain_id: [0; 64],
+            roster_root: [0; 64],
+            role_epoch: 1,
+            logical_round: 0,
+            purpose: Tb1MiningPurpose::Exec,
+            schedule_id: [0; 64],
+            close_blue_score: 131_037,
+            release_from_daa: 32_131,
+            deadline_exclusive_daa: 32_135,
         };
         let first = View::new(tip, 32_129, vec![tip]);
         let merged = View::new(tip, 32_130, vec![tip, side]);

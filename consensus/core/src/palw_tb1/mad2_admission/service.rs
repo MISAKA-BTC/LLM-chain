@@ -26,12 +26,20 @@ pub struct AuthorizedPlan {
 
 impl Plan {
     pub fn message(&self, network: [u8; 64], authority: AdmissionAuthorityReceipt) -> [u8; 64] {
-        Sha3_512::new().chain_update(DOMAIN).chain_update(network)
-            .chain_update(borsh::to_vec(&(authority, self)).expect("service plan serializes")).finalize().into()
+        Sha3_512::new()
+            .chain_update(DOMAIN)
+            .chain_update(network)
+            .chain_update(borsh::to_vec(&(authority, self)).expect("service plan serializes"))
+            .finalize()
+            .into()
     }
 
-    pub fn verify(txs: &[Transaction], network: [u8; 64], authority: AdmissionAuthorityReceipt,
-        parent: Hash64, daa: u64,
+    pub fn verify(
+        txs: &[Transaction],
+        network: [u8; 64],
+        authority: AdmissionAuthorityReceipt,
+        parent: Hash64,
+        daa: u64,
     ) -> Option<(AuthorizedPlan, [u8; 64])> {
         let mut bytes = super::carrier(txs, TAG)?;
         let p = Hash64::deserialize(&mut bytes).ok()?;
@@ -43,16 +51,23 @@ impl Plan {
         let mut payees = Vec::with_capacity(seats);
         for _ in 0..seats {
             let key = Hash64::deserialize(&mut bytes).ok()?;
-            if key == Hash64::default() { return None; }
+            if key == Hash64::default() {
+                return None;
+            }
             payees.push(key);
         }
         let witness = Witness::decode(bytes)?;
-        if seats != (witness.f as usize).checked_mul(3)?.checked_add(1)? { return None; }
+        if seats != (witness.f as usize).checked_mul(3)?.checked_add(1)? {
+            return None;
+        }
         let frozen = witness.frozen_ballot(network, authority)?;
         let (anchor, yes) = (frozen.anchor, frozen.decision);
-        if anchor != parent || yes != 1 { return None; }
+        if anchor != parent || yes != 1 {
+            return None;
+        }
         let plan = Self { parent, period, payees };
-        let marker = frozen.accept_frozen_ballot(plan.message(network, authority), DOMAIN, b"MISAKA/private/MOE3/BFT-service-quorum/v1")?;
+        let marker =
+            frozen.accept_frozen_ballot(plan.message(network, authority), DOMAIN, b"MISAKA/private/MOE3/BFT-service-quorum/v1")?;
         Some((AuthorizedPlan { plan, authority, witness: bytes.to_vec() }, marker))
     }
 

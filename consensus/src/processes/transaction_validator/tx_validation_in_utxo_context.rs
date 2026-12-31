@@ -54,18 +54,18 @@ impl TransactionValidator {
     }
 
     pub(crate) fn validate_with_native_registry(
-        &self, tx: &(impl VerifiableTransaction + Sync), pov_daa_score: u64, flags: TxValidationFlags,
-        mass_and_feerate_threshold: Option<(u64, f64)>, dns_settlement: Option<&DnsCoinbaseSettlement>,
+        &self,
+        tx: &(impl VerifiableTransaction + Sync),
+        pov_daa_score: u64,
+        flags: TxValidationFlags,
+        mass_and_feerate_threshold: Option<(u64, f64)>,
+        dns_settlement: Option<&DnsCoinbaseSettlement>,
         registry: Option<&kaspa_consensus_core::palw_kernel_route_v1::PalwKernelRouteStateV1>,
     ) -> TxResult<u64> {
         self.check_dns_retirement(tx.tx(), pov_daa_score)?;
         let without_dns_anchor =
             dns_settlement.map(|s| DnsCoinbaseSettlement { long_maturity_daa: s.long_maturity_daa, confirmed_anchor_daa: None });
-        let dns_settlement = if self.dns_voting_retired_at(pov_daa_score) {
-            without_dns_anchor.as_ref()
-        } else {
-            dns_settlement
-        };
+        let dns_settlement = if self.dns_voting_retired_at(pov_daa_score) { without_dns_anchor.as_ref() } else { dns_settlement };
         self.check_transaction_coinbase_maturity(tx, pov_daa_score, dns_settlement)?;
         let total_in = self.check_transaction_input_amounts(tx)?;
         let fee = self.check_output_values_and_compute_fee(tx, total_in)?;
@@ -108,7 +108,9 @@ impl TransactionValidator {
     }
 
     fn check_registered_inputs(
-        &self, tx: &(impl VerifiableTransaction + Sync), daa: u64,
+        &self,
+        tx: &(impl VerifiableTransaction + Sync),
+        daa: u64,
         registry: &kaspa_consensus_core::palw_kernel_route_v1::PalwKernelRouteStateV1,
     ) -> TxResult<()> {
         use kaspa_consensus_core::hashing::sighash::{Mldsa87SigHashReusedValuesSync, Mldsa87SigHashReusedValuesUnsync};
@@ -127,7 +129,8 @@ impl TransactionValidator {
         // A bad prefix cannot schedule an arbitrarily long suffix. Every
         // input uses the same selected generation, including on cache hits.
         for start in (0..n).step_by(32) {
-            if let Some(error) = (start..n.min(start + 32)).into_par_iter()
+            if let Some(error) = (start..n.min(start + 32))
+                .into_par_iter()
                 .find_map_first(|i| self.check_registered_input(tx, registry, i, &legacy, &pq).err())
             {
                 return Err(error);
@@ -137,26 +140,30 @@ impl TransactionValidator {
     }
 
     fn check_registered_input(
-        &self, tx: &impl VerifiableTransaction,
+        &self,
+        tx: &impl VerifiableTransaction,
         registry: &kaspa_consensus_core::palw_kernel_route_v1::PalwKernelRouteStateV1,
         index: usize,
         legacy_cache: &impl kaspa_consensus_core::hashing::sighash::SigHashReusedValues,
         pq_cache: &impl kaspa_consensus_core::hashing::sighash::Mldsa87SigHashReusedValues,
     ) -> TxResult<()> {
         use kaspa_consensus_core::{
-            Hash64, mldsa87_primitives::p2pkh_mldsa87_payload, pq_accounts::{internal_address, native},
+            Hash64,
+            mldsa87_primitives::p2pkh_mldsa87_payload,
+            pq_accounts::{internal_address, native},
         };
         let network = Hash64::from_bytes(registry.header.policy.network_domain);
         let (input, entry) = tx.populated_input(index);
         let lock = kaspa_txscript::script_class::parse_evm_deposit_lock(&entry.script_public_key);
         let owner_script = lock.as_ref().map_or(&entry.script_public_key, |lock| &lock.refund_script_public_key);
         let owner = p2pkh_mldsa87_payload(owner_script).ok_or(TxRuleError::PqInputUnauthorized(index))?;
-        let policy = registry.pq_account(owner, internal_address(network, owner))
-            .map_err(|_| TxRuleError::PqInputUnauthorized(index))?;
+        let policy =
+            registry.pq_account(owner, internal_address(network, owner)).map_err(|_| TxRuleError::PqInputUnauthorized(index))?;
         if let Some(policy) = policy {
             let expected_ops = if policy.require_both_for_spend { 2 } else { 1 };
-            if input.sig_op_count != expected_ops ||
-                !native::verify(policy, native::digest(network, tx, index, pq_cache), &input.signature_script) {
+            if input.sig_op_count != expected_ops
+                || !native::verify(policy, native::digest(network, tx, index, pq_cache), &input.signature_script)
+            {
                 return Err(TxRuleError::PqInputUnauthorized(index));
             }
         } else {
@@ -959,13 +966,25 @@ mod positive_relay_full_script_tests_v2 {
     #[test]
     fn rotated_native_owner_requires_the_selected_keys_even_if_scripts_were_cached() {
         use kaspa_consensus_core::{
-            hashing::{sighash::{Mldsa87SigHashReusedValuesUnsync, calc_mldsa87_signature_hash}, sighash_type::SIG_HASH_ALL},
+            hashing::{
+                sighash::{Mldsa87SigHashReusedValuesUnsync, calc_mldsa87_signature_hash},
+                sighash_type::SIG_HASH_ALL,
+            },
             palw_kernel_route_v1::{PalwKernelRouteStateV1, palw_kernel_route_policy_v1},
-            pq_accounts::{internal_address, native}, subnets::SUBNETWORK_ID_NATIVE,
+            pq_accounts::{internal_address, native},
+            subnets::SUBNETWORK_ID_NATIVE,
         };
         let p = MAINNET_PARAMS.clone();
-        let tv = TransactionValidator::new_for_tests(10, 15, native::MAX_WITNESS_BYTES, p.max_script_public_key_len,
-            p.coinbase_payload_script_public_key_max_len, p.coinbase_maturity(), p.mergeset_size_limit(), Default::default());
+        let tv = TransactionValidator::new_for_tests(
+            10,
+            15,
+            native::MAX_WITNESS_BYTES,
+            p.max_script_public_key_len,
+            p.coinbase_payload_script_public_key_max_len,
+            p.coinbase_maturity(),
+            p.mergeset_size_limit(),
+            Default::default(),
+        );
         let original = mldsa::generate_key_pair([1; 32]);
         let current = mldsa::generate_key_pair([2; 32]);
         let owner = kaspa_hashes::blake2b_512_address_payload(original.verification_key.as_slice());
@@ -978,14 +997,29 @@ mod positive_relay_full_script_tests_v2 {
         let commitment = kaspa_hashes::blake2b_512_keyed(b"MISAKA/account/key-set/v1", &keys);
         let row = (212, [b"PQ/account/v1/".as_slice(), &addr].concat());
         let entry = UtxoEntry::new(10_000, script.clone(), 2, false);
-        let mut tx = Transaction::new(0, vec![TransactionInput::new(TransactionOutpoint::new(id, 1), vec![], 0, 1)],
-            vec![TransactionOutput::new(8_000, script)], 0, SUBNETWORK_ID_NATIVE, 0, vec![]);
-        let hash = calc_mldsa87_signature_hash(&PopulatedTransaction::new(&tx, vec![entry.clone()]), 0,
-            SIG_HASH_ALL, &Mldsa87SigHashReusedValuesUnsync::new());
+        let mut tx = Transaction::new(
+            0,
+            vec![TransactionInput::new(TransactionOutpoint::new(id, 1), vec![], 0, 1)],
+            vec![TransactionOutput::new(8_000, script)],
+            0,
+            SUBNETWORK_ID_NATIVE,
+            0,
+            vec![],
+        );
+        let hash = calc_mldsa87_signature_hash(
+            &PopulatedTransaction::new(&tx, vec![entry.clone()]),
+            0,
+            SIG_HASH_ALL,
+            &Mldsa87SigHashReusedValuesUnsync::new(),
+        );
         let old = mldsa::sign(&original.signing_key, hash.as_byte_slice(), b"kaspa-pq-v2/tx/mldsa87", [4; 32]).unwrap();
         let mut script = vec![0x4d];
-        script.extend_from_slice(&4628u16.to_le_bytes()); script.extend_from_slice(old.as_slice()); script.push(SIG_HASH_ALL.to_u8());
-        script.push(0x4d); script.extend_from_slice(&2592u16.to_le_bytes()); script.extend_from_slice(original.verification_key.as_slice());
+        script.extend_from_slice(&4628u16.to_le_bytes());
+        script.extend_from_slice(old.as_slice());
+        script.push(SIG_HASH_ALL.to_u8());
+        script.push(0x4d);
+        script.extend_from_slice(&2592u16.to_le_bytes());
+        script.extend_from_slice(original.verification_key.as_slice());
         tx.inputs[0].signature_script = script;
         let validate = |tx: &Transaction, registry: &PalwKernelRouteStateV1, flags| {
             let populated = PopulatedTransaction::new(tx, vec![entry.clone()]);
@@ -1048,9 +1082,10 @@ mod positive_relay_full_script_tests_v2 {
         );
 
         let policy = registry.pq_account(owner, addr).unwrap().unwrap();
-        let digest = native::digest(network, &PopulatedTransaction::new(&tx, vec![entry.clone()]), 0,
-            &Mldsa87SigHashReusedValuesUnsync::new());
-        let sig = mldsa::sign(&current.signing_key, policy.operation_message(digest).as_byte_slice(), native::DOMAIN, [5; 32]).unwrap();
+        let digest =
+            native::digest(network, &PopulatedTransaction::new(&tx, vec![entry.clone()]), 0, &Mldsa87SigHashReusedValuesUnsync::new());
+        let sig =
+            mldsa::sign(&current.signing_key, policy.operation_message(digest).as_byte_slice(), native::DOMAIN, [5; 32]).unwrap();
         tx.inputs[0].signature_script = [native::MAGIC.as_slice(), &keys, sig.as_slice()].concat();
         assert_eq!(validate(&tx, &registry, TxValidationFlags::Full), Ok(2000));
         registry.aux.remove(&row);

@@ -148,7 +148,11 @@ pub(super) fn phase(
             // proposal carrier. The node checks the object again at the actual carrying DAA.
             let families = state.chain_certified_families(kaspa_consensus_core::palw_state_v2::PalwCertifiedLaneV1::Attempt);
             kaspa_consensus_core::palw_tir_registration_dispatch_v1::palw_tir_registration_preflight_selected_at_v1(
-                params, bundle, &obj, point.daa_score, &families,
+                params,
+                bundle,
+                &obj,
+                point.daa_score,
+                &families,
             )
             .map_err(|why| format!("paid TIR candidate at selected DAA {}: {why}", point.daa_score))?;
             let authority = state.mad2_admission_authority().ok_or("authority enrollment missing")?;
@@ -204,40 +208,74 @@ pub(super) fn phase(
             // Use its independently checked body as the parent of the plan carrier.
             let mut bytes = Vec::new();
             fs::File::open(anchor)?.take(65537).read_to_end(&mut bytes)?;
-            if bytes.len() > 65536 { return Err("oversize service parent header".into()); }
+            if bytes.len() > 65536 {
+                return Err("oversize service parent header".into());
+            }
             let rpc: kaspa_rpc_core::RpcHeader = serde_json::from_slice(&bytes)?;
             let header: kaspa_consensus_core::header::Header = rpc.try_into()?;
             let parent = header.hash;
             let daa = header.daa_score;
             if kaspa_consensus_core::hashing::header::hash(&header) != parent
-                || !header.direct_parents().contains(&point.block) || header.palw_state_root != committed
-            { return Err("service signing parent does not open the pinned carriage".into()); }
-            use kaspa_consensus_core::palw_tb1::mad2_admission::service::{Plan, PERIOD_DAA};
+                || !header.direct_parents().contains(&point.block)
+                || header.palw_state_root != committed
+            {
+                return Err("service signing parent does not open the pinned carriage".into());
+            }
+            use kaspa_consensus_core::palw_tb1::mad2_admission::service::{PERIOD_DAA, Plan};
             let period = (daa / PERIOD_DAA).checked_add(1).ok_or("service period overflow")?;
-            if state.moe3_service_plan(period).is_some() { return Err("period already authorized".into()); }
+            if state.moe3_service_plan(period).is_some() {
+                return Err("period already authorized".into());
+            }
             let authority = state.mad2_admission_authority().ok_or("missing service authority")?;
             let keys = (170..174u8).map(|i| ml_dsa_87::generate_key_pair([i; 32])).collect::<Vec<_>>();
             let public = keys.iter().map(|k| k.verification_key.clone()).collect::<Vec<_>>();
             let roster = AdmissionRoster { chain_id: &chain, genesis: params.genesis.hash, epoch: 1, keys: &public, fault_budget: 1 };
             let cards = palw_t12_drill_cards_v1(&salt);
-            let payees = cards.iter().take(keys.len()).map(|c| {
-                let bond = PalwBondKeyV2(palw_t12_drill_premine_outpoint_v1(&salt, c.premine_index));
-                state.bond(&bond).filter(|r| r.pubkey == c.bond.pubkey).map(|r| r.payout_payload)
-                    .ok_or("service payee has no pinned native bond")
-            }).collect::<Result<Vec<_>, _>>()?;
+            let payees = cards
+                .iter()
+                .take(keys.len())
+                .map(|c| {
+                    let bond = PalwBondKeyV2(palw_t12_drill_premine_outpoint_v1(&salt, c.premine_index));
+                    state
+                        .bond(&bond)
+                        .filter(|r| r.pubkey == c.bond.pubkey)
+                        .map(|r| r.payout_payload)
+                        .ok_or("service payee has no pinned native bond")
+                })
+                .collect::<Result<Vec<_>, _>>()?;
             let plan = Plan { parent, period, payees };
-            let signatures = (0..3).map(|i| roster.sign_service_at_cut(authority, parent, daa, &plan, config, i as u32,
-                &keys[i], super::paid_qf1::randomness()?)).collect::<Result<Vec<_>, _>>()?;
-            let rows = signatures.iter().enumerate().map(|(i, signature)| AdmissionSignature { slot: i as u32, signature }).collect::<Vec<_>>();
+            let signatures = (0..3)
+                .map(|i| {
+                    roster.sign_service_at_cut(
+                        authority,
+                        parent,
+                        daa,
+                        &plan,
+                        config,
+                        i as u32,
+                        &keys[i],
+                        super::paid_qf1::randomness()?,
+                    )
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let rows = signatures
+                .iter()
+                .enumerate()
+                .map(|(i, signature)| AdmissionSignature { slot: i as u32, signature })
+                .collect::<Vec<_>>();
             packets.insert(17, roster.service_payload_at_cut(authority, parent, daa, &plan, &rows)?);
         }
         "--paid-service-ready" => {
             let period = anchor.parse::<u64>()?;
             let (owner, plan) = state.moe3_service_plan(period).ok_or("no committed service plan for period")?;
-            if plan.period != period || state.mad2_admission_authority().is_none_or(|a| a.block != owner)
-                || plan.payees.len() != 4 { return Err("committed plan differs from isolated roster".into()); }
-            println!("{}", serde_json::json!({"period":period,"authority":owner,"parent":plan.parent,"payees":plan.payees,
-                "periodDaa":kaspa_consensus_core::palw_tb1::mad2_admission::service::PERIOD_DAA,"daa":point.daa_score}));
+            if plan.period != period || state.mad2_admission_authority().is_none_or(|a| a.block != owner) || plan.payees.len() != 4 {
+                return Err("committed plan differs from isolated roster".into());
+            }
+            println!(
+                "{}",
+                serde_json::json!({"period":period,"authority":owner,"parent":plan.parent,"payees":plan.payees,
+                "periodDaa":kaspa_consensus_core::palw_tb1::mad2_admission::service::PERIOD_DAA,"daa":point.daa_score})
+            );
             return Ok(());
         }
         "--paid-register" => {
@@ -297,8 +335,11 @@ pub(super) fn phase(
             Ok(kaspa_rpc_core::RpcTransaction::from(&tx))
         })
         .collect::<Result<Vec<_>, _>>()?;
-    println!("{}", serde_json::json!({"transactions":transactions,"class":artifact_class,
-        "periodDaa":kaspa_consensus_core::palw_tb1::mad2_admission::service::PERIOD_DAA}));
+    println!(
+        "{}",
+        serde_json::json!({"transactions":transactions,"class":artifact_class,
+        "periodDaa":kaspa_consensus_core::palw_tb1::mad2_admission::service::PERIOD_DAA})
+    );
     Ok(())
 }
 
@@ -317,12 +358,12 @@ pub(super) fn resume_seats(args: &[String]) -> Result<(), Box<dyn std::error::Er
             return Err("retained signer does not match its original bond".into());
         }
         let fee = fees.get(index).map(|s| s.to_string()).unwrap_or_else(|| {
-            let p = palw_t12_drill_fee_float_outpoint_v1(&salt,index as u32);
-            format!("{}:{}",p.transaction_id,p.index)
+            let p = palw_t12_drill_fee_float_outpoint_v1(&salt, index as u32);
+            format!("{}:{}", p.transaction_id, p.index)
         });
         rows.push(serde_json::json!({"key":key.canonicalize()?,"bond":format!("{}:{}",bond.transaction_id,bond.index),
             "fee":fee,"address":card.bond.address(params.prefix()).to_string()}));
     }
-    println!("{}",serde_json::json!(rows));
+    println!("{}", serde_json::json!(rows));
     Ok(())
 }

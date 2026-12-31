@@ -39,18 +39,18 @@
 //! coinbase under a placeholder outpoint. `--palw-register-bond` spends a matured coinbase or an
 //! owned genesis UTXO. Once that ordinary bond is Active, the loop leaves the placeholder.
 
-#[cfg(feature = "private-integration-config")]
-#[path = "palw_producer/private_source.rs"]
-mod private_source;
 pub(crate) mod generation;
 #[path = "palw_producer/local_publish.rs"]
 pub(crate) mod local_publish;
-#[path = "palw_producer/source_request.rs"]
-mod source_request;
+#[cfg(feature = "private-integration-config")]
+#[path = "palw_producer/private_source.rs"]
+mod private_source;
 #[path = "palw_producer/projection_retry.rs"]
 mod projection_retry;
 mod retention_hold;
 mod retention_quote;
+#[path = "palw_producer/source_request.rs"]
+mod source_request;
 use retention_hold::AttemptStorage;
 
 use std::sync::Arc;
@@ -610,28 +610,31 @@ fn observe_producer_inference_start(
         *previous = Some(current);
         old
     });
-    info!("{started} {}", serde_json::json!({
-        "genesis": scope.genesis,
-        "class": scope.class,
-        "bondTx": scope.bond.transaction_id,
-        "bondIndex": scope.bond.index,
-        "job": job,
-        "executionAnchor": anchor,
-        "parent": parent,
-        "candidateBlue": blue,
-        "importEpoch": scope.import_epoch,
-        "processId": std::process::id(),
-        "clock": if cfg!(target_vendor = "apple") { "CLOCK_UPTIME_RAW" } else { "CLOCK_MONOTONIC" },
-        "ns": ns.to_string(),
-        "previousJob": preceding.as_ref().map(|old| old.job),
-        "intervalNs": preceding.map(|old| (ns - old.ns).to_string()),
-        "awardSource": award.map(|(source, _)| serde_json::json!({
-            "claim": source.claim, "reservation": source.reservation, "execClose": source.close, "slot": source.slot,
-        })),
-        "lease": null,
-        "roleGeneration": null,
-        "qualification": false,
-    }));
+    info!(
+        "{started} {}",
+        serde_json::json!({
+            "genesis": scope.genesis,
+            "class": scope.class,
+            "bondTx": scope.bond.transaction_id,
+            "bondIndex": scope.bond.index,
+            "job": job,
+            "executionAnchor": anchor,
+            "parent": parent,
+            "candidateBlue": blue,
+            "importEpoch": scope.import_epoch,
+            "processId": std::process::id(),
+            "clock": if cfg!(target_vendor = "apple") { "CLOCK_UPTIME_RAW" } else { "CLOCK_MONOTONIC" },
+            "ns": ns.to_string(),
+            "previousJob": preceding.as_ref().map(|old| old.job),
+            "intervalNs": preceding.map(|old| (ns - old.ns).to_string()),
+            "awardSource": award.map(|(source, _)| serde_json::json!({
+                "claim": source.claim, "reservation": source.reservation, "execClose": source.close, "slot": source.slot,
+            })),
+            "lease": null,
+            "roleGeneration": null,
+            "qualification": false,
+        })
+    );
 }
 
 /// The wall-clock horizon of every retained capture that is not an attempt claim's: the bind +
@@ -873,9 +876,7 @@ fn palw_producer_class_hold_for_work_v1(
     facts: &PalwProducerFactsV2,
     funded_parent: Option<Hash64>,
 ) -> Option<PalwProducerClassHoldV1> {
-    facts.class_hold.filter(|hold| {
-        *hold != PalwProducerClassHoldV1::ModelBlockOpportunity || funded_parent != Some(facts.chain_point)
-    })
+    facts.class_hold.filter(|hold| *hold != PalwProducerClassHoldV1::ModelBlockOpportunity || funded_parent != Some(facts.chain_point))
 }
 
 fn read_public_source(
@@ -928,8 +929,14 @@ impl ProducerJobAudit {
         let mut fields = format!(
             "class={} template_parent={} template_daa={} job={} envelope={} source_contract={:?} \
              template_common_admission={} template_current_protocol={}",
-            authority.scope.class, authority.parent, authority.daa, self.job, self.envelope, self.source,
-            self.template_common_admission, self.template_current_protocol,
+            authority.scope.class,
+            authority.parent,
+            authority.daa,
+            self.job,
+            self.envelope,
+            self.source,
+            self.template_common_admission,
+            self.template_current_protocol,
         );
         match self.gc2 {
             Some(id) => write!(fields, " template_gc2_contract={id}").unwrap(),
@@ -939,9 +946,11 @@ impl ProducerJobAudit {
         // source removes the opportunity hold. Frozen masks later MAD2 checks.
         if let Some(view) = observed {
             write!(
-                fields, " evaluation_parent={} candidate_daa={} class_hold={:?} effective_class_hold={:?}",
+                fields,
+                " evaluation_parent={} candidate_daa={} class_hold={:?} effective_class_hold={:?}",
                 view.parent, view.daa, view.hold, view.effective_hold,
-            ).unwrap();
+            )
+            .unwrap();
         } else {
             fields.push_str(" evaluation_parent=unknown candidate_daa=unknown class_hold=unknown effective_class_hold=unknown");
         }
@@ -967,9 +976,8 @@ impl ProducerWorkAuthority {
         if (public_source || local_direct.is_some()) && selected != self.parent {
             return false;
         }
-        local_direct.is_none_or(|direct| {
-            api.get_virtual_parents() == direct.iter().copied().collect::<kaspa_consensus_core::BlockHashSet>()
-        })
+        local_direct
+            .is_none_or(|direct| api.get_virtual_parents() == direct.iter().copied().collect::<kaspa_consensus_core::BlockHashSet>())
     }
 
     /// Run on a blocking worker. Return only the checked position, never a
@@ -987,17 +995,15 @@ impl ProducerWorkAuthority {
         if !current() {
             return Err("active consensus changed".into());
         }
-        let facts = api.palw_producer_facts_v2(self.scope.class, Some(self.scope.bond))
-            .ok_or("selected class state unavailable")?;
+        let facts = api.palw_producer_facts_v2(self.scope.class, Some(self.scope.bond)).ok_or("selected class state unavailable")?;
         let selected = (facts.chain_point, facts.daa_score);
         let check = || -> Result<(), String> {
             if facts.class_id != self.scope.class || facts.artifact_root != self.artifact {
                 return Err("class or artifact changed".into());
             }
             let hold = palw_producer_class_hold_for_work_v1(&facts, self.funded_parent);
-            *observed = Some(ProducerClassObservation {
-                parent: selected.0, daa: selected.1, hold: facts.class_hold, effective_hold: hold,
-            });
+            *observed =
+                Some(ProducerClassObservation { parent: selected.0, daa: selected.1, hold: facts.class_hold, effective_hold: hold });
             let epoch = if let Some(root) = start_root {
                 if let Some(hold) = hold {
                     return Err(hold.detail(facts.class_id));
@@ -1840,7 +1846,9 @@ impl PalwProducerService {
                     Ok(Some(hash)) => {
                         produced += 1;
                         last_progress_at = std::time::Instant::now();
-                        info!("[{PALW_PRODUCER}] produced RECEIPT block #{produced} {hash} (a certified free-prompt claim submitted, selected-chain inclusion pending)");
+                        info!(
+                            "[{PALW_PRODUCER}] produced RECEIPT block #{produced} {hash} (a certified free-prompt claim submitted, selected-chain inclusion pending)"
+                        );
                         self.flow_context.update_palw_runtime(|r| record_submission_v1(r, produced, &hash, true));
                         last_receipt_err = None;
                         continue;
@@ -1924,19 +1932,25 @@ impl PalwProducerService {
             #[cfg(feature = "private-integration-config")]
             if self.consensus_config.params.is_paid_devnet()
                 && facts.is_base_class
-                && kaspa_consensus_core::palw_state_v2::moe3_award::public_source_active(&self.consensus_config.params, facts.daa_score)
+                && kaspa_consensus_core::palw_state_v2::moe3_award::public_source_active(
+                    &self.consensus_config.params,
+                    facts.daa_score,
+                )
                 && facts.class_hold == Some(PalwProducerClassHoldV1::ModelBlockOpportunity)
                 && matches!(&ready, Err(PalwProducerHoldV1::NotReady(why))
                     if *why == kaspa_consensus_core::palw_producer_v2::PALW_NOT_READY_CLASS_NOT_ADMITTING_V2)
                 && let Some(path) = std::env::var_os("MISAKA_MOE3_SOURCE_REQUEST")
-                && let Ok(Some((job, contract))) = source_request::read(
-                    std::path::Path::new(&path), self.config.genesis_hash, facts.chain_point,
-                )
-                && session.clone().spawn_blocking({
-                    let parent = facts.chain_point;
-                    let daa = facts.daa_score;
-                    move |consensus| consensus.palw_moe3_check_funding_source(parent, daa, job, contract)
-                }).await.is_ok()
+                && let Ok(Some((job, contract))) =
+                    source_request::read(std::path::Path::new(&path), self.config.genesis_hash, facts.chain_point)
+                && session
+                    .clone()
+                    .spawn_blocking({
+                        let parent = facts.chain_point;
+                        let daa = facts.daa_score;
+                        move |consensus| consensus.palw_moe3_check_funding_source(parent, daa, job, contract)
+                    })
+                    .await
+                    .is_ok()
             {
                 let refusal = facts.class_admission_refusal.take();
                 ready = palw_producer_ready_v1(&facts, &self.verification_key(), rcore_plus);
@@ -1956,20 +1970,26 @@ impl PalwProducerService {
             {
                 if !facts.is_base_class
                     || !kaspa_consensus_core::palw_state_v2::moe3_award::public_source_active(
-                        &self.consensus_config.params, facts.daa_score,
+                        &self.consensus_config.params,
+                        facts.daa_score,
                     )
                 {
                     continue;
                 }
                 let Some(path) = std::env::var_os("MISAKA_MOE3_SOURCE_REQUEST") else { continue };
-                let Ok(Some((job, contract))) = source_request::read(
-                    std::path::Path::new(&path), self.config.genesis_hash, facts.chain_point,
-                ) else { continue };
+                let Ok(Some((job, contract))) =
+                    source_request::read(std::path::Path::new(&path), self.config.genesis_hash, facts.chain_point)
+                else {
+                    continue;
+                };
                 let parent = facts.chain_point;
                 let daa = facts.daa_score;
-                if session.clone().spawn_blocking(move |consensus| {
-                    consensus.palw_moe3_check_funding_source(parent, daa, job, contract)
-                }).await.is_err() {
+                if session
+                    .clone()
+                    .spawn_blocking(move |consensus| consensus.palw_moe3_check_funding_source(parent, daa, job, contract))
+                    .await
+                    .is_err()
+                {
                     continue;
                 }
                 required_source = Some((job, contract));
@@ -2102,18 +2122,26 @@ impl PalwProducerService {
                 let status = debt_gate.status(&debt);
                 self.flow_context.update_palw_runtime(|r| r.verification_producer = status);
                 #[cfg(feature = "private-integration-config")]
-                if held.is_some() && required_source.is_none()
-                    && self.consensus_config.params.is_paid_devnet() && facts.is_base_class
-                    && kaspa_consensus_core::palw_state_v2::moe3_award::public_source_active(&self.consensus_config.params, facts.daa_score)
+                if held.is_some()
+                    && required_source.is_none()
+                    && self.consensus_config.params.is_paid_devnet()
+                    && facts.is_base_class
+                    && kaspa_consensus_core::palw_state_v2::moe3_award::public_source_active(
+                        &self.consensus_config.params,
+                        facts.daa_score,
+                    )
                     && let Some(path) = std::env::var_os("MISAKA_MOE3_SOURCE_REQUEST")
                     && let Ok(Some((job, contract))) =
                         source_request::read(std::path::Path::new(&path), self.config.genesis_hash, facts.chain_point)
                 {
                     let parent = facts.chain_point;
                     let daa = facts.daa_score;
-                    if session.clone().spawn_blocking(move |consensus| {
-                        consensus.palw_moe3_check_funding_source(parent, daa, job, contract)
-                    }).await.is_ok() {
+                    if session
+                        .clone()
+                        .spawn_blocking(move |consensus| consensus.palw_moe3_check_funding_source(parent, daa, job, contract))
+                        .await
+                        .is_ok()
+                    {
                         // A paid Devnet source settles an existing Final without admitting
                         // a new claim. Pin the exact source across the draw.
                         required_source = Some((job, contract));
@@ -2159,8 +2187,20 @@ impl PalwProducerService {
             last_hold = None;
             last_hold_at = None;
             self.flow_context.update_palw_runtime(|r| r.set_producer("drawing", ""));
-            let outcome = self.produce_one(&session, &facts, network_domain, bond, miner_data.clone(), &mut cursor,
-                &mut projection_retry, required_source, None, None).await;
+            let outcome = self
+                .produce_one(
+                    &session,
+                    &facts,
+                    network_domain,
+                    bond,
+                    miner_data.clone(),
+                    &mut cursor,
+                    &mut projection_retry,
+                    required_source,
+                    None,
+                    None,
+                )
+                .await;
             let network_lost = self.network_draw_lost.load(std::sync::atomic::Ordering::Relaxed);
             self.flow_context.update_palw_runtime(|r| {
                 record_attempt_v1(r, draws, network_lost, produced, &outcome);
@@ -2179,9 +2219,7 @@ impl PalwProducerService {
                         own_unmerged.insert(claim, facts.daa_score);
                     }
                     last_progress_at = std::time::Instant::now();
-                    info!(
-                        "[{PALW_PRODUCER}] produced block #{produced} {hash} (submitted, selected-chain inclusion pending)"
-                    );
+                    info!("[{PALW_PRODUCER}] produced block #{produced} {hash} (submitted, selected-chain inclusion pending)");
                     // A rider can fail independently after this submission, including during batch allocation.
                     // ADR-0122 Decision 8: the work's own line, by the id every later stage of it
                     // carries — the claim id is the attempt id — beside the prose line above.
@@ -2741,7 +2779,12 @@ impl PalwProducerService {
             session.clone().spawn_blocking(move |api| {
                 let mut observed = None;
                 let checked = authority.check(
-                    api, None, &public_key, || manager.is_current_consensus_v1(api), || flow.is_consensus_participation_allowed(), &mut observed,
+                    api,
+                    None,
+                    &public_key,
+                    || manager.is_current_consensus_v1(api),
+                    || flow.is_consensus_participation_allowed(),
+                    &mut observed,
                 );
                 (checked, observed)
             }),
@@ -2754,7 +2797,8 @@ impl PalwProducerService {
         let checked = checked.and_then(|selected| {
             final_gate()?;
             authority.check_source(public_path, source)?;
-            let current = !self.exiting() && self.flow_context.chain_participation().allows_participation()
+            let current = !self.exiting()
+                && self.flow_context.chain_participation().allows_participation()
                 && session.with_consensus_api_v1(|api| {
                     authority.publication_parent_matches(api, selected.0, public_path.is_some() && source.is_some(), local_direct)
                         && authority.matches_selected(api, selected)
@@ -2764,13 +2808,16 @@ impl PalwProducerService {
         });
         checked.map_err(|why| {
             let detail = format!(
-                "stage=before_submit decision=held {} candidate={candidate} claim={claim} {why}", audit.fields(authority, observed)
+                "stage=before_submit decision=held {} candidate={candidate} claim={claim} {why}",
+                audit.fields(authority, observed)
             );
             self.flow_context.update_palw_runtime(|r| r.set_producer("holding", &detail));
             detail
         })?;
-        info!("[{PALW_PRODUCER}] stage=before_submit decision=allowed {} candidate={candidate} claim={claim}",
-              audit.fields(authority, observed));
+        info!(
+            "[{PALW_PRODUCER}] stage=before_submit decision=allowed {} candidate={candidate} claim={claim}",
+            audit.fields(authority, observed)
+        );
         Ok(())
     }
 
@@ -2795,10 +2842,21 @@ impl PalwProducerService {
         // no old job, lottery result or retained attempt is promoted.
         for _ in 0..4 {
             let mut retry = None;
-            let result = self.produce_one_projected_v1(
-                session, facts, network_domain, bond, miner_data.clone(), cursor, required_source,
-                rider, riders_out.as_deref_mut(), &mut retry, projection,
-            ).await?;
+            let result = self
+                .produce_one_projected_v1(
+                    session,
+                    facts,
+                    network_domain,
+                    bond,
+                    miner_data.clone(),
+                    cursor,
+                    required_source,
+                    rider,
+                    riders_out.as_deref_mut(),
+                    &mut retry,
+                    projection,
+                )
+                .await?;
             match retry {
                 Some(next) => projection.hold_unsigned(next)?,
                 None => return Ok(result),
@@ -2828,25 +2886,34 @@ impl PalwProducerService {
         let public_path = if rider.is_none()
             && kaspa_consensus_core::palw_state_v2::moe3_award::public_source_active(params, session.get_virtual_daa_score())
         {
-            std::env::var_os("MISAKA_MOE3_SOURCE_REQUEST").or_else(|| {
-                // Preserve the deployed testnet-12 operator setting in its original network scope.
-                (self.config.network_id == "testnet-12"
-                    && self.config.genesis_hash == kaspa_consensus_core::config::genesis::PALW_T12_GENESIS.hash)
-                    .then(|| std::env::var_os("MISAKA_T12_MOE3_SOURCE_REQUEST")).flatten()
-            }).map(std::path::PathBuf::from)
-        } else { None };
+            std::env::var_os("MISAKA_MOE3_SOURCE_REQUEST")
+                .or_else(|| {
+                    // Preserve the deployed testnet-12 operator setting in its original network scope.
+                    (self.config.network_id == "testnet-12"
+                        && self.config.genesis_hash == kaspa_consensus_core::config::genesis::PALW_T12_GENESIS.hash)
+                        .then(|| std::env::var_os("MISAKA_T12_MOE3_SOURCE_REQUEST"))
+                        .flatten()
+                })
+                .map(std::path::PathBuf::from)
+        } else {
+            None
+        };
         let read_public = || read_public_source(public_path.as_deref(), self.config.genesis_hash, facts.chain_point);
         let source = read_public()?;
         source_request::require_matching(required_source, source)?;
         #[cfg(feature = "private-integration-config")]
         let source = if public_path.is_none() && self.consensus_config.params.private_paid_qf1() && rider.is_none() {
             private_source::requested(self.config.genesis_hash, facts.chain_point)?
-        } else { source };
+        } else {
+            source
+        };
         // A request is not a draw, and a submission is not a selected award.
         let observe_source = |phase: &str, bucket: Option<u64>, block: Option<Hash64>| {
             if let Some((job, contract)) = source {
-                info!("[{PALW_PRODUCER}] award_source phase={phase} parent={} claim={} reservation={} contract={contract:?} bucket={bucket:?} block={block:?}",
-                    facts.chain_point, job.claim, job.reservation);
+                info!(
+                    "[{PALW_PRODUCER}] award_source phase={phase} parent={} claim={} reservation={} contract={contract:?} bucket={bucket:?} block={block:?}",
+                    facts.chain_point, job.claim, job.reservation
+                );
             }
         };
         observe_source("read", None, None);
@@ -2855,11 +2922,16 @@ impl PalwProducerService {
             Some((job, contract)) => {
                 use kaspa_consensus_core::palw_state_v2::moe3_award;
                 let parent = facts.chain_point;
-                let quote = session.clone().spawn_blocking(move |native|
-                    native.palw_minimal_reward_source_quote_v1(parent, job)).await.map_err(|e| e.to_string())?;
+                let quote = session
+                    .clone()
+                    .spawn_blocking(move |native| native.palw_minimal_reward_source_quote_v1(parent, job))
+                    .await
+                    .map_err(|e| e.to_string())?;
                 let extra = if let Some(quote) = quote {
                     quote.validate().map_err(|e| e.to_string())?;
-                    if quote.claim != job.claim { return Err("minimal reward source changed its original claim".into()); }
+                    if quote.claim != job.claim {
+                        return Err("minimal reward source changed its original claim".into());
+                    }
                     // A zero nominal/issued award needs no issuance source. No
                     // old source marker or ordinary subsidy substitutes for it.
                     if quote.issued_sompi == 0 {
@@ -2877,7 +2949,11 @@ impl PalwProducerService {
             }
             None => miner_data,
         };
-        let fresh = self.mining_manager.clone().get_block_template(session, miner_data).await
+        let fresh = self
+            .mining_manager
+            .clone()
+            .get_block_template(session, miner_data)
+            .await
             .map_err(|e| format!("no block template: {e}"))?;
         // Keep the corrected body across ordinary losing draws only while
         // the captured parent/clock and public source still match this view.
@@ -2894,16 +2970,26 @@ impl PalwProducerService {
             let params = &self.consensus_config.params;
             let coinbase = template.block.transactions.first().filter(|tx| tx.is_coinbase()).ok_or("missing MOE3 source coinbase")?;
             let data = kaspa_consensus::processes::coinbase::CoinbaseManager::new(
-                params.coinbase_payload_script_public_key_max_len, params.max_coinbase_payload_len, params.deflationary_phase_daa_score,
-                params.pre_deflationary_phase_base_subsidy, params.target_time_per_block_history(),
-            ).deserialize_coinbase_payload(&coinbase.payload).map_err(|e| e.to_string())?;
+                params.coinbase_payload_script_public_key_max_len,
+                params.max_coinbase_payload_len,
+                params.deflationary_phase_daa_score,
+                params.pre_deflationary_phase_base_subsidy,
+                params.target_time_per_block_history(),
+            )
+            .deserialize_coinbase_payload(&coinbase.payload)
+            .map_err(|e| e.to_string())?;
             let expected = contract.script(self.config.genesis_hash, job);
-            if data.subsidy == 0 || data.miner_data.script_public_key != expected
-                || minimal_nominal.is_some_and(|nominal| data.subsidy != nominal) {
+            if data.subsidy == 0
+                || data.miner_data.script_public_key != expected
+                || minimal_nominal.is_some_and(|nominal| data.subsidy != nominal)
+            {
                 return Err("MOE3 template does not fund its requested worker subsidy".into());
             }
-            session.clone().spawn_blocking(move |c| c.palw_moe3_check_funding_source(parent, daa, job, contract))
-                .await.map_err(|e| e.to_string())?;
+            session
+                .clone()
+                .spawn_blocking(move |c| c.palw_moe3_check_funding_source(parent, daa, job, contract))
+                .await
+                .map_err(|e| e.to_string())?;
             observe_source("funding_checked", None, None);
         }
         #[cfg(feature = "private-integration-config")]
@@ -3083,7 +3169,13 @@ impl PalwProducerService {
         );
         let audit = ProducerJobAudit {
             job: job.context_hash(),
-            envelope: if rider.is_some() { "rider" } else if native_custody { "PAV3" } else { "PAV2" },
+            envelope: if rider.is_some() {
+                "rider"
+            } else if native_custody {
+                "PAV3"
+            } else {
+                "PAV2"
+            },
             gc2: (template.block.header.version == kaspa_consensus_core::header::GC2_HEADER_VERSION)
                 .then_some(template.block.header.gc2_extension.contract_id),
             source: source.map(|(_, contract)| contract),
@@ -3237,21 +3329,42 @@ impl PalwProducerService {
             }
         };
         let dir = &self.config.retention_dir;
-        std::fs::create_dir_all(dir).inspect_err(|_| retention_failure()).map_err(|e| format!("cannot prepare retention directory {}: {e}", dir.display()))?;
-        let needs_grace = rider.is_none() && !facts.is_base_class && !self.config.attempt_retention.is_zero()
+        std::fs::create_dir_all(dir)
+            .inspect_err(|_| retention_failure())
+            .map_err(|e| format!("cannot prepare retention directory {}: {e}", dir.display()))?;
+        let needs_grace = rider.is_none()
+            && !facts.is_base_class
+            && !self.config.attempt_retention.is_zero()
             && self.consensus_config.params.palw_model_panel_one_retention_v1_fence().is_some();
         let grace = if needs_grace {
-            crate::palw_retention::attempt_pressure_grace_disk_quote_v1(dir).inspect_err(|_| retention_failure()).map_err(|e| e.to_string())?
+            crate::palw_retention::attempt_pressure_grace_disk_quote_v1(dir)
+                .inspect_err(|_| retention_failure())
+                .map_err(|e| e.to_string())?
         } else {
             0
         };
-        let vocab = session.palw_registered_class_carriage_v1(facts.class_id).map(|(shape, _)| shape.vocab_size)
-            .or_else(|| backends.sdk().ledger().into_iter().find(|entry| entry.class_id() == facts.class_id)
-                .map(|entry| entry.profile.vocab_size)).unwrap_or(0);
+        let vocab = session
+            .palw_registered_class_carriage_v1(facts.class_id)
+            .map(|(shape, _)| shape.vocab_size)
+            .or_else(|| {
+                backends
+                    .sdk()
+                    .ledger()
+                    .into_iter()
+                    .find(|entry| entry.class_id() == facts.class_id)
+                    .map(|entry| entry.profile.vocab_size)
+            })
+            .unwrap_or(0);
         let quote = retention_quote::attempt_retention_quote_v1(
-            profile.as_ref(), &job, vocab, if rider.is_none() { facts.witness_chunks } else { 0 }, grace,
-        ).inspect_err(|_| retention_failure())?;
-        let mut storage = AttemptStorage::acquire(dir, quote).inspect_err(|_| retention_failure())
+            profile.as_ref(),
+            &job,
+            vocab,
+            if rider.is_none() { facts.witness_chunks } else { 0 },
+            grace,
+        )
+        .inspect_err(|_| retention_failure())?;
+        let mut storage = AttemptStorage::acquire(dir, quote)
+            .inspect_err(|_| retention_failure())
             .map_err(|e| format!("holding before inference: class={} retention_quote={quote}: {e}", facts.class_id))?;
         let (job_for_blocking, prompt_for_blocking) = (job.clone(), prompt.clone());
         let tamper = self.config.drill_tamper_leaf;
@@ -3263,12 +3376,8 @@ impl PalwProducerService {
             self.config.drill_floor_ignore_policy,
             self.config.drill_real_submit_delay.is_some(),
         );
-        let inference_scope = ProducerInferenceScope {
-            genesis: self.config.genesis_hash,
-            class: facts.class_id,
-            bond,
-            import_epoch: context_epoch,
-        };
+        let inference_scope =
+            ProducerInferenceScope { genesis: self.config.genesis_hash, class: facts.class_id, bond, import_epoch: context_epoch };
         let inference_parent = template.selected_parent_hash;
         let inference_blue = template.block.header.blue_score;
         let inference_root = template.block.header.palw_state_root;
@@ -3301,13 +3410,17 @@ impl PalwProducerService {
                 let mut observed = None;
                 let checked = inference_session.with_consensus_api_v1(|api| {
                     let selected = authority.check(
-                        api, Some(inference_root), &inference_key, || manager.is_current_consensus_v1(api),
+                        api,
+                        Some(inference_root),
+                        &inference_key,
+                        || manager.is_current_consensus_v1(api),
                         || !exit.is_triggered() && flow.is_consensus_participation_allowed(),
                         &mut observed,
                     )?;
                     if inference_path.is_some() {
                         authority.check_source(inference_path.as_deref(), source)?;
-                        if !flow.chain_participation().allows_participation() || !authority.matches_selected(api, selected)
+                        if !flow.chain_participation().allows_participation()
+                            || !authority.matches_selected(api, selected)
                             || !manager.is_current_consensus_v1(api)
                         {
                             return Err("selected view or participation changed during source check".to_string());
@@ -3317,9 +3430,7 @@ impl PalwProducerService {
                 });
                 drop((inference_session, manager));
                 checked.map_err(|why| {
-                    let detail = format!(
-                        "stage=before_inference decision=held {} {why}", audit.fields(authority, observed)
-                    );
+                    let detail = format!("stage=before_inference decision=held {} {why}", audit.fields(authority, observed));
                     flow.update_palw_runtime(|runtime| {
                         if !exit.is_triggered() {
                             runtime.set_producer("holding", &detail);
@@ -3538,7 +3649,8 @@ impl PalwProducerService {
                 && award_export.is_none()
             {
                 let current = local_template_current(session, facts.chain_point, template.block.header.direct_parents());
-                let turn = palw_until_exit_v1(&self.shutdown.listener, gate.enter(current)).await
+                let turn = palw_until_exit_v1(&self.shutdown.listener, gate.enter(current))
+                    .await
                     .ok_or_else(|| format!("{PALW_PRODUCER_EXITING}: waiting for local publication"))?;
                 if turn.is_none() {
                     trace!("[{PALW_PRODUCER}] floor template superseded before signing");
@@ -3556,7 +3668,9 @@ impl PalwProducerService {
             };
             attempt = won;
             require_fresh_routing_v2()?;
-            if public_path.is_some() && (read_public()? != source || (source.is_some() && session.async_get_sink().await != facts.chain_point)) {
+            if public_path.is_some()
+                && (read_public()? != source || (source.is_some() && session.async_get_sink().await != facts.chain_point))
+            {
                 return Err("MOE3 source request changed before signing".into());
             }
             // Both under target. Sign the attempt id ONCE and publish.
@@ -3601,10 +3715,13 @@ impl PalwProducerService {
                 || params.isolated_maturity_rules_at(template.block.header.daa_score).is_some()
             {
                 let mut allowance = std::mem::take(&mut projection.budget);
-                let (projected, remaining) = session.clone().spawn_blocking(move |consensus| {
-                    let result = consensus.project_palw_signed_template_v1(template, &mut allowance);
-                    (result, allowance)
-                }).await;
+                let (projected, remaining) = session
+                    .clone()
+                    .spawn_blocking(move |consensus| {
+                        let result = consensus.project_palw_signed_template_v1(template, &mut allowance);
+                        (result, allowance)
+                    })
+                    .await;
                 projection.budget = remaining;
                 template = match projected.map_err(|why| format!("signed producer full projection: {why}"))? {
                     kaspa_consensus_core::block::PalwTemplateProjectionResultV1::Ready(ready) => ready,
@@ -3708,19 +3825,27 @@ impl PalwProducerService {
                     return Err("the model carrier does not bind its retained attempt".into());
                 }
                 let path = palw_retained_material_path(&self.config.retention_dir, &message);
-                let quote = attempt_pressure_grace_disk_quote_v1(&path).inspect_err(|_| retention_failure())
+                let quote = attempt_pressure_grace_disk_quote_v1(&path)
+                    .inspect_err(|_| retention_failure())
                     .map_err(|e| format!("cannot quote the local pressure grace for model attempt {message}: {e}"))?;
-                storage.write(quote, || {
-                    stage_attempt_pressure_grace_v1(&path, &_retention_pin, hash, material.len() as u64)
-                        .map_err(|e| format!("cannot retain the local pressure grace for model attempt {message}: {e}"))
-                }).inspect_err(|_| retention_failure())?;
+                storage
+                    .write(quote, || {
+                        stage_attempt_pressure_grace_v1(&path, &_retention_pin, hash, material.len() as u64)
+                            .map_err(|e| format!("cannot retain the local pressure grace for model attempt {message}: {e}"))
+                    })
+                    .inspect_err(|_| retention_failure())?;
             }
             drop(storage);
             self.checked_producer_publish_v1(session, context_epoch).await?;
             if self.consensus_config.params.palw_winner_schedule_policy().is_some_and(|p| block.header.daa_score >= p.activation_daa) {
-                session.async_palw_preflight_common_carrier(facts.chain_point,&block).await.map_err(|e| format!("native attempt preflight: {e}"))?;
+                session
+                    .async_palw_preflight_common_carrier(facts.chain_point, &block)
+                    .await
+                    .map_err(|e| format!("native attempt preflight: {e}"))?;
             }
-            if public_path.is_some() && (read_public()? != source || (source.is_some() && session.async_get_sink().await != facts.chain_point)) {
+            if public_path.is_some()
+                && (read_public()? != source || (source.is_some() && session.async_get_sink().await != facts.chain_point))
+            {
                 return Err("MOE3 source request changed before publication".into());
             }
             // Refresh routing and any isolated turn after waiting for the
@@ -3739,15 +3864,25 @@ impl PalwProducerService {
             #[cfg(feature = "private-integration-config")]
             if let Some(path) = &award_export {
                 self.checked_producer_class_before_submit_v1(
-                    session, authority, audit, hash, message, public_path.as_deref(), source, None, final_gate,
-                ).await?;
+                    session,
+                    authority,
+                    audit,
+                    hash,
+                    message,
+                    public_path.as_deref(),
+                    source,
+                    None,
+                    final_gate,
+                )
+                .await?;
                 private_source::export(path, &block)?;
                 let selected = tokio::time::timeout(std::time::Duration::from_secs(90), async {
                     while session.async_get_sink().await != hash {
                         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
                     }
                 });
-                palw_until_exit_v1(&self.shutdown.listener, selected).await
+                palw_until_exit_v1(&self.shutdown.listener, selected)
+                    .await
                     .ok_or_else(|| format!("{PALW_PRODUCER_EXITING}: awaiting external award submission"))?
                     .map_err(|_| format!("external award {hash} did not become selected"))?;
                 observe_source("external_selected", Some(nonce_bucket), Some(hash));
@@ -3760,8 +3895,17 @@ impl PalwProducerService {
             #[cfg(not(feature = "private-integration-config"))]
             let local_direct = None;
             self.checked_producer_class_before_submit_v1(
-                session, authority, audit, hash, message, public_path.as_deref(), source, local_direct, final_gate,
-            ).await?;
+                session,
+                authority,
+                audit,
+                hash,
+                message,
+                public_path.as_deref(),
+                source,
+                local_direct,
+                final_gate,
+            )
+            .await?;
             if !facts.is_base_class {
                 info!(
                     "[{PALW_PRODUCER}] submitting model attempt block {hash}, claim {message}, class {} at template DAA {} after {} s; local validation and public acceptance are still pending",
@@ -4341,9 +4485,8 @@ mod attempt_lane_tests {
     fn producer_inference_observation_excludes_retries_and_import_changes() {
         use super::{Hash64, ProducerInferenceScope, ProducerInferenceStart, TransactionOutpoint};
         let hash = Hash64::from_u64_word;
-        let scope = ProducerInferenceScope {
-            genesis: hash(1), class: hash(2), bond: TransactionOutpoint::new(hash(3), 0), import_epoch: 4,
-        };
+        let scope =
+            ProducerInferenceScope { genesis: hash(1), class: hash(2), bond: TransactionOutpoint::new(hash(3), 0), import_epoch: 4 };
         let old = ProducerInferenceStart { scope, job: hash(5), parent: hash(6), blue: 7, ns: 100 };
         let mut next = ProducerInferenceStart { scope, job: hash(8), parent: hash(9), blue: 8, ns: 600_000_000_100 };
         assert!(next.follows(&old));
@@ -5465,7 +5608,11 @@ mod p6_tests {
             fn pruning_import_status(&self) -> PruningImportResult<(PruningImportSessionStateV1, bool)> {
                 Ok((PruningImportSessionStateV1 { epoch: 7, ..Default::default() }, true))
             }
-            fn is_chain_ancestor_of(&self, low: Hash64, high: Hash64) -> kaspa_consensus_core::errors::consensus::ConsensusResult<bool> {
+            fn is_chain_ancestor_of(
+                &self,
+                low: Hash64,
+                high: Hash64,
+            ) -> kaspa_consensus_core::errors::consensus::ConsensusResult<bool> {
                 assert_eq!((low, high), (h64(1), h64(3)));
                 Ok(true)
             }
@@ -5492,8 +5639,8 @@ mod p6_tests {
         assert!(live.0.is_base_class);
         let start = audit.fields(authority, observed);
         use kaspa_consensus_core::palw_producer_v2::{
-            PALW_NOT_READY_BELOW_PRODUCER_FLOOR_V2, PALW_NOT_READY_BOND_FROZEN_V1,
-            PALW_NOT_READY_BOND_UNKNOWN_V2, PALW_NOT_READY_KEY_MISMATCH_V2,
+            PALW_NOT_READY_BELOW_PRODUCER_FLOOR_V2, PALW_NOT_READY_BOND_FROZEN_V1, PALW_NOT_READY_BOND_UNKNOWN_V2,
+            PALW_NOT_READY_KEY_MISMATCH_V2,
         };
         let ordinary = super::ProducerWorkAuthority {
             rcore_plus: Some(kaspa_consensus_core::config::params::ForkActivation::new(CANDIDATE)),
@@ -5508,9 +5655,8 @@ mod p6_tests {
         };
         let base_bond = live.0.bond.clone().unwrap();
         for stage in [Some(h64(9)), None] {
-            let check = |worker: super::ProducerWorkAuthority, view: &Selected| {
-                worker.check(view, stage, &KEY, || true, || true, &mut None)
-            };
+            let check =
+                |worker: super::ProducerWorkAuthority, view: &Selected| worker.check(view, stage, &KEY, || true, || true, &mut None);
             live.0.bond = None;
             assert_eq!(check(ordinary, &live).unwrap_err(), PALW_NOT_READY_BOND_UNKNOWN_V2);
             check(recovery, &live).unwrap();
@@ -5554,7 +5700,10 @@ mod p6_tests {
         live.0.class_id = h64(99);
         assert!(authority.check(&live, None, &KEY, || true, || true, &mut observed).is_err());
         let missing = super::ProducerJobAudit { gc2: Some(h64(8)), ..audit }.fields(authority, observed);
-        assert!(missing.contains(&format!("template_gc2_contract={} evaluation_parent=unknown candidate_daa=unknown class_hold=unknown", h64(8))));
+        assert!(missing.contains(&format!(
+            "template_gc2_contract={} evaluation_parent=unknown candidate_daa=unknown class_hold=unknown",
+            h64(8)
+        )));
     }
 
     #[test]
@@ -5641,8 +5790,8 @@ mod p6_tests {
             assert!(advance(&live, stage, true, true).is_err());
             live.tip = authority.parent;
             use kaspa_consensus_core::palw_producer_v2::{
-                PALW_NOT_READY_BELOW_PRODUCER_FLOOR_V2, PALW_NOT_READY_BOND_FROZEN_V1,
-                PALW_NOT_READY_BOND_UNKNOWN_V2, PALW_NOT_READY_KEY_MISMATCH_V2,
+                PALW_NOT_READY_BELOW_PRODUCER_FLOOR_V2, PALW_NOT_READY_BOND_FROZEN_V1, PALW_NOT_READY_BOND_UNKNOWN_V2,
+                PALW_NOT_READY_KEY_MISMATCH_V2,
             };
             let bond = live.facts.bond.take().unwrap();
             assert_eq!(advance(&live, stage, true, true).unwrap_err(), PALW_NOT_READY_BOND_UNKNOWN_V2);
@@ -5726,8 +5875,10 @@ mod p6_tests {
         live.facts.daa_score += 1;
         assert!(advance(&live, start, true, true).is_err());
         live.facts.bond.as_mut().unwrap().frozen = true;
-        assert_eq!(crossing.check(&live, None, &KEY, || true, || true, &mut None).unwrap_err(),
-            kaspa_consensus_core::palw_producer_v2::PALW_NOT_READY_BOND_FROZEN_V1);
+        assert_eq!(
+            crossing.check(&live, None, &KEY, || true, || true, &mut None).unwrap_err(),
+            kaspa_consensus_core::palw_producer_v2::PALW_NOT_READY_BOND_FROZEN_V1
+        );
         assert!(advance(&live, None, true, true).is_err());
         live.facts.bond.as_mut().unwrap().frozen = false;
         for hold in [PalwProducerClassHoldV1::Frozen, PalwProducerClassHoldV1::MiningStopped] {

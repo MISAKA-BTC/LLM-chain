@@ -500,16 +500,9 @@ mod tests {
     async fn init_rejects_twelve_words_without_writing_a_seed_file() {
         let tmp = TempDir::new().unwrap();
         let path = tmp.path().join("new-seed.txt");
-        let cli = Cli::try_parse_from([
-            "kaspa-pq-cli",
-            "--plaintext",
-            "--mnemonic-file",
-            path.to_str().unwrap(),
-            "init",
-            "--words",
-            "w12",
-        ])
-        .unwrap();
+        let cli =
+            Cli::try_parse_from(["kaspa-pq-cli", "--plaintext", "--mnemonic-file", path.to_str().unwrap(), "init", "--words", "w12"])
+                .unwrap();
         assert!(matches!(run(cli).await, Err(CliError::Bip32(kaspa_bip32::Error::MnemonicGenerationWordCount(12)))));
         assert!(!path.exists(), "rejected generation must not create a secret file");
     }
@@ -518,8 +511,7 @@ mod tests {
     async fn init_creates_a_twenty_four_word_wallet_by_default() {
         let tmp = TempDir::new().unwrap();
         let path = tmp.path().join("new-seed.txt");
-        let cli =
-            Cli::try_parse_from(["kaspa-pq-cli", "--plaintext", "--mnemonic-file", path.to_str().unwrap(), "init"]).unwrap();
+        let cli = Cli::try_parse_from(["kaspa-pq-cli", "--plaintext", "--mnemonic-file", path.to_str().unwrap(), "init"]).unwrap();
         run(cli).await.unwrap();
         let phrase = std::fs::read_to_string(path).unwrap();
         let mnemonic = Mnemonic::new(phrase.trim(), Language::English).unwrap();
@@ -550,8 +542,8 @@ mod tests {
         // keygen seed was independently computed from the unchanged source with
         // Python PBKDF2-HMAC-SHA512 + length-prefixed keyed BLAKE2b-256.
         let expected = kaspa_pq::KaspaPqMlDsa87KeyPair::from_seed([
-            0x3c, 0xe8, 0xaa, 0xd0, 0xfb, 0xfc, 0x9b, 0x8f, 0x5b, 0x84, 0xf0, 0x0c, 0xc7, 0x8b, 0x81, 0x76,
-            0xc2, 0x18, 0x6e, 0xf1, 0x85, 0x6c, 0xcf, 0xf2, 0x35, 0x40, 0x68, 0xa4, 0x24, 0xb9, 0x2e, 0xc0,
+            0x3c, 0xe8, 0xaa, 0xd0, 0xfb, 0xfc, 0x9b, 0x8f, 0x5b, 0x84, 0xf0, 0x0c, 0xc7, 0x8b, 0x81, 0x76, 0xc2, 0x18, 0x6e, 0xf1,
+            0x85, 0x6c, 0xcf, 0xf2, 0x35, 0x40, 0x68, 0xa4, 0x24, 0xb9, 0x2e, 0xc0,
         ]);
         let seed = recovered.to_seed("");
         let actual = kaspa_pq::derive_keypair(cli_read.network.id(), 0, 0, 0, seed.as_bytes());

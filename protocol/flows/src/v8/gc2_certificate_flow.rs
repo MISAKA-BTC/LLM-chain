@@ -6,8 +6,16 @@ use kaspa_consensus_core::palw_gc2::{
     relay::{CertificateFrameV1, CertificateLocatorV1, INVENTORY_LIMIT},
 };
 use kaspa_hashes::Hash64;
-use kaspa_p2p_lib::{IncomingRoute, Router, common::ProtocolError, make_message, pb::{self, kaspad_message::Payload}};
-use std::{sync::Arc, time::{Duration, Instant}};
+use kaspa_p2p_lib::{
+    IncomingRoute, Router,
+    common::ProtocolError,
+    make_message,
+    pb::{self, kaspad_message::Payload},
+};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 const PACE: Duration = Duration::from_millis(250);
 const TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -17,44 +25,69 @@ pub struct Gc2CertificateFlow {
     incoming: IncomingRoute,
 }
 impl Gc2CertificateFlow {
-    pub fn new(ctx: FlowContext, router: Arc<Router>, incoming: IncomingRoute) -> Self { Self { ctx, router, incoming } }
+    pub fn new(ctx: FlowContext, router: Arc<Router>, incoming: IncomingRoute) -> Self {
+        Self { ctx, router, incoming }
+    }
     async fn send_frame(&self, frame: CertificateFrameV1) -> Result<(), ProtocolError> {
         let (original, bytes, owner) = frame.into_parts();
-        self.router.enqueue_with_resources(make_message!(Payload::Gc2CertificateBroadcast,
-            pb::Gc2CertificateBroadcastMessage { original_block:original.as_bytes().to_vec(),certificate:bytes }), vec![Box::new(owner)]).await
+        self.router
+            .enqueue_with_resources(
+                make_message!(
+                    Payload::Gc2CertificateBroadcast,
+                    pb::Gc2CertificateBroadcastMessage { original_block: original.as_bytes().to_vec(), certificate: bytes }
+                ),
+                vec![Box::new(owner)],
+            )
+            .await
     }
 }
-fn hash(bytes: &[u8]) -> Option<Hash64> { Some(Hash64::from_bytes(bytes.try_into().ok()?)) }
-fn read_inventory(profile: Hash64, expected: Hash64, raw: &pb::Gc2CertificateInventoryMessage)
-    -> Option<([CertificateLocatorV1; INVENTORY_LIMIT], usize)> {
-    if hash(&raw.protocol_profile)? != profile || hash(&raw.after_certificate_id)? != expected
-        || raw.entries.len() > INVENTORY_LIMIT*128 || !raw.entries.len().is_multiple_of(128)
-        || (!raw.complete && raw.entries.is_empty()) { return None; }
-    let mut out=[CertificateLocatorV1::default();INVENTORY_LIMIT];
-    let mut prior=expected;
-    for (i, entry) in raw.entries.chunks_exact(128).enumerate() {
-        let id=hash(&entry[..64])?; let original=hash(&entry[64..])?;
-        if id<=prior || original==Hash64::default() { return None; }
-        out[i]=CertificateLocatorV1 { certificate_id:id,original_block:original }; prior=id;
+fn hash(bytes: &[u8]) -> Option<Hash64> {
+    Some(Hash64::from_bytes(bytes.try_into().ok()?))
+}
+fn read_inventory(
+    profile: Hash64,
+    expected: Hash64,
+    raw: &pb::Gc2CertificateInventoryMessage,
+) -> Option<([CertificateLocatorV1; INVENTORY_LIMIT], usize)> {
+    if hash(&raw.protocol_profile)? != profile
+        || hash(&raw.after_certificate_id)? != expected
+        || raw.entries.len() > INVENTORY_LIMIT * 128
+        || !raw.entries.len().is_multiple_of(128)
+        || (!raw.complete && raw.entries.is_empty())
+    {
+        return None;
     }
-    Some((out,raw.entries.len()/128))
+    let mut out = [CertificateLocatorV1::default(); INVENTORY_LIMIT];
+    let mut prior = expected;
+    for (i, entry) in raw.entries.chunks_exact(128).enumerate() {
+        let id = hash(&entry[..64])?;
+        let original = hash(&entry[64..])?;
+        if id <= prior || original == Hash64::default() {
+            return None;
+        }
+        out[i] = CertificateLocatorV1 { certificate_id: id, original_block: original };
+        prior = id;
+    }
+    Some((out, raw.entries.len() / 128))
 }
 #[async_trait::async_trait]
 impl Flow for Gc2CertificateFlow {
-    fn router(&self) -> Option<Arc<Router>> { Some(self.router.clone()) }
+    fn router(&self) -> Option<Arc<Router>> {
+        Some(self.router.clone())
+    }
     async fn start(&mut self) -> Result<(), ProtocolError> {
-        let profile=self.ctx.isolated_gc2_profile();
-        let mut tick=tokio::time::interval(PACE);
+        let profile = self.ctx.isolated_gc2_profile();
+        let mut tick = tokio::time::interval(PACE);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut served=Instant::now().checked_sub(TIMEOUT).unwrap();
-        let mut verified_at=served;
-        let mut cursor=Hash64::default();
-        let mut page_wait:Option<(Hash64,Instant)>=None;
-        let mut frame_wait:Option<(Hash64,Instant)>=None;
-        let mut pending=[CertificateLocatorV1::default();INVENTORY_LIMIT];
-        let (mut count,mut next)=(0usize,0usize);
-        let mut next_cycle=Instant::now();
-        let mut next_request_at=Instant::now();
+        let mut served = Instant::now().checked_sub(TIMEOUT).unwrap();
+        let mut verified_at = served;
+        let mut cursor = Hash64::default();
+        let mut page_wait: Option<(Hash64, Instant)> = None;
+        let mut frame_wait: Option<(Hash64, Instant)> = None;
+        let mut pending = [CertificateLocatorV1::default(); INVENTORY_LIMIT];
+        let (mut count, mut next) = (0usize, 0usize);
+        let mut next_cycle = Instant::now();
+        let mut next_request_at = Instant::now();
         loop {
             tokio::select! {
                 _=tick.tick()=>{
@@ -170,30 +203,40 @@ impl Flow for Gc2CertificateFlow {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn h(n: u8) -> Hash64 { Hash64::from_bytes([n;64]) }
+    fn h(n: u8) -> Hash64 {
+        Hash64::from_bytes([n; 64])
+    }
     fn page() -> pb::Gc2CertificateInventoryMessage {
-        let mut entries=Vec::new();
-        for (id,original) in [(h(2),h(12)),(h(3),h(13))] {
-            entries.extend_from_slice(id.as_byte_slice());entries.extend_from_slice(original.as_byte_slice());
+        let mut entries = Vec::new();
+        for (id, original) in [(h(2), h(12)), (h(3), h(13))] {
+            entries.extend_from_slice(id.as_byte_slice());
+            entries.extend_from_slice(original.as_byte_slice());
         }
-        pb::Gc2CertificateInventoryMessage { protocol_profile:h(1).as_bytes().to_vec(),
-            after_certificate_id:Hash64::default().as_bytes().to_vec(),entries,complete:false }
+        pb::Gc2CertificateInventoryMessage {
+            protocol_profile: h(1).as_bytes().to_vec(),
+            after_certificate_id: Hash64::default().as_bytes().to_vec(),
+            entries,
+            complete: false,
+        }
     }
     #[test]
     fn gc2_inventory_requires_strict_order_exact_cursor_and_full_entries() {
-        let mut raw=page();
-        assert_eq!(read_inventory(h(1),Hash64::default(),&raw).unwrap().1,2);
-        assert!(read_inventory(h(9),Hash64::default(),&raw).is_none());
-        assert!(read_inventory(h(1),h(2),&raw).is_none());
+        let mut raw = page();
+        assert_eq!(read_inventory(h(1), Hash64::default(), &raw).unwrap().1, 2);
+        assert!(read_inventory(h(9), Hash64::default(), &raw).is_none());
+        assert!(read_inventory(h(1), h(2), &raw).is_none());
         raw.entries[128..192].copy_from_slice(h(2).as_byte_slice());
-        assert!(read_inventory(h(1),Hash64::default(),&raw).is_none());
-        raw=page();raw.entries[128..192].copy_from_slice(h(1).as_byte_slice());
-        assert!(read_inventory(h(1),Hash64::default(),&raw).is_none());
-        raw=page();raw.entries.pop();
-        assert!(read_inventory(h(1),Hash64::default(),&raw).is_none());
-        raw=page();raw.entries.clear();
-        assert!(read_inventory(h(1),Hash64::default(),&raw).is_none());
-        raw.complete=true;
-        assert_eq!(read_inventory(h(1),Hash64::default(),&raw).unwrap().1,0);
+        assert!(read_inventory(h(1), Hash64::default(), &raw).is_none());
+        raw = page();
+        raw.entries[128..192].copy_from_slice(h(1).as_byte_slice());
+        assert!(read_inventory(h(1), Hash64::default(), &raw).is_none());
+        raw = page();
+        raw.entries.pop();
+        assert!(read_inventory(h(1), Hash64::default(), &raw).is_none());
+        raw = page();
+        raw.entries.clear();
+        assert!(read_inventory(h(1), Hash64::default(), &raw).is_none());
+        raw.complete = true;
+        assert_eq!(read_inventory(h(1), Hash64::default(), &raw).unwrap().1, 0);
     }
 }

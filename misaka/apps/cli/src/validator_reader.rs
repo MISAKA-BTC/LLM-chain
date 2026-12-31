@@ -178,9 +178,10 @@ async fn status(ctx: &Ctx, args: StatusArgs, named_network: Option<&str>) -> Cli
             paint::dim("○ NOT A VALIDATOR — no stake bond named here (--stake-bond, or ~/.misaka/validator.toml)"),
             Some("misaka validator bonds --all".into()),
         ),
-        (Some(bond), Some(Ok(b))) if !b.available => {
-            (paint::red(&format!("✗ BOND NOT FOUND — {bond} is not in the stake registry")), Some("misaka validator bonds --all".into()))
-        }
+        (Some(bond), Some(Ok(b))) if !b.available => (
+            paint::red(&format!("✗ BOND NOT FOUND — {bond} is not in the stake registry")),
+            Some("misaka validator bonds --all".into()),
+        ),
         (Some(_), Some(Ok(b))) if b.effective_status == "active" => {
             let dns = match &dns_read {
                 Ok(d) if d.available && d.dns_confirmed => {

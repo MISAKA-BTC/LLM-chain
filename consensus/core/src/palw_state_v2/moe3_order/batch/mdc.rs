@@ -3,14 +3,14 @@
 //! v4 replays a fixed event journal. v5 uses current credit generations and
 //! an exact selected-clock prefix sum. A separately pinned migration adds
 //! predecessor windows and debts without changing fresh trial encodings.
-mod rolling;
 pub(in crate::palw_state_v2) mod history;
-pub use history::input::{LegacyAward, MigrationReplay};
+mod rolling;
 use super::*;
 use crate::palw_kernel_route_v1::PalwKernelRouteStateV1;
 use crate::palw_model_market_v1::moe3::mdc24::checkpoint::View;
 use crate::palw_model_market_v1::moe3::mdc24::{BurnId, Ledger, Profile as Budget, Source};
 use crate::palw_state_v2::moe3_award::AwardReceipt;
+pub use history::input::{LegacyAward, MigrationReplay};
 use kaspa_hashes::blake2b_512_keyed;
 pub(super) use rolling::room;
 const PENDING: &[u8] = b"MOE3/batch/v1/unconfirmed/";
@@ -59,7 +59,7 @@ pub(super) fn scan<R: io::Read>(key: &[u8], frame: &mut NativeWireReaderV1<R>) -
     } else if key.strip_prefix(EVENTS).is_some_and(|k| k.len() == 4) {
         Some(Event::scan_native_wire_v1(frame))
     } else {
-        history::scan(key, frame).or_else(||rolling::scan(key, frame))
+        history::scan(key, frame).or_else(|| rolling::scan(key, frame))
     }
 }
 
@@ -83,8 +83,8 @@ fn posted(route: &PalwKernelRouteStateV1, id: Hash64, amount: u64) -> Result<u64
     }
     // Per-model round numbers are not comparable. v6 credits in original
     // selected DAA order across all auctions and continuous executions.
-    if let Some(raw)=route.aux.get(&(TABLE,index(venue::HEIGHT,id))) {
-        return borsh::from_slice(raw).map_err(|_|DeltaMismatch("invalid MDC source DAA"));
+    if let Some(raw) = route.aux.get(&(TABLE, index(venue::HEIGHT, id))) {
+        return borsh::from_slice(raw).map_err(|_| DeltaMismatch("invalid MDC source DAA"));
     }
     Ok(period)
 }
@@ -128,7 +128,7 @@ fn replay(route: &PalwKernelRouteStateV1, trial: Trial, now: u64) -> Result<(Led
     Ok((ledger, n))
 }
 pub(super) fn restore(route: &PalwKernelRouteStateV1, clock: Option<Clock>) -> Result<(), PalwStateV2Error> {
-    history::restore(route,clock)?;
+    history::restore(route, clock)?;
     let Some((start, current, Profile { mdc: Some(trial), .. })) = clock else {
         if rolling::present(route) || rows(route, PENDING).next().is_some() || rows(route, EVENTS).next().is_some() {
             return Err(DeltaMismatch("orphan MDC journal"));
@@ -154,19 +154,19 @@ pub(super) fn restore(route: &PalwKernelRouteStateV1, clock: Option<Clock>) -> R
 
 impl PalwChainStateV2 {
     pub fn mdc_trial(&self) -> Result<Option<View>, PalwStateV2Error> {
-        let Some(r) = self.kernel_route.as_ref() else {return Ok(None)};
+        let Some(r) = self.kernel_route.as_ref() else { return Ok(None) };
         let Some(raw) = r.aux.get(&(TABLE, CLOCK.to_vec())) else {
             history::restore(r, None)?;
             return Ok(None);
         };
         let (start, current, profile): Clock = borsh::from_slice(raw).map_err(|_| DeltaMismatch("invalid auction clock"))?;
         let Some(trial) = profile.mdc else {
-            history::restore(r, Some((start,current,profile)))?;
+            history::restore(r, Some((start, current, profile)))?;
             return Ok(None);
         };
         let now = current.checked_sub(start).ok_or(DeltaMismatch("invalid MDC clock"))?;
         let ledger = if trial.rolling() { rolling::load(r, trial, now)?.1 } else { replay(r, trial, now)?.0 };
-        history::view(r,trial,now,View::from(&ledger)).map(Some)
+        history::view(r, trial, now, View::from(&ledger)).map(Some)
     }
 }
 
@@ -180,10 +180,12 @@ pub(super) fn enqueue(
     if burn == 0 {
         return Ok(());
     }
-    if builder.extras.batch_auction.is_some_and(|p|p.listing.is_some()) {
-        let key=index(venue::HEIGHT,id);
-        if route(&builder.state)?.aux.contains_key(&(TABLE,key.clone())) {return Err(DeltaMismatch("duplicate MDC source")); }
-        builder.write_kernel_row_encoded_v1(TABLE,&key,Some(&daa))?;
+    if builder.extras.batch_auction.is_some_and(|p| p.listing.is_some()) {
+        let key = index(venue::HEIGHT, id);
+        if route(&builder.state)?.aux.contains_key(&(TABLE, key.clone())) {
+            return Err(DeltaMismatch("duplicate MDC source"));
+        }
+        builder.write_kernel_row_encoded_v1(TABLE, &key, Some(&daa))?;
     }
     let route = route(&builder.state)?;
     let period = posted(route, id, burn)?;
@@ -228,8 +230,9 @@ pub(super) fn mature(builder: &mut TransitionBuilder<'_>, trial: Trial, now: u64
         if i >= trial.budget().max_records as usize || k != id.as_byte_slice() {
             return Err(DeltaMismatch("MDC pending key"));
         }
-        if builder.extras.batch_auction.is_some_and(|p|p.listing.is_some())
-            && r.aux_row::<u64>(TABLE,&index(venue::HEIGHT,id))!=Some(source) {
+        if builder.extras.batch_auction.is_some_and(|p| p.listing.is_some())
+            && r.aux_row::<u64>(TABLE, &index(venue::HEIGHT, id)) != Some(source)
+        {
             return Err(DeltaMismatch("MDC pending burn changed its selected source height"));
         }
         if source < bound && daa.checked_sub(source).is_some_and(|age| age >= trial.maturity_daa) {
@@ -250,11 +253,11 @@ pub(super) fn mature(builder: &mut TransitionBuilder<'_>, trial: Trial, now: u64
     Ok(())
 }
 
-fn recipient(miner:&PalwBondKeyV2)->Result<Hash64,PalwStateV2Error>{
+fn recipient(miner: &PalwBondKeyV2) -> Result<Hash64, PalwStateV2Error> {
     Ok(blake2b_512_keyed(b"MISAKA/mdc/miner/v1", &borsh::to_vec(miner).map_err(|_| DeltaMismatch("MDC miner"))?))
 }
-fn source(receipt:&AwardReceipt)->Result<Source,PalwStateV2Error>{
-    Ok(Source{id:receipt.source,work:receipt.work,ticket:receipt.reservation,recipient:recipient(&receipt.miner)?})
+fn source(receipt: &AwardReceipt) -> Result<Source, PalwStateV2Error> {
+    Ok(Source { id: receipt.source, work: receipt.work, ticket: receipt.reservation, recipient: recipient(&receipt.miner)? })
 }
 
 pub(in crate::palw_state_v2) fn issue(
@@ -272,8 +275,12 @@ pub(in crate::palw_state_v2) fn issue(
     }
     let now = builder.state.batch_elapsed_ms()?.ok_or(DeltaMismatch("missing MDC clock"))?;
     let source = source(receipt)?;
-    if issued > work_cap || receipt.coinbase != work_cap {return Err(DeltaMismatch("MDC nominal award mismatch"))}
-    if history::debit(builder, trial, now, source, issued, claim, false)? {return Ok(())}
+    if issued > work_cap || receipt.coinbase != work_cap {
+        return Err(DeltaMismatch("MDC nominal award mismatch"));
+    }
+    if history::debit(builder, trial, now, source, issued, claim, false)? {
+        return Ok(());
+    }
     let debit = ((source.id, source.work, source.ticket, source.recipient), (receipt.model, issued, work_cap));
     if trial.rolling() {
         return rolling::issue(builder, trial, now, debit);

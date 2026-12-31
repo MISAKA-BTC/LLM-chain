@@ -38,8 +38,8 @@ pub(super) fn scan<R: io::Read>(key: &[u8], frame: &mut NativeWireReaderV1<R>) -
         credits::scan(key, frame)
     }
 }
-pub(super) fn owned(r:&PalwKernelRouteStateV1,id:Hash64)->bool {
-    r.aux.contains_key(&(TABLE,index(OWNER,id)))
+pub(super) fn owned(r: &PalwKernelRouteStateV1, id: Hash64) -> bool {
+    r.aux.contains_key(&(TABLE, index(OWNER, id)))
 }
 pub(super) fn present(r: &PalwKernelRouteStateV1) -> bool {
     rows(r, PREFIX).next().is_some()
@@ -145,13 +145,20 @@ pub(super) fn issue(b: &mut TransitionBuilder<'_>, trial: Trial, now: u64, debit
     save(b, h, &l)
 }
 
-pub(super) fn mature(b: &mut TransitionBuilder<'_>, trial: Trial, now: u64, daa: u64, bound: u64, ready: Vec<(Hash64, u64)>) -> Checked<()> {
+pub(super) fn mature(
+    b: &mut TransitionBuilder<'_>,
+    trial: Trial,
+    now: u64,
+    daa: u64,
+    bound: u64,
+    ready: Vec<(Hash64, u64)>,
+) -> Checked<()> {
     let r = route(&b.state)?;
     let (mut h, mut l) = load(r, trial, now)?;
     let mut ordered = Vec::with_capacity(ready.len());
     for (id, burn) in ready {
         let period = posted(r, id, burn)?;
-        if h.1.is_some_and(|p| period <= p) || (!r.aux.contains_key(&(TABLE,index(venue::HEIGHT,id))) && period >= now / PERIOD_MS) {
+        if h.1.is_some_and(|p| period <= p) || (!r.aux.contains_key(&(TABLE, index(venue::HEIGHT, id))) && period >= now / PERIOD_MS) {
             return Err(DeltaMismatch("MDC clearing already credited or still open"));
         }
         ordered.push((period, id, burn));
@@ -264,7 +271,8 @@ fn audit_splits(r: &PalwKernelRouteStateV1, h: &Head, trial: Trial, now: u64) ->
         let claim: Hash64 = r.aux_row(TABLE, &row(b's', id.as_byte_slice())).ok_or_else(bad)?;
         let award: AwardReceipt = r.aux_row(TABLE, &row(b'r', claim.as_byte_slice())).ok_or_else(bad)?;
         let actual = crate::palw_state_v2::moe3_award::minimal_review::issued(r, claim, &award).map_err(DeltaMismatch)?;
-        if actual != amount || award.check_conservation().is_err()
+        if actual != amount
+            || award.check_conservation().is_err()
             || r.aux_row::<Hash64>(TABLE, &row(b'w', work.as_byte_slice())) != Some(claim)
             || (award.source, award.work, award.reservation, award.model, award.coinbase) != (id, work, ticket, model, cap)
             || blake2b_512_keyed(b"MISAKA/mdc/miner/v1", &borsh::to_vec(&award.miner).map_err(|_| bad())?) != recipient
@@ -319,16 +327,16 @@ pub(super) fn restore(r: &PalwKernelRouteStateV1, trial: Trial, now: u64) -> Che
         credits::audit(r, trial, &h)?;
     }
     let bad = || DeltaMismatch("invalid MDC credited clearing");
-    let venue=r.aux_row::<Clock>(TABLE,CLOCK).is_some_and(|c|c.2.listing.is_some());
+    let venue = r.aux_row::<Clock>(TABLE, CLOCK).is_some_and(|c| c.2.listing.is_some());
     let mut waiting = BTreeMap::new();
-    let mut markers=0;
+    let mut markers = 0;
     for (key, raw) in rows(r, PENDING) {
         let (daa, id, burn): Waiting = decode_row(raw)?;
         if id.as_byte_slice() != key {
             return Err(bad());
         }
         let p = posted(r, id, burn)?;
-        if (venue && p!=daa) || h.1.is_some_and(|last| p <= last) || waiting.insert(p, daa).is_some_and(|v| v != daa) {
+        if (venue && p != daa) || h.1.is_some_and(|last| p <= last) || waiting.insert(p, daa).is_some_and(|v| v != daa) {
             return Err(bad());
         }
     }
@@ -343,21 +351,23 @@ pub(super) fn restore(r: &PalwKernelRouteStateV1, trial: Trial, now: u64) -> Che
         if key != id.as_byte_slice() || (!venue && period >= now / PERIOD_MS) {
             return Err(bad());
         }
-        if venue && burn>0 {
-            if !r.aux.contains_key(&(TABLE,index(venue::HEIGHT,id))) {return Err(bad());}
-            markers+=1;
+        if venue && burn > 0 {
+            if !r.aux.contains_key(&(TABLE, index(venue::HEIGHT, id))) {
+                return Err(bad());
+            }
+            markers += 1;
         }
         if burn == 0 || r.aux.contains_key(&(TABLE, index(PENDING, id))) {
             continue;
         }
-        let period=posted(r, id, burn)?;
+        let period = posted(r, id, burn)?;
         if !venue && period >= h.0.ms / PERIOD_MS {
             return Err(bad());
         }
         gross = gross.checked_add(burn.into()).ok_or_else(bad)?;
         last = last.max(Some(period));
     }
-    if gross != h.3 || last != h.1 || rows(r,venue::HEIGHT).count()!=markers {
+    if gross != h.3 || last != h.1 || rows(r, venue::HEIGHT).count() != markers {
         return Err(bad());
     }
     Ok(())

@@ -1,6 +1,9 @@
 //! Keep the first signed packet for an initial miner authorization across
 //! restart. The public outbox remains in the existing SignedStage format.
-use super::{PaidCheckpoint, SignedStage, check_new_miner_output, error, follow_registration_stage, selected_carriage, worker_sink, submit_saved_using};
+use super::{
+    PaidCheckpoint, SignedStage, check_new_miner_output, error, follow_registration_stage, selected_carriage, submit_saved_using,
+    worker_sink,
+};
 use crate::{CliError, CliResult, node::Ctx, wallet};
 use kaspa_consensus_core::{
     Hash64,
@@ -12,7 +15,10 @@ use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File},
     io::{ErrorKind, Read},
-    os::unix::{ffi::OsStrExt, fs::{MetadataExt, OpenOptionsExt}},
+    os::unix::{
+        ffi::OsStrExt,
+        fs::{MetadataExt, OpenOptionsExt},
+    },
     path::{Path, PathBuf},
 };
 
@@ -46,14 +52,14 @@ pub(super) fn journal_path(
         digest.update(&(field.len() as u64).to_be_bytes());
         digest.update(field);
     }
-    if shared_exec { digest.update(b"shared-exec"); }
+    if shared_exec {
+        digest.update(b"shared-exec");
+    }
     Ok(directory(output).join(format!(".palw-registration-{}.json", digest.finalize().to_hex())))
 }
 
 pub(super) fn restore(journal: &Path, output: &Path) -> Result<Option<SignedStage>, CliError> {
-    let file = match fs::OpenOptions::new().read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(journal)
-    {
+    let file = match fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(journal) {
         Ok(file) => file,
         Err(e) if e.kind() == ErrorKind::NotFound => {
             check_new_miner_output(output)?;
@@ -68,7 +74,9 @@ pub(super) fn restore(journal: &Path, output: &Path) -> Result<Option<SignedStag
     }
     let mut bytes = Vec::new();
     file.take(LIMIT + 1).read_to_end(&mut bytes).map_err(error)?;
-    if bytes.len() as u64 > LIMIT { return Err(error("registration journal exceeds its bound")); }
+    if bytes.len() as u64 > LIMIT {
+        return Err(error("registration journal exceeds its bound"));
+    }
     let stage = serde_json::from_slice(&bytes).map_err(error)?;
     match fs::hard_link(journal, output) {
         Ok(()) => (),
@@ -138,7 +146,9 @@ impl CertifiedAttempt {
     // A durable outcome can only follow both reservations. Missing evidence
     // must not be recreated from the branch observed after a restart.
     pub(super) fn require_pair(&self, registration: &Path, slot_id: Hash64) -> CliResult {
-        if self.registration_tx == slot_id { return Err(error("attempt guard identifiers coincide")); }
+        if self.registration_tx == slot_id {
+            return Err(error("attempt guard identifiers coincide"));
+        }
         self.require_recorded(registration)?;
         Self { registration_tx: slot_id, ..*self }.require_recorded(registration)
     }
@@ -201,22 +211,35 @@ pub(super) async fn drive(
         let (view, header) = selected_carriage(node, tip).await?;
         if let Some(anchor) = checkpoint {
             anchor.check(node).await?;
-            if worker_sink(node).await? != tip { continue; }
+            if worker_sink(node).await? != tip {
+                continue;
+            }
         }
         let selected = selector.resolve(&view.state, stage.genesis, registration)?;
         let prepared = view.state.tb1_common_prepared_epoch(close.preparation).map_err(error)?.map(|epoch| epoch.assignment);
         if selected.is_some_and(|id| id != assignment) || prepared.is_some_and(|id| id != assignment) {
             return Err(error("saved registration differs from the selected assignment"));
         }
-        if selected.is_some() && prepared.is_some() { break (tip, view, header); }
+        if selected.is_some() && prepared.is_some() {
+            break (tip, view, header);
+        }
         if view.parent_daa >= close.closure.round.deadline_exclusive_daa {
-            if worker_sink(node).await? != tip { continue; }
+            if worker_sink(node).await? != tip {
+                continue;
+            }
             ensure_unattempted(registration, stage.genesis, signed_tx, miner.slot(), output)?;
             if CertifiedAttempt::recorded(registration, stage.genesis, slot_id, miner.slot())?.is_some() {
                 return Err(error("saved mining attempt lost its PREPARED assignment"));
             }
-            return Err(super::expired_mining_window("preparation_absent", serde_json::json!({"registrationTx":signed_tx,
-                "slot":miner.slot(),"stateDaa":view.parent_daa}), &header, view.parent, None, Some(close.closure.round.deadline_exclusive_daa)));
+            return Err(super::expired_mining_window(
+                "preparation_absent",
+                serde_json::json!({"registrationTx":signed_tx,
+                "slot":miner.slot(),"stateDaa":view.parent_daa}),
+                &header,
+                view.parent,
+                None,
+                Some(close.closure.round.deadline_exclusive_daa),
+            ));
         }
         last_tip = Some(tip);
     };
@@ -224,21 +247,28 @@ pub(super) async fn drive(
         && CertifiedAttempt::recorded(registration, stage.genesis, signed_tx, miner.slot())?.is_none()
         && CertifiedAttempt::recorded(registration, stage.genesis, slot_id, miner.slot())?.is_none()
     {
-        if let Some(anchor) = checkpoint { anchor.check(node).await?; }
+        if let Some(anchor) = checkpoint {
+            anchor.check(node).await?;
+        }
         // A reorg back to the signing parent cannot authorize sending a
         // registration again when an outcome survived but its guards did not.
         check_empty_outcome(output)?;
         miner.check_proposed_slot(&node.params, &view.state, &close).map_err(error)?;
-        miner.check_registration_funding(&view.state, transactions.iter().flat_map(|tx| tx.inputs.iter().map(|i| i.previous_outpoint)))
+        miner
+            .check_registration_funding(&view.state, transactions.iter().flat_map(|tx| tx.inputs.iter().map(|i| i.previous_outpoint)))
             .map_err(error)?;
         let result = match route {
             super::ExecDraftRoute::Individual => submit_saved_using(ctx, &stage, Some(node)).await,
-            super::ExecDraftRoute::ConnectedNode => send_exec_draft(node, node, &stage, &transactions, tx, &header, &view.state, &close, miner.slot()).await,
+            super::ExecDraftRoute::ConnectedNode => {
+                send_exec_draft(node, node, &stage, &transactions, tx, &header, &view.state, &close, miner.slot()).await
+            }
             super::ExecDraftRoute::Producer(endpoint) => {
                 let producer_ctx = Ctx { rpc: Some(endpoint.clone()), ..ctx.clone() };
                 let producer = wallet::connect(&producer_ctx).await?;
                 super::check_paid_profile(&producer).await?;
-                if let Some(anchor) = checkpoint { anchor.check(&producer).await?; }
+                if let Some(anchor) = checkpoint {
+                    anchor.check(&producer).await?;
+                }
                 send_exec_draft(node, &producer, &stage, &transactions, tx, &header, &view.state, &close, miner.slot()).await
             }
         };
@@ -265,7 +295,9 @@ async fn send_exec_draft(
     use kaspa_consensus_core::palw_tb1::moe2_exec_close::BALLOT_PROGRAM_TAG;
     use kaspa_rpc_core::{RpcTransaction, SubmitPaidExecDraftRequest, api::rpc::RpcApi};
     let programs: Vec<_> = transactions.iter().filter(|tx| tx.payload.starts_with(BALLOT_PROGRAM_TAG)).collect();
-    let [program] = programs.as_slice() else { return Err(error("shared EXEC draft requires one signed program")); };
+    let [program] = programs.as_slice() else {
+        return Err(error("shared EXEC draft requires one signed program"));
+    };
     let (blue, daa) = super::lifecycle_inclusion_clock(node, header, carrier).await?;
     super::first_exec::review_saved(node, selected, header, close, blue, daa).await?;
     if super::first_exec::configured(&node.params) {
@@ -279,11 +311,17 @@ async fn send_exec_draft(
         }
     }
     let request = SubmitPaidExecDraftRequest {
-        genesis: stage.genesis, pinned_block: stage.pinned_block, source_parent: stage.source_parent, candidate_daa: daa,
-        close: RpcTransaction::from(carrier), program: RpcTransaction::from(*program),
+        genesis: stage.genesis,
+        pinned_block: stage.pinned_block,
+        source_parent: stage.source_parent,
+        candidate_daa: daa,
+        close: RpcTransaction::from(carrier),
+        program: RpcTransaction::from(*program),
     };
-    let accepted = misaka_palw_sdk::state_carriage_rpc::read_with_transport_retry(|| producer.client.submit_paid_exec_draft(request.clone()))
-        .await.map_err(error)?;
+    let accepted =
+        misaka_palw_sdk::state_carriage_rpc::read_with_transport_retry(|| producer.client.submit_paid_exec_draft(request.clone()))
+            .await
+            .map_err(error)?;
     let row = close.proposed_registration(slot).map_err(|e| error(format!("invalid shared EXEC draft slot: {e:?}")))?.1;
     if (accepted.slot, accepted.registration_key) != (slot, Hash64::from_bytes(row.key)) {
         return Err(error("producer acknowledgement differs from the signed EXEC registration"));

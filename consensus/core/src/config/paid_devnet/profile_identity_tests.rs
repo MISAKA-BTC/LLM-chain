@@ -21,21 +21,15 @@ fn params_and_manifest() -> (Params, IsolatedGc2Manifest) {
     assert!(params.isolated_gc2_dealer_descriptor().is_none());
     let mut manifest = *fixture_profile(Hash64::from_u64_word(42)).manifest();
     manifest.genesis = params.genesis.hash;
-    manifest.network = crate::palw_attempt_v2::palw_network_domain_v2_for(
-        params.net.to_string().as_bytes(),
-        Some(params.genesis.hash),
-    );
+    manifest.network =
+        crate::palw_attempt_v2::palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
     manifest.bootstrap.legacy_identity = params.consensus_identity_id();
     manifest.bootstrap.legacy_schedule = params.consensus_schedule_id();
     (params, manifest)
 }
 
 fn legacy_ids(params: &Params) -> (crate::Hash, crate::Hash, crate::Hash) {
-    (
-        params.consensus_params_id(),
-        params.consensus_identity_id(),
-        params.consensus_schedule_id(),
-    )
+    (params.consensus_params_id(), params.consensus_identity_id(), params.consensus_schedule_id())
 }
 
 #[test]
@@ -51,10 +45,7 @@ fn gc2_profile_installation_preserves_all_three_legacy_fingerprints() {
     assert_eq!(Gc2Profile::adopt(&params, manifest).unwrap(), adopted);
     assert_eq!(adopted.manifest().bootstrap.legacy_identity, before.1);
     assert_eq!(adopted.manifest().bootstrap.legacy_schedule, before.2);
-    assert_eq!(
-        params.isolated_gc2_dealer_descriptor(),
-        Some(&manifest.dealer)
-    );
+    assert_eq!(params.isolated_gc2_dealer_descriptor(), Some(&manifest.dealer));
     params.install_isolated_gc2_profile(manifest).unwrap();
     assert_eq!(legacy_ids(&params), before);
 }
@@ -92,25 +83,16 @@ fn gc2_adoption_still_checks_each_original_pin_after_independent_installation() 
         } else {
             wrong.bootstrap.legacy_schedule = crate::Hash::from_bytes([0x92; 32]);
         }
-        assert_eq!(
-            Gc2Profile::adopt(&params, wrong),
-            Err(ProfileError::LegacyRules)
-        );
+        assert_eq!(Gc2Profile::adopt(&params, wrong), Err(ProfileError::LegacyRules));
         assert!(params.install_isolated_gc2_profile(wrong).is_err());
         assert_eq!(params.isolated_gc2_profile(), Some(adopted));
     }
     let mut wrong_network = manifest;
     wrong_network.network = Hash64::from_u64_word(123);
-    assert_eq!(
-        Gc2Profile::adopt(&params, wrong_network),
-        Err(ProfileError::Network)
-    );
+    assert_eq!(Gc2Profile::adopt(&params, wrong_network), Err(ProfileError::Network));
     let mut wrong_genesis = manifest;
     wrong_genesis.genesis = Hash64::from_u64_word(124);
-    assert_eq!(
-        Gc2Profile::adopt(&params, wrong_genesis),
-        Err(ProfileError::Network)
-    );
+    assert_eq!(Gc2Profile::adopt(&params, wrong_genesis), Err(ProfileError::Network));
 }
 
 #[test]
@@ -124,14 +106,19 @@ fn paid_falcon_restore_requires_the_same_kernel_network_and_no_public_receipt() 
     let (mut params, manifest) = params_and_manifest();
     let timing = FalconSchedule { genesis: params.genesis.hash, generation: 1, suite: 42, register_from: 12, spend_from: 15 };
     params.evm_pq_launch = Some(LaunchRules {
-        falcon: Some(timing), activation_daa: 10, contracts: &[], legacy_reserved: &[],
-        slh_verify_gas: 100.try_into().unwrap(), recovery_roster: &[[1; 64], [2; 64], [3; 64], [4; 64]],
+        falcon: Some(timing),
+        activation_daa: 10,
+        contracts: &[],
+        legacy_reserved: &[],
+        slh_verify_gas: 100.try_into().unwrap(),
+        recovery_roster: &[[1; 64], [2; 64], [3; 64], [4; 64]],
         recovery_generation: 1,
     });
     let rules = PalwStateParamsV2::new(100, 10, 40, 20, 500, 1000, h(1), 4, 1000, 100, 1000, 0).unwrap();
     let restore = |network, receipt| {
         let mut route = PalwKernelRouteStateV1::new(
-            palw_kernel_route_policy_v1(network, h(42)), None,
+            palw_kernel_route_policy_v1(network, h(42)),
+            None,
             misaka_palw_kernel::rows::LedgerScalarsV1 { daa: 15, burned: 0 },
         );
         if receipt {

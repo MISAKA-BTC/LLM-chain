@@ -1,15 +1,24 @@
 //! Offline checks for the opt-in paid booking. Neither a signature authority
 //! nor a replacement for the selected ledger's input and duty checks.
-use super::{AcceptedHandover, ConsensusApi, Hash64, Projection, invalid};
-use super::super::{Paid, book::{Id, Slot}, follow, plan::Timing};
 use super::super::super::FollowPlan;
+use super::super::{
+    Paid,
+    book::{Id, Slot},
+    follow,
+    plan::Timing,
+};
+use super::{AcceptedHandover, ConsensusApi, Hash64, Projection, invalid};
 use std::io;
 
 /// The same recorded load is used for an unsigned check and at the
 /// literal candidate parent, including a retained earlier generation.
 pub(super) fn follow_room(
-    state: &crate::palw_state_v2::PalwChainStateV2, slots: &[Slot; 3], stage: follow::Stage,
-    blue: u64, daa: u64, background: [u64; 2],
+    state: &crate::palw_state_v2::PalwChainStateV2,
+    slots: &[Slot; 3],
+    stage: follow::Stage,
+    blue: u64,
+    daa: u64,
+    background: [u64; 2],
 ) -> io::Result<bool> {
     let slot = match stage {
         follow::Stage::Original => slots[0],
@@ -17,9 +26,7 @@ pub(super) fn follow_room(
         follow::Stage::Final => slots[2],
     };
     let [marker, bytes, compute, transient, storage, verify, io, transport, _] = slot.load;
-    state.tb1_conditional_packet_room(
-        blue, daa, [marker, bytes, compute, transient, storage, verify], io, transport, background,
-    )
+    state.tb1_conditional_packet_room(blue, daa, [marker, bytes, compute, transient, storage, verify], io, transport, background)
 }
 
 pub(super) fn matches_plan(plan: FollowPlan, receipt: &AcceptedHandover, base: u64, paid: &Paid<'_>) -> bool {
@@ -27,7 +34,11 @@ pub(super) fn matches_plan(plan: FollowPlan, receipt: &AcceptedHandover, base: u
 }
 
 pub(super) fn derive_plan(
-    plan: FollowPlan, receipt: &AcceptedHandover, base: u64, exec: &super::super::Service, panel: &super::super::Service,
+    plan: FollowPlan,
+    receipt: &AcceptedHandover,
+    base: u64,
+    exec: &super::super::Service,
+    panel: &super::super::Service,
 ) -> io::Result<[Slot; 3]> {
     let at = Timing {
         base,
@@ -57,14 +68,16 @@ impl Projection {
     // Both quotation modes must observe the same locks, import epoch and
     // UTXO generation before and after reading the complete batch.
     pub(crate) fn with_available_fees<T>(
-        &self, native: &dyn ConsensusApi,
+        &self,
+        native: &dyn ConsensusApi,
         inspect: impl FnOnce(u64, &mut dyn FnMut(crate::tx::TransactionOutpoint) -> io::Result<crate::tx::UtxoEntry>) -> io::Result<T>,
     ) -> io::Result<T> {
         let generation = native.palw_producer_read_generation_v1().ok_or(io::ErrorKind::WouldBlock)?;
         self.check_view(native)?;
         let (tip, daa, locks) = native.palw_locked_bond_outpoints_with_point_v1().map_err(|_| invalid())?;
         let check = || -> io::Result<()> {
-            if tip != self.receipt.selected.state_block || daa < self.receipt.selected.state_daa
+            if tip != self.receipt.selected.state_block
+                || daa < self.receipt.selected.state_daa
                 || !native.palw_producer_view_current_v1(tip, daa, self.import_epoch.ok_or_else(invalid)?)
                 || native.palw_producer_read_generation_v1() != Some(generation)
             {
@@ -75,9 +88,7 @@ impl Projection {
         check()?;
         let locked: std::collections::HashSet<_> = locks.into_iter().collect();
         let result = inspect(daa, &mut |out| {
-            if locked.contains(&out)
-                || native.palw_bond_payout_payload_v2(crate::palw_state_v2::PalwBondKeyV2(out)).is_some()
-            {
+            if locked.contains(&out) || native.palw_bond_payout_payload_v2(crate::palw_state_v2::PalwBondKeyV2(out)).is_some() {
                 return Err(invalid());
             }
             native.get_virtual_utxo_entry(out).ok_or_else(invalid)
@@ -90,10 +101,14 @@ impl Projection {
     /// Validation supplies the branch-local UTXO view, excluding conflicting
     /// inputs in the candidate. No fallback to the producer's virtual UTXOs.
     pub(crate) fn check_funding_at(
-        &self, daa: u64, mut budget: super::fees::HolderBudget<'_>,
+        &self,
+        daa: u64,
+        mut budget: super::fees::HolderBudget<'_>,
         mut available: impl FnMut(crate::tx::TransactionOutpoint) -> io::Result<crate::tx::UtxoEntry>,
     ) -> io::Result<()> {
-        if daa < self.receipt.selected.state_daa { return Err(invalid()); }
+        if daa < self.receipt.selected.state_daa {
+            return Err(invalid());
+        }
         self.book.check_new_inputs(
             self.receipt.selected.assignment.as_bytes(),
             self.before.prefix().base_edge,
@@ -127,8 +142,11 @@ impl Projection {
         let generation = native.palw_producer_read_generation_v1().ok_or(io::ErrorKind::WouldBlock)?;
         let current = || -> io::Result<()> {
             self.check_view(native)?;
-            if !native.palw_producer_view_current_v1(self.receipt.selected.state_block, candidate_daa, self.import_epoch.ok_or_else(invalid)?)
-                || native.palw_producer_read_generation_v1() != Some(generation)
+            if !native.palw_producer_view_current_v1(
+                self.receipt.selected.state_block,
+                candidate_daa,
+                self.import_epoch.ok_or_else(invalid)?,
+            ) || native.palw_producer_read_generation_v1() != Some(generation)
             {
                 return Err(io::ErrorKind::WouldBlock.into());
             }
@@ -141,8 +159,10 @@ impl Projection {
         let quote = registration.quote.ok_or_else(invalid)?;
         let clock = registration.court_policy.ok_or_else(invalid)?;
         let end = registration.deadline_exclusive_daa;
-        if registration.gc2_terms.is_some() || registration.fast_final.is_some()
-            || registration.deferred_award.is_some() || !registration.ticket_qualified_panel
+        if registration.gc2_terms.is_some()
+            || registration.fast_final.is_some()
+            || registration.deferred_award.is_some()
+            || !registration.ticket_qualified_panel
             || registration.open_daa < quote.valid_from
             || registration.open_daa > seen.exec_certificate.included.daa
             || !terms.fits(registration.open_daa, end, quote.deadline, clock)
@@ -176,7 +196,9 @@ impl Projection {
             follow_room(state, &slots, stage, candidate_blue, candidate_daa, background)
         })?;
         current()?;
-        if !free { return Err(io::ErrorKind::WouldBlock.into()); }
+        if !free {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
         Ok(edge)
     }
 }

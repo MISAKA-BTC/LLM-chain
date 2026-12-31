@@ -44,7 +44,12 @@ pub(super) fn project_cuts(
     }
     Ok(())
 }
-pub(super) fn finalize(state: &PalwChainStateV2, row: &mut CycleVssStateV1, point: PalwBlockContextV2, clock: ConsensusTimeMs) -> io::Result<()> {
+pub(super) fn finalize(
+    state: &PalwChainStateV2,
+    row: &mut CycleVssStateV1,
+    point: PalwBlockContextV2,
+    clock: ConsensusTimeMs,
+) -> io::Result<()> {
     if row.outcome.is_some() {
         return Ok(());
     }
@@ -70,8 +75,7 @@ pub(super) fn finalize(state: &PalwChainStateV2, row: &mut CycleVssStateV1, poin
     let accepted = PhaseCutV1::at(point, clock);
     row.outcome = Some(match qualified {
         [Some(exec), Some(panel)]
-            if clock.0 < row.ready_deadline(state)?
-                && point.daa_score < lease.lease.original_service_until_exclusive_daa =>
+            if clock.0 < row.ready_deadline(state)? && point.daa_score < lease.lease.original_service_until_exclusive_daa =>
         {
             PreparationOutcomeV1::Ready(CycleReadyReceiptV1 {
                 lease: row.plan.lease,
@@ -87,8 +91,7 @@ pub(super) fn finalize(state: &PalwChainStateV2, row: &mut CycleVssStateV1, poin
 // Both purpose streams, including per-packet native framing, Ready, fixed
 // receipts and retained phase cuts. Existing Court holds are unavailable.
 fn packet_allowance(public: usize, ready: usize) -> u64 {
-    public as u64 * (crypto::MAX_PUBLIC_PACKET_BYTES as u64 + 1024)
-        + ready as u64 * (crypto::READY_PACKET_BYTES as u64 + 1024)
+    public as u64 * (crypto::MAX_PUBLIC_PACKET_BYTES as u64 + 1024) + ready as u64 * (crypto::READY_PACKET_BYTES as u64 + 1024)
 }
 
 pub(in crate::palw_state_v2) fn independent_stock_floor() -> u64 {
@@ -102,13 +105,19 @@ pub(in crate::palw_state_v2) fn independent_stock_floor() -> u64 {
 pub(in crate::palw_state_v2) fn prepared_stock(state: &PalwChainStateV2, lease: Hash64) -> io::Result<u64> {
     let route = state.kernel_route.as_ref().ok_or_else(|| invalid("missing preparation route"))?;
     let remaining = |prefix: Vec<u8>, limit: usize| -> io::Result<usize> {
-        let n = route.aux.range((TABLE, prefix.clone())..)
-            .take_while(|((t, k), _)| *t == TABLE && k.starts_with(&prefix)).take(limit + 1).count();
+        let n = route
+            .aux
+            .range((TABLE, prefix.clone())..)
+            .take_while(|((t, k), _)| *t == TABLE && k.starts_with(&prefix))
+            .take(limit + 1)
+            .count();
         limit.checked_sub(n).ok_or_else(|| invalid("independent preparation exceeds packet bound"))
     };
     let mut total = 0u64;
     for row in state.fast_vss_active()? {
-        if row.plan.lease != lease || row.plan.version != CyclePlanV1::INDEPENDENT || row.outcome.is_some() { continue; }
+        if row.plan.lease != lease || row.plan.version != CyclePlanV1::INDEPENDENT || row.outcome.is_some() {
+            continue;
+        }
         // Reserve room for all remaining cuts and the terminal receipt.
         total = total.checked_add(4096).ok_or_else(|| invalid("cut reservation overflow"))?;
         for r in row.round_refs(state)? {
@@ -189,7 +198,9 @@ fn reclaim(
     let end = row.expiry_ms(&builder.state).map_err(|_| INVALID)?;
     if row.plan.version == 2 {
         let lease = builder.state.fast_cycle_lease(row.plan.lease).map_err(|_| INVALID)?.ok_or(INVALID)?;
-        if point.daa_score < lease.lease.original_evidence_until_exclusive_daa { return Ok(()) }
+        if point.daa_score < lease.lease.original_evidence_until_exclusive_daa {
+            return Ok(());
+        }
     }
     if clock.0 < end || row.outcome.is_none() || row.reclaimed_at.is_some() || has_open_case(&builder.state, row.plan.lease)? {
         return Ok(());
@@ -234,7 +245,9 @@ pub(in crate::palw_state_v2) fn advance(
             continue;
         }
         let lease = builder.state.fast_cycle_lease(job.offer.lease).map_err(|_| INVALID)?.ok_or(INVALID)?;
-        if lease.lease.independent() { continue; }
+        if lease.lease.independent() {
+            continue;
+        }
         let clock = lease.elapsed_clock(elapsed_ms).map_err(|_| INVALID)?;
         initialize(builder, *point, clock, job.offer.lease, job.offer.cycle_sequence)?;
     }
@@ -243,19 +256,28 @@ pub(in crate::palw_state_v2) fn advance(
     // Jump directly to the one exchange window that can start now. Prior
     // windows already in flight advance below, even if this one cannot start.
     for duty in builder.state.fast_cycle_leases().map_err(|_| INVALID)? {
-        if !duty.lease.independent() || duty.closed()
-            || point.daa_score >= duty.lease.original_service_until_exclusive_daa { continue; }
+        if !duty.lease.independent() || duty.closed() || point.daa_score >= duty.lease.original_service_until_exclusive_daa {
+            continue;
+        }
         let clock = duty.elapsed_clock(elapsed_ms).map_err(|_| INVALID)?;
-        let Some(n) = duty.profile.cycle_at(clock)
+        let Some(n) = duty
+            .profile
+            .cycle_at(clock)
             .and_then(|k| k.checked_add(crate::palw_fast_final600::PREPARED_CYCLES_AHEAD))
-            .filter(|&n| duty.lease.admits_sequence(n)) else { continue; };
+            .filter(|&n| duty.lease.admits_sequence(n))
+        else {
+            continue;
+        };
         let start = duty.profile.cycle_start(n).map_err(|_| INVALID)?;
         let bounds = duty.lease.phases.absolute(start).map_err(|_| INVALID)?;
         if !(bounds[0]..=bounds[1]).contains(&clock.0)
             || builder.state.fast_vss_cycle(cycle_id(duty.id(), n)).map_err(|_| INVALID)?.is_some()
             || builder.state.fast_vss_active().map_err(|_| INVALID)?.len() >= 256
             || super::super::fast_cycle::available_retained_stock(&builder.state, duty.id()).map_err(|_| INVALID)?
-                < independent_stock_floor() { continue; }
+                < independent_stock_floor()
+        {
+            continue;
+        }
         initialize(builder, *point, clock, duty.id(), n)?;
     }
     for mut row in builder.state.fast_vss_active().map_err(|_| INVALID)? {

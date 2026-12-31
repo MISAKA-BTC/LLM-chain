@@ -2442,7 +2442,8 @@ mod amendment_1 {
         check_body(&b.state);
         let carriage = borsh::to_vec(&PalwStateCarriageV2::from_state(&b.state)).unwrap();
         crate::palw_native_resource_v1::preflight_native_carriage_v1(&carriage[..], carriage.len() as u64).unwrap();
-        let snapshot = borsh::from_slice::<PalwStateCarriageV2>(&carriage).unwrap().into_state(&p, Some(b.state.state_root())).unwrap();
+        let snapshot =
+            borsh::from_slice::<PalwStateCarriageV2>(&carriage).unwrap().into_state(&p, Some(b.state.state_root())).unwrap();
         check_body(&snapshot);
 
         let mut gc = TransitionBuilder::new(&snapshot, &p, false, false, false, false, &extras);
@@ -2503,7 +2504,9 @@ mod amendment_1 {
             &[],
             Hash64::default(),
         );
-        assert!(matches!(admission, Err(PalwStateV2Error::CarriageInconsistent(reason)) if reason == "EXEC original root differs from actual admission clock"));
+        assert!(
+            matches!(admission, Err(PalwStateV2Error::CarriageInconsistent(reason)) if reason == "EXEC original root differs from actual admission clock")
+        );
         palw_claim_local_fold_v1::retain_changed_claim_projection_fixture_v1(&mut archive, &before, &point, &[]).unwrap();
         let f = claim_local_frame(&archive.state, 41);
         assert_eq!(
@@ -2892,7 +2895,8 @@ mod amendment_1 {
         let (params, parent, claim, _, _) = session_with(1_000, ClaimStateV1::Final { final_daa: 105 }, false, None);
         let bond = bond_key(20);
         let seat = PalwPanelSeatV2 { bond, operator_id: parent.bond(&bond).unwrap().operator_id };
-        let extras = PalwTransitionExtrasV1 { private_common_admission: true, common_admission_from_daa: Some(120), ..Default::default() };
+        let extras =
+            PalwTransitionExtrasV1 { private_common_admission: true, common_admission_from_daa: Some(120), ..Default::default() };
         // Build a real ordinary reservation, then release it with common admission active.
         // At the fence the same untagged reservation must be rejected as inconsistent.
         for (bound_daa, legacy) in [(119, true), (120, false)] {
@@ -2909,7 +2913,10 @@ mod amendment_1 {
                 assert_eq!(release.state.reserved_exposure.get(&bond).copied().unwrap_or(0), before);
                 assert_eq!(release.state.bmr1_source(bond), bound.state.bmr1_source(bond));
             } else {
-                assert!(matches!(release.release_seat_duties(&claim), Err(PalwStateV2Error::DeltaMismatch("BMR1 missing active lot pointer"))));
+                assert!(matches!(
+                    release.release_seat_duties(&claim),
+                    Err(PalwStateV2Error::DeltaMismatch("BMR1 missing active lot pointer"))
+                ));
                 assert_eq!(release.state.reserved_exposure.get(&bond), Some(&(before + 7)));
                 assert!(release.state.panel_duties.contains_key(&claim));
             }
@@ -2923,7 +2930,8 @@ mod amendment_1 {
         let bond = bond_key(20);
         let seat = PalwPanelSeatV2 { bond, operator_id: parent.bond(&bond).unwrap().operator_id };
         let model = parent.claim(&claim).unwrap().class_id;
-        let extras = PalwTransitionExtrasV1 { private_common_admission: true, common_admission_from_daa: Some(120), ..Default::default() };
+        let extras =
+            PalwTransitionExtrasV1 { private_common_admission: true, common_admission_from_daa: Some(120), ..Default::default() };
         let mut builder = TransitionBuilder::new(&parent, &params, false, false, false, false, &extras);
         builder.reserve_seat_duties_with(claim, &[seat], 7, 120).unwrap();
         let reserved = builder.state.bmr1_source(bond).unwrap();
@@ -2968,13 +2976,20 @@ mod amendment_1 {
         let replay_and_fold = |s: &PalwChainStateV2, word, daa, rules: &PalwTransitionExtrasV1| {
             let point = ctx(word, daa, word);
             let mut budget = PalwOrderedReplayBudgetV1::new_v1(
-                s, &p, point,
-                PalwOrderedReplayRulesV1 { unavailable_abstains: true, capability_bound: false, uncertified_weightless: false, da_court: false },
+                s,
+                &p,
+                point,
+                PalwOrderedReplayRulesV1 {
+                    unavailable_abstains: true,
+                    capability_bound: false,
+                    uncertified_weightless: false,
+                    da_court: false,
+                },
                 PalwOrderedReplayLimitsV1 { passes: 1, candidate_visits: 1 },
-            ).unwrap();
-            let prefix = palw_v2_replay_accepted_prefix_v1(
-                &mut budget, &[], PalwBlockWorkV3::None, &[], Hash64::default(), rules,
-            ).unwrap();
+            )
+            .unwrap();
+            let prefix =
+                palw_v2_replay_accepted_prefix_v1(&mut budget, &[], PalwBlockWorkV3::None, &[], Hash64::default(), rules).unwrap();
             // step_with includes apply/revert delta and a Borsh carriage round-trip.
             let (after, delta) = step_with(s, &p, word, daa, &[], rules).unwrap();
             assert_eq!(
@@ -3033,8 +3048,10 @@ mod amendment_1 {
         let table = crate::palw_state_v2::qf1_terminal_court::TABLE;
         inconsistent.kernel_route.as_mut().unwrap().aux.insert((table, key), borsh::to_vec(&case).unwrap());
         assert!(palw_v2_pre_object_base_v1(&inconsistent, &p, &ctx(52, 145, 52), true, false, false, false, &active).is_err());
-        assert!(apply_palw_transition_v2_with_extras(&inconsistent, &p, &ctx(52, 145, 52), &[], None,
-            true, false, false, false, &active).is_err());
+        assert!(
+            apply_palw_transition_v2_with_extras(&inconsistent, &p, &ctx(52, 145, 52), &[], None, true, false, false, false, &active)
+                .is_err()
+        );
         let mut bad_version = mixed.clone();
         let version_key = [common_tb1::VERSION_V2, second.as_byte_slice()].concat();
         bad_version.kernel_route.as_mut().unwrap().aux.get_mut(&(table, version_key)).unwrap()[0] ^= 1;
@@ -3051,9 +3068,7 @@ mod amendment_1 {
         let backlog = replay_and_fold(&bind(&active, false), 52, 147, &active);
         let drained = replay_and_fold(&backlog, 53, 147, &active);
         for (_, bond) in seats {
-            for (s, expected) in [
-                (&legacy, 3), (&before, 3), (&at, 2), (&repeat, 2), (&finished, 0), (&backlog, 2), (&drained, 0),
-            ] {
+            for (s, expected) in [(&legacy, 3), (&before, 3), (&at, 2), (&repeat, 2), (&finished, 0), (&backlog, 2), (&drained, 0)] {
                 assert_eq!(s.tb1_holder_balance(bond).unwrap(), expected);
                 assert_eq!(s.tb1_common_service_duty(id).unwrap().unwrap().seats, seats);
                 assert_eq!(s.gc2_held_service_lot(id, bond).is_some(), expected == 3);
@@ -3075,17 +3090,16 @@ mod amendment_1 {
         assert_eq!(drained.bmr1_source(ref_bond).unwrap().reserved, prior);
     }
 
-
     #[test]
     fn common_role_release_v2_keeps_the_original_recovery_and_never_debits_twice() {
         use crate::palw_state_v2::bmr1::{common_tb1, qf1};
-        use crate::palw_tb1::release_batch_carrier::common_conflict::{VerifiedConflict, TAG, offence_id};
+        use crate::palw_tb1::release_batch_carrier::common_conflict::{TAG, VerifiedConflict, offence_id};
         let (p, parent, _, slices, _) = session_with(1_000, ClaimStateV1::Final { final_daa: 105 }, false, None);
         let mut setup = xx_slices(slices.iter().map(|k| k.covered.clone()).collect());
         setup.private_common_admission = true;
         let (s, _) = step_with(&parent, &p, 50, 120, &[], &setup).unwrap();
-        let rules = PalwTransitionExtrasV1 { private_common_admission: true, testnet_common_tb1: true,
-            common_role_release_v2: true, ..xx() };
+        let rules =
+            PalwTransitionExtrasV1 { private_common_admission: true, testnet_common_tb1: true, common_role_release_v2: true, ..xx() };
         let roster = [20, 21, 5, 6].map(|n| {
             let b = bond_key(n);
             (s.bond(&b).unwrap().operator_id, b)
@@ -3099,9 +3113,16 @@ mod amendment_1 {
             let mut b = TransitionBuilder::new(&s, &p, false, false, false, false, &rules);
             common_tb1::bind(&mut b, &point, id, &roster, 140, 145, 100).unwrap();
             common_tb1::evidence_case(&mut b, 120, id, 0, point.block, true).unwrap();
-            let verified = VerifiedConflict { block: point.block, parent: s.last_point().unwrap().block,
-                assignment: id, seat: 0, transaction: Hash64::from_u64_word(604), payload: TAG.to_vec(),
-                filing_payer: None, backing_value: backing };
+            let verified = VerifiedConflict {
+                block: point.block,
+                parent: s.last_point().unwrap().block,
+                assignment: id,
+                seat: 0,
+                transaction: Hash64::from_u64_word(604),
+                payload: TAG.to_vec(),
+                filing_payer: None,
+                backing_value: backing,
+            };
             qf1::settle_release_conflict(&mut b, &point, &verified).unwrap();
             let table = crate::palw_state_v2::qf1_terminal_court::TABLE;
             let filing = [crate::palw_state_v2::qf1_terminal_court::COMMON_CONFLICT_FILING, id.as_byte_slice(), &[0]].concat();
@@ -3167,7 +3188,9 @@ mod amendment_1 {
         assert!(common_tb1::evidence_case(&mut b, 145, id, 1, fixture_id(524), true).is_err());
         common_tb1::sweep(&mut b, 145).unwrap();
         assert_eq!(b.state.tb1_holder_balance(roster[0].1).unwrap(), 1);
-        for &(_, bond) in &roster[1..] { assert_eq!(b.state.tb1_holder_balance(bond).unwrap(), 0); }
+        for &(_, bond) in &roster[1..] {
+            assert_eq!(b.state.tb1_holder_balance(bond).unwrap(), 0);
+        }
         for (case, expected) in [(fixture_id(522), 1), (fixture_id(523), 0)] {
             common_tb1::evidence_case(&mut b, 150, id, 0, case, false).unwrap();
             assert_eq!(b.state.tb1_stage_has_open_case(id), expected != 0);
@@ -3181,50 +3204,87 @@ mod amendment_1 {
     }
 
     #[test]
-    fn gc2_activated_dealer_terminal_releases_four_clean_lots_and_keeps_contested_or_collected_principal(){
-        use crate::palw_state_v2::{bmr1::{common_tb1,qf1},gc2_dealer_economic as dealer,
-            gc2_dealer_fold::USED_RESERVATION_PREFIX,gc2_dealer_reader::ACTIVE_SLOT_PREFIX,
-            gc2_dealer_funding::{FundingRecord,FundingTerms,StageWindow,FUNDING_KEY},qf1_terminal_court::TABLE};
+    fn gc2_activated_dealer_terminal_releases_four_clean_lots_and_keeps_contested_or_collected_principal() {
+        use crate::palw_state_v2::{
+            bmr1::{common_tb1, qf1},
+            gc2_dealer_economic as dealer,
+            gc2_dealer_fold::USED_RESERVATION_PREFIX,
+            gc2_dealer_funding::{FUNDING_KEY, FundingRecord, FundingTerms, StageWindow},
+            gc2_dealer_reader::ACTIVE_SLOT_PREFIX,
+            qf1_terminal_court::TABLE,
+        };
         use crate::palw_tb1::release_batch_carrier::common_conflict::VerifiedConflict;
-        let (p,parent,_,slices,_)=session_with(1_000,ClaimStateV1::Final{final_daa:105},false,None);
-        let mut extras=xx_slices(slices.iter().map(|k|k.covered.clone()).collect());extras.private_common_admission=true;
-        let (state,_)=step_with(&parent,&p,50,120,&[],&extras).unwrap();
-        let point=ctx(51,121,51);let id=Hash64::from_u64_word;let r=id(751);let slot=id(752);let end=145;
-        let seats=[20,21,5,6].map(|n|{let b=bond_key(n);(state.bond(&b).unwrap().operator_id,b)});
-        let prior=seats.map(|(_,b)|state.bmr1_source(b).map_or(0,|s|s.reserved));
-        let mut b=TransitionBuilder::new(&state,&p,false,false,false,false,&extras);
+        let (p, parent, _, slices, _) = session_with(1_000, ClaimStateV1::Final { final_daa: 105 }, false, None);
+        let mut extras = xx_slices(slices.iter().map(|k| k.covered.clone()).collect());
+        extras.private_common_admission = true;
+        let (state, _) = step_with(&parent, &p, 50, 120, &[], &extras).unwrap();
+        let point = ctx(51, 121, 51);
+        let id = Hash64::from_u64_word;
+        let r = id(751);
+        let slot = id(752);
+        let end = 145;
+        let seats = [20, 21, 5, 6].map(|n| {
+            let b = bond_key(n);
+            (state.bond(&b).unwrap().operator_id, b)
+        });
+        let prior = seats.map(|(_, b)| state.bmr1_source(b).map_or(0, |s| s.reserved));
+        let mut b = TransitionBuilder::new(&state, &p, false, false, false, false, &extras);
         // Create the same ordinary BMR1 lots used by PLAN3. This test also arms
         // the common Court fixture to create a genuine prior adverse debit.
-        common_tb1::bind(&mut b,&point,r,&seats,140,end,100).unwrap();
-        let funding=FundingRecord{transaction:id(753),terms:FundingTerms{parent:id(754),grant:id(755),reservation:r,
-            capacity_policy:id(756),payment_budget:id(757),bonds:seats.map(|(_,b)|b),until_daa:end,
-            stages:[StageWindow{earliest_daa:121,deadline_daa:139};7]},positions:vec![],principal_per_seat:100,retained_bytes:1000};
-        b.write_kernel_row_encoded_v1(TABLE,&[FUNDING_KEY,r.as_byte_slice()].concat(),Some(&funding)).unwrap();
-        b.write_kernel_row_encoded_v1(TABLE,&[USED_RESERVATION_PREFIX,r.as_byte_slice()].concat(),Some(&slot)).unwrap();
-        dealer::bind_original_dealer_lots(&mut b,&funding).unwrap();let funded=b.state.clone();
-        assert!(!dealer::release_clean_gc2_dealer_principal(&mut b,r,slot,end,end).unwrap());
-        b.write_kernel_row_encoded_v1(TABLE,&[ACTIVE_SLOT_PREFIX,slot.as_byte_slice()].concat(),Some(&slot)).unwrap();
-        assert!(!dealer::release_clean_gc2_dealer_principal(&mut b,r,slot,end,end+1).unwrap());
-        let mut clean=TransitionBuilder::new(&funded,&p,false,false,false,false,&extras);
-        assert!(dealer::release_clean_gc2_dealer_principal(&mut clean,r,slot,end,end+1).unwrap());
-        dealer::check_closed_gc2_dealer_principal(clean.state.kernel_route.as_ref().unwrap(),r,end).unwrap();
-        for (i,(_,bond)) in seats.iter().enumerate(){
-            assert_eq!(clean.state.bmr1_source(*bond).unwrap().reserved,prior[i]);
-            assert_eq!(clean.state.bond(bond).unwrap().collateral,funded.bond(bond).unwrap().collateral);
+        common_tb1::bind(&mut b, &point, r, &seats, 140, end, 100).unwrap();
+        let funding = FundingRecord {
+            transaction: id(753),
+            terms: FundingTerms {
+                parent: id(754),
+                grant: id(755),
+                reservation: r,
+                capacity_policy: id(756),
+                payment_budget: id(757),
+                bonds: seats.map(|(_, b)| b),
+                until_daa: end,
+                stages: [StageWindow { earliest_daa: 121, deadline_daa: 139 }; 7],
+            },
+            positions: vec![],
+            principal_per_seat: 100,
+            retained_bytes: 1000,
+        };
+        b.write_kernel_row_encoded_v1(TABLE, &[FUNDING_KEY, r.as_byte_slice()].concat(), Some(&funding)).unwrap();
+        b.write_kernel_row_encoded_v1(TABLE, &[USED_RESERVATION_PREFIX, r.as_byte_slice()].concat(), Some(&slot)).unwrap();
+        dealer::bind_original_dealer_lots(&mut b, &funding).unwrap();
+        let funded = b.state.clone();
+        assert!(!dealer::release_clean_gc2_dealer_principal(&mut b, r, slot, end, end).unwrap());
+        b.write_kernel_row_encoded_v1(TABLE, &[ACTIVE_SLOT_PREFIX, slot.as_byte_slice()].concat(), Some(&slot)).unwrap();
+        assert!(!dealer::release_clean_gc2_dealer_principal(&mut b, r, slot, end, end + 1).unwrap());
+        let mut clean = TransitionBuilder::new(&funded, &p, false, false, false, false, &extras);
+        assert!(dealer::release_clean_gc2_dealer_principal(&mut clean, r, slot, end, end + 1).unwrap());
+        dealer::check_closed_gc2_dealer_principal(clean.state.kernel_route.as_ref().unwrap(), r, end).unwrap();
+        for (i, (_, bond)) in seats.iter().enumerate() {
+            assert_eq!(clean.state.bmr1_source(*bond).unwrap().reserved, prior[i]);
+            assert_eq!(clean.state.bond(bond).unwrap().collateral, funded.bond(bond).unwrap().collateral);
         }
-        let delta=PalwStateDeltaV2{point:ctx(52,146,52),entries:clean.entries};
-        let child=apply_delta_v2(&funded,&delta,&p).unwrap();
-        assert_eq!(revert_delta_v2(&child,&delta,&p).unwrap().kernel_route,funded.kernel_route);
-        let mut disputed=TransitionBuilder::new(&funded,&p,false,false,false,false,&extras);
-        common_tb1::evidence_case(&mut disputed,point.daa_score,r,0,point.block,true).unwrap();
-        assert!(!dealer::release_clean_gc2_dealer_principal(&mut disputed,r,slot,end,end+1).unwrap());
-        let backing=funded.bond(&seats[0].1).unwrap();
-        let adjudication=VerifiedConflict{block:point.block,parent:state.last_point().unwrap().block,assignment:r,seat:0,
-            transaction:id(758),payload:vec![],filing_payer:None,backing_value:Some(backing.collateral+backing.slashed)};
-        qf1::settle_release_conflict(&mut disputed,&point,&adjudication).unwrap();
-        assert!(!dealer::release_clean_gc2_dealer_principal(&mut disputed,r,slot,end,end+1).unwrap());
-        assert!(disputed.state.gc2_held_service_lot(r,seats[0].1).is_some_and(|lot|lot.remaining==0));
-        for (_,bond) in &seats[1..]{assert!(disputed.state.gc2_held_service_lot(r,*bond).is_some_and(|lot|lot.remaining==100));}
+        let delta = PalwStateDeltaV2 { point: ctx(52, 146, 52), entries: clean.entries };
+        let child = apply_delta_v2(&funded, &delta, &p).unwrap();
+        assert_eq!(revert_delta_v2(&child, &delta, &p).unwrap().kernel_route, funded.kernel_route);
+        let mut disputed = TransitionBuilder::new(&funded, &p, false, false, false, false, &extras);
+        common_tb1::evidence_case(&mut disputed, point.daa_score, r, 0, point.block, true).unwrap();
+        assert!(!dealer::release_clean_gc2_dealer_principal(&mut disputed, r, slot, end, end + 1).unwrap());
+        let backing = funded.bond(&seats[0].1).unwrap();
+        let adjudication = VerifiedConflict {
+            block: point.block,
+            parent: state.last_point().unwrap().block,
+            assignment: r,
+            seat: 0,
+            transaction: id(758),
+            payload: vec![],
+            filing_payer: None,
+            backing_value: Some(backing.collateral + backing.slashed),
+        };
+        qf1::settle_release_conflict(&mut disputed, &point, &adjudication).unwrap();
+        assert!(!dealer::release_clean_gc2_dealer_principal(&mut disputed, r, slot, end, end + 1).unwrap());
+        assert!(disputed.state.gc2_held_service_lot(r, seats[0].1).is_some_and(|lot| lot.remaining == 0));
+        for (_, bond) in &seats[1..] {
+            assert!(disputed.state.gc2_held_service_lot(r, *bond).is_some_and(|lot| lot.remaining == 100));
+        }
     }
 
     #[test]
@@ -3249,14 +3309,24 @@ mod amendment_1 {
             common_tb1::bind(&mut b, &point, assignment, &roster, 140, 145, 100).unwrap();
             common_tb1::evidence_case(&mut b, point.daa_score, assignment, 0, point.block, true).unwrap();
             // Exercise the ledger boundary after signature verification; the test never publishes this fixture.
-            let verified = VerifiedConflict { block: point.block, parent: state.last_point().unwrap().block,
-                assignment, seat: 0, transaction: Hash64::from_u64_word(526), payload: vec![],
-                filing_payer: None, backing_value: value };
+            let verified = VerifiedConflict {
+                block: point.block,
+                parent: state.last_point().unwrap().block,
+                assignment,
+                seat: 0,
+                transaction: Hash64::from_u64_word(526),
+                payload: vec![],
+                filing_payer: None,
+                backing_value: value,
+            };
             qf1::settle_release_conflict(&mut b, &point, &verified).unwrap();
             assert!(qf1::settle_release_conflict(&mut b, &point, &verified).is_err());
             let offence = offence_id(assignment, 0);
             let receipt = b.state.qf1_bmr1_recovery(offence).unwrap();
-            assert_eq!((receipt.principal_debit, receipt.finder_reserve, receipt.initial_burn), (debit, debit * 49 / 100, debit - debit * 49 / 100));
+            assert_eq!(
+                (receipt.principal_debit, receipt.finder_reserve, receipt.initial_burn),
+                (debit, debit * 49 / 100, debit - debit * 49 / 100)
+            );
             assert_eq!(b.state.bond(&bond).unwrap().collateral, backing.collateral - debit);
             assert_eq!(b.state.tb1_holder_balance(bond).unwrap(), 100 - debit);
             assert!(!b.state.tb1_stage_has_open_case(assignment));
@@ -3305,36 +3375,55 @@ mod amendment_1 {
         use crate::palw_state_v2::{bmr1::review_hold, qf1_terminal_court};
         use crate::palw_tb1::mad2_admission::review::{Action, Record, Terms};
         let case = Record {
-            terms: Terms { action: Action::Open, case_id: claim, model, artifact: model, parent: claim, predecessor: None,
-                sequence: 1, deadline: 128 },
+            terms: Terms {
+                action: Action::Open,
+                case_id: claim,
+                model,
+                artifact: model,
+                parent: claim,
+                predecessor: None,
+                sequence: 1,
+                deadline: 128,
+            },
             block: Hash64::from_u64_word(4545),
         };
         review_hold::open(&mut b, case, 121).unwrap();
-        b.write_kernel_row(qf1_terminal_court::TABLE, qf1_terminal_court::key(b'Y', &model.as_bytes()), Some(borsh::to_vec(&case).unwrap())).unwrap();
-        assert_eq!(b.state.bmr1_review_balance(worker,121).unwrap(), (amount,0));
-        let locked = palw_bond_committed_checked_v2(&b.state,&worker,121,None,p.window_court()).unwrap();
+        b.write_kernel_row(
+            qf1_terminal_court::TABLE,
+            qf1_terminal_court::key(b'Y', &model.as_bytes()),
+            Some(borsh::to_vec(&case).unwrap()),
+        )
+        .unwrap();
+        assert_eq!(b.state.bmr1_review_balance(worker, 121).unwrap(), (amount, 0));
+        let locked = palw_bond_committed_checked_v2(&b.state, &worker, 121, None, p.window_court()).unwrap();
         b.release_seat_duties(&claim).unwrap();
         assert_eq!(b.state.bmr1_source(worker).unwrap().reserved, amount);
         assert_eq!(b.state.bmr1_lot(worker, 2).unwrap().remaining, 0);
         assert_eq!(b.state.bmr1_lot(worker, 1), Some(miner));
         super::super::super::palw_exec_v2_fold::on_claim_voided_v2(&mut b, &claim, 122).unwrap();
-        assert_eq!(b.state.bmr1_review_balance(worker,122).unwrap(), (amount,amount));
-        assert_eq!(palw_bond_committed_checked_v2(&b.state,&worker,122,None,p.window_court()).unwrap(), locked - 7);
+        assert_eq!(b.state.bmr1_review_balance(worker, 122).unwrap(), (amount, amount));
+        assert_eq!(palw_bond_committed_checked_v2(&b.state, &worker, 122, None, p.window_court()).unwrap(), locked - 7);
         assert_eq!(b.state.bmr1_source(worker).unwrap().reserved, amount);
-        assert_eq!(b.state.bmr1_retirement_lot_scope(model,2).unwrap().mining_sompi, 2*u128::from(amount));
-        let retiring = PalwBondStateV2 { status: PalwBondStatusV2::Retiring { since_daa: 1, settled_at_since: 0 }, ..b.state.bond(&worker).unwrap().clone() };
-        assert!(palw_bond_collateral_is_locked_checked_v7(&b.state,&p,&worker,&retiring,127,p.withdrawal_delay_daa(),None,false).unwrap());
-        assert_eq!(b.state.bmr1_review_balance(worker,128).unwrap(), (0,0));
+        assert_eq!(b.state.bmr1_retirement_lot_scope(model, 2).unwrap().mining_sompi, 2 * u128::from(amount));
+        let retiring = PalwBondStateV2 {
+            status: PalwBondStatusV2::Retiring { since_daa: 1, settled_at_since: 0 },
+            ..b.state.bond(&worker).unwrap().clone()
+        };
+        assert!(
+            palw_bond_collateral_is_locked_checked_v7(&b.state, &p, &worker, &retiring, 127, p.withdrawal_delay_daa(), None, false)
+                .unwrap()
+        );
+        assert_eq!(b.state.bmr1_review_balance(worker, 128).unwrap(), (0, 0));
         // A REJECT before the deadline and an expiry have identical financial effects.
         let mut rejected = TransitionBuilder::new(&b.state, &p, false, false, false, false, &extras);
-        review_hold::close(&mut rejected,case).unwrap();
-        assert_eq!(rejected.state.bmr1_source(worker).unwrap().reserved,0);
-        let released = rejected.state.bmr1_lot(worker,1);
+        review_hold::close(&mut rejected, case).unwrap();
+        assert_eq!(rejected.state.bmr1_source(worker).unwrap().reserved, 0);
+        let released = rejected.state.bmr1_lot(worker, 1);
         drop(rejected);
-        review_hold::expire(&mut b,127).unwrap();
-        assert_eq!(b.state.bmr1_source(worker).unwrap().reserved,amount);
-        review_hold::expire(&mut b,128).unwrap();
-        assert_eq!(b.state.bmr1_lot(worker,1), released);
+        review_hold::expire(&mut b, 127).unwrap();
+        assert_eq!(b.state.bmr1_source(worker).unwrap().reserved, amount);
+        review_hold::expire(&mut b, 128).unwrap();
+        assert_eq!(b.state.bmr1_lot(worker, 1), released);
         assert_eq!(b.state.bmr1_source(worker).unwrap().reserved, 0);
         assert_eq!(b.state.bmr1_retirement_lot_scope(model, 0).unwrap().count, 0);
     }

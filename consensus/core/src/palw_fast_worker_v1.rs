@@ -174,40 +174,83 @@ pub fn read(
                     let releases = state.fast_vss_releases(round.id())?;
                     for packet in short_freeze.iter().chain(releases.iter()) {
                         bytes = bytes.checked_add(packet.payload.len()).ok_or_else(|| invalid("cycle publication extent overflow"))?;
-                        if bytes > MAX_SNAPSHOT_BYTES { return Err(invalid("cycle publication exceeds snapshot budget")); }
+                        if bytes > MAX_SNAPSHOT_BYTES {
+                            return Err(invalid("cycle publication exceeds snapshot budget"));
+                        }
                     }
-                    rounds.push(RoundSnapshotV1 { round: *round, public, ready, ends: state.fast_vss_dealer_ends(round.id())?,
-                        freeze: state.fast_vss_freeze(round.id())?, short_freeze, releases, certificate: state.fast_vss_certificate(round.id())? });
+                    rounds.push(RoundSnapshotV1 {
+                        round: *round,
+                        public,
+                        ready,
+                        ends: state.fast_vss_dealer_ends(round.id())?,
+                        freeze: state.fast_vss_freeze(round.id())?,
+                        short_freeze,
+                        releases,
+                        certificate: state.fast_vss_certificate(round.id())?,
+                    });
                 }
             } else if accepted.is_some() {
                 return Err(invalid("accepted cycle lost its frozen native plan"));
             }
-            cycles.push(CycleSnapshotV1 { sequence, review: None, phases_ms, plan: planned.map(|p| p.0), offers, queue, accepted, rounds });
+            cycles.push(CycleSnapshotV1 {
+                sequence,
+                review: None,
+                phases_ms,
+                plan: planned.map(|p| p.0),
+                offers,
+                queue,
+                accepted,
+                rounds,
+            });
         }
         for accepted in state.fast_vss_active()?.into_iter().filter(|r| r.plan.version == 2 && r.plan.lease == lease_id) {
             let scope = state.fast_vss_review_scope(accepted.id())?.ok_or_else(|| invalid("review snapshot lost native scope"))?;
-            if clock.0 > scope.bounds().map_err(invalid)?[8] { continue }
+            if clock.0 > scope.bounds().map_err(invalid)?[8] {
+                continue;
+            }
             let mut rounds = Vec::new();
             for round in accepted.round_refs(state)? {
                 let public = state.fast_vss_packets(round.id(), false)?;
                 let ready = state.fast_vss_packets(round.id(), true)?;
                 let short_freeze = state.fast_vss_short_freeze(round.id())?;
                 let releases = state.fast_vss_releases(round.id())?;
-                for payload in public.iter().chain(ready.iter()).map(|r| &r.payload)
+                for payload in public
+                    .iter()
+                    .chain(ready.iter())
+                    .map(|r| &r.payload)
                     .chain(short_freeze.iter().chain(releases.iter()).map(|r| &r.payload))
                 {
                     bytes = bytes.checked_add(payload.len()).ok_or_else(|| invalid("review snapshot extent overflow"))?;
-                    if bytes > MAX_SNAPSHOT_BYTES { return Err(invalid("review snapshot exceeds original resident budget")); }
+                    if bytes > MAX_SNAPSHOT_BYTES {
+                        return Err(invalid("review snapshot exceeds original resident budget"));
+                    }
                 }
-                rounds.push(RoundSnapshotV1 { round, public, ready, ends: state.fast_vss_dealer_ends(round.id())?,
-                    freeze: state.fast_vss_freeze(round.id())?, short_freeze, releases, certificate: state.fast_vss_certificate(round.id())? });
+                rounds.push(RoundSnapshotV1 {
+                    round,
+                    public,
+                    ready,
+                    ends: state.fast_vss_dealer_ends(round.id())?,
+                    freeze: state.fast_vss_freeze(round.id())?,
+                    short_freeze,
+                    releases,
+                    certificate: state.fast_vss_certificate(round.id())?,
+                });
             }
             let offer = state.fast_cycle_offer(scope.offer)?.ok_or_else(|| invalid("review snapshot lost original offer"))?;
             bytes = bytes.checked_add(borsh::to_vec(&offer)?.len()).ok_or_else(|| invalid("review offer extent overflow"))?;
-            if bytes > MAX_SNAPSHOT_BYTES { return Err(invalid("review snapshot exceeds resident budget")); }
-            cycles.push(CycleSnapshotV1 { sequence: accepted.plan.cycle_sequence, review: Some(scope),
-                phases_ms: accepted.phase_bounds(state)?, plan: Some(accepted.plan), offers: vec![offer], queue: None,
-                accepted: Some(accepted), rounds });
+            if bytes > MAX_SNAPSHOT_BYTES {
+                return Err(invalid("review snapshot exceeds resident budget"));
+            }
+            cycles.push(CycleSnapshotV1 {
+                sequence: accepted.plan.cycle_sequence,
+                review: Some(scope),
+                phases_ms: accepted.phase_bounds(state)?,
+                plan: Some(accepted.plan),
+                offers: vec![offer],
+                queue: None,
+                accepted: Some(accepted),
+                rounds,
+            });
         }
         result = Some(FastCycleSnapshotV1 {
             tip,

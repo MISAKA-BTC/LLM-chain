@@ -35,7 +35,9 @@ fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-fn load(policy: misaka_palw_tir_exec::node::TirResidencyPolicyV1) -> Result<(FpWorkerRuntime<TirBackendV1>, PalwClassSemanticsDeclarationV1), String> {
+fn load(
+    policy: misaka_palw_tir_exec::node::TirResidencyPolicyV1,
+) -> Result<(FpWorkerRuntime<TirBackendV1>, PalwClassSemanticsDeclarationV1), String> {
     let start = std::time::Instant::now();
     let network = std::env::var("MISAKA_PALW_NETWORK_ID").map_err(|why| why.to_string())?;
     let court = fp_worker::fp_worker_court_params_v1(&network)?;
@@ -137,9 +139,11 @@ fn run() -> Result<(), String> {
         .map(|v| v.to_str().and_then(|s| s.parse().ok()).ok_or("MISAKA_PALW_TIR_HOST_BUDGET_BYTES must be a positive byte count"))
         .transpose()?;
     let byte_count = |key: &str| {
-        std::env::var_os(key).map(|value| {
-            value.to_str().and_then(|s| s.parse::<u64>().ok()).ok_or_else(|| format!("{key} must be an unsigned byte count"))
-        }).transpose()
+        std::env::var_os(key)
+            .map(|value| {
+                value.to_str().and_then(|s| s.parse::<u64>().ok()).ok_or_else(|| format!("{key} must be an unsigned byte count"))
+            })
+            .transpose()
     };
     let policy = misaka_palw_sdk::lineages::tir::standalone_weight_policy(
         byte_count("MISAKA_PALW_TIR_STREAMED_WEIGHT_BYTES")?,
@@ -150,7 +154,9 @@ fn run() -> Result<(), String> {
     let heap = byte_count("MISAKA_PALW_TIR_METAL_BUFFER_BYTES")?;
     let backend = std::env::var_os("MISAKA_PALW_TIR_BACKEND").unwrap_or_else(|| "cpu".into());
     let metal = misaka_palw_sdk::lineages::tir::select_budgeted_standalone_backend(
-        backend.to_str().ok_or("invalid MISAKA_PALW_TIR_BACKEND")?, host, heap,
+        backend.to_str().ok_or("invalid MISAKA_PALW_TIR_BACKEND")?,
+        host,
+        heap,
     )?;
     let shared = std::env::var_os("MISAKA_PALW_TIR_HOST_POOL_DIR").map(PathBuf::from);
     misaka_palw_sdk::lineages::tir::standalone_memory_limits_with_pool(host, metal, heap.filter(|_| metal), shared.as_deref())?;

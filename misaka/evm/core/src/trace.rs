@@ -244,9 +244,21 @@ pub fn trace_accepted_tx_with_market_owned_v2(
     limits: TraceLimits,
     market_context: Option<&kaspa_consensus_core::evm::view_owned_v2::NativeEvmReplayMarketV2>,
 ) -> Result<TracedTx, TraceError> {
-    trace_accepted_tx_with_authority(parent_snapshot, parent_header, body, receipt_index, expected_receipt,
-        gas_pool_v2_activation_daa_score, f002_withdraw_cap_activation_daa_score, bridge_ledger_activation_daa_score,
-        f003_mldsa_verify_activation_daa_score, capture_struct_logs, limits, market_context, None)
+    trace_accepted_tx_with_authority(
+        parent_snapshot,
+        parent_header,
+        body,
+        receipt_index,
+        expected_receipt,
+        gas_pool_v2_activation_daa_score,
+        f002_withdraw_cap_activation_daa_score,
+        bridge_ledger_activation_daa_score,
+        f003_mldsa_verify_activation_daa_score,
+        capture_struct_logs,
+        limits,
+        market_context,
+        None,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -372,7 +384,9 @@ pub fn trace_accepted_tx_with_authority(
     };
 
     // 3. Decode the target tx and run it once with the call-frame inspector.
-    let txenv = crate::executor::decode_profile_candidate(&body.txs[target_idx].raw, pq, derived.chain_id, body.env.daa_score).map_err(TraceError::Exec)?.map_err(|e| TraceError::Exec(EvmExecError::TxDecode(e)))?;
+    let txenv = crate::executor::decode_profile_candidate(&body.txs[target_idx].raw, pq, derived.chain_id, body.env.daa_score)
+        .map_err(TraceError::Exec)?
+        .map_err(|e| TraceError::Exec(EvmExecError::TxDecode(e)))?;
     let target_gas_limit = txenv.gas_limit;
     let basefee = derived.base_fee_per_gas;
     let slh_gas = pq.map(|auth| auth.slh_verify_gas);
@@ -545,12 +559,18 @@ pub fn trace_candidate_tx(
 }
 
 pub fn trace_candidate_with_authority(
-    snapshot: &EvmStateSnapshot, env: &EthCallEnv, raw: &[u8], limits: TraceLimits,
-    pq: Option<&crate::executor::PqExecutionAuthority>, daa: u64,
+    snapshot: &EvmStateSnapshot,
+    env: &EthCallEnv,
+    raw: &[u8],
+    limits: TraceLimits,
+    pq: Option<&crate::executor::PqExecutionAuthority>,
+    daa: u64,
 ) -> Result<CandidateTrace, TraceError> {
     let market = crate::sim::market_handlers_for_env_v2(env).map_err(TraceError::Exec)?;
     let mut db = seed_cachedb(snapshot).map_err(TraceError::Exec)?;
-    let txenv = crate::executor::decode_profile_candidate(raw, pq, env.chain_id, daa).map_err(TraceError::Exec)?.map_err(|e| TraceError::Exec(EvmExecError::TxDecode(e)))?;
+    let txenv = crate::executor::decode_profile_candidate(raw, pq, env.chain_id, daa)
+        .map_err(TraceError::Exec)?
+        .map_err(|e| TraceError::Exec(EvmExecError::TxDecode(e)))?;
     let target_gas_limit = txenv.gas_limit;
     let block_gas = if env.gas_limit == 0 { 30_000_000 } else { env.gas_limit };
     let f003_active = env.f003_active;
@@ -575,7 +595,9 @@ pub fn trace_candidate_with_authority(
             })
             .append_handler_register_box(Box::new(move |h| {
                 crate::precompiles::register_for_profile(h, f003_active, market.clone(), slh_gas);
-                if slh_gas.is_some() { crate::pq_assets::register(h, market.clone()); }
+                if slh_gas.is_some() {
+                    crate::pq_assets::register(h, market.clone());
+                }
             }))
             .append_handler_register(inspector_handle_register)
             .build();
@@ -635,7 +657,9 @@ struct CallTracer<'a> {
 }
 
 impl crate::pq_assets::AssetContext for &mut CallTracer<'_> {
-    fn authority(&self) -> Option<&crate::executor::PqExecutionAuthority<'_>> { self.pq }
+    fn authority(&self) -> Option<&crate::executor::PqExecutionAuthority<'_>> {
+        self.pq
+    }
 }
 
 impl<'a> CallTracer<'a> {
@@ -939,7 +963,9 @@ mod tests {
     }
 
     fn run_and_body_with_authority(
-        parent_snapshot: &EvmStateSnapshot, raw: Vec<u8>, pq: Option<&crate::executor::PqExecutionAuthority>,
+        parent_snapshot: &EvmStateSnapshot,
+        raw: Vec<u8>,
+        pq: Option<&crate::executor::PqExecutionAuthority>,
     ) -> (EvmReceipt, EvmTraceReplayBodyV1) {
         let candidates = vec![AcceptedTxCandidate { raw: raw.clone(), payload_coinbase: EvmAddress::from_bytes(COINBASE) }];
         let payload = EvmExecutionPayload { evm_coinbase: EvmAddress::from_bytes(COINBASE), ..Default::default() };
@@ -1017,11 +1043,8 @@ mod tests {
         assert!(traced.frame.error.is_none());
     }
 
-    fn pq_fixture() -> (
-        kaspa_consensus_core::palw_kernel_route_v1::PalwKernelRouteStateV1,
-        [u8; 20],
-        impl Fn(u64, Address, u128) -> Vec<u8>,
-    ) {
+    fn pq_fixture()
+    -> (kaspa_consensus_core::palw_kernel_route_v1::PalwKernelRouteStateV1, [u8; 20], impl Fn(u64, Address, u128) -> Vec<u8>) {
         use kaspa_consensus_core::{palw_kernel_route_v1::*, pq_accounts::internal_address};
         use libcrux_ml_dsa::ml_dsa_87::{generate_key_pair, sign};
         use misaka_pq_auth::{account::AccountPolicy, evm::DOMAIN};
@@ -1077,60 +1100,86 @@ mod tests {
     }
 
     #[test]
-    fn falcon_cutover_preserves_sender_and_nonce_and_replays_once(){
+    fn falcon_cutover_preserves_sender_and_nonce_and_replays_once() {
         use crate::snapshot::execute_block_from_snapshot;
-        use misaka_pq_auth::evm::{EvmRequest,SpendContext,falcon512::{WalletKey,Schedule,key_digest}};
-        let genesis=Hash64::from_bytes(SELECTED_PARENT);
-        let (mut registry,sender,legacy)=pq_fixture();
-        let schedule=Schedule{genesis,generation:4,suite:77,register_from:1,spend_from:2};
-        let owner=kaspa_hashes::blake2b_512_address_payload(
-            libcrux_ml_dsa::ml_dsa_87::generate_key_pair([17;32]).verification_key.as_slice());
-        let key=WalletKey::generate().unwrap();
+        use misaka_pq_auth::evm::{
+            EvmRequest, SpendContext,
+            falcon512::{Schedule, WalletKey, key_digest},
+        };
+        let genesis = Hash64::from_bytes(SELECTED_PARENT);
+        let (mut registry, sender, legacy) = pq_fixture();
+        let schedule = Schedule { genesis, generation: 4, suite: 77, register_from: 1, spend_from: 2 };
+        let owner = kaspa_hashes::blake2b_512_address_payload(
+            libcrux_ml_dsa::ml_dsa_87::generate_key_pair([17; 32]).verification_key.as_slice(),
+        );
+        let key = WalletKey::generate().unwrap();
         // Reopen the fixed account and registration rows, just as after IBD.
-        let k=(212,[b"PQ/evm/falcon512/v2/".as_slice(),&sender].concat());
-        registry.aux.insert(k.clone(),borsh::to_vec(&((owner,0u64,4u64,77u32),(0u64,key_digest(key.public())))).unwrap());
-        let (policy,falcon_key)=registry.evm_binding(owner,sender,Some(schedule)).unwrap().unwrap();
-        let ctx=SpendContext{genesis,chain_id:EVM_CHAIN_ID,daa:2,sender,policy,normal_active:true,
-            falcon:Some(schedule),falcon_key};
-        let address=EvmAddress::from_bytes(sender);
-        let initial=fund(Address::from(sender));
-        let payload=EvmExecutionPayload{evm_coinbase:address,..Default::default()};
-        let execute=|state:&EvmStateSnapshot, branch:&_, daa:u64, raw:Vec<Vec<u8>>|{
-            let mut authority=pq_authority(branch);
-            authority.falcon=Some(schedule);
-            let candidates=raw.into_iter().map(|raw|AcceptedTxCandidate{raw,payload_coinbase:address}).collect::<Vec<_>>();
-            let input=EvmBlockInput{
-                market:crate::EvmMarketInput{pq:Some(authority),..Default::default()},
-                parent:None,header_timestamp_ms:1000,selected_parent_hash:SELECTED_PARENT,
-                blue_work_be:Vec::new(),daa_score:daa,payload:&payload,accepted_txs:&candidates,
-                gas_pool_v2_activation_daa_score:0,f002_withdraw_cap_activation_daa_score:u64::MAX,
-                bridge_ledger_activation_daa_score:u64::MAX,f003_mldsa_verify_activation_daa_score:u64::MAX,
-                typed_receipt_root_activation_daa_score:u64::MAX,
-                user_gas_cap:kaspa_consensus_core::evm::EVM_CHAIN_BLOCK_GAS_CEILING_V1,
+        let k = (212, [b"PQ/evm/falcon512/v2/".as_slice(), &sender].concat());
+        registry.aux.insert(k.clone(), borsh::to_vec(&((owner, 0u64, 4u64, 77u32), (0u64, key_digest(key.public())))).unwrap());
+        let (policy, falcon_key) = registry.evm_binding(owner, sender, Some(schedule)).unwrap().unwrap();
+        let ctx = SpendContext {
+            genesis,
+            chain_id: EVM_CHAIN_ID,
+            daa: 2,
+            sender,
+            policy,
+            normal_active: true,
+            falcon: Some(schedule),
+            falcon_key,
+        };
+        let address = EvmAddress::from_bytes(sender);
+        let initial = fund(Address::from(sender));
+        let payload = EvmExecutionPayload { evm_coinbase: address, ..Default::default() };
+        let execute = |state: &EvmStateSnapshot, branch: &_, daa: u64, raw: Vec<Vec<u8>>| {
+            let mut authority = pq_authority(branch);
+            authority.falcon = Some(schedule);
+            let candidates = raw.into_iter().map(|raw| AcceptedTxCandidate { raw, payload_coinbase: address }).collect::<Vec<_>>();
+            let input = EvmBlockInput {
+                market: crate::EvmMarketInput { pq: Some(authority), ..Default::default() },
+                parent: None,
+                header_timestamp_ms: 1000,
+                selected_parent_hash: SELECTED_PARENT,
+                blue_work_be: Vec::new(),
+                daa_score: daa,
+                payload: &payload,
+                accepted_txs: &candidates,
+                gas_pool_v2_activation_daa_score: 0,
+                f002_withdraw_cap_activation_daa_score: u64::MAX,
+                bridge_ledger_activation_daa_score: u64::MAX,
+                f003_mldsa_verify_activation_daa_score: u64::MAX,
+                typed_receipt_root_activation_daa_score: u64::MAX,
+                user_gas_cap: kaspa_consensus_core::evm::EVM_CHAIN_BLOCK_GAS_CEILING_V1,
             };
-            execute_block_from_snapshot(state,&input).unwrap()
+            execute_block_from_snapshot(state, &input).unwrap()
         };
         let template = |branch: &_, daa, raw: &[u8]| {
             let mut auth = pq_authority(branch);
             auth.falcon = Some(schedule);
             auth.template_priority_fee(raw, daa)
         };
-        let old=legacy(0,Address::from(sender),0);
+        let old = legacy(0, Address::from(sender), 0);
         assert_eq!(template(&registry, 1, &old).unwrap(), Some(0));
         assert_eq!(template(&registry, 2, &old).unwrap(), None);
         assert_eq!(template(&registry, 1, &old).unwrap(), Some(0));
-        assert!(crate::tx::check_pq_payload(&old,genesis,1,Some(schedule)).is_ok());
-        assert!(crate::tx::check_pq_payload(&old,genesis,2,Some(schedule)).is_err());
-        let (_,at_cut)=execute(&initial,&registry,1,vec![old]);
-        assert_eq!(at_cut.accounts[0].nonce,1);
-        let request=EvmRequest{nonce:1,destination:Some(sender),value:[0;32],gas_limit:50_000,
-            max_fee:u128::from(EVM_INITIAL_BASE_FEE)*4,priority_fee:0,data:&[]};
-        let sign=||key.sign_call(&ctx,&request,4,8192).unwrap();
-        let raw=sign();
-        let second=sign();
-        assert_ne!(raw,second);
-        assert!(crate::tx::check_pq_payload(&raw,genesis,1,Some(schedule)).is_err());
-        assert!(crate::tx::check_pq_payload(&raw,genesis,2,Some(schedule)).is_ok());
+        assert!(crate::tx::check_pq_payload(&old, genesis, 1, Some(schedule)).is_ok());
+        assert!(crate::tx::check_pq_payload(&old, genesis, 2, Some(schedule)).is_err());
+        let (_, at_cut) = execute(&initial, &registry, 1, vec![old]);
+        assert_eq!(at_cut.accounts[0].nonce, 1);
+        let request = EvmRequest {
+            nonce: 1,
+            destination: Some(sender),
+            value: [0; 32],
+            gas_limit: 50_000,
+            max_fee: u128::from(EVM_INITIAL_BASE_FEE) * 4,
+            priority_fee: 0,
+            data: &[],
+        };
+        let sign = || key.sign_call(&ctx, &request, 4, 8192).unwrap();
+        let raw = sign();
+        let second = sign();
+        assert_ne!(raw, second);
+        assert!(crate::tx::check_pq_payload(&raw, genesis, 1, Some(schedule)).is_err());
+        assert!(crate::tx::check_pq_payload(&raw, genesis, 2, Some(schedule)).is_ok());
         let quote = kaspa_consensus_core::pq_accounts::wallet::quote_call(&request).unwrap();
         assert_eq!(quote.resources.wire_bytes, raw.len());
         assert_eq!(template(&registry, 1, &raw).unwrap(), None);
@@ -1144,25 +1193,25 @@ mod tests {
         assert_eq!(execute(&at_cut, &rotated, 2, vec![raw.clone()]).1, at_cut);
         rotated.aux.insert(k.clone(), vec![1]);
         assert!(template(&rotated, 2, &raw).is_err());
-        let info=crate::tx::admit_pq_tx_info(&raw,|_,_|Some(ctx)).unwrap();
+        let info = crate::tx::admit_pq_tx_info(&raw, |_, _| Some(ctx)).unwrap();
         assert_eq!(info.intrinsic_gas, quote.resources.intrinsic_gas);
         assert_eq!(quote.maximum_debit.try_to_u128(), Some(u128::from(info.gas_limit) * info.max_fee_per_gas));
-        assert_eq!((info.sender,info.nonce),(address,1));
-        let once=execute(&at_cut,&registry,2,vec![raw.clone()]);
-        assert_eq!(once.0.receipts.len(),1);
+        assert_eq!((info.sender, info.nonce), (address, 1));
+        let once = execute(&at_cut, &registry, 2, vec![raw.clone()]);
+        assert_eq!(once.0.receipts.len(), 1);
         assert!(once.0.receipts[0].succeeded);
-        assert_eq!((once.1.accounts[0].address,once.1.accounts[0].nonce),(address,2));
-        let first=at_cut.accounts[0].balance.try_to_u128().unwrap();
-        let last=once.1.accounts[0].balance.try_to_u128().unwrap();
-        assert_eq!(first-last,21_000*u128::from(EVM_INITIAL_BASE_FEE));
-        let duplicate=execute(&at_cut,&registry,2,vec![raw.clone(),second]);
-        assert_eq!(duplicate.1,once.1);
-        let mut orphan=registry.clone();
+        assert_eq!((once.1.accounts[0].address, once.1.accounts[0].nonce), (address, 2));
+        let first = at_cut.accounts[0].balance.try_to_u128().unwrap();
+        let last = once.1.accounts[0].balance.try_to_u128().unwrap();
+        assert_eq!(first - last, 21_000 * u128::from(EVM_INITIAL_BASE_FEE));
+        let duplicate = execute(&at_cut, &registry, 2, vec![raw.clone(), second]);
+        assert_eq!(duplicate.1, once.1);
+        let mut orphan = registry.clone();
         orphan.aux.remove(&k);
         assert_eq!(template(&orphan, 2, &raw).unwrap(), None);
         assert_eq!(template(&registry, 2, &raw).unwrap(), Some(0));
-        assert_eq!(execute(&at_cut,&orphan,2,vec![raw.clone()]).1,at_cut);
-        assert_eq!(execute(&at_cut,&registry,2,vec![raw]),once);
+        assert_eq!(execute(&at_cut, &orphan, 2, vec![raw.clone()]).1, at_cut);
+        assert_eq!(execute(&at_cut, &registry, 2, vec![raw]), once);
     }
 
     #[test]
@@ -1251,10 +1300,17 @@ mod tests {
                 let payload = EvmExecutionPayload { evm_coinbase: EvmAddress::from_bytes(sender), ..Default::default() };
                 let input = EvmBlockInput {
                     market: crate::EvmMarketInput { pq: Some(auth.clone()), ..Default::default() },
-                    parent: None, header_timestamp_ms: 1_000, selected_parent_hash: SELECTED_PARENT,
-                    blue_work_be: Vec::new(), daa_score: 0, payload: &payload, accepted_txs: &candidates,
-                    gas_pool_v2_activation_daa_score, f002_withdraw_cap_activation_daa_score: u64::MAX,
-                    bridge_ledger_activation_daa_score: u64::MAX, f003_mldsa_verify_activation_daa_score: u64::MAX,
+                    parent: None,
+                    header_timestamp_ms: 1_000,
+                    selected_parent_hash: SELECTED_PARENT,
+                    blue_work_be: Vec::new(),
+                    daa_score: 0,
+                    payload: &payload,
+                    accepted_txs: &candidates,
+                    gas_pool_v2_activation_daa_score,
+                    f002_withdraw_cap_activation_daa_score: u64::MAX,
+                    bridge_ledger_activation_daa_score: u64::MAX,
+                    f003_mldsa_verify_activation_daa_score: u64::MAX,
                     typed_receipt_root_activation_daa_score: u64::MAX,
                     user_gas_cap: kaspa_consensus_core::evm::EVM_CHAIN_BLOCK_GAS_CEILING_V1,
                 };
@@ -1271,8 +1327,22 @@ mod tests {
         let candidate = trace_candidate_with_authority(&snap, &head_env(), &raw, TraceLimits::default(), Some(&auth), 0).unwrap();
         assert!(candidate.executed && !candidate.succeeded);
         let (receipt, body) = run_and_body_with_authority(&snap, raw, Some(&auth));
-        let trace = trace_accepted_tx_with_authority(&snap, None, &body, 0, &receipt, u64::MAX, u64::MAX,
-            u64::MAX, u64::MAX, false, TraceLimits::default(), None, Some(&auth)).unwrap();
+        let trace = trace_accepted_tx_with_authority(
+            &snap,
+            None,
+            &body,
+            0,
+            &receipt,
+            u64::MAX,
+            u64::MAX,
+            u64::MAX,
+            u64::MAX,
+            false,
+            TraceLimits::default(),
+            None,
+            Some(&auth),
+        )
+        .unwrap();
         assert!(!trace.succeeded);
         assert_eq!(trace.gas_used, receipt.gas_used);
         assert_eq!(trace.frame.from, Address::from(sender));

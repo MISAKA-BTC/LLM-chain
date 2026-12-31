@@ -64,12 +64,7 @@ impl Book {
         if cap == [0; 9] {
             return Err(Error::EmptyCapacity);
         }
-        Ok(Self {
-            cap,
-            owners: BTreeMap::new(),
-            coins: BTreeSet::new(),
-            slots: 0,
-        })
+        Ok(Self { cap, owners: BTreeMap::new(), coins: BTreeSet::new(), slots: 0 })
     }
 
     /// The generic book may model several markers, but a contract with
@@ -89,7 +84,12 @@ impl Book {
     /// Apply the live ceiling only from the first future edge. Historical
     /// slots remain byte-identical, including intervals crossing the cut.
     pub(super) fn reserve_from(
-        &mut self, owner: Id, slots: &[Slot], coins: &[(Id, u32)], first: u64, room: [u64; 9],
+        &mut self,
+        owner: Id,
+        slots: &[Slot],
+        coins: &[(Id, u32)],
+        first: u64,
+        room: [u64; 9],
     ) -> Result<(), Error> {
         if self.owners.contains_key(&owner) {
             return Err(Error::OwnerUsed);
@@ -113,7 +113,9 @@ impl Book {
         let mut events = Vec::with_capacity(2 * count);
         let prior = self.owners.values().flatten().flat_map(|batch| batch.slots.iter());
         for slot in prior.chain(slots.iter()) {
-            if slot.end <= first { continue; }
+            if slot.end <= first {
+                continue;
+            }
             events.push((slot.start.max(first), true, &slot.load));
             events.push((slot.end, false, &slot.load));
         }
@@ -123,22 +125,15 @@ impl Book {
         let mut used = [0u64; 9];
         for (edge, start, load) in events {
             for axis in 0..9 {
-                used[axis] = if start {
-                    used[axis].checked_add(load[axis])
-                } else {
-                    used[axis].checked_sub(load[axis])
-                }
-                .ok_or(Error::Overflow)?;
+                used[axis] = if start { used[axis].checked_add(load[axis]) } else { used[axis].checked_sub(load[axis]) }
+                    .ok_or(Error::Overflow)?;
                 if used[axis] > self.cap[axis].min(room[axis]) {
                     return Err(Error::Capacity { edge, axis });
                 }
             }
         }
 
-        let batch = Batch {
-            slots: slots.to_vec(),
-            coins: coins.to_vec(),
-        };
+        let batch = Batch { slots: slots.to_vec(), coins: coins.to_vec() };
         self.owners.insert(owner, Some(batch));
         self.coins.extend(incoming);
         self.slots = count;
@@ -173,15 +168,9 @@ mod tests {
         book.reserve(role, &[slot(100, 990, 8, 500_000)], &[(role, 1)]).unwrap();
         let old = book.clone();
         let group = [slot(200, 201, 0, 1), slot(936, 940, 3, 111_852), slot(936, 940, 3, 87_072)];
-        assert_eq!(
-            book.reserve(paid, &group, &[(paid, 0)]),
-            Err(Error::Capacity { edge: 936, axis: 3 })
-        );
+        assert_eq!(book.reserve(paid, &group, &[(paid, 0)]), Err(Error::Capacity { edge: 936, axis: 3 }));
         assert_eq!(book, old);
-        assert_eq!(
-            book.reserve(paid, &[slot(989, 991, 8, 1)], &[(paid, 0)]),
-            Err(Error::Capacity { edge: 989, axis: 8 })
-        );
+        assert_eq!(book.reserve(paid, &[slot(989, 991, 8, 1)], &[(paid, 0)]), Err(Error::Capacity { edge: 989, axis: 8 }));
         assert_eq!(book, old);
         book.reserve(paid, &[group[0]], &[(paid, 0)]).unwrap();
         assert!(book.contains(court) && book.contains(role) && book.contains(paid));
@@ -236,10 +225,7 @@ mod tests {
             assert_eq!(book.reserve(a, &[good, bad], &[]), Err(Error::InvalidSlot));
         }
         assert_eq!(book.reserve(a, &[], &[]), Err(Error::InvalidSlot));
-        assert_eq!(
-            book.reserve(a, &[slot(0, 1, 1, 1)], &[]),
-            Err(Error::Capacity { edge: 0, axis: 1 })
-        );
+        assert_eq!(book.reserve(a, &[slot(0, 1, 1, 1)], &[]), Err(Error::Capacity { edge: 0, axis: 1 }));
         assert_eq!(book.reserve(a, &vec![good; MAX_SLOTS + 1], &[]), Err(Error::Limit));
         assert_eq!(book.reserve(a, &[good], &vec![(a, 0); MAX_COINS + 1]), Err(Error::Limit));
         assert_eq!(book, old);

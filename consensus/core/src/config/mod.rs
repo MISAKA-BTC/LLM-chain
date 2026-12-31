@@ -2,21 +2,21 @@ pub mod bps;
 pub mod class_manifest_const_v1;
 pub mod constants;
 pub mod drill;
-pub mod genesis;
 pub mod gc2_input;
-pub mod ibd_checkpoint;
-pub mod params;
-pub mod premine;
 #[cfg(feature = "private-integration-config")]
-pub mod private_population;
+pub mod gc2_isolated;
+pub mod genesis;
+pub mod ibd_checkpoint;
 #[cfg(feature = "private-integration-config")]
 pub mod paid_devnet;
 #[cfg(feature = "private-integration-config")]
 mod paid_falcon;
 #[cfg(feature = "private-integration-config")]
 mod paid_native_pq;
+pub mod params;
+pub mod premine;
 #[cfg(feature = "private-integration-config")]
-pub mod gc2_isolated;
+pub mod private_population;
 pub mod trusted_checkpoint;
 
 use kaspa_utils::networking::{ContextualNetAddress, NetAddress};
@@ -354,7 +354,10 @@ impl ConfigBuilder {
     /// No shipped preset can reach the panic: `palw_credit` is `None` on all of them, and
     /// [`Params::validate_palw_v1`] returns `Ok` for `None`.
     pub fn build(mut self) -> Config {
-        self.config.params = self.config.params.validated_runtime_params()
+        self.config.params = self
+            .config
+            .params
+            .validated_runtime_params()
             .unwrap_or_else(|e| panic!("{e}. Refusing to start rather than run half a ruleset."));
         self.config
     }

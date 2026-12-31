@@ -71,11 +71,21 @@ impl Book {
     ) -> Result<Clearing, Refusal> {
         self.reference_band(ms, market, creator, eligible, PERIOD_MS, 1, self.rules.max_tick)
     }
-    pub(super) fn reference_band(&self, ms:u64, market:MarketAmounts, creator:Creator,
-        eligible:impl Fn(Hash64,Hash64)->bool, duration:u64, low:u32, high:u32)->Result<Clearing,Refusal> {
+    pub(super) fn reference_band(
+        &self,
+        ms: u64,
+        market: MarketAmounts,
+        creator: Creator,
+        eligible: impl Fn(Hash64, Hash64) -> bool,
+        duration: u64,
+        low: u32,
+        high: u32,
+    ) -> Result<Clearing, Refusal> {
         let start = self.period.checked_mul(duration).ok_or(Overflow)?;
         let end = start.checked_add(duration).ok_or(Overflow)?;
-        if low==0 || low>high || high>self.rules.max_tick {return Err(OutsideQuote);}
+        if low == 0 || low > high || high > self.rules.max_tick {
+            return Err(OutsideQuote);
+        }
         if ms < end {
             return Err(OutsideQuote);
         }
@@ -86,7 +96,9 @@ impl Book {
         let mut levels = [Levels::new(), Levels::new()];
         let mut valid = Vec::new();
         for (&id, &o) in &self.orders {
-            if !(low..=high).contains(&o.tick) {return Err(OutsideQuote);}
+            if !(low..=high).contains(&o.tick) {
+                return Err(OutsideQuote);
+            }
             let release = validated.admit_timed(start, id, o, creator, duration)?;
             fills.insert(id, Fill { lots: 0, release });
             if o.expires_ms < ms || !eligible(id, o.owner) {

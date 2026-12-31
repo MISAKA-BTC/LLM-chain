@@ -175,10 +175,15 @@ impl Tb1ExposureJournal {
     /// Recover the exact Ready bytes for funding or resubmission after restart.
     /// An outbox entry alone cannot establish custody or branch eligibility.
     pub fn current_schedule_ready(
-        &mut self, native: &dyn ConsensusApi, tip: Hash64, epoch: u64,
+        &mut self,
+        native: &dyn ConsensusApi,
+        tip: Hash64,
+        epoch: u64,
         round: &kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::ScheduleRound,
         timing: &kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::ScheduleTimingPlan,
-        dealer: u32, storage: &[u8; 32], outbox: &super::worker::ReleaseOutbox,
+        dealer: u32,
+        storage: &[u8; 32],
+        outbox: &super::worker::ReleaseOutbox,
     ) -> io::Result<Option<Vec<u8>>> {
         use kaspa_consensus_core::palw_tb1::ready_carrier;
         let id = round.round_ref().as_bytes();
@@ -194,7 +199,9 @@ impl Tb1ExposureJournal {
         current()?;
         self.observe_branch(native)?;
         let head = native.get_header(tip).map_err(io::Error::other)?;
-        if !(timing.ready_after..timing.ready_through).contains(&head.blue_score) { return Ok(None); }
+        if !(timing.ready_after..timing.ready_through).contains(&head.blue_score) {
+            return Ok(None);
+        }
         let packet = match outbox.read_ready(&id, self.slot, dealer, ready_carrier::READY_PACKET_BYTES) {
             Ok(packet) => packet,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -204,7 +211,8 @@ impl Tb1ExposureJournal {
             .ok_or_else(|| invalid("invalid stored SCHEDULE Ready"))?;
         let cut = Hash64::from_bytes(ready.end.end_anchor);
         if native.get_header(cut).map_err(io::Error::other)?.blue_score != timing.ready_after
-            || !native.is_chain_ancestor_of(cut, tip).map_err(io::Error::other)? {
+            || !native.is_chain_ancestor_of(cut, tip).map_err(io::Error::other)?
+        {
             return Err(Tb1CustodyError::DifferentBranch.into());
         }
         self.recover_ready_share(&ready, storage)?;
@@ -214,10 +222,17 @@ impl Tb1ExposureJournal {
 
     /// Produce a SCHEDULE Ready packet only after a durable, authenticated local share exists.
     pub fn publish_schedule_ready(
-        &mut self, native: &dyn ConsensusApi, tip: Hash64, epoch: u64, holder: &VssHolder<'_>,
+        &mut self,
+        native: &dyn ConsensusApi,
+        tip: Hash64,
+        epoch: u64,
+        holder: &VssHolder<'_>,
         round: &kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::ScheduleRound,
         timing: &kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::ScheduleTimingPlan,
-        key: &libcrux_ml_dsa::ml_dsa_87::MLDSA87KeyPair, storage: &[u8; 32], max_span: u64, max_entries: usize,
+        key: &libcrux_ml_dsa::ml_dsa_87::MLDSA87KeyPair,
+        storage: &[u8; 32],
+        max_span: u64,
+        max_entries: usize,
         outbox: &super::worker::ReleaseOutbox,
     ) -> io::Result<Option<Vec<u8>>> {
         use kaspa_consensus_core::palw_tb1::{ready_carrier, signatures};
@@ -241,7 +256,8 @@ impl Tb1ExposureJournal {
         let Some((share, ready)) = result else { return Ok(None) };
         self.retain_ready_share(share, &ready, storage)?;
         check()?;
-        let message = signatures::ready_message(&ready, ready_carrier::READY_MESSAGE_BYTES).ok_or_else(|| invalid("invalid SCHEDULE Ready message"))?;
+        let message = signatures::ready_message(&ready, ready_carrier::READY_MESSAGE_BYTES)
+            .ok_or_else(|| invalid("invalid SCHEDULE Ready message"))?;
         let sig = libcrux_ml_dsa::ml_dsa_87::sign(&key.signing_key, &message, signatures::READY_CONTEXT, [0; 32])
             .map_err(|_| invalid("SCHEDULE Ready signing failed"))?;
         let packet = ready_carrier::encode_ready(&Tb1Ready { signature: sig.as_slice(), ..ready })
@@ -310,13 +326,22 @@ mod tests {
 
     #[test]
     fn schedule_outbox_requires_matching_branch_window_and_reopened_share() {
-        use kaspa_consensus_core::{errors::{consensus::ConsensusResult, pruning::PruningImportResult}, header::Header,
-            palw_tb1::{ready_carrier, signatures}, pruning::PruningImportSessionStateV1,
-            palw_unified_carrier_and_eligibility_v1::schedule::{ScheduleRound, ScheduleTimingPlan}};
+        use kaspa_consensus_core::{
+            errors::{consensus::ConsensusResult, pruning::PruningImportResult},
+            header::Header,
+            palw_tb1::{ready_carrier, signatures},
+            palw_unified_carrier_and_eligibility_v1::schedule::{ScheduleRound, ScheduleTimingPlan},
+            pruning::PruningImportSessionStateV1,
+        };
         use libcrux_ml_dsa::ml_dsa_87;
-        struct View { blue: u64, selected: bool }
+        struct View {
+            blue: u64,
+            selected: bool,
+        }
         impl ConsensusApi for View {
-            fn get_sink(&self) -> Hash64 { Hash64::from_u64_word(8) }
+            fn get_sink(&self) -> Hash64 {
+                Hash64::from_u64_word(8)
+            }
             fn pruning_import_status(&self) -> PruningImportResult<(PruningImportSessionStateV1, bool)> {
                 Ok((Default::default(), true))
             }
@@ -326,17 +351,40 @@ mod tests {
                 header.blue_score = if hash == self.get_sink() { self.blue } else { 4 };
                 Ok(std::sync::Arc::new(header))
             }
-            fn is_chain_ancestor_of(&self, _: Hash64, _: Hash64) -> ConsensusResult<bool> { Ok(self.selected) }
+            fn is_chain_ancestor_of(&self, _: Hash64, _: Hash64) -> ConsensusResult<bool> {
+                Ok(self.selected)
+            }
         }
         let h = Hash64::from_u64_word;
-        let timing = ScheduleTimingPlan { governing_plan: h(1), resources: h(2), exchange_through: 1, complaints_through: 2,
-            reveals_through: 3, ready_after: 4, ready_through: 8, release_from: 14, deadline_exclusive: 18 };
-        let round = ScheduleRound { network: h(1), suite: h(2), generation: 3, round: 4, roster: h(5),
-            timing_plan: timing.commitment().unwrap() };
+        let timing = ScheduleTimingPlan {
+            governing_plan: h(1),
+            resources: h(2),
+            exchange_through: 1,
+            complaints_through: 2,
+            reveals_through: 3,
+            ready_after: 4,
+            ready_through: 8,
+            release_from: 14,
+            deadline_exclusive: 18,
+        };
+        let round = ScheduleRound {
+            network: h(1),
+            suite: h(2),
+            generation: 3,
+            round: 4,
+            roster: h(5),
+            timing_plan: timing.commitment().unwrap(),
+        };
         let id = round.round_ref().as_bytes();
         let keys = ml_dsa_87::generate_key_pair([9; 32]);
-        let ready = Tb1Ready { round_ref: &id, dealer_slot: 1, holder_slot: 2, position: 0, signature: &[],
-            end: Tb1VssEnd { transcript_root: [3; 64], end_anchor: h(4).as_bytes() } };
+        let ready = Tb1Ready {
+            round_ref: &id,
+            dealer_slot: 1,
+            holder_slot: 2,
+            position: 0,
+            signature: &[],
+            end: Tb1VssEnd { transcript_root: [3; 64], end_anchor: h(4).as_bytes() },
+        };
         let message = signatures::ready_message(&ready, ready_carrier::READY_MESSAGE_BYTES).unwrap();
         let sig = ml_dsa_87::sign(&keys.signing_key, &message, signatures::READY_CONTEXT, [0; 32]).unwrap();
         let packet = ready_carrier::encode_ready(&Tb1Ready { signature: sig.as_slice(), ..ready }).unwrap();

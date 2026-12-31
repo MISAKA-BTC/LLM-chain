@@ -84,7 +84,11 @@ fn the_palw_close_ceiling_mirror_is_the_real_limit() {
 }
 
 impl Mempool {
-    pub(crate) fn check_transaction_standard_in_isolation(&self, transaction: &MutableTransaction, pq_active: bool) -> NonStandardResult<()> {
+    pub(crate) fn check_transaction_standard_in_isolation(
+        &self,
+        transaction: &MutableTransaction,
+        pq_active: bool,
+    ) -> NonStandardResult<()> {
         let transaction_id = transaction.id();
 
         // The transaction must be a currently supported version.

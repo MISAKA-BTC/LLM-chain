@@ -11,7 +11,10 @@ const DRAFT_FILE: &str = "paid-exec-drafts.json";
 const MAX_BYTES: u64 = 2 << 20;
 
 pub(crate) fn store(
-    directory: &Path, request: SubmitPaidExecDraftRequest, response: &SubmitPaidExecDraftResponse, limit: usize,
+    directory: &Path,
+    request: SubmitPaidExecDraftRequest,
+    response: &SubmitPaidExecDraftResponse,
+    limit: usize,
 ) -> RpcResult<()> {
     let error = |reason: std::io::Error| RpcError::General(reason.to_string());
     let path = directory.join(DRAFT_FILE);
@@ -32,8 +35,7 @@ pub(crate) fn store(
     if current["genesis"] != genesis || current["pinnedBlock"] != tip {
         current = json!({"genesis":genesis, "pinnedBlock":tip, "drafts":Map::new()});
     }
-    let drafts = current["drafts"].as_object_mut()
-        .ok_or_else(|| RpcError::General("invalid retained paid EXEC inbox".into()))?;
+    let drafts = current["drafts"].as_object_mut().ok_or_else(|| RpcError::General("invalid retained paid EXEC inbox".into()))?;
     let slot = response.slot.to_string();
     let draft = json!({
         "genesis":request.genesis, "pinned_block":request.pinned_block, "source_parent":request.source_parent,

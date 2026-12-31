@@ -218,7 +218,14 @@ impl NativeRetainedV1<crate::palw_state_v2::PalwStateCarriageV2> {
     ) -> Result<super::NativeChainStateV1, NativeStateMutationErrorV1> {
         let Self { value, _lease } = self;
         let restored = super::restore::restore_peer_snapshot_v1(
-            network, point, value, params, expected_root, uncertified_weightless, canonical_work_daa, check,
+            network,
+            point,
+            value,
+            params,
+            expected_root,
+            uncertified_weightless,
+            canonical_work_daa,
+            check,
         );
         drop(_lease);
         restored

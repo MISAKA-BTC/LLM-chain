@@ -556,7 +556,10 @@ async fn template_parent_snapshot_missing_palw_parent_retries_then_commits_the_r
         Box::new(OnetimeTxSelector::new(vec![])),
         TemplateBuildMode::Standard,
     );
-    assert!(matches!(result, Err(RuleError::LocalNativeStateContextUnavailable(PalwSourceBootstrapContextFaultV1::HistoryUnavailable))));
+    assert!(matches!(
+        result,
+        Err(RuleError::LocalNativeStateContextUnavailable(PalwSourceBootstrapContextFaultV1::HistoryUnavailable))
+    ));
     assert_eq!(ctx.consensus.get_sink(), parent);
 
     vp.palw_state_v2_store.write().set_tip_for_tests(parent, &saved).unwrap();

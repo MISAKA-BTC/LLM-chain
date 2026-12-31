@@ -53,10 +53,11 @@ pub struct CertifiedCreditIndex {
 }
 
 impl CertifiedCreditIndex {
-    pub fn next_credited_anchor(&self,after:Option<Hash64>)->Option<Hash64>{
-        use std::ops::Bound::{Excluded,Unbounded};
-        self.own.range((after.map_or(Unbounded,Excluded),Unbounded))
-            .find_map(|(&id,&weight)|(weight!=Uint512::ZERO).then_some(id))
+    pub fn next_credited_anchor(&self, after: Option<Hash64>) -> Option<Hash64> {
+        use std::ops::Bound::{Excluded, Unbounded};
+        self.own
+            .range((after.map_or(Unbounded, Excluded), Unbounded))
+            .find_map(|(&id, &weight)| (weight != Uint512::ZERO).then_some(id))
     }
     pub fn own(&self, anchor: Hash64) -> Uint512 {
         self.own.get(&anchor).copied().unwrap_or(Uint512::ZERO)
@@ -100,14 +101,20 @@ impl CertifiedCreditIndex {
         let source = confirmed.work();
         let subject = confirmed.subject();
         let weight = work_weight(&source.ticket_target, &subject.ticket)?;
-        if receipt.original != subject.original_id || receipt.attempt != subject.attempt
-            || receipt.execution_anchor != source.execution_anchor || receipt.weight_le != weight.to_le_bytes()
-            || receipt.certificate != subject.certificate_id(receipt.selection)? {
+        if receipt.original != subject.original_id
+            || receipt.attempt != subject.attempt
+            || receipt.execution_anchor != source.execution_anchor
+            || receipt.weight_le != weight.to_le_bytes()
+            || receipt.certificate != subject.certificate_id(receipt.selection)?
+        {
             return Err(CreditError::OriginalMismatch);
         }
         self.apply_record(CreditRecord {
-            work_key: subject.work_key, attempt: subject.attempt, anchor: source.execution_anchor,
-            certificate_id: confirmed.certificate_id(), weight,
+            work_key: subject.work_key,
+            attempt: subject.attempt,
+            anchor: source.execution_anchor,
+            certificate_id: confirmed.certificate_id(),
+            weight,
         })
     }
 

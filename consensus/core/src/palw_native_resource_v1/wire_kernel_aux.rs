@@ -11,103 +11,104 @@ impl<const REQUIRED: bool> NativeWireScanV1 for crate::palw_state_v2::t12_expire
         scan_route::<_, true, REQUIRED>(reader)
     }
 }
-fn scan_route<R: Read, const ENROLLMENT: bool, const REQUIRED: bool>(reader: &mut NativeWireReaderV1<R>) -> std::io::Result<NativeWireShapeV1> {
-        let mut incident = crate::palw_state_v2::t12_expired::IncidentFrames::default();
-        let mut sum = crate::palw_kernel_route_v1::PalwKernelRouteHeaderV1::scan_native_wire_v1(reader)?;
-        // The persisted ledger rows are native byte Vecs. State root/restore hashes
-        // them directly; later full ledger class/program expansion is a separate
-        // consumer operation, never inferred from their encoded row length here.
-        sum = sum.merge(BTreeMap::<(u8, Vec<u8>), Vec<u8>>::scan_native_wire_v1(reader)?)?;
-        let count = reader.word()? as u64;
-        let mut gc_content = 0u64;
-        let mut gc_rows = 0u64;
-        let mut gc_key_bytes = 0u64;
-        // Previous Positive key is fixed scratch; duplicates cannot collapse in BTreeMap decode.
-        let mut previous_positive = [0u8; misaka_palw_positive_contract::rows::MAX_NATIVE_KEY_BYTES];
-        let mut previous_positive_len = 0usize;
-        for _ in 0..count {
-            let table = reader.byte()?;
-            let key_bytes = reader.word()? as u64;
-            if key_bytes > reader.remaining() {
-                return Err(wire::wire_bad("native aux key exceeds frame"));
-            }
-            if key_bytes > NATIVE_AUX_KEY_MAX_BYTES_V1 {
-                return Err(wire::wire_bad("native aux key exceeds the audited aux key bound"));
-            }
-            let mut key = [0u8; NATIVE_AUX_KEY_MAX_BYTES_V1 as usize];
-            reader.step()?;
-            reader.read_exact(&mut key[..key_bytes as usize])?;
-            if table == misaka_palw_positive_contract::native::KERNEL_AUX_TABLE {
-                let n = key_bytes as usize;
-                if n > previous_positive.len()
-                    || (previous_positive_len != 0 && key[..n] <= previous_positive[..previous_positive_len])
-                {
-                    return Err(wire::wire_bad("duplicate or noncanonical Positive aux key"));
-                }
-                previous_positive[..n].copy_from_slice(&key[..n]);
-                previous_positive_len = n;
-            }
-            sum = sum.allocation(key_bytes.checked_mul(2).ok_or_else(|| wire::wire_bad("native aux key allocation overflow"))?, 1)?;
-            if table == 144 && key_bytes == 65 && matches!(key[0], b'N' | b'B') {
-                gc_content = gc_content.checked_add(1).ok_or_else(|| wire::wire_bad("GC wire row count"))?;
-            }
-            if table == 144 && matches!(key[0], b'N' | b'B' | b'I' | b'A') {
-                gc_rows = gc_rows.checked_add(1).ok_or_else(|| wire::wire_bad("GC key row count"))?;
-                gc_key_bytes = gc_key_bytes.checked_add(key_bytes).ok_or_else(|| wire::wire_bad("GC key byte sum"))?;
-            }
-            let row_bytes = reader.word()? as u64;
-            if row_bytes > reader.remaining() {
-                return Err(wire::wire_bad("native aux row exceeds frame"));
-            }
-            let mut frame = NativeWireReaderV1::new((&mut *reader).take(row_bytes), row_bytes);
-            let k = &key[..key_bytes as usize];
-            let specific = if ENROLLMENT { incident.scan(table, k, &mut frame)? } else { None };
-            let shape = match specific {
-                Some(shape) => shape,
-                None => scan_native_aux_row_v1(table, k, &mut frame)?,
-            };
-            if frame.remaining() != 0 {
-                return Err(wire::wire_bad("native aux row codec has trailing/mismatched bytes"));
-            }
-            let shape = if table == 144 && key[0] == b'A' {
-                shape.allocation(
-                    shape.collection_entries.checked_add(2).ok_or_else(|| wire::wire_bad("GC archive plan pins"))?,
-                    crate::palw_state_v2::context_gc_change_unit_v3(),
-                )?
-            } else {
-                shape
-            };
-            sum = sum.merge(
-                shape.allocation(row_bytes.checked_mul(2).ok_or_else(|| wire::wire_bad("native aux byte allocation overflow"))?, 1)?,
-            )?;
+fn scan_route<R: Read, const ENROLLMENT: bool, const REQUIRED: bool>(
+    reader: &mut NativeWireReaderV1<R>,
+) -> std::io::Result<NativeWireShapeV1> {
+    let mut incident = crate::palw_state_v2::t12_expired::IncidentFrames::default();
+    let mut sum = crate::palw_kernel_route_v1::PalwKernelRouteHeaderV1::scan_native_wire_v1(reader)?;
+    // The persisted ledger rows are native byte Vecs. State root/restore hashes
+    // them directly; later full ledger class/program expansion is a separate
+    // consumer operation, never inferred from their encoded row length here.
+    sum = sum.merge(BTreeMap::<(u8, Vec<u8>), Vec<u8>>::scan_native_wire_v1(reader)?)?;
+    let count = reader.word()? as u64;
+    let mut gc_content = 0u64;
+    let mut gc_rows = 0u64;
+    let mut gc_key_bytes = 0u64;
+    // Previous Positive key is fixed scratch; duplicates cannot collapse in BTreeMap decode.
+    let mut previous_positive = [0u8; misaka_palw_positive_contract::rows::MAX_NATIVE_KEY_BYTES];
+    let mut previous_positive_len = 0usize;
+    for _ in 0..count {
+        let table = reader.byte()?;
+        let key_bytes = reader.word()? as u64;
+        if key_bytes > reader.remaining() {
+            return Err(wire::wire_bad("native aux key exceeds frame"));
         }
-        sum = sum.allocation(
-            count.checked_mul(2).ok_or_else(|| wire::wire_bad("native aux Vec overflow"))?,
-            size_of::<((u8, Vec<u8>), Vec<u8>)>(),
+        if key_bytes > NATIVE_AUX_KEY_MAX_BYTES_V1 {
+            return Err(wire::wire_bad("native aux key exceeds the audited aux key bound"));
+        }
+        let mut key = [0u8; NATIVE_AUX_KEY_MAX_BYTES_V1 as usize];
+        reader.step()?;
+        reader.read_exact(&mut key[..key_bytes as usize])?;
+        if table == misaka_palw_positive_contract::native::KERNEL_AUX_TABLE {
+            let n = key_bytes as usize;
+            if n > previous_positive.len() || (previous_positive_len != 0 && key[..n] <= previous_positive[..previous_positive_len]) {
+                return Err(wire::wire_bad("duplicate or noncanonical Positive aux key"));
+            }
+            previous_positive[..n].copy_from_slice(&key[..n]);
+            previous_positive_len = n;
+        }
+        sum = sum.allocation(key_bytes.checked_mul(2).ok_or_else(|| wire::wire_bad("native aux key allocation overflow"))?, 1)?;
+        if table == 144 && key_bytes == 65 && matches!(key[0], b'N' | b'B') {
+            gc_content = gc_content.checked_add(1).ok_or_else(|| wire::wire_bad("GC wire row count"))?;
+        }
+        if table == 144 && matches!(key[0], b'N' | b'B' | b'I' | b'A') {
+            gc_rows = gc_rows.checked_add(1).ok_or_else(|| wire::wire_bad("GC key row count"))?;
+            gc_key_bytes = gc_key_bytes.checked_add(key_bytes).ok_or_else(|| wire::wire_bad("GC key byte sum"))?;
+        }
+        let row_bytes = reader.word()? as u64;
+        if row_bytes > reader.remaining() {
+            return Err(wire::wire_bad("native aux row exceeds frame"));
+        }
+        let mut frame = NativeWireReaderV1::new((&mut *reader).take(row_bytes), row_bytes);
+        let k = &key[..key_bytes as usize];
+        let specific = if ENROLLMENT { incident.scan(table, k, &mut frame)? } else { None };
+        let shape = match specific {
+            Some(shape) => shape,
+            None => scan_native_aux_row_v1(table, k, &mut frame)?,
+        };
+        if frame.remaining() != 0 {
+            return Err(wire::wire_bad("native aux row codec has trailing/mismatched bytes"));
+        }
+        let shape = if table == 144 && key[0] == b'A' {
+            shape.allocation(
+                shape.collection_entries.checked_add(2).ok_or_else(|| wire::wire_bad("GC archive plan pins"))?,
+                crate::palw_state_v2::context_gc_change_unit_v3(),
+            )?
+        } else {
+            shape
+        };
+        sum = sum.merge(
+            shape.allocation(row_bytes.checked_mul(2).ok_or_else(|| wire::wire_bad("native aux byte allocation overflow"))?, 1)?,
         )?;
-        sum = sum.allocation(count, size_of::<typed::BTreeNodeEnvelopeV1<(u8, Vec<u8>), Vec<u8>>>())?;
-        // Restore consistency builds per-job and per-producer counters from the
-        // actual aux rows. The total row count bounds both fixed-key scratch maps.
+    }
+    sum = sum.allocation(
+        count.checked_mul(2).ok_or_else(|| wire::wire_bad("native aux Vec overflow"))?,
+        size_of::<((u8, Vec<u8>), Vec<u8>)>(),
+    )?;
+    sum = sum.allocation(count, size_of::<typed::BTreeNodeEnvelopeV1<(u8, Vec<u8>), Vec<u8>>>())?;
+    // Restore consistency builds per-job and per-producer counters from the
+    // actual aux rows. The total row count bounds both fixed-key scratch maps.
+    sum = sum.allocation(
+        count.checked_mul(2).ok_or_else(|| wire::wire_bad("native aux scratch count overflow"))?,
+        size_of::<typed::BTreeNodeEnvelopeV1<[u8; 64], u32>>(),
+    )?;
+    if gc_rows != 0 {
+        sum = sum.allocation(gc_rows, size_of::<Vec<u8>>())?.allocation(gc_key_bytes, 1)?;
+    }
+    if gc_content != 0 {
+        sum = sum.allocation(gc_content, crate::palw_state_v2::context_gc_resident_unit_v3())?;
         sum = sum.allocation(
-            count.checked_mul(2).ok_or_else(|| wire::wire_bad("native aux scratch count overflow"))?,
-            size_of::<typed::BTreeNodeEnvelopeV1<[u8; 64], u32>>(),
+            1,
+            usize::try_from(crate::palw_state_v2::context_gc_fixed_scratch_v3().map_err(|_| wire::wire_bad("GC scratch shape"))?)
+                .map_err(|_| wire::wire_bad("GC scratch host width"))?,
         )?;
-        if gc_rows != 0 {
-            sum = sum.allocation(gc_rows, size_of::<Vec<u8>>())?.allocation(gc_key_bytes, 1)?;
-        }
-        if gc_content != 0 {
-            sum = sum.allocation(gc_content, crate::palw_state_v2::context_gc_resident_unit_v3())?;
-            sum = sum.allocation(
-                1,
-                usize::try_from(crate::palw_state_v2::context_gc_fixed_scratch_v3().map_err(|_| wire::wire_bad("GC scratch shape"))?)
-                    .map_err(|_| wire::wire_bad("GC scratch host width"))?,
-            )?;
-        }
-        sum.outer_entries = count;
-        sum.collection_entries =
-            sum.collection_entries.checked_add(count).ok_or_else(|| wire::wire_bad("native aux count overflow"))?;
-        if ENROLLMENT { incident.finish(REQUIRED)?; }
-        Ok(sum)
+    }
+    sum.outer_entries = count;
+    sum.collection_entries = sum.collection_entries.checked_add(count).ok_or_else(|| wire::wire_bad("native aux count overflow"))?;
+    if ENROLLMENT {
+        incident.finish(REQUIRED)?;
+    }
+    Ok(sum)
 }
 
 /// One aux row's exact codec, dispatched on its table and FULL key (`k`) and, where two family layouts share a key shape, its row

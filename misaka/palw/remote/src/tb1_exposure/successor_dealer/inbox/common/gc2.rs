@@ -74,10 +74,14 @@ impl<'a> DealerCustody<'a> {
         Ok(Self {
             directory: root.join(format!("gc2-tb1-{slot}")),
             round,
-            private_scope: Hash64::from_bytes(Sha3_512::new()
-                .chain_update(b"MISAKA/PALW/GC2/TB1/private-exchange/v2")
-                .chain_update(plan.protocol_profile.as_byte_slice())
-                .chain_update(round.as_byte_slice()).finalize().into()),
+            private_scope: Hash64::from_bytes(
+                Sha3_512::new()
+                    .chain_update(b"MISAKA/PALW/GC2/TB1/private-exchange/v2")
+                    .chain_update(plan.protocol_profile.as_byte_slice())
+                    .chain_update(round.as_byte_slice())
+                    .finalize()
+                    .into(),
+            ),
             roster_keys: plan.roster_keys,
             binding: binding.finalize().into(),
             exchange_until_blue: plan.exchange_until_blue,
@@ -141,8 +145,14 @@ impl<'a> DealerCustody<'a> {
     /// private record is bound to the full isolated protocol, not merely the
     /// narrower dealer descriptor shared by another possible profile.
     pub fn transfer_cross_check(
-        &self, blue: u64, dealer: usize, sender: usize, recipient: usize,
-        key: &MLDSA87KeyPair, storage: &[u8; 32], stream: &mut (impl Read + Write),
+        &self,
+        blue: u64,
+        dealer: usize,
+        sender: usize,
+        recipient: usize,
+        key: &MLDSA87KeyPair,
+        storage: &[u8; 32],
+        stream: &mut (impl Read + Write),
     ) -> io::Result<()> {
         if blue >= self.exchange_until_blue || dealer >= 4 {
             return Err(invalid("GC2 cross-check is outside the original dealer window"));
@@ -151,8 +161,17 @@ impl<'a> DealerCustody<'a> {
         let sender_key = *self.channel_keys.get(sender).ok_or_else(|| invalid("invalid GC2 cross-check sender"))?;
         let receiver_key = *self.channel_keys.get(recipient).ok_or_else(|| invalid("invalid GC2 cross-check recipient"))?;
         transfer_bound_in_scope(
-            &self.directory, self.round, self.private_scope, Some(dealer), sender, recipient, self.seat,
-            [MLDSA87VerificationKey::new(sender_key), MLDSA87VerificationKey::new(receiver_key)], key, storage, stream,
+            &self.directory,
+            self.round,
+            self.private_scope,
+            Some(dealer),
+            sender,
+            recipient,
+            self.seat,
+            [MLDSA87VerificationKey::new(sender_key), MLDSA87VerificationKey::new(receiver_key)],
+            key,
+            storage,
+            stream,
         )
     }
 
@@ -160,12 +179,16 @@ impl<'a> DealerCustody<'a> {
     /// is active. Missing cross-checks remain absent; VssHolder requires them
     /// before any complaint, Consistent, or Ready can claim completion.
     pub fn with_holder<T>(
-        &self, dealer: usize, storage: &[u8; 32],
+        &self,
+        dealer: usize,
+        storage: &[u8; 32],
         action: impl FnOnce(&kaspa_consensus_core::palw_tb1::vss_holder::VssHolder<'_>, Option<[Tb1Field; 4]>) -> io::Result<T>,
     ) -> io::Result<T> {
         use kaspa_consensus_core::palw_native_resource_v1::reserve_native_pending_requests_v1;
         use kaspa_consensus_core::palw_tb1::vss_holder::VssHolder;
-        if dealer >= 4 { return Err(invalid("unknown GC2 private dealer")); }
+        if dealer >= 4 {
+            return Err(invalid("unknown GC2 private dealer"));
+        }
         self.open(self.custody_root(), storage, None)?;
         let lease = reserve_native_pending_requests_v1((4 * size_of::<Option<(Tb1Field, Tb1Field)>>()) as u64)
             .map_err(|why| io::Error::new(io::ErrorKind::WouldBlock, why.to_string()))?;
@@ -182,8 +205,12 @@ impl<'a> DealerCustody<'a> {
         }
         let coefficients = if dealer == self.seat {
             Some(entry(&self.directory, self.round, b"coeff", dealer, dealer, dealer).read::<4>(storage)?)
-        } else { None };
-        if let Some(lease) = &lease { lease.materialized_v1(); }
+        } else {
+            None
+        };
+        if let Some(lease) = &lease {
+            lease.materialized_v1();
+        }
         action(&holder, coefficients)
     }
 
@@ -314,7 +341,13 @@ mod tests {
         }
 
         fn plan<'a>(&'a self, round: &'a GateCRound) -> DealerPlan<'a> {
-            DealerPlan { protocol_profile: id(91), round, exchange_until_blue: 12, roster_keys: &self.roster, channel_keys: &self.channels }
+            DealerPlan {
+                protocol_profile: id(91),
+                round,
+                exchange_until_blue: 12,
+                roster_keys: &self.roster,
+                channel_keys: &self.channels,
+            }
         }
     }
 

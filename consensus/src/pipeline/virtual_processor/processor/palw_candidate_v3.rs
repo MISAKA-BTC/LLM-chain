@@ -170,10 +170,17 @@ fn work_class_diagnostics_bind_only_the_actual_fold_at_this_parent() {
         let point = PalwBlockContextV2 { block: h(id), daa_score: 30_757, blue_score: 1, subsidy: 0 };
         let row = WorkClassRefusalV1 { source, class, status, common_admission: true, protocol_cut: Some(24_618) };
         let mut lines = Vec::new();
-        let skips = [(source, "other refusal".to_string()), (source, format!("class {} is frozen", h(3))),
-                     (source, format!("class {class} is frozen"))];
-        WorkRefusalLog { producer: false, projecting: false, parent: h(id - 1), point: &point, view: &view }
-            .visit(&skips[2..], &skips, &[row], |line| lines.push(line.to_string()));
+        let skips = [
+            (source, "other refusal".to_string()),
+            (source, format!("class {} is frozen", h(3))),
+            (source, format!("class {class} is frozen")),
+        ];
+        WorkRefusalLog { producer: false, projecting: false, parent: h(id - 1), point: &point, view: &view }.visit(
+            &skips[2..],
+            &skips,
+            &[row],
+            |line| lines.push(line.to_string()),
+        );
         assert_eq!(lines.len(), 4);
         assert!(lines[0].contains("reason=unknown consensus_error=FrozenClass class=unknown mining_authorization=unknown"));
         assert!(lines[1].contains("reason=other refusal class=unknown mining_authorization=unknown"));
@@ -301,8 +308,10 @@ impl<'a> NativeManifestTemplateInputsV3<'a> {
             || header.direct_parents() != order.raw_parents()
         {
             return Err(kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>(
-                "GC2 template inputs", "header and computed SecurityParent order differ",
-            ).into());
+                "GC2 template inputs",
+                "header and computed SecurityParent order differ",
+            )
+            .into());
         }
         inputs.parent = order.security_parent();
         Ok(inputs)
@@ -399,12 +408,21 @@ impl VirtualStateProcessor {
             kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>("candidate funding locks", why)
         };
         ctx.palw_v2_payout_outputs = state.map(|s| self.palw_v2_payout_outputs(s)).transpose()?.unwrap_or_default();
-        ctx.moe3_reserve_debits = state.map(|s| s.moe3_due_reserve_debits()).transpose().map_err(|why|
-            PalwLocalTransitionFaultV1::Resource(fault(why)))?.unwrap_or_default();
-        ctx.moe3_service_debit = state.map(|s| s.moe3_due_service_debit()).transpose().map_err(|why|
-            PalwLocalTransitionFaultV1::Resource(fault(why)))?.flatten();
-        ctx.moe3_market_burn = state.map(|s| s.moe3_due_market_burn(daa)).transpose().map_err(|why|
-            PalwLocalTransitionFaultV1::Resource(fault(why)))?.flatten();
+        ctx.moe3_reserve_debits = state
+            .map(|s| s.moe3_due_reserve_debits())
+            .transpose()
+            .map_err(|why| PalwLocalTransitionFaultV1::Resource(fault(why)))?
+            .unwrap_or_default();
+        ctx.moe3_service_debit = state
+            .map(|s| s.moe3_due_service_debit())
+            .transpose()
+            .map_err(|why| PalwLocalTransitionFaultV1::Resource(fault(why)))?
+            .flatten();
+        ctx.moe3_market_burn = state
+            .map(|s| s.moe3_due_market_burn(daa))
+            .transpose()
+            .map_err(|why| PalwLocalTransitionFaultV1::Resource(fault(why)))?
+            .flatten();
         let (locked, tb1_inputs) = state.map(|s| self.palw_v2_locks_and_tb1_inputs(s, daa)).transpose()?.unwrap_or_default();
         ctx.palw_v2_locked_bonds = locked;
         if let Some(parent_state) = state {
@@ -412,13 +430,14 @@ impl VirtualStateProcessor {
             ctx.tb1_fees = grants;
             ctx.tb1_fees.exclude(&declared);
             ctx.palw_v2_locked_bonds.extend(declared.iter().copied());
-            let fast=self.native_redemption_params_v33.palw_fast_final600
-                .is_some_and(|profile|daa>=profile.activation_daa);
-            if self.native_redemption_params_v33.isolated_gc2_profile_at(daa).is_some_and(|p|p.manifest().version==2) || fast {
+            let fast = self.native_redemption_params_v33.palw_fast_final600.is_some_and(|profile| daa >= profile.activation_daa);
+            if self.native_redemption_params_v33.isolated_gc2_profile_at(daa).is_some_and(|p| p.manifest().version == 2) || fast {
                 ctx.gc2_declared_principal = declared;
                 ctx.gc2_stage_accepting_point = Some(point);
             }
-            if fast { ctx.fast_job_accepting_point=Some(point); }
+            if fast {
+                ctx.fast_job_accepting_point = Some(point);
+            }
         }
         ctx.gc2_declared_principal.extend(tb1_inputs);
         ctx.palw_v2_escrow_withheld = state.map(|s| self.palw_v2_escrow_withheld_at(s, ctx.selected_parent(), daa)).unwrap_or(0);
@@ -452,9 +471,17 @@ impl VirtualStateProcessor {
             .map_err(|why| fault(&format!("{why:?}")))?
             .unwrap_or_default();
         let permit_view = ctx.annex_fee_view();
-        ctx.palw_round_verdicts = state.map(|s| self.palw_round_verdicts_at_v1(
-            s, permit_view.as_ref().unwrap_or(&ctx.ghostdag_data), daa, (!producer).then_some(header.hash),
-        )).transpose()?.flatten();
+        ctx.palw_round_verdicts = state
+            .map(|s| {
+                self.palw_round_verdicts_at_v1(
+                    s,
+                    permit_view.as_ref().unwrap_or(&ctx.ghostdag_data),
+                    daa,
+                    (!producer).then_some(header.hash),
+                )
+            })
+            .transpose()?
+            .flatten();
         Ok(())
     }
     #[allow(clippy::too_many_arguments)]
@@ -475,15 +502,18 @@ impl VirtualStateProcessor {
         let producer = template_state.is_some();
         if let Some(input) = template_state.as_ref() {
             let candidate = input.candidate;
-            if candidate.hash() != current || header.hash != current
+            if candidate.hash() != current
+                || header.hash != current
                 || kaspa_consensus_core::hashing::header::hash(&candidate.header) != current
                 || candidate.header.hash_merkle_root != calc_hash_merkle_root(candidate.transactions.iter())
                 || candidate.header.as_ref() != header.as_ref()
                 || manifest.as_ref().is_some_and(|m| m.mode != NativeManifestCandidateModeV3::Strict)
             {
                 return Err(kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>(
-                    "producer full fold", "actual immutable candidate or strict inputs differ",
-                ).into());
+                    "producer full fold",
+                    "actual immutable candidate or strict inputs differ",
+                )
+                .into());
             }
         }
         if manifest.is_some() != ctx.palw_manifest_requests_v3.is_some() {
@@ -538,9 +568,11 @@ impl VirtualStateProcessor {
         if let Some(fence) = self.native_redemption_params_v33.palw_first_lead_t12
             && let Some(pin) = fence.exec_history
         {
-            let unavailable = || PalwLocalTransitionFaultV1::Context(
-                kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable,
-            );
+            let unavailable = || {
+                PalwLocalTransitionFaultV1::Context(
+                    kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable,
+                )
+            };
             if !first_exec_history_matches(
                 fence.activation_daa,
                 pin.through_daa,
@@ -835,26 +867,43 @@ impl VirtualStateProcessor {
         // differ. The match is written total anyway rather than asserted,
         // because a panic here would be a remote one.
         let mut paid_devnet_source = false;
-        if self.native_redemption_params_v33.palw_fast_final600_at(point.daa_score).is_some(){
+        if self.native_redemption_params_v33.palw_fast_final600_at(point.daa_score).is_some() {
             use kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable;
-            let body=if let Some(input)=template_state.as_ref(){input.candidate.transactions.clone()}
-                else{self.block_transactions_store.get(current).map_err(|_|PalwLocalTransitionFaultV1::Context(HistoryUnavailable))?};
-            match self.minimal_source_from_body_v1(state,point.daa_score,&body){
-                Ok(Some(_))=>{
-                    if !projecting&&!matches!(&own_attempt_admission,PalwOwnAttemptAdmissionV2::Attempt(envelope)
-                        if envelope.attempt.class_id==state_params.base_class_id()){
-                        return Ok(PalwCandidateResultV3::Refused{stage:"minimal reward source",why:"source has no admitted BASE carrier".into()})
+            let body = if let Some(input) = template_state.as_ref() {
+                input.candidate.transactions.clone()
+            } else {
+                self.block_transactions_store.get(current).map_err(|_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable))?
+            };
+            match self.minimal_source_from_body_v1(state, point.daa_score, &body) {
+                Ok(Some(_)) => {
+                    if !projecting
+                        && !matches!(&own_attempt_admission,PalwOwnAttemptAdmissionV2::Attempt(envelope)
+                        if envelope.attempt.class_id==state_params.base_class_id())
+                    {
+                        return Ok(PalwCandidateResultV3::Refused {
+                            stage: "minimal reward source",
+                            why: "source has no admitted BASE carrier".into(),
+                        });
                     }
                     // The authenticated Job earns this declaration. The carrier
                     // may not create a second ordinary BASE reward claim.
-                    paid_devnet_source=true;
+                    paid_devnet_source = true;
                 }
-                Ok(None)=>{}
-                Err(e) if matches!(e.kind(),std::io::ErrorKind::WouldBlock|std::io::ErrorKind::NotFound|std::io::ErrorKind::Other)=>{
+                Ok(None) => {}
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::NotFound | std::io::ErrorKind::Other
+                    ) =>
+                {
                     return Err(PalwLocalTransitionFaultV1::Resource(
-                        kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>("minimal reward source",&e.to_string())))
+                        kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>(
+                            "minimal reward source",
+                            &e.to_string(),
+                        ),
+                    ));
                 }
-                Err(e)=>return Ok(PalwCandidateResultV3::Refused{stage:"minimal reward source",why:e.to_string()}),
+                Err(e) => return Ok(PalwCandidateResultV3::Refused { stage: "minimal reward source", why: e.to_string() }),
             }
         }
         if self.native_redemption_params_v33.is_paid_devnet() && !projecting {
@@ -865,15 +914,17 @@ impl VirtualStateProcessor {
             let body = if let Some(input) = template_state.as_ref() {
                 input.candidate.transactions.clone()
             } else {
-                self.block_transactions_store.get(current)
-                    .map_err(|_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable))?
+                self.block_transactions_store.get(current).map_err(|_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable))?
             };
             if body.first().is_some_and(|tx| tx.is_coinbase() && paid_devnet_source_claim(&tx.payload).is_some()) {
                 if !matches!(&own_attempt_admission, PalwOwnAttemptAdmissionV2::Attempt(envelope)
                     if envelope.attempt.class_id == state_params.base_class_id())
                     || self.paid_devnet_moe3_source_reference(state, ctx.selected_parent(), point.daa_score, &body)?.is_none()
                 {
-                    return Ok(PalwCandidateResultV3::Refused { stage: "MOE3 source", why: "invalid dedicated source or BASE work".into() });
+                    return Ok(PalwCandidateResultV3::Refused {
+                        stage: "MOE3 source",
+                        why: "invalid dedicated source or BASE work".into(),
+                    });
                 }
                 paid_devnet_source = true;
             }
@@ -945,63 +996,125 @@ impl VirtualStateProcessor {
         let attached_manifest;
         let selected_parent = ctx.selected_parent();
         ctx.gc2_observed_frames.clear();
-        let mut gc2_selected_frames=Vec::new();
+        let mut gc2_selected_frames = Vec::new();
         let mut gc2_panel_enrollments = Vec::new();
-        if !projecting && self.native_redemption_params_v33.isolated_gc2_profile_at(point.daa_score)
-            .is_some_and(|profile| profile.manifest().version == 2) {
-            use kaspa_consensus_core::{palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1,
-                palw_state_v2::gc2_panel_v2, subnets::SUBNETWORK_ID_PALW_LIFECYCLE, tx::PopulatedTransaction};
+        if !projecting
+            && self
+                .native_redemption_params_v33
+                .isolated_gc2_profile_at(point.daa_score)
+                .is_some_and(|profile| profile.manifest().version == 2)
+        {
+            use kaspa_consensus_core::{
+                palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1, palw_state_v2::gc2_panel_v2,
+                subnets::SUBNETWORK_ID_PALW_LIFECYCLE, tx::PopulatedTransaction,
+            };
             let missing = || PalwLocalTransitionFaultV1::Context(PalwSourceBootstrapContextFaultV1::HistoryUnavailable);
             let store = || PalwLocalTransitionFaultV1::Context(PalwSourceBootstrapContextFaultV1::StoreUnreadable);
             let after = selected_parent_utxo_view.compose(&ctx.mergeset_diff);
             for group in &ctx.mergeset_acceptance_data {
-                if group.accepted_transactions.iter().all(|entry| entry.index_within_block == 0) { continue; }
+                if group.accepted_transactions.iter().all(|entry| entry.index_within_block == 0) {
+                    continue;
+                }
                 let body = self.qf1_source_transactions(group.block_hash).map_err(|_| missing())?;
                 for entry in group.accepted_transactions.iter().filter(|entry| entry.index_within_block != 0) {
-                    let tx = body.get(entry.index_within_block as usize).filter(|tx| tx.id() == entry.transaction_id).ok_or_else(store)?;
-                    if tx.subnetwork_id==SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.starts_with(kaspa_consensus_core::palw_gc2::certificate::MAGIC) {
-                        let profile=self.native_redemption_params_v33.isolated_gc2_profile_at(point.daa_score).ok_or_else(store)?;
-                        if gc2_selected_frames.len()>=usize::from(profile.manifest().certification.max_certificates_per_block) {
-                            return Ok(PalwCandidateResultV3::Refused {stage:"GC2 selected C1",why:"profile per-block capacity exceeded".into()});
+                    let tx =
+                        body.get(entry.index_within_block as usize).filter(|tx| tx.id() == entry.transaction_id).ok_or_else(store)?;
+                    if tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE
+                        && tx.payload.starts_with(kaspa_consensus_core::palw_gc2::certificate::MAGIC)
+                    {
+                        let profile = self.native_redemption_params_v33.isolated_gc2_profile_at(point.daa_score).ok_or_else(store)?;
+                        if gc2_selected_frames.len() >= usize::from(profile.manifest().certification.max_certificates_per_block) {
+                            return Ok(PalwCandidateResultV3::Refused {
+                                stage: "GC2 selected C1",
+                                why: "profile per-block capacity exceeded".into(),
+                            });
                         }
-                        let envelope=match kaspa_consensus_core::palw_gc2::certificate::CertificateEnvelope::read(profile,&tx.payload) {
-                            Ok(frame)=>frame,
-                            Err(why)=>return Ok(PalwCandidateResultV3::Refused {stage:"GC2 selected C1",why:format!("{why:?}")}),
-                        };
-                        let receipt=self.with_carrier_history(state,|native|
+                        let envelope =
+                            match kaspa_consensus_core::palw_gc2::certificate::CertificateEnvelope::read(profile, &tx.payload) {
+                                Ok(frame) => frame,
+                                Err(why) => {
+                                    return Ok(PalwCandidateResultV3::Refused { stage: "GC2 selected C1", why: format!("{why:?}") });
+                                }
+                            };
+                        let receipt = self.with_carrier_history(state, |native| {
                             kaspa_consensus_core::palw_state_v2::gc2_dealer_publication::with_certificate_assignment(
-                                &self.native_redemption_params_v33,native,state,&envelope,|freeze,assignment|{
-                                    let (selected,evidence,global)=envelope.selected_publication_v1(profile,assignment,selected_parent,point.daa_score)
-                                        .map_err(|why|{let kind=if matches!(why,kaspa_consensus_core::palw_gc2::certificate::CertificateError::Resource){
-                                            std::io::ErrorKind::WouldBlock
-                                        }else{std::io::ErrorKind::InvalidData};std::io::Error::new(kind,format!("selected C1: {why:?}"))})?;
-                                    let archive=if producer{None}else{Some(crate::model::stores::gc2_certificates::PreparedSelectedGc2Frame::from_verified(
-                                        profile,freeze.history().original,selected_parent,&global)?)};
-                                    Ok(((selected,evidence),archive))
-                                }));
+                                &self.native_redemption_params_v33,
+                                native,
+                                state,
+                                &envelope,
+                                |freeze, assignment| {
+                                    let (selected, evidence, global) = envelope
+                                        .selected_publication_v1(profile, assignment, selected_parent, point.daa_score)
+                                        .map_err(|why| {
+                                            let kind = if matches!(
+                                                why,
+                                                kaspa_consensus_core::palw_gc2::certificate::CertificateError::Resource
+                                            ) {
+                                                std::io::ErrorKind::WouldBlock
+                                            } else {
+                                                std::io::ErrorKind::InvalidData
+                                            };
+                                            std::io::Error::new(kind, format!("selected C1: {why:?}"))
+                                        })?;
+                                    let archive = if producer {
+                                        None
+                                    } else {
+                                        Some(crate::model::stores::gc2_certificates::PreparedSelectedGc2Frame::from_verified(
+                                            profile,
+                                            freeze.history().original,
+                                            selected_parent,
+                                            &global,
+                                        )?)
+                                    };
+                                    Ok(((selected, evidence), archive))
+                                },
+                            )
+                        });
                         match receipt {
-                            Ok((frame,archive))=>{
-                                gc2_selected_frames.try_reserve(1).map_err(|_|missing())?;gc2_selected_frames.push(frame);
-                                if let Some(archive)=archive{
-                                    ctx.gc2_observed_frames.try_reserve(1).map_err(|_|missing())?;
+                            Ok((frame, archive)) => {
+                                gc2_selected_frames.try_reserve(1).map_err(|_| missing())?;
+                                gc2_selected_frames.push(frame);
+                                if let Some(archive) = archive {
+                                    ctx.gc2_observed_frames.try_reserve(1).map_err(|_| missing())?;
                                     ctx.gc2_observed_frames.push(archive);
                                 }
                             }
-                            Err(why) if matches!(why.kind(),std::io::ErrorKind::InvalidData|std::io::ErrorKind::InvalidInput|std::io::ErrorKind::TimedOut)=>
-                                return Ok(PalwCandidateResultV3::Refused {stage:"GC2 selected C1",why:why.to_string()}),
-                            Err(_)=>return Err(missing()),
+                            Err(why)
+                                if matches!(
+                                    why.kind(),
+                                    std::io::ErrorKind::InvalidData | std::io::ErrorKind::InvalidInput | std::io::ErrorKind::TimedOut
+                                ) =>
+                            {
+                                return Ok(PalwCandidateResultV3::Refused { stage: "GC2 selected C1", why: why.to_string() });
+                            }
+                            Err(_) => return Err(missing()),
                         }
                         continue;
                     }
-                    if tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE || !gc2_panel_v2::is_panel_enrollment_v2(&tx.payload) { continue; }
-                    let Some(inputs) = tx.inputs.iter().map(|input| selected_parent_utxo_view.get(&input.previous_outpoint))
-                        .collect::<Option<Vec<_>>>() else {
-                        return Ok(PalwCandidateResultV3::Refused { stage: "GC2 Panel enrollment", why: "fee input absent at original parent".into() });
+                    if tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE || !gc2_panel_v2::is_panel_enrollment_v2(&tx.payload) {
+                        continue;
+                    }
+                    let Some(inputs) = tx
+                        .inputs
+                        .iter()
+                        .map(|input| selected_parent_utxo_view.get(&input.previous_outpoint))
+                        .collect::<Option<Vec<_>>>()
+                    else {
+                        return Ok(PalwCandidateResultV3::Refused {
+                            stage: "GC2 Panel enrollment",
+                            why: "fee input absent at original parent".into(),
+                        });
                     };
                     let populated = PopulatedTransaction::new(tx, inputs);
                     match gc2_panel_v2::verify_panel_enrollment_v2(
-                        &self.native_redemption_params_v33, state, selected_parent, &point, group.block_hash,
-                        entry.index_within_block, &populated, |outpoint| after.get(outpoint),
+                        &self.native_redemption_params_v33,
+                        state,
+                        selected_parent,
+                        &point,
+                        group.block_hash,
+                        entry.index_within_block,
+                        &populated,
+                        |outpoint| after.get(outpoint),
                         |low, high| self.gc2_is_chain_ancestor_checked_v1(low, high),
                     ) {
                         Ok(opening) => {
@@ -1032,16 +1145,22 @@ impl VirtualStateProcessor {
             let params = &*self.native_redemption_params_v33;
             let missing = || PalwLocalTransitionFaultV1::Context(PalwSourceBootstrapContextFaultV1::HistoryUnavailable);
             let store = || PalwLocalTransitionFaultV1::Context(PalwSourceBootstrapContextFaultV1::StoreUnreadable);
-            let refused = |error: std::io::Error| PalwCandidateResultV3::Refused { stage: "GC2 dealer funding", why: error.to_string() };
+            let refused =
+                |error: std::io::Error| PalwCandidateResultV3::Refused { stage: "GC2 dealer funding", why: error.to_string() };
             let after = selected_parent_utxo_view.compose(&ctx.mergeset_diff);
             let mut accepted = None;
             let mut plan = None;
             for group in &ctx.mergeset_acceptance_data {
-                if group.accepted_transactions.iter().all(|entry| entry.index_within_block == 0) { continue; }
+                if group.accepted_transactions.iter().all(|entry| entry.index_within_block == 0) {
+                    continue;
+                }
                 let body = self.qf1_source_transactions(group.block_hash).map_err(|_| missing())?;
                 for entry in group.accepted_transactions.iter().filter(|entry| entry.index_within_block != 0) {
-                    let tx = body.get(entry.index_within_block as usize).filter(|tx| tx.id() == entry.transaction_id).ok_or_else(store)?;
-                    if tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE { continue; }
+                    let tx =
+                        body.get(entry.index_within_block as usize).filter(|tx| tx.id() == entry.transaction_id).ok_or_else(store)?;
+                    if tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE {
+                        continue;
+                    }
                     // Before adoption PLAN4 retains its original unrecognized-marker semantics.
                     match gc2_dealer_lifecycle::selected_history::recognizes(params, state, point.daa_score, &tx.payload) {
                         Ok(true) => {}
@@ -1050,18 +1169,34 @@ impl VirtualStateProcessor {
                         Err(why) => return Ok(refused(why)),
                     }
                     let is_plan = gc2_dealer_lifecycle::is_plan_payload(&tx.payload);
-                    if !is_plan && !gc2_dealer_funding::is_funding_payload(&tx.payload) { continue; }
+                    if !is_plan && !gc2_dealer_funding::is_funding_payload(&tx.payload) {
+                        continue;
+                    }
                     if accepted.is_some() || plan.is_some() {
                         return Ok(refused(std::io::Error::other("multiple GC2 dealer funding markers")));
                     }
                     if is_plan {
-                        let Some(inputs) = tx.inputs.iter().map(|input| selected_parent_utxo_view.get(&input.previous_outpoint))
+                        let Some(inputs) = tx
+                            .inputs
+                            .iter()
+                            .map(|input| selected_parent_utxo_view.get(&input.previous_outpoint))
                             .collect::<Option<Vec<UtxoEntry>>>()
-                        else { return Ok(refused(std::io::Error::other("GC2 plan inputs lack selected-parent backing"))); };
+                        else {
+                            return Ok(refused(std::io::Error::other("GC2 plan inputs lack selected-parent backing")));
+                        };
                         let populated = PopulatedTransaction::new(tx, inputs);
-                        match self.with_carrier_history(state, |history| gc2_dealer_lifecycle::verify_dealer_plan(
-                            params, history, state, selected_parent, group.block_hash, &point, &populated, |outpoint| after.get(outpoint),
-                        )) {
+                        match self.with_carrier_history(state, |history| {
+                            gc2_dealer_lifecycle::verify_dealer_plan(
+                                params,
+                                history,
+                                state,
+                                selected_parent,
+                                group.block_hash,
+                                &point,
+                                &populated,
+                                |outpoint| after.get(outpoint),
+                            )
+                        }) {
                             Ok(verified) => plan = Some(verified),
                             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return Err(missing()),
                             Err(error) => return Ok(refused(error)),
@@ -1077,14 +1212,30 @@ impl VirtualStateProcessor {
                         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return Err(missing()),
                         Err(error) => return Ok(refused(error)),
                     };
-                    let Some(inputs) = tx.inputs.iter().map(|input| selected_parent_utxo_view.get(&input.previous_outpoint))
+                    let Some(inputs) = tx
+                        .inputs
+                        .iter()
+                        .map(|input| selected_parent_utxo_view.get(&input.previous_outpoint))
                         .collect::<Option<Vec<UtxoEntry>>>()
-                    else { return Ok(refused(std::io::Error::other("GC2 funding inputs lack selected-parent backing"))); };
+                    else {
+                        return Ok(refused(std::io::Error::other("GC2 funding inputs lack selected-parent backing")));
+                    };
                     let populated = PopulatedTransaction::new(tx, inputs);
-                    match self.with_carrier_history(state, |history| gc2_dealer_funding::verify_dealer_funding(
-                        params, history, state, selected_parent, group.block_hash, &point, &calendar.prepared.grant, &calendar.prepared.policy,
-                        &calendar.selected(), &populated, |outpoint| after.get(outpoint),
-                    )) {
+                    match self.with_carrier_history(state, |history| {
+                        gc2_dealer_funding::verify_dealer_funding(
+                            params,
+                            history,
+                            state,
+                            selected_parent,
+                            group.block_hash,
+                            &point,
+                            &calendar.prepared.grant,
+                            &calendar.prepared.policy,
+                            &calendar.selected(),
+                            &populated,
+                            |outpoint| after.get(outpoint),
+                        )
+                    }) {
                         Ok(funding) => accepted = Some(funding),
                         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return Err(missing()),
                         Err(error) => return Ok(refused(error)),
@@ -1092,57 +1243,93 @@ impl VirtualStateProcessor {
                 }
             }
             let ready = state.gc2_dealer_grants_ready_to_activate(params, point.blue_score, point.daa_score).map_err(|_| store())?;
-            let activation = self.with_carrier_history(state, |history| gc2_dealer_fold::authorize_dealer_fold(
-                params, history, state, selected_parent, &point, ready,
-            )).map_err(|_| store())?;
+            let activation = self
+                .with_carrier_history(state, |history| {
+                    gc2_dealer_fold::authorize_dealer_fold(params, history, state, selected_parent, &point, ready)
+                })
+                .map_err(|_| store())?;
             (activation, accepted, plan)
         } else {
             (None, None, None)
         };
         // The source block proposes one exact paid action. No spend or release
         // authority exists until a later ordinary accepted entry pays it.
-        let mut gc2_idle_source=None;
-        let mut gc2_stage=None;
-        let mut gc2_stage_transfer=None;
-        if !projecting && self.native_redemption_params_v33.isolated_gc2_profile_at(point.daa_score)
-            .is_some_and(|p|p.manifest().version==2) {
-            use kaspa_consensus_core::{palw_state_v2::gc2_dealer_publication as publication,
+        let mut gc2_idle_source = None;
+        let mut gc2_stage = None;
+        let mut gc2_stage_transfer = None;
+        if !projecting
+            && self.native_redemption_params_v33.isolated_gc2_profile_at(point.daa_score).is_some_and(|p| p.manifest().version == 2)
+        {
+            use kaspa_consensus_core::{
                 palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable,
-                tx::PopulatedTransaction, subnets::SUBNETWORK_ID_PALW_LIFECYCLE};
-            let missing=||PalwLocalTransitionFaultV1::Context(HistoryUnavailable);
-            let candidate=if let Some(input)=template_state.as_ref(){input.candidate.clone()}else{
-                kaspa_consensus_core::block::Block::from_arcs(header.clone(),
-                    self.block_transactions_store.get(current).map_err(|_|missing())?)
+                palw_state_v2::gc2_dealer_publication as publication, subnets::SUBNETWORK_ID_PALW_LIFECYCLE, tx::PopulatedTransaction,
             };
-            let inputs=selected_parent_utxo_view.compose(&ctx.mergeset_diff);
-            gc2_idle_source=state.gc2_optional_opportunity(&self.native_redemption_params_v33,&candidate,|o|inputs.get(o))?;
+            let missing = || PalwLocalTransitionFaultV1::Context(HistoryUnavailable);
+            let candidate = if let Some(input) = template_state.as_ref() {
+                input.candidate.clone()
+            } else {
+                kaspa_consensus_core::block::Block::from_arcs(
+                    header.clone(),
+                    self.block_transactions_store.get(current).map_err(|_| missing())?,
+                )
+            };
+            let inputs = selected_parent_utxo_view.compose(&ctx.mergeset_diff);
+            gc2_idle_source = state.gc2_optional_opportunity(&self.native_redemption_params_v33, &candidate, |o| inputs.get(o))?;
             use kaspa_consensus_core::palw_tb1::{release_batch_carrier, split_contract};
             if split_contract::active(&self.native_redemption_params_v33, point.daa_score)
-                && release_batch_carrier::has_timed_service(&candidate.transactions) {
+                && release_batch_carrier::has_timed_service(&candidate.transactions)
+            {
                 use kaspa_consensus_core::palw_native_carriage_v22::NativeCarriageMassParamsV22;
                 let after = selected_parent_utxo_view.compose(&ctx.mergeset_diff);
                 let mass = NativeCarriageMassParamsV22::from_consensus_params(&self.native_redemption_params_v33);
                 let fits = release_batch_carrier::source_windows_permit(
-                    &self.native_redemption_params_v33, state, &candidate.transactions, point.blue_score, point.daa_score,
+                    &self.native_redemption_params_v33,
+                    state,
+                    &candidate.transactions,
+                    point.blue_score,
+                    point.daa_score,
                     |tx, envelope, assignment, purpose, service| {
-                        if tx.inputs.is_empty() || tx.inputs.len() > envelope.max_inputs as usize { return Ok(false); }
+                        if tx.inputs.is_empty() || tx.inputs.len() > envelope.max_inputs as usize {
+                            return Ok(false);
+                        }
                         let Some(entries) = tx.inputs.iter().map(|i| after.get(&i.previous_outpoint)).collect::<Option<Vec<_>>>()
-                            else { return Ok(false); };
-                        if mass.check_transaction(envelope, &PopulatedTransaction::new(tx,entries)).is_err() { return Ok(false); }
+                        else {
+                            return Ok(false);
+                        };
+                        if mass.check_transaction(envelope, &PopulatedTransaction::new(tx, entries)).is_err() {
+                            return Ok(false);
+                        }
                         let Some(txs) = candidate.transactions.get(1..) else { return Ok(false) };
-                        let Some([io, transport]) = state.gc2_background_bandwidth(&self.native_redemption_params_v33, txs, Some(tx.id()),
-                            |p| after.get(p)) else { return Ok(false) };
-                        state.tb1_service_permits_with_background(assignment, purpose, service, point.blue_score, point.daa_score, io, transport)
+                        let Some([io, transport]) =
+                            state.gc2_background_bandwidth(&self.native_redemption_params_v33, txs, Some(tx.id()), |p| after.get(p))
+                        else {
+                            return Ok(false);
+                        };
+                        state.tb1_service_permits_with_background(
+                            assignment,
+                            purpose,
+                            service,
+                            point.blue_score,
+                            point.daa_score,
+                            io,
+                            transport,
+                        )
                     },
-                ).map_err(|_| missing())?;
+                )
+                .map_err(|_| missing())?;
                 if !fits {
-                    return Ok(PalwCandidateResultV3::Refused { stage: "TB1 source",
-                        why: "carrier exceeds its signed physical envelope, predecessor authority or source window".into() });
+                    return Ok(PalwCandidateResultV3::Refused {
+                        stage: "TB1 source",
+                        why: "carrier exceeds its signed physical envelope, predecessor authority or source window".into(),
+                    });
                 }
             }
-            for tx in candidate.transactions.iter().filter(|tx|tx.subnetwork_id==SUBNETWORK_ID_PALW_LIFECYCLE) {
+            for tx in candidate.transactions.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE) {
                 match kaspa_consensus_core::palw_state_v2::gc2_dealer_lifecycle::selected_history::recognizes(
-                    &self.native_redemption_params_v33, state, point.daa_score, &tx.payload,
+                    &self.native_redemption_params_v33,
+                    state,
+                    point.daa_score,
+                    &tx.payload,
                 ) {
                     Ok(true) => (),
                     Ok(false) => continue,
@@ -1150,39 +1337,105 @@ impl VirtualStateProcessor {
                     Err(why) => return Ok(PalwCandidateResultV3::Refused { stage: "GC2 admission source", why: why.to_string() }),
                 }
                 match state.gc2_admission_source_parent(&tx.payload) {
-                    Ok(Some(pin)) if pin!=selected_parent=>return Ok(PalwCandidateResultV3::Refused{
-                        stage:"GC2 admission source",why:"signed PLAN3/DEAL2 source parent differs".into()}),
-                    Err(why) if why.kind()==std::io::ErrorKind::WouldBlock=>return Err(missing()),
-                    Err(why)=>return Ok(PalwCandidateResultV3::Refused{stage:"GC2 admission source",why:why.to_string()}),
-                    _=>(),
+                    Ok(Some(pin)) if pin != selected_parent => {
+                        return Ok(PalwCandidateResultV3::Refused {
+                            stage: "GC2 admission source",
+                            why: "signed PLAN3/DEAL2 source parent differs".into(),
+                        });
+                    }
+                    Err(why) if why.kind() == std::io::ErrorKind::WouldBlock => return Err(missing()),
+                    Err(why) => return Ok(PalwCandidateResultV3::Refused { stage: "GC2 admission source", why: why.to_string() }),
+                    _ => (),
                 }
             }
-            if candidate.transactions.iter().any(|tx|tx.subnetwork_id==SUBNETWORK_ID_PALW_LIFECYCLE && publication::may_contain_gc2_stage(&tx.payload)) {
-                let verified=self.with_carrier_history(state,|native|publication::prepare_candidate_gc2_stage(
-                    &self.native_redemption_params_v33,native,state,selected_parent,&point,&candidate,true));
+            if candidate
+                .transactions
+                .iter()
+                .any(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && publication::may_contain_gc2_stage(&tx.payload))
+            {
+                let verified = self.with_carrier_history(state, |native| {
+                    publication::prepare_candidate_gc2_stage(
+                        &self.native_redemption_params_v33,
+                        native,
+                        state,
+                        selected_parent,
+                        &point,
+                        &candidate,
+                        true,
+                    )
+                });
                 match verified {
                     Ok(Some(event)) => {
-                        let tx=candidate.transactions.iter().find(|tx|tx.id()==event.transaction_id()).ok_or_else(missing)?;
-                        let after=selected_parent_utxo_view.compose(&ctx.mergeset_diff);
-                        let background=||state.gc2_background_bandwidth(&self.native_redemption_params_v33,&candidate.transactions[1..],Some(tx.id()),|p|after.get(p));
-                        if state.gc2_selected_service_status(event.reservation()).map_err(|_|missing())?.is_some() && !match background(){
-                            Some(cost)=>state.gc2_stage_with_background_at(event.reservation(),point.blue_score,point.daa_score,event.stage() as u8,cost).map_err(|_|missing())?,
-                            None=>false,
-                        } {
-                            return Ok(PalwCandidateResultV3::Refused{stage:"GC2 conditional source",why:"ordinary group exceeds reserved shared capacity".into()});
-                        }
-                        let Some(inputs)=tx.inputs.iter().map(|input|after.get(&input.previous_outpoint)).collect::<Option<Vec<_>>>() else {
-                            return Ok(PalwCandidateResultV3::Refused{stage:"GC2 fee proposal",why:"sponsor input unavailable after accepted mergeset".into()});
+                        let tx = candidate.transactions.iter().find(|tx| tx.id() == event.transaction_id()).ok_or_else(missing)?;
+                        let after = selected_parent_utxo_view.compose(&ctx.mergeset_diff);
+                        let background = || {
+                            state.gc2_background_bandwidth(
+                                &self.native_redemption_params_v33,
+                                &candidate.transactions[1..],
+                                Some(tx.id()),
+                                |p| after.get(p),
+                            )
                         };
-                        match publication::verify_stage_transfer(&self.native_redemption_params_v33,state,&event,&PopulatedTransaction::new(tx,inputs)) {
-                            Ok(transfer)=>{gc2_stage_transfer=Some(transfer);gc2_stage=Some(event);}
-                            Err(error) if !matches!(error.kind(),std::io::ErrorKind::InvalidData|std::io::ErrorKind::InvalidInput|std::io::ErrorKind::TimedOut)=>return Err(missing()),
-                            Err(error)=>return Ok(PalwCandidateResultV3::Refused{stage:"GC2 fee proposal",why:error.to_string()}),
+                        if state.gc2_selected_service_status(event.reservation()).map_err(|_| missing())?.is_some()
+                            && !match background() {
+                                Some(cost) => state
+                                    .gc2_stage_with_background_at(
+                                        event.reservation(),
+                                        point.blue_score,
+                                        point.daa_score,
+                                        event.stage() as u8,
+                                        cost,
+                                    )
+                                    .map_err(|_| missing())?,
+                                None => false,
+                            }
+                        {
+                            return Ok(PalwCandidateResultV3::Refused {
+                                stage: "GC2 conditional source",
+                                why: "ordinary group exceeds reserved shared capacity".into(),
+                            });
+                        }
+                        let Some(inputs) =
+                            tx.inputs.iter().map(|input| after.get(&input.previous_outpoint)).collect::<Option<Vec<_>>>()
+                        else {
+                            return Ok(PalwCandidateResultV3::Refused {
+                                stage: "GC2 fee proposal",
+                                why: "sponsor input unavailable after accepted mergeset".into(),
+                            });
+                        };
+                        match publication::verify_stage_transfer(
+                            &self.native_redemption_params_v33,
+                            state,
+                            &event,
+                            &PopulatedTransaction::new(tx, inputs),
+                        ) {
+                            Ok(transfer) => {
+                                gc2_stage_transfer = Some(transfer);
+                                gc2_stage = Some(event);
+                            }
+                            Err(error)
+                                if !matches!(
+                                    error.kind(),
+                                    std::io::ErrorKind::InvalidData | std::io::ErrorKind::InvalidInput | std::io::ErrorKind::TimedOut
+                                ) =>
+                            {
+                                return Err(missing());
+                            }
+                            Err(error) => {
+                                return Ok(PalwCandidateResultV3::Refused { stage: "GC2 fee proposal", why: error.to_string() });
+                            }
                         }
                     }
-                    Ok(None)=>(),
-                    Err(error) if !matches!(error.kind(),std::io::ErrorKind::InvalidData|std::io::ErrorKind::InvalidInput|std::io::ErrorKind::TimedOut)=>return Err(missing()),
-                    Err(error)=>return Ok(PalwCandidateResultV3::Refused{stage:"GC2 public stage",why:error.to_string()}),
+                    Ok(None) => (),
+                    Err(error)
+                        if !matches!(
+                            error.kind(),
+                            std::io::ErrorKind::InvalidData | std::io::ErrorKind::InvalidInput | std::io::ErrorKind::TimedOut
+                        ) =>
+                    {
+                        return Err(missing());
+                    }
+                    Err(error) => return Ok(PalwCandidateResultV3::Refused { stage: "GC2 public stage", why: error.to_string() }),
                 }
             }
         }
@@ -1198,7 +1451,8 @@ impl VirtualStateProcessor {
                 let receipt = (
                     close.receipt(),
                     (self.native_redemption_params_v33.private_retained_exec_roots()
-                        || self.palw_current_protocol_active_at(header.daa_score)).then(|| close.roots()),
+                        || self.palw_current_protocol_active_at(header.daa_score))
+                    .then(|| close.roots()),
                     close.take_hex64_decisions(),
                 );
                 (close.into_mining_reservation().ok(), Some(receipt))
@@ -1668,10 +1922,14 @@ impl VirtualStateProcessor {
                 });
                 // Fee projection returns before the authoritative fold. Only
                 // report actual preparation refusals, never a synthetic verdict.
-                WorkRefusalLog { producer, projecting, parent: selected_parent, point: &point, view: &merged_view }
-                    .visit(&merged_preskips, &[], &[], |line| {
+                WorkRefusalLog { producer, projecting, parent: selected_parent, point: &point, view: &merged_view }.visit(
+                    &merged_preskips,
+                    &[],
+                    &[],
+                    |line| {
                         info!("{line}");
-                    });
+                    },
+                );
                 return Ok(PalwCandidateResultV3::Projected {
                     fees: fees.manifest,
                     relay,
@@ -1691,16 +1949,29 @@ impl VirtualStateProcessor {
                 // after the authoritative post-Court maturity transition below.
                 let validation = if let Some(input) = template_state.as_ref() {
                     self.verify_expected_utxo_rules_from_body_v1(
-                        ctx, selected_parent_utxo_view, selected_parent_bond_view, header, Some(state),
-                        &input.candidate.transactions, input.non_daa,
+                        ctx,
+                        selected_parent_utxo_view,
+                        selected_parent_bond_view,
+                        header,
+                        Some(state),
+                        &input.candidate.transactions,
+                        input.non_daa,
                     )
                 } else if self.native_redemption_params_v33.isolated_maturity_rules_at(point.daa_score).is_some() {
                     self.verify_expected_utxo_rules_with_parent_v3(
-                        ctx, selected_parent_utxo_view, selected_parent_bond_view, header, Some(state),
+                        ctx,
+                        selected_parent_utxo_view,
+                        selected_parent_bond_view,
+                        header,
+                        Some(state),
                     )
                 } else {
                     self.verify_expected_utxo_state_with_parent_v3(
-                        ctx, selected_parent_utxo_view, selected_parent_bond_view, header, Some(state),
+                        ctx,
+                        selected_parent_utxo_view,
+                        selected_parent_bond_view,
+                        header,
+                        Some(state),
                     )
                 };
                 match validation {
@@ -1714,10 +1985,18 @@ impl VirtualStateProcessor {
             // Rehearsal owns no persistent delta. Only the successful
             // authoritative fold below may publish state and UTXO effects.
         }
-        if transition_extras.batch_protected_before != ctx.batch_protected_before || transition_extras.pq_authority_carriers != ctx.pq_authority_carriers || transition_extras.private_model_burns != ctx.private_model_burns || transition_extras.external_locks != ctx.external_locks || transition_extras.external_payouts != ctx.external_payouts || transition_extras.private_moe3_orders != ctx.private_moe3_orders {
+        if transition_extras.batch_protected_before != ctx.batch_protected_before
+            || transition_extras.pq_authority_carriers != ctx.pq_authority_carriers
+            || transition_extras.private_model_burns != ctx.private_model_burns
+            || transition_extras.external_locks != ctx.external_locks
+            || transition_extras.external_payouts != ctx.external_payouts
+            || transition_extras.private_moe3_orders != ctx.private_moe3_orders
+        {
             return Err(NativeCoverageV1::unsupported::<Self>("model burn", "UTXO replay changed accepted governance charges").into());
         }
-        let moe3 = if projecting { None } else {
+        let moe3 = if projecting {
+            None
+        } else {
             let award = if let Some(input) = template_state.as_ref() {
                 self.prepare_moe3_award_from_body_v1(ctx, state, header, merged_non_daa, &input.candidate.transactions)
             } else {
@@ -1735,35 +2014,50 @@ impl VirtualStateProcessor {
         // stored block. Fee projections must never authorize a ledger update.
         let t12_enrollment = if projecting {
             None
-        } else if let Some(rule) = kaspa_consensus_core::palw_state_v2::t12_expired::native_enrollment(
-            &self.native_redemption_params_v33, point.daa_score,
-        ) {
+        } else if let Some(rule) =
+            kaspa_consensus_core::palw_state_v2::t12_expired::native_enrollment(&self.native_redemption_params_v33, point.daa_score)
+        {
             use kaspa_consensus_core::{
-                block::Block,
-                palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable,
+                block::Block, palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable,
                 palw_state_v2::t12_expired::EnrollmentFault,
             };
             let stored;
             let candidate = if let Some(input) = template_state.as_ref() {
                 input.candidate
             } else {
-                let body = self.block_transactions_store.get(header.hash)
+                let body = self
+                    .block_transactions_store
+                    .get(header.hash)
                     .map_err(|_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable))?;
                 stored = Block::from_arcs(header.clone(), body);
                 &stored
             };
             let funding = selected_parent_utxo_view.compose(&ctx.mergeset_diff);
-            match self.with_carrier_history(state, |history| rule.verify(
-                history, &self.native_redemption_params_v33, state, selected_parent, &point, candidate, &transition_extras, &funding,
-            )) {
+            match self.with_carrier_history(state, |history| {
+                rule.verify(
+                    history,
+                    &self.native_redemption_params_v33,
+                    state,
+                    selected_parent,
+                    &point,
+                    candidate,
+                    &transition_extras,
+                    &funding,
+                )
+            }) {
                 Ok(checked) => checked,
                 Err(EnrollmentFault::Context(c)) => return Err(PalwLocalTransitionFaultV1::Context(c)),
                 Err(EnrollmentFault::Resource(r)) => return Err(PalwLocalTransitionFaultV1::Resource(r)),
-                Err(EnrollmentFault::Refused) => return Ok(PalwCandidateResultV3::Refused {
-                    stage: "TB1 T12 enrollment", why: "invalid recovery carrier or selected history".into(),
-                }),
+                Err(EnrollmentFault::Refused) => {
+                    return Ok(PalwCandidateResultV3::Refused {
+                        stage: "TB1 T12 enrollment",
+                        why: "invalid recovery carrier or selected history".into(),
+                    });
+                }
             }
-        } else { None };
+        } else {
+            None
+        };
         let private_qf1_court = if let Some(checked) = t12_enrollment {
             if moe3.is_some() || exec_receipt.is_some() {
                 return Ok(PalwCandidateResultV3::Refused { stage: "TB1 T12 enrollment", why: "conflicting terminal update".into() });
@@ -1777,8 +2071,11 @@ impl VirtualStateProcessor {
             }
             Some(kaspa_consensus_core::palw_state_v2::Qf1TerminalUpdate::Moe3Award(Box::new(award)))
         } else if let Some((receipt, roots, hex64)) = exec_receipt {
-            let role_policy = self.native_redemption_params_v33.palw_t12_g14_roles
-                .filter(|stage| header.daa_score >= stage.activation_daa).map(|stage| stage.policy);
+            let role_policy = self
+                .native_redemption_params_v33
+                .palw_t12_g14_roles
+                .filter(|stage| header.daa_score >= stage.activation_daa)
+                .map(|stage| stage.policy);
             Some(kaspa_consensus_core::palw_state_v2::Qf1TerminalUpdate::ExecClose(receipt, roots, hex64, role_policy))
         } else {
             let funding = selected_parent_utxo_view.compose(&ctx.mergeset_diff);
@@ -1788,52 +2085,103 @@ impl VirtualStateProcessor {
                 self.prepare_private_qf1_court(header, selected_parent, state, &funding)?
             }
         };
-        if state.gc2_known_conditional_slots() && let Some(update)=private_qf1_court.as_ref()
-            && matches!(update,kaspa_consensus_core::palw_state_v2::Qf1TerminalUpdate::Original(_)
-                |kaspa_consensus_core::palw_state_v2::Qf1TerminalUpdate::PanelApproval(_)) {
-            let missing=||PalwLocalTransitionFaultV1::Context(kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable);
-            let candidate=if let Some(input)=template_state.as_ref(){input.candidate.clone()}else{
-                kaspa_consensus_core::block::Block::from_arcs(header.clone(),self.block_transactions_store.get(current).map_err(|_|missing())?)
+        if state.gc2_known_conditional_slots()
+            && let Some(update) = private_qf1_court.as_ref()
+            && matches!(
+                update,
+                kaspa_consensus_core::palw_state_v2::Qf1TerminalUpdate::Original(_)
+                    | kaspa_consensus_core::palw_state_v2::Qf1TerminalUpdate::PanelApproval(_)
+            )
+        {
+            let missing = || {
+                PalwLocalTransitionFaultV1::Context(
+                    kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable,
+                )
             };
-            let input_view=selected_parent_utxo_view.compose(&ctx.mergeset_diff);
-            match state.gc2_conditional_claim_proof(&self.native_redemption_params_v33,update,&candidate,|o|input_view.get(o)){
-                Ok(proof)=>transition_extras.set_gc2_claim_quota(proof),
-                Err(error) if matches!(error.kind(),std::io::ErrorKind::InvalidData|std::io::ErrorKind::InvalidInput)=>
-                    return Ok(PalwCandidateResultV3::Refused{stage:"GC2 conditional Claim",why:error.to_string()}),
-                Err(_)=>return Err(missing()),
+            let candidate = if let Some(input) = template_state.as_ref() {
+                input.candidate.clone()
+            } else {
+                kaspa_consensus_core::block::Block::from_arcs(
+                    header.clone(),
+                    self.block_transactions_store.get(current).map_err(|_| missing())?,
+                )
+            };
+            let input_view = selected_parent_utxo_view.compose(&ctx.mergeset_diff);
+            match state.gc2_conditional_claim_proof(&self.native_redemption_params_v33, update, &candidate, |o| input_view.get(o)) {
+                Ok(proof) => transition_extras.set_gc2_claim_quota(proof),
+                Err(error) if matches!(error.kind(), std::io::ErrorKind::InvalidData | std::io::ErrorKind::InvalidInput) => {
+                    return Ok(PalwCandidateResultV3::Refused { stage: "GC2 conditional Claim", why: error.to_string() });
+                }
+                Err(_) => return Err(missing()),
             }
         }
-        if let Some(kaspa_consensus_core::palw_state_v2::Qf1TerminalUpdate::Original(admission))=private_qf1_court.as_ref()
+        if let Some(kaspa_consensus_core::palw_state_v2::Qf1TerminalUpdate::Original(admission)) = private_qf1_court.as_ref()
             && admission.has_fast_cycle_contract()
         {
-            let missing=||PalwLocalTransitionFaultV1::Context(
-                kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable);
-            let candidate=if let Some(input)=template_state.as_ref(){input.candidate.clone()}else{
-                kaspa_consensus_core::block::Block::from_arcs(header.clone(),
-                    self.block_transactions_store.get(current).map_err(|_|missing())?)
+            let missing = || {
+                PalwLocalTransitionFaultV1::Context(
+                    kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable,
+                )
             };
-            let mut carriers=candidate.transactions.iter().skip(1).filter(|tx|
-                tx.subnetwork_id==SUBNETWORK_ID_PALW_LIFECYCLE
-                && tx.payload.starts_with(kaspa_consensus_core::palw_tb1::qf1_original_carrier::TAG));
-            let Some(tx)=carriers.next() else{
-                return Ok(PalwCandidateResultV3::Refused{stage:"Fast Original funding",why:"missing native Original carrier".into()});
+            let candidate = if let Some(input) = template_state.as_ref() {
+                input.candidate.clone()
+            } else {
+                kaspa_consensus_core::block::Block::from_arcs(
+                    header.clone(),
+                    self.block_transactions_store.get(current).map_err(|_| missing())?,
+                )
             };
-            if carriers.next().is_some(){
-                return Ok(PalwCandidateResultV3::Refused{stage:"Fast Original funding",why:"ambiguous native Original carrier".into()});
+            let mut carriers = candidate.transactions.iter().skip(1).filter(|tx| {
+                tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE
+                    && tx.payload.starts_with(kaspa_consensus_core::palw_tb1::qf1_original_carrier::TAG)
+            });
+            let Some(tx) = carriers.next() else {
+                return Ok(PalwCandidateResultV3::Refused {
+                    stage: "Fast Original funding",
+                    why: "missing native Original carrier".into(),
+                });
+            };
+            if carriers.next().is_some() {
+                return Ok(PalwCandidateResultV3::Refused {
+                    stage: "Fast Original funding",
+                    why: "ambiguous native Original carrier".into(),
+                });
             }
-            let view=selected_parent_utxo_view.compose(&ctx.mergeset_diff);
-            let Some(inputs)=tx.inputs.iter().map(|input|view.get(&input.previous_outpoint)).collect::<Option<Vec<_>>>() else{
-                return Ok(PalwCandidateResultV3::Refused{stage:"Fast Original funding",why:"reserved fee input unavailable".into()});
+            let view = selected_parent_utxo_view.compose(&ctx.mergeset_diff);
+            let Some(inputs) = tx.inputs.iter().map(|input| view.get(&input.previous_outpoint)).collect::<Option<Vec<_>>>() else {
+                return Ok(PalwCandidateResultV3::Refused {
+                    stage: "Fast Original funding",
+                    why: "reserved fee input unavailable".into(),
+                });
             };
-            let proof=self.with_carrier_history(state,|native|
+            let proof = self.with_carrier_history(state, |native| {
                 kaspa_consensus_core::palw_state_v2::fast_jobs::funding::prepare_original_payment(
-                    &self.native_redemption_params_v33,native,state,&point,&candidate,admission,&PopulatedTransaction::new(tx,inputs)));
+                    &self.native_redemption_params_v33,
+                    native,
+                    state,
+                    &point,
+                    &candidate,
+                    admission,
+                    &PopulatedTransaction::new(tx, inputs),
+                )
+            });
             match proof {
-                Ok(Some(proof))=>transition_extras.set_fast_job_original_proposal(proof),
-                Ok(None)=>return Ok(PalwCandidateResultV3::Refused{stage:"Fast Original funding",why:"no accepted fee authority for Original".into()}),
-                Err(error) if matches!(error.kind(),std::io::ErrorKind::InvalidInput|std::io::ErrorKind::InvalidData|std::io::ErrorKind::TimedOut)=>
-                    return Ok(PalwCandidateResultV3::Refused{stage:"Fast Original funding",why:error.to_string()}),
-                Err(_)=>return Err(missing()),
+                Ok(Some(proof)) => transition_extras.set_fast_job_original_proposal(proof),
+                Ok(None) => {
+                    return Ok(PalwCandidateResultV3::Refused {
+                        stage: "Fast Original funding",
+                        why: "no accepted fee authority for Original".into(),
+                    });
+                }
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::InvalidInput | std::io::ErrorKind::InvalidData | std::io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    return Ok(PalwCandidateResultV3::Refused { stage: "Fast Original funding", why: error.to_string() });
+                }
+                Err(_) => return Err(missing()),
             }
         }
         // The opening signs the parent's still-backed lots. A mergeset spend
@@ -1846,23 +2194,41 @@ impl VirtualStateProcessor {
                         return None;
                     }
                     view.get(point)
-                }) {
+                })
+            {
                 return Ok(PalwCandidateResultV3::Refused { stage: "QF1", why: "signed response pair is not funded".into() });
             }
             if !update.bmr1_funding_available(state, policy, transition_extras.bmr1_funding, transition_extras.g14_consent, |point| {
                 let transactions = bmr1_candidate_body.as_ref()?;
-                if transactions.iter().any(|tx| tx.inputs.iter().any(|input| input.previous_outpoint == *point)) { return None; }
+                if transactions.iter().any(|tx| tx.inputs.iter().any(|input| input.previous_outpoint == *point)) {
+                    return None;
+                }
                 view.get(point).map(|entry| entry.amount)
             }) {
-                return Ok(PalwCandidateResultV3::Refused { stage: "BMR1", why: "responsibility has no unspent consented principal".into() });
+                return Ok(PalwCandidateResultV3::Refused {
+                    stage: "BMR1",
+                    why: "responsibility has no unspent consented principal".into(),
+                });
             }
         }
-        if transition_extras.gc2_dealer_stage.is_some() && (transition_extras.gc2_dealer_plan.is_some()
-            || transition_extras.gc2_dealer_activation.is_some() || transition_extras.gc2_dealer_funding.is_some() || private_qf1_court.is_some()) {
-            return Ok(PalwCandidateResultV3::Refused {stage:"GC2 public stage",why:"candidate contains conflicting primary markers".into()});
+        if transition_extras.gc2_dealer_stage.is_some()
+            && (transition_extras.gc2_dealer_plan.is_some()
+                || transition_extras.gc2_dealer_activation.is_some()
+                || transition_extras.gc2_dealer_funding.is_some()
+                || private_qf1_court.is_some())
+        {
+            return Ok(PalwCandidateResultV3::Refused {
+                stage: "GC2 public stage",
+                why: "candidate contains conflicting primary markers".into(),
+            });
         }
-        if (transition_extras.gc2_dealer_funding.is_some() || transition_extras.gc2_dealer_plan.is_some()) && private_qf1_court.is_some() {
-            return Ok(PalwCandidateResultV3::Refused { stage: "GC2 dealer funding", why: "GC2 and legacy Court/TB1 share one marker".into() });
+        if (transition_extras.gc2_dealer_funding.is_some() || transition_extras.gc2_dealer_plan.is_some())
+            && private_qf1_court.is_some()
+        {
+            return Ok(PalwCandidateResultV3::Refused {
+                stage: "GC2 dealer funding",
+                why: "GC2 and legacy Court/TB1 share one marker".into(),
+            });
         }
         let private_qf1_court = private_qf1_court.filter(|update| {
             if let kaspa_consensus_core::palw_state_v2::Qf1TerminalUpdate::RetirementReview(review) = update
@@ -1892,7 +2258,8 @@ impl VirtualStateProcessor {
         };
         // Publish observations only from the authoritative fold,
         // after every provisional admission replay has been dropped.
-        let court_observation_guard = kaspa_consensus_core::palw_court_observation_v1::CourtObservationGuardV1::enter_candidate(current);
+        let court_observation_guard =
+            kaspa_consensus_core::palw_court_observation_v1::CourtObservationGuardV1::enter_candidate(current);
         let mut run_fold = |extras: &kaspa_consensus_core::palw_state_v2::PalwTransitionExtrasV1| {
             tokenizer_registration_v1::with_prefix_scope_v1(tokenizer_prefix, || {
                 kaspa_consensus_core::palw_state_v2::apply_palw_transition_retained_v8(
@@ -1926,9 +2293,8 @@ impl VirtualStateProcessor {
         let folded = run_fold(&transition_extras);
         let class_refusals = court_observation_guard.take_work_refusals();
         let outcome = folded.and_then(|(next, delta, skips, materials)| {
-            self.apply_candidate_maturity_v1(
-                next, delta, state, &point, &transition_extras, ctx, selected_parent_utxo_view,
-            ).map(|(next, delta)| (next, delta, skips, materials))
+            self.apply_candidate_maturity_v1(next, delta, state, &point, &transition_extras, ctx, selected_parent_utxo_view)
+                .map(|(next, delta)| (next, delta, skips, materials))
         });
         match outcome {
             Ok((next, delta, merged_skips, assignment_materials)) => {
@@ -1954,16 +2320,21 @@ impl VirtualStateProcessor {
                         )?;
                         if gross != Some(issued) {
                             return Ok(PalwCandidateResultV3::Refused {
-                                stage: "MDC-24", why: "mergeset subsidy is duplicated, missing or differs from journalled issuance".into(),
+                                stage: "MDC-24",
+                                why: "mergeset subsidy is duplicated, missing or differs from journalled issuance".into(),
                             });
                         }
                     }
                 }
                 let log_refusals = || {
-                    WorkRefusalLog { producer, projecting, parent: selected_parent, point: &point, view: &merged_view }
-                        .visit(&merged_preskips, &merged_skips, &class_refusals, |line| {
+                    WorkRefusalLog { producer, projecting, parent: selected_parent, point: &point, view: &merged_view }.visit(
+                        &merged_preskips,
+                        &merged_skips,
+                        &class_refusals,
+                        |line| {
                             info!("{line}");
-                        });
+                        },
+                    );
                 };
                 if producer {
                     log_refusals();
@@ -1974,31 +2345,50 @@ impl VirtualStateProcessor {
                     drop(court_observation_guard);
                     return Ok(PalwCandidateResultV3::TemplateProjected);
                 }
-                if manifest.is_some() && !projecting
+                if manifest.is_some()
+                    && !projecting
                     && self.native_redemption_params_v33.isolated_maturity_rules_at(point.daa_score).is_some()
                 {
                     match self.verify_expected_utxo_commitments_v3(ctx, header) {
                         Ok(()) => {}
                         Err(RuleError::ConsensusExiting) => return Err(PalwLocalTransitionFaultV1::Shutdown),
                         Err(RuleError::LocalNativeCapacityUnavailable(why)) => return Err(why.into()),
-                        Err(RuleError::LocalNativeStateContextUnavailable(why)) => return Err(PalwLocalTransitionFaultV1::Context(why)),
-                        Err(why) => return Ok(PalwCandidateResultV3::Refused { stage: "UTXO maturity commitment", why: why.to_string() }),
+                        Err(RuleError::LocalNativeStateContextUnavailable(why)) => {
+                            return Err(PalwLocalTransitionFaultV1::Context(why));
+                        }
+                        Err(why) => {
+                            return Ok(PalwCandidateResultV3::Refused { stage: "UTXO maturity commitment", why: why.to_string() });
+                        }
                     }
                 }
                 if !projecting {
                     if let Some(profile) = self.native_redemption_params_v33.isolated_gc2_profile_at(point.daa_score) {
                         let capacity = |why| NativeCoverageV1::unsupported::<Self>("minimal confirmed credit archive", why);
                         for entry in &delta.entries {
-                            let Some(confirmed) = next.minimal_confirmed_credit_change(entry, delta.point)
-                                .map_err(|_| capacity("native confirmation changed after successful fold"))? else { continue };
+                            let Some(confirmed) = next
+                                .minimal_confirmed_credit_change(entry, delta.point)
+                                .map_err(|_| capacity("native confirmation changed after successful fold"))?
+                            else {
+                                continue;
+                            };
                             let bytes = confirmed.frame_bytes().map_err(|_| capacity("confirmed envelope encoding failed"))?;
-                            let frame = kaspa_consensus_core::palw_gc2::certificate::minimal::MinimalCertificateEnvelopeV1::read(profile, &bytes)
-                                .map_err(|_| capacity("confirmed envelope exceeds signed transport profile"))?;
-                            let verified = frame.authenticate(confirmed).map_err(|_| capacity("confirmed locator differs from its native source"))?;
+                            let frame = kaspa_consensus_core::palw_gc2::certificate::minimal::MinimalCertificateEnvelopeV1::read(
+                                profile, &bytes,
+                            )
+                            .map_err(|_| capacity("confirmed envelope exceeds signed transport profile"))?;
+                            let verified = frame
+                                .authenticate(confirmed)
+                                .map_err(|_| capacity("confirmed locator differs from its native source"))?;
                             let prepared = crate::model::stores::gc2_certificates::PreparedSelectedGc2Frame::from_verified(
-                                profile, confirmed.original_block(), current, &verified)
-                                .map_err(|_| capacity("confirmed frame reservation unavailable"))?;
-                            ctx.gc2_observed_frames.try_reserve(1).map_err(|_| capacity("confirmed archive allocation unavailable"))?;
+                                profile,
+                                confirmed.original_block(),
+                                current,
+                                &verified,
+                            )
+                            .map_err(|_| capacity("confirmed frame reservation unavailable"))?;
+                            ctx.gc2_observed_frames
+                                .try_reserve(1)
+                                .map_err(|_| capacity("confirmed archive allocation unavailable"))?;
                             ctx.gc2_observed_frames.push(prepared);
                         }
                     }
@@ -2085,10 +2475,14 @@ impl VirtualStateProcessor {
                 if let kaspa_consensus_core::palw_state_v2::PalwStateV2Error::FrozenClass(class) = &palw_error
                     && class_refusals.iter().any(|row| row.source == current && row.class == *class)
                 {
-                    WorkRefusalLog { producer, projecting, parent: selected_parent, point: &point, view: &merged_view }
-                        .visit(&[], &[(current, why.clone())], &class_refusals, |line| {
+                    WorkRefusalLog { producer, projecting, parent: selected_parent, point: &point, view: &merged_view }.visit(
+                        &[],
+                        &[(current, why.clone())],
+                        &class_refusals,
+                        |line| {
                             info!("{line}");
-                        });
+                        },
+                    );
                 }
                 Ok(PalwCandidateResultV3::Refused { stage: "state", why })
             }

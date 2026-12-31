@@ -35,7 +35,8 @@ pub(super) fn retain_complete(
     }
     let replies = txs.iter().filter(|tx| reply(tx)).count();
     let consents = txs.iter().filter(|tx| consent(tx)).count();
-    if replies == 1 && consents <= 1
+    if replies == 1
+        && consents <= 1
         && let Ok(reference) = Moe2AwardReference::from_transactions(txs.iter())
         && requires_consent(reference.claim) == (consents == 1)
         && eligible(reference, consents == 1, txs)?
@@ -47,7 +48,8 @@ pub(super) fn retain_complete(
     // A reply signs the selected duty, not its fee transaction's ordering.
     // Never choose between two references for one Claim. Check the exact
     // projected body, including background, against the usual GC2 budget.
-    if replies != 0 && (replies > 1 || consents > 1 || txs.iter().filter(|tx| Moe2AwardReference::is_carrier(tx)).count() > 1)
+    if replies != 0
+        && (replies > 1 || consents > 1 || txs.iter().filter(|tx| Moe2AwardReference::is_carrier(tx)).count() > 1)
         && let Some(ids) = select_competing(txs, requires_consent, eligible)?
     {
         super::defer_packet_rows(txs, fees, |tx| member(tx) && !ids.contains(&tx.id()));
@@ -63,8 +65,10 @@ pub(super) fn retain_complete(
             || tag == *kaspa_consensus_core::palw_state_v2::moe3_award::TAG
     });
     super::defer_packet_rows(txs, fees, |tx| {
-        reply(tx) || consent(tx)
-            || (!shared && Moe2AwardReference::is_carrier(tx)
+        reply(tx)
+            || consent(tx)
+            || (!shared
+                && Moe2AwardReference::is_carrier(tx)
                 && (replies != 0 || Moe2AwardReference::from_transactions([tx]).is_ok_and(|r| awaiting(r.claim))))
     });
     Ok(())
@@ -100,7 +104,9 @@ fn select_competing(
     let mut checks = 32usize;
     let refs = txs.iter().filter_map(|tx| Moe2AwardReference::from_transactions([tx]).ok().map(|r| (tx, r)));
     let mut counts = std::collections::HashMap::new();
-    for (_, reference) in refs.clone() { *counts.entry(reference.claim).or_insert(0usize) += 1; }
+    for (_, reference) in refs.clone() {
+        *counts.entry(reference.claim).or_insert(0usize) += 1;
+    }
     for (source, reference) in refs {
         if counts[&reference.claim] != 1 {
             continue;
@@ -109,22 +115,30 @@ fn select_competing(
         let mut winner = None;
         // Hints only exclude impossible pairs. The authoritative selected
         // parent still authenticates every candidate, even on an exact hit.
-        let pairs = by_claim.get(&reference.claim).into_iter().flatten().flat_map(|&(lot, actor)| {
-            by_actor.get(&actor).into_iter().flatten().map(move |&response| (response, Some(lot)))
-        });
+        let pairs = by_claim
+            .get(&reference.claim)
+            .into_iter()
+            .flatten()
+            .flat_map(|&(lot, actor)| by_actor.get(&actor).into_iter().flatten().map(move |&response| (response, Some(lot))));
         let legacy = txs.iter().filter(|tx| reply(tx)).map(|tx| (tx, None));
         for (response, lot) in needs.then_some(pairs).into_iter().flatten().chain((!needs).then_some(legacy).into_iter().flatten()) {
-            if checks == 0 { return Ok(None); }
+            if checks == 0 {
+                return Ok(None);
+            }
             checks -= 1;
             let mut ids = vec![source.id(), response.id()];
-            if let Some(tx) = lot { ids.push(tx.id()); }
+            if let Some(tx) = lot {
+                ids.push(tx.id());
+            }
             let body: Vec<_> = txs.iter().filter(|tx| !member(tx) || ids.contains(&tx.id())).cloned().collect();
             if eligible(reference, needs, &body)? && winner.replace(ids).is_some() {
                 // Two authenticated responses or consents for one duty.
                 return Ok(None);
             }
         }
-        if winner.is_some() { return Ok(winner); }
+        if winner.is_some() {
+            return Ok(winner);
+        }
     }
     Ok(None)
 }
@@ -162,7 +176,8 @@ pub(super) mod tests {
                 assert_eq!(requires, has_consent);
                 Ok(valid)
             },
-        ).unwrap();
+        )
+        .unwrap();
         assert_eq!(fees, txs.iter().map(|tx| tx.lock_time + 10).collect::<Vec<_>>());
         fees
     }
@@ -171,7 +186,7 @@ pub(super) mod tests {
     fn paid_g14_defers_every_fragment_and_preserves_fee_order_after_refill() {
         for tag in [b"G14LOT01", b"FCMSPAN1"] {
             let packet = [row(panel_reply_carrier::TAG, 1), row(&reference().encode(), 2), row(tag, 3)];
-            for order in [[0,1,2], [0,2,1], [1,0,2], [1,2,0], [2,0,1], [2,1,0]] {
+            for order in [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
                 let mut batch = vec![row(b"other", 4)];
                 for index in order {
                     batch.push(packet[index].clone());
@@ -201,21 +216,44 @@ pub(super) mod tests {
         let actor = panel_reply_carrier::actor_id(&key);
         let bond = PalwBondKeyV2(TransactionOutpoint::new(job.claim, 0));
         let lot = Responsibility {
-            chain: [1; 64], profile: job.close, claim: job.claim, original_block: job.close, execution: job.close,
-            model: job.close, certificate: job.close, duty: [2; 64], actor, bond, lot: 1, cap: 1, until_exclusive: 100,
-        }.payload(&key, &sig, &sig);
+            chain: [1; 64],
+            profile: job.close,
+            claim: job.claim,
+            original_block: job.close,
+            execution: job.close,
+            model: job.close,
+            certificate: job.close,
+            duty: [2; 64],
+            actor,
+            bond,
+            lot: 1,
+            cap: 1,
+            until_exclusive: 100,
+        }
+        .payload(&key, &sig, &sig);
         let lot = if wrapped {
             fast_court_consent::DutyTermsV1 {
-                version: 1, network: job.close, profile: job.close, cycle_terms: job.close, registration: job.close,
-                claim: job.claim, role: DutyRoleV1::Panel, actor, bond, lot: 1, principal: 1,
-                native_terms: fast_court_consent::native_terms(&lot), public_window_ms: 1, preserve_unresolved: true,
-            }.wrap(&lot, &[&sig, &sig]).unwrap()
-        } else { lot };
-        [
-            row(&panel_reply_carrier::encode_panel_replies(&[(&key, &sig)]), nonce),
-            row(&job.encode(), nonce + 1),
-            row(&lot, nonce + 2),
-        ]
+                version: 1,
+                network: job.close,
+                profile: job.close,
+                cycle_terms: job.close,
+                registration: job.close,
+                claim: job.claim,
+                role: DutyRoleV1::Panel,
+                actor,
+                bond,
+                lot: 1,
+                principal: 1,
+                native_terms: fast_court_consent::native_terms(&lot),
+                public_window_ms: 1,
+                preserve_unresolved: true,
+            }
+            .wrap(&lot, &[&sig, &sig])
+            .unwrap()
+        } else {
+            lot
+        };
+        [row(&panel_reply_carrier::encode_panel_replies(&[(&key, &sig)]), nonce), row(&job.encode(), nonce + 1), row(&lot, nonce + 2)]
     }
 
     #[test]
@@ -228,14 +266,20 @@ pub(super) mod tests {
             }
             txs.reverse();
             let mut checks = 0;
-            let chosen = select_competing(&txs, |_| true, |job, paid, body| {
-                checks += 1;
-                assert!(paid);
-                assert_eq!(job.claim, Hash64::from_u64_word(32));
-                assert_eq!(body.len(), 3);
-                assert_eq!(body[0].lock_time, 98);
-                Ok(body.iter().any(|tx| tx.lock_time == 96))
-            }).unwrap().unwrap();
+            let chosen = select_competing(
+                &txs,
+                |_| true,
+                |job, paid, body| {
+                    checks += 1;
+                    assert!(paid);
+                    assert_eq!(job.claim, Hash64::from_u64_word(32));
+                    assert_eq!(body.len(), 3);
+                    assert_eq!(body[0].lock_time, 98);
+                    Ok(body.iter().any(|tx| tx.lock_time == 96))
+                },
+            )
+            .unwrap()
+            .unwrap();
             assert_eq!(checks, if shared_actor { 32 } else { 1 });
             assert!(txs[..3].iter().all(|tx| chosen.contains(&tx.id())));
             assert!(select_competing(&txs, |_| true, |_, _, _| Ok(false)).unwrap().is_none());
@@ -255,13 +299,17 @@ pub(super) mod tests {
         for reverse in [false, true] {
             for missing in 0..=6 {
                 let mut txs: Vec<_> = batch.iter().filter(|tx| tx.lock_time != missing).cloned().collect();
-                if reverse { txs.reverse(); }
+                if reverse {
+                    txs.reverse();
+                }
                 let mut fees: Vec<_> = txs.iter().map(|tx| tx.lock_time).collect();
                 let before = fees.clone();
                 retain_complete(
-                    &mut txs, &mut fees,
+                    &mut txs,
+                    &mut fees,
                     |tx| transaction_primary_tag(tx, true, true, true, true, true).copied(),
-                    |_| true, |_| true,
+                    |_| true,
+                    |_| true,
                     |job, has_lot, body| {
                         assert!(has_lot);
                         assert_eq!(Moe2AwardReference::from_transactions(body.iter()).unwrap(), job);
@@ -269,7 +317,8 @@ pub(super) mod tests {
                         let ids = if job == a { [1, 2, 3, 7] } else { [4, 5, 6, 7] };
                         Ok(body.iter().all(|tx| ids.contains(&tx.lock_time)))
                     },
-                ).unwrap();
+                )
+                .unwrap();
                 let keep_a = missing > 3 || (missing == 0 && reverse);
                 let expected: Vec<_> = before.into_iter().filter(|&n| n == 7 || ((n <= 3) == keep_a)).collect();
                 assert_eq!(fees, expected);
@@ -288,10 +337,13 @@ pub(super) mod tests {
         assert_eq!(filter(&[reference_tx.clone(), reply.clone()], false, true), [12, 11]);
         assert!(filter(&[reference_tx.clone(), lot.clone(), reply], false, true).is_empty());
         for tx in [reference_tx, row(&reference().encode_with_registration(&[1]).unwrap(), 2)] {
-            for tag in [qf1_original_carrier::TAG, qf1_work_carrier::FINAL_TAG,
-                        kaspa_consensus_core::palw_tb1::panel_material::REQUEST_TAG,
-                        kaspa_consensus_core::palw_tb1::panel_material::REPLY_TAG,
-                        kaspa_consensus_core::palw_state_v2::moe3_award::TAG] {
+            for tag in [
+                qf1_original_carrier::TAG,
+                qf1_work_carrier::FINAL_TAG,
+                kaspa_consensus_core::palw_tb1::panel_material::REQUEST_TAG,
+                kaspa_consensus_core::palw_tb1::panel_material::REPLY_TAG,
+                kaspa_consensus_core::palw_state_v2::moe3_award::TAG,
+            ] {
                 assert_eq!(filter(&[tx.clone(), lot.clone(), row(tag, 4)], true, false), [12, 14]);
             }
         }

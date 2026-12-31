@@ -85,8 +85,11 @@ pub(super) fn receive(
         Ok(()) => Ok(()),
         Err(error) => {
             let Some(prior) = read(&dir.join(source))? else { return Err(error) };
-            let Some(evidence) = kaspa_consensus_core::palw_tb1::release_batch_carrier::common_conflict::compose_payload(&prior, &packet)
-                else { return Err(error) };
+            let Some(evidence) =
+                kaspa_consensus_core::palw_tb1::release_batch_carrier::common_conflict::compose_payload(&prior, &packet)
+            else {
+                return Err(error);
+            };
             if native.palw_tb1_check_conflict_packet(view.0, &evidence)? != Some((epoch.assignment, sender as u8)) {
                 return Err(error);
             }
@@ -147,7 +150,8 @@ impl Exchange {
             let Some(raw) = read(&dir.join(name(epoch.round_ref(purpose), close, seat)))? else { continue };
             let service = kaspa_consensus_core::palw_tb1::split_windows::Service::Release;
             let event = purpose != RecoveryPurpose::Role && native.palw_tb1_event_service(view.0, epoch.assignment)?;
-            let daa = if event { native.get_virtual_daa_score() } else { native.get_header(view.0).map_err(io::Error::other)?.daa_score };
+            let daa =
+                if event { native.get_virtual_daa_score() } else { native.get_header(view.0).map_err(io::Error::other)?.daa_score };
             if !native.palw_tb1_service_permits(view.0, epoch.assignment, purpose, service, daa)? {
                 continue;
             }
@@ -161,15 +165,19 @@ impl Exchange {
                 }
                 Ok(())
             };
-            let ready = native.palw_tb1_verify_common_share(view.0, epoch.assignment, purpose, close, seat, &raw)
-                .and_then(|()| check());
+            let ready =
+                native.palw_tb1_verify_common_share(view.0, epoch.assignment, purpose, close, seat, &raw).and_then(|()| check());
             (self.next, self.held_collector) = super::role_route::after_check(index, routes, self.held_collector, &ready);
             ready?;
             return super::timing::timed("release_connect_write_us", || {
                 let mut stream = TimedStream::new(TcpStream::connect_timeout(&peers[peer], timeout)?, timeout)?;
-                let (tag, id): (&[u8], &[u8]) = if original_mining { (ORIGINAL_TAG, epoch.assignment.as_byte_slice()) } else { (TAG, &[][..]) };
-                super::write_checked_frame(&mut stream, [tag, id, &[(index / 4) as u8, seat as u8, peer as u8],
-                    &(raw.len() as u16).to_be_bytes(), &raw], check)
+                let (tag, id): (&[u8], &[u8]) =
+                    if original_mining { (ORIGINAL_TAG, epoch.assignment.as_byte_slice()) } else { (TAG, &[][..]) };
+                super::write_checked_frame(
+                    &mut stream,
+                    [tag, id, &[(index / 4) as u8, seat as u8, peer as u8], &(raw.len() as u16).to_be_bytes(), &raw],
+                    check,
+                )
             });
         }
         Ok(())
@@ -192,7 +200,9 @@ fn batch_records(dir: &Path, round: Hash64, close: Hash64, saved: Option<[u8; 3]
             Err(error) => unavailable = Some(error),
         }
     }
-    if records.len() < 3 && let Some(error) = unavailable {
+    if records.len() < 3
+        && let Some(error) = unavailable
+    {
         return Err(error);
     }
     Ok(records)
@@ -274,7 +284,8 @@ pub(super) fn reference(
             return Err(io::Error::other("missing selected release batch body"));
         }
         if block.header.daa_score < epoch.plan.rounds[purpose.ordinal() as usize].release_from_daa
-            && (purpose == RecoveryPurpose::Role || !native.palw_tb1_event_service(tip, epoch.assignment)?) {
+            && (purpose == RecoveryPurpose::Role || !native.palw_tb1_event_service(tip, epoch.assignment)?)
+        {
             *cursor = None;
             return Ok(None);
         }
@@ -291,10 +302,14 @@ pub(super) fn reference(
             }
             let pre_batch = native.get_selected_parent_hash(at).map_err(io::Error::other)?;
             let ready = match gate.certificate {
-                Some(certificate) => certificate == pre_batch || native.is_chain_ancestor_of(certificate, pre_batch).map_err(io::Error::other)?,
+                Some(certificate) => {
+                    certificate == pre_batch || native.is_chain_ancestor_of(certificate, pre_batch).map_err(io::Error::other)?
+                }
                 None => native.palw_tb1_batch_parent_stable(tip, pre_batch, close, purpose)?,
             };
-            if !ready { continue; }
+            if !ready {
+                continue;
+            }
             match native.palw_tb1_reopen_release_batch(tip, purpose, close, &rows, at) {
                 Ok(payload) if payload == tx.payload => (),
                 Ok(_) => continue,

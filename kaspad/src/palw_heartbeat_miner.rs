@@ -41,16 +41,16 @@
 //! with them. Each minted beat says how many it carries, and the relay spares a carrier-bearing beat
 //! its H2 limits (`FlowContext::palw_heartbeat_h1_exempt`).
 
-#[cfg(feature = "private-integration-clock")]
-mod private_heartbeat;
+mod exec_close_wait;
 #[cfg(feature = "private-integration-clock")]
 mod historical_permit;
-mod submitted_child;
 mod local_mad2;
-mod exec_close_wait;
-mod template_refresh;
 mod ordinary;
+#[cfg(feature = "private-integration-clock")]
+mod private_heartbeat;
 mod publication;
+mod submitted_child;
+mod template_refresh;
 
 use kaspa_consensus_core::coinbase::MinerData;
 use kaspa_consensus_core::network::NetworkId;
@@ -91,7 +91,13 @@ fn poll_historical_heartbeat_permit(path: &std::path::Path) -> Result<Option<His
         return Err("oversized historical heartbeat permit".into());
     }
     let permit: HistoricalHeartbeatPermit = serde_json::from_slice(&bytes).map_err(|err| err.to_string())?;
-    let limit = if permit.ready_batch() { READY_LIMIT } else if permit.role_key_choice() { 2048 } else { 1024 };
+    let limit = if permit.ready_batch() {
+        READY_LIMIT
+    } else if permit.role_key_choice() {
+        2048
+    } else {
+        1024
+    };
     if bytes.len() > limit {
         return Err("oversized historical heartbeat permit".into());
     }
@@ -317,10 +323,13 @@ pub(crate) fn resident_mailbox() -> Option<std::path::PathBuf> {
 pub(crate) fn same_mailbox(a: &std::path::Path, b: &std::path::Path) -> bool {
     let resolve = |path: &std::path::Path| {
         let journal = path.with_extension("submitted-child");
-        journal.parent().and_then(|dir| {
-            let parent = if dir.as_os_str().is_empty() { std::path::Path::new(".") } else { dir };
-            Some(parent.canonicalize().ok()?.join(journal.file_name()?))
-        }).unwrap_or(journal)
+        journal
+            .parent()
+            .and_then(|dir| {
+                let parent = if dir.as_os_str().is_empty() { std::path::Path::new(".") } else { dir };
+                Some(parent.canonicalize().ok()?.join(journal.file_name()?))
+            })
+            .unwrap_or(journal)
     };
     resolve(a) == resolve(b)
 }
@@ -400,7 +409,9 @@ impl PalwHeartbeatMinerService {
         };
         let public_testnet_12 = config.network_id == NetworkId::with_suffix(kaspa_consensus_core::network::NetworkType::Testnet, 12)
             && flow_context.config.params.genesis.hash == kaspa_consensus_core::config::genesis::PALW_T12_GENESIS.hash;
-        let local_enabled = public_testnet_12 || flow_context.config.params.mainnet_model_profile().is_some() || flow_context.config.params.is_paid_devnet();
+        let local_enabled = public_testnet_12
+            || flow_context.config.params.mainnet_model_profile().is_some()
+            || flow_context.config.params.is_paid_devnet();
         let local_resident_path = local_enabled.then(resident_mailbox).flatten();
         let local_mad2_path = if local_enabled {
             std::env::var_os("MISAKA_HEARTBEAT_MAD2_PACKET")
@@ -409,9 +420,8 @@ impl PalwHeartbeatMinerService {
         } else {
             None
         };
-        let local_mad2_path = local_mad2_path.filter(|legacy| {
-            !local_resident_path.as_deref().is_some_and(|resident| same_mailbox(resident, legacy))
-        });
+        let local_mad2_path =
+            local_mad2_path.filter(|legacy| !local_resident_path.as_deref().is_some_and(|resident| same_mailbox(resident, legacy)));
         Self {
             #[cfg(feature = "private-integration-clock")]
             close_wait: Default::default(),
@@ -700,9 +710,12 @@ impl PalwHeartbeatMinerService {
         if permit.as_ref().is_some_and(HistoricalHeartbeatPermit::filters_transactions) {
             mining.clear_cached_template();
         }
-        let template = mining.clone().get_block_template(session, miner_data.clone()).await.map_err(|e| format!("no block template: {e}"))?;
-        let v2 = matches!(&self.flow_context.config.params.palw_consensus_mode,
-            kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(_));
+        let template =
+            mining.clone().get_block_template(session, miner_data.clone()).await.map_err(|e| format!("no block template: {e}"))?;
+        let v2 = matches!(
+            &self.flow_context.config.params.palw_consensus_mode,
+            kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(_)
+        );
         let original_root = template.block.header.palw_state_root;
         if v2 && original_root == kaspa_consensus_core::Hash64::default() {
             mining.clear_cached_template();
@@ -717,10 +730,7 @@ impl PalwHeartbeatMinerService {
                 && let Some(txid) = permit.transaction_id
                 && !template.block.transactions.iter().any(|tx| tx.id() == txid)
             {
-                self.say_hold(Some(format!(
-                    "private heartbeat waiting for transaction {txid} in its DAA {} template",
-                    permit.daa
-                )));
+                self.say_hold(Some(format!("private heartbeat waiting for transaction {txid} in its DAA {} template", permit.daa)));
                 self.wait_for_slot(MIN_WAIT_MS).await;
                 return Ok(PassOutcomeV1::Waited);
             }
@@ -757,22 +767,23 @@ impl PalwHeartbeatMinerService {
         } else {
             None
         };
-        let local_candidate = if allow_local_packet {
-            self.local_mad2_heartbeat(session, &template, miner_data.clone()).await?
-        } else {
-            None
-        };
+        let local_candidate =
+            if allow_local_packet { self.local_mad2_heartbeat(session, &template, miner_data.clone()).await? } else { None };
         #[cfg(feature = "private-integration-clock")]
         let local_candidate = if let Some(permit) = permit.as_ref()
             && permit.single_use()
             && !permit.allows_template(
-                self.flow_context.config.params.is_paid_devnet(), template.selected_parent_hash, template.block.header.daa_score,
-                template.block.header.direct_parents(), &template.block.transactions, &template.block.evm_payload,
-            )
-        {
+                self.flow_context.config.params.is_paid_devnet(),
+                template.selected_parent_hash,
+                template.block.header.daa_score,
+                template.block.header.direct_parents(),
+                &template.block.transactions,
+                &template.block.evm_payload,
+            ) {
             // The ordinary selector may have seen later arrivals or displaced the
             // anchor. Construct a fresh native template before starting any PoW.
-            let Some((candidate, earliest)) = self.rebuild_permitted_heartbeat(session, &template, miner_data.clone(), permit).await? else {
+            let Some((candidate, earliest)) = self.rebuild_permitted_heartbeat(session, &template, miner_data.clone(), permit).await?
+            else {
                 let reason = if permit.role_key_choice() {
                     "private heartbeat waiting for one exact signed ROLE key"
                 } else {
@@ -797,8 +808,8 @@ impl PalwHeartbeatMinerService {
         let (mut template, earliest, publication) = match local_candidate {
             Some(adapted) => adapted,
             None => {
-                let (template, earliest) = session.heartbeat_adapt_block_template(template)
-                    .map_err(|e| format!("the lane refused the template: {e}"))?;
+                let (template, earliest) =
+                    session.heartbeat_adapt_block_template(template).map_err(|e| format!("the lane refused the template: {e}"))?;
                 (template, earliest, None)
             }
         };
@@ -808,10 +819,16 @@ impl PalwHeartbeatMinerService {
         }
         let local_packet = publication.is_some();
         #[cfg(feature = "private-integration-clock")]
-        if permit.as_ref().is_some_and(|p| !p.allows_template(
-            self.flow_context.config.params.is_paid_devnet(), template.selected_parent_hash, template.block.header.daa_score,
-            template.block.header.direct_parents(), &template.block.transactions, &template.block.evm_payload,
-        )) {
+        if permit.as_ref().is_some_and(|p| {
+            !p.allows_template(
+                self.flow_context.config.params.is_paid_devnet(),
+                template.selected_parent_hash,
+                template.block.header.daa_score,
+                template.block.header.direct_parents(),
+                &template.block.transactions,
+                &template.block.evm_payload,
+            )
+        }) {
             self.say_hold(Some("private heartbeat waiting for the permitted body on its sole parent".into()));
             self.wait_for_slot(MIN_WAIT_MS).await;
             return Ok(PassOutcomeV1::Waited);
@@ -909,30 +926,38 @@ impl PalwHeartbeatMinerService {
         // A T12 node without a co-located producer has no local publication
         // mutex. Its ordinary templates need the same final stale check.
         let ordinary_epoch = if ordinary_t12 && !local_packet {
-            let Some(epoch) = local_mad2::stable_epoch(session).await else { return Ok(PassOutcomeV1::Idle); };
+            let Some(epoch) = local_mad2::stable_epoch(session).await else {
+                return Ok(PassOutcomeV1::Idle);
+            };
             Some(epoch)
         } else {
             None
         };
-        let plain = ordinary && !local_packet && template.block.evm_payload.transactions.is_empty()
+        let plain = ordinary
+            && !local_packet
+            && template.block.evm_payload.transactions.is_empty()
             && template.block.evm_payload.system_ops.is_empty();
         let watch_empty = plain && template.block.transactions.len() == 1;
-        let watch_mail = plain && mailbox.is_some()
+        let watch_mail = plain
+            && mailbox.is_some()
             && (watch_empty || (ordinary_t12 && template.block.transactions.get(1..).is_some_and(ordinary::native_prefix)));
         // A transfer-only body can still gain a time-critical TB1 close from
         // the pool, including on a recovery miner without a local mailbox.
-        let watch_close = ordinary_t12 && plain && template.block.transactions.get(1..).is_some_and(|txs| {
-            !txs.is_empty() && ordinary::native_prefix(txs)
-        });
+        let watch_close = ordinary_t12
+            && plain
+            && template.block.transactions.get(1..).is_some_and(|txs| !txs.is_empty() && ordinary::native_prefix(txs));
         let watch_pool = watch_empty || watch_close;
         let parent = template.selected_parent_hash;
         // A remote holder can deliver the exact close through the pool.
         // A native transfer alone must neither bypass nor end the single wait.
         // Do not delay a local packet, EVM work or another service carrier.
         #[cfg(feature = "private-integration-clock")]
-        let close_wait = if ordinary && !local_packet && kaspa_core::time::test_clock::active()
+        let close_wait = if ordinary
+            && !local_packet
+            && kaspa_core::time::test_clock::active()
             && self.flow_context.config.params.is_paid_devnet()
-            && template.block.evm_payload.transactions.is_empty() && template.block.evm_payload.system_ops.is_empty()
+            && template.block.evm_payload.transactions.is_empty()
+            && template.block.evm_payload.system_ops.is_empty()
             && exec_close_wait::traffic(&template.block.transactions[1..]) == exec_close_wait::Traffic::Transfers
         {
             let started = std::time::Instant::now();
@@ -940,10 +965,13 @@ impl PalwHeartbeatMinerService {
             let blue = header0.blue_score;
             let daa = header0.daa_score;
             let expected = parents.clone();
-            let prepared = session.clone().spawn_blocking(move |api| {
-                let purpose = exec_close_wait::prepared_close(api, tip, blue, daa)?;
-                (api.get_sink() == tip && api.get_virtual_parents() == expected).then_some(purpose)
-            }).await;
+            let prepared = session
+                .clone()
+                .spawn_blocking(move |api| {
+                    let purpose = exec_close_wait::prepared_close(api, tip, blue, daa)?;
+                    (api.get_sink() == tip && api.get_virtual_parents() == expected).then_some(purpose)
+                })
+                .await;
             prepared.filter(|_| self.close_wait.take(blue)).map(|purpose| (purpose, started))
         } else {
             None
@@ -953,10 +981,12 @@ impl PalwHeartbeatMinerService {
         let close_at_parent = tokio::sync::OnceCell::new();
         let better = template_refresh::on_admission(admitted, sample, || async {
             let purpose = if watch_close {
-                let target = close_at_parent.get_or_init(|| async {
-                    let (blue, daa) = (template.block.header.blue_score, template.block.header.daa_score);
-                    session.clone().spawn_blocking(move |api| exec_close_wait::prepared_close(api, parent, blue, daa)).await
-                }).await;
+                let target = close_at_parent
+                    .get_or_init(|| async {
+                        let (blue, daa) = (template.block.header.blue_score, template.block.header.daa_score);
+                        session.clone().spawn_blocking(move |api| exec_close_wait::prepared_close(api, parent, blue, daa)).await
+                    })
+                    .await;
                 let Some(purpose) = *target else { return false };
                 Some(purpose)
             } else {
@@ -964,9 +994,12 @@ impl PalwHeartbeatMinerService {
             };
             mining.clear_cached_template();
             let Ok(fresh) = mining.clone().get_block_template(session, miner_data.clone()).await else { return false };
-            if fresh.selected_parent_hash != parent { return false; }
+            if fresh.selected_parent_hash != parent {
+                return false;
+            }
             let Ok((adapted, earliest)) = session.heartbeat_adapt_block_template(fresh) else { return false };
-            if adapted.selected_parent_hash != parent || earliest > kaspa_core::time::unix_now()
+            if adapted.selected_parent_hash != parent
+                || earliest > kaspa_core::time::unix_now()
                 || !publication::root_preserved(v2, original_root, adapted.block.header.palw_state_root)
             {
                 return false;
@@ -982,18 +1015,23 @@ impl PalwHeartbeatMinerService {
                 let Some(epoch) = ordinary_epoch else { return false };
                 let old = &template.block.header;
                 let new = &adapted.block.header;
-                if old.blue_score != new.blue_score || old.daa_score != new.daa_score
+                if old.blue_score != new.blue_score
+                    || old.daa_score != new.daa_score
                     || old.direct_parents() != new.direct_parents()
-                    || !adapted.block.evm_payload.transactions.is_empty() || !adapted.block.evm_payload.system_ops.is_empty()
-                    || !adapted.block.transactions.get(1..).is_some_and(|body| {
-                        ordinary::close_extension(&template.block.transactions[1..], body, purpose)
-                    })
+                    || !adapted.block.evm_payload.transactions.is_empty()
+                    || !adapted.block.evm_payload.system_ops.is_empty()
+                    || !adapted
+                        .block
+                        .transactions
+                        .get(1..)
+                        .is_some_and(|body| ordinary::close_extension(&template.block.transactions[1..], body, purpose))
                 {
                     return false;
                 }
                 return session.with_consensus_api_v1(|api| {
-                    ordinary::current(api, parent, old.direct_parents(), old.daa_score, epoch,
-                        || self.consensus_manager.is_current_consensus_v1(api))
+                    ordinary::current(api, parent, old.direct_parents(), old.daa_score, epoch, || {
+                        self.consensus_manager.is_current_consensus_v1(api)
+                    })
                 });
             }
             adapted.block.transactions.len() > 1
@@ -1067,19 +1105,27 @@ impl PalwHeartbeatMinerService {
                 // reserved-only fallback must not interrupt the nonce search.
                 mining.clear_cached_template();
                 let Ok(fresh) = mining.clone().get_block_template(session, miner_data.clone()).await else { return false };
-                if fresh.selected_parent_hash != parent { return false; }
-                let Ok(Some((candidate, ready, Some(packet)))) =
-                    self.local_mad2_heartbeat(session, &fresh, miner_data.clone()).await else { return false };
-                if ready > kaspa_core::time::unix_now() || candidate.selected_parent_hash != parent
+                if fresh.selected_parent_hash != parent {
+                    return false;
+                }
+                let Ok(Some((candidate, ready, Some(packet)))) = self.local_mad2_heartbeat(session, &fresh, miner_data.clone()).await
+                else {
+                    return false;
+                };
+                if ready > kaspa_core::time::unix_now()
+                    || candidate.selected_parent_hash != parent
                     || !publication::root_preserved(v2, original_root, candidate.block.header.palw_state_root)
                 {
                     return false;
                 }
-                if !watch_empty && (!candidate.block.evm_payload.transactions.is_empty()
-                    || !candidate.block.evm_payload.system_ops.is_empty()
-                    || !candidate.block.transactions.get(1..).is_some_and(|txs| {
-                        ordinary::retains_transfers(&template.block.transactions[1..], txs)
-                    }))
+                if !watch_empty
+                    && (!candidate.block.evm_payload.transactions.is_empty()
+                        || !candidate.block.evm_payload.system_ops.is_empty()
+                        || !candidate
+                            .block
+                            .transactions
+                            .get(1..)
+                            .is_some_and(|txs| ordinary::retains_transfers(&template.block.transactions[1..], txs)))
                 {
                     return false;
                 }
@@ -1091,7 +1137,9 @@ impl PalwHeartbeatMinerService {
             // the packet and still owns all submission and journaling decisions.
             tokio::select! { () = better, if watch_pool => (), () = installed => () }
         };
-        let outcome = refresh.join(grind, watch_pool || watch_mail, replacement).await
+        let outcome = refresh
+            .join(grind, watch_pool || watch_mail, replacement)
+            .await
             .map_err(|e| format!("the nonce search task did not finish: {e}"))?;
         let nonce = match outcome {
             GrindOutcomeV1::Found(nonce) => nonce,
@@ -1117,8 +1165,7 @@ impl PalwHeartbeatMinerService {
         // both sides of the submission journal below.
         if let Some(source) = &publication {
             let path = source.path.as_path();
-            let packet = self.packet_reader.reread(path, template.block.header.daa_score)
-                .await.map_err(|e| e.to_string())?;
+            let packet = self.packet_reader.reread(path, template.block.header.daa_score).await.map_err(|e| e.to_string())?;
             if !packet.is_some_and(|packet| packet.matches(&template)) {
                 return Ok(PassOutcomeV1::Superseded);
             }
@@ -1128,9 +1175,7 @@ impl PalwHeartbeatMinerService {
         let local_turn = if let Some(gate) = &self.local_publish {
             let current = crate::palw_producer::local_template_current(session, parent, template.block.header.direct_parents());
             let recover = self.flow_context.config.params.palw_tx_profile_at(template.block.header.daa_score).is_some();
-            let publication = async {
-                if recover { gate.recovery(current).await } else { gate.enter(current).await }
-            };
+            let publication = async { if recover { gate.recovery(current).await } else { gate.enter(current).await } };
             match crate::palw_producer::palw_until_exit_v1(&self.shutdown.listener, publication).await {
                 Some(Some(turn)) => Some(turn),
                 Some(None) => return Ok(PassOutcomeV1::Superseded),
@@ -1144,7 +1189,8 @@ impl PalwHeartbeatMinerService {
         crate::palw_producer::generation::record(&template.block.header, "heartbeat", None);
         if local_packet {
             if session.async_get_sink().await != template.selected_parent_hash
-                || session.get_virtual_parents() != template.block.header.direct_parents().iter().copied().collect::<kaspa_consensus_core::BlockHashSet>()
+                || session.get_virtual_parents()
+                    != template.block.header.direct_parents().iter().copied().collect::<kaspa_consensus_core::BlockHashSet>()
             {
                 return Ok(PassOutcomeV1::Superseded);
             }
@@ -1159,7 +1205,10 @@ impl PalwHeartbeatMinerService {
         let block: kaspa_consensus_core::block::Block =
             template.into_immutable_v3().map_err(|e| format!("local coinbase export capacity unavailable: {e:?}"))?;
         if self.flow_context.config.params.palw_winner_schedule_policy().is_some_and(|p| block.header.daa_score >= p.activation_daa) {
-            session.async_palw_preflight_common_carrier(carrier_parent,&block).await.map_err(|e| format!("native heartbeat preflight: {e}"))?;
+            session
+                .async_palw_preflight_common_carrier(carrier_parent, &block)
+                .await
+                .map_err(|e| format!("native heartbeat preflight: {e}"))?;
         }
         let hash = block.hash();
         // Counted only where H-1 binds (R-core+, genesis-armed), so the line never claims an
@@ -1197,7 +1246,9 @@ impl PalwHeartbeatMinerService {
                 mining.clear_cached_template();
                 return Ok(PassOutcomeV1::Superseded);
             }
-        } else if local_turn.is_some() && ordinary && !local_packet
+        } else if local_turn.is_some()
+            && ordinary
+            && !local_packet
             && (!crate::palw_producer::local_template_current(session, carrier_parent, block.header.direct_parents()).await
                 || !same_consensus())
         {
@@ -1221,7 +1272,10 @@ impl PalwHeartbeatMinerService {
             };
             if !submitted_child::record_current(path, carrier_parent.as_bytes(), hash.as_bytes(), current, || {
                 publication.record_child(path, carrier_parent, hash)
-            }).await.map_err(|e| format!("local MAD2 submission journal or authorization unavailable: {e}"))? {
+            })
+            .await
+            .map_err(|e| format!("local MAD2 submission journal or authorization unavailable: {e}"))?
+            {
                 return Ok(PassOutcomeV1::Superseded);
             }
         }
@@ -1236,8 +1290,12 @@ impl PalwHeartbeatMinerService {
                     || session.get_virtual_daa_score() != permit.daa
                     || read_historical_heartbeat_permit(path).ok().as_ref() != Some(permit)
                     || !permit.allows_template(
-                        self.flow_context.config.params.is_paid_devnet(), carrier_parent, block.header.daa_score,
-                        block.header.direct_parents(), &block.transactions, &block.evm_payload,
+                        self.flow_context.config.params.is_paid_devnet(),
+                        carrier_parent,
+                        block.header.daa_score,
+                        block.header.direct_parents(),
+                        &block.transactions,
+                        &block.evm_payload,
                     ))
             {
                 return Ok(PassOutcomeV1::Superseded);
@@ -1264,22 +1322,27 @@ impl PalwHeartbeatMinerService {
                 // Recheck after the journal write and transaction ID refresh.
                 // A changed permit leaves the pointer for the next reconciliation.
                 return permit.allows_template(
-                    self.flow_context.config.params.is_paid_devnet(), carrier_parent, ready.header.daa_score,
-                    ready.header.direct_parents(), &ready.transactions, &ready.evm_payload,
+                    self.flow_context.config.params.is_paid_devnet(),
+                    carrier_parent,
+                    ready.header.daa_score,
+                    ready.header.direct_parents(),
+                    &ready.transactions,
+                    &ready.evm_payload,
                 ) && submitted_child::read(path, permit.sink.as_bytes()).ok().flatten() == Some(ready.hash().as_bytes())
                     && read_historical_heartbeat_permit(path).ok().as_ref() == Some(permit)
                     && session.with_consensus_api_v1(|api| {
                         let parents = api.get_virtual_parents();
-                        parents.len() == 1 && parents.contains(&permit.sink)
-                            && api.get_sink() == permit.sink && api.get_virtual_daa_score() == permit.daa
+                        parents.len() == 1
+                            && parents.contains(&permit.sink)
+                            && api.get_sink() == permit.sink
+                            && api.get_virtual_daa_score() == permit.daa
                             && self.consensus_manager.is_current_consensus_v1(api)
                     });
             }
             current_t12(ready)
         };
         let submit = self.flow_context.submit_rpc_block_if_current(session, block, current_t12);
-        let Some(submitted) = crate::palw_producer::palw_until_exit_v1(&self.shutdown.listener, submit).await
-        else {
+        let Some(submitted) = crate::palw_producer::palw_until_exit_v1(&self.shutdown.listener, submit).await else {
             return Ok(PassOutcomeV1::Idle);
         };
         if !submitted.map_err(|e| format!("the chain refused a heartbeat this node mined: {e}"))? {
@@ -1288,9 +1351,9 @@ impl PalwHeartbeatMinerService {
         }
         // DAG insertion alone cannot justify a clock/slot report. Never
         // clear an enrollment journal or retry a signed packet here.
-        let observation = session.clone().spawn_blocking(move |api| {
-            publication::observe(api.get_block_status(hash), || api.is_chain_block(hash).ok())
-        });
+        let observation = session
+            .clone()
+            .spawn_blocking(move |api| publication::observe(api.get_block_status(hash), || api.is_chain_block(hash).ok()));
         let Some(observed) = crate::palw_producer::palw_until_exit_v1(&self.shutdown.listener, observation).await else {
             return Ok(PassOutcomeV1::Idle);
         };

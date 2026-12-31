@@ -266,7 +266,6 @@ impl From<serde_wasm_bindgen::Error> for RpcError {
 
 pub type RpcResult<T> = std::result::Result<T, crate::RpcError>;
 
-
 impl RpcError {
     pub fn diagnostic(&self) -> Option<RpcDiagnostic> {
         let (code, retry) = match self {

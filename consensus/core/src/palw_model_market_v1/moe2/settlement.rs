@@ -103,22 +103,30 @@ impl Moe2ExecSlot {
         let expected = self.budget_origin()?;
         Ok(match origin {
             PalwBudgetOriginV1::Moe2Exec { .. } => origin.moe2_exec_expiry() == expected.moe2_exec_expiry(),
-            PalwBudgetOriginV1::FastExecBound { expires_at, close, slot, offer, offer_accepted_daa, source_anchor } =>
-                Some(expires_at)==expected.moe2_exec_expiry() && close==self.close && slot==self.slot
-                    && offer!=Hash64::default() && source_anchor==self.quote.quote_anchor
-                    && source_anchor!=Hash64::default() && offer_accepted_daa<=self.close_daa,
+            PalwBudgetOriginV1::FastExecBound { expires_at, close, slot, offer, offer_accepted_daa, source_anchor } => {
+                Some(expires_at) == expected.moe2_exec_expiry()
+                    && close == self.close
+                    && slot == self.slot
+                    && offer != Hash64::default()
+                    && source_anchor == self.quote.quote_anchor
+                    && source_anchor != Hash64::default()
+                    && offer_accepted_daa <= self.close_daa
+            }
             _ => origin == expected,
         })
     }
 
     /// New EXEC adoption preserves the prior signed Job's budget epoch and all
     /// hold clocks. Only that explicit origin can predate the actual close.
-    pub fn matches_budget_acceptance(&self, row: &crate::palw_bond_budget_v1::PalwBudgetClaimRowV1)
-        -> Result<bool, Moe2SettlementError> {
+    pub fn matches_budget_acceptance(
+        &self,
+        row: &crate::palw_bond_budget_v1::PalwBudgetClaimRowV1,
+    ) -> Result<bool, Moe2SettlementError> {
         Ok(match row.origin {
-            PalwBudgetOriginV1::FastExecBound { offer_accepted_daa, .. } =>
-                row.accepted_daa==offer_accepted_daa && self.matches_budget_origin(row.origin)?,
-            _ => row.accepted_daa==self.close_daa,
+            PalwBudgetOriginV1::FastExecBound { offer_accepted_daa, .. } => {
+                row.accepted_daa == offer_accepted_daa && self.matches_budget_origin(row.origin)?
+            }
+            _ => row.accepted_daa == self.close_daa,
         })
     }
 
@@ -143,7 +151,15 @@ impl Moe2ExecSlot {
         if self.quote.plan == Moe2WorkerPlan::Moe3Atoms
             && let Some(epoch) = budget
                 .reserve_first_exec_v1(
-                    policy, capital, key, self.quote.funding_bond, self.quote.model, self.close_daa, ask, origin, writes,
+                    policy,
+                    capital,
+                    key,
+                    self.quote.funding_bond,
+                    self.quote.model,
+                    self.close_daa,
+                    ask,
+                    origin,
+                    writes,
                 )
                 .map_err(Budget)?
         {
@@ -294,7 +310,8 @@ impl Moe2PreDrawQuote {
                 .filter(|rules| rules.private_from <= daa)
                 .map(|rules| rules.private_from),
             _ => config.private_moe2_registration_from(),
-        }.ok_or(UnknownClaimContext)?;
+        }
+        .ok_or(UnknownClaimContext)?;
         let PalwConsensusMode::ConsensusV2(bundle) = &config.palw_consensus_mode else { return Err(UnknownClaimContext) };
         self.budget_ask_at_state(&bundle.state, from, state, daa, config.palw_current_protocol_cut())
     }
@@ -318,7 +335,8 @@ impl Moe2PreDrawQuote {
                 return Err(ModelBurnPaused);
             }
             self.check_common_market(state, daa, protocol_cut)?;
-            if self.valid_from < from || params.bond_budget().is_none_or(|b| !b.active_at(daa) || b.policy.digest() != self.policy)
+            if self.valid_from < from
+                || params.bond_budget().is_none_or(|b| !b.active_at(daa) || b.policy.digest() != self.policy)
                 || state.bond_budget().is_none_or(|b| b.header.policy_digest != self.policy)
             {
                 return Err(UnknownClaimContext);
@@ -343,8 +361,11 @@ impl Moe2PreDrawQuote {
     }
 
     fn check_common_market(&self, state: &PalwChainStateV2, daa: u64, protocol_cut: Option<u64>) -> Result<(), Moe2SettlementError> {
-        if self.plan != Moe2WorkerPlan::Moe3Atoms || !state.model_mining_authorized_at_cut(self.model, daa, protocol_cut)
-            || state.class(&self.model).is_none_or(|class| class.artifact_root != self.artifact_root || self.valid_from < class.registered_daa)
+        if self.plan != Moe2WorkerPlan::Moe3Atoms
+            || !state.model_mining_authorized_at_cut(self.model, daa, protocol_cut)
+            || state
+                .class(&self.model)
+                .is_none_or(|class| class.artifact_root != self.artifact_root || self.valid_from < class.registered_daa)
             || state.moe3_market(self.model).is_none()
         {
             return Err(Moe2SettlementError::UnknownRegistration);
@@ -1327,7 +1348,10 @@ mod tests {
             };
             let mut journal = Vec::new();
             let short = PalwBudgetAskV1 { reward_sompi: ask.reward_sompi - 1, ..ask };
-            assert_eq!(slot.reserve_budget(&mut budget, &policy, 10_000, short, &mut journal), Err(Moe2SettlementError::ReservationMismatch));
+            assert_eq!(
+                slot.reserve_budget(&mut budget, &policy, 10_000, short, &mut journal),
+                Err(Moe2SettlementError::ReservationMismatch)
+            );
             assert!(journal.is_empty());
             assert_eq!(slot.reserve_budget(&mut budget, &policy, 10_000, ask, &mut journal), Ok(2));
             let held = budget.claim_row(&slot.reservation_key()).unwrap();
@@ -1350,9 +1374,16 @@ mod tests {
         let from = config.palw_full_protocol_v1_fence().unwrap().daa_score();
         let state = PalwChainStateV2::genesis();
         let quote = Moe2PreDrawQuote {
-            model: h(1), artifact_root: h(2), funding_bond: PalwBondKeyV2(crate::tx::TransactionOutpoint::new(h(3), 0)),
-            policy: h(4), quote_anchor: h(5), valid_from: from - 1, deadline: from + 1, limits: LIMITS,
-            plan: Moe2WorkerPlan::Moe3Atoms, price_limits: Moe2PriceLimits { max_output_slippage_bps: 0, max_purchase_impact_bps: 0 },
+            model: h(1),
+            artifact_root: h(2),
+            funding_bond: PalwBondKeyV2(crate::tx::TransactionOutpoint::new(h(3), 0)),
+            policy: h(4),
+            quote_anchor: h(5),
+            valid_from: from - 1,
+            deadline: from + 1,
+            limits: LIMITS,
+            plan: Moe2WorkerPlan::Moe3Atoms,
+            price_limits: Moe2PriceLimits { max_output_slippage_bps: 0, max_purchase_impact_bps: 0 },
         };
         assert_eq!(quote.budget_ask_at(&config, &state, from - 1), Err(UnknownClaimContext));
         assert_eq!(quote.budget_ask_at(&config, &state, from), Err(UnknownRegistration));
@@ -1382,33 +1413,60 @@ mod tests {
             bytes.extend(10_000u32.to_le_bytes());
             let contract: Moe2SettlementTerms = borsh::from_slice(&bytes).unwrap();
             assert_eq!(borsh::to_vec(&contract).unwrap(), bytes);
-            let model = Moe2RegisteredModel { model: contract.model, artifact_root: contract.artifact_root,
-                registration_daa: 1, owner: None, allocation: Moe2ModelAllocation::Additional(market()) };
+            let model = Moe2RegisteredModel {
+                model: contract.model,
+                artifact_root: contract.artifact_root,
+                registration_daa: 1,
+                owner: None,
+                allocation: Moe2ModelAllocation::Additional(market()),
+            };
             let mut book = Moe2SettlementBook::default();
             book.models.insert(model.model, model);
             book.admit(contract, |anchor, id| (anchor == Hash64::from_bytes([15; 64]) && id == model.model).then_some(model)).unwrap();
             let key = contract.reservation_key();
             let mut budget = PalwBondBudgetStateV1::new(0, &policy);
-            budget.reserve_liable(&policy, 3000, key, contract.funding_bond, Some((model.model, 0)), 2,
-                PalwBudgetVectorV1 { reward_sompi: 1000, ..Default::default() }, 2000, PalwBudgetOriginV1::Attempt, true,
-                &mut Vec::new()).unwrap();
+            budget
+                .reserve_liable(
+                    &policy,
+                    3000,
+                    key,
+                    contract.funding_bond,
+                    Some((model.model, 0)),
+                    2,
+                    PalwBudgetVectorV1 { reward_sompi: 1000, ..Default::default() },
+                    2000,
+                    PalwBudgetOriginV1::Attempt,
+                    true,
+                    &mut Vec::new(),
+                )
+                .unwrap();
             let pending_book = borsh::to_vec(&book).unwrap();
             let pending_budget = borsh::to_vec(&budget).unwrap();
             let mut book: Moe2SettlementBook = borsh::from_slice(&pending_book).unwrap();
             let mut budget: PalwBondBudgetStateV1 = borsh::from_slice(&pending_budget).unwrap();
-            let at = Moe2Position { point: PalwBlockContextV2 { block: h(20), blue_score: 3, daa_score: 3, subsidy: 1000 }, ordinal: 1 };
+            let at =
+                Moe2Position { point: PalwBlockContextV2 { block: h(20), blue_score: 3, daa_score: 3, subsidy: 1000 }, ordinal: 1 };
             let mut funded = funding(contract.claim, at, 1000);
             funded.miner_now = miner;
             funded.panel_now = panel;
             let mut journal = Vec::new();
-            let (paid, undo) = book.settle_recorded(contract.claim, at, contract.quote_anchor, &funded, &mut budget, &mut journal).unwrap();
+            let (paid, undo) =
+                book.settle_recorded(contract.claim, at, contract.quote_anchor, &funded, &mut budget, &mut journal).unwrap();
             assert_eq!((paid.miner_now, paid.panel_now, paid.vest_until), (miner, panel, None));
             let receipt = book.receipt(&contract.claim).unwrap();
-            assert_eq!((receipt.purchase, receipt.liquidity, receipt.purchased_units, receipt.liquidity_units), (300, 200, 2307, 1183));
+            assert_eq!(
+                (receipt.purchase, receipt.liquidity, receipt.purchased_units, receipt.liquidity_units),
+                (300, 200, 2307, 1183)
+            );
             assert_eq!(budget.claim_row(&key).unwrap().consumed.reward_sompi, 1000);
-            assert_eq!(book.settle(contract.claim, at, contract.quote_anchor, &funded, &mut budget, &mut journal),
-                Err(Moe2SettlementError::AlreadySettled));
-            assert_eq!(model.allocation.quote_reward(1000, Moe2WorkerPlan::Moe3Atoms, contract.limits), Err(Moe2QuoteRefusal::OutsideQuote));
+            assert_eq!(
+                book.settle(contract.claim, at, contract.quote_anchor, &funded, &mut budget, &mut journal),
+                Err(Moe2SettlementError::AlreadySettled)
+            );
+            assert_eq!(
+                model.allocation.quote_reward(1000, Moe2WorkerPlan::Moe3Atoms, contract.limits),
+                Err(Moe2QuoteRefusal::OutsideQuote)
+            );
             book.revert_settlement(&undo, &mut budget, &mut journal).unwrap();
             assert_eq!((borsh::to_vec(&book).unwrap(), borsh::to_vec(&budget).unwrap()), (pending_book, pending_budget));
         }

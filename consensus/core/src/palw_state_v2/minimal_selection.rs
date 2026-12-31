@@ -9,9 +9,9 @@ pub const PREFIX: &[u8] = b"MinimalSelection/v1/";
 impl PalwChainStateV2 {
     pub fn minimal_selected_work(&self, claim: Hash64) -> io::Result<Option<SelectedMinimalWorkV1>> {
         if self.kernel_route.as_ref().is_some_and(|route| route.aux.keys().any(|(_, key)| key.starts_with(PREFIX))) {
-            return Err(io::Error::new(io::ErrorKind::InvalidData,"obsolete target-free authority row"));
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "obsolete target-free authority row"));
         }
-        Ok(self.minimal_review_candidate_set(claim)?.map(|set|set.source))
+        Ok(self.minimal_review_candidate_set(claim)?.map(|set| set.source))
     }
 }
 

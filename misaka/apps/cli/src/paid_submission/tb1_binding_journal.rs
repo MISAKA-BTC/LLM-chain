@@ -1,24 +1,22 @@
 //! Preserve the complete funded KEY before the final selected-tip RPC.
 //! Only the normal caller can release the packet after its live check succeeds.
-use super::{CliError, error, signing_journal::{Journal, Step, digest}};
+use super::{
+    CliError, error,
+    signing_journal::{Journal, Step, digest},
+};
 use serde_json::Value;
 use std::path::Path;
 
 const LIMIT: usize = 2 << 20;
 
-pub(super) fn retain(
-    directory: &Path,
-    request: &Value,
-    sign: impl FnOnce() -> Result<Value, CliError>,
-) -> Result<Value, CliError> {
+pub(super) fn retain(directory: &Path, request: &Value, sign: impl FnOnce() -> Result<Value, CliError>) -> Result<Value, CliError> {
     let journal = Journal::open(directory, digest(request)?)?;
     match journal.begin("binding", request, LIMIT)? {
         Step::Saved(packet) => Ok(packet),
         Step::Fresh(pending) => {
             let packet = sign()?;
             pending.complete(&packet)?;
-            journal.inspect("binding", request, LIMIT)?
-                .ok_or_else(|| error("missing completed TB1 binding after durable write"))
+            journal.inspect("binding", request, LIMIT)?.ok_or_else(|| error("missing completed TB1 binding after durable write"))
         }
     }
 }
@@ -26,10 +24,7 @@ pub(super) fn retain(
 /// KPF01 is a binary request for the owner, never a funded transaction.
 /// Keep its original format and publish no success indication until the
 /// caller has separately rechecked the selected parent.
-pub(super) fn retain_possessions(
-    output: &Path,
-    sign: impl FnOnce() -> Result<Vec<u8>, CliError>,
-) -> Result<usize, CliError> {
+pub(super) fn retain_possessions(output: &Path, sign: impl FnOnce() -> Result<Vec<u8>, CliError>) -> Result<usize, CliError> {
     use std::{fs, io::Write};
     let parent = output.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let directory = fs::File::open(parent).map_err(error)?;
@@ -59,10 +54,14 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let path = home.path().join("seat.kpf");
         let packet = b"TB1KPF01\x00\xff";
-        assert_eq!(retain_possessions(&path, || {
-            assert!(retain_possessions(&path, || panic!("concurrent signing")).is_err());
-            Ok(packet.to_vec())
-        }).unwrap(), packet.len());
+        assert_eq!(
+            retain_possessions(&path, || {
+                assert!(retain_possessions(&path, || panic!("concurrent signing")).is_err());
+                Ok(packet.to_vec())
+            })
+            .unwrap(),
+            packet.len()
+        );
         // Simulate losing the RPC response and restarting the command.
         assert!(retain_possessions(&path, || panic!("repeated signing")).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), packet);

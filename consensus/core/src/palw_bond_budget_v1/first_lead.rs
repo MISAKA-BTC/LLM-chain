@@ -44,9 +44,9 @@ pub(crate) struct Rule {
 mod policy;
 #[path = "first_lead_t12.rs"]
 pub(crate) mod t12;
-pub use t12::{ExecHistory, Testnet12Fence};
 pub use policy::Policy;
 pub(crate) use policy::{approved_rule, selected_plan};
+pub use t12::{ExecHistory, Testnet12Fence};
 
 pub(super) fn split_key() -> Hash64 {
     keyed64(b"misaka-palw/bond-budget/first-lead-split/v1", &[])
@@ -62,8 +62,7 @@ pub(super) const DEDICATED_DEBIT: u64 = u64::MAX;
 
 pub(crate) fn actual_carve(b: &PalwBondBudgetStateV1, epoch: u64) -> bool {
     b.models.get(&split_key()).is_some_and(|r| {
-        r.epoch == epoch && r.capital == SPLIT && r.reserved_sompi == MARKER
-            && &r.weight.to_le_bytes()[32..40] == ACTUAL_CARVE
+        r.epoch == epoch && r.capital == SPLIT && r.reserved_sompi == MARKER && &r.weight.to_le_bytes()[32..40] == ACTUAL_CARVE
     })
 }
 
@@ -210,7 +209,9 @@ impl Rule {
 }
 
 impl Plan {
-    fn key(&self) -> Hash64 { Self::model_key(self.model) }
+    fn key(&self) -> Hash64 {
+        Self::model_key(self.model)
+    }
 
     fn model_key(model: Hash64) -> Hash64 {
         // Never key the tombstone by epoch, assignment or mutable identity.
@@ -345,8 +346,14 @@ mod tests {
 
     fn card(m: &PalwBondBudgetMirrorV1) -> Policy {
         Policy {
-            activation: 0, epoch_daa: 720, epoch_reward_limit: 100, dedicated_leads: 1,
-            dedicated_reward: 10, lead_reward: 5, lifetime_daa: 20, budget_digest: m.policy.digest(),
+            activation: 0,
+            epoch_daa: 720,
+            epoch_reward_limit: 100,
+            dedicated_leads: 1,
+            dedicated_reward: 10,
+            lead_reward: 5,
+            lifetime_daa: 20,
+            budget_digest: m.policy.digest(),
         }
     }
 
@@ -360,9 +367,12 @@ mod tests {
         assert!(c.derive(&m, &b, 1440, |_| None).is_err());
         assert!(c.derive(&m, &b, 2160, |_| Some(0)).is_err());
         for bad in [
-            Policy { activation: 1, ..c }, Policy { budget_digest: h(0), ..c },
-            Policy { dedicated_leads: 720, ..c }, Policy { dedicated_reward: 101, ..c },
-            Policy { lifetime_daa: 721, ..c }, Policy { lead_reward: 0, ..c },
+            Policy { activation: 1, ..c },
+            Policy { budget_digest: h(0), ..c },
+            Policy { dedicated_leads: 720, ..c },
+            Policy { dedicated_reward: 101, ..c },
+            Policy { lifetime_daa: 721, ..c },
+            Policy { lead_reward: 0, ..c },
         ] {
             assert!(bad.validate(&m).is_err());
         }
@@ -399,7 +409,14 @@ mod tests {
     }
 
     fn rule(plans: &[Plan]) -> Rule {
-        Rule { plans: plans.to_vec(), epoch: 2, first_blocks: 2 * PALW_BUDGET_BLOCK_UNIT_V1, first_reward: 10, total_reward: 100, actual_carve: false }
+        Rule {
+            plans: plans.to_vec(),
+            epoch: 2,
+            first_blocks: 2 * PALW_BUDGET_BLOCK_UNIT_V1,
+            first_reward: 10,
+            total_reward: 100,
+            actual_carve: false,
+        }
     }
     #[test]
     fn simultaneous_activation_with_zero_accrual_and_independent_pools() {

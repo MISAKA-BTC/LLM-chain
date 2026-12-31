@@ -1,29 +1,32 @@
 //! The lower seat opens each bounded exchange. A receiver may request a
 //! delivery again after restart; custody verifies the original private record.
 mod dealer_routes;
-mod standby;
-mod ingress;
-mod route_progress;
 mod edge_review;
-mod selected_close;
+mod ingress;
 mod ready_pairs;
+mod route_progress;
+mod selected_close;
+mod standby;
 pub(super) use dealer_routes::after_transfer;
 mod freeze_votes;
 pub(in crate::palw_tb1_holder) mod funding;
 pub(super) use funding::SendPermit;
-mod gc2;
-mod fast_cycle;
-mod minimal_review;
-mod resident_mining;
-mod successor_scope;
 mod duty_keys;
-mod schedule;
-mod release_packets;
-mod role_route;
+mod fast_cycle;
+mod gc2;
 mod handover_votes;
+mod minimal_review;
+mod release_packets;
+mod resident_mining;
+mod role_route;
+mod schedule;
+mod successor_scope;
 mod timing;
 
-use super::{read_configuration, read_key, vss_exchange::{TimedStream, write_frame, write_checked_frame}};
+use super::{
+    read_configuration, read_key,
+    vss_exchange::{TimedStream, write_checked_frame, write_frame},
+};
 use dealer_routes::{IngressTurn, IngressTurns};
 use kaspa_consensus_core::{
     Hash64,
@@ -31,10 +34,9 @@ use kaspa_consensus_core::{
     config::{genesis::PALW_T12_GENESIS, params::Params},
     palw_tb1::{common_role::handover::authorization::OPENING_BYTES, rebootstrap::RecoveryPurpose},
 };
-use libcrux_ml_dsa::ml_dsa_87;
 use libcrux_ml_dsa::ml_dsa_65;
+use libcrux_ml_dsa::ml_dsa_87;
 use misaka_palw_remote::tb1_exposure::successor_dealer::SuccessorReleaseJournals;
-use timing::PollTiming;
 use std::{
     fs::OpenOptions,
     io::{self, Read, Write},
@@ -43,6 +45,7 @@ use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
+use timing::PollTiming;
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -68,19 +71,31 @@ enum Settings {
     Follow(CommonPeers),
 }
 
-pub(super) fn c1_payment_needed(native:&dyn ConsensusApi,params:&Params,tip:Hash64,epoch:u64,payload:&[u8])->io::Result<bool>{
-    use kaspa_consensus_core::palw_gc2::certificate::{CertificateEnvelope,MAGIC};
-    if !payload.starts_with(MAGIC){return Ok(true);}
-    handover_votes::current(native,tip,epoch)?;
-    let Some(profile)=params.isolated_gc2_profile().filter(|p|p.manifest().version==2) else{return Ok(false)};
-    let frame=CertificateEnvelope::read(profile,payload).map_err(|_|io::Error::new(io::ErrorKind::InvalidData,"invalid funded C1 frame"))?;
-    let mut needed=None;
-    native.palw_tb1_read_schedule_state(tip,tip,&mut |state|{
-        if needed.is_some(){return Err(io::Error::other("C1 wallet repeated selected state callback"));}
-        needed=Some(state.gc2_c1_carrier_needed_v2(tip,&frame)?);Ok(())
+pub(super) fn c1_payment_needed(
+    native: &dyn ConsensusApi,
+    params: &Params,
+    tip: Hash64,
+    epoch: u64,
+    payload: &[u8],
+) -> io::Result<bool> {
+    use kaspa_consensus_core::palw_gc2::certificate::{CertificateEnvelope, MAGIC};
+    if !payload.starts_with(MAGIC) {
+        return Ok(true);
+    }
+    handover_votes::current(native, tip, epoch)?;
+    let Some(profile) = params.isolated_gc2_profile().filter(|p| p.manifest().version == 2) else { return Ok(false) };
+    let frame = CertificateEnvelope::read(profile, payload)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid funded C1 frame"))?;
+    let mut needed = None;
+    native.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
+        if needed.is_some() {
+            return Err(io::Error::other("C1 wallet repeated selected state callback"));
+        }
+        needed = Some(state.gc2_c1_carrier_needed_v2(tip, &frame)?);
+        Ok(())
     })?;
-    handover_votes::current(native,tip,epoch)?;
-    needed.ok_or_else(||io::Error::new(io::ErrorKind::WouldBlock,"C1 wallet selected receipt lookup unavailable"))
+    handover_votes::current(native, tip, epoch)?;
+    needed.ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, "C1 wallet selected receipt lookup unavailable"))
 }
 
 fn check_peers(peers: &[SocketAddr; 4]) -> io::Result<()> {
@@ -115,7 +130,8 @@ impl CommonPeers {
         }
         let mut peers = [self.listen; 4];
         for (i, key) in keys.iter().enumerate().filter(|(i, _)| *i != slot) {
-            peers[i] = *self.endpoints.get(&channel_commitment(key)).ok_or_else(|| io::Error::other("missing selected TB1 peer endpoint"))?;
+            peers[i] =
+                *self.endpoints.get(&channel_commitment(key)).ok_or_else(|| io::Error::other("missing selected TB1 peer endpoint"))?;
         }
         check_peers(&peers)?;
         Ok(Some((slot, peers)))
@@ -145,8 +161,7 @@ struct TransferHistory {
 }
 
 impl TransferHistory {
-    fn record(&mut self, start: AssignmentStart, tip: Hash64, import_epoch: u64,
-        on_chain: impl FnOnce(Hash64, Hash64) -> bool) {
+    fn record(&mut self, start: AssignmentStart, tip: Hash64, import_epoch: u64, on_chain: impl FnOnce(Hash64, Hash64) -> bool) {
         let previous = self.last_tip.unwrap_or(start.tip);
         self.interrupted |= import_epoch != start.import_epoch || (previous != tip && !on_chain(previous, tip));
         self.last_tip = Some(tip);
@@ -256,16 +271,24 @@ impl Exchange {
         };
         let mainnet = params.mainnet_paid_tb1_profile().is_some();
         let devnet = params.is_paid_devnet();
-        if !file.metadata()?.is_file() || file.metadata()?.len() > 65536 || (!mainnet && !devnet && params.genesis.hash != PALW_T12_GENESIS.hash) {
+        if !file.metadata()?.is_file()
+            || file.metadata()?.len() > 65536
+            || (!mainnet && !devnet && params.genesis.hash != PALW_T12_GENESIS.hash)
+        {
             return Err(io::Error::other("invalid public TB1 successor configuration"));
         }
         let settings: Settings = serde_json::from_reader(file.take(65537))?;
-        if devnet && !matches!(&settings, Settings::Follow(p) if p.legacy_journal_slot.is_none()
-            && p.listen.ip().is_loopback() && p.endpoints.values().all(|a| a.ip().is_loopback() && a.port() != 0)) {
+        if devnet
+            && !matches!(&settings, Settings::Follow(p) if p.legacy_journal_slot.is_none()
+            && p.listen.ip().is_loopback() && p.endpoints.values().all(|a| a.ip().is_loopback() && a.port() != 0))
+        {
             return Err(io::Error::other("paid Devnet custody requires common duties and loopback peers"));
         }
         let listen = match &settings {
-            Settings::Pinned(p) if !mainnet && p.slot < 4 => { check_peers(&p.peers)?; p.peers[p.slot] }
+            Settings::Pinned(p) if !mainnet && p.slot < 4 => {
+                check_peers(&p.peers)?;
+                p.peers[p.slot]
+            }
             Settings::Follow(p) if p.listen.port() != 0 && p.legacy_journal_slot.is_none_or(|s| !mainnet && s < 4) => {
                 if p.legacy_journal_slot.is_none() && root.join("testnet12-successor-custody").try_exists()? {
                     return Err(io::Error::other("existing successor custody needs its original legacy_journal_slot"));
@@ -284,7 +307,8 @@ impl Exchange {
                     additional.restore(root, params)?;
                 }
                 Ok(additional)
-            }).transpose()?;
+            })
+            .transpose()?;
         let duty_keys = duty_keys::Worker::open(root, params)?;
         let standby_ready = match duty_keys.as_ref().filter(|worker| worker.isolated_generation()) {
             None => true,
@@ -308,15 +332,18 @@ impl Exchange {
             None => true,
         };
         let mut fees = if initial_fees {
-            funding::Fees::open(root, params.genesis.hash,
+            funding::Fees::open(
+                root,
+                params.genesis.hash,
                 params.isolated_gc2_profile().is_some_and(|p| p.public_activation_id().is_some())
-                    || params.isolated_court_schedule_active_at(kaspa_consensus_core::palw_gc2::court_schedule::FROM_DAA), v7)?
+                    || params.isolated_court_schedule_active_at(kaspa_consensus_core::palw_gc2::court_schedule::FROM_DAA),
+                v7,
+            )?
         } else {
             None
         };
         if let Some(worker) = duty_keys.as_ref().filter(|worker| worker.transition.is_some()) {
-            fees.as_mut().ok_or_else(|| io::Error::other("missing incumbent G14 funding"))?
-                .bind_g14(params, worker)?;
+            fees.as_mut().ok_or_else(|| io::Error::other("missing incumbent G14 funding"))?.bind_g14(params, worker)?;
         }
         Ok(Some(Self {
             settings,
@@ -350,7 +377,10 @@ impl Exchange {
             original_release: Default::default(),
             network: params.genesis.hash,
             enrollment: params.palw_t12_enrollment.clone(),
-            authenticated_policy: params.palw_tb1_stage_capacity_policy().filter(|p| p.short_freeze && p.authenticated_handover).map(|p| p.id()),
+            authenticated_policy: params
+                .palw_tb1_stage_capacity_policy()
+                .filter(|p| p.short_freeze && p.authenticated_handover)
+                .map(|p| p.id()),
             capacity_policy: params.palw_tb1_stage_capacity_policy().map(|p| p.id()),
             short_freeze_policy: params.palw_tb1_stage_capacity_policy().filter(|p| p.short_freeze).map(|p| p.id()),
             written_mining: Default::default(),
@@ -365,8 +395,13 @@ impl Exchange {
             release_journals: SuccessorReleaseJournals::default(),
             common_journals: misaka_palw_remote::tb1_exposure::successor_dealer::common::release::CommonRoleJournals::new(
                 (params.is_paid_devnet() && params.palw_tb1_generation.is_some())
-                    || params.palw_tb1_generation.is_some_and(|r|
-                        kaspa_consensus_core::palw_tb1::common_role::handover::generation::Rules::public_edge_active_at(params, r.activation_daa))),
+                    || params.palw_tb1_generation.is_some_and(|r| {
+                        kaspa_consensus_core::palw_tb1::common_role::handover::generation::Rules::public_edge_active_at(
+                            params,
+                            r.activation_daa,
+                        )
+                    }),
+            ),
             released: [None; 3],
         }))
     }
@@ -379,9 +414,18 @@ impl Exchange {
         self.ballot = None;
     }
 
-    fn begin_assignment(&mut self, assignment: Hash64, activation: Hash64, tip: Hash64, import_epoch: u64, seat: usize, keep_routes: bool) {
+    fn begin_assignment(
+        &mut self,
+        assignment: Hash64,
+        activation: Hash64,
+        tip: Hash64,
+        import_epoch: u64,
+        seat: usize,
+        keep_routes: bool,
+    ) {
         if self.selected_seat == Some(seat)
-            && self.current_assignment.is_some_and(|start| start.matches(assignment, activation, import_epoch)) {
+            && self.current_assignment.is_some_and(|start| start.matches(assignment, activation, import_epoch))
+        {
             return;
         }
         let interrupted = self.current_assignment.is_some_and(|start| start.assignment == assignment);
@@ -399,7 +443,10 @@ impl Exchange {
         self.common_public_cuts = Default::default();
     }
 
-    pub(super) fn attach_archive_controller(&mut self, controller: Option<std::sync::Arc<std::sync::Mutex<super::managed_gc::Controller>>>) {
+    pub(super) fn attach_archive_controller(
+        &mut self,
+        controller: Option<std::sync::Arc<std::sync::Mutex<super::managed_gc::Controller>>>,
+    ) {
         if let Some(worker) = &mut self.resident_mining {
             worker.archive_controller = controller;
         }
@@ -407,8 +454,12 @@ impl Exchange {
 
     pub(super) fn set_new_payload_admission(&mut self, allowed: bool) {
         self.new_payload_admission = allowed;
-        if let Some(worker) = &mut self.fast_cycle { worker.set_new_payload_admission(allowed); }
-        if let Some(worker) = &mut self.resident_mining { worker.set_new_payload_admission(allowed); }
+        if let Some(worker) = &mut self.fast_cycle {
+            worker.set_new_payload_admission(allowed);
+        }
+        if let Some(worker) = &mut self.resident_mining {
+            worker.set_new_payload_admission(allowed);
+        }
     }
 
     // The resident service also polls unsigned successor scopes and separate
@@ -416,7 +467,9 @@ impl Exchange {
     // A directory enables polling only. serve_owner checks both pins and the
     // signed policy, and funded still requires fees before preparing a spend.
     pub(super) fn has_funding(&self) -> bool {
-        self.fees.is_some() || self.deferred_duty.is_some() || self.additional_successor.is_some()
+        self.fees.is_some()
+            || self.deferred_duty.is_some()
+            || self.additional_successor.is_some()
             || std::fs::symlink_metadata(self.root.join("resident-duty-owner")).is_ok_and(|meta| meta.is_dir())
     }
 
@@ -424,9 +477,8 @@ impl Exchange {
         let sample = measure_transfer.then(|| (self.done, Instant::now()));
         let mut timing = PollTiming::start(&mut self.previous_timed_poll);
         let result = self.tick(native, &mut timing);
-        let completed = sample.and_then(|(before, started)| {
-            self.done.iter().zip(before).any(|(&now, old)| now && !old).then(|| started.elapsed())
-        });
+        let completed = sample
+            .and_then(|(before, started)| self.done.iter().zip(before).any(|(&now, old)| now && !old).then(|| started.elapsed()));
         if let Some(timing) = timing {
             timing.finish(result.is_ok());
         }
@@ -442,7 +494,12 @@ impl Exchange {
 
     /// The preparation fixes the exact close blue score. A skipped score has no close.
     /// The journal independently verifies the funded duty, qualification and release gate.
-    fn scheduled_mining_close(&mut self, native: &dyn ConsensusApi, assignment: Hash64, purpose: RecoveryPurpose) -> io::Result<Option<Hash64>> {
+    fn scheduled_mining_close(
+        &mut self,
+        native: &dyn ConsensusApi,
+        assignment: Hash64,
+        purpose: RecoveryPurpose,
+    ) -> io::Result<Option<Hash64>> {
         let tip = native.get_sink();
         let key = (assignment, purpose.ordinal());
         let Some(epoch) = native.palw_tb1_prepared_mining_epoch(tip, assignment)? else {
@@ -452,8 +509,11 @@ impl Exchange {
         };
         let plan = &epoch.plan.rounds[purpose.ordinal() as usize];
         let mut head = native.get_header(tip).map_err(io::Error::other)?;
-        if head.hash != tip || head.daa_score >= plan.deadline_exclusive_daa
-            || head.daa_score < plan.release_from_daa && (purpose == RecoveryPurpose::Role || !native.palw_tb1_event_service(tip, assignment)?) {
+        if head.hash != tip
+            || head.daa_score >= plan.deadline_exclusive_daa
+            || head.daa_score < plan.release_from_daa
+                && (purpose == RecoveryPurpose::Role || !native.palw_tb1_event_service(tip, assignment)?)
+        {
             self.selected_cursors.remove(&key);
             self.close_cursors.remove(&key);
             return Ok(None);
@@ -469,7 +529,9 @@ impl Exchange {
             return Ok(Some(close));
         }
         let target = plan.vss_and_freeze_blue[5];
-        if head.blue_score < target { return Ok(None); }
+        if head.blue_score < target {
+            return Ok(None);
+        }
         if let Some(at) = self.close_cursors.remove(&key)
             && native.is_chain_ancestor_of(at, tip).map_err(io::Error::other)?
         {
@@ -477,7 +539,9 @@ impl Exchange {
         }
         // Reconstruct cold cursors in bounded slices even if DAA has stalled.
         for _ in 0..64 {
-            if head.blue_score <= target { break; }
+            if head.blue_score <= target {
+                break;
+            }
             let parent = native.get_selected_parent_hash(head.hash).map_err(io::Error::other)?;
             let prior = native.get_header(parent).map_err(io::Error::other)?;
             if prior.hash != parent || prior.blue_score >= head.blue_score {
@@ -485,23 +549,31 @@ impl Exchange {
             }
             // Preserve the child that actually skipped the score. Its ancestry
             // must still hold before reusing this negative observation.
-            if prior.blue_score < target { break; }
+            if prior.blue_score < target {
+                break;
+            }
             head = prior;
         }
-        if native.get_sink() != tip { return Ok(None); }
+        if native.get_sink() != tip {
+            return Ok(None);
+        }
         self.close_cursors.insert(key, head.hash);
         Ok((head.blue_score == target).then_some(head.hash))
     }
 
     fn publication_close(
-        &mut self, native: &dyn ConsensusApi, tip: Hash64,
+        &mut self,
+        native: &dyn ConsensusApi,
+        tip: Hash64,
         epoch: &kaspa_consensus_core::palw_tb1::vss_public::successor_ready::CommonVssEpoch,
         purpose: RecoveryPurpose,
     ) -> io::Result<Option<release_packets::Close>> {
         let schedule = &epoch.plan.rounds[purpose.ordinal() as usize];
         let head = native.get_header(tip).map_err(io::Error::other)?;
-        if head.daa_score >= schedule.deadline_exclusive_daa || head.daa_score < schedule.release_from_daa
-            && (purpose == RecoveryPurpose::Role || !native.palw_tb1_event_service(tip, epoch.assignment)?) {
+        if head.daa_score >= schedule.deadline_exclusive_daa
+            || head.daa_score < schedule.release_from_daa
+                && (purpose == RecoveryPurpose::Role || !native.palw_tb1_event_service(tip, epoch.assignment)?)
+        {
             return Ok(None);
         }
         if epoch.capacity_policy.is_some() {
@@ -514,7 +586,8 @@ impl Exchange {
                 if purpose == RecoveryPurpose::Role && native.palw_tb1_open_role_freeze(tip, epoch.round_ref(purpose))?.is_none() {
                     return Ok(None);
                 }
-                return Ok(native.palw_tb1_short_freeze(tip, epoch.round_ref(purpose))?
+                return Ok(native
+                    .palw_tb1_short_freeze(tip, epoch.round_ref(purpose))?
                     .map(|[certificate, block, _]| release_packets::Close { block, certificate: Some(certificate) }));
             }
         }
@@ -525,26 +598,34 @@ impl Exchange {
         let Some(block) = close else { return Ok(None) };
         if native.get_sink() != tip
             || !native.is_chain_ancestor_of(block, head.pruning_point).map_err(io::Error::other)?
-            || !native.palw_tb1_recovery_anchor(tip, block)?.1 {
+            || !native.palw_tb1_recovery_anchor(tip, block)?.1
+        {
             return Ok(None);
         }
         Ok(Some(release_packets::Close { block, certificate: None }))
     }
 
     fn relay_closes(
-        &mut self, native: &dyn ConsensusApi, tip: Hash64,
-        epoch: &kaspa_consensus_core::palw_tb1::vss_public::successor_ready::CommonVssEpoch, original: bool,
+        &mut self,
+        native: &dyn ConsensusApi,
+        tip: Hash64,
+        epoch: &kaspa_consensus_core::palw_tb1::vss_public::successor_ready::CommonVssEpoch,
+        original: bool,
     ) -> io::Result<[Option<release_packets::Close>; 3]> {
         let mut closes = [None; 3];
         for purpose in RecoveryPurpose::ORDERED {
-            if original && matches!(purpose, RecoveryPurpose::Role) { continue; }
+            if original && matches!(purpose, RecoveryPurpose::Role) {
+                continue;
+            }
             closes[purpose.ordinal() as usize] = self.publication_close(native, tip, epoch, purpose)?;
         }
         Ok(closes)
     }
 
     fn current_closes(
-        &mut self, native: &dyn ConsensusApi, tip: Hash64,
+        &mut self,
+        native: &dyn ConsensusApi,
+        tip: Hash64,
         epoch: &kaspa_consensus_core::palw_tb1::vss_public::successor_ready::CommonVssEpoch,
         selected_edges: bool,
     ) -> io::Result<[Option<release_packets::Close>; 3]> {
@@ -556,16 +637,17 @@ impl Exchange {
     }
 
     fn serve_mining_requests(&mut self, native: &dyn ConsensusApi) -> io::Result<()> {
-        let Some((assignment, seat, rounds)) = self.common_journals.next_mining_cohort(self.mining_cursor)
-            else { return Ok(()) };
+        let Some((assignment, seat, rounds)) = self.common_journals.next_mining_cohort(self.mining_cursor) else { return Ok(()) };
         self.mining_cursor = Some(assignment);
         // Check the original assignment, not the current cohort. Neither a
         // cached close nor a local release-request can change its contract.
         let tip = native.get_sink();
         let Some(original) = native.palw_tb1_prepared_mining_epoch(tip, assignment)? else { return Ok(()) };
         let selected = original.has_selected_joint();
-        if original.assignment != assignment || self.common_journals.mining_seat(&original) != Some(seat)
-            || !selected && !edge_review::legacy(native, tip, assignment)? {
+        if original.assignment != assignment
+            || self.common_journals.mining_seat(&original) != Some(seat)
+            || !selected && !edge_review::legacy(native, tip, assignment)?
+        {
             return Ok(());
         }
         let directory = self.root.join(format!("common-tb1-{assignment}"));
@@ -581,19 +663,41 @@ impl Exchange {
                         Err(e) => return Err(e),
                     },
                 };
-                if self.written_mining.contains(&(round, close)) { return Ok(None); }
-                if round != original.round_ref(purpose) || native.get_sink() != tip { return Ok(None); }
-                if selected && !native.palw_tb1_funded_mining_duty(tip, assignment, seat, close, purpose)?
-                    .is_some_and(|(epoch, joint)| epoch.has_selected_joint() && epoch.assignment == assignment
-                        && joint.matches_common(&original) && joint.matches_common(&epoch)) {
+                if self.written_mining.contains(&(round, close)) {
+                    return Ok(None);
+                }
+                if round != original.round_ref(purpose) || native.get_sink() != tip {
+                    return Ok(None);
+                }
+                if selected
+                    && !native.palw_tb1_funded_mining_duty(tip, assignment, seat, close, purpose)?.is_some_and(|(epoch, joint)| {
+                        epoch.has_selected_joint()
+                            && epoch.assignment == assignment
+                            && joint.matches_common(&original)
+                            && joint.matches_common(&epoch)
+                    })
+                {
                     return Ok(None);
                 }
                 let key = super::common_mining_signer(&self.root, &directory)?;
                 let storage = read_key(&self.root.join("common-87-keys/storage.key"))?;
                 let Some((signed_round, signed_close, packet)) = self.common_journals.release(
-                    native, &self.root, assignment, purpose, close, seat, &key, &storage, self.network, self.short_freeze_policy, self.authenticated_policy,
-                    |tip, import, statement, vote| self.freeze_exchange.reserved(tip, import, statement, vote))?
-                    else { return Ok(None) };
+                    native,
+                    &self.root,
+                    assignment,
+                    purpose,
+                    close,
+                    seat,
+                    &key,
+                    &storage,
+                    self.network,
+                    self.short_freeze_policy,
+                    self.authenticated_policy,
+                    |tip, import, statement, vote| self.freeze_exchange.reserved(tip, import, statement, vote),
+                )?
+                else {
+                    return Ok(None);
+                };
                 if (signed_round, signed_close) != (round, close) {
                     return Err(io::Error::other("original TB1 mining request differs from signed journal"));
                 }
@@ -602,7 +706,9 @@ impl Exchange {
                 Ok(Some((round, close)))
             };
             match process() {
-                Ok(Some(done)) => { self.written_mining.insert(done); }
+                Ok(Some(done)) => {
+                    self.written_mining.insert(done);
+                }
                 Ok(None) => (),
                 Err(e) => result = result.and(Err(e)),
             }
@@ -610,15 +716,22 @@ impl Exchange {
         result
     }
 
-    fn receive_original_packet(&mut self, native: &dyn ConsensusApi, view: (Hash64, u64), stream: &mut TimedStream, freeze: bool) -> io::Result<()> {
+    fn receive_original_packet(
+        &mut self,
+        native: &dyn ConsensusApi,
+        view: (Hash64, u64),
+        stream: &mut TimedStream,
+        freeze: bool,
+    ) -> io::Result<()> {
         let mut assignment = [0; 64];
         stream.read_exact(&mut assignment)?;
         let assignment = Hash64::from_bytes(assignment);
         let Some(epoch) = native.palw_tb1_prepared_mining_epoch(view.0, assignment)? else { return Ok(()) };
         let Some(seat) = self.common_journals.mining_seat(&epoch) else { return Ok(()) };
         if freeze {
-            self.freeze_exchange.receive(stream, &self.root, view, assignment, seat, &epoch.keys,
-                |p| Self::handover_view(native, view.0, view.1, epoch.plan.rounds[p.ordinal() as usize].deadline_exclusive_daa))
+            self.freeze_exchange.receive(stream, &self.root, view, assignment, seat, &epoch.keys, |p| {
+                Self::handover_view(native, view.0, view.1, epoch.plan.rounds[p.ordinal() as usize].deadline_exclusive_daa)
+            })
         } else {
             let closes = self.relay_closes(native, view.0, &epoch, true)?;
             release_packets::receive(stream, &self.root, native, view, &epoch, seat, true, &closes)
@@ -626,7 +739,11 @@ impl Exchange {
     }
 
     fn relay_original_release(
-        &mut self, native: &dyn ConsensusApi, view: (Hash64, u64), daa: u64, current: Option<Hash64>,
+        &mut self,
+        native: &dyn ConsensusApi,
+        view: (Hash64, u64),
+        daa: u64,
+        current: Option<Hash64>,
     ) -> io::Result<()> {
         // The journal walker selects one original assignment per tick.
         let Some(id) = self.mining_cursor.filter(|id| Some(*id) != current) else { return Ok(()) };
@@ -634,9 +751,12 @@ impl Exchange {
             self.original_release.remove(&id);
             return Ok(());
         };
-        let ordinary_window = epoch.plan.rounds[..2].iter().any(|round| (round.release_from_daa..round.deadline_exclusive_daa).contains(&daa));
-        if !ordinary_window && (!epoch.plan.rounds[..2].iter().any(|r| daa < r.deadline_exclusive_daa)
-            || !native.palw_tb1_event_service(view.0, id)?) {
+        let ordinary_window =
+            epoch.plan.rounds[..2].iter().any(|round| (round.release_from_daa..round.deadline_exclusive_daa).contains(&daa));
+        if !ordinary_window
+            && (!epoch.plan.rounds[..2].iter().any(|r| daa < r.deadline_exclusive_daa)
+                || !native.palw_tb1_event_service(view.0, id)?)
+        {
             self.original_release.remove(&id);
             return Ok(());
         }
@@ -649,8 +769,9 @@ impl Exchange {
             }
             _ => return Ok(()),
         };
-        let freeze = self.freeze_exchange.poll(&self.root, view, id, epoch.epoch_number, seat, &peers, &epoch.keys, true,
-            |p| Self::handover_view(native, view.0, view.1, epoch.plan.rounds[p.ordinal() as usize].deadline_exclusive_daa));
+        let freeze = self.freeze_exchange.poll(&self.root, view, id, epoch.epoch_number, seat, &peers, &epoch.keys, true, |p| {
+            Self::handover_view(native, view.0, view.1, epoch.plan.rounds[p.ordinal() as usize].deadline_exclusive_daa)
+        });
         let closes = self.relay_closes(native, view.0, &epoch, true)?;
         let shares = self.original_release.entry(id).or_default().poll(&self.root, native, view, &epoch, seat, &peers, true, &closes);
         freeze.and(shares)
@@ -685,14 +806,22 @@ impl Exchange {
     }
 
     fn prepare_handover_vote(
-        &self, native: &dyn ConsensusApi, tip: Hash64, import_epoch: u64, generation: u64,
-        epoch: &kaspa_consensus_core::palw_tb1::vss_public::successor_ready::CommonVssEpoch, seat: usize, key: &ml_dsa_87::MLDSA87KeyPair,
+        &self,
+        native: &dyn ConsensusApi,
+        tip: Hash64,
+        import_epoch: u64,
+        generation: u64,
+        epoch: &kaspa_consensus_core::palw_tb1::vss_public::successor_ready::CommonVssEpoch,
+        seat: usize,
+        key: &ml_dsa_87::MLDSA87KeyPair,
     ) -> io::Result<Option<handover_votes::Ballot>> {
         use kaspa_consensus_core::palw_tb1::common_role::handover::authorization::DOMAIN;
         let first = initial_handover_opening(&self.root, epoch.epoch_number)?;
-        let Some((statement, opening)) = native.palw_tb1_handover_ballot(
-            tip, epoch.assignment, seat, first.as_ref().map(|bytes| bytes.as_slice()),
-        )? else { return Ok(None) };
+        let Some((statement, opening)) =
+            native.palw_tb1_handover_ballot(tip, epoch.assignment, seat, first.as_ref().map(|bytes| bytes.as_slice()))?
+        else {
+            return Ok(None);
+        };
         let current = || Self::ballot_current(native, tip, import_epoch, generation, statement.deadline_exclusive_daa);
         use kaspa_consensus_core::palw_tb1::common_role::handover::authorization::VOTE_BYTES;
         use misaka_palw_remote::tb1_exposure::successor_dealer::common::release::successor_vote_intent;
@@ -706,9 +835,9 @@ impl Exchange {
             bytes.to_vec()
         } else {
             current()?;
-            let sig = timing::timed("handover_vote_sign_us", ||
-                ml_dsa_87::sign(&key.signing_key, &statement.message(), DOMAIN, [0; 32]))
-                .map_err(|_| io::Error::other("TB1 handover signing failed"))?;
+            let sig =
+                timing::timed("handover_vote_sign_us", || ml_dsa_87::sign(&key.signing_key, &statement.message(), DOMAIN, [0; 32]))
+                    .map_err(|_| io::Error::other("TB1 handover signing failed"))?;
             let mut vote = vec![seat as u8];
             vote.extend_from_slice(sig.as_slice());
             statement.verify_vote(&epoch.keys, seat, &vote)?;
@@ -731,7 +860,8 @@ impl Exchange {
         if let Some(worker) = &mut self.fast_cycle {
             PollTiming::mark(timing, "resident-cycle");
             if let Err(error) = worker.poll(native, tip, status.epoch, &self.settings)
-                && self.last_warning.is_none_or(|t|t.elapsed()>=Duration::from_secs(30)) {
+                && self.last_warning.is_none_or(|t| t.elapsed() >= Duration::from_secs(30))
+            {
                 kaspa_core::warn!("[palw-minimal-gc2] resident cycle: {error}");
                 self.last_warning = Some(Instant::now());
             }
@@ -739,7 +869,8 @@ impl Exchange {
         if let Some(worker) = &mut self.minimal_review {
             PollTiming::mark(timing, "court-confirmed-relay");
             if let Err(error) = worker.poll_credit(native, tip, status.epoch)
-                && self.last_warning.is_none_or(|t| t.elapsed() >= Duration::from_secs(30)) {
+                && self.last_warning.is_none_or(|t| t.elapsed() >= Duration::from_secs(30))
+            {
                 kaspa_core::warn!("[palw-minimal-gc2] Court-confirmed relay: {error}");
                 self.last_warning = Some(Instant::now());
             }
@@ -774,16 +905,28 @@ impl Exchange {
                     stream.read_exact(&mut header)?;
                     let handled = if &header == minimal_review::TAG || &header == minimal_review::MINER_TAG {
                         PollTiming::mark(timing, "review-ingress");
-                        Some(self.minimal_review.as_mut().ok_or_else(||io::Error::new(io::ErrorKind::WouldBlock,"minimal collector is not configured"))?
-                            .receive(native,tip,status.epoch,&header,&mut stream))
+                        Some(
+                            self.minimal_review
+                                .as_mut()
+                                .ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, "minimal collector is not configured"))?
+                                .receive(native, tip, status.epoch, &header, &mut stream),
+                        )
                     } else if &header == fast_cycle::LEASE_TAG {
                         PollTiming::mark(timing, "lease-ingress");
-                        Some(self.fast_cycle.as_mut().ok_or_else(||io::Error::new(io::ErrorKind::WouldBlock,"resident lease worker is not configured"))?
-                            .receive_lease(native,tip,status.epoch,&mut stream))
+                        Some(
+                            self.fast_cycle
+                                .as_mut()
+                                .ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, "resident lease worker is not configured"))?
+                                .receive_lease(native, tip, status.epoch, &mut stream),
+                        )
                     } else if &header == fast_cycle::TAG {
                         PollTiming::mark(timing, "cycle-ingress");
-                        Some(self.fast_cycle.as_mut().ok_or_else(||io::Error::new(io::ErrorKind::WouldBlock,"resident cycle is not configured"))?
-                            .receive(native,tip,status.epoch,&self.settings,&mut stream))
+                        Some(
+                            self.fast_cycle
+                                .as_mut()
+                                .ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, "resident cycle is not configured"))?
+                                .receive(native, tip, status.epoch, &self.settings, &mut stream),
+                        )
                     } else if self.schedule.enabled() && &header == schedule::TAG {
                         PollTiming::mark(timing, "schedule-ingress");
                         Some(self.schedule.receive(native, tip, status.epoch, &self.root, &mut stream))
@@ -829,10 +972,14 @@ impl Exchange {
         use kaspa_consensus_core::palw_tb1::common_role::RoleSource;
         let active = native.palw_tb1_role_source(tip)?;
         if !matches!(&active, Some(RoleSource::Common(epoch)) if self.current_assignment
-            .is_some_and(|start| start.matches(epoch.assignment, epoch.activated_at, status.epoch))) {
+            .is_some_and(|start| start.matches(epoch.assignment, epoch.activated_at, status.epoch)))
+        {
             self.standby();
         }
-        let current = match &active { Some(RoleSource::Common(epoch)) => Some(epoch.assignment), _ => None };
+        let current = match &active {
+            Some(RoleSource::Common(epoch)) => Some(epoch.assignment),
+            _ => None,
+        };
         let head = native.get_header(tip).map_err(io::Error::other)?;
         if let Err(e) = self.relay_original_release(native, (tip, status.epoch), head.daa_score, current) {
             if self.last_warning.is_none_or(|t| t.elapsed() >= Duration::from_secs(30)) {
@@ -859,11 +1006,13 @@ impl Exchange {
         };
         // Selected-child identity can change even when the handover block
         // and assignment are unchanged. Never carry completion bits across it.
-        let scope = edge.as_ref().map(|projection| -> io::Result<_> {
-            let paid = matches!(projection.progress().paid, Ok(Some(_)));
-            Ok((projection.round(RecoveryPurpose::Role)?,
-                paid.then(|| projection.round(RecoveryPurpose::Exec)).transpose()?))
-        }).transpose()?;
+        let scope = edge
+            .as_ref()
+            .map(|projection| -> io::Result<_> {
+                let paid = matches!(projection.progress().paid, Ok(Some(_)));
+                Ok((projection.round(RecoveryPurpose::Role)?, paid.then(|| projection.round(RecoveryPurpose::Exec)).transpose()?))
+            })
+            .transpose()?;
         if self.edge_scope != scope {
             self.standby();
             self.edge_scope = scope;
@@ -883,14 +1032,18 @@ impl Exchange {
             Settings::Pinned(_) => return Ok(()),
             Settings::Follow(directory) => match directory.route(&epoch.keys, key.verification_key.as_slice())? {
                 Some(route) => route,
-                None => { self.standby(); return Ok(()); },
+                None => {
+                    self.standby();
+                    return Ok(());
+                }
             },
         };
         if key.verification_key.as_slice() != epoch.keys[slot].as_slice() {
             return Err(io::Error::other("operational key differs from selected common duty"));
         }
         if let Some(worker) = self.duty_keys.as_ref().filter(|worker| worker.isolated_generation())
-            && !worker.matches_operational_keys(&epoch.keys[slot], &epoch.channels[slot]) {
+            && !worker.matches_operational_keys(&epoch.keys[slot], &epoch.channels[slot])
+        {
             self.standby();
             return Err(io::Error::other("selected TB1 seat differs from isolated custody keys"));
         }
@@ -901,7 +1054,9 @@ impl Exchange {
             || !self.current_assignment.is_some_and(|s| s.matches(epoch.assignment, epoch.activated_at, status.epoch));
         // A new process can reuse custody, but cannot measure the original
         // start of an already provisioned assignment with its own clock.
-        let resumed = edge.is_none() && beginning && !matches!(std::fs::symlink_metadata(common::directory(&self.root, epoch)),
+        let resumed = edge.is_none()
+            && beginning
+            && !matches!(std::fs::symlink_metadata(common::directory(&self.root, epoch)),
             Err(e) if e.kind() == io::ErrorKind::NotFound);
         let exchange = if let Some(projection) = &edge {
             PollTiming::mark(timing, "selected-edge-exchange");
@@ -912,16 +1067,26 @@ impl Exchange {
         };
         handover_votes::current(native, tip, status.epoch)?;
         if beginning && self.duty_keys.as_ref().is_some_and(|w| w.isolated_generation()) {
-            kaspa_core::info!("[palw-tb1-holder] selected common duty prepared generation={} assignment={} activation={} seat={slot} tip={tip} import={}",
-                epoch.epoch_number, epoch.assignment, epoch.activated_at, status.epoch);
+            kaspa_core::info!(
+                "[palw-tb1-holder] selected common duty prepared generation={} assignment={} activation={} seat={slot} tip={tip} import={}",
+                epoch.epoch_number,
+                epoch.assignment,
+                epoch.activated_at,
+                status.epoch
+            );
         }
         let anchor = scope.map(|rounds| route_progress::Anchor {
-            tip, import: status.epoch, assignment: epoch.assignment, activation: epoch.activated_at,
-            seat: slot, key_blocks: epoch.key_blocks, rounds,
+            tip,
+            import: status.epoch,
+            assignment: epoch.assignment,
+            activation: epoch.activated_at,
+            seat: slot,
+            key_blocks: epoch.key_blocks,
+            rounds,
         });
-        let keep_routes = anchor.zip(self.route_anchor).is_some_and(|(next, prior)| {
-            next.follows(prior, |a, b| matches!(native.is_chain_ancestor_of(a, b), Ok(true)))
-        });
+        let keep_routes = anchor
+            .zip(self.route_anchor)
+            .is_some_and(|(next, prior)| next.follows(prior, |a, b| matches!(native.is_chain_ancestor_of(a, b), Ok(true))));
         if anchor.is_some() && !keep_routes && !beginning {
             // Same round may be visible on a different selected branch.
             self.standby();
@@ -930,7 +1095,9 @@ impl Exchange {
         self.begin_assignment(epoch.assignment, epoch.activated_at, tip, status.epoch, slot, keep_routes);
         self.route_anchor = anchor;
         if resumed {
-            for history in &mut self.transfer_history { history.interrupted = true; }
+            for history in &mut self.transfer_history {
+                history.interrupted = true;
+            }
         }
         // The early socket deadline started before selected history replay.
         // Verify and retain the peer's share on this authenticated view before
@@ -943,8 +1110,9 @@ impl Exchange {
         });
         let cuts = epoch.plan.rounds.each_ref().map(|r| (r.vss_and_freeze_blue[0], r.release_from_daa));
         let current = || handover_votes::current(native, tip, status.epoch);
-        let check_round = |p: RecoveryPurpose| Self::handover_view(native, tip, status.epoch,
-            epoch.plan.rounds[p.ordinal() as usize].deadline_exclusive_daa);
+        let check_round = |p: RecoveryPurpose| {
+            Self::handover_view(native, tip, status.epoch, epoch.plan.rounds[p.ordinal() as usize].deadline_exclusive_daa)
+        };
         if epoch.uses_authenticated_policy(self.authenticated_policy)?
             && let Some(generation) = native.palw_producer_read_generation_v1()
             && self.last_ballot_tip != Some((tip, status.epoch, generation))
@@ -971,13 +1139,16 @@ impl Exchange {
                 let p = purpose.ordinal() as usize;
                 let lane = match purpose {
                     RecoveryPurpose::Role => Some(&projection.progress().role),
-                    _ => projection.progress().paid.as_ref().ok().and_then(|v|v.as_ref()).map(|pair| &pair[p]),
+                    _ => projection.progress().paid.as_ref().ok().and_then(|v| v.as_ref()).map(|pair| &pair[p]),
                 };
-                let active = lane.and_then(|v| v.publication()).map(|(i,h,_)|(i,Hash64::from_bytes(h.block)));
-                for (i, flags) in self.common_public_cuts[p].iter_mut().enumerate()
-                    .chain(std::iter::once((3,&mut self.ready_cuts[p]))) {
+                let active = lane.and_then(|v| v.publication()).map(|(i, h, _)| (i, Hash64::from_bytes(h.block)));
+                for (i, flags) in
+                    self.common_public_cuts[p].iter_mut().enumerate().chain(std::iter::once((3, &mut self.ready_cuts[p])))
+                {
                     for flag in flags {
-                        if flag.is_some_and(|id| active != Some((i,id))) { *flag = None; }
+                        if flag.is_some_and(|id| active != Some((i, id))) {
+                            *flag = None;
+                        }
                     }
                 }
             }
@@ -985,7 +1156,14 @@ impl Exchange {
             self.edge_outbox.retain(|_| keep.next().unwrap_or(false));
             for purpose in [RecoveryPurpose::Role, RecoveryPurpose::Exec, RecoveryPurpose::Panel] {
                 let p = purpose.ordinal() as usize;
-                let step = session.publish(purpose, &key, &storage, &mut self.common_public_cuts[p], &mut self.ready_cuts[p], &mut self.edge_outbox);
+                let step = session.publish(
+                    purpose,
+                    &key,
+                    &storage,
+                    &mut self.common_public_cuts[p],
+                    &mut self.ready_cuts[p],
+                    &mut self.edge_outbox,
+                );
                 outcome = outcome.and(step);
             }
             (session.deadlines(), outcome.and(edge_review::observe(native, projection, status.epoch)))
@@ -997,7 +1175,9 @@ impl Exchange {
                 // First selected observation at or after each cut. Its elapsed
                 // duration is an upper bound, even if no exchange ever finished.
                 for (p, window) in open.iter().enumerate() {
-                    if window.is_some() { continue; }
+                    if window.is_some() {
+                        continue;
+                    }
                     let Some(stats) = self.routes.observe_cut(p) else { continue };
                     let history = self.transfer_history[p];
                     let previous = history.last_tip.unwrap_or(start.tip);
@@ -1007,8 +1187,17 @@ impl Exchange {
                     let completed = self.done.iter().enumerate().filter(|(i, done)| **done && (i % 24) / 8 == p).count();
                     kaspa_core::info!(
                         "[palw-tb1-holder] VSS window observed assignment={} seat={slot} purpose={} tip={tip} blue={} daa={} import={} elapsed_ms={} exchange_cut_blue={} release_from_daa={} completed={completed} attempted={} timeouts={} missing_rows={} interrupted={interrupted}",
-                        start.assignment, RecoveryPurpose::ORDERED[p].name(), head.blue_score, head.daa_score, status.epoch,
-                        start.observed.elapsed().as_millis(), cuts[p].0, cuts[p].1, stats.attempted, stats.timeouts, stats.missing_rows,
+                        start.assignment,
+                        RecoveryPurpose::ORDERED[p].name(),
+                        head.blue_score,
+                        head.daa_score,
+                        status.epoch,
+                        start.observed.elapsed().as_millis(),
+                        cuts[p].0,
+                        cuts[p].1,
+                        stats.attempted,
+                        stats.timeouts,
+                        stats.missing_rows,
                     );
                 }
             }
@@ -1027,8 +1216,19 @@ impl Exchange {
             && let Some((freeze, _)) = native.palw_tb1_open_role_freeze(tip, round)?
             && self.released[index] != Some(freeze.block)
             && let Some((round, close, packet)) = self.common_journals.release(
-                native, &self.root, epoch.assignment, purpose, freeze.block, slot, &key, &storage, self.network, self.short_freeze_policy, self.authenticated_policy,
-            |tip, import, statement, vote| self.freeze_exchange.reserved(tip, import, statement, vote))?
+                native,
+                &self.root,
+                epoch.assignment,
+                purpose,
+                freeze.block,
+                slot,
+                &key,
+                &storage,
+                self.network,
+                self.short_freeze_policy,
+                self.authenticated_policy,
+                |tip, import, statement, vote| self.freeze_exchange.reserved(tip, import, statement, vote),
+            )?
         {
             let name = release_packets::name(round, close, slot);
             retain_once(&directory, &name, &packet)?;
@@ -1036,18 +1236,29 @@ impl Exchange {
         }
         PollTiming::route_windows(timing, head.blue_score, head.daa_score, open);
         PollTiming::mark(timing, "common-freeze-vote-release-relay");
-        let freeze = self.freeze_exchange.poll(&self.root, (tip,status.epoch), epoch.assignment, epoch.epoch_number, slot, &peers, &epoch.keys, false, check_round);
+        let freeze = self.freeze_exchange.poll(
+            &self.root,
+            (tip, status.epoch),
+            epoch.assignment,
+            epoch.epoch_number,
+            slot,
+            &peers,
+            &epoch.keys,
+            false,
+            check_round,
+        );
         let mut result = result.and(freeze);
         if let Some(ballot) = &self.ballot
             && let Some((parent, import, generation)) = self.last_ballot_tip
             && (parent, import) == (tip, status.epoch)
         {
             let check_vote = || Self::ballot_current(native, tip, status.epoch, generation, ballot.statement.deadline_exclusive_daa);
-            result = result.and(timing::timed("handover_vote_exchange_us", ||
-                self.vote_exchange.poll(ballot, slot, &peers, &epoch.keys, check_vote)));
+            result = result.and(timing::timed("handover_vote_exchange_us", || {
+                self.vote_exchange.poll(ballot, slot, &peers, &epoch.keys, check_vote)
+            }));
         }
         let closes = self.current_closes(native, tip, epoch, exchange.is_some())?;
-        result = result.and(self.release_exchange.poll(&self.root, native, (tip,status.epoch), epoch, slot, &peers, false, &closes));
+        result = result.and(self.release_exchange.poll(&self.root, native, (tip, status.epoch), epoch, slot, &peers, false, &closes));
         if let Some(received) = early_release {
             // The early peer already used this poll's sole exchange slot.
             return result.and(received);
@@ -1063,26 +1274,34 @@ impl Exchange {
                 return Ok(false);
             }
             match ingress::accept(&self.listener) {
-                Ok((s, _)) => { socket = Some(s); Ok(true) }
+                Ok((s, _)) => {
+                    socket = Some(s);
+                    Ok(true)
+                }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(false),
                 Err(e) => Err(e),
             }
         };
         let next = if incoming.is_none() {
-            self.routes.select(Instant::now(), slot, &self.done, open, |p, dealer| {
-                match &exchange {
+            self.routes.select(
+                Instant::now(),
+                slot,
+                &self.done,
+                open,
+                |p, dealer| match &exchange {
                     Some(session) => session.cross_available(p, dealer, &storage),
                     None => common::cross_row_available(&self.root, epoch, RecoveryPurpose::ORDERED[p], dealer, slot, &storage),
-                }
-            }, || accept(None))?
+                },
+                || accept(None),
+            )?
         } else {
             None
         };
         accept(next)?;
         let timeout = dealer_routes::SOCKET_TIMEOUT;
-        let (mut inbound, header, index) = if let Some((stream,h)) = incoming {
+        let (mut inbound, header, index) = if let Some((stream, h)) = incoming {
             PollTiming::mark(timing, "common-ingress-pending");
-            (Some(stream),h,None)
+            (Some(stream), h, None)
         } else if let Some(socket) = socket {
             PollTiming::mark(timing, "common-ingress-late");
             let mut stream = TimedStream::new(socket, timeout)?;
@@ -1099,16 +1318,25 @@ impl Exchange {
         };
         if let Some(stream) = inbound.as_mut() {
             if (&header == minimal_review::TAG || &header == minimal_review::MINER_TAG) {
-                return self.minimal_review.as_mut().ok_or_else(||io::Error::new(io::ErrorKind::WouldBlock,"minimal collector is not configured"))?
-                    .receive(native,tip,status.epoch,&header,stream);
+                return self
+                    .minimal_review
+                    .as_mut()
+                    .ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, "minimal collector is not configured"))?
+                    .receive(native, tip, status.epoch, &header, stream);
             }
             if &header == fast_cycle::LEASE_TAG {
-                return self.fast_cycle.as_mut().ok_or_else(||io::Error::new(io::ErrorKind::WouldBlock,"resident lease worker is not configured"))?
-                    .receive_lease(native,tip,status.epoch,stream);
+                return self
+                    .fast_cycle
+                    .as_mut()
+                    .ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, "resident lease worker is not configured"))?
+                    .receive_lease(native, tip, status.epoch, stream);
             }
             if &header == fast_cycle::TAG {
-                return self.fast_cycle.as_mut().ok_or_else(||io::Error::new(io::ErrorKind::WouldBlock,"resident cycle is not configured"))?
-                    .receive(native,tip,status.epoch,&self.settings,stream);
+                return self
+                    .fast_cycle
+                    .as_mut()
+                    .ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, "resident cycle is not configured"))?
+                    .receive(native, tip, status.epoch, &self.settings, stream);
             }
             if self.schedule.enabled() && &header == schedule::TAG {
                 return result.and(self.schedule.receive(native, tip, status.epoch, &self.root, stream));
@@ -1117,23 +1345,48 @@ impl Exchange {
                 return result.and(self.gc2.receive(native, (tip, status.epoch), &self.root, &self.settings, &header, stream));
             }
             if &header == release_packets::ORIGINAL_TAG || &header == freeze_votes::ORIGINAL_TAG {
-                return result.and(self.receive_original_packet(native, (tip, status.epoch), stream, &header == freeze_votes::ORIGINAL_TAG));
+                return result.and(self.receive_original_packet(
+                    native,
+                    (tip, status.epoch),
+                    stream,
+                    &header == freeze_votes::ORIGINAL_TAG,
+                ));
             }
             if &header == release_packets::TAG {
-                return result.and(release_packets::receive(stream,&self.root,native,(tip,status.epoch),epoch,slot,false,&closes));
+                return result.and(release_packets::receive(
+                    stream,
+                    &self.root,
+                    native,
+                    (tip, status.epoch),
+                    epoch,
+                    slot,
+                    false,
+                    &closes,
+                ));
             }
             if &header == freeze_votes::TAG {
-                return result.and(self.freeze_exchange.receive(stream, &self.root, (tip,status.epoch), epoch.assignment, slot,
-                    &epoch.keys, check_round));
+                return result.and(self.freeze_exchange.receive(
+                    stream,
+                    &self.root,
+                    (tip, status.epoch),
+                    epoch.assignment,
+                    slot,
+                    &epoch.keys,
+                    check_round,
+                ));
             }
             if &header == handover_votes::TAG {
                 let Some((parent, import, generation)) = self.last_ballot_tip else {
                     return Err(io::ErrorKind::WouldBlock.into());
                 };
-                let ballot = self.ballot.as_ref().filter(|_| (tip, status.epoch) == (parent, import))
+                let ballot = self
+                    .ballot
+                    .as_ref()
+                    .filter(|_| (tip, status.epoch) == (parent, import))
                     .ok_or_else(|| io::Error::other("no current predecessor ballot"))?;
-                return result.and(self.vote_exchange.handle_body(stream, ballot, slot, &epoch.keys, ||
-                    Self::ballot_current(native, tip, status.epoch, generation, ballot.statement.deadline_exclusive_daa)));
+                return result.and(self.vote_exchange.handle_body(stream, ballot, slot, &epoch.keys, || {
+                    Self::ballot_current(native, tip, status.epoch, generation, ballot.statement.deadline_exclusive_daa)
+                }));
             }
         }
         let [p, sender, r, phase] = header.map(usize::from);
@@ -1152,7 +1405,9 @@ impl Exchange {
         let purpose = RecoveryPurpose::ORDERED[p];
         PollTiming::mark(timing, "vss-channel-opening");
         let keys = [self.common_channel(native, epoch, purpose, sender)?, self.common_channel(native, epoch, purpose, r)?];
-        let local = ml_dsa_87::generate_key_pair(read_key(&self.root.join(format!("common-87-keys/common-channel-{}-87.seed", purpose.name())))?);
+        let local = ml_dsa_87::generate_key_pair(read_key(
+            &self.root.join(format!("common-87-keys/common-channel-{}-87.seed", purpose.name())),
+        )?);
         // Finish the cold block reads and durable channel openings before
         // starting the peer's handshake timeout. A connect can change the view.
         let Some(mut stream) = dealer_routes::current_stream(inbound, current, || {
@@ -1163,15 +1418,21 @@ impl Exchange {
             let mut stream = TimedStream::new(socket, timeout)?;
             self.routes.socket_result(index, stream.write_all(&header))?;
             Ok(stream)
-        })? else { return result };
-        PollTiming::mark(timing, match (index.is_some(), purpose) {
-            (true, RecoveryPurpose::Exec) => "vss-exec-outbound",
-            (true, RecoveryPurpose::Panel) => "vss-panel-outbound",
-            (true, RecoveryPurpose::Role) => "vss-role-outbound",
-            (false, RecoveryPurpose::Exec) => "vss-exec-inbound",
-            (false, RecoveryPurpose::Panel) => "vss-panel-inbound",
-            (false, RecoveryPurpose::Role) => "vss-role-inbound",
-        });
+        })?
+        else {
+            return result;
+        };
+        PollTiming::mark(
+            timing,
+            match (index.is_some(), purpose) {
+                (true, RecoveryPurpose::Exec) => "vss-exec-outbound",
+                (true, RecoveryPurpose::Panel) => "vss-panel-outbound",
+                (true, RecoveryPurpose::Role) => "vss-role-outbound",
+                (false, RecoveryPurpose::Exec) => "vss-exec-inbound",
+                (false, RecoveryPurpose::Panel) => "vss-panel-inbound",
+                (false, RecoveryPurpose::Role) => "vss-role-inbound",
+            },
+        );
         // A descendant may arrive while the peer is sending. Revalidate
         // the original assignment and both exclusive cuts on that branch.
         // A stale or closed observation cannot acknowledge a new receipt.
@@ -1179,7 +1440,9 @@ impl Exchange {
             let now = native.get_sink();
             if now != tip {
                 let header = native.get_header(now).map_err(io::Error::other)?;
-                if header.hash != now || header.blue_score >= cuts[p].0 || header.daa_score >= cuts[p].1
+                if header.hash != now
+                    || header.blue_score >= cuts[p].0
+                    || header.daa_score >= cuts[p].1
                     || !native.is_chain_ancestor_of(tip, now).map_err(io::Error::other)?
                     || !matches!(native.palw_tb1_role_source(now)?, Some(RoleSource::Common(ref next))
                         if next.assignment == epoch.assignment && next.activated_at == epoch.activated_at)
@@ -1190,27 +1453,52 @@ impl Exchange {
             handover_votes::current(native, now, status.epoch)
         };
         if let Some(session) = &exchange {
-            session.transfer(p, phase.checked_sub(1), sender, r, keys, &local, &storage, &mut self.routes.socket(index, &mut stream))?;
+            session.transfer(
+                p,
+                phase.checked_sub(1),
+                sender,
+                r,
+                keys,
+                &local,
+                &storage,
+                &mut self.routes.socket(index, &mut stream),
+            )?;
         } else {
             misaka_palw_remote::tb1_exposure::successor_dealer::common::transfer(
-                &self.root, epoch, purpose, phase.checked_sub(1), sender, r, slot, keys, &local, &storage, &mut self.routes.socket(index, &mut stream), live_route,
+                &self.root,
+                epoch,
+                purpose,
+                phase.checked_sub(1),
+                sender,
+                r,
+                slot,
+                keys,
+                &local,
+                &storage,
+                &mut self.routes.socket(index, &mut stream),
+                live_route,
             )?;
         }
         // Both endpoints observe the same directed transfer. Incoming peers
         // occupy lower peer indexes, which the outgoing scheduler never scans.
         let route = local_route_index(slot, p, sender, r, phase);
         debug_assert!(index.is_none_or(|outgoing| outgoing == route));
-        if !std::mem::replace(&mut self.done[route], true) && let Some(start) = self.current_assignment {
-            self.transfer_history[p].record(start, tip, status.epoch, |from, to| {
-                matches!(native.is_chain_ancestor_of(from, to), Ok(true))
-            });
+        if !std::mem::replace(&mut self.done[route], true)
+            && let Some(start) = self.current_assignment
+        {
+            self.transfer_history[p]
+                .record(start, tip, status.epoch, |from, to| matches!(native.is_chain_ancestor_of(from, to), Ok(true)));
             let completed = self.done.iter().enumerate().filter(|(i, done)| **done && (i % 24) / 8 == p).count();
             // Three peers, two directions, one dealer exchange and four cross-checks.
             if completed == 30 {
                 let elapsed_ms = start.observed.elapsed().as_millis();
                 let completion_tip = native.get_sink();
                 let Ok(completion) = native.get_header(completion_tip) else {
-                    kaspa_core::warn!("[palw-tb1-holder] VSS completion header unavailable assignment={} seat={slot} purpose={} completion_tip={completion_tip}", start.assignment, purpose.name());
+                    kaspa_core::warn!(
+                        "[palw-tb1-holder] VSS completion header unavailable assignment={} seat={slot} purpose={} completion_tip={completion_tip}",
+                        start.assignment,
+                        purpose.name()
+                    );
                     return result;
                 };
                 let schedule = &epoch.plan.rounds[p];
@@ -1218,8 +1506,8 @@ impl Exchange {
                     && matches!(native.is_chain_ancestor_of(tip, completion_tip), Ok(true));
                 // Sample validity is local telemetry. A late observation never
                 // rolls back an acknowledged and persisted private transfer.
-                let same_view = start.import_epoch == status.epoch
-                    && handover_votes::current(native, completion_tip, status.epoch).is_ok();
+                let same_view =
+                    start.import_epoch == status.epoch && handover_votes::current(native, completion_tip, status.epoch).is_ok();
                 let within_window = if exchange.is_some() {
                     completion_tip == tip && open[p].is_some()
                 } else {
@@ -1229,17 +1517,30 @@ impl Exchange {
                 let sample_usable = transfers_contiguous && same_view && on_branch && within_window;
                 kaspa_core::info!(
                     "[palw-tb1-holder] VSS exchange complete assignment={} seat={slot} purpose={} exchange_tip={tip} exchange_blue={} exchange_daa={} elapsed_ms={elapsed_ms} start_tip={} start_import_epoch={} exchange_import_epoch={} completion_tip={completion_tip} completion_blue={} completion_daa={} exchange_cut_blue={} release_from_daa={} sample_usable={sample_usable} transfers_contiguous={transfers_contiguous}",
-                    start.assignment, purpose.name(), head.blue_score, head.daa_score, start.tip, start.import_epoch, status.epoch,
-                    completion.blue_score, completion.daa_score, schedule.vss_and_freeze_blue[0], schedule.release_from_daa
+                    start.assignment,
+                    purpose.name(),
+                    head.blue_score,
+                    head.daa_score,
+                    start.tip,
+                    start.import_epoch,
+                    status.epoch,
+                    completion.blue_score,
+                    completion.daa_score,
+                    schedule.vss_and_freeze_blue[0],
+                    schedule.release_from_daa
                 );
             }
         }
         result
     }
 
-    fn common_channel(&self, native: &dyn ConsensusApi,
+    fn common_channel(
+        &self,
+        native: &dyn ConsensusApi,
         epoch: &kaspa_consensus_core::palw_tb1::vss_public::successor_ready::CommonVssEpoch,
-        purpose: RecoveryPurpose, seat: usize) -> io::Result<ml_dsa_87::MLDSA87VerificationKey> {
+        purpose: RecoveryPurpose,
+        seat: usize,
+    ) -> io::Result<ml_dsa_87::MLDSA87VerificationKey> {
         use kaspa_consensus_core::{palw_tb1::common_keys::channel_commitment, subnets::SUBNETWORK_ID_PALW_LIFECYCLE};
         let commitment = epoch.channels[seat][purpose.ordinal() as usize];
         let cache = format!("channel-{commitment}.pub");
@@ -1259,14 +1560,18 @@ impl Exchange {
         // Existing pinned directories can supply an opening even after pruning.
         if matches!(&self.settings, Settings::Pinned(_))
             && let Some(key) = read(&format!("common-channel-{seat}-{}-87.pub", purpose.name()))?
-            && channel_commitment(&key) == commitment {
+            && channel_commitment(&key) == commitment
+        {
             return Ok(ml_dsa_87::MLDSA87VerificationKey::new(key));
         }
         let block = native.get_block(epoch.key_blocks[seat]).map_err(io::Error::other)?;
         if block.hash() != epoch.key_blocks[seat] {
             return Err(io::Error::other("missing selected TB1 key block"));
         }
-        let key = block.transactions.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE)
+        let key = block
+            .transactions
+            .iter()
+            .filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE)
             .find_map(|tx| epoch.open_selected_channel(self.enrollment.as_deref(), block.hash(), &tx.payload, seat, purpose))
             .ok_or_else(|| io::Error::other("selected TB1 channel opening unavailable"))?;
         retain_once(&self.root, &cache, &key)?;
@@ -1274,27 +1579,51 @@ impl Exchange {
     }
 
     fn prepare_common_public_phases(
-        &mut self, native: &dyn ConsensusApi, tip: Hash64, import_epoch: u64, head: &kaspa_consensus_core::header::Header,
-        epoch: &kaspa_consensus_core::palw_tb1::vss_public::successor_ready::CommonVssEpoch, slot: usize,
-        key: &ml_dsa_87::MLDSA87KeyPair, storage: &[u8;32],
+        &mut self,
+        native: &dyn ConsensusApi,
+        tip: Hash64,
+        import_epoch: u64,
+        head: &kaspa_consensus_core::header::Header,
+        epoch: &kaspa_consensus_core::palw_tb1::vss_public::successor_ready::CommonVssEpoch,
+        slot: usize,
+        key: &ml_dsa_87::MLDSA87KeyPair,
+        storage: &[u8; 32],
     ) -> io::Result<()> {
         use misaka_palw_remote::tb1_exposure::successor_dealer::common;
         let current = || handover_votes::current(native, tip, import_epoch);
         let mut error = None;
-        for (i,purpose) in RecoveryPurpose::ORDERED.into_iter().enumerate() {
+        for (i, purpose) in RecoveryPurpose::ORDERED.into_iter().enumerate() {
             let scores = epoch.plan.rounds[i].vss_and_freeze_blue;
             if let Some(phase) = scores[..4].windows(2).position(|w| (w[0]..w[1]).contains(&head.blue_score)) {
                 for dealer in 0..4 {
                     let prior = &mut self.common_public_cuts[i][phase][dealer];
-                    if prior.is_some_and(|point| native.is_chain_ancestor_of(point, tip).unwrap_or(false)) { continue; }
-                    match common::correction::prepare_packets_checked(native,tip,head.blue_score,&self.root,epoch,purpose,dealer,slot,key,storage,current) {
+                    if prior.is_some_and(|point| native.is_chain_ancestor_of(point, tip).unwrap_or(false)) {
+                        continue;
+                    }
+                    match common::correction::prepare_packets_checked(
+                        native,
+                        tip,
+                        head.blue_score,
+                        &self.root,
+                        epoch,
+                        purpose,
+                        dealer,
+                        slot,
+                        key,
+                        storage,
+                        current,
+                    ) {
                         Ok(()) => *prior = Some(tip),
-                        Err(e) => { error.get_or_insert(e); }
+                        Err(e) => {
+                            error.get_or_insert(e);
+                        }
                     }
                 }
                 continue;
             }
-            if !(scores[3]..scores[4]).contains(&head.blue_score) { continue; }
+            if !(scores[3]..scores[4]).contains(&head.blue_score) {
+                continue;
+            }
             let root = &self.root;
             let cuts = &mut self.ready_cuts[i];
             for first in [0, 2] {
@@ -1305,7 +1634,9 @@ impl Exchange {
                         None => true,
                     };
                 }
-                if !pending.contains(&true) { continue; }
+                if !pending.contains(&true) {
+                    continue;
+                }
                 current()?;
                 let pair = ready_pairs::prepare(pending, |offset| {
                     common::prepare_ready(native, tip, root, epoch, purpose, first + offset, slot, storage)
@@ -1315,18 +1646,21 @@ impl Exchange {
                     match result {
                         Ok(Some(ready)) => match ready.publish(key, current) {
                             Ok(()) => cuts[dealer] = Some(tip),
-                            Err(e) => { error.get_or_insert(e); }
+                            Err(e) => {
+                                error.get_or_insert(e);
+                            }
                         },
                         Ok(None) => (),
-                        Err(e) => { error.get_or_insert(e); }
+                        Err(e) => {
+                            error.get_or_insert(e);
+                        }
                     }
                     Ok(())
                 })?;
             }
         }
-        error.map_or(Ok(()),Err)
+        error.map_or(Ok(()), Err)
     }
-
 }
 
 pub(super) use misaka_palw_remote::tb1_exposure::successor_dealer::common::retain_once;
@@ -1351,17 +1685,33 @@ mod common_peer_tests {
     #[test]
     fn isolated_relay_rechecks_the_candidate_even_on_the_same_selected_parent() {
         use std::sync::atomic::{AtomicU64, Ordering};
-        struct Ledger { candidate: u64, moved: bool, generation: AtomicU64 }
+        struct Ledger {
+            candidate: u64,
+            moved: bool,
+            generation: AtomicU64,
+        }
         impl ConsensusApi for Ledger {
-            fn get_sink(&self) -> Hash64 { Hash64::from_u64_word(11) }
-            fn pruning_import_status(&self) -> Result<(kaspa_consensus_core::pruning::PruningImportSessionStateV1, bool),
-                    kaspa_consensus_core::errors::pruning::PruningImportError> {
+            fn get_sink(&self) -> Hash64 {
+                Hash64::from_u64_word(11)
+            }
+            fn pruning_import_status(
+                &self,
+            ) -> Result<
+                (kaspa_consensus_core::pruning::PruningImportSessionStateV1, bool),
+                kaspa_consensus_core::errors::pruning::PruningImportError,
+            > {
                 Ok((Default::default(), true))
             }
-            fn get_virtual_daa_score(&self) -> u64 { 315 }
-            fn palw_producer_read_generation_v1(&self) -> Option<u64> { Some(self.generation.load(Ordering::SeqCst)) }
+            fn get_virtual_daa_score(&self) -> u64 {
+                315
+            }
+            fn palw_producer_read_generation_v1(&self) -> Option<u64> {
+                Some(self.generation.load(Ordering::SeqCst))
+            }
             fn palw_tb1_candidate_clock(&self, _tip: Hash64) -> io::Result<(u64, u64)> {
-                if self.moved { self.generation.fetch_add(1, Ordering::SeqCst); }
+                if self.moved {
+                    self.generation.fetch_add(1, Ordering::SeqCst);
+                }
                 Ok((600, self.candidate))
             }
         }
@@ -1371,7 +1721,11 @@ mod common_peer_tests {
             let check = || Exchange::handover_view(&ledger, ledger.get_sink(), import, 316);
             let mut wire = Vec::new();
             assert_eq!(write_checked_frame(&mut wire, [b"SRP1".as_slice(), b"body"], check).is_ok(), open);
-            if open { assert_eq!(wire.as_slice(), b"SRP1body"); } else { assert!(wire.is_empty()); }
+            if open {
+                assert_eq!(wire.as_slice(), b"SRP1body");
+            } else {
+                assert!(wire.is_empty());
+            }
         }
         // A different candidate above the same parent invalidates the cached
         // review, even when its DAA and import epoch are unchanged.
@@ -1397,8 +1751,8 @@ mod common_peer_tests {
             directory.check_standby(local).unwrap();
             for generation in 0..=6 {
                 let seats: [usize; 4] = std::array::from_fn(|seat| (generation + seat) % keys.len());
-                let expected = seats.iter().position(|&candidate| candidate == i)
-                    .map(|seat| (seat, seats.map(|index| addresses[index])));
+                let expected =
+                    seats.iter().position(|&candidate| candidate == i).map(|seat| (seat, seats.map(|index| addresses[index])));
                 assert_eq!(directory.route(&seats.map(|index| keys[index]), key).unwrap(), expected);
             }
             assert!(directory.route(&[*key; 4], key).is_err());
@@ -1461,7 +1815,13 @@ mod route_tests {
     #[test]
     fn returning_to_the_original_branch_or_import_does_not_repair_a_sample() {
         let id = super::Hash64::from_u64_word;
-        let start = super::AssignmentStart { activation: id(3), assignment: id(1), tip: id(2), import_epoch: 4, observed: super::Instant::now() };
+        let start = super::AssignmentStart {
+            activation: id(3),
+            assignment: id(1),
+            tip: id(2),
+            import_epoch: 4,
+            observed: super::Instant::now(),
+        };
         for (epoch, same_branch) in [(4, false), (5, true), (4, true)] {
             let mut history = super::TransferHistory::default();
             history.record(start, id(3), 4, |from, to| (from, to) == (id(2), id(3)));

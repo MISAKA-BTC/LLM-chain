@@ -36,14 +36,9 @@ impl StagingArchive {
         }
         let selected = claim.join(manifest.original_block.to_string());
         let staging = claim.join(format!(".staging-{}", manifest.original_block));
-        super::super::payload_retirement::require_available(&selected,manifest.claim)?;
-        super::super::payload_retirement::require_available(&staging,manifest.claim)?;
-        let store = Self {
-            manifest,
-            selected,
-            staging,
-            _lease: lease,
-        };
+        super::super::payload_retirement::require_available(&selected, manifest.claim)?;
+        super::super::payload_retirement::require_available(&staging, manifest.claim)?;
+        let store = Self { manifest, selected, staging, _lease: lease };
         if store.selected.is_dir() {
             store.check_manifest(&store.selected)?;
         } else {
@@ -70,12 +65,8 @@ impl StagingArchive {
         }
         let mut bytes = Vec::new();
         file.take(4097).read_to_end(&mut bytes)?;
-        if bytes.len() > 4096
-            || serde_json::from_slice::<ProviderArchiveV1>(&bytes)? != self.manifest
-        {
-            return Err(invalid(
-                "different archive already reserved for selected Original",
-            ));
+        if bytes.len() > 4096 || serde_json::from_slice::<ProviderArchiveV1>(&bytes)? != self.manifest {
+            return Err(invalid("different archive already reserved for selected Original"));
         }
         Ok(())
     }
@@ -86,16 +77,8 @@ impl StagingArchive {
         let tiles = self.manifest.tiles.as_ref().map_or(0, |file| file.bytes);
         Ok(ArchiveReceipt {
             session,
-            journal_offset: if complete {
-                journal
-            } else {
-                self.offset(ArchivePart::Journal, journal)?
-            },
-            tiles_offset: if complete {
-                tiles
-            } else {
-                self.offset(ArchivePart::Tiles, tiles)?
-            },
+            journal_offset: if complete { journal } else { self.offset(ArchivePart::Journal, journal)? },
+            tiles_offset: if complete { tiles } else { self.offset(ArchivePart::Tiles, tiles)? },
             complete,
         })
     }
@@ -119,8 +102,7 @@ impl StagingArchive {
         }
         // A disconnect may leave a partial write. Reusing it is safe only if
         // it exactly matches the signed chunk now being retried.
-        let recorded =
-            usize::try_from(meta.len().min(end) - chunk.offset).map_err(io::Error::other)?;
+        let recorded = usize::try_from(meta.len().min(end) - chunk.offset).map_err(io::Error::other)?;
         file.seek(SeekFrom::Start(chunk.offset))?;
         let mut prior = vec![0; recorded];
         file.read_exact(&mut prior)?;
@@ -134,14 +116,9 @@ impl StagingArchive {
 
     /// Check before atomic promotion using fresh selected authority supplied by
     /// the receiver. Only this method makes the directory visible to PANEL.
-    pub fn finish(
-        &self,
-        chain: Hash64,
-        work: &HistoryWork,
-        still_selected: impl FnOnce() -> io::Result<()>,
-    ) -> io::Result<()> {
-        super::super::payload_retirement::require_available(&self.selected,self.manifest.claim)?;
-        super::super::payload_retirement::require_available(&self.staging,self.manifest.claim)?;
+    pub fn finish(&self, chain: Hash64, work: &HistoryWork, still_selected: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+        super::super::payload_retirement::require_available(&self.selected, self.manifest.claim)?;
+        super::super::payload_retirement::require_available(&self.staging, self.manifest.claim)?;
         if self.selected.is_dir() {
             return still_selected();
         }
@@ -156,8 +133,7 @@ impl StagingArchive {
             ArchivePart::Journal => "jsonl",
             ArchivePart::Tiles => "tiles",
         };
-        self.staging
-            .join(format!("original-{}.{extension}", self.manifest.claim))
+        self.staging.join(format!("original-{}.{extension}", self.manifest.claim))
     }
 
     fn offset(&self, part: ArchivePart, maximum: u64) -> io::Result<u64> {
@@ -191,10 +167,7 @@ mod tests {
             slot: 3,
             claim: Hash64::from_u64_word(4),
             original_block: Hash64::from_u64_word(5),
-            journal: ArchiveFile {
-                bytes: 8,
-                digest: Hash64::from_u64_word(6),
-            },
+            journal: ArchiveFile { bytes: 8, digest: Hash64::from_u64_word(6) },
             tiles: None,
         };
         let store = StagingArchive {
@@ -207,12 +180,7 @@ mod tests {
         std::fs::write(store.path(part), b"abc").unwrap();
         let session = ArchiveSession::new(Hash64::from_u64_word(7), &manifest, [8; 32]).unwrap();
         assert_eq!(store.receipt(session.clone()).unwrap().journal_offset, 0);
-        let chunk = |bytes: &[u8]| ArchiveChunk {
-            session: session.clone(),
-            part,
-            offset: 0,
-            bytes: bytes.to_vec(),
-        };
+        let chunk = |bytes: &[u8]| ArchiveChunk { session: session.clone(), part, offset: 0, bytes: bytes.to_vec() };
         assert!(store.accept(&session, chunk(b"baddefgh")).is_err());
         assert_eq!(std::fs::read(store.path(part)).unwrap(), b"abc");
         store.accept(&session, chunk(b"abcdefgh")).unwrap();

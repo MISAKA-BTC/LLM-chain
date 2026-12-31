@@ -1,6 +1,9 @@
 //! The legacy Borsh tuple is immutable. Bind this opt-in, fixed-size
 //! preimage separately under a new calendar domain before any VSS traffic.
-use super::{Hash64, digest, edge_contract::plan::{BYTES, Plan}};
+use super::{
+    Hash64, digest,
+    edge_contract::plan::{BYTES, Plan},
+};
 use std::io;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -42,7 +45,9 @@ impl TryFrom<String> for FollowPlan {
         faster_hex::hex_decode(text.as_bytes(), &mut bytes).map_err(|_| BAD)?;
         let plan = Plan::decode(&bytes).map_err(|_| BAD)?;
         let canonical = Self::new(plan).map_err(|_| BAD)?;
-        if bytes != canonical.0 { return Err(BAD); }
+        if bytes != canonical.0 {
+            return Err(BAD);
+        }
         Ok(canonical)
     }
 }
@@ -54,9 +59,10 @@ mod tests {
 
     #[test]
     fn canonical_plan_commits_the_entire_window_and_profile() {
-        let mut plan = Plan { max_phase: 7, windows: [269, 285, 288].map(|earliest| Window {
-            earliest, latest: earliest + 3, width: 2, load: [1; 9],
-        }) };
+        let mut plan = Plan {
+            max_phase: 7,
+            windows: [269, 285, 288].map(|earliest| Window { earliest, latest: earliest + 3, width: 2, load: [1; 9] }),
+        };
         let wire = FollowPlan::new(plan).unwrap();
         let text = String::from(wire);
         assert_eq!(wire.terms().unwrap(), plan);
@@ -77,12 +83,8 @@ mod tests {
     #[test]
     fn isolated_descriptor_matches_python_generation_id() {
         // Mirror test_unsigned_edge_descriptor_reopen in the isolated preparation tool.
-        let windows = [269, 285, 288].map(|earliest| Window {
-            earliest,
-            latest: earliest + 3,
-            width: 2,
-            load: [1, 0, 0, 0, 0, 0, 0, 0, 0],
-        });
+        let windows =
+            [269, 285, 288].map(|earliest| Window { earliest, latest: earliest + 3, width: 2, load: [1, 0, 0, 0, 0, 0, 0, 0, 0] });
         let plan = FollowPlan::new(Plan { max_phase: 7, windows }).unwrap();
         let rules: super::super::Rules = serde_json::from_value(serde_json::json!({
             "genesis": "01".repeat(64),
@@ -96,10 +98,14 @@ mod tests {
             "restart": {"from_offset":8,"normal_until_offset":4,"until_offset":10},
             "edge_commitments": ["01".repeat(64), "02".repeat(64), "03".repeat(64)],
             "follow_plan": plan,
-        })).unwrap();
-        assert_eq!(faster_hex::hex_string(rules.id().as_byte_slice()), concat!(
-            "5388ed158dfde26e52a6db29d68dc2c18c6348244493002dbca0821542958f86",
-            "994768cdff90ff4c8c838567fb369bc295b423a0f311abce8a96f42dd113f944",
-        ));
+        }))
+        .unwrap();
+        assert_eq!(
+            faster_hex::hex_string(rules.id().as_byte_slice()),
+            concat!(
+                "5388ed158dfde26e52a6db29d68dc2c18c6348244493002dbca0821542958f86",
+                "994768cdff90ff4c8c838567fb369bc295b423a0f311abce8a96f42dd113f944",
+            )
+        );
     }
 }

@@ -2,18 +2,18 @@
 //! path. It never grants consensus eligibility or makes locked money spendable.
 #[path = "change.rs"]
 mod change;
-#[path = "income.rs"]
-mod income;
 mod continuation;
 mod group;
+#[path = "income.rs"]
+mod income;
 #[path = "reservation_limits.rs"]
 mod reservation_limits;
 use super::{bounded_packet, invalid};
-use misaka_palw_remote::tb1_exposure::resident_authority::g14_transition;
 use borsh::{BorshDeserialize, BorshSerialize};
 use kaspa_consensus_core::{Hash64, config::Config, tx::TransactionOutpoint};
 use kaspa_hashes::Hash;
 use libcrux_ml_dsa::ml_dsa_87;
+use misaka_palw_remote::tb1_exposure::resident_authority::g14_transition;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashSet},
@@ -27,7 +27,7 @@ const MAX_POLICY_BYTES: usize = 1 << 20;
 const MAX_RESERVATION_BYTES: usize = 16 << 10;
 
 pub(in crate::palw_tb1_holder) use misaka_palw_remote::tb1_exposure::resident_authority::legacy::{
-    AutonomousOperationPolicyV1, ServiceIncomeAuthorityV1, ConfirmedChangeAuthorityV1,
+    AutonomousOperationPolicyV1, ConfirmedChangeAuthorityV1, ServiceIncomeAuthorityV1,
     SignedAutonomousOperationPolicyV1 as SignedPolicy,
 };
 
@@ -113,17 +113,24 @@ impl<'a> PacketCost<'a> {
     }
 
     fn affordable(
-        self, config: &Config, point: TransactionOutpoint, entry: &kaspa_consensus_core::tx::UtxoEntry,
+        self,
+        config: &Config,
+        point: TransactionOutpoint,
+        entry: &kaspa_consensus_core::tx::UtxoEntry,
         input_room: u64,
     ) -> io::Result<bool> {
         if entry.amount > input_room {
             return Ok(false);
         }
-        let Some(quote) = kaspa_pq_validator_core::palw_carrier::try_quote_holder_carrier(
-            config, point, entry, self.payload, self.fee_cap,
-        ).map_err(io::Error::other)? else { return Ok(false) };
+        let Some(quote) =
+            kaspa_pq_validator_core::palw_carrier::try_quote_holder_carrier(config, point, entry, self.payload, self.fee_cap)
+                .map_err(io::Error::other)?
+        else {
+            return Ok(false);
+        };
         let limit = config.params.max_block_mass;
-        Ok(quote.compute_mass <= limit && quote.transient_mass <= limit
+        Ok(quote.compute_mass <= limit
+            && quote.transient_mass <= limit
             && quote.storage_mass.checked_add(self.pending_storage).is_some_and(|total| total <= limit))
     }
 }
@@ -230,7 +237,8 @@ impl Policy {
 
     pub(super) fn check_booking_group(&self, config: &Config, records: &[Reservation]) -> io::Result<()> {
         self.check_configured(&config.params)?;
-        if self.continuation.is_some() || !(2..=group::MAX_BOOKING).contains(&records.len())
+        if self.continuation.is_some()
+            || !(2..=group::MAX_BOOKING).contains(&records.len())
             || records[0].source_class != SourceClass::SpendableNative
             || records[1..].iter().any(|r| r.source_class != SourceClass::NativeTb1Reservation)
         {
@@ -262,7 +270,9 @@ impl Policy {
             return Err(invalid("resident group exceeds journal limit"));
         }
         super::super::retain_once(root, &format!("autonomous-reservation-{}-{index}", self.id), &bytes)?;
-        for record in fresh { self.add(record)?; }
+        for record in fresh {
+            self.add(record)?;
+        }
         Ok(())
     }
 
@@ -304,7 +314,10 @@ impl Policy {
         for record in fresh {
             count = count.checked_add(1).filter(|n| *n <= self.terms.maximum_actions as usize).ok_or_else(exhausted)?;
             fees = fees.checked_add(record.fee_sompi).filter(|n| *n <= self.terms.maximum_total_fees_sompi).ok_or_else(exhausted)?;
-            input = input.checked_add(record.input_sompi).filter(|n| *n <= self.terms.maximum_reserved_input_sompi).ok_or_else(exhausted)?;
+            input = input
+                .checked_add(record.input_sompi)
+                .filter(|n| *n <= self.terms.maximum_reserved_input_sompi)
+                .ok_or_else(exhausted)?;
             bytes = bytes.checked_add(record.signed_bytes).filter(|n| *n <= self.terms.maximum_signed_bytes).ok_or_else(exhausted)?;
         }
         Ok(())
@@ -314,9 +327,13 @@ impl Policy {
     /// The reservation made with the real payload still binds all signed bytes.
     pub(super) fn check_unsigned_cost(&self, record: &Reservation) -> io::Result<()> {
         if let Some(prior) = self.reservations.get(&record.action) {
-            if record.admitted_daa > self.terms.drain_until_daa || record.sources != prior.sources
-                || record.source_class != prior.source_class || record.input_sompi != prior.input_sompi
-                || record.fee_sompi != prior.fee_sompi || record.signed_bytes != prior.signed_bytes {
+            if record.admitted_daa > self.terms.drain_until_daa
+                || record.sources != prior.sources
+                || record.source_class != prior.source_class
+                || record.input_sompi != prior.input_sompi
+                || record.fee_sompi != prior.fee_sompi
+                || record.signed_bytes != prior.signed_bytes
+            {
                 return Err(invalid("stored duty carrier costs differ or its drain expired"));
             }
             return Ok(());
@@ -327,7 +344,11 @@ impl Policy {
     /// A completed group must already have a reservation for each exact action.
     /// Legacy members retain their original binding only if its digest matches.
     pub(super) fn resident_binding(
-        &self, action: Hash64, mut binding: Vec<u8>, deadline: Option<u64>, restored: bool,
+        &self,
+        action: Hash64,
+        mut binding: Vec<u8>,
+        deadline: Option<u64>,
+        restored: bool,
     ) -> io::Result<Vec<u8>> {
         let old = self.reservations.get(&action);
         if restored && old.is_none() {
@@ -347,8 +368,11 @@ impl Policy {
 
     pub(super) fn has_split_sources(&self) -> bool {
         let roots = &self.terms.authorized_sources;
-        (2..=64).contains(&roots.len()) && self.terms.confirmed_change.is_some()
-            && self.terms.service_income.is_none() && self.terms.gc2_profile.is_none() && self.terms.fast_final_profile.is_none()
+        (2..=64).contains(&roots.len())
+            && self.terms.confirmed_change.is_some()
+            && self.terms.service_income.is_none()
+            && self.terms.gc2_profile.is_none()
+            && self.terms.fast_final_profile.is_none()
             && roots[0].transaction_id != Hash64::default()
             && roots.iter().enumerate().all(|(i, p)| p.transaction_id == roots[0].transaction_id && p.index == i as u32)
     }
@@ -359,10 +383,13 @@ impl Policy {
             && self.reservations.values().all(|r| r.sources.iter().all(|point| !points.contains(point)))
     }
 
-    pub(super) fn sponsor_id(&self) -> Hash64 { self.id }
+    pub(super) fn sponsor_id(&self) -> Hash64 {
+        self.id
+    }
 
     pub(super) fn has_only_sources(&self, expected: &HashSet<TransactionOutpoint>) -> bool {
-        self.terms.service_income.is_none() && self.terms.confirmed_change.is_none()
+        self.terms.service_income.is_none()
+            && self.terms.confirmed_change.is_none()
             && self.terms.authorized_sources.len() == expected.len()
             && self.terms.authorized_sources.iter().all(|point| expected.contains(point))
     }
@@ -409,8 +436,7 @@ impl Policy {
         }
         let prior = self.reservations.get(&action).cloned();
         let fresh = prior.is_none();
-        let room = self.terms.maximum_reserved_input_sompi.saturating_sub(self.reserved_input)
-            .saturating_sub(cost.pending_input);
+        let room = self.terms.maximum_reserved_input_sompi.saturating_sub(self.reserved_input).saturating_sub(cost.pending_input);
         cost.fee_cap = cost.fee_cap.min(self.terms.maximum_fee_per_action_sompi);
         if prior.as_ref().is_some_and(|r| {
             r.sources.len() != 1 || !matches!(r.source_class, SourceClass::SpendableNative | SourceClass::EarnedServiceIncome)
@@ -449,8 +475,7 @@ impl Policy {
                 continue;
             }
             let Some(entry) = native.get_virtual_utxo_entry(point) else { continue };
-            if kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_payload(&entry.script_public_key)
-                != Some(self.terms.payer)
+            if kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_payload(&entry.script_public_key) != Some(self.terms.payer)
                 || native.palw_bond_payout_payload_v2(kaspa_consensus_core::palw_state_v2::PalwBondKeyV2(point)).is_some()
                 || entry.is_coinbase
                     && !kaspa_consensus_core::dns_finality::coinbase_spend_settled(
@@ -480,8 +505,13 @@ impl Policy {
         self.terms.service_income.is_some()
     }
 
-    pub(super) fn bind_transition(&mut self, root: &Path, params: &kaspa_consensus_core::config::params::Params,
-        scope: g14_transition::Verified, duty: Hash64) -> io::Result<()> {
+    pub(super) fn bind_transition(
+        &mut self,
+        root: &Path,
+        params: &kaspa_consensus_core::config::params::Params,
+        scope: g14_transition::Verified,
+        duty: Hash64,
+    ) -> io::Result<()> {
         if self.transition.is_some() || self.continuation.is_some() || !scope.permits(params, duty, self.id) {
             return Err(invalid("changed G14 duty or payer scope"));
         }
@@ -496,10 +526,12 @@ impl Policy {
         let mut i = 0;
         while i < floor.actions {
             let name = format!("autonomous-reservation-{}-{i}", self.id);
-            let bytes = bounded_packet(&root.join(name), MAX_RESERVATION_BYTES)?
-                .ok_or_else(|| invalid("missing G14 reservation prefix"))?;
+            let bytes =
+                bounded_packet(&root.join(name), MAX_RESERVATION_BYTES)?.ok_or_else(|| invalid("missing G14 reservation prefix"))?;
             let records = group::decode(self.id, i as usize, &bytes)?;
-            if records.is_empty() { return Err(invalid("empty G14 reservation group")); }
+            if records.is_empty() {
+                return Err(invalid("empty G14 reservation group"));
+            }
             entries.push((i, digest(&bytes)));
             i = i.checked_add(records.len() as u32).ok_or_else(|| invalid("G14 reservation index overflow"))?;
         }
@@ -556,8 +588,10 @@ impl Policy {
 
     pub(super) fn preflight_original(&self, config: &Config, records: &[Reservation]) -> io::Result<()> {
         self.check_configured(&config.params)?;
-        if records.len() != 4 || records[0].source_class != SourceClass::NativeOriginalReservation
-            || records[1..].iter().any(|r| r.source_class == SourceClass::NativeOriginalReservation) {
+        if records.len() != 4
+            || records[0].source_class != SourceClass::NativeOriginalReservation
+            || records[1..].iter().any(|r| r.source_class == SourceClass::NativeOriginalReservation)
+        {
             return Err(invalid("Original requires its own locked fee and three independent carriers"));
         }
         self.preflight_members(records)
@@ -628,9 +662,16 @@ pub(in crate::palw_tb1_holder) fn reservation(
 }
 
 pub(super) fn priced_reservation(
-    action: Hash64, binding: &[u8], coins: &[(TransactionOutpoint, kaspa_consensus_core::tx::UtxoEntry)],
-    source_class: SourceClass, fee: u64, input: u64, unsigned: u64,
-    selected_tip: Hash64, import_epoch: u64, admitted_daa: u64,
+    action: Hash64,
+    binding: &[u8],
+    coins: &[(TransactionOutpoint, kaspa_consensus_core::tx::UtxoEntry)],
+    source_class: SourceClass,
+    fee: u64,
+    input: u64,
+    unsigned: u64,
+    selected_tip: Hash64,
+    import_epoch: u64,
+    admitted_daa: u64,
 ) -> io::Result<Reservation> {
     let signatures = (coins.len() as u64).checked_mul(3 + 4628 + 3 + 2592).ok_or_else(|| invalid("signature bytes overflow"))?;
     Ok(Reservation {
@@ -722,7 +763,7 @@ mod tests {
     #[test]
     fn continuation_is_scoped_latches_revocation_and_never_refills_a_parent() {
         use misaka_palw_remote::tb1_exposure::resident_authority::legacy::continuation::{
-            ContinuationTermsV1, FILE, DOMAIN as SCOPE_DOMAIN,
+            ContinuationTermsV1, DOMAIN as SCOPE_DOMAIN, FILE,
         };
         let (_, key, mut parent) = fixture();
         let root = tempfile::tempdir().unwrap();
@@ -733,10 +774,16 @@ mod tests {
         save(path, &key, &parent);
         let worker = Hash64::from_u64_word(76);
         let scope = ContinuationTermsV1 {
-            version: 1, genesis: parent.genesis, payer: parent.payer, operation_policy: digest(&[DOMAIN,
-                borsh::to_vec(&parent).unwrap().as_slice()].concat()), duty_policy: worker,
-            not_before_daa: 10, expires_daa: 18, maximum_pending_actions: 3,
-            maximum_pending_input_sompi: 4000, protected_input_sompi: 1000,
+            version: 1,
+            genesis: parent.genesis,
+            payer: parent.payer,
+            operation_policy: digest(&[DOMAIN, borsh::to_vec(&parent).unwrap().as_slice()].concat()),
+            duty_policy: worker,
+            not_before_daa: 10,
+            expires_daa: 18,
+            maximum_pending_actions: 3,
+            maximum_pending_input_sompi: 4000,
+            protected_input_sompi: 1000,
         };
         let install = |terms: &ContinuationTermsV1| {
             let signature = ml_dsa_87::sign(&key.signing_key, &borsh::to_vec(terms).unwrap(), SCOPE_DOMAIN, [0; 32]).unwrap();
@@ -764,9 +811,18 @@ mod tests {
         use kaspa_consensus_core::{api::ConsensusApi, tx::UtxoEntry};
         struct SeatLedger(Hash64);
         impl ConsensusApi for SeatLedger {
-            fn get_sink(&self) -> Hash64 { Hash64::from_u64_word(88) }
-            fn is_consensus_in_transitional_ibd_state(&self) -> bool { false }
-            fn pruning_import_status(&self) -> Result<(kaspa_consensus_core::pruning::PruningImportSessionStateV1, bool), kaspa_consensus_core::errors::pruning::PruningImportError> {
+            fn get_sink(&self) -> Hash64 {
+                Hash64::from_u64_word(88)
+            }
+            fn is_consensus_in_transitional_ibd_state(&self) -> bool {
+                false
+            }
+            fn pruning_import_status(
+                &self,
+            ) -> Result<
+                (kaspa_consensus_core::pruning::PruningImportSessionStateV1, bool),
+                kaspa_consensus_core::errors::pruning::PruningImportError,
+            > {
                 Ok((Default::default(), true))
             }
             fn get_virtual_utxo_entry(&self, point: TransactionOutpoint) -> Option<UtxoEntry> {
@@ -800,7 +856,8 @@ mod tests {
         policy.bind_continuation(worker, parent.payer, row.action, 10).unwrap();
         assert!(policy.continuation.as_ref().unwrap().retain(row.action).is_err());
         policy.check_new(&row).unwrap();
-        super::super::super::retain_once(path, &format!("autonomous-reservation-{}-0", policy.id), &borsh::to_vec(&row).unwrap()).unwrap();
+        super::super::super::retain_once(path, &format!("autonomous-reservation-{}-0", policy.id), &borsh::to_vec(&row).unwrap())
+            .unwrap();
         let mut restored = load().unwrap().unwrap();
         assert_eq!(restored.reserved_fees, 100);
         for wrong in [
@@ -844,11 +901,15 @@ mod tests {
             locked: Vec<TransactionOutpoint>,
         }
         impl ConsensusApi for Ledger {
-            fn is_consensus_in_transitional_ibd_state(&self) -> bool { false }
+            fn is_consensus_in_transitional_ibd_state(&self) -> bool {
+                false
+            }
             fn get_virtual_utxo_entry(&self, point: TransactionOutpoint) -> Option<UtxoEntry> {
                 self.coins.contains(&point).then(|| self.entry.clone())
             }
-            fn palw_locked_bond_outpoints_checked_v3(&self) -> Result<Vec<TransactionOutpoint>, kaspa_consensus_core::palw_state_v2::PalwStateV2Error> {
+            fn palw_locked_bond_outpoints_checked_v3(
+                &self,
+            ) -> Result<Vec<TransactionOutpoint>, kaspa_consensus_core::palw_state_v2::PalwStateV2Error> {
                 Ok(self.locked.clone())
             }
         }
@@ -866,9 +927,14 @@ mod tests {
             "entries":[row(initial, "epoch-start.packet", named(original))]});
         let mut next = base.clone();
         let rows = next["entries"].as_array_mut().unwrap();
-        rows.push(row(worker, misaka_palw_remote::tb1_exposure::resident_authority::duty_keys::DUTY_KEY_FEE_TOKEN, "ordinary-policy".into()));
+        rows.push(row(
+            worker,
+            misaka_palw_remote::tb1_exposure::resident_authority::duty_keys::DUTY_KEY_FEE_TOKEN,
+            "ordinary-policy".into(),
+        ));
         rows.push(row(worker, "v7-role-fee-1-0.packet", named(successor)));
-        let write = |name: &str, value: &serde_json::Value| std::fs::write(root.join(name), serde_json::to_vec(value).unwrap()).unwrap();
+        let write =
+            |name: &str, value: &serde_json::Value| std::fs::write(root.join(name), serde_json::to_vec(value).unwrap()).unwrap();
         write("common-fees.json", &base);
         write("common-fees-next.json", &next);
         terms.fee_plan = plan_id(&borsh::to_vec(&serde_json::from_value::<Plan>(next.clone()).unwrap()).unwrap());
@@ -901,9 +967,12 @@ mod tests {
         assert_eq!(later.v7_role_sources[&(worker, 1)], std::collections::HashSet::from([successor]));
 
         let open = || Fees::open(root, genesis, false, Some((worker, initial, authority)));
-        let entry = UtxoEntry::new(10_000_000, kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(&terms.payer.as_bytes()), 1, false);
+        let entry =
+            UtxoEntry::new(10_000_000, kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(&terms.payer.as_bytes()), 1, false);
         let mut ledger = Ledger { coins: vec![original, successor], entry: entry.clone(), locked: vec![] };
-        for (point, assignment, packet, action) in [(original, initial, "epoch-start.packet", id(60)), (successor, id(54), "joint-ready.packet", id(61))] {
+        for (point, assignment, packet, action) in
+            [(original, initial, "epoch-start.packet", id(60)), (successor, id(54), "joint-ready.packet", id(61))]
+        {
             let mut fees = open().unwrap().unwrap();
             let named_fee = uses_original_source(&fees.original_v7_inputs, point, assignment, packet).unwrap();
             assert_eq!(named_fee, point == original);
@@ -918,11 +987,19 @@ mod tests {
             ledger.coins.retain(|p| *p != point);
             assert!(check_role_source(&ledger, point, &entry, &|_| false).is_err());
             ledger.coins.push(point);
-            let prepared = kaspa_pq_validator_core::palw_carrier::prepare_holder_carrier(&config, &fees.payer.verification_key,
-                point, &entry, packet.as_bytes().to_vec(), fees.cap).unwrap();
+            let prepared = kaspa_pq_validator_core::palw_carrier::prepare_holder_carrier(
+                &config,
+                &fees.payer.verification_key,
+                point,
+                &entry,
+                packet.as_bytes().to_vec(),
+                fees.cap,
+            )
+            .unwrap();
             let binding = borsh::to_vec(&(assignment, packet, point, prepared.unsigned_transaction())).unwrap();
-            let record = reservation(action, &binding, &[(point, entry.clone())], SourceClass::SpendableNative,
-                &prepared, id(70), 0, 10).unwrap();
+            let record =
+                reservation(action, &binding, &[(point, entry.clone())], SourceClass::SpendableNative, &prepared, id(70), 0, 10)
+                    .unwrap();
             let policy = fees.policy.as_mut().unwrap();
             if named_fee {
                 assert!(policy.reserve(root, &config, record).is_err());
@@ -930,10 +1007,16 @@ mod tests {
                 policy.reserve(root, &config, record).unwrap();
             }
             let file = format!("mixed-fee-{action}.borsh");
-            let sign = || action_journal::sign_once(root, action, &binding, &file, false, &prepared, &fees.payer,
-                || check_role_source(&ledger, point, &entry, &|_| false)).unwrap();
+            let sign = || {
+                action_journal::sign_once(root, action, &binding, &file, false, &prepared, &fees.payer, || {
+                    check_role_source(&ledger, point, &entry, &|_| false)
+                })
+                .unwrap()
+            };
             let tx = sign();
-            if !named_fee { policy.note_signed_change(root, action, &tx).unwrap(); }
+            if !named_fee {
+                policy.note_signed_change(root, action, &tx).unwrap();
+            }
             assert_eq!(tx.inputs[0].previous_outpoint, point);
             assert_eq!(action_journal::reserve_send(root, &tx, 1000).unwrap(), action_journal::SendPermit::Ready);
             let recovered = sign();
@@ -956,9 +1039,7 @@ mod tests {
         let (worker, assignment) = (Hash64::from_u64_word(51), Hash64::from_u64_word(52));
         let genesis = terms.genesis;
         let packet = "joint-ready.packet";
-        let row = |packet: &str, n| Entry {
-            assignment, packet: packet.into(), outpoint: format!("{}:0", point(n).transaction_id),
-        };
+        let row = |packet: &str, n| Entry { assignment, packet: packet.into(), outpoint: format!("{}:0", point(n).transaction_id) };
         let plan = Plan {
             genesis,
             maximum_fee_sompi: 100,
@@ -1034,15 +1115,26 @@ mod tests {
         use kaspa_consensus_core::{api::ConsensusApi, tx::UtxoEntry};
         struct Ledger(Vec<(TransactionOutpoint, UtxoEntry)>);
         impl ConsensusApi for Ledger {
-            fn get_sink(&self) -> Hash64 { Hash64::from_u64_word(88) }
-            fn is_consensus_in_transitional_ibd_state(&self) -> bool { false }
-            fn pruning_import_status(&self) -> Result<(kaspa_consensus_core::pruning::PruningImportSessionStateV1, bool), kaspa_consensus_core::errors::pruning::PruningImportError> {
+            fn get_sink(&self) -> Hash64 {
+                Hash64::from_u64_word(88)
+            }
+            fn is_consensus_in_transitional_ibd_state(&self) -> bool {
+                false
+            }
+            fn pruning_import_status(
+                &self,
+            ) -> Result<
+                (kaspa_consensus_core::pruning::PruningImportSessionStateV1, bool),
+                kaspa_consensus_core::errors::pruning::PruningImportError,
+            > {
                 Ok((Default::default(), true))
             }
             fn get_virtual_utxo_entry(&self, point: TransactionOutpoint) -> Option<UtxoEntry> {
                 self.0.iter().find_map(|(p, entry)| (*p == point).then(|| entry.clone()))
             }
-            fn palw_locked_bond_outpoints_checked_v3(&self) -> Result<Vec<TransactionOutpoint>, kaspa_consensus_core::palw_state_v2::PalwStateV2Error> {
+            fn palw_locked_bond_outpoints_checked_v3(
+                &self,
+            ) -> Result<Vec<TransactionOutpoint>, kaspa_consensus_core::palw_state_v2::PalwStateV2Error> {
                 Ok(Vec::new())
             }
         }
@@ -1056,13 +1148,22 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let mut policy = Policy {
             transition: None,
-            continuation: None, terms, id: Hash64::from_u64_word(42), reservations: BTreeMap::new(),
-            reserved_fees: 0, reserved_input: 0, signed_bytes: 0, income: Default::default(), change: Default::default(),
+            continuation: None,
+            terms,
+            id: Hash64::from_u64_word(42),
+            reservations: BTreeMap::new(),
+            reserved_fees: 0,
+            reserved_input: 0,
+            signed_bytes: 0,
+            income: Default::default(),
+            change: Default::default(),
         };
         let cost = PacketCost::single(b"FOW1FN01", 1_000_000);
         let select = |policy: &mut Policy, cost, spent: Option<TransactionOutpoint>| {
-            policy.select_ordinary(root.path(), &ledger, &config, ledger.get_sink(), 0, record(2).action,
-                cost, &|p| Some(p) == spent).unwrap().map(|row| row.0)
+            policy
+                .select_ordinary(root.path(), &ledger, &config, ledger.get_sink(), 0, record(2).action, cost, &|p| Some(p) == spent)
+                .unwrap()
+                .map(|row| row.0)
         };
         assert_eq!(select(&mut policy, cost, None), Some(point(2)));
         let group = PacketCost { pending_input: 10_000_000, ..cost };
@@ -1085,15 +1186,26 @@ mod tests {
         use kaspa_consensus_core::{api::ConsensusApi, tx::UtxoEntry};
         struct Ledger(BTreeMap<u32, (TransactionOutpoint, UtxoEntry)>);
         impl ConsensusApi for Ledger {
-            fn get_sink(&self) -> Hash64 { Hash64::from_u64_word(88) }
-            fn is_consensus_in_transitional_ibd_state(&self) -> bool { false }
-            fn pruning_import_status(&self) -> Result<(kaspa_consensus_core::pruning::PruningImportSessionStateV1, bool), kaspa_consensus_core::errors::pruning::PruningImportError> {
+            fn get_sink(&self) -> Hash64 {
+                Hash64::from_u64_word(88)
+            }
+            fn is_consensus_in_transitional_ibd_state(&self) -> bool {
+                false
+            }
+            fn pruning_import_status(
+                &self,
+            ) -> Result<
+                (kaspa_consensus_core::pruning::PruningImportSessionStateV1, bool),
+                kaspa_consensus_core::errors::pruning::PruningImportError,
+            > {
                 Ok((Default::default(), true))
             }
             fn get_virtual_utxo_entry(&self, point: TransactionOutpoint) -> Option<UtxoEntry> {
                 self.0.values().find_map(|(p, e)| (*p == point).then(|| e.clone()))
             }
-            fn palw_locked_bond_outpoints_checked_v3(&self) -> Result<Vec<TransactionOutpoint>, kaspa_consensus_core::palw_state_v2::PalwStateV2Error> {
+            fn palw_locked_bond_outpoints_checked_v3(
+                &self,
+            ) -> Result<Vec<TransactionOutpoint>, kaspa_consensus_core::palw_state_v2::PalwStateV2Error> {
                 Ok(Vec::new())
             }
         }
@@ -1105,15 +1217,15 @@ mod tests {
         terms.maximum_reserved_input_sompi = 30_000_000;
         terms.maximum_signed_bytes = 100_000;
         terms.maximum_retry_bytes = 500_000;
-        terms.confirmed_change = Some(ConfirmedChangeAuthorityV1 {
-            maximum_depth: 2, maximum_outputs: 2, maximum_total_sompi: 20_000_000,
-        });
+        terms.confirmed_change =
+            Some(ConfirmedChangeAuthorityV1 { maximum_depth: 2, maximum_outputs: 2, maximum_total_sompi: 20_000_000 });
         let seat = point(1);
         let shared = TransactionOutpoint::new(seat.transaction_id, 1);
         terms.authorized_sources = vec![seat, shared];
         save(dir, &key, &terms);
         let reopen = || Policy::open(dir, terms.genesis, terms.fee_plan, &key.verification_key).unwrap().unwrap();
-        let entry = UtxoEntry::new(10_000_000, kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(&terms.payer.as_bytes()), 1, false);
+        let entry =
+            UtxoEntry::new(10_000_000, kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(&terms.payer.as_bytes()), 1, false);
         let mut ledger = Ledger(BTreeMap::from([(0, (seat, entry.clone())), (1, (shared, entry.clone()))]));
         let select = |p: &mut Policy, ledger: &Ledger, individual, action| {
             let cost = PacketCost { seat_source: Some(individual), ..PacketCost::single(b"split-fixture", 1_000_000) };
@@ -1125,14 +1237,22 @@ mod tests {
         let next = record(8).action;
         assert_eq!(select(&mut policy, &ledger, false, action), Some(shared));
         let prepared = kaspa_pq_validator_core::palw_carrier::prepare_holder_carrier(
-            &config, &key.verification_key, shared, &entry, b"split-fixture".to_vec(), 1_000_000,
-        ).unwrap();
-        let row = reservation(action, b"joint", &[(shared, entry)], SourceClass::SpendableNative,
-            &prepared, ledger.get_sink(), 0, 10).unwrap();
+            &config,
+            &key.verification_key,
+            shared,
+            &entry,
+            b"split-fixture".to_vec(),
+            1_000_000,
+        )
+        .unwrap();
+        let row = reservation(action, b"joint", &[(shared, entry)], SourceClass::SpendableNative, &prepared, ledger.get_sink(), 0, 10)
+            .unwrap();
         policy.reserve(dir, &config, row.clone()).unwrap();
         let reserved = (policy.reserved_fees, policy.reserved_input, policy.signed_bytes);
-        let stale = super::super::action_journal::sign_reserved(dir, action, b"joint", "split-test.borsh", &prepared, &key,
-            || Err(io::ErrorKind::WouldBlock.into())).unwrap_err();
+        let stale = super::super::action_journal::sign_reserved(dir, action, b"joint", "split-test.borsh", &prepared, &key, || {
+            Err(io::ErrorKind::WouldBlock.into())
+        })
+        .unwrap_err();
         assert_eq!(stale.kind(), io::ErrorKind::WouldBlock);
         drop(policy);
         let mut policy = reopen();
@@ -1145,8 +1265,8 @@ mod tests {
         assert!(policy.reserve(dir, &config, changed).is_err());
         policy.reserve(dir, &config, retry).unwrap();
         assert_eq!(reserved, (policy.reserved_fees, policy.reserved_input, policy.signed_bytes));
-        let tx = super::super::action_journal::sign_reserved(dir, action, b"joint", "split-test.borsh", &prepared, &key,
-            || Ok(())).unwrap();
+        let tx = super::super::action_journal::sign_reserved(dir, action, b"joint", "split-test.borsh", &prepared, &key, || Ok(()))
+            .unwrap();
         drop(policy);
         let mut policy = reopen();
         // Unselected shared payment stays reserved. Its retry cannot consume the seat output.
@@ -1177,12 +1297,21 @@ mod tests {
         terms.maximum_actions = 4;
         let mut policy = Policy {
             transition: None,
-            continuation: None, terms, id: Hash64::from_u64_word(42), reservations: BTreeMap::new(),
-            reserved_fees: 0, reserved_input: 0, signed_bytes: 0, income: Default::default(), change: Default::default(),
+            continuation: None,
+            terms,
+            id: Hash64::from_u64_word(42),
+            reservations: BTreeMap::new(),
+            reserved_fees: 0,
+            reserved_input: 0,
+            signed_bytes: 0,
+            income: Default::default(),
+            change: Default::default(),
         };
         let mut group = [record(1), record(2), record(3), record(4)];
         group[0].source_class = SourceClass::NativeOriginalReservation;
-        for member in &mut group { member.fee_sompi = 38; }
+        for member in &mut group {
+            member.fee_sompi = 38;
+        }
         assert!(policy.preflight_original(&config, &group).is_err());
         assert!(policy.reservations.is_empty());
         group[3].fee_sompi = 36;
@@ -1206,7 +1335,9 @@ mod tests {
         save(root, &key, &terms);
         let open = || Policy::open(root, terms.genesis, terms.fee_plan, &key.verification_key).unwrap().unwrap();
         let mut group = vec![record(1), record(2), record(3)];
-        for row in &mut group { row.fee_sompi = 50; }
+        for row in &mut group {
+            row.fee_sompi = 50;
+        }
         let mut original = open();
         original.reserve(root, &config, group[0].clone()).unwrap();
         let mut stale = open();
@@ -1243,7 +1374,9 @@ mod tests {
             policy.preflight_final(&config, &group).unwrap();
             barrier.wait();
             let result = policy.reserve_resident_group(root, &config, group);
-            if result.is_err() { assert!(policy.reservations.is_empty()); }
+            if result.is_err() {
+                assert!(policy.reservations.is_empty());
+            }
             result.is_ok()
         };
         let (a, b) = std::thread::scope(|scope| {
@@ -1264,8 +1397,15 @@ mod tests {
         let (config, _, terms) = fixture();
         let mut policy = Policy {
             transition: None,
-            continuation: None, terms, id: Hash64::from_u64_word(42), reservations: BTreeMap::new(),
-            reserved_fees: 0, reserved_input: 0, signed_bytes: 0, income: Default::default(), change: Default::default(),
+            continuation: None,
+            terms,
+            id: Hash64::from_u64_word(42),
+            reservations: BTreeMap::new(),
+            reserved_fees: 0,
+            reserved_input: 0,
+            signed_bytes: 0,
+            income: Default::default(),
+            change: Default::default(),
         };
         let mut group = [record(1), record(2), record(3)];
         for member in &mut group {
@@ -1445,7 +1585,12 @@ mod tests {
             fn is_consensus_in_transitional_ibd_state(&self) -> bool {
                 false
             }
-            fn pruning_import_status(&self) -> Result<(kaspa_consensus_core::pruning::PruningImportSessionStateV1, bool), kaspa_consensus_core::errors::pruning::PruningImportError> {
+            fn pruning_import_status(
+                &self,
+            ) -> Result<
+                (kaspa_consensus_core::pruning::PruningImportSessionStateV1, bool),
+                kaspa_consensus_core::errors::pruning::PruningImportError,
+            > {
                 Ok((Default::default(), true))
             }
             fn get_virtual_utxo_entry(&self, _: TransactionOutpoint) -> Option<UtxoEntry> {

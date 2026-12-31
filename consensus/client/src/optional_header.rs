@@ -7,7 +7,10 @@ use crate::error::Error;
 use crate::imports::*;
 use crate::parents::CompressedParents as WasmCompressedParents;
 use js_sys::Object;
-use kaspa_consensus_core::{BlockHash, BlueWorkType, header::{Gc2HeaderExtension, GC2_HEADER_VERSION}}; // PR-9.5e: hash + pruning_point are block ids (Hash64)
+use kaspa_consensus_core::{
+    BlockHash, BlueWorkType,
+    header::{GC2_HEADER_VERSION, Gc2HeaderExtension},
+}; // PR-9.5e: hash + pruning_point are block ids (Hash64)
 use kaspa_hashes::Hash64; // kaspa-pq (ADR-0004 / design §12): utxo_commitment is 64-byte BLAKE2b-512
 use kaspa_utils::hex::ToHex;
 use workflow_wasm::extensions::{JsValueExtension, ObjectExtension};
@@ -73,8 +76,9 @@ impl OptionalHeader {
     fn check_gc2_extension_shape(&self) -> Result<(), Error> {
         match (self.version, self.gc2_extension) {
             (None | Some(0..=2), None) => Ok(()),
-            (Some(GC2_HEADER_VERSION), Some(extension)) =>
-                extension.check_for_version(GC2_HEADER_VERSION).map_err(|why| Error::convert("gc2Extension", why)),
+            (Some(GC2_HEADER_VERSION), Some(extension)) => {
+                extension.check_for_version(GC2_HEADER_VERSION).map_err(|why| Error::convert("gc2Extension", why))
+            }
             _ => Err(Error::custom("optional header GC2 extension requires its exact supported version")),
         }
     }
@@ -249,8 +253,10 @@ impl TryCastFromJs for OptionalHeader {
                         .try_get_value("pruningPoint")?
                         .map(|v| v.try_into_owned().map_err(|err| Error::convert("pruningPoint", err)))
                         .transpose()?,
-                    gc2_extension: object.try_get_value("gc2Extension")?
-                        .map(|value| serde_wasm_bindgen::from_value(value).map_err(Error::from)).transpose()?,
+                    gc2_extension: object
+                        .try_get_value("gc2Extension")?
+                        .map(|value| serde_wasm_bindgen::from_value(value).map_err(Error::from))
+                        .transpose()?,
                 };
                 header.check_gc2_extension_shape()?;
                 Ok(header.into())

@@ -32,8 +32,12 @@ mod bootstrap;
 #[cfg(feature = "private-integration-clock")]
 pub(crate) mod paid_model_retirement;
 mod tb1_bootstrap;
-pub use tb1_bootstrap::{PRIVATE_PAID_FAST_ROUNDS, private_paid_qf1_fast_plan_params, private_paid_qf1_fast_params, private_paid_qf1_config_params, private_fow1_public_final_params, private_paid_qf1_params, private_paid_qf1_plan_params, private_tb1_native_params, private_tb1_params, private_tb1_short_params};
 pub use crate::palw_tb1_holder::enroll_tb1_holder as enroll_private_tb1_holder;
+pub use tb1_bootstrap::{
+    PRIVATE_PAID_FAST_ROUNDS, private_fow1_public_final_params, private_paid_qf1_config_params, private_paid_qf1_fast_params,
+    private_paid_qf1_fast_plan_params, private_paid_qf1_params, private_paid_qf1_plan_params, private_tb1_native_params,
+    private_tb1_params, private_tb1_short_params,
+};
 
 /// Construct the daemon's holder on an isolated fixture's live consensus and relay services.
 pub fn private_holder_service(
@@ -49,14 +53,14 @@ pub fn private_holder_service(
 pub mod g14_drill_factory;
 mod protected_claim_factory_v3;
 pub use protected_claim_factory_v3::{PrivateProtectedClaimProfileV3, export_private_protected_bootstrap_v3};
-pub(crate) mod native_startup_v1;
 #[cfg(feature = "private-integration-clock")]
 mod historical_clock;
-#[cfg(feature = "private-integration-clock")]
-pub use historical_clock::PrivateHistoricalClockV1;
+pub(crate) mod native_startup_v1;
+pub use bootstrap::export_private_complete_bootstrap_v1;
 #[cfg(feature = "private-integration-clock")]
 pub(crate) use historical_clock::HEARTBEAT_CLOCK_CHANGED;
-pub use bootstrap::export_private_complete_bootstrap_v1;
+#[cfg(feature = "private-integration-clock")]
+pub use historical_clock::PrivateHistoricalClockV1;
 mod claim_paid_bootstrap;
 mod paid_request;
 pub use claim_paid_bootstrap::{PrivatePaidNativeRequestV4, PrivatePaidProgramRequestV3, export_private_paid_program_work_v3};
@@ -367,7 +371,8 @@ fn private_g14_drill_of_config_v1(config: &Config) -> Result<Option<self::g14_dr
     }
     // The ordinary salted network has its own scheduled G14 fence. Only the drill moves
     // the first release day to the factory's cut; its exact params ID is checked at startup.
-    if config.params.palw_panel_seed_execution != Some(ForkActivation::new(self::g14_drill_factory::PRIVATE_G14_DRILL_FLAG_DAYS_V1[0])) {
+    if config.params.palw_panel_seed_execution != Some(ForkActivation::new(self::g14_drill_factory::PRIVATE_G14_DRILL_FLAG_DAYS_V1[0]))
+    {
         return Ok(None);
     }
     let Some(at) = config.params.palw_g14_route_required_v1.filter(|f| *f != ForkActivation::never()) else { return Ok(None) };
@@ -602,8 +607,8 @@ fn validate_private_probe(args: &Args, config: &Config) -> Result<(), String> {
     let protected_profile = PrivateProtectedClaimProfileV3::of_params(&config.params)?;
     let g14_drill = private_g14_drill_of_config_v1(config)?;
     // The kernel-slice G14 drill arms the kernel route too: it is the G14 drill, not the complete-only bootstrap profile.
-    let private_complete = g14_drill.is_none()
-        && config.params.palw_panel_free_v1.as_ref().is_some_and(|fence| fence.activation.is_active(0));
+    let private_complete =
+        g14_drill.is_none() && config.params.palw_panel_free_v1.as_ref().is_some_and(|fence| fence.activation.is_active(0));
     // Exactly one profile owns consensus validation. A record-validated G14
     // factory must not fall through to the ordinary validator, which correctly
     // refuses those private arming records. Common Args/genesis/network and
@@ -723,7 +728,9 @@ fn validate_private_process_options(args: &Args, config: &Config) -> Result<(), 
 mod probe_marker;
 
 fn pin_owned_probe_directory(args: &Args, config: &Config) -> Result<(), String> {
-    if probe_marker::preflight_minimal_transition_v1(args, config)? { return Ok(()); }
+    if probe_marker::preflight_minimal_transition_v1(args, config)? {
+        return Ok(());
+    }
 
     let directory = Path::new(args.appdir.as_ref().ok_or("missing private app directory")?);
     fs::create_dir_all(directory).map_err(|error| error.to_string())?;
@@ -1183,8 +1190,11 @@ pub fn create_private_integration_core_with_campaign_workers_v1(
 pub fn prepare_private_integration_probe(args: &Args, config: &Config) -> Result<(), String> {
     if config.params.is_paid_devnet() {
         validate_args(args).map_err(|e| e.to_string())?;
-        if args.network() != config.params.net || config.params.skip_proof_of_work || config.private_population.is_some()
-            || config.palw_drill_genesis_salt.is_some() {
+        if args.network() != config.params.net
+            || config.params.skip_proof_of_work
+            || config.private_population.is_some()
+            || config.palw_drill_genesis_salt.is_some()
+        {
             return Err("paid Devnet requires its authenticated genesis and real work".into());
         }
         #[cfg(feature = "devnet-prealloc")]

@@ -58,7 +58,8 @@ impl Policy {
     /// Unallocated DAA after every signed service stage, available once per Claim.
     pub(crate) fn unallocated_service_daa(self) -> Option<u64> {
         [self.notice, self.data, self.reexecution, self.filing, self.adjudication, self.inclusion]
-            .into_iter().try_fold(self.hard, u64::checked_sub)
+            .into_iter()
+            .try_fold(self.hard, u64::checked_sub)
     }
 
     pub fn valid(self) -> bool {
@@ -67,7 +68,8 @@ impl Policy {
             && self.daa_per_service_unit > 0
             && self.replay_units_per_daa > 0
             && self.source_body_bytes > 0
-            && self.reserved_bytes(super::qf1_original_carrier::QF1_ORIGINAL_BODY_BYTES as u64)
+            && self
+                .reserved_bytes(super::qf1_original_carrier::QF1_ORIGINAL_BODY_BYTES as u64)
                 .is_some_and(|minimum| minimum <= self.network_stock_bytes)
             && self.evidence_bytes > 0
             && self.max_position_tiles > 0
@@ -90,7 +92,9 @@ impl Policy {
     }
 
     pub fn deadlines(self, accepted: u64, signed_end_exclusive: u64, funded_until: u64) -> Option<Deadlines> {
-        if !self.valid() { return None; }
+        if !self.valid() {
+            return None;
+        }
         let clocks = Deadlines {
             accepted,
             notice_until: accepted.checked_add(self.notice)?,
@@ -108,7 +112,10 @@ impl Policy {
 
 /// Terms that a new ticket-qualified registration can fund at the close block.
 pub fn registration_terms(
-    params: &crate::config::params::Params, close_daa: u64, signed_end_exclusive: u64, funded_until: u64,
+    params: &crate::config::params::Params,
+    close_daa: u64,
+    signed_end_exclusive: u64,
+    funded_until: u64,
 ) -> Result<Option<Policy>, &'static str> {
     registration_terms_for_opening(params, close_daa, close_daa, false, signed_end_exclusive, funded_until)
 }
@@ -117,15 +124,28 @@ pub fn registration_terms(
 /// For a cross-fence close, the opening keeps its earlier signed policy; the
 /// actual close and both signed horizons must still cover the entire service.
 pub fn registration_terms_for_opening(
-    params: &crate::config::params::Params, close_daa: u64, opening_daa: u64, is_p2: bool,
-    signed_end_exclusive: u64, funded_until: u64,
+    params: &crate::config::params::Params,
+    close_daa: u64,
+    opening_daa: u64,
+    is_p2: bool,
+    signed_end_exclusive: u64,
+    funded_until: u64,
 ) -> Result<Option<Policy>, &'static str> {
-    if opening_daa > close_daa { return Err("winner Court opening follows EXEC close"); }
+    if opening_daa > close_daa {
+        return Err("winner Court opening follows EXEC close");
+    }
     let base = params.palw_winner_court_clock.ok_or("missing winner Court policy")?;
     let policy = if is_p2 && params.isolated_court_schedule_active_at(opening_daa) {
         let profile = params.isolated_gc2_profile_at(opening_daa).ok_or("missing active GC2 Court profile")?;
         let updated = crate::palw_gc2::court_schedule::revised_for_profile_at(profile, base, opening_daa)?;
-        crate::palw_gc2::court_schedule::check_profile_horizons(profile, base, updated, opening_daa, signed_end_exclusive, funded_until)?;
+        crate::palw_gc2::court_schedule::check_profile_horizons(
+            profile,
+            base,
+            updated,
+            opening_daa,
+            signed_end_exclusive,
+            funded_until,
+        )?;
         updated
     } else {
         base
@@ -136,7 +156,8 @@ pub fn registration_terms_for_opening(
     if params.palw_bmr1_policy.is_none_or(|bmr| close_daa < bmr.from_daa) {
         return Err("winner Court requires active BMR1 liability");
     }
-    policy.deadlines(close_daa, signed_end_exclusive, funded_until)
+    policy
+        .deadlines(close_daa, signed_end_exclusive, funded_until)
         .ok_or("winner Court deadlines exceed the registered or funded horizon")?;
     Ok(Some(policy))
 }
@@ -147,10 +168,22 @@ mod hard_deadline_window_tests {
 
     fn policy() -> Policy {
         Policy {
-            from_daa: 0, notice: 1, hard: 6, material: 10, liability: 8,
-            data: 1, reexecution: 1, filing: 1, adjudication: 1, inclusion: 1,
-            daa_per_service_unit: 1, replay_units_per_daa: 1, network_stock_bytes: 1 << 30,
-            evidence_bytes: 1, source_body_bytes: 1, max_position_tiles: 1,
+            from_daa: 0,
+            notice: 1,
+            hard: 6,
+            material: 10,
+            liability: 8,
+            data: 1,
+            reexecution: 1,
+            filing: 1,
+            adjudication: 1,
+            inclusion: 1,
+            daa_per_service_unit: 1,
+            replay_units_per_daa: 1,
+            network_stock_bytes: 1 << 30,
+            evidence_bytes: 1,
+            source_body_bytes: 1,
+            max_position_tiles: 1,
         }
     }
 
@@ -168,9 +201,9 @@ mod hard_deadline_window_tests {
             let policy = Policy { material, liability, ..policy() };
             for signed_end in 15..25 {
                 for funded_until in 15..32 {
-                    let actual: Vec<_> = (12..32).filter_map(|daa| {
-                        policy.deadlines(daa, signed_end, funded_until).map(|clock| clock.hard_until)
-                    }).collect();
+                    let actual: Vec<_> = (12..32)
+                        .filter_map(|daa| policy.deadlines(daa, signed_end, funded_until).map(|clock| clock.hard_until))
+                        .collect();
                     let range = policy.hard_deadline_window(12, signed_end, funded_until);
                     assert_eq!(range, actual.first().copied().zip(actual.last().copied()));
                     if let Some((first, last)) = range {

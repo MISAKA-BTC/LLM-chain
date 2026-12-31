@@ -7,9 +7,7 @@ use crate::{
     processes::palw_state_walk::{PalwStateWalkError, walk_chain_path_retained_v1},
 };
 use kaspa_consensus_core::{
-    palw_gc2::header::Gc2AcceptedLink,
-    palw_native_resource_v1::NativeChainStateV1,
-    pruning::PruningImportSessionV1,
+    palw_gc2::header::Gc2AcceptedLink, palw_native_resource_v1::NativeChainStateV1, pruning::PruningImportSessionV1,
 };
 use std::io::{self, Error, ErrorKind};
 
@@ -64,11 +62,21 @@ pub(crate) struct PalwHistoricalStateV1 {
     committed_root: Hash64,
 }
 impl PalwHistoricalStateV1 {
-    pub(crate) fn block(&self) -> BlockHash { self.key.target }
-    pub(crate) fn state(&self) -> &NativeChainStateV1 { &self.state }
-    pub(crate) fn state_owner(&self) -> Arc<NativeChainStateV1> { Arc::clone(&self.state) }
-    pub(crate) fn inner_root(&self) -> Hash64 { self.key.root.expect("strict historical owner requires its recorded root") }
-    pub(crate) fn committed_root(&self) -> Hash64 { self.committed_root }
+    pub(crate) fn block(&self) -> BlockHash {
+        self.key.target
+    }
+    pub(crate) fn state(&self) -> &NativeChainStateV1 {
+        &self.state
+    }
+    pub(crate) fn state_owner(&self) -> Arc<NativeChainStateV1> {
+        Arc::clone(&self.state)
+    }
+    pub(crate) fn inner_root(&self) -> Hash64 {
+        self.key.root.expect("strict historical owner requires its recorded root")
+    }
+    pub(crate) fn committed_root(&self) -> Hash64 {
+        self.committed_root
+    }
 }
 
 /// One root precedence for accepted-parent checks and detached state capture.
@@ -80,7 +88,11 @@ pub(super) fn retained_inner_root_v1(
     pruning: Option<(BlockHash, Hash64)>,
     delta: impl FnOnce() -> io::Result<Option<Hash64>>,
 ) -> io::Result<Option<Hash64>> {
-    if let Some((block, root)) = tip && block == target { return Ok(Some(root)); }
+    if let Some((block, root)) = tip
+        && block == target
+    {
+        return Ok(Some(root));
+    }
     match delta()? {
         Some(root) => Ok(Some(root)),
         None => Ok(pruning.filter(|(block, _)| *block == target).map(|(_, root)| root)),
@@ -110,9 +122,12 @@ impl VirtualStateProcessor {
         let import = meta.import_session().map_err(reader_store_io_error)?;
         let stable = meta.try_pruning_utxoset_stable_flag().map_err(reader_store_io_error)?;
         drop(meta);
-        let pruning_point = self.pruning_point_store.try_read()
+        let pruning_point = self
+            .pruning_point_store
+            .try_read()
             .ok_or_else(|| pending("historical pruning point is changing"))?
-            .pruning_point().map_err(reader_store_io_error)?;
+            .pruning_point()
+            .map_err(reader_store_io_error)?;
         Ok(PalwHistoricalViewV1 { epoch: import.epoch, active: import.active, stable, pruning_point })
     }
 
@@ -125,7 +140,9 @@ impl VirtualStateProcessor {
 
     pub(super) fn palw_historical_view_checked_v1(&self) -> io::Result<PalwHistoricalViewV1> {
         let view = self.palw_historical_view_capture_v1()?;
-        if !view.stable || view.active.is_some() { return Err(pending("historical import view is incomplete")); }
+        if !view.stable || view.active.is_some() {
+            return Err(pending("historical import view is incomplete"));
+        }
         Ok(view)
     }
 
@@ -154,8 +171,11 @@ impl VirtualStateProcessor {
     /// Reuse G1 verification only while both ordinary post-states remain
     /// retained and valid in the same stable import and pruning capture.
     pub(crate) fn tb1_pair_capture(
-        &self, parent: BlockHash, source: BlockHash,
-    ) -> io::Result<kaspa_consensus_core::palw_tb1::common_role::handover::generation::edge_contract::anchor::initial::replay::Capture> {
+        &self,
+        parent: BlockHash,
+        source: BlockHash,
+    ) -> io::Result<kaspa_consensus_core::palw_tb1::common_role::handover::generation::edge_contract::anchor::initial::replay::Capture>
+    {
         use kaspa_consensus_core::palw_tb1::common_role::handover::generation::edge_contract::anchor::initial::replay::Capture;
         let a = self.palw_historical_key_checked_v1(parent)?;
         let b = self.palw_historical_key_checked_v1(source)?;
@@ -164,10 +184,16 @@ impl VirtualStateProcessor {
         }
         let statuses = self.statuses_store.try_read().ok_or_else(|| pending("TB1 recovery status changing"))?;
         for block in [parent, source] {
-            if block == self.genesis.hash { continue; }
+            if block == self.genesis.hash {
+                continue;
+            }
             let status = statuses.get(block).map_err(reader_store_io_error)?;
-            if status.is_invalid() { return Err(invalid("TB1 recovery block is invalid")); }
-            if status != StatusUTXOValid { return Err(pending("TB1 recovery validation incomplete")); }
+            if status.is_invalid() {
+                return Err(invalid("TB1 recovery block is invalid"));
+            }
+            if status != StatusUTXOValid {
+                return Err(pending("TB1 recovery validation incomplete"));
+            }
         }
         Ok(Capture {
             import: a.view.epoch,
@@ -204,13 +230,20 @@ impl VirtualStateProcessor {
         let params = self.palw_state_params_v2.as_ref().ok_or_else(|| pending("historical native parameters unavailable"))?;
         let expected_root = key.root.ok_or_else(|| pending("requested historical post-root is not retained"))?;
         if key.target != self.genesis.hash {
-            let status = self.statuses_store.try_read().ok_or_else(|| pending("historical validation status is changing"))?
-                .get(key.target).map_err(reader_store_io_error)?;
-            if status.is_invalid() { return Err(invalid("historical target is ordinarily invalid")); }
-            if status != StatusUTXOValid { return Err(pending("historical target lacks completed ordinary UTXO validation")); }
+            let status = self
+                .statuses_store
+                .try_read()
+                .ok_or_else(|| pending("historical validation status is changing"))?
+                .get(key.target)
+                .map_err(reader_store_io_error)?;
+            if status.is_invalid() {
+                return Err(invalid("historical target is ordinarily invalid"));
+            }
+            if status != StatusUTXOValid {
+                return Err(pending("historical target lacks completed ordinary UTXO validation"));
+            }
         }
-        let detached = self.palw_state_v2_store.try_read()
-            .ok_or_else(|| pending("historical native store is changing"))?.clone();
+        let detached = self.palw_state_v2_store.try_read().ok_or_else(|| pending("historical native store is changing"))?.clone();
         // Clone the handle only. No global read guard or producer memo is
         // held through decode/replay; each allocation keeps its native owner.
         let start = detached.load_tip_cached(params).map_err(reader_store_io_error)?;
@@ -226,8 +259,9 @@ impl VirtualStateProcessor {
                     let working = state.try_clone_v1().map_err(|error| pending(error.to_string()))?;
                     Arc::new(match walk_chain_path_retained_v1(&detached, params, working, &path.removed, &path.added) {
                         Ok(state) => state,
-                        Err(PalwStateWalkError::MissingDelta(_)) | Err(PalwStateWalkError::NoAnchor) =>
-                            self.palw_historical_from_pruning_v1(&detached, key)?,
+                        Err(PalwStateWalkError::MissingDelta(_)) | Err(PalwStateWalkError::NoAnchor) => {
+                            self.palw_historical_from_pruning_v1(&detached, key)?
+                        }
                         Err(error) => return Err(walk_error(error)),
                     })
                 }
@@ -239,8 +273,7 @@ impl VirtualStateProcessor {
         {
             return Err(invalid("historical restored state point differs from request"));
         }
-        state.check_gc2_configured_state(&self.native_redemption_params_v33)
-            .map_err(invalid)?;
+        state.check_gc2_configured_state(&self.native_redemption_params_v33).map_err(invalid)?;
         self.check_minimal_gc2_activation_history_v1(&state)?;
         if state.state_root() != expected_root {
             return Err(invalid("historical restored native root differs from retained target root"));
@@ -260,15 +293,21 @@ impl VirtualStateProcessor {
     }
 
     fn palw_historical_from_pruning_v1(
-        &self, detached: &DbPalwStateV2Store, key: HistoricalStateKeyV1,
+        &self,
+        detached: &DbPalwStateV2Store,
+        key: HistoricalStateKeyV1,
     ) -> io::Result<NativeChainStateV1> {
         let params = self.palw_state_params_v2.as_ref().ok_or_else(|| pending("historical native parameters unavailable"))?;
-        let (at, state) = detached.load_pruning_snapshot_retained_v1(params).map_err(reader_store_io_error)?
+        let (at, state) = detached
+            .load_pruning_snapshot_retained_v1(params)
+            .map_err(reader_store_io_error)?
             .ok_or_else(|| pending("historical state has no retained tip/delta/pruning anchor"))?;
         if key.pruning_snapshot != Some((at, state.state_root())) {
             return Err(pending("historical pruning snapshot identity changed while loading"));
         }
-        if at == key.target { return Ok(state); }
+        if at == key.target {
+            return Ok(state);
+        }
         let path = self.gc2_chain_path_checked_v1(at, key.target, false)?;
         walk_chain_path_retained_v1(detached, params, state, &path.removed, &path.added).map_err(walk_error)
     }
@@ -291,11 +330,15 @@ impl VirtualStateProcessor {
 #[cfg(test)]
 mod historical_root_tests {
     use super::*;
-    fn h(n: u64) -> Hash64 { Hash64::from_u64_word(n) }
+    fn h(n: u64) -> Hash64 {
+        Hash64::from_u64_word(n)
+    }
     #[test]
     fn historical_root_exact_materialized_tip_precedes_older_delta() {
-        let root = retained_inner_root_v1(h(1), Some((h(1), h(2))), Some((h(1), h(3))),
-            || panic!("exact materialized tip must not read its older delta")).unwrap();
+        let root = retained_inner_root_v1(h(1), Some((h(1), h(2))), Some((h(1), h(3))), || {
+            panic!("exact materialized tip must not read its older delta")
+        })
+        .unwrap();
         assert_eq!(root, Some(h(2)));
     }
     #[test]

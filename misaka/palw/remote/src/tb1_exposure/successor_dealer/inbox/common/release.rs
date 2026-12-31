@@ -19,9 +19,15 @@ use kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::{
 // Keep this in the seat's persistent custody root. A branch, plan or key
 // change for the same network/generation/round must find the same lock.
 fn schedule_vote_lock(round: &ScheduleRound) -> Hash64 {
-    Hash64::from_bytes(Sha3_512::new().chain_update(b"MISAKA/TB1/SCHEDULE/vote-lock/v1")
-        .chain_update(round.network.as_bytes()).chain_update(round.generation.to_be_bytes())
-        .chain_update(round.round.to_be_bytes()).finalize().into())
+    Hash64::from_bytes(
+        Sha3_512::new()
+            .chain_update(b"MISAKA/TB1/SCHEDULE/vote-lock/v1")
+            .chain_update(round.network.as_bytes())
+            .chain_update(round.generation.to_be_bytes())
+            .chain_update(round.round.to_be_bytes())
+            .finalize()
+            .into(),
+    )
 }
 
 pub fn provision_schedule_vote(root: &Path, round: &ScheduleRound) -> io::Result<()> {
@@ -29,15 +35,24 @@ pub fn provision_schedule_vote(root: &Path, round: &ScheduleRound) -> io::Result
 }
 
 pub fn record_schedule_vote(
-    root: &Path, native: &dyn ConsensusApi, tip: Hash64, import_epoch: u64,
+    root: &Path,
+    native: &dyn ConsensusApi,
+    tip: Hash64,
+    import_epoch: u64,
     state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
-    round: &ScheduleRound, timing: &ScheduleTimingPlan, freeze: &ScheduleFreeze, block: Hash64,
+    round: &ScheduleRound,
+    timing: &ScheduleTimingPlan,
+    freeze: &ScheduleFreeze,
+    block: Hash64,
     prepared: &SchedulePreparation<'_>,
-    seat: u8, key: &MLDSA87KeyPair,
+    seat: u8,
+    key: &MLDSA87KeyPair,
 ) -> io::Result<Vec<u8>> {
     let roster = prepared.qualification().roster();
-    if roster.f != 1 || roster.holder_keys.len() != 4 ||
-        roster.holder_keys.get(usize::from(seat)).is_none_or(|k| k.as_slice() != key.verification_key.as_slice()) {
+    if roster.f != 1
+        || roster.holder_keys.len() != 4
+        || roster.holder_keys.get(usize::from(seat)).is_none_or(|k| k.as_slice() != key.verification_key.as_slice())
+    {
         return Err(invalid("SCHEDULE signing key differs from the prepared seat"));
     }
     let id = round.freeze_vote_id(native, tip, state, freeze, block, timing, prepared)?;
@@ -51,14 +66,21 @@ pub fn record_schedule_vote(
 
 /// Assemble peer votes only for the locally pinned preparation and tip.
 pub fn collect_schedule_votes(
-    native: &dyn ConsensusApi, tip: Hash64, import_epoch: u64,
+    native: &dyn ConsensusApi,
+    tip: Hash64,
+    import_epoch: u64,
     state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
-    round: &ScheduleRound, timing: &ScheduleTimingPlan, freeze: &ScheduleFreeze, block: Hash64,
+    round: &ScheduleRound,
+    timing: &ScheduleTimingPlan,
+    freeze: &ScheduleFreeze,
+    block: Hash64,
     prepared: &SchedulePreparation<'_>,
     votes: [Option<&[u8]>; 4],
 ) -> io::Result<Option<Vec<u8>>> {
     let roster = prepared.qualification().roster();
-    if roster.f != 1 { return Err(invalid("unexpected SCHEDULE fault threshold")); }
+    if roster.f != 1 {
+        return Err(invalid("unexpected SCHEDULE fault threshold"));
+    }
     let keys = roster.holder_keys.try_into().map_err(|_| invalid("unexpected SCHEDULE roster size"))?;
     let id = round.freeze_vote_id(native, tip, state, freeze, block, timing, prepared)?;
     let packet = kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::schedule_freeze_packet(keys, id, votes);
@@ -75,17 +97,31 @@ pub fn provision_schedule_exposure(root: &Path, round: &ScheduleRound) -> io::Re
 }
 
 fn schedule_exposure_lock(round: &ScheduleRound) -> Hash64 {
-    Hash64::from_bytes(Sha3_512::new().chain_update(b"MISAKA/TB1/SCHEDULE/exposure-lock/v1")
-        .chain_update(schedule_vote_lock(round).as_bytes()).finalize().into())
+    Hash64::from_bytes(
+        Sha3_512::new()
+            .chain_update(b"MISAKA/TB1/SCHEDULE/exposure-lock/v1")
+            .chain_update(schedule_vote_lock(round).as_bytes())
+            .finalize()
+            .into(),
+    )
 }
 
 pub fn sign_schedule_release(
-    root: &Path, native: &dyn ConsensusApi, tip: Hash64, import_epoch: u64,
+    root: &Path,
+    native: &dyn ConsensusApi,
+    tip: Hash64,
+    import_epoch: u64,
     state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
-    round: &ScheduleRound, timing: &ScheduleTimingPlan, freeze: &ScheduleFreeze, block: Hash64,
+    round: &ScheduleRound,
+    timing: &ScheduleTimingPlan,
+    freeze: &ScheduleFreeze,
+    block: Hash64,
     stability: &kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::ScheduleStability,
     prepared: &SchedulePreparation<'_>,
-    seat: u8, key: &MLDSA87KeyPair, shares: &[(usize, kaspa_consensus_core::palw_tb1::Tb1Field)], byte_limit: usize,
+    seat: u8,
+    key: &MLDSA87KeyPair,
+    shares: &[(usize, kaspa_consensus_core::palw_tb1::Tb1Field)],
+    byte_limit: usize,
 ) -> io::Result<Vec<u8>> {
     use libcrux_ml_dsa::ml_dsa_87;
     let current = || -> io::Result<()> {
@@ -96,11 +132,19 @@ pub fn sign_schedule_release(
     };
     current()?;
     let round_ref = round.round_ref();
-    if prepared.qualification().round_ref() != round_ref.as_byte_slice() { return Err(invalid("wrong SCHEDULE custody round")); }
+    if prepared.qualification().round_ref() != round_ref.as_byte_slice() {
+        return Err(invalid("wrong SCHEDULE custody round"));
+    }
     let id = stability.release_id(native, tip, state, freeze, block, round.suite, timing, prepared)?;
-    let context = Tb1ReleaseContext { round_ref: round_ref.as_byte_slice(), qual_root: prepared.qualification().root(), freeze_id: id.as_bytes() };
+    let context = Tb1ReleaseContext {
+        round_ref: round_ref.as_byte_slice(),
+        qual_root: prepared.qualification().root(),
+        freeze_id: id.as_bytes(),
+    };
     let row = Tb1HolderRelease { context, holder_slot: usize::from(seat), shares };
-    let mut packet = prepared.qualification().holder_release_message(&row, &key.verification_key, byte_limit)
+    let mut packet = prepared
+        .qualification()
+        .holder_release_message(&row, &key.verification_key, byte_limit)
         .map_err(|_| invalid("SCHEDULE share vector or seat differs from qualification"))?;
     current()?;
     short_vote::reserve(root, schedule_vote_lock(round), id.as_byte_slice())?;
@@ -117,24 +161,37 @@ pub fn sign_schedule_release(
 }
 
 pub fn collect_schedule_releases(
-    native: &dyn ConsensusApi, tip: Hash64, import_epoch: u64,
+    native: &dyn ConsensusApi,
+    tip: Hash64,
+    import_epoch: u64,
     state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
-    round: &ScheduleRound, timing: &ScheduleTimingPlan, freeze: &ScheduleFreeze, block: Hash64,
+    round: &ScheduleRound,
+    timing: &ScheduleTimingPlan,
+    freeze: &ScheduleFreeze,
+    block: Hash64,
     stability: &kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::ScheduleStability,
     prepared: &SchedulePreparation<'_>,
-    packets: &[Option<&[u8]>; 4], limits: kaspa_consensus_core::palw_tb1::publication::PublicationLimits,
+    packets: &[Option<&[u8]>; 4],
+    limits: kaspa_consensus_core::palw_tb1::publication::PublicationLimits,
 ) -> io::Result<Vec<u8>> {
     let check_view = || -> io::Result<()> {
-        if native.get_sink() != tip || stable_import_epoch(native)? != import_epoch
-            || prepared.qualification().round_ref() != round.round_ref().as_byte_slice() {
+        if native.get_sink() != tip
+            || stable_import_epoch(native)? != import_epoch
+            || prepared.qualification().round_ref() != round.round_ref().as_byte_slice()
+        {
             return Err(invalid("SCHEDULE batch view or round changed"));
         }
         Ok(())
     };
     check_view()?;
     let id = stability.release_id(native, tip, state, freeze, block, round.suite, timing, prepared)?;
-    let payload = kaspa_consensus_core::palw_tb1::release_batch_carrier::assemble_schedule_releases(prepared.qualification(), id, packets, limits)
-        .map_err(|_| invalid("SCHEDULE release batch failed verification"))?;
+    let payload = kaspa_consensus_core::palw_tb1::release_batch_carrier::assemble_schedule_releases(
+        prepared.qualification(),
+        id,
+        packets,
+        limits,
+    )
+    .map_err(|_| invalid("SCHEDULE release batch failed verification"))?;
     check_view()?;
     Ok(payload)
 }
@@ -143,9 +200,13 @@ type CommonJournal = HolderJournal<Vec<u8>>;
 
 fn binding(assignment: Hash64, round: Hash64, seat: u8, key: &[u8], short: bool) -> [u8; 64] {
     Sha3_512::new()
-        .chain_update(if short { b"MISAKA/TB1/common-duty/short-exposure/ML-DSA-87/v1".as_slice() }
-                      else if key.len() == 1952 { b"MISAKA/TB1/common-duty/role-exposure/v2".as_slice() }
-                      else { b"MISAKA/TB1/common-duty/role-exposure/ML-DSA-87/v3".as_slice() })
+        .chain_update(if short {
+            b"MISAKA/TB1/common-duty/short-exposure/ML-DSA-87/v1".as_slice()
+        } else if key.len() == 1952 {
+            b"MISAKA/TB1/common-duty/role-exposure/v2".as_slice()
+        } else {
+            b"MISAKA/TB1/common-duty/role-exposure/ML-DSA-87/v3".as_slice()
+        })
         .chain_update(assignment.as_bytes())
         .chain_update(round.as_bytes())
         .chain_update([seat])
@@ -155,18 +216,30 @@ fn binding(assignment: Hash64, round: Hash64, seat: u8, key: &[u8], short: bool)
 }
 
 fn handover_lock(authority: Hash64) -> Hash64 {
-    Hash64::from_bytes(Sha3_512::new().chain_update(b"MISAKA/TB1/testnet12/successor-vote-lock/v1")
-        .chain_update(authority.as_byte_slice()).finalize().into())
+    Hash64::from_bytes(
+        Sha3_512::new()
+            .chain_update(b"MISAKA/TB1/testnet12/successor-vote-lock/v1")
+            .chain_update(authority.as_byte_slice())
+            .finalize()
+            .into(),
+    )
 }
 
-pub fn successor_vote_intent(root: &Path, epoch: &CommonVssEpoch,
+pub fn successor_vote_intent(
+    root: &Path,
+    epoch: &CommonVssEpoch,
     statement: &kaspa_consensus_core::palw_tb1::common_role::handover::authorization::Statement,
-    already_signed: bool) -> io::Result<()> {
+    already_signed: bool,
+) -> io::Result<()> {
     if epoch.authority_id != Some(statement.parent_authority) || epoch.assignment != statement.parent_assignment {
         return Err(invalid("successor authorization differs from original custody"));
     }
-    let fresh = short_vote::check_reservation(&directory(root, epoch), handover_lock(statement.parent_authority),
-        &statement.message(), !already_signed)?;
+    let fresh = short_vote::check_reservation(
+        &directory(root, epoch),
+        handover_lock(statement.parent_authority),
+        &statement.message(),
+        !already_signed,
+    )?;
     if !fresh && !already_signed {
         return Err(invalid("SigningStateUncertain: successor reservation without a ballot"));
     }
@@ -181,7 +254,9 @@ pub(super) fn provision(dir: &Path, epoch: &CommonVssEpoch, seat: usize, short: 
         let id = binding(epoch.assignment, round, seat as u8, key, short);
         CommonJournal::provision_bound(dir, id, seat as u32)?;
         // Provision with the secret material; never manufacture a missing vote journal on restart.
-        if short { short_vote::provision(dir, round)?; }
+        if short {
+            short_vote::provision(dir, round)?;
+        }
         manifest.write_all(&round.as_bytes())?;
     }
     if let Some(authority) = epoch.authority_id {
@@ -189,7 +264,9 @@ pub(super) fn provision(dir: &Path, epoch: &CommonVssEpoch, seat: usize, short: 
     }
     manifest.write_all(&[seat as u8])?;
     manifest.write_all(key)?;
-    if short { manifest.write_all(b"TB1SFR01")?; }
+    if short {
+        manifest.write_all(b"TB1SFR01")?;
+    }
     manifest.sync_all()?;
     File::open(dir)?.sync_all()
 }
@@ -202,14 +279,20 @@ pub fn packet_name(round: Hash64, close: Hash64, seat: usize) -> String {
 }
 
 fn retained_signature(
-    dir: &Path, name: &str, reserved: bool, message: &[u8], key: &MLDSA87VerificationKey,
+    dir: &Path,
+    name: &str,
+    reserved: bool,
+    message: &[u8],
+    key: &MLDSA87VerificationKey,
 ) -> io::Result<Option<Vec<u8>>> {
     use libcrux_ml_dsa::ml_dsa_87;
     let saved = crate::tb1_exposure::minimal_review_vote::optional_file(&dir.join(name), message.len() + 4627)?;
     let Some(packet) = saved else {
         return if reserved { Err(invalid("SigningStateUncertain: reserved release lacks original packet")) } else { Ok(None) };
     };
-    if !reserved { return Err(invalid("SigningStateUncertain: release without exposure reservation")); }
+    if !reserved {
+        return Err(invalid("SigningStateUncertain: release without exposure reservation"));
+    }
     let raw = packet.strip_prefix(message).ok_or_else(|| invalid("different retained release message"))?;
     let signature = ml_dsa_87::MLDSA87Signature::new(raw.try_into().map_err(|_| invalid("incorrect release signature width"))?);
     ml_dsa_87::verify(key, message, signatures::COMMON_RELEASE_CONTEXT, &signature)
@@ -228,7 +311,9 @@ impl CommonRoleJournals {
         Self { isolated, ..Self::default() }
     }
 
-    pub fn isolated(&self) -> bool { self.isolated }
+    pub fn isolated(&self) -> bool {
+        self.isolated
+    }
 
     /// Discover durable assignment markers even when the assignment has left native state.
     pub fn observe(&mut self, native: &dyn ConsensusApi, root: &Path) -> io::Result<()> {
@@ -256,7 +341,9 @@ impl CommonRoleJournals {
                     let short = bytes.len() == 2793;
                     let bytes = if short {
                         bytes.strip_suffix(b"TB1SFR01").ok_or_else(|| invalid("invalid short duty manifest tag"))?
-                    } else { bytes.as_slice() };
+                    } else {
+                        bytes.as_slice()
+                    };
                     if !matches!(bytes.len(), 2017 | 2145 | 2785) {
                         return Err(invalid("invalid common duty journal dimensions"));
                     }
@@ -274,7 +361,8 @@ impl CommonRoleJournals {
                             return Err(invalid("repeated common duty journal"));
                         }
                         let id = binding(assignment, round, seat, key, short);
-                        let (journal, _) = CommonJournal::resume_bound_with_policy(&dir, id, key.to_vec(), seat as u32, short.then_some(round))?;
+                        let (journal, _) =
+                            CommonJournal::resume_bound_with_policy(&dir, id, key.to_vec(), seat as u32, short.then_some(round))?;
                         journals.push((round, journal));
                     }
                     Ok(journals)
@@ -305,8 +393,10 @@ impl CommonRoleJournals {
         let journals = self.journals.get(&epoch.assignment)?;
         let [(exec, journal), (panel, _), _] = journals.as_slice() else { return None };
         let seat = journal.slot as usize;
-        (*exec == epoch.round_ref(RecoveryPurpose::Exec) && *panel == epoch.round_ref(RecoveryPurpose::Panel)
-            && epoch.keys.get(seat)?.as_slice() == journal.key.as_slice()).then_some(seat)
+        (*exec == epoch.round_ref(RecoveryPurpose::Exec)
+            && *panel == epoch.round_ref(RecoveryPurpose::Panel)
+            && epoch.keys.get(seat)?.as_slice() == journal.key.as_slice())
+        .then_some(seat)
     }
 
     /// Process at most one durable cohort per worker tick. Legacy single-ROLE
@@ -314,7 +404,11 @@ impl CommonRoleJournals {
     pub fn next_mining_cohort(&self, after: Option<Hash64>) -> Option<(Hash64, usize, [Hash64; 2])> {
         use std::ops::Bound::{Excluded, Unbounded};
         let bounds = (after.map_or(Unbounded, Excluded), Unbounded);
-        let (id, journals) = self.journals.range(bounds).chain(self.journals.iter()).find(|(_, journals)| journals.len() == 3 && journals[0].1.key.len() == 2592)?;
+        let (id, journals) = self
+            .journals
+            .range(bounds)
+            .chain(self.journals.iter())
+            .find(|(_, journals)| journals.len() == 3 && journals[0].1.key.len() == 2592)?;
         Some((*id, journals[0].1.slot as usize, [journals[0].0, journals[1].0]))
     }
 
@@ -340,7 +434,9 @@ impl CommonRoleJournals {
             let Some(RoleSource::Common(epoch)) = native.palw_tb1_role_source(tip)? else { return Ok(None) };
             (epoch, None)
         } else {
-            let Some((epoch, joint)) = native.palw_tb1_funded_mining_duty(tip, expected, seat, close, purpose)? else { return Ok(None) };
+            let Some((epoch, joint)) = native.palw_tb1_funded_mining_duty(tip, expected, seat, close, purpose)? else {
+                return Ok(None);
+            };
             (epoch, Some(joint))
         };
         if epoch.assignment != expected || epoch.keys.get(seat).map(|k| k.as_slice()) != Some(key.verification_key.as_slice()) {
@@ -366,12 +462,16 @@ impl CommonRoleJournals {
         let schedule = &epoch.plan.rounds[purpose.ordinal() as usize];
         let head = native.get_header(tip).map_err(io::Error::other)?;
         let event = !matches!(purpose, RecoveryPurpose::Role) && native.palw_tb1_event_service(tip, expected)?;
-        if head.hash != tip || head.daa_score >= schedule.deadline_exclusive_daa || !event && head.daa_score < schedule.release_from_daa
-            || event && short.is_none() {
+        if head.hash != tip
+            || head.daa_score >= schedule.deadline_exclusive_daa
+            || !event && head.daa_score < schedule.release_from_daa
+            || event && short.is_none()
+        {
             return Ok(None);
         }
-        if short.is_none() && (!native.is_chain_ancestor_of(close, head.pruning_point).map_err(io::Error::other)?
-            || !native.is_chain_ancestor_of(close, native.finality_point()).map_err(io::Error::other)?)
+        if short.is_none()
+            && (!native.is_chain_ancestor_of(close, head.pruning_point).map_err(io::Error::other)?
+                || !native.is_chain_ancestor_of(close, native.finality_point()).map_err(io::Error::other)?)
         {
             return Ok(None);
         }
@@ -449,31 +549,49 @@ impl CommonRoleJournals {
                 let before = native.palw_producer_read_generation_v1().ok_or(io::ErrorKind::WouldBlock)?;
                 let (_, next) = native.palw_tb1_candidate_clock(tip)?;
                 if next.max(native.get_virtual_daa_score()) >= schedule.deadline_exclusive_daa
-                    || native.get_sink() != tip || stable_import_epoch(native)? != import_epoch
-                    || native.palw_producer_read_generation_v1() != Some(before) {
+                    || native.get_sink() != tip
+                    || stable_import_epoch(native)? != import_epoch
+                    || native.palw_producer_read_generation_v1() != Some(before)
+                {
                     return Ok(false);
                 }
             }
-            if event && (native.get_sink() != tip || native.get_virtual_daa_score() != service_daa) { return Ok(false); }
+            if event && (native.get_sink() != tip || native.get_virtual_daa_score() != service_daa) {
+                return Ok(false);
+            }
             native.palw_tb1_service_permits(tip, expected, purpose, service, service_daa)
         };
         use kaspa_consensus_core::palw_tb1::split_windows::Service;
         let dir = directory(root, &epoch);
         if let Some(policy) = short {
             use kaspa_consensus_core::palw_tb1::short_freeze::ShortFreeze;
-            let statement = ShortFreeze { network, ruleset: policy, assignment: expected,
-                purpose, round, close, freeze_id: Hash64::from_bytes(freeze.freeze_id) };
-            if !statement.depth_reached(native, tip, event)? { return Ok(None); }
+            let statement = ShortFreeze {
+                network,
+                ruleset: policy,
+                assignment: expected,
+                purpose,
+                round,
+                close,
+                freeze_id: Hash64::from_bytes(freeze.freeze_id),
+            };
+            if !statement.depth_reached(native, tip, event)? {
+                return Ok(None);
+            }
             if !statement.cohort_is_stable(native, &epoch, head.pruning_point, authenticated_policy)? {
                 return Ok(None);
             }
             match native.palw_tb1_short_freeze(tip, round)? {
                 None => {
-                    if !service_allowed(Service::ShortFreeze)? || journal.read_record()?.is_some() { return Ok(None); }
+                    if !service_allowed(Service::ShortFreeze)? || journal.read_record()?.is_some() {
+                        return Ok(None);
+                    }
                     let vote = short_vote::record(&dir, &statement, seat as u8, key, || {
                         journal.check_halt()?;
                         journal.check_journal_path()?;
-                        if native.get_sink() != tip || stable_import_epoch(native)? != import_epoch || !service_allowed(Service::ShortFreeze)? {
+                        if native.get_sink() != tip
+                            || stable_import_epoch(native)? != import_epoch
+                            || !service_allowed(Service::ShortFreeze)?
+                        {
                             return Err(invalid("short freeze vote view changed"));
                         }
                         Ok(())
@@ -484,8 +602,10 @@ impl CommonRoleJournals {
                 Some([certificate, accepted_close, accepted_id]) if accepted_close == close && accepted_id == statement.freeze_id => {
                     if event {
                         let cert = native.get_header(certificate).map_err(io::Error::other)?;
-                        if cert.hash != certificate || kaspa_consensus_core::hashing::header::hash(&cert) != certificate
-                            || !native.is_chain_ancestor_of(certificate, tip).map_err(io::Error::other)? {
+                        if cert.hash != certificate
+                            || kaspa_consensus_core::hashing::header::hash(&cert) != certificate
+                            || !native.is_chain_ancestor_of(certificate, tip).map_err(io::Error::other)?
+                        {
                             return Err(invalid("TB1 release lost its selected short-freeze certificate"));
                         }
                         freeze.release_from_daa = cert.daa_score;
@@ -497,13 +617,17 @@ impl CommonRoleJournals {
                 Some(_) => return Err(invalid("accepted short freeze differs from selected release")),
             }
         }
-        if !service_allowed(Service::Release)? { return Ok(None); }
+        if !service_allowed(Service::Release)? {
+            return Ok(None);
+        }
         let custody_dir = if custody_round == round {
             dir.clone()
         } else {
             let path = root.join(format!("edge-vss-{custody_round}"));
             let meta = std::fs::symlink_metadata(&path)?;
-            if !meta.is_dir() || meta.mode() & 0o077 != 0 {return Err(invalid("invalid release custody"));}
+            if !meta.is_dir() || meta.mode() & 0o077 != 0 {
+                return Err(invalid("invalid release custody"));
+            }
             verify_marker(&path.with_extension("provisioned"), &custody_round.as_bytes())?;
             path
         };
@@ -518,16 +642,22 @@ impl CommonRoleJournals {
         let name = packet_name(round, close, seat);
         let retained = if isolated {
             retained_signature(&dir, &name, journal.read_record()?.is_some(), &body, &key.verification_key)?
-        } else { None };
+        } else {
+            None
+        };
         let packet = super::super::reserve_and_sign_with(native, tip, import_epoch, freeze, body, journal, |message, saved_key| {
             use libcrux_ml_dsa::ml_dsa_87;
-            if (event || isolated) && !service_allowed(Service::Release)? { return Err(io::ErrorKind::WouldBlock.into()); }
+            if (event || isolated) && !service_allowed(Service::Release)? {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
             if key.verification_key.as_slice() != saved_key.as_slice() {
                 return Err(invalid("common release signer differs from exposure journal"));
             }
             // reserve_and_sign_with has rechecked the original exposure,
             // branch and message before invoking this closure on a retry.
-            if let Some(signature) = retained { return Ok(signature); }
+            if let Some(signature) = retained {
+                return Ok(signature);
+            }
             let signature = ml_dsa_87::sign(&key.signing_key, message, signatures::COMMON_RELEASE_CONTEXT, [0; 32])
                 .map_err(|_| invalid("common release signing failed"))?;
             ml_dsa_87::verify(&key.verification_key, message, signatures::COMMON_RELEASE_CONTEXT, &signature)

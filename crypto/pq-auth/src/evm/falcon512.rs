@@ -48,13 +48,7 @@ pub fn key_digest(pk: &Public) -> Hash64 {
 fn verify(pk: &Public, sig: &Signature, digest: Hash64) -> bool {
     pk[0] == 9
         && sig[0] == 0x39
-        && falcon_verify(
-            sig,
-            FALCON_SIG_PADDED,
-            pk,
-            digest.as_byte_slice(),
-            &mut [0; falcon_tmpsize_verify(LOGN)],
-        ) == 0
+        && falcon_verify(sig, FALCON_SIG_PADDED, pk, digest.as_byte_slice(), &mut [0; falcon_tmpsize_verify(LOGN)]) == 0
 }
 
 fn random() -> Option<InnerShake256Context> {
@@ -76,14 +70,7 @@ impl WalletKey {
         let mut secret = Zeroizing::new(vec![0; SECRET_SIZE]);
         let mut public = [0; 897];
         let mut tmp = Zeroizing::new(vec![0; falcon_tmpsize_keygen(LOGN)]);
-        (falcon_keygen_make(
-            &mut random()?,
-            LOGN,
-            &mut secret,
-            Some(&mut public),
-            &mut tmp,
-        ) == 0)
-            .then_some(Self { secret, public })
+        (falcon_keygen_make(&mut random()?, LOGN, &mut secret, Some(&mut public), &mut tmp) == 0).then_some(Self { secret, public })
     }
     pub fn open(secret: Zeroizing<Vec<u8>>) -> Option<Self> {
         if secret.len() != SECRET_SIZE || secret[0] != 0x59 {
@@ -103,15 +90,7 @@ impl WalletKey {
         let mut out = [0; 666];
         let mut len = out.len();
         let mut tmp = Zeroizing::new(vec![0; falcon_tmpsize_signdyn(LOGN)]);
-        if falcon_sign_dyn(
-            &mut random()?,
-            &mut out,
-            &mut len,
-            FALCON_SIG_PADDED,
-            &self.secret,
-            digest.as_byte_slice(),
-            &mut tmp,
-        ) != 0
+        if falcon_sign_dyn(&mut random()?, &mut out, &mut len, FALCON_SIG_PADDED, &self.secret, digest.as_byte_slice(), &mut tmp) != 0
             || len != out.len()
             || !verify(&self.public, &out, digest)
         {
@@ -137,9 +116,7 @@ impl Registration {
         if !self.schedule.valid(0)
             || self.account.require_both_for_spend
             || self.expires < self.schedule.register_from
-            || self
-                .prior
-                .is_some_and(|b| b.key_digest == key_digest(public))
+            || self.prior.is_some_and(|b| b.key_digest == key_digest(public))
         {
             return None;
         }
@@ -167,12 +144,7 @@ impl Registration {
         body.extend(next.generation.to_be_bytes());
         body.extend(public);
         body.extend(self.expires.to_be_bytes());
-        Some((
-            next,
-            self.account
-                .operation_message(blake2b_512_keyed(MANAGE, &body)),
-            blake2b_512_keyed(POP, &body),
-        ))
+        Some((next, self.account.operation_message(blake2b_512_keyed(MANAGE, &body)), blake2b_512_keyed(POP, &body)))
     }
 
     pub fn management_digest(self, public: &Public) -> Option<Hash64> {
@@ -182,13 +154,7 @@ impl Registration {
     pub fn command(self, wallet: &WalletKey, keys: &[u8], approval: &[u8]) -> Option<Vec<u8>> {
         let (_, message, possession) = self.messages(wallet.public())?;
         if !self.account.matches_keys(keys)
-            || !crate::verify(
-                crate::SignaturePolicy::Both,
-                keys,
-                approval,
-                message.as_byte_slice(),
-                MANAGE,
-            )
+            || !crate::verify(crate::SignaturePolicy::Both, keys, approval, message.as_byte_slice(), MANAGE)
         {
             return None;
         }
@@ -204,16 +170,10 @@ impl Registration {
 
     pub fn header(raw: &[u8]) -> Option<(Hash64, u64)> {
         let mut input = raw.strip_prefix(BIND)?;
-        Some((
-            Hash64::from_bytes(*take(&mut input)?),
-            u64::from_be_bytes(*take(&mut input)?),
-        ))
+        Some((Hash64::from_bytes(*take(&mut input)?), u64::from_be_bytes(*take(&mut input)?)))
     }
     pub fn verify(self, raw: &[u8], daa: u64) -> Option<Binding> {
-        if Self::header(raw)? != (self.account.owner, self.expires)
-            || daa < self.schedule.register_from
-            || daa > self.expires
-        {
+        if Self::header(raw)? != (self.account.owner, self.expires) || daa < self.schedule.register_from || daa > self.expires {
             return None;
         }
         let mut input = &raw[8 + 64 + 8..];
@@ -225,15 +185,8 @@ impl Registration {
             return None;
         }
         let (next, message, proof) = self.messages(public)?;
-        (verify(public, pop, proof)
-            && crate::verify(
-                crate::SignaturePolicy::Both,
-                keys,
-                signatures,
-                message.as_byte_slice(),
-                MANAGE,
-            ))
-        .then_some(next)
+        (verify(public, pop, proof) && crate::verify(crate::SignaturePolicy::Both, keys, signatures, message.as_byte_slice(), MANAGE))
+            .then_some(next)
     }
 }
 
@@ -281,11 +234,7 @@ pub(super) fn parse<'a>(
             || ctx.policy.owner != owner
             || ctx.policy.generation != account
             || ctx.sender != sender
-            || ctx.falcon_key
-                != Some(Binding {
-                    generation,
-                    key_digest: key_digest(pk),
-                })
+            || ctx.falcon_key != Some(Binding { generation, key_digest: key_digest(pk) })
         {
             return None;
         }
@@ -305,15 +254,7 @@ pub(super) fn parse<'a>(
         || verify(pk, sig, digest),
     )
     .valid()
-    .then_some(EvmRequest {
-        nonce,
-        destination,
-        value,
-        gas_limit,
-        max_fee,
-        priority_fee,
-        data,
-    })
+    .then_some(EvmRequest { nonce, destination, value, gas_limit, max_fee, priority_fee, data })
 }
 
 /// Exact wire and verification counts for the ordinary V2 CALL envelope.
@@ -345,13 +286,7 @@ impl CallResources {
 }
 
 impl WalletKey {
-    pub fn sign_call(
-        &self,
-        ctx: &SpendContext,
-        request: &EvmRequest<'_>,
-        expires: u64,
-        limit: usize,
-    ) -> Option<Vec<u8>> {
+    pub fn sign_call(&self, ctx: &SpendContext, request: &EvmRequest<'_>, expires: u64, limit: usize) -> Option<Vec<u8>> {
         let profile = ctx.falcon?;
         let binding = ctx.falcon_key?;
         let resources = CallResources::measure(request, limit)?;
@@ -414,13 +349,7 @@ mod tests {
         let owner = kaspa_hashes::blake2b_512_address_payload(ml.verification_key.as_slice());
         let genesis = Hash64::from_bytes([9; 64]);
         let (account, _) = AccountPolicy::prepare(genesis, owner, None, &keys, false).unwrap();
-        let schedule = Schedule {
-            genesis,
-            generation: 4,
-            suite: 42,
-            register_from: 4,
-            spend_from: 10,
-        };
+        let schedule = Schedule { genesis, generation: 4, suite: 42, register_from: 4, spend_from: 10 };
         let reg = Registration {
             schedule,
             network: Hash64::from_bytes([5; 64]),
@@ -432,30 +361,15 @@ mod tests {
         };
         let key = WalletKey::generate().unwrap();
         let digest = reg.management_digest(key.public()).unwrap();
-        let a = libcrux_ml_dsa::ml_dsa_87::sign(
-            &ml.signing_key,
-            digest.as_byte_slice(),
-            MANAGE,
-            [2; 32],
-        )
-        .unwrap();
+        let a = libcrux_ml_dsa::ml_dsa_87::sign(&ml.signing_key, digest.as_byte_slice(), MANAGE, [2; 32]).unwrap();
         let mut rng = rand_chacha::ChaCha20Rng::from_seed([8; 32]);
-        let b = sk
-            .try_sign_with_rng(&mut rng, digest.as_byte_slice(), MANAGE, false)
-            .unwrap();
+        let b = sk.try_sign_with_rng(&mut rng, digest.as_byte_slice(), MANAGE, false).unwrap();
         let approval = [a.as_slice(), &b].concat();
         let raw = reg.command(&key, &keys, &approval).unwrap();
         assert!(reg.verify(&raw, 3).is_none());
         assert!(reg.verify(&raw, 10).is_none());
         let binding = reg.verify(&raw, 4).unwrap();
-        assert!(
-            Registration {
-                prior: Some(binding),
-                ..reg
-            }
-            .verify(&raw, 5)
-            .is_none()
-        );
+        assert!(Registration { prior: Some(binding), ..reg }.verify(&raw, 5).is_none());
         let key = WalletKey::open(Zeroizing::new(key.secret_for_storage().to_vec())).unwrap();
         let mut ctx = SpendContext {
             genesis,
@@ -496,22 +410,14 @@ mod tests {
         ctx.falcon_key = Some(Binding { generation: 0, key_digest: Hash64::default() });
         assert!(key.sign_call(&ctx, &request, 11, 4096).is_none());
         ctx.falcon_key = Some(binding);
-        assert_eq!(
-            crate::evm::claimed_binding(&raw),
-            Some((owner, reg.address))
-        );
-        let ok = |raw: &[u8], ctx: &SpendContext| {
-            crate::evm::authorize(raw, ctx, 4096)
-                .is_some_and(|r| r.nonce == 117 && r.data == b"bid")
-        };
+        assert_eq!(crate::evm::claimed_binding(&raw), Some((owner, reg.address)));
+        let ok =
+            |raw: &[u8], ctx: &SpendContext| crate::evm::authorize(raw, ctx, 4096).is_some_and(|r| r.nonce == 117 && r.data == b"bid");
         assert!(ok(&raw, &ctx));
         for n in [9, 10, 11, 12] {
             ctx.daa = n;
             assert_eq!(ok(&raw, &ctx), (10..=11).contains(&n));
-            assert_eq!(
-                crate::evm::verify_at(&raw, genesis, 7, n, 4096, Some(schedule)).is_some(),
-                (10..=11).contains(&n)
-            );
+            assert_eq!(crate::evm::verify_at(&raw, genesis, 7, n, 4096, Some(schedule)).is_some(), (10..=11).contains(&n));
         }
         ctx.daa = 10;
         let body = raw.len() - 666;
@@ -519,21 +425,7 @@ mod tests {
         let sig = external::DetachedSignature::from_bytes(&raw[body..]).unwrap();
         let pk = external::PublicKey::from_bytes(key.public()).unwrap();
         external::verify_detached_signature(&sig, digest.as_byte_slice(), &pk).unwrap();
-        for i in [
-            8,
-            72,
-            80,
-            88,
-            92,
-            156,
-            164,
-            172,
-            192,
-            body - 898,
-            body - 1,
-            body,
-            raw.len() - 1,
-        ] {
+        for i in [8, 72, 80, 88, 92, 156, 164, 172, 192, body - 898, body - 1, body, raw.len() - 1] {
             let mut bad = raw.clone();
             bad[i] ^= 1;
             assert!(!ok(&bad, &ctx));

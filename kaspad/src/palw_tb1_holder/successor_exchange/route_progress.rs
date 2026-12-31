@@ -18,8 +18,7 @@ impl Anchor {
     // booking, checked the current keys/channels and computed fresh cuts.
     // The paid round commits to all three terms. None means ROLE alone.
     pub(super) fn follows(self, previous: Self, ancestor: impl FnOnce(Hash64, Hash64) -> bool) -> bool {
-        self == Self { tip: self.tip, ..previous }
-            && (previous.tip == self.tip || ancestor(previous.tip, self.tip))
+        self == Self { tip: self.tip, ..previous } && (previous.tip == self.tip || ancestor(previous.tip, self.tip))
     }
 }
 
@@ -29,8 +28,13 @@ mod tests {
     fn anchor() -> Anchor {
         let id = Hash64::from_u64_word;
         Anchor {
-            tip: id(1), import: 2, assignment: id(3), activation: id(4), seat: 0,
-            key_blocks: [id(5); 4], rounds: (id(6), Some(id(7))),
+            tip: id(1),
+            import: 2,
+            assignment: id(3),
+            activation: id(4),
+            seat: 0,
+            key_blocks: [id(5); 4],
+            rounds: (id(6), Some(id(7))),
         }
     }
 

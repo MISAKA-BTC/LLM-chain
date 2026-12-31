@@ -763,9 +763,7 @@ impl UtxoContext {
                 // changed since selection or belong to another context.
                 {
                     let Some(global) = self.processor().pending().get(id) else { continue };
-                    if !Arc::ptr_eq(&self.inner, &global.utxo_context().inner)
-                        || !Arc::ptr_eq(&entry.utxo, &global.entry().utxo)
-                    {
+                    if !Arc::ptr_eq(&self.inner, &global.utxo_context().inner) || !Arc::ptr_eq(&entry.utxo, &global.entry().utxo) {
                         continue;
                     }
                 }
@@ -978,7 +976,8 @@ impl UtxoContext {
             Err(_) => 0,
         };
         let spendable_count = if locks.is_ok() { mature_count.saturating_sub(restricted_mature_count) } else { 0 };
-        let mut balance = Balance::new(spendable, pending, outgoing_without_batch_tx, spendable_count, context.pending.len(), context.stasis.len());
+        let mut balance =
+            Balance::new(spendable, pending, outgoing_without_batch_tx, spendable_count, context.pending.len(), context.stasis.len());
         if !matches!(&locks, Ok(None)) {
             balance.mature_total = Some(mature);
             balance.mature_restricted = restriction.map(|_| restricted);

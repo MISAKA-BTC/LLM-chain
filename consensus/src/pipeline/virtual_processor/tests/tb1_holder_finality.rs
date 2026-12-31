@@ -221,11 +221,7 @@ async fn native_preparation(profile: PreparationFixture) {
         rounds: [[17, 25, 48], if matches!(profile, PreparationFixture::RetainedPanel) { [64, 144, 200] } else { [64, 78, 120] }],
     };
     let dir = kaspa_database::utils::get_kaspa_tempdir();
-    let (plan, enrollment_payload) = if with_intent {
-        mad2_registered_qf1::enrollment_after_prefix(10)
-    } else {
-        (plan, Vec::new())
-    };
+    let (plan, enrollment_payload) = if with_intent { mad2_registered_qf1::enrollment_after_prefix(10) } else { (plan, Vec::new()) };
     let policy = native_fixture_panel_policy().0;
     let mut parts = parts_custom(Some(FENCE), false, |p| {
         let base = p.genesis.clone();
@@ -238,9 +234,13 @@ async fn native_preparation(profile: PreparationFixture) {
             kaspa_consensus_core::palw_g14_gates_v1::palw_private_retained_panel_genesis(&base, &plan, policy.id())
         } else {
             palw_private_moe2_tb1_panel_genesis(&base, plan.id(), policy.id())
-        }.unwrap();
+        }
+        .unwrap();
     });
-    assert_eq!(parts.0.params.private_retained_panel_draw(), matches!(profile, PreparationFixture::RetainedPanel | PreparationFixture::RetainedExecRoots));
+    assert_eq!(
+        parts.0.params.private_retained_panel_draw(),
+        matches!(profile, PreparationFixture::RetainedPanel | PreparationFixture::RetainedExecRoots)
+    );
     assert_eq!(parts.0.params.private_retained_exec_roots(), matches!(profile, PreparationFixture::RetainedExecRoots));
     parts.0.params.blockrate.finality_depth = 1;
     parts.0.params.blockrate.pruning_depth = 12;
@@ -267,7 +267,13 @@ async fn native_preparation(profile: PreparationFixture) {
         let id = bound.identity();
         let class = artifact.class().unwrap();
         let meta = prediction::readout_metadata(norm, b"unit scale");
-        let model = ReadoutRegistration { class: id.class, artifact: id.inventory, tokenizer: class.tokenizer_id, descriptor: id.descriptor, max_leaves: 400_000 };
+        let model = ReadoutRegistration {
+            class: id.class,
+            artifact: id.inventory,
+            tokenizer: class.tokenizer_id,
+            descriptor: id.descriptor,
+            max_leaves: 400_000,
+        };
         let mut program = Vec::new();
         write_program_disclosure(&mut program, &class.layout, &meta).unwrap();
         let prefix = super::super::g14_registration_e2e::tb1_registration_prefix(&parts, class.clone(), id.inventory).await;
@@ -278,9 +284,12 @@ async fn native_preparation(profile: PreparationFixture) {
         while node.api().get_header(node.chain.sink()).unwrap().blue_score + 1 < plan.exchange_blue {
             stable_panel::next(&mut node, 0).await;
         }
-        let payload = kaspa_consensus_core::palw_tb1::moe2_exec_close::ballot_program_payload(model.descriptor, &class.layout, &meta).unwrap();
+        let payload =
+            kaspa_consensus_core::palw_tb1::moe2_exec_close::ballot_program_payload(model.descriptor, &class.layout, &meta).unwrap();
         Some((model, voted, payload))
-    } else { None };
+    } else {
+        None
+    };
     let exchange_end = stable_panel::next(&mut node, 0).await;
     capture(&node, exchange_end.header.pruning_point).await;
     let phase_start = exchange_end.header.blue_score;
@@ -549,7 +558,10 @@ async fn native_preparation(profile: PreparationFixture) {
                                 &storage_keys[holder_slot],
                                 |r, s, d, p| {
                                     if d == 0 {
-                                        return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "fixture write failure"));
+                                        return Err(std::io::Error::new(
+                                            std::io::ErrorKind::PermissionDenied,
+                                            "fixture write failure",
+                                        ));
                                     }
                                     outbox.publish_ready(r, s, d, &public[holder_slot], p)
                                 },
@@ -558,10 +570,7 @@ async fn native_preparation(profile: PreparationFixture) {
                         assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
                         assert_eq!(outbox.read_ready(round_ref, 0, 0, 8192).unwrap_err().kind(), std::io::ErrorKind::NotFound);
                         let other = outbox.read_ready(round_ref, 0, 1, 8192).unwrap();
-                        assert_eq!(
-                            duty.current_ready(node.api().as_ref(), &plan, 1, &storage_keys[0], &outbox).unwrap(),
-                            Some(other)
-                        );
+                        assert_eq!(duty.current_ready(node.api().as_ref(), &plan, 1, &storage_keys[0], &outbox).unwrap(), Some(other));
                     }
                     let poll = |duty: &mut BootstrapReleaseDuty| {
                         duty.poll_ready(
@@ -717,17 +726,26 @@ async fn native_preparation(profile: PreparationFixture) {
     if let Some((model, accepted, program)) = intent {
         use misaka_palw_remote::tb1_exposure::{exec_input::ExecInputTerms, qf1::Qf1Prompt};
         let bytes = std::fs::read(std::env::var_os("MISAKA_PRIVATE_QF1_TOKENIZER").unwrap()).unwrap();
-        let prompt = Qf1Prompt::from_registered_tokenizer(&bytes, model.tokenizer, model.descriptor, "2 + 2?", bytes.len(), 128).unwrap();
+        let prompt =
+            Qf1Prompt::from_registered_tokenizer(&bytes, model.tokenizer, model.descriptor, "2 + 2?", bytes.len(), 128).unwrap();
         let policy = node.bundle.state.bond_budget().unwrap().policy.digest();
         let mut quote = super::super::g14_registration_e2e::private_moe2::moe2_reservation::registration_quote(
-            &before, model.class, node.chain.bonds[1], policy,
+            &before,
+            model.class,
+            node.chain.bonds[1],
+            policy,
         );
         quote.deadline = panel.deadline_exclusive_daa + 1;
         let terms = ExecInputTerms {
             qf1: Some(Qf1Use::PrivateBallotIntent { prompt: &prompt, accepted }),
-            moe2_quote: Some(quote), model_root: model.artifact, class_id: model.class, tokenizer: model.tokenizer,
-            vocab: kaspa_consensus_core::palw_qf1::VOCAB, max_positions: kaspa_consensus_core::palw_qf1::CONTEXT,
-            job_tokens: prompt.job_tokens(), ..terms
+            moe2_quote: Some(quote),
+            model_root: model.artifact,
+            class_id: model.class,
+            tokenizer: model.tokenizer,
+            vocab: kaspa_consensus_core::palw_qf1::VOCAB,
+            max_positions: kaspa_consensus_core::palw_qf1::CONTEXT,
+            job_tokens: prompt.job_tokens(),
+            ..terms
         };
         let key = terms.registration_key(preparation, &rounds, &owner.verification_key, 16).unwrap();
         let sigs = offers::Signatures::read_or_sign(None, dir.path(), &owner, key, 9, true);
@@ -755,10 +773,17 @@ async fn native_preparation(profile: PreparationFixture) {
         assert_eq!((tip, restored.state_root()), (close.hash(), closed.state_root()));
         assert_eq!(restored.tb1_exec_close_receipt(tip).unwrap().freeze_id, receipt.freeze_id);
         let allocation = kaspa_consensus_core::palw_model_market_v1::moe2::settlement::Moe2ExecSlot {
-            registration: key, slot: 9, close: tip, close_daa: close.header.daa_score, quote,
+            registration: key,
+            slot: 9,
+            close: tip,
+            close_daa: close.header.daa_score,
+            quote,
         };
         assert!(restored.bond_budget().unwrap().claim_row(&allocation.reservation_key()).is_none());
-        peer_log!("MAD2 intent accepted from native Ready: preparation={preparation} vote={accepted} close={tip} cold root={} held", restored.state_root());
+        peer_log!(
+            "MAD2 intent accepted from native Ready: preparation={preparation} vote={accepted} close={tip} cold root={} held",
+            restored.state_root()
+        );
         // Advance the unmodified branch into its original release window.
         while node.api().get_header(node.chain.sink()).unwrap().daa_score < exec.release_from_daa {
             let next = stable_panel::next(&mut node, 0).await;
@@ -785,9 +810,16 @@ async fn native_preparation(profile: PreparationFixture) {
         let cold_error = sign(cold.as_ref()).unwrap_err();
         assert_eq!((hot_error.kind(), hot_error.to_string()), (cold_error.kind(), cold_error.to_string()));
         let reason = cold_error.get_ref().and_then(|e| e.downcast_ref::<misaka_palw_remote::tb1_exposure::Tb1CustodyError>()).unwrap();
-        assert!(matches!(reason, misaka_palw_remote::tb1_exposure::Tb1CustodyError::NativeUnavailable(_) | misaka_palw_remote::tb1_exposure::Tb1CustodyError::NotFinalized));
-        peer_log!("MAD2 unmodified release window daa={} settlement={:?} holder={reason:?} missing_close_body=true",
-            cold.get_header(tip).unwrap().daa_score, cold.get_native_settlement_snapshot().unwrap());
+        assert!(matches!(
+            reason,
+            misaka_palw_remote::tb1_exposure::Tb1CustodyError::NativeUnavailable(_)
+                | misaka_palw_remote::tb1_exposure::Tb1CustodyError::NotFinalized
+        ));
+        peer_log!(
+            "MAD2 unmodified release window daa={} settlement={:?} holder={reason:?} missing_close_body=true",
+            cold.get_header(tip).unwrap().daa_score,
+            cold.get_native_settlement_snapshot().unwrap()
+        );
         return;
     }
     let reg_key = terms.registration_key(preparation, &rounds, &owner.verification_key, 16).unwrap();
@@ -849,7 +881,10 @@ async fn native_preparation(profile: PreparationFixture) {
             let accepted = stable_panel::next(node, 0).await;
             capture(node, accepted.header.pruning_point).await;
         };
-        if round.purpose == Tb1MiningPurpose::Panel && node.config.params.private_retained_panel_draw() && !node.config.params.private_retained_exec_roots() {
+        if round.purpose == Tb1MiningPurpose::Panel
+            && node.config.params.private_retained_panel_draw()
+            && !node.config.params.private_retained_exec_roots()
+        {
             let mut cursor = observation_tip.hash();
             for _ in 0..64 {
                 assert_ne!(cursor, close.hash(), "the close must be outside a fresh worker's first scan");
@@ -870,11 +905,18 @@ async fn native_preparation(profile: PreparationFixture) {
         vp.db.write(prune).unwrap();
         assert!(cold.get_block(close.hash()).is_err());
         let frozen = cold.palw_tb1_holder_freeze(observation_tip.hash(), close.hash(), round.purpose).unwrap();
-        assert_eq!((frozen.prepared.root(), frozen.freeze_id),
-            (q.root(), closure.commitment(node.api().get_ghostdag_data(close.hash()).unwrap().selected_parent)));
+        assert_eq!(
+            (frozen.prepared.root(), frozen.freeze_id),
+            (q.root(), closure.commitment(node.api().get_ghostdag_data(close.hash()).unwrap().selected_parent))
+        );
         let mut journal = Tb1ExposureJournal::resume(custody, &round.id(), &keys[0].verification_key, 0).unwrap();
-        let packet = journal.sign_stored_bootstrap_release(cold.as_ref(), close.hash(), round.purpose, plan, &storage_keys[0], &keys[0], [74; 32]).unwrap();
-        Tb1HolderFreeze::resolve(node.api().as_ref(), close.hash(), closure, q).unwrap().authenticate_release_packet(&packet, q, frozen.message_limit).unwrap();
+        let packet = journal
+            .sign_stored_bootstrap_release(cold.as_ref(), close.hash(), round.purpose, plan, &storage_keys[0], &keys[0], [74; 32])
+            .unwrap();
+        Tb1HolderFreeze::resolve(node.api().as_ref(), close.hash(), closure, q)
+            .unwrap()
+            .authenticate_release_packet(&packet, q, frozen.message_limit)
+            .unwrap();
         drop(journal);
         drop(cold);
         let dirs = [(); 4].map(|_| kaspa_database::utils::get_kaspa_tempdir());
@@ -922,18 +964,20 @@ async fn native_preparation(profile: PreparationFixture) {
             let stored = outbox.read(&round.id(), slot as u32, node.config.params.max_block_mass as usize).unwrap();
             assert!(outbox.read(&round.id(), slot as u32, stored.len() - 1).is_err());
             drop(duties);
-            let mut restarted = misaka_palw_remote::tb1_exposure::worker::BootstrapReleaseDuty::resume(
-                &node.config.params, plan, custody, key,
-            ).unwrap();
+            let mut restarted =
+                misaka_palw_remote::tb1_exposure::worker::BootstrapReleaseDuty::resume(&node.config.params, plan, custody, key)
+                    .unwrap();
             let reopened = misaka_palw_remote::tb1_exposure::worker::ReleaseOutbox::open(&paths[slot]).unwrap();
             let mut redelivered = false;
-            restarted[i].poll(node.api().as_ref(), plan, key, &storage_keys[slot], |r, s, found, packet| {
-                assert_eq!(found, close.hash());
-                assert_ne!(packet, stored);
-                reopened.publish_signed_release(&r.id(), s, &key.verification_key, packet)?;
-                redelivered = true;
-                Ok(())
-            }).unwrap();
+            restarted[i]
+                .poll(node.api().as_ref(), plan, key, &storage_keys[slot], |r, s, found, packet| {
+                    assert_eq!(found, close.hash());
+                    assert_ne!(packet, stored);
+                    reopened.publish_signed_release(&r.id(), s, &key.verification_key, packet)?;
+                    redelivered = true;
+                    Ok(())
+                })
+                .unwrap();
             assert!(redelivered);
             assert_eq!(stored, reopened.read(&round.id(), slot as u32, stored.len()).unwrap());
             packets.push(stored);
@@ -1678,14 +1722,17 @@ fn omit_exec_body_for_panel(node: &Rig, close: &Block, state: &kaspa_consensus_c
     let key = [b"e".as_slice(), close.hash().as_byte_slice()].concat();
     let row = &state.kernel_route_state_v1().unwrap().aux[&(212, key.clone())];
     let closure = kaspa_consensus_core::palw_tb1::exec_close_carrier::ExecCloseCarrier::closure_from_block(
-        close, node.config.params.max_block_mass as usize,
-    ).unwrap();
+        close,
+        node.config.params.max_block_mass as usize,
+    )
+    .unwrap();
     assert_eq!(row.as_slice(), [closure.consumer_set_root, closure.policy_root].concat());
     assert_eq!(row.len(), 128);
     preflight_kernel_served_row_v1(212, &key, row).unwrap();
     assert!(preflight_kernel_served_row_v1(212, &key, &row[..127]).is_err());
     let bytes = borsh::to_vec(&PalwStateCarriageV2::from_state(state)).unwrap();
-    let restored = borsh::from_slice::<PalwStateCarriageV2>(&bytes).unwrap().into_state(&node.bundle.state, Some(state.state_root())).unwrap();
+    let restored =
+        borsh::from_slice::<PalwStateCarriageV2>(&bytes).unwrap().into_state(&node.bundle.state, Some(state.state_root())).unwrap();
     assert!(restored.tb1_pending_exec_roots(close.hash()).is_some());
     let mut changed = borsh::from_slice::<PalwStateCarriageV2>(&bytes).unwrap();
     changed.kernel_route.as_mut().unwrap().aux.get_mut(&(212, key)).unwrap()[0] ^= 1;
@@ -1899,7 +1946,13 @@ async fn exercise_prepared_exec_certificate(
     let early_eos = native_certificate_fixture() && replay.is_none() && std::env::var_os("MISAKA_PRIVATE_TB1_EARLY_EOS").is_some();
     let end_case = native_certificate_fixture() && replay.is_none() && std::env::var_os("MISAKA_PRIVATE_TB1_END_CASE").is_some();
     assert!(!(early_eos && end_case));
-    let relation = if end_case { Qf1TerminalRelation::End } else if early_eos { Qf1TerminalRelation::EarlyEos } else { Qf1TerminalRelation::Stop };
+    let relation = if end_case {
+        Qf1TerminalRelation::End
+    } else if early_eos {
+        Qf1TerminalRelation::EarlyEos
+    } else {
+        Qf1TerminalRelation::Stop
+    };
     // The disputed Original either continues after EOS or lies about its Stop reason.
     let token = 151645u32.to_le_bytes();
     let non_eos = 151646u32.to_le_bytes();
@@ -1925,7 +1978,9 @@ async fn exercise_prepared_exec_certificate(
     let synthetic_z = [0; 64];
     let input = if end_case && observer_model.is_some() {
         let (_, state) = node.chain.tip_state();
-        let branch = inputs.derive_native_at_parent(node.api().as_ref(), &state, close.hash(), slot.slot, node.config.params.max_block_mass as usize).unwrap();
+        let branch = inputs
+            .derive_native_at_parent(node.api().as_ref(), &state, close.hash(), slot.slot, node.config.params.max_block_mass as usize)
+            .unwrap();
         let tokens = branch.derived().tokens();
         let bytes: Vec<_> = tokens.iter().map(|token| token.to_le_bytes()).collect();
         TreeRoot::build(correct_attempt, TreeKind::Input, bytes.iter().map(|word| word.as_slice()), tokens.len() as u64).unwrap()
@@ -1934,14 +1989,28 @@ async fn exercise_prepared_exec_certificate(
     };
     let readout_root = TreeRoot::build(correct_attempt, TreeKind::Readout, std::iter::once(synthetic_z.as_slice()), 1).unwrap();
     let (chunk, mut end) = crate::pipeline::virtual_processor::tests::qf1_terminal_records::single_token_end(
-        [&input, &answer, &readout_root], &synthetic_z,
+        [&input, &answer, &readout_root],
+        &synthetic_z,
     );
     *end.last_mut().unwrap() ^= 1; // Contradict the final Readout digest before committing the End record.
-    let mut trace = TreeBuilder::with_openings(correct_attempt, TreeKind::Trace, trace_count, trace_count,
-        [Some(stop_index), end_case.then_some(trace_count - 2), end_case.then_some(trace_count - 1)]).unwrap();
+    let mut trace = TreeBuilder::with_openings(
+        correct_attempt,
+        TreeKind::Trace,
+        trace_count,
+        trace_count,
+        [Some(stop_index), end_case.then_some(trace_count - 2), end_case.then_some(trace_count - 1)],
+    )
+    .unwrap();
     for index in 0..trace_count {
-        let record: &[u8] = if index == stop_index { &stop } else if end_case && index == trace_count - 2 { &chunk }
-            else if end_case && index == trace_count - 1 { &end } else { &[1] };
+        let record: &[u8] = if index == stop_index {
+            &stop
+        } else if end_case && index == trace_count - 2 {
+            &chunk
+        } else if end_case && index == trace_count - 1 {
+            &end
+        } else {
+            &[1]
+        };
         trace.push(record).unwrap();
     }
     let (trace, [stop_path, chunk_path, end_path]) = trace.finish_with_openings().unwrap();
@@ -1951,10 +2020,10 @@ async fn exercise_prepared_exec_certificate(
     borsh::BorshSerialize::serialize(&roots.each_ref().map(|root| root.count()), &mut writer).unwrap();
     borsh::BorshSerialize::serialize(&roots.each_ref().map(|root| root.digest), &mut writer).unwrap();
     borsh::BorshSerialize::serialize(&ticket(roots.each_ref()).unwrap(), &mut writer).unwrap();
-    let extra_trace = native_court_expiry() == Some(CourtExpiry::Clear)
-        && std::env::var_os("MISAKA_PRIVATE_TB1_WORK_EXTRA_TRACE").is_some();
-    let wrong_length = native_court_expiry() == Some(CourtExpiry::Clear)
-        && std::env::var_os("MISAKA_PRIVATE_FOW1_WRONG_LENGTH").is_some();
+    let extra_trace =
+        native_court_expiry() == Some(CourtExpiry::Clear) && std::env::var_os("MISAKA_PRIVATE_TB1_WORK_EXTRA_TRACE").is_some();
+    let wrong_length =
+        native_court_expiry() == Some(CourtExpiry::Clear) && std::env::var_os("MISAKA_PRIVATE_FOW1_WRONG_LENGTH").is_some();
     let mut independently_produced = None;
     let mut fixture = None;
     if let Some((inputs, instance)) = replay {
@@ -1986,7 +2055,9 @@ async fn exercise_prepared_exec_certificate(
             if wrong_length {
                 use misaka_palw_remote::tb1_exposure::exec_input::LocalOriginalBody;
                 independently_produced = Some(LocalOriginalBody {
-                    counts: roots.map(|root| root.count()), roots: roots.map(|root| Hash64::from_bytes(root.digest)), ticket: trace.ticket,
+                    counts: roots.map(|root| root.count()),
+                    roots: roots.map(|root| Hash64::from_bytes(root.digest)),
+                    ticket: trace.ticket,
                 });
                 let count = match std::env::var("MISAKA_PRIVATE_FOW1_WRONG_LENGTH").unwrap().as_str() {
                     "short" => roots[1].count().checked_sub(1).filter(|n| *n > 0).unwrap(),
@@ -2001,7 +2072,8 @@ async fn exercise_prepared_exec_certificate(
             }
             if extra_trace {
                 let trace_root = roots[3];
-                roots[3] = TreeRoot::from_claimed_digest(correct_attempt, TreeKind::Trace, trace_root.count() + 1, trace_root.digest).unwrap();
+                roots[3] = TreeRoot::from_claimed_digest(correct_attempt, TreeKind::Trace, trace_root.count() + 1, trace_root.digest)
+                    .unwrap();
                 original_ticket = ticket(roots.each_ref()).unwrap();
             }
             let original = misaka_palw_remote::tb1_exposure::exec_input::LocalOriginalBody {
@@ -2045,10 +2117,17 @@ async fn exercise_prepared_exec_certificate(
         let original = Qf1OriginalCarrier { gc2: None, body, signature: signature.as_slice().try_into().unwrap() };
         let mut payloads = vec![original.encode(), reference.encode_with_registration(registration).unwrap()];
         if std::env::var_os("MISAKA_PRIVATE_FOW1_PRODUCER_CONSENT").is_some() {
-            use kaspa_consensus_core::palw_tb1::exec_registration::{PRODUCER_CONSENT_DOMAIN, producer_consent_message, producer_consent_payload};
+            use kaspa_consensus_core::palw_tb1::exec_registration::{
+                PRODUCER_CONSENT_DOMAIN, producer_consent_message, producer_consent_payload,
+            };
             let card = TestConsensus::palw_v2_registry_keypair(0);
-            let sig = libcrux_ml_dsa::ml_dsa_87::sign(&card.signing_key, &producer_consent_message(&chain, &slot.registration, slot.slot),
-                PRODUCER_CONSENT_DOMAIN, [76; 32]).unwrap();
+            let sig = libcrux_ml_dsa::ml_dsa_87::sign(
+                &card.signing_key,
+                &producer_consent_message(&chain, &slot.registration, slot.slot),
+                PRODUCER_CONSENT_DOMAIN,
+                [76; 32],
+            )
+            .unwrap();
             payloads.push(producer_consent_payload(&node.chain.bonds[0], &sig));
         }
         let txs = stable_panel::evidence_transactions(node, payloads);
@@ -2089,8 +2168,10 @@ async fn exercise_prepared_exec_certificate(
         if producer.is_some() {
             use kaspa_consensus_core::palw_state_v2::PalwStateCarriageV2;
             let bytes = borsh::to_vec(&PalwStateCarriageV2::from_state(&state)).unwrap();
-            let restored = borsh::from_slice::<PalwStateCarriageV2>(&bytes).unwrap()
-                .into_state(&node.bundle.state, Some(state.state_root())).unwrap();
+            let restored = borsh::from_slice::<PalwStateCarriageV2>(&bytes)
+                .unwrap()
+                .into_state(&node.bundle.state, Some(state.state_root()))
+                .unwrap();
             assert_eq!(restored.qf1_original_producer(claim, tip), producer);
             let (_, journal) = node.vp().palw_state_v2_store.read().delta_of(tip).unwrap();
             let previous = revert_delta_v2(&restored, &journal, &node.bundle.state).unwrap();
@@ -2120,15 +2201,17 @@ async fn exercise_prepared_exec_certificate(
     let original = signing_id(&chain, &slot.registration, slot.slot, &correct_attempt, &body);
     if let Some(expected) = independently_produced {
         let (_, parent) = node.chain.tip_state();
-        let branch = inputs.derive_native_at_parent(node.api().as_ref(), &parent, close.hash(), slot.slot, node.config.params.max_block_mass as usize).unwrap();
+        let branch = inputs
+            .derive_native_at_parent(node.api().as_ref(), &parent, close.hash(), slot.slot, node.config.params.max_block_mass as usize)
+            .unwrap();
         let instance = replay.unwrap().1;
         assert_eq!(branch.derived().registered_qf1_identity().unwrap(), instance.identity());
         let (claimed, actual) = branch.replay_accepted_original(node.api().as_ref(), original_block, original, instance).unwrap();
         assert_ne!(claimed.counts[1], actual.counts[1]);
         assert_eq!(actual, expected);
-        let audit = inputs.audit_live_original(
-            node.api().as_ref(), &parent, original, node.config.params.max_block_mass as usize, instance,
-        ).unwrap();
+        let audit = inputs
+            .audit_live_original(node.api().as_ref(), &parent, original, node.config.params.max_block_mass as usize, instance)
+            .unwrap();
         assert!(matches!(audit, misaka_palw_remote::tb1_exposure::exec_input::PublicOriginalAudit::MismatchNeedsOpenings));
         assert!(parent.qf1_panel_approval_block(original).is_none());
         peer_log!("FOW1 independent replay found actual answer length {} against signed {}", actual.counts[1], claimed.counts[1]);
@@ -2190,7 +2273,9 @@ async fn exercise_prepared_exec_certificate(
                 let reordered = kaspa_consensus_core::block::Block::from_arcs(accepted.header.clone(), txs);
                 let (exec, original) = if replace_close { (&reordered, &block) } else { (close, &reordered) };
                 assert!(matches!(
-                    kaspa_consensus_core::palw_tb1::qf1_work_carrier::resolve_certified_work(&chain, &parent, source, exec, original, wire),
+                    kaspa_consensus_core::palw_tb1::qf1_work_carrier::resolve_certified_work(
+                        &chain, &parent, source, exec, original, wire
+                    ),
                     Err(kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1::Decode(
                         kaspa_consensus_core::palw_tb1::qf1_work_carrier::WorkError::History
                     ))
@@ -2273,7 +2358,10 @@ async fn exercise_prepared_exec_certificate(
             let (_, template) = case_template(node, &wire);
             let candidate = template.to_immutable();
             let source = Moe2AwardSource::from_transactions(candidate.transactions.iter()).unwrap();
-            assert_eq!(Qf1TerminalRuling::prepare_certified(&node.config.params, chain, &state, source, close, &origin, &candidate).err(), Some(failure));
+            assert_eq!(
+                Qf1TerminalRuling::prepare_certified(&node.config.params, chain, &state, source, close, &origin, &candidate).err(),
+                Some(failure)
+            );
         }
 
         for (disclosure, refuted) in fixture.cases {
@@ -2328,10 +2416,12 @@ async fn exercise_prepared_exec_certificate(
         assert!(reverted.qf1_panel_intake(close.hash(), parent).unwrap().next().is_none());
         assert!(reverted.qf1_original_receipt(original).is_none());
 
-        let tip_intake = state.qf1_panel_intake(close.hash(), at).unwrap()
-            .collect::<Result<Vec<_>, _>>().unwrap();
-        assert!(tip_intake.iter().any(|(index, claim, row)|
-            *index == slot.slot && *claim == original && row.original_block == original_block));
+        let tip_intake = state.qf1_panel_intake(close.hash(), at).unwrap().collect::<Result<Vec<_>, _>>().unwrap();
+        assert!(
+            tip_intake
+                .iter()
+                .any(|(index, claim, row)| *index == slot.slot && *claim == original && row.original_block == original_block)
+        );
         let carrying_tip = node.api().get_block(original_block).unwrap();
         assert!(Qf1OriginalAdmission::tip_carries_slot(&chain, &reverted, close, slot.slot, &carrying_tip));
         assert!(!Qf1OriginalAdmission::tip_carries_slot(&chain, &reverted, close, slot.slot + 1, &carrying_tip));
@@ -2520,10 +2610,16 @@ async fn exercise_prepared_exec_certificate(
                 let price_anchor = cold.get_ghostdag_data(preparation).unwrap().selected_parent;
                 let blue = cold.get_header(price_anchor).unwrap().blue_score;
                 let vp = cold.virtual_processor();
-                assert_eq!(vp.exec_reservation_anchor_score(&reopened, tip, close.hash(), slot.slot, slot.reservation_key()), Ok(blue));
-                assert!(vp.exec_reservation_anchor_score(&reopened, preparation, close.hash(), slot.slot, slot.reservation_key()).is_err());
+                assert_eq!(
+                    vp.exec_reservation_anchor_score(&reopened, tip, close.hash(), slot.slot, slot.reservation_key()),
+                    Ok(blue)
+                );
+                assert!(
+                    vp.exec_reservation_anchor_score(&reopened, preparation, close.hash(), slot.slot, slot.reservation_key()).is_err()
+                );
                 peer_log!("pruned EXEC close retains quote anchor blue score {blue}");
-                let recovered = inputs.derive_native_at_parent(cold.as_ref(), &reopened, close.hash(), slot.slot, payload.len()).unwrap();
+                let recovered =
+                    inputs.derive_native_at_parent(cold.as_ref(), &reopened, close.hash(), slot.slot, payload.len()).unwrap();
                 assert_eq!(recovered.derived().tokens(), branch.derived().tokens());
                 assert_eq!(recovered.derived().attempt(), branch.derived().attempt());
                 peer_log!("FOW1 EXEC input recovered after close-body pruning at exact carrier length {}", payload.len());
@@ -2628,13 +2724,18 @@ async fn exercise_prepared_exec_certificate(
             preflight_kernel_served_row_v1(212, &key, wire).unwrap();
             assert!(preflight_kernel_served_row_v1(212, &key, &wire[..284]).is_err());
             let bytes = borsh::to_vec(&PalwStateCarriageV2::from_state(&before_certificate)).unwrap();
-            let snapshot = borsh::from_slice::<PalwStateCarriageV2>(&bytes).unwrap()
-                .into_state(&node.bundle.state, Some(before_certificate.state_root())).unwrap();
+            let snapshot = borsh::from_slice::<PalwStateCarriageV2>(&bytes)
+                .unwrap()
+                .into_state(&node.bundle.state, Some(before_certificate.state_root()))
+                .unwrap();
             assert!(snapshot.tb1_panel_draw_inputs(panel_close.hash()).is_some());
             assert!(state.tb1_panel_draw_inputs(panel_close.hash()).is_none());
             assert!(reverted.tb1_panel_draw_inputs(panel_close.hash()).is_some());
             let mut restore = rocksdb::WriteBatch::default();
-            node.vp().block_transactions_store.insert_batch(&mut restore, panel_close.hash(), panel_close.transactions.clone()).unwrap();
+            node.vp()
+                .block_transactions_store
+                .insert_batch(&mut restore, panel_close.hash(), panel_close.transactions.clone())
+                .unwrap();
             node.vp().db.write(restore).unwrap();
             peer_log!("PANEL duty matched for a pruned close with an admitted Original; rollback restored draw inputs");
         }
@@ -2718,9 +2819,11 @@ async fn exercise_prepared_exec_certificate(
             let (_, admitted) = node.chain.tip_state();
             if let Some(model) = observer_model {
                 let api = node.api().as_ref();
-                let audit = inputs.audit_live_original(api, &admitted, original, node.config.params.max_block_mass as usize, model).unwrap();
+                let audit =
+                    inputs.audit_live_original(api, &admitted, original, node.config.params.max_block_mass as usize, model).unwrap();
                 assert!(matches!(audit, misaka_palw_remote::tb1_exposure::exec_input::PublicOriginalAudit::Matches));
-                let (_, branch) = inputs.live_original_branch(api, &admitted, original, node.config.params.max_block_mass as usize).unwrap();
+                let (_, branch) =
+                    inputs.live_original_branch(api, &admitted, original, node.config.params.max_block_mass as usize).unwrap();
                 assert!(branch.public_trace_geometry_case(api, &admitted, original, model).unwrap().is_none());
             }
             let (_, journal) = node.vp().palw_state_v2_store.read().delta_of(approval.hash()).unwrap();
@@ -2737,7 +2840,9 @@ async fn exercise_prepared_exec_certificate(
                     assert!(!subject.is_security_certified(&state, &node.bundle.state, now));
                     assert_no_fow1_credit(&state, work);
                     assert!(subject.certified_payment(&state, &node.bundle.state, now).is_none());
-                    peer_log!("FOW1 Original {original} work {work}: Pending, replay approval and elapsed Court deadline gave no uncertified credit");
+                    peer_log!(
+                        "FOW1 Original {original} work {work}: Pending, replay approval and elapsed Court deadline gave no uncertified credit"
+                    );
                 }
                 if let Some((subject, work)) = fow1_subject {
                     assert_eq!(admitted.qf1_court_outcome(original), Some(Qf1CourtOutcome::Pending));
@@ -2760,7 +2865,10 @@ async fn exercise_prepared_exec_certificate(
             assert_eq!(approved_state.qf1_panel_approval_block(*discovered), Some(approval.hash()));
             let limit = node.config.params.max_block_mass as usize;
             let model = observer_model.unwrap();
-            assert_eq!(inputs.replay_live_original(api, &state, *discovered, limit, model).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+            assert_eq!(
+                inputs.replay_live_original(api, &state, *discovered, limit, model).unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
             let original = *discovered;
             if std::env::var_os("MISAKA_PRIVATE_QF1_PUBLIC_GEOMETRY").is_some() {
                 use misaka_palw_remote::tb1_exposure::exec_input::PublicOriginalAudit;
@@ -2782,9 +2890,17 @@ async fn exercise_prepared_exec_certificate(
                 let source = api.get_block(source).unwrap();
                 let close = api.get_block(reference.reference.close).unwrap();
                 let params = node.config.params.clone();
-                let check = |block: &Block| kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::Qf1TerminalRuling::prepare_certified(
-                    &params, chain, &approved_state, reference, &close, &source, block,
-                );
+                let check = |block: &Block| {
+                    kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::Qf1TerminalRuling::prepare_certified(
+                        &params,
+                        chain,
+                        &approved_state,
+                        reference,
+                        &close,
+                        &source,
+                        block,
+                    )
+                };
                 assert!(check(&candidate).is_ok());
                 let mut wrong_miner = new_miner_data();
                 wrong_miner.extra_data = wrong_marker.to_vec();
@@ -2822,7 +2938,9 @@ async fn exercise_prepared_exec_certificate(
                 let block = node.take(template, "fund public material requester").await;
                 await_certificate_fixture_checkpoint(node, &block.header).await;
                 Some(id)
-            } else { None };
+            } else {
+                None
+            };
             let tip = node.api().get_sink();
             let record = PublicEndRecord::End;
             let key = record.request_key(original);
@@ -2835,11 +2953,18 @@ async fn exercise_prepared_exec_certificate(
             let txs = stable_panel::evidence_transactions(node, chunk_packets);
             let template = stable_panel::heartbeat_from_pool(node, &pool, txs);
             let chunk_request = node.take(template, "public final Readout chunk request").await;
-            pool.handle_new_block_transactions(node.api().as_ref(), chunk_request.header.daa_score, &chunk_request.transactions).unwrap();
+            pool.handle_new_block_transactions(node.api().as_ref(), chunk_request.header.daa_score, &chunk_request.transactions)
+                .unwrap();
             let retained = [chunk.as_slice(), chunk_path.as_flattened(), end.as_slice(), end_path.as_flattened()].concat();
             let (reply, reference) = misaka_palw_remote::tb1_exposure::exec_input::material_request::end_material_reply(
-                node.api().as_ref(), chunk_request.hash(), original, chunk_key, || Ok(&retained),
-            ).unwrap().unwrap();
+                node.api().as_ref(),
+                chunk_request.hash(),
+                original,
+                chunk_key,
+                || Ok(&retained),
+            )
+            .unwrap()
+            .unwrap();
             let txs = stable_panel::evidence_transactions(node, [reply, reference.encode().to_vec()]);
             let template = stable_panel::heartbeat_from_pool(node, &pool, txs);
             let supplied = node.take(template, "third party supplies public final Readout chunk").await;
@@ -2858,10 +2983,13 @@ async fn exercise_prepared_exec_certificate(
             let mut resident_answer = None;
             let template = if let Some(id) = funding {
                 use kaspa_consensus_core::tx::TransactionOutpoint;
-                let assignment = material_process::Assignment { points: [0, 1].map(|index| TransactionOutpoint::new(id, index)), disclosure: None };
+                let assignment =
+                    material_process::Assignment { points: [0, 1].map(|index| TransactionOutpoint::new(id, index)), disclosure: None };
                 let block = if std::env::var_os("MISAKA_PRIVATE_QF1_PROCESS_ANSWER").is_some() {
-                    let responder = material_process::Assignment { points: [2, 3].map(|index| TransactionOutpoint::new(id, index)),
-                        disclosure: Some((original, &retained, false)) };
+                    let responder = material_process::Assignment {
+                        points: [2, 3].map(|index| TransactionOutpoint::new(id, index)),
+                        disclosure: Some((original, &retained, false)),
+                    };
                     let [request, answer] = material_process::deliver(node, key, [assignment, responder]).await;
                     resident_answer = Some(answer);
                     request
@@ -2901,7 +3029,10 @@ async fn exercise_prepared_exec_certificate(
                 stable_panel::arm(node);
                 let answered = node.take(answer, "resident provider answers public End request").await;
                 let (_, supplied_state) = node.chain.tip_state();
-                assert_eq!(supplied_state.qf1_answered_trace_opening(original, &answered, 1), Some((end.as_slice(), end_path.as_flattened())));
+                assert_eq!(
+                    supplied_state.qf1_answered_trace_opening(original, &answered, 1),
+                    Some((end.as_slice(), end_path.as_flattened()))
+                );
                 assert_eq!(supplied_state.qf1_public_answer_request(original, record), Some(opened.hash()));
                 assert!(supplied_state.qf1_public_answer_opening(original, &answered, chunk_record).is_none());
                 await_certificate_fixture_checkpoint(node, &answered.header).await;
@@ -2911,20 +3042,28 @@ async fn exercise_prepared_exec_certificate(
                 await_certificate_fixture_checkpoint(node, &late.header).await;
                 let (_, late_state) = node.chain.tip_state();
                 let api = node.api().as_ref();
-                let branch = inputs.derive_native_at_parent(api, &late_state, close.hash(), slot.slot, node.config.params.max_block_mass as usize).unwrap();
-                assert_eq!(branch.public_end_refutation_from_requests(api, &late_state, original, 1).unwrap_err().kind(),
-                    std::io::ErrorKind::WouldBlock);
-                assert_eq!(branch.public_end_refutation_from_history(api, &late_state, original, 2).unwrap_err().kind(),
-                    std::io::ErrorKind::WouldBlock);
+                let branch = inputs
+                    .derive_native_at_parent(api, &late_state, close.hash(), slot.slot, node.config.params.max_block_mass as usize)
+                    .unwrap();
+                assert_eq!(
+                    branch.public_end_refutation_from_requests(api, &late_state, original, 1).unwrap_err().kind(),
+                    std::io::ErrorKind::WouldBlock
+                );
+                assert_eq!(
+                    branch.public_end_refutation_from_history(api, &late_state, original, 2).unwrap_err().kind(),
+                    std::io::ErrorKind::WouldBlock
+                );
                 let filings = branch.public_end_refutation_from_requests(api, &late_state, original, 2).unwrap();
                 let txs = stable_panel::evidence_transactions(node, filings);
                 let evidence_id = txs[0].id();
                 let evidence_input = txs[0].inputs[0].previous_outpoint;
-                let destination = kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_payload(&txs[0].outputs[0].script_public_key).unwrap();
+                let destination =
+                    kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_payload(&txs[0].outputs[0].script_public_key).unwrap();
                 if node.config.params.private_qf1_filing_source() {
                     use kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::Qf1FilingSource;
                     let entry = node.api().get_virtual_utxo_entry(evidence_input).unwrap();
-                    let source = |tx: &kaspa_consensus_core::tx::Transaction| Qf1FilingSource::from_transaction(tx, |_| Some(entry.clone()));
+                    let source =
+                        |tx: &kaspa_consensus_core::tx::Transaction| Qf1FilingSource::from_transaction(tx, |_| Some(entry.clone()));
                     assert_eq!(source(&txs[0]).funding, Some((evidence_input, destination)));
                     let mut wrong = txs[0].clone();
                     wrong.inputs[0].signature_script[12] ^= 1;
@@ -2947,7 +3086,9 @@ async fn exercise_prepared_exec_certificate(
                 assert!(pending.qf1_terminal_blocks_award(original));
                 assert_eq!(pending.qf1_court_outcome(original), Some(Qf1CourtOutcome::Pending));
                 let api = node.api().as_ref();
-                let branch = inputs.derive_native_at_parent(api, &pending, close.hash(), slot.slot, node.config.params.max_block_mass as usize).unwrap();
+                let branch = inputs
+                    .derive_native_at_parent(api, &pending, close.hash(), slot.slot, node.config.params.max_block_mass as usize)
+                    .unwrap();
                 let request = branch.public_terminal_verdict_request(api, &pending, original, case.hash()).unwrap();
                 let txs = stable_panel::evidence_transactions(node, [request]);
                 let template = stable_panel::heartbeat_from_pool(node, &pool, txs);
@@ -2958,8 +3099,14 @@ async fn exercise_prepared_exec_certificate(
                 assert!(pending.qf1_first_refutation(original).is_none());
                 if node.config.params.private_qf1_filing_source() {
                     let receipt = decided.qf1_first_refutation(original).unwrap();
-                    assert_eq!((receipt.case, receipt.decision, receipt.verdict_marker), (case.hash(), decision.hash(), verdict_marker));
-                    assert_eq!((receipt.filing.transaction, receipt.filing.funding), (evidence_id, Some((evidence_input, destination))));
+                    assert_eq!(
+                        (receipt.case, receipt.decision, receipt.verdict_marker),
+                        (case.hash(), decision.hash(), verdict_marker)
+                    );
+                    assert_eq!(
+                        (receipt.filing.transaction, receipt.filing.funding),
+                        (evidence_id, Some((evidence_input, destination)))
+                    );
                     use misaka_palw_remote::tb1_exposure::exec_input::panel_cut::refuted_panel_approval;
                     let api = node.api().as_ref();
                     for signer in &draw.selected {
@@ -2979,13 +3126,18 @@ async fn exercise_prepared_exec_certificate(
                     assert_eq!((tip, restored.state_root()), (decision.hash(), decided.state_root()));
                     assert_eq!(restored.qf1_first_refutation(original), Some(receipt));
                     let cold_api = cold.consensus_clone();
-                    assert_eq!(refuted_panel_approval(cold_api.as_ref(), &pending, original, draw.selected[0]).unwrap_err().kind(),
-                        std::io::ErrorKind::WouldBlock);
+                    assert_eq!(
+                        refuted_panel_approval(cold_api.as_ref(), &pending, original, draw.selected[0]).unwrap_err().kind(),
+                        std::io::ErrorKind::WouldBlock
+                    );
                     for signer in &draw.selected {
-                        let (signed, adverse) = refuted_panel_approval(cold_api.as_ref(), &restored, original, *signer).unwrap().unwrap();
+                        let (signed, adverse) =
+                            refuted_panel_approval(cold_api.as_ref(), &restored, original, *signer).unwrap().unwrap();
                         assert_eq!((signed.original(), signed.accepting_block(), adverse), (original, approval.hash(), receipt));
                     }
-                    for actor in actors.iter().map(|key| actor_id(&key.verification_key)).filter(|actor| !draw.selected.contains(actor)) {
+                    for actor in
+                        actors.iter().map(|key| actor_id(&key.verification_key)).filter(|actor| !draw.selected.contains(actor))
+                    {
                         assert!(refuted_panel_approval(cold_api.as_ref(), &restored, original, actor).unwrap().is_none());
                     }
                 } else {
@@ -3003,7 +3155,8 @@ async fn exercise_prepared_exec_certificate(
             let unsupported = node.api().palw_qf1_public_end_original(node.api().get_sink(), original, PublicEndRecord::End);
             assert_eq!(unsupported.unwrap_err().kind(), std::io::ErrorKind::Unsupported);
             let reference = Moe2AwardReference::for_slot(original, correct_attempt, slot);
-            let ignored = stable_panel::evidence_transactions(node, [PublicEndRecord::End.encode(original, 0), reference.encode().to_vec()]);
+            let ignored =
+                stable_panel::evidence_transactions(node, [PublicEndRecord::End.encode(original, 0), reference.encode().to_vec()]);
             assert!(read_marker(&stable_panel::heartbeat_with_transactions(node, new_miner_data(), ignored)).is_none());
             let (tip, before) = node.chain.tip_state();
             let (claims, next) = node.api().palw_qf1_live_original_page(tip, None).unwrap();
@@ -3021,7 +3174,8 @@ async fn exercise_prepared_exec_certificate(
             };
             // This Original lies about End. Its authenticated Stop record agrees with the EOS token.
             let stop_wire = [token.as_slice(), &stop, early_path.as_flattened(), stop_path.as_flattened()].concat();
-            let stop_payload = Qf1TerminalCarrier { relation: Qf1TerminalRelation::Stop, original_block, disclosure: &stop_wire }.encode().unwrap();
+            let stop_payload =
+                Qf1TerminalCarrier { relation: Qf1TerminalRelation::Stop, original_block, disclosure: &stop_wire }.encode().unwrap();
             let benign = stable_panel::evidence_transactions(node, [stop_payload, reference.encode().to_vec()]);
             let no_hold = stable_panel::heartbeat_with_transactions(node, new_miner_data(), benign);
             assert!(read_marker(&no_hold).is_none());
@@ -3032,26 +3186,40 @@ async fn exercise_prepared_exec_certificate(
             assert!(read_marker(&rejected).is_none());
             let pool = stable_panel::panel_mempool(node);
             let api = node.api().as_ref();
-            let branch = inputs.derive_native_at_parent(api, &before, close.hash(), slot.slot, node.config.params.max_block_mass as usize).unwrap();
+            let branch = inputs
+                .derive_native_at_parent(api, &before, close.hash(), slot.slot, node.config.params.max_block_mass as usize)
+                .unwrap();
             assert!(branch.public_terminal_refutation(api, &before, original, relation, &wrong).is_err());
             assert!(branch.public_terminal_refutation(api, &before, original, Qf1TerminalRelation::Stop, &stop_wire).is_err());
             let filings = branch.public_terminal_refutation(api, &before, *observed_claim, relation, &wire).unwrap();
             let txs = stable_panel::evidence_transactions(node, filings);
             let template = stable_panel::heartbeat_from_pool(node, &pool, txs);
-            let marker: [u8; 64] = Sha3_512::new().chain_update(b"MISAKA/private/QF1/court/readout-end/v1")
-                .chain_update(chain).chain_update(original_block.as_bytes()).chain_update(original.as_bytes())
-                .chain_update(&wire).finalize().into();
+            let marker: [u8; 64] = Sha3_512::new()
+                .chain_update(b"MISAKA/private/QF1/court/readout-end/v1")
+                .chain_update(chain)
+                .chain_update(original_block.as_bytes())
+                .chain_update(original.as_bytes())
+                .chain_update(&wire)
+                .finalize()
+                .into();
             assert_eq!(read_marker(&template), Some(marker));
             let case = node.take(template, "public contradictory End opening").await;
             pool.handle_new_block_transactions(node.api().as_ref(), case.header.daa_score, &case.transactions).unwrap();
             await_certificate_fixture_checkpoint(node, &case.header).await;
-            let verdict: [u8; 64] = Sha3_512::new().chain_update(b"MISAKA/private/QF1/court/readout-end/verdict/v1")
-                .chain_update(case.hash().as_bytes()).chain_update(marker).chain_update([1]).finalize().into();
+            let verdict: [u8; 64] = Sha3_512::new()
+                .chain_update(b"MISAKA/private/QF1/court/readout-end/verdict/v1")
+                .chain_update(case.hash().as_bytes())
+                .chain_update(marker)
+                .chain_update([1])
+                .finalize()
+                .into();
             let (_, pending) = node.chain.tip_state();
             assert!(pending.qf1_terminal_verdict_pending(&verdict, case.header.daa_score));
             assert!(pending.qf1_terminal_blocks_award(original));
             let api = node.api().as_ref();
-            let branch = inputs.derive_native_at_parent(api, &pending, close.hash(), slot.slot, node.config.params.max_block_mass as usize).unwrap();
+            let branch = inputs
+                .derive_native_at_parent(api, &pending, close.hash(), slot.slot, node.config.params.max_block_mass as usize)
+                .unwrap();
             let request = branch.public_terminal_verdict_request(api, &pending, original, case.hash()).unwrap();
             let txs = stable_panel::evidence_transactions(node, [request.clone()]);
             let template = stable_panel::heartbeat_from_pool(node, &pool, txs);
@@ -3071,7 +3239,8 @@ async fn exercise_prepared_exec_certificate(
         // without replay. The Stop case below still has to block it.
         let request_key = &selected[0].verification_key;
         let actor = actor_id(request_key);
-        let (index, record, path) = if end_case { (trace_count - 2, chunk.as_slice(), &chunk_path) } else { (stop_index, stop.as_slice(), &stop_path) };
+        let (index, record, path) =
+            if end_case { (trace_count - 2, chunk.as_slice(), &chunk_path) } else { (stop_index, stop.as_slice(), &stop_path) };
         let marker = material_request_message(&draw, actor, index);
         let signature = ml_dsa_87::sign(&selected[0].signing_key, &marker, MATERIAL_REQUEST_DOMAIN, [100; 32]).unwrap();
         let reference = Moe2AwardReference::for_slot(original, correct_attempt, slot);
@@ -3080,7 +3249,9 @@ async fn exercise_prepared_exec_certificate(
             stable_panel::heartbeat_with_transactions(node, new_miner_data(), txs)
         };
         let payload = encode_material_request(request_key, index, &signature);
-        use misaka_palw_remote::tb1_exposure::exec_input::end_case::{EndOpening, end_material_request, end_material_request_for_draw};
+        use misaka_palw_remote::tb1_exposure::exec_input::end_case::{
+            EndOpening, end_material_request, end_material_request_for_draw,
+        };
         let pool = end_case.then(|| stable_panel::panel_mempool(node));
         let request_for = |node: &Rig, opening, key: &ml_dsa_87::MLDSA87KeyPair, entropy| {
             let api = node.api().as_ref();
@@ -3095,8 +3266,10 @@ async fn exercise_prepared_exec_certificate(
             assert!(api.palw_qf1_material_duties(api.get_sink(), actor, Some(original), 1).unwrap().draws.is_empty());
             assert!(api.palw_qf1_material_duties(api.get_sink(), actor, None, 0).is_err());
             assert!(api.palw_qf1_material_duties(api.get_sink(), actor, None, 65).is_err());
-            assert_eq!(end_material_request_for_draw(api, api.get_sink(), &draw, EndOpening::End, outsider, [101; 32])
-                .unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+            assert_eq!(
+                end_material_request_for_draw(api, api.get_sink(), &draw, EndOpening::End, outsider, [101; 32]).unwrap_err().kind(),
+                std::io::ErrorKind::InvalidData
+            );
             assert!(request_for(node, EndOpening::LastReadoutChunk, outsider, [100; 32]).is_none());
             let (request, discovered) = request_for(node, EndOpening::LastReadoutChunk, selected[0], [100; 32]).unwrap();
             assert_eq!((&request, discovered), (&payload, reference));
@@ -3152,7 +3325,9 @@ async fn exercise_prepared_exec_certificate(
                 let txs = stable_panel::evidence_transactions(node, [request, discovered.encode().to_vec()]);
                 stable_panel::heartbeat_from_pool(node, pool.as_ref().unwrap(), txs)
             }
-        } else { material_template(node, payload) };
+        } else {
+            material_template(node, payload)
+        };
         assert_eq!(read_marker(&template), Some(marker));
         let request = node.take(template, "selected PANEL request for a trace opening").await;
         if let Some(manager) = &pool {
@@ -3161,10 +3336,14 @@ async fn exercise_prepared_exec_certificate(
         await_certificate_fixture_checkpoint(node, &request.header).await;
         let (_, missing) = node.chain.tip_state();
         if end_case {
-            assert_eq!(node.api().palw_qf1_material_duty(approval.hash(), close.hash(), slot.slot, actor)
-                .unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
-            assert_eq!(node.api().palw_qf1_material_duties(approval.hash(), actor, None, 1)
-                .unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+            assert_eq!(
+                node.api().palw_qf1_material_duty(approval.hash(), close.hash(), slot.slot, actor).unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+            assert_eq!(
+                node.api().palw_qf1_material_duties(approval.hash(), actor, None, 1).unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
             let (_, delta) = node.vp().palw_state_v2_store.read().delta_of(request.hash()).unwrap();
             let previous = revert_delta_v2(&missing, &delta, &node.bundle.state).unwrap();
             assert_eq!(previous.qf1_material_duty_for_slot(close.hash(), slot.slot, actor).unwrap(), Some(draw.clone()));
@@ -3213,10 +3392,19 @@ async fn exercise_prepared_exec_certificate(
             let api = node.api().as_ref();
             let mut corrupted = retained.clone();
             corrupted[0] ^= 1;
-            assert_eq!(end_material_reply(api, api.get_sink(), original, actor, || Ok(&corrupted)).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
-            assert!(end_material_reply(api, api.get_sink(), original, actor_id(&selected[1].verification_key), || Ok(&retained)).unwrap().is_none());
+            assert_eq!(
+                end_material_reply(api, api.get_sink(), original, actor, || Ok(&corrupted)).unwrap_err().kind(),
+                std::io::ErrorKind::InvalidData
+            );
+            assert!(
+                end_material_reply(api, api.get_sink(), original, actor_id(&selected[1].verification_key), || Ok(&retained))
+                    .unwrap()
+                    .is_none()
+            );
             source_template(node, actor, reply)
-        } else { material_template(node, reply) };
+        } else {
+            material_template(node, reply)
+        };
         assert_eq!(read_marker(&template), Some(marker));
         {
             // Isolate body removal from the live dispute and its other archive owners.
@@ -3237,8 +3425,12 @@ async fn exercise_prepared_exec_certificate(
                 let second = actor_id(&selected[1].verification_key);
                 assert!(cold.palw_qf1_material_duty(tip, close.hash(), slot.slot, first).unwrap().is_none());
                 assert_eq!(cold.palw_qf1_material_duty(tip, close.hash(), slot.slot, second).unwrap().unwrap().original, original);
-                assert_eq!(end_material_request(cold.as_ref(), close.hash(), slot.slot, EndOpening::End, selected[1], [101; 32])
-                    .unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+                assert_eq!(
+                    end_material_request(cold.as_ref(), close.hash(), slot.slot, EndOpening::End, selected[1], [101; 32])
+                        .unwrap_err()
+                        .kind(),
+                    std::io::ErrorKind::WouldBlock
+                );
             }
             assert!(reopened.qf1_terminal_blocks_award(original));
             let candidate = template.clone().to_immutable();
@@ -3250,8 +3442,10 @@ async fn exercise_prepared_exec_certificate(
                 vp.block_transactions_store.delete_batch(&mut prune, request.hash()).unwrap();
                 vp.db.write(prune).unwrap();
                 assert!(cold.palw_qf1_pending_material_case(tip, original, actor).unwrap().is_some());
-                assert_eq!(end_material_reply(cold.as_ref(), tip, original, actor, || Ok(&retained))
-                    .unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+                assert_eq!(
+                    end_material_reply(cold.as_ref(), tip, original, actor, || Ok(&retained)).unwrap_err().kind(),
+                    std::io::ErrorKind::WouldBlock
+                );
                 cold.palw_qf1_import_original(tip, original, node.api().get_block(original_block).unwrap()).unwrap();
                 let (packet, binding) = end_material_reply(cold.as_ref(), tip, original, actor, || Ok(&retained)).unwrap().unwrap();
                 assert_eq!(binding, reference);
@@ -3259,8 +3453,9 @@ async fn exercise_prepared_exec_certificate(
                 assert!(cold.get_block(request.hash()).is_err() && cold.get_block(original_block).is_err());
                 // Restore only the authenticated Original body in this isolated checkpoint.
                 let mut restore = rocksdb::WriteBatch::default();
-                vp.block_transactions_store.insert_batch(&mut restore, original_block,
-                    node.api().get_block(original_block).unwrap().transactions.clone()).unwrap();
+                vp.block_transactions_store
+                    .insert_batch(&mut restore, original_block, node.api().get_block(original_block).unwrap().transactions.clone())
+                    .unwrap();
                 vp.db.write(restore).unwrap();
                 assert!(cold.get_block(request.hash()).is_err());
                 let (packet, recovered) = end_material_reply(cold.as_ref(), tip, original, actor, || Ok(&retained)).unwrap().unwrap();
@@ -3300,8 +3495,9 @@ async fn exercise_prepared_exec_certificate(
             assert!(request_for(node, EndOpening::End, selected[0], [0; 32]).is_none());
             let process_pair = std::env::var_os("MISAKA_PRIVATE_QF1_PROCESS_PAIR").is_some();
             assert!(!reply_only || process_pair);
-            let role_points = |indices: [u32; 2]| indices.map(|i| kaspa_consensus_core::tx::TransactionOutpoint::new(holder_funding.unwrap(), i));
-            use material_process::{Assignment, ANSWER_PAYER, REQUEST_PAYER};
+            let role_points =
+                |indices: [u32; 2]| indices.map(|i| kaspa_consensus_core::tx::TransactionOutpoint::new(holder_funding.unwrap(), i));
+            use material_process::{ANSWER_PAYER, Assignment, REQUEST_PAYER};
             let mut resident_answer = None;
             let (txs, received) = if process_pair {
                 assert!(std::env::var_os("MISAKA_PRIVATE_QF1_RELAY_GENESIS_MS").is_some());
@@ -3328,7 +3524,10 @@ async fn exercise_prepared_exec_certificate(
                 stable_panel::heartbeat_from_pool(node, pool.as_ref().unwrap(), txs)
             };
             let request = node.take(template, "PANEL request for End").await;
-            pool.as_ref().unwrap().handle_new_block_transactions(node.api().as_ref(), request.header.daa_score, &request.transactions).unwrap();
+            pool.as_ref()
+                .unwrap()
+                .handle_new_block_transactions(node.api().as_ref(), request.header.daa_score, &request.transactions)
+                .unwrap();
             await_certificate_fixture_checkpoint(node, &request.header).await;
             let expected = encode_material_reply(actor, &end, &end_path).unwrap();
             let expected_marker = material_reply_marker(original, request.hash(), &expected);
@@ -3337,9 +3536,19 @@ async fn exercise_prepared_exec_certificate(
                 let manager = pool.as_ref().unwrap();
                 let packet = reference.encode();
                 let split = if process_pair {
-                    role_points([2, 3]).into_iter().zip([expected.clone(), packet.to_vec()]).map(|(point, payload)| {
-                        stable_panel::evidence_spend(&node.config, point, node.api().get_virtual_utxo_entry(point).unwrap(), payload, material_process::ANSWER_PAYER)
-                    }).collect()
+                    role_points([2, 3])
+                        .into_iter()
+                        .zip([expected.clone(), packet.to_vec()])
+                        .map(|(point, payload)| {
+                            stable_panel::evidence_spend(
+                                &node.config,
+                                point,
+                                node.api().get_virtual_utxo_entry(point).unwrap(),
+                                payload,
+                                material_process::ANSWER_PAYER,
+                            )
+                        })
+                        .collect()
                 } else {
                     stable_panel::evidence_transactions(node, [expected.clone(), packet.to_vec()])
                 };
@@ -3358,13 +3567,21 @@ async fn exercise_prepared_exec_certificate(
                 let (discovered, next) = api.palw_qf1_pending_material_page(tip, actor, None).unwrap();
                 assert_eq!((discovered.as_slice(), next), ([original].as_slice(), None));
                 let (txs, received) = if process_pair {
-                    let [answer] = material_process::deliver(node, actor, [Assignment { points, disclosure: Some((original, &retained, true)) }]).await;
+                    let [answer] =
+                        material_process::deliver(node, actor, [Assignment { points, disclosure: Some((original, &retained, true)) }])
+                            .await;
                     (material_process::verified_pair(node, &answer, ANSWER_PAYER), Some(answer))
                 } else {
                     let (reply, binding) = end_material_reply(api, tip, discovered[0], actor, || Ok(&retained)).unwrap().unwrap();
                     assert_eq!(binding, reference);
                     let [a, b] = material_pair_change(api, tip, request.hash(), points, [&reply, &packet]).unwrap().unwrap();
-                    (vec![stable_panel::evidence_change_spend(node, a, reply), stable_panel::evidence_change_spend(node, b, packet.to_vec())], None)
+                    (
+                        vec![
+                            stable_panel::evidence_change_spend(node, a, reply),
+                            stable_panel::evidence_change_spend(node, b, packet.to_vec()),
+                        ],
+                        None,
+                    )
                 };
                 if reply_only {
                     assert_eq!(txs[0].inputs[0].previous_outpoint, reply_change);
@@ -3384,7 +3601,10 @@ async fn exercise_prepared_exec_certificate(
             };
             assert_eq!(read_marker(&template), Some(expected_marker));
             let reply = node.take(template, "authenticated End opening").await;
-            pool.as_ref().unwrap().handle_new_block_transactions(node.api().as_ref(), reply.header.daa_score, &reply.transactions).unwrap();
+            pool.as_ref()
+                .unwrap()
+                .handle_new_block_transactions(node.api().as_ref(), reply.header.daa_score, &reply.transactions)
+                .unwrap();
             await_certificate_fixture_checkpoint(node, &reply.header).await;
             reply_tip = reply.hash();
         }
@@ -3406,7 +3626,9 @@ async fn exercise_prepared_exec_certificate(
             };
             let (rejected, _) = notice_template(node, outsider);
             assert!(read_marker(&rejected).is_none());
-            assert!(before_notice.qf1_panel_mismatch_for_candidate(chain, original, reply_tip, &rejected.clone().to_immutable()).is_none());
+            assert!(
+                before_notice.qf1_panel_mismatch_for_candidate(chain, original, reply_tip, &rejected.clone().to_immutable()).is_none()
+            );
             let disclosure = if end_case {
                 [chunk.as_slice(), chunk_path.as_flattened(), end.as_slice(), end_path.as_flattened()].concat()
             } else if early_eos {
@@ -3416,20 +3638,49 @@ async fn exercise_prepared_exec_certificate(
             };
             let carrier = Qf1TerminalCarrier { relation, original_block, disclosure: &disclosure };
             let api = node.api().as_ref();
-            let branch = inputs.derive_native_at_parent(api, &before_notice, close.hash(), slot.slot, node.config.params.max_block_mass as usize).unwrap();
+            let branch = inputs
+                .derive_native_at_parent(api, &before_notice, close.hash(), slot.slot, node.config.params.max_block_mass as usize)
+                .unwrap();
             assert!(branch.signed_panel_mismatch(api, &before_notice, original, carrier, outsider, [99; 32]).is_err());
-            assert!(branch.signed_panel_mismatch(api, &before_notice, original,
-                Qf1TerminalCarrier { disclosure: &disclosure[1..], ..carrier }, selected[0], [99; 32]).is_err());
-            let (payload, marker) = branch.signed_panel_mismatch(api, &before_notice, original, carrier, selected[0], [99; 32]).unwrap();
+            assert!(
+                branch
+                    .signed_panel_mismatch(
+                        api,
+                        &before_notice,
+                        original,
+                        Qf1TerminalCarrier { disclosure: &disclosure[1..], ..carrier },
+                        selected[0],
+                        [99; 32]
+                    )
+                    .is_err()
+            );
+            let (payload, marker) =
+                branch.signed_panel_mismatch(api, &before_notice, original, carrier, selected[0], [99; 32]).unwrap();
             let (payload, marker) = if end_case {
-                let depth = if reply_only { 4 } else if split_answer { 5 } else { 3 };
-                assert_eq!(branch.public_end_refutation_from_history(api, &before_notice, original, depth - 1).unwrap_err().kind(),
-                    std::io::ErrorKind::WouldBlock);
-                assert_eq!(branch.public_end_refutation_from_history(api, &before_notice, original, depth).unwrap(),
-                    [carrier.encode().unwrap(), reference.encode().to_vec()]);
-                assert_eq!(branch.signed_panel_end_from_history(api, &before_notice, original, depth - 1, selected[0], [99; 32]).unwrap_err().kind(),
-                    std::io::ErrorKind::WouldBlock);
-                let signed = branch.signed_panel_end_from_history(api, &before_notice, original, depth, selected[0], [99; 32]).unwrap();
+                let depth = if reply_only {
+                    4
+                } else if split_answer {
+                    5
+                } else {
+                    3
+                };
+                assert_eq!(
+                    branch.public_end_refutation_from_history(api, &before_notice, original, depth - 1).unwrap_err().kind(),
+                    std::io::ErrorKind::WouldBlock
+                );
+                assert_eq!(
+                    branch.public_end_refutation_from_history(api, &before_notice, original, depth).unwrap(),
+                    [carrier.encode().unwrap(), reference.encode().to_vec()]
+                );
+                assert_eq!(
+                    branch
+                        .signed_panel_end_from_history(api, &before_notice, original, depth - 1, selected[0], [99; 32])
+                        .unwrap_err()
+                        .kind(),
+                    std::io::ErrorKind::WouldBlock
+                );
+                let signed =
+                    branch.signed_panel_end_from_history(api, &before_notice, original, depth, selected[0], [99; 32]).unwrap();
                 assert_eq!(signed, (payload, marker));
                 signed
             } else {
@@ -3438,7 +3689,9 @@ async fn exercise_prepared_exec_certificate(
             let template = if end_case {
                 let txs = stable_panel::evidence_transactions(node, [payload, reference.encode().to_vec()]);
                 stable_panel::heartbeat_from_pool(node, pool.as_ref().unwrap(), txs)
-            } else { material_template(node, payload) };
+            } else {
+                material_template(node, payload)
+            };
             assert_eq!(read_marker(&template), Some(marker));
             {
                 let checkpoint = kaspa_database::utils::get_kaspa_tempdir();
@@ -3462,9 +3715,13 @@ async fn exercise_prepared_exec_certificate(
                 assert!(cold_parent.qf1_panel_mismatch_marker(other_chain, original, tip, &unmarked).is_none());
                 assert!(cold_parent.qf1_panel_mismatch_marker(chain, original, panel_cert.hash(), &unmarked).is_none());
                 assert!(cold_parent.qf1_panel_mismatch_for_candidate(chain, original, tip, &unmarked).is_none());
-                assert!(cold_parent.qf1_panel_mismatch_for_candidate(chain, original, tip, &template.clone().to_immutable()).is_some());
+                assert!(
+                    cold_parent.qf1_panel_mismatch_for_candidate(chain, original, tip, &template.clone().to_immutable()).is_some()
+                );
             }
-            let fee_spends = template.transactions.iter()
+            let fee_spends = template
+                .transactions
+                .iter()
                 .filter(|tx| tx.subnetwork_id == kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE)
                 .map(|tx| {
                     assert_eq!((tx.inputs.len(), tx.outputs.len()), (1, 1));
@@ -3472,7 +3729,8 @@ async fn exercise_prepared_exec_certificate(
                     let funding = node.api().get_virtual_utxo_entry(spent).unwrap();
                     assert_eq!(funding.amount - tx.outputs[0].value, 2_000_000);
                     (spent, kaspa_consensus_core::tx::TransactionOutpoint::new(tx.id(), 0), tx.outputs[0].clone())
-                }).collect::<Vec<_>>();
+                })
+                .collect::<Vec<_>>();
             assert_eq!(fee_spends.len(), 2);
             let notice = node.take(template, "selected PANEL mismatch notice").await;
             for (spent, change, output) in fee_spends {
@@ -3528,7 +3786,13 @@ async fn exercise_prepared_exec_certificate(
             let origin = node.api().get_block(original_block).unwrap();
             assert_eq!(
                 kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::Qf1TerminalRuling::prepare_certified(
-                    &node.config.params, chain, &state, source, close, &origin, &rejected,
+                    &node.config.params,
+                    chain,
+                    &state,
+                    source,
+                    close,
+                    &origin,
+                    &rejected,
                 )
                 .err(),
                 Some("invalid native QF1 terminal disclosure")
@@ -3667,7 +3931,9 @@ async fn material_retry_block(
     if std::env::var_os("MISAKA_PRIVATE_QF1_RELAY_GENESIS_MS").is_none() {
         return stable_panel::heartbeat_from_pool(node, manager, txs);
     }
-    let block = super::super::g14_kernel_route_e2e::relay_material_pair(node.api(), &node.config, &txs, original, seat, request, received).await;
+    let block =
+        super::super::g14_kernel_route_e2e::relay_material_pair(node.api(), &node.config, &txs, original, seat, request, received)
+            .await;
     node.chain.ctx.simulated_time = node.chain.ctx.simulated_time.max(block.header.timestamp);
     stable_panel::arm(node);
     block
@@ -3713,7 +3979,10 @@ async fn run(stable: bool, registered: bool) {
             if let Ok(stamp) = std::env::var("MISAKA_PRIVATE_QF1_RELAY_GENESIS_MS") {
                 assert!(native_certificate_fixture() && std::env::var_os("MISAKA_PRIVATE_TB1_END_CASE").is_some());
                 assert!(std::env::var_os("MISAKA_PRIVATE_QF1_SPLIT_REQUEST").is_some());
-                assert!(std::env::var_os("MISAKA_PRIVATE_QF1_SPLIT_ANSWER").is_some() || std::env::var_os("MISAKA_PRIVATE_QF1_PROCESS_PAIR").is_some());
+                assert!(
+                    std::env::var_os("MISAKA_PRIVATE_QF1_SPLIT_ANSWER").is_some()
+                        || std::env::var_os("MISAKA_PRIVATE_QF1_PROCESS_PAIR").is_some()
+                );
                 base.timestamp = stamp.parse().unwrap();
                 base.hash = Header::from(&base).hash;
             }
@@ -3730,13 +3999,17 @@ async fn run(stable: bool, registered: bool) {
                 } else if std::env::var_os("MISAKA_PRIVATE_MAD2_REGISTERED_BALLOT").is_some() {
                     let (bootstrap, _) = mad2_registered_qf1::enrollment();
                     let mut legacy = p.clone();
-                    legacy.genesis = kaspa_consensus_core::palw_g14_gates_v1::palw_private_mad2_genesis(&base, &bootstrap, panel).unwrap();
+                    legacy.genesis =
+                        kaspa_consensus_core::palw_g14_gates_v1::palw_private_mad2_genesis(&base, &bootstrap, panel).unwrap();
                     assert_eq!(legacy.private_mad2_plan(), Some(bootstrap.id()));
                     assert!(!legacy.private_mad2_ballot_ledger());
-                    legacy.genesis = kaspa_consensus_core::palw_g14_gates_v1::palw_private_mad2_ballot_ledger_genesis(&base, &bootstrap, panel).unwrap();
+                    legacy.genesis =
+                        kaspa_consensus_core::palw_g14_gates_v1::palw_private_mad2_ballot_ledger_genesis(&base, &bootstrap, panel)
+                            .unwrap();
                     assert!(legacy.private_mad2_ballot_ledger());
                     assert!(!legacy.private_mad2_generations());
-                    let generations = kaspa_consensus_core::palw_g14_gates_v1::palw_private_mad2_generation_genesis(&base, &bootstrap, panel);
+                    let generations =
+                        kaspa_consensus_core::palw_g14_gates_v1::palw_private_mad2_generation_genesis(&base, &bootstrap, panel);
                     if std::env::var("MISAKA_PRIVATE_MAD2_REGISTERED_BALLOT").as_deref() == Ok("pre-draw") {
                         legacy.genesis = generations.unwrap();
                         assert!(legacy.private_mad2_generations() && !legacy.private_mad2_exec_intent());
@@ -3754,7 +4027,8 @@ async fn run(stable: bool, registered: bool) {
                     kaspa_consensus_core::palw_g14_gates_v1::palw_private_retained_panel_genesis(&base, &bootstrap, panel)
                 } else {
                     kaspa_consensus_core::palw_g14_gates_v1::palw_private_moe2_tb1_panel_genesis(&base, plan, panel)
-                }.unwrap();
+                }
+                .unwrap();
             }
         });
         if native_certificate_fixture() {
@@ -3765,7 +4039,9 @@ async fn run(stable: bool, registered: bool) {
                 // Allow a two-block sibling to be displaced in this separate private fork profile.
                 assert!(std::env::var_os("MISAKA_PRIVATE_QF1_FRESH_IBD").is_some());
                 3
-            } else { 1 };
+            } else {
+                1
+            };
             // The native certificate fixture supplies maturity outside a block transition.
             // Keep those fixture inputs below the imported point for the QF1 suffix test.
             config.params.blockrate.pruning_depth = if std::env::var_os("MISAKA_PRIVATE_QF1_FRESH_IBD").is_some() {
@@ -3782,7 +4058,9 @@ async fn run(stable: bool, registered: bool) {
     } else {
         parts(Some(FENCE))
     };
-    if material_process::read_if_requested(&parts.0, &parts.1).await { return; }
+    if material_process::read_if_requested(&parts.0, &parts.1).await {
+        return;
+    }
     let mut node = Rig::new(&parts, 0x12_c500_0000);
     let genesis = node.chain.sink();
     if stable {
@@ -3855,8 +4133,11 @@ async fn run(stable: bool, registered: bool) {
             let (artifact, norm) = exercise.as_ref().unwrap();
             let mut program = Vec::new();
             kaspa_consensus_core::palw_tb1::qf1_work_carrier::write_program_disclosure(
-                &mut program, &artifact.class().unwrap().layout, &prediction::readout_metadata(*norm, b"unit scale"),
-            ).unwrap();
+                &mut program,
+                &artifact.class().unwrap().layout,
+                &prediction::readout_metadata(*norm, b"unit scale"),
+            )
+            .unwrap();
             let model = kaspa_consensus_core::palw_qf1::readout_court::ReadoutRegistration {
                 class: class_id,
                 artifact: inventory,
@@ -3864,7 +4145,16 @@ async fn run(stable: bool, registered: bool) {
                 descriptor: instance.as_ref().unwrap().identity().descriptor,
                 max_leaves: exec_input::terms(fold).max_leaves,
             };
-            early_vote = Some(mad2_registered_qf1::vote_before_preparation(&mut node, dir.path(), mad2_registered_qf1::enrollment().1, &model, &program).await);
+            early_vote = Some(
+                mad2_registered_qf1::vote_before_preparation(
+                    &mut node,
+                    dir.path(),
+                    mad2_registered_qf1::enrollment().1,
+                    &model,
+                    &program,
+                )
+                .await,
+            );
             node.chain.ctx.simulated_time += kaspa_consensus_core::palw_heartbeat_v1::HEARTBEAT_RECOVERY_INTERVAL_MS;
             stable_panel::arm(&mut node);
             let heartbeat = stable_panel::heartbeat(&mut node, new_miner_data());
@@ -4171,7 +4461,8 @@ async fn run(stable: bool, registered: bool) {
     let inputs = ExecInputBatch::from_signed(node.api().as_ref(), parent, &rounds, &entries, 4, 16).unwrap();
     if let Some(signed) = entries.iter().find(|entry| entry.slot == 10) {
         let preimage = signed.terms.registration_preimage(parent, &rounds, signed.owner, 16).unwrap();
-        let (registration, _) = kaspa_consensus_core::palw_tb1::exec_registration::ExecRegistration::verify(&preimage, signed.signature).unwrap();
+        let (registration, _) =
+            kaspa_consensus_core::palw_tb1::exec_registration::ExecRegistration::verify(&preimage, signed.signature).unwrap();
         assert_eq!(registration.deadline_exclusive_daa, qf1_terms.as_ref().unwrap().deadline_exclusive_daa);
         let deadline = registration.quote.unwrap().deadline;
         assert!(deadline > registration.deadline_exclusive_daa + node.bundle.state.window_court());
@@ -4181,8 +4472,12 @@ async fn run(stable: bool, registered: bool) {
         let (artifact, norm) = exercise.as_ref().unwrap();
         let metadata = prediction::readout_metadata(*norm, b"unit scale");
         let mut program = Vec::new();
-        kaspa_consensus_core::palw_tb1::qf1_work_carrier::write_program_disclosure(&mut program, &artifact.class().unwrap().layout, &metadata)
-            .unwrap();
+        kaspa_consensus_core::palw_tb1::qf1_work_carrier::write_program_disclosure(
+            &mut program,
+            &artifact.class().unwrap().layout,
+            &metadata,
+        )
+        .unwrap();
         if let Some(accepted) = early_vote {
             let vote = inputs.pre_draw_registration_vote(node.api().as_ref(), parent, 9, &program).unwrap().unwrap();
             assert_eq!((vote.accepted(), vote.decision()), (accepted, misaka_palw_remote::tb1_exposure::mad2_ballot::Vote::Yes));
@@ -4196,11 +4491,19 @@ async fn run(stable: bool, registered: bool) {
             assert!(inputs.pre_draw_registration_vote(cold.as_ref(), parent, 9, &program).is_err());
             peer_log!("MAD2 signed EXEC slot accepted existing YES before close and release, including cold reopen");
             let evidence = kaspa_consensus_core::palw_tb1::moe2_exec_close::ballot_program_payload(
-                instance.as_ref().unwrap().identity().descriptor, &artifact.class().unwrap().layout, &metadata,
-            ).unwrap();
+                instance.as_ref().unwrap().identity().descriptor,
+                &artifact.class().unwrap().layout,
+                &metadata,
+            )
+            .unwrap();
             mad2_registered_qf1::check_mining_intent(
-                &mut node, &rounds, &owner, entries.iter().find(|entry| entry.slot == 9).unwrap(),
-                accepted, evidence, quote_anchor_state.as_ref().unwrap(),
+                &mut node,
+                &rounds,
+                &owner,
+                entries.iter().find(|entry| entry.slot == 9).unwrap(),
+                accepted,
+                evidence,
+                quote_anchor_state.as_ref().unwrap(),
             );
             return;
         }
@@ -5159,7 +5462,10 @@ async fn run(stable: bool, registered: bool) {
                 let conflict = kaspa_database::utils::get_kaspa_tempdir();
                 let dest = conflict.path().join(format!("{id}.end"));
                 std::fs::write(&dest, b"older conflicting file").unwrap();
-                assert_eq!(replay.retained_publication(api, &sig, conflict.path()).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+                assert_eq!(
+                    replay.retained_publication(api, &sig, conflict.path()).unwrap_err().kind(),
+                    std::io::ErrorKind::InvalidData
+                );
                 assert_eq!(std::fs::read(dest).unwrap(), b"older conflicting file");
                 let payload = replay.retained_publication(api, &sig, dir.path()).unwrap();
                 assert_eq!(std::fs::read(dir.path().join(format!("{id}.end"))).unwrap(), end);

@@ -48,9 +48,9 @@ pub(crate) fn inspect(
     }
     // No decision means there is no authenticated descriptor to compare.
     // A supplied file alone must never turn an unverified opening into a match.
-    let matched = yes.zip(disclosure).map(|((_, decision), wire)| {
-        registration::open_registered_hex64(&decision.proposal, state, wire, params, daa).is_some()
-    });
+    let matched = yes
+        .zip(disclosure)
+        .map(|((_, decision), wire)| registration::open_registered_hex64(&decision.proposal, state, wire, params, daa).is_some());
     match (disclosure, matched) {
         (None, _) => missing.push("DISCLOSURE_NOT_SUPPLIED"),
         (_, Some(false)) => missing.push("DISCLOSURE_REJECTED"),

@@ -3,10 +3,9 @@
 pub mod args;
 pub mod chain_participation_store;
 pub mod daemon;
-pub mod revision;
-pub mod gc2_bootstrap;
 #[cfg(feature = "evm")]
 pub mod eth_rpc;
+pub mod gc2_bootstrap;
 pub mod palw_agent;
 /// int-10.2 A1: the class artifacts a replay reads in place, pinned in RAM and counted once — the
 /// 2026-10-01 replay-memory note (node policy).
@@ -41,9 +40,13 @@ pub mod palw_host_ledger;
 pub mod palw_improve_watch;
 pub mod palw_lane_watch;
 mod palw_tb1_holder;
+pub mod revision;
+pub use palw_tb1_holder::{
+    SuccessorCrossChecks, check_successor_joint_custody, enroll_tb1_holder, request_common_release, sign_testnet_model_vote,
+    successor_complaints, successor_dealer_custody,
+};
 #[cfg(feature = "private-integration-config")]
 pub use palw_tb1_holder::{prepare_common_role_keys, review_common_recovery_funding, sign_common_recovery, sign_common_role_keys};
-pub use palw_tb1_holder::{request_common_release, check_successor_joint_custody, SuccessorCrossChecks, sign_testnet_model_vote, enroll_tb1_holder, successor_complaints, successor_dealer_custody};
 /// LG14-B (RFC-0014 §4–§5 on the legacy V2 route): the public localizer and the producer's responder for the legacy held DA units.
 pub mod palw_legacy_held_v2;
 /// V04 (the pre-t12 drill of 2026-09-25): the order a collector offers licences in (node policy).

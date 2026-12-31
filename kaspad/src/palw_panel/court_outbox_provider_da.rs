@@ -370,7 +370,11 @@ mod tests {
         for (variant, times) in ["serial", "paired"].into_iter().zip(&samples) {
             eprintln!(
                 "court_da variant={variant} pool={} packets=32 bytes_each=90000 samples={} p50_us={} p95_us={} p99_us={}",
-                digest_pool().is_some(), times.len(), times[49], times[94], times[98]
+                digest_pool().is_some(),
+                times.len(),
+                times[49],
+                times[94],
+                times[98]
             );
         }
     }

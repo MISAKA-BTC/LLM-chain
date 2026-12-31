@@ -181,11 +181,7 @@ pub(in crate::pipeline::virtual_processor::tests) async fn market_wire_source(
     assert_ne!(branch_claim, claim);
     first.blocks.push(block);
     first.root = env.chain.tip_state().1.state_root();
-    let phases = [
-        first,
-        market_branch(&mut fork, Some(b), 3, bc, ac).await,
-        market_branch(&mut env.chain, None, 3, ac, bc).await,
-    ];
+    let phases = [first, market_branch(&mut fork, Some(b), 3, bc, ac).await, market_branch(&mut env.chain, None, 3, ac, bc).await];
     (env.config, env.bundle, env.premine, env.floats, [mined.class_id, second], [claim, branch_claim], phases)
 }
 

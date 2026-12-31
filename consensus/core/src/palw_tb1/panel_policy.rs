@@ -63,10 +63,13 @@ impl RetainedPanelDraw {
 impl Tb1PanelPolicy {
     pub(crate) fn valid_winner_profile(&self) -> bool {
         let provider = actor_id(&MLDSA87VerificationKey::new(self.material_provider));
-        self.seats == 1 && (1..=MAX_ORIGINALS).contains(&usize::from(self.max_originals))
-            && self.material_provider != [0; 2592] && self.candidates.windows(2).all(|pair| pair[0].0 < pair[1].0)
-            && self.candidates.iter().all(|(actor, weight)| *actor != Hash64::default() && *actor != provider
-                && (1..=PALW_DRAW_WEIGHT_MAX_MSK_V1).contains(weight))
+        self.seats == 1
+            && (1..=MAX_ORIGINALS).contains(&usize::from(self.max_originals))
+            && self.material_provider != [0; 2592]
+            && self.candidates.windows(2).all(|pair| pair[0].0 < pair[1].0)
+            && self.candidates.iter().all(|(actor, weight)| {
+                *actor != Hash64::default() && *actor != provider && (1..=PALW_DRAW_WEIGHT_MAX_MSK_V1).contains(weight)
+            })
     }
 
     pub fn id(&self) -> Hash64 {
@@ -137,8 +140,9 @@ pub fn public_panel_policy_by_id(params: &crate::config::params::Params, id: Has
         let local: Option<Tb1PanelPolicy> = None;
         let mut policy = match local {
             Some(policy) => policy,
-            None if params.is_palw_testnet12_genesis()
-                && params.palw_t12_g14_roles.is_some_and(|stage| stage.policy == id) => t12_roles::policy()?,
+            None if params.is_palw_testnet12_genesis() && params.palw_t12_g14_roles.is_some_and(|stage| stage.policy == id) => {
+                t12_roles::policy()?
+            }
             None => testnet12_panel_policy()?,
         };
         if params.is_palw_testnet12_genesis() && id == crate::config::params::Params::palw_t12_winner_panel_policy_id() {
@@ -146,7 +150,9 @@ pub fn public_panel_policy_by_id(params: &crate::config::params::Params, id: Has
         }
         policy
     };
-    if policy.id() != id { return Err(invalid("PANEL preimage differs from the active network commitment")); }
+    if policy.id() != id {
+        return Err(invalid("PANEL preimage differs from the active network commitment"));
+    }
     Ok(policy)
 }
 
@@ -183,7 +189,10 @@ pub fn panel_policy_for_accepted_exec(state: &PalwChainStateV2, close: Hash64, c
     }
 }
 
-fn pinned_panel_carrier(block: &Block, policy_for: impl FnOnce(Hash64) -> Hash64) -> io::Result<Option<(Hash64, Tb1PanelPolicy, &[u8])>> {
+fn pinned_panel_carrier(
+    block: &Block,
+    policy_for: impl FnOnce(Hash64) -> Hash64,
+) -> io::Result<Option<(Hash64, Tb1PanelPolicy, &[u8])>> {
     let mut carriers = block.transactions.iter().filter_map(|tx| {
         (tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE).then_some(())?;
         tx.payload.strip_prefix(PANEL_CLOSE_TAG)
@@ -220,8 +229,13 @@ pub(crate) fn decode_panel_payload(payload: &[u8], policy_id: Hash64) -> io::Res
 }
 
 fn checked_material_assignments(
-    state: &PalwChainStateV2, parent: Hash64, chain: [u8; 64], close: Hash64,
-    policy: &Tb1PanelPolicy, payload: &[u8], daa: u64,
+    state: &PalwChainStateV2,
+    parent: Hash64,
+    chain: [u8; 64],
+    close: Hash64,
+    policy: &Tb1PanelPolicy,
+    payload: &[u8],
+    daa: u64,
 ) -> io::Result<Vec<(Hash64, Hash64)>> {
     let provider = MLDSA87VerificationKey::new(policy.material_provider);
     let mut intake = state.qf1_panel_intake(close, parent).ok_or_else(|| invalid("missing QF1 PANEL intake index"))?;
@@ -232,9 +246,7 @@ fn checked_material_assignments(
         let (material, signature) = bytes.split_first_chunk::<64>().unwrap();
         let material = Hash64::from_bytes(*material);
         let message = policy.material_message(chain, close, original, &row, material);
-        if material == Hash64::default()
-            || row.deadline <= daa
-            || !signatures::verify(&provider, signature, &message, MATERIAL_DOMAIN)
+        if material == Hash64::default() || row.deadline <= daa || !signatures::verify(&provider, signature, &message, MATERIAL_DOMAIN)
         {
             return Err(invalid("invalid QF1 PANEL material assignment"));
         }
@@ -250,8 +262,13 @@ fn checked_material_assignments(
 /// Check a provider's entire signed packet against the selected common G14 intake
 /// before funding or relay. Edge contracts additionally require parent replay.
 pub fn review_common_panel_close(
-    state: &PalwChainStateV2, parent: Hash64, chain: [u8; 64], policy_id: Hash64,
-    packet: &[u8], tip_blue: u64, daa: u64,
+    state: &PalwChainStateV2,
+    parent: Hash64,
+    chain: [u8; 64],
+    policy_id: Hash64,
+    packet: &[u8],
+    tip_blue: u64,
+    daa: u64,
 ) -> io::Result<(Hash64, u64, Vec<(Hash64, Hash64)>)> {
     let payload = packet.strip_prefix(PANEL_CLOSE_TAG).ok_or_else(|| invalid("missing PANEL close tag"))?;
     let (close, policy, assignments) = decode_panel_payload(payload, policy_id)?;
@@ -285,13 +302,13 @@ pub struct SelectedPanelIntake {
 
 impl SelectedPanelIntake {
     pub fn require_due(&self) -> io::Result<()> {
-        if let Some(edge) = self.edge && (!edge.due || edge.blue < edge.floor
-            || edge.blue != self.target_blue || edge.daa < self.tip_daa) {
+        if let Some(edge) = self.edge
+            && (!edge.due || edge.blue < edge.floor || edge.blue != self.target_blue || edge.daa < self.tip_daa)
+        {
             return Err(invalid("PANEL first selected close is not due"));
         }
         Ok(())
     }
-
 
     /// Direct-parent membership alone is ambiguous for a multi-parent template.
     /// The PALW state commitment includes the selected state's last block.
@@ -312,8 +329,13 @@ impl SelectedPanelIntake {
 
 /// Read the exact ordered intake for an operator preparing the common G14 close.
 pub fn common_panel_intake(
-    state: &PalwChainStateV2, parent: Hash64, chain: [u8; 64], close: Hash64,
-    policy: Tb1PanelPolicy, tip_blue: u64, daa: u64,
+    state: &PalwChainStateV2,
+    parent: Hash64,
+    chain: [u8; 64],
+    close: Hash64,
+    policy: Tb1PanelPolicy,
+    tip_blue: u64,
+    daa: u64,
 ) -> io::Result<(Tb1PanelPolicy, u64, Vec<(u64, Hash64, Qf1PanelOriginal)>)> {
     let target = common_panel_window(state, parent, chain, close, &policy, tip_blue, daa)?;
     let intake = state.qf1_panel_intake(close, parent).ok_or_else(|| invalid("missing selected PANEL intake"))?;
@@ -329,16 +351,25 @@ pub fn common_panel_intake(
 }
 
 fn common_panel_window(
-    state: &PalwChainStateV2, parent: Hash64, chain: [u8; 64], close: Hash64,
-    policy: &Tb1PanelPolicy, tip_blue: u64, daa: u64,
+    state: &PalwChainStateV2,
+    parent: Hash64,
+    chain: [u8; 64],
+    close: Hash64,
+    policy: &Tb1PanelPolicy,
+    tip_blue: u64,
+    daa: u64,
 ) -> io::Result<u64> {
     let receipt = state.tb1_exec_close_receipt(close).ok_or_else(|| invalid("missing accepted EXEC close"))?;
     let epoch = state.tb1_common_prepared_epoch(receipt.preparation)?.ok_or_else(|| invalid("missing common preparation"))?;
     let pair = state.tb1_prepared_mining_pair(receipt.preparation, parent)?.ok_or_else(|| invalid("missing prepared PANEL round"))?;
     let panel = pair.panel();
-    if panel.chain_id != chain || policy.seats != 1 || replay_policy_id(1) != epoch.plan.rounds[1].freeze_policy
-        || state.tb1_exec_certificate(close).is_none() || state.tb1_pending_exec_roots(close).is_none()
-        || (!epoch.has_selected_joint() && tip_blue >= panel.close_blue_score) || daa >= panel.release_from_daa
+    if panel.chain_id != chain
+        || policy.seats != 1
+        || replay_policy_id(1) != epoch.plan.rounds[1].freeze_policy
+        || state.tb1_exec_certificate(close).is_none()
+        || state.tb1_pending_exec_roots(close).is_none()
+        || (!epoch.has_selected_joint() && tip_blue >= panel.close_blue_score)
+        || daa >= panel.release_from_daa
         || policy.candidates.iter().any(|(id, _)| *id == actor_id(&MLDSA87VerificationKey::new(policy.material_provider)))
     {
         return Err(invalid("common G14 policy, selected EXEC or remaining close window differs"));
@@ -394,11 +425,14 @@ fn pinned_panel_close(
     candidate: &Block,
     max_bytes: usize,
 ) -> io::Result<Option<(PanelCloseReceipt, RetainedPanelDraw)>> {
-    let Some((close, policy, payload)) = pinned_panel_carrier(candidate, |close| panel_policy_for_accepted_exec(state, close, policy_id))? else { return Ok(None) };
+    let Some((close, policy, payload)) =
+        pinned_panel_carrier(candidate, |close| panel_policy_for_accepted_exec(state, close, policy_id))?
+    else {
+        return Ok(None);
+    };
     let policy_id = policy.id();
     let receipt = state.tb1_exec_close_receipt(close).ok_or_else(|| invalid("missing QF1 PANEL EXEC close"))?;
-    let pair =
-        state.tb1_prepared_mining_pair(receipt.preparation, parent)?.ok_or_else(|| invalid("missing QF1 PANEL preparation"))?;
+    let pair = state.tb1_prepared_mining_pair(receipt.preparation, parent)?.ok_or_else(|| invalid("missing QF1 PANEL preparation"))?;
     if pair.panel().chain_id != chain
         || pair.panel().close_blue_score > candidate.header.blue_score
         || candidate.header.daa_score >= pair.panel().release_from_daa
@@ -426,18 +460,24 @@ fn pinned_panel_close(
         // Its VSS keys do not represent G14 identities. The draw checks the
         // Original's producer exclusion using the pinned PANEL policy.
     } else {
-        let (exec, panel) = state.tb1_exec_panel_preparation(receipt.preparation, parent)
-            .ok_or_else(|| invalid("missing historical PANEL roster"))?;
+        let (exec, panel) =
+            state.tb1_exec_panel_preparation(receipt.preparation, parent).ok_or_else(|| invalid("missing historical PANEL roster"))?;
         let exec_q = exec.qualification();
         let panel_q = panel.qualification();
-        if exec_q.roster().holder_keys.iter().chain(panel_q.roster().holder_keys).map(actor_id)
-            .any(|id| is_candidate(id) || id == provider_id) {
+        if exec_q
+            .roster()
+            .holder_keys
+            .iter()
+            .chain(panel_q.roster().holder_keys)
+            .map(actor_id)
+            .any(|id| is_candidate(id) || id == provider_id)
+        {
             return Err(invalid("QF1 PANEL policy reuses a holder or provider identity"));
         }
     }
     let materials = checked_material_assignments(state, parent, chain, close, &policy, payload, candidate.header.daa_score)?;
     for &(original, _) in &materials {
-        if state.gc2_common_g14_pool(original)?.is_some_and(|(_, pool)| pool.iter().any(|(actor,_)| *actor == provider_id)) {
+        if state.gc2_common_g14_pool(original)?.is_some_and(|(_, pool)| pool.iter().any(|(actor, _)| *actor == provider_id)) {
             return Err(invalid("G14 material provider reuses a common Panel identity"));
         }
     }
@@ -456,7 +496,10 @@ fn pinned_panel_close(
     } else {
         let roots = state.tb1_pending_exec_roots(close).ok_or_else(|| io::Error::other("missing pending EXEC roots"))?;
         super::freeze::Tb1MiningClosure {
-            round: *pair.exec(), qual_root: pair.exec_qual(), consumer_set_root: roots.consumer_set, policy_root: roots.policy,
+            round: *pair.exec(),
+            qual_root: pair.exec_qual(),
+            consumer_set_root: roots.consumer_set,
+            policy_root: roots.policy,
         }
     };
     let receipt = indexed_panel_close(
@@ -496,12 +539,16 @@ pub fn draw_pinned_panel(
             return Err(invalid("QF1 PANEL body differs from the accepted close"));
         }
         RetainedPanelDraw {
-            policy_id, candidates: policy.candidates, seats: policy.seats, originals: (assignments.len() / ASSIGNMENT_BYTES) as u8,
+            policy_id,
+            candidates: policy.candidates,
+            seats: policy.seats,
+            originals: (assignments.len() / ASSIGNMENT_BYTES) as u8,
         }
     } else {
         state.tb1_panel_draw_inputs(cert.close).ok_or_else(|| io::Error::other("missing retained QF1 PANEL draw inputs"))?
     };
-    if draw.policy_id != policy_id || close.closure.commitment(close.parent) != cert.freeze_id
+    if draw.policy_id != policy_id
+        || close.closure.commitment(close.parent) != cert.freeze_id
         || close.closure.policy_root != replay_policy_id(draw.seats).as_bytes()
     {
         return Err(invalid("QF1 PANEL draw differs from the accepted close"));
@@ -523,7 +570,9 @@ pub fn draw_pinned_panel(
         let candidates = match common {
             Some((_, candidates)) if draw.seats == 1 => candidates,
             Some(_) => return Err(invalid("P2 Original requires one G14 replay seat")),
-            None => draw.eligible_candidates(state.qf1_winner_trace_descriptor(original).is_some(), state.g14_excluded_actors(original))?,
+            None => {
+                draw.eligible_candidates(state.qf1_winner_trace_descriptor(original).is_some(), state.g14_excluded_actors(original))?
+            }
         };
         draws.push(
             PanelReplayCut {
@@ -616,8 +665,16 @@ mod selected_intake_tests {
     fn multi_parent_template_must_commit_the_reviewed_state() {
         let id = Hash64::from_u64_word;
         let review = SelectedPanelIntake {
-            tip: id(1), tip_daa: 10, review_daa: 11, committed_root: id(3), close: id(4),
-            policy: id(5), target_blue: 20, edge: None, rows: vec![], assignments: Some(vec![]),
+            tip: id(1),
+            tip_daa: 10,
+            review_daa: 11,
+            committed_root: id(3),
+            close: id(4),
+            policy: id(5),
+            target_blue: 20,
+            edge: None,
+            rows: vec![],
+            assignments: Some(vec![]),
         };
         let mut header = crate::header::Header::from_precomputed_hash(id(6), vec![id(2), review.tip]);
         header.daa_score = review.review_daa;

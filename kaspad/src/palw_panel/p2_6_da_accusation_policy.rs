@@ -491,7 +491,9 @@ fn the_tick_runs_every_carrier_site_through_the_one_scheduler_in_tick_order() {
         Some(4),
         "the canonical claim, an evaluation claim (RFC-0004 A10), the class registration, the possession proofs"
     );
-    assert!(sites.contains_code("if funding.is_none() || !slots.offers(PalwCarrierSiteV1::Own, carrier_chain.inflight()) || reserve_main"));
+    assert!(
+        sites.contains_code("if funding.is_none() || !slots.offers(PalwCarrierSiteV1::Own, carrier_chain.inflight()) || reserve_main")
+    );
     assert_eq!(
         gate("Licences"),
         4,

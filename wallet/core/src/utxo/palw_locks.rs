@@ -24,10 +24,17 @@ impl PalwLocks {
         if !facts.available || facts.chain_point.parse::<TransactionId>().ok() != Some(sink) || facts.daa_score != daa {
             return Err(unavailable());
         }
-        let outpoints = facts.locked_bond_outpoints.into_iter().map(|value| {
-            let (transaction_id, index) = value.split_once(':').ok_or_else(unavailable)?;
-            Ok(TransactionOutpoint::new(transaction_id.parse().map_err(|_| unavailable())?, index.parse().map_err(|_| unavailable())?))
-        }).collect::<Result<_>>()?;
+        let outpoints = facts
+            .locked_bond_outpoints
+            .into_iter()
+            .map(|value| {
+                let (transaction_id, index) = value.split_once(':').ok_or_else(unavailable)?;
+                Ok(TransactionOutpoint::new(
+                    transaction_id.parse().map_err(|_| unavailable())?,
+                    index.parse().map_err(|_| unavailable())?,
+                ))
+            })
+            .collect::<Result<_>>()?;
         Ok(Self { outpoints })
     }
 
@@ -43,7 +50,8 @@ mod tests {
     #[test]
     fn classless_snapshot_requires_matching_identity_even_when_empty() {
         let sink = TransactionId::from_bytes([1; 64]);
-        let valid = || GetPalwProducerFactsResponse { available: true, chain_point: sink.to_string(), daa_score: 5, ..Default::default() };
+        let valid =
+            || GetPalwProducerFactsResponse { available: true, chain_point: sink.to_string(), daa_score: 5, ..Default::default() };
         assert!(PalwLocks::parse(valid(), sink, 5).unwrap().outpoints.is_empty());
         assert!(PalwLocks::parse(valid(), sink, 6).is_err());
         assert!(PalwLocks::parse(valid(), TransactionId::from_bytes([2; 64]), 5).is_err());

@@ -40,9 +40,7 @@ fn advance_header_page(
 /// Each callback owns exactly one consensus session. Only a complete verdict
 /// retains it for the first header page. DEFAULT_TIMEOUT is the receiver's
 /// existing response window, shared by all slices of this ancestry request.
-async fn authenticate_header_range<S, F, Fut>(
-    mut read: F, closed: impl Fn() -> bool,
-) -> Result<(S, bool), ProtocolError>
+async fn authenticate_header_range<S, F, Fut>(mut read: F, closed: impl Fn() -> bool) -> Result<(S, bool), ProtocolError>
 where
     F: FnMut(Option<ChainHistoryScopeV1>) -> Fut,
     Fut: std::future::Future<Output = Result<(S, ChainAncestorSliceV1), ProtocolError>>,
@@ -51,9 +49,13 @@ where
         let mut scope = None;
         let mut progress = 0;
         loop {
-            if closed() { return Err(ProtocolError::ConnectionClosed); }
+            if closed() {
+                return Err(ProtocolError::ConnectionClosed);
+            }
             let (session, step) = read(scope).await?;
-            if closed() { return Err(ProtocolError::ConnectionClosed); }
+            if closed() {
+                return Err(ProtocolError::ConnectionClosed);
+            }
             match step {
                 ChainAncestorSliceV1::Complete(is_ancestor) => return Ok((session, is_ancestor)),
                 ChainAncestorSliceV1::LocalUnavailable(reason) => return Err(ProtocolError::LocalNativeResourceUnavailable(reason)),
@@ -69,7 +71,8 @@ where
             tokio::task::yield_now().await;
         }
     };
-    tokio::time::timeout(DEFAULT_TIMEOUT, check).await
+    tokio::time::timeout(DEFAULT_TIMEOUT, check)
+        .await
         .map_err(|_| ProtocolError::LocalNativeResourceUnavailable("header ancestry response deadline elapsed".into()))?
 }
 
@@ -117,10 +120,12 @@ impl RequestHeadersFlow {
                     }
                 },
                 || self.incoming_route.is_closed(),
-            ).await?;
+            )
+            .await?;
             if !is_ancestor {
                 return Err(ProtocolError::OtherOwned(format!(
-                    "get_hashes_between's low hash {} is not a chain ancestor of {}", low, high
+                    "get_hashes_between's low hash {} is not a chain ancestor of {}",
+                    low, high
                 )));
             }
             debug!("Received RequestHeaders: high {}, low {}", high, low);
@@ -129,9 +134,12 @@ impl RequestHeadersFlow {
             while low != high {
                 debug!("Getting block headers between {} and {}", high, low);
 
-                let hashes = Arc::new(session.clone().spawn_blocking(move |c| {
-                    c.get_hashes_between(low, high, max_blocks).map(|(hashes, _)| hashes)
-                }).await?);
+                let hashes = Arc::new(
+                    session
+                        .clone()
+                        .spawn_blocking(move |c| c.get_hashes_between(low, high, max_blocks).map(|(hashes, _)| hashes))
+                        .await?,
+                );
                 let last = *hashes.last().expect("caller ensured that high and low are valid and different");
                 debug!("Got {} header hashes above {}", hashes.len(), low);
 
@@ -139,9 +147,8 @@ impl RequestHeadersFlow {
                 while !page.is_empty() {
                     let range = page.clone();
                     let page_hashes = Arc::clone(&hashes);
-                    let block_headers = session.clone().spawn_blocking(move |c| {
-                        Self::read_header_page(c, &page_hashes[range], header_format)
-                    }).await?;
+                    let block_headers =
+                        session.clone().spawn_blocking(move |c| Self::read_header_page(c, &page_hashes[range], header_format)).await?;
                     let response = make_response!(Payload::BlockHeaders, BlockHeadersMessage { block_headers }, request_id);
                     if !advance_header_page(&mut page, hashes.len(), self.router.enqueue(response).await)? {
                         debug!("Retrying unsent headers above {low} at offset {} with {} headers", page.start, page.len());
@@ -184,8 +191,9 @@ mod ancestry_tests {
         let mut page = 0..5;
         let mut delivered = Vec::new();
         let mut acknowledgements = 0;
-        for (expected, result) in [(0..5, Err(capacity())), (0..2, Ok(())), (2..4, Err(capacity())), (2..3, Ok(())),
-                                   (3..4, Ok(())), (4..5, Ok(()))] {
+        for (expected, result) in
+            [(0..5, Err(capacity())), (0..2, Ok(())), (2..4, Err(capacity())), (2..3, Ok(())), (3..4, Ok(())), (4..5, Ok(()))]
+        {
             assert_eq!(page, expected);
             if advance_header_page(&mut page, 5, result).unwrap() {
                 delivered.extend(expected);
@@ -195,8 +203,11 @@ mod ancestry_tests {
         assert_eq!(page, 5..5);
         assert_eq!(delivered, vec![0, 1, 2, 3, 4]);
         assert_eq!(acknowledgements, 4);
-        for (mut page, error) in [(4..5, capacity()), (1..5, ProtocolError::ConnectionClosed),
-                                  (1..5, ProtocolError::OutgoingRouteCapacityReached("test peer".into()))] {
+        for (mut page, error) in [
+            (4..5, capacity()),
+            (1..5, ProtocolError::ConnectionClosed),
+            (1..5, ProtocolError::OutgoingRouteCapacityReached("test peer".into())),
+        ] {
             let before = page.clone();
             let before_error = error.to_string();
             assert_eq!(advance_header_page(&mut page, 5, Err(error)).unwrap_err().to_string(), before_error);
@@ -216,18 +227,25 @@ mod ancestry_tests {
     async fn header_range_releases_every_partial_session_and_keeps_the_final_verdict() {
         struct Lease<'a>(&'a Cell<bool>);
         impl Drop for Lease<'_> {
-            fn drop(&mut self) { self.0.set(false); }
+            fn drop(&mut self) {
+                self.0.set(false);
+            }
         }
         for final_verdict in [true, false] {
             let live = Cell::new(false);
             let mut answers = [step(1, 2), step(1, 4), ChainAncestorSliceV1::Complete(final_verdict)].into_iter();
             let mut calls = 0;
-            let (lease, verdict) = authenticate_header_range(|prior| {
-                assert!(!live.replace(true));
-                assert_eq!(prior, (calls > 0).then_some(scope(1)));
-                calls += 1;
-                ready(Ok((Lease(&live), answers.next().unwrap())))
-            }, || false).await.unwrap();
+            let (lease, verdict) = authenticate_header_range(
+                |prior| {
+                    assert!(!live.replace(true));
+                    assert_eq!(prior, (calls > 0).then_some(scope(1)));
+                    calls += 1;
+                    ready(Ok((Lease(&live), answers.next().unwrap())))
+                },
+                || false,
+            )
+            .await
+            .unwrap();
             assert_eq!((calls, verdict, live.get()), (3, final_verdict, true));
             drop(lease);
             assert!(!live.get());
@@ -242,15 +260,21 @@ mod ancestry_tests {
             assert!(matches!(err, ProtocolError::LocalNativeResourceUnavailable(_)));
         }
         let called = Cell::new(0);
-        let err = authenticate_header_range(|_| {
-            called.set(called.get() + 1);
-            ready(Ok(((), step(1, 4))))
-        }, || called.get() != 0).await.unwrap_err();
+        let err = authenticate_header_range(
+            |_| {
+                called.set(called.get() + 1);
+                ready(Ok(((), step(1, 4))))
+            },
+            || called.get() != 0,
+        )
+        .await
+        .unwrap_err();
         assert!(matches!(err, ProtocolError::ConnectionClosed));
         assert_eq!(called.get(), 1);
-        let invalid = authenticate_header_range::<(), _, _>(
-            |_| ready(Err(ProtocolError::Other("invalid authenticated link"))), || false,
-        ).await.unwrap_err();
+        let invalid =
+            authenticate_header_range::<(), _, _>(|_| ready(Err(ProtocolError::Other("invalid authenticated link"))), || false)
+                .await
+                .unwrap_err();
         assert!(matches!(invalid, ProtocolError::Other("invalid authenticated link")));
     }
 }

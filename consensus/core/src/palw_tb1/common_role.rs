@@ -13,7 +13,8 @@ use crate::{
     mldsa87_primitives::MLDSA87_PUBKEY_LEN,
     palw_mode_v2::PalwConsensusMode,
     palw_state_v2::{
-        PalwBondKeyV2, PalwChainStateV2, PalwConsensusObjectV2, PalwRcoreGateV1, palw_bond_may_take_work_v2, palw_operator_id_v2, palw_rcore_gate_room_v1,
+        PalwBondKeyV2, PalwChainStateV2, PalwConsensusObjectV2, PalwRcoreGateV1, palw_bond_may_take_work_v2, palw_operator_id_v2,
+        palw_rcore_gate_room_v1,
     },
     tx::TransactionOutpoint,
 };
@@ -44,9 +45,10 @@ fn digest(domain: &[u8], bytes: &[u8]) -> Hash64 {
 
 impl CommonRoleTerms {
     pub fn check_candidate_storage(&self, params: &Params) -> Result<(), &'static str> {
-        if params.palw_tb1_stage_capacity_policy().is_some_and(|policy|
-            policy.authenticated_handover && !policy.reserves_public_evidence(self.max_candidates)
-        ) {
+        if params
+            .palw_tb1_stage_capacity_policy()
+            .is_some_and(|policy| policy.authenticated_handover && !policy.reserves_public_evidence(self.max_candidates))
+        {
             return Err("ROLE candidate and assignment evidence exceeds reserved storage");
         }
         Ok(())
@@ -54,7 +56,8 @@ impl CommonRoleTerms {
 
     pub fn check_release_storage_at(&self, params: &Params, acceptance_daa: u64) -> Result<(), &'static str> {
         if params.palw_common_role_release_v2_active_at(acceptance_daa)
-            && !params.palw_tb1_stage_capacity_policy()
+            && !params
+                .palw_tb1_stage_capacity_policy()
                 .is_some_and(|p| p.reserves_common_role_release_v2(self.max_candidates, params.isolated_gc2_profile().is_some()))
         {
             return Err("new ROLE release index exceeds the original evidence reserve");
@@ -156,8 +159,13 @@ impl CommonRoleFreeze {
     // Only the legacy clock above and the pinned selected-edge reader may
     // enter here. The qualification digest always binds the actual VSS round.
     fn from_qualified_parent(
-        params: &Params, state: &PalwChainStateV2, source: &RoleSource, ready: &SuccessorReadyCut,
-        terms: CommonRoleTerms, block: Hash64, daa: u64,
+        params: &Params,
+        state: &PalwChainStateV2,
+        source: &RoleSource,
+        ready: &SuccessorReadyCut,
+        terms: CommonRoleTerms,
+        block: Hash64,
+        daa: u64,
         unspent: impl FnMut(&TransactionOutpoint) -> Option<u64>,
     ) -> Result<Self, &'static str> {
         let point = state.last_point().ok_or("missing ROLE parent")?;
@@ -176,12 +184,19 @@ impl CommonRoleFreeze {
             return Err("ROLE freeze differs from authorized schedule or duty terms");
         }
 
-        if let Some(rules) = handover::generation::Rules::selected(params, state, source, &terms, daa)
-            .map_err(|_| "invalid generation origin")?
+        if let Some(rules) =
+            handover::generation::Rules::selected(params, state, source, &terms, daa).map_err(|_| "invalid generation origin")?
         {
             if terms.next_suite != source.plan().suite
-                || !rules.fits(&terms) || !params.palw_tb1_stage_capacity_policy().is_some_and(|p|
-                    p.reserves_generation_with_restart(terms.max_candidates, params.palw_common_role_release_v2.is_some(), rules.restart.is_some())) {
+                || !rules.fits(&terms)
+                || !params.palw_tb1_stage_capacity_policy().is_some_and(|p| {
+                    p.reserves_generation_with_restart(
+                        terms.max_candidates,
+                        params.palw_common_role_release_v2.is_some(),
+                        rules.restart.is_some(),
+                    )
+                })
+            {
                 return Err("generation rule outside signed service, activation or storage bounds");
             }
         }
@@ -189,7 +204,9 @@ impl CommonRoleFreeze {
         terms.check_release_storage_at(params, daa)?;
         let qual_root = qualification_root(ready)?;
         let candidates = funded_common_candidates(params, state, terms.exposure_sompi, terms.max_candidates, unspent)?;
-        if candidates.len() < 4 { return Err("fewer than four distinct eligible common participants"); }
+        if candidates.len() < 4 {
+            return Err("fewer than four distinct eligible common participants");
+        }
         Ok(Self {
             block,
             parent: point.block,
@@ -228,14 +245,14 @@ impl CommonRoleFreeze {
 /// A network's genesis registration can authenticate a separate operator key
 /// for this exact owner and collateral outpoint. Historical profiles keep the
 /// single-key identity rule.
-fn authenticated_bond_identity(
-    id: &PalwBondKeyV2, owner: &[u8], operator: Hash64, genesis: &[PalwConsensusObjectV2],
-) -> bool {
-    owner.len() == MLDSA87_PUBKEY_LEN && (operator == palw_operator_id_v2(owner) || genesis.iter().any(|row| {
-        matches!(row, PalwConsensusObjectV2::BondRegistered { bond, pubkey, operator_pubkey, .. }
+fn authenticated_bond_identity(id: &PalwBondKeyV2, owner: &[u8], operator: Hash64, genesis: &[PalwConsensusObjectV2]) -> bool {
+    owner.len() == MLDSA87_PUBKEY_LEN
+        && (operator == palw_operator_id_v2(owner)
+            || genesis.iter().any(|row| {
+                matches!(row, PalwConsensusObjectV2::BondRegistered { bond, pubkey, operator_pubkey, .. }
             if bond == id && pubkey.as_slice() == owner && operator_pubkey.len() == MLDSA87_PUBKEY_LEN
                 && palw_operator_id_v2(operator_pubkey) == operator)
-    }))
+            }))
 }
 
 /// Derive the full common recipient set from one selected ledger point. Also used
@@ -427,7 +444,10 @@ impl RoleSource {
         }
     }
 
-    pub fn joint_ready(&self, state: &PalwChainStateV2) -> std::io::Result<Option<super::vss_public::successor_ready::JointReadyReceipt>> {
+    pub fn joint_ready(
+        &self,
+        state: &PalwChainStateV2,
+    ) -> std::io::Result<Option<super::vss_public::successor_ready::JointReadyReceipt>> {
         let joint = match self {
             Self::Legacy(_) => state.tb1_successor_joint_ready()?,
             Self::Common(e) => state.tb1_common_joint_ready(e.assignment)?,
@@ -460,14 +480,28 @@ impl RoleSource {
         }
     }
 
-    pub(super) fn common_suite(&self) -> bool { matches!(self, Self::Common(_)) }
+    pub(super) fn common_suite(&self) -> bool {
+        matches!(self, Self::Common(_))
+    }
 
-    pub fn read_ready(&self, native: &dyn crate::api::ConsensusApi, tip: Hash64, cut: Hash64, span: u64) -> std::io::Result<SuccessorReadyCut> {
+    pub fn read_ready(
+        &self,
+        native: &dyn crate::api::ConsensusApi,
+        tip: Hash64,
+        cut: Hash64,
+        span: u64,
+    ) -> std::io::Result<SuccessorReadyCut> {
         self.read_purpose_ready(native, tip, cut, RecoveryPurpose::Role, span)
     }
 
-    pub(super) fn read_purpose_ready(&self, native: &dyn crate::api::ConsensusApi, tip: Hash64, cut: Hash64,
-        purpose: RecoveryPurpose, span: u64) -> std::io::Result<SuccessorReadyCut> {
+    pub(super) fn read_purpose_ready(
+        &self,
+        native: &dyn crate::api::ConsensusApi,
+        tip: Hash64,
+        cut: Hash64,
+        purpose: RecoveryPurpose,
+        span: u64,
+    ) -> std::io::Result<SuccessorReadyCut> {
         use super::vss_public::successor_ready::{read_ready_cut, resolve_common_ready_cut};
         match self {
             Self::Legacy(r) => read_ready_cut(native, tip, cut, purpose, span, r),

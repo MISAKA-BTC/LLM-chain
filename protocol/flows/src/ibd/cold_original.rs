@@ -116,7 +116,13 @@ mod tests {
         assert_eq!(runs, 1);
         refill.refill(&session, |_| async { panic!("cache already supplied") }).await.unwrap();
         view.0.lock().unwrap().0.epoch += 1;
-        refill.refill(&session, |_| async { runs += 1; Ok(true) }).await.unwrap();
+        refill
+            .refill(&session, |_| async {
+                runs += 1;
+                Ok(true)
+            })
+            .await
+            .unwrap();
         assert_eq!(runs, 2);
         let replacement = Arc::new(View(State::new(view.pruning_import_status().unwrap()), State::new(view.get_sink())));
         let new_session = ConsensusProxy::new_without_session_guard(replacement);

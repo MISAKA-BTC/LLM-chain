@@ -1,12 +1,12 @@
 //! One first-addition metadata transition, after the actual native DB owner
 //! authenticated the configured adoption parent (or the adopted descriptor).
 //! The receipt records local configuration intent, never consensus authority.
-use super::{native_startup_v1::NativeStartupWitnessV1, private_probe_manifest, PRIVATE_PROBE_MARKER_V1};
+use super::{PRIVATE_PROBE_MARKER_V1, native_startup_v1::NativeStartupWitnessV1, private_probe_manifest};
 use crate::{args::Args, palw_host_ledger::PalwHostFlockV1};
 use kaspa_consensus_core::{
-    config::{gc2_input::sha256_reader, params::Params, Config},
-    palw_state_v2::PalwChainStateV2,
     Hash64,
+    config::{Config, gc2_input::sha256_reader, params::Params},
+    palw_state_v2::PalwChainStateV2,
 };
 use kaspa_hashes::Hash;
 use serde::{Deserialize, Serialize};
@@ -86,7 +86,8 @@ fn read_optional(path: &Path, limit: u64) -> Result<Option<Vec<u8>>, String> {
         return Err(format!("{} is not a bounded regular metadata file", path.display()));
     }
     let mut bytes = Vec::new();
-    File::open(path).and_then(|f| f.take(limit + 1).read_to_end(&mut bytes))
+    File::open(path)
+        .and_then(|f| f.take(limit + 1).read_to_end(&mut bytes))
         .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     if bytes.len() as u64 > limit {
         return Err(format!("{} grew beyond its metadata bound", path.display()));
@@ -100,7 +101,10 @@ fn manifest(bytes: &[u8]) -> Result<Value, String> {
 
 fn manifests(config: &Config) -> Result<Option<ManifestPair>, String> {
     let Some(prior_params) = config.params.validated_isolated_minimal_predecessor_v1()? else { return Ok(None) };
-    let activation = config.params.isolated_gc2_profile().and_then(|p| p.minimal_activation())
+    let activation = config
+        .params
+        .isolated_gc2_profile()
+        .and_then(|p| p.minimal_activation())
         .ok_or("validated MinimalGC2 predecessor lost its descriptor")?;
     // Clone all Config inputs used by the existing manifest factory. Only the
     // three exact additions identified and validated in Params are removed.
@@ -119,15 +123,12 @@ fn manifests(config: &Config) -> Result<Option<ManifestPair>, String> {
     if pins.prior_params == pins.next_params || pins.prior_identity != pins.next_identity {
         return Err("MinimalGC2 marker transition does not preserve its exact prior identity".into());
     }
-    Ok(Some(ManifestPair {
-        pins,
-        prior: private_probe_manifest(&prior_config),
-        next: private_probe_manifest(config),
-    }))
+    Ok(Some(ManifestPair { pins, prior: private_probe_manifest(&prior_config), next: private_probe_manifest(config) }))
 }
 
 fn check_intent(intent: &TransitionIntentV1, expected: &ManifestPair) -> Result<(), String> {
-    if intent.version != 1 || intent.pins != expected.pins
+    if intent.version != 1
+        || intent.pins != expected.pins
         || intent.prior_marker.len() as u64 > MAX_MARKER_BYTES
         || intent.next_marker.len() as u64 > MAX_MARKER_BYTES
         || digest(intent.prior_marker.as_bytes())? != intent.prior_marker_sha256
@@ -144,29 +145,29 @@ fn inspect_files(directory: &Path, expected: &ManifestPair) -> Result<FilePlan, 
     let marker = read_optional(&directory.join(PRIVATE_PROBE_MARKER_V1), MAX_MARKER_BYTES)?;
     let observed_intent = read_optional(&directory.join(INTENT_FILE), MAX_INTENT_BYTES)?;
     let intent = if let Some(raw) = &observed_intent {
-        let intent: TransitionIntentV1 = serde_json::from_slice(raw)
-            .map_err(|e| format!("invalid immutable private marker transition intent: {e}"))?;
+        let intent: TransitionIntentV1 =
+            serde_json::from_slice(raw).map_err(|e| format!("invalid immutable private marker transition intent: {e}"))?;
         check_intent(&intent, expected)?;
-        if marker.as_ref().is_some_and(|bytes|
-            bytes.as_slice() != intent.prior_marker.as_bytes()
-                && bytes.as_slice() != intent.next_marker.as_bytes())
-        {
+        if marker.as_ref().is_some_and(|bytes| {
+            bytes.as_slice() != intent.prior_marker.as_bytes() && bytes.as_slice() != intent.next_marker.as_bytes()
+        }) {
             return Err("private probe marker is neither exact endpoint of its immutable transition intent".into());
         }
         intent
     } else {
-        let bytes = marker.as_deref().ok_or(
-            "MinimalGC2 marker transition requires its existing exact predecessor marker")?;
+        let bytes = marker.as_deref().ok_or("MinimalGC2 marker transition requires its existing exact predecessor marker")?;
         if manifest(bytes)? != expected.prior {
             return Err("private probe DB fingerprint/policy differs from the fully validated MinimalGC2 predecessor".into());
         }
         let prior_marker = String::from_utf8(bytes.to_vec()).map_err(|e| e.to_string())?;
         let next_marker = serde_json::to_string_pretty(&expected.next).map_err(|e| e.to_string())?;
         let intent = TransitionIntentV1 {
-            version: 1, pins: expected.pins.clone(),
+            version: 1,
+            pins: expected.pins.clone(),
             prior_marker_sha256: digest(prior_marker.as_bytes())?,
             next_marker_sha256: digest(next_marker.as_bytes())?,
-            prior_marker, next_marker,
+            prior_marker,
+            next_marker,
         };
         check_intent(&intent, expected)?;
         intent
@@ -195,7 +196,9 @@ pub(super) fn preflight_minimal_transition_v1(args: &Args, config: &Config) -> R
 pub(super) fn validate_minimal_native_state_v1(params: &Params, state: &PalwChainStateV2) -> io::Result<()> {
     let Some(profile) = params.isolated_gc2_profile() else { return Ok(()) };
     let Some(value) = profile.minimal_activation() else { return Ok(()) };
-    params.validated_isolated_minimal_predecessor_v1().map_err(invalid)?
+    params
+        .validated_isolated_minimal_predecessor_v1()
+        .map_err(invalid)?
         .ok_or_else(|| invalid("native MinimalGC2 startup lost its validated predecessor"))?;
     state.check_gc2_protocol_profile(Some(profile))?;
     match state.gc2_minimal_activation()? {
@@ -208,7 +211,9 @@ pub(super) fn validate_minimal_native_state_v1(params: &Params, state: &PalwChai
 /// Pure preparation after the one opaque, actual-native startup witness. The
 /// process clock can validate its independent bounds before either commit.
 pub(super) fn prepare_minimal_marker_transition_v1(
-    args: &Args, config: &Config, witness: &NativeStartupWitnessV1,
+    args: &Args,
+    config: &Config,
+    witness: &NativeStartupWitnessV1,
 ) -> Result<Option<MarkerTransitionPlanV1>, String> {
     let directory = directory(args)?;
     let Some(expected) = manifests(config)? else {
@@ -228,8 +233,7 @@ pub(super) fn prepare_minimal_marker_transition_v1(
 }
 
 fn sync_directory(directory: &Path) -> Result<(), String> {
-    File::open(directory).and_then(|file| file.sync_all())
-        .map_err(|e| format!("cannot sync private marker directory: {e}"))
+    File::open(directory).and_then(|file| file.sync_all()).map_err(|e| format!("cannot sync private marker directory: {e}"))
 }
 
 fn transition_lock(directory: &Path) -> Result<PalwHostFlockV1, String> {
@@ -240,8 +244,7 @@ fn transition_lock(directory: &Path) -> Result<PalwHostFlockV1, String> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
-    let file = options.open(directory.join(LOCK_FILE))
-        .map_err(|e| format!("cannot open private marker transition lock: {e}"))?;
+    let file = options.open(directory.join(LOCK_FILE)).map_err(|e| format!("cannot open private marker transition lock: {e}"))?;
     if !file.metadata().map_err(|e| e.to_string())?.is_file() {
         return Err("private marker transition lock is not a regular file".into());
     }
@@ -252,11 +255,14 @@ fn retain_intent(directory: &Path, intent: &TransitionIntentV1) -> Result<(), St
     let path = directory.join(INTENT_FILE);
     let mut temporary = tempfile::NamedTempFile::new_in(directory).map_err(|e| e.to_string())?;
     let raw = serde_json::to_vec_pretty(intent).map_err(|e| e.to_string())?;
-    temporary.write_all(&raw).and_then(|_| temporary.as_file().sync_all())
+    temporary
+        .write_all(&raw)
+        .and_then(|_| temporary.as_file().sync_all())
         .map_err(|e| format!("cannot sync private marker transition intent: {e}"))?;
     // A receipt is immutable. Another cooperating writer uses the same stable
     // lock; a non-cooperating writer can never be silently overwritten here.
-    temporary.persist_noclobber(&path)
+    temporary
+        .persist_noclobber(&path)
         .map_err(|e| format!("cannot exclusively retain private marker transition intent: {}", e.error))?;
     sync_directory(directory)
 }
@@ -264,9 +270,7 @@ fn retain_intent(directory: &Path, intent: &TransitionIntentV1) -> Result<(), St
 fn commit_file_plan(plan: FilePlan) -> Result<(), String> {
     let _lock = transition_lock(&plan.directory)?;
     let current = inspect_files(&plan.directory, &plan.manifests)?;
-    if current.intent != plan.intent
-        || (plan.observed_intent.is_some() && current.observed_intent != plan.observed_intent)
-    {
+    if current.intent != plan.intent || (plan.observed_intent.is_some() && current.observed_intent != plan.observed_intent) {
         return Err("private marker metadata changed after actual native startup validation".into());
     }
     if current.observed_intent.is_none() {
@@ -286,10 +290,11 @@ fn commit_file_plan(plan: FilePlan) -> Result<(), String> {
         return sync_directory(&plan.directory);
     }
     let mut temporary = tempfile::NamedTempFile::new_in(&plan.directory).map_err(|e| e.to_string())?;
-    temporary.write_all(plan.intent.next_marker.as_bytes()).and_then(|_| temporary.as_file().sync_all())
+    temporary
+        .write_all(plan.intent.next_marker.as_bytes())
+        .and_then(|_| temporary.as_file().sync_all())
         .map_err(|e| format!("cannot sync next private probe marker: {e}"))?;
-    temporary.persist(&marker)
-        .map_err(|e| format!("cannot atomically replace private probe marker: {}", e.error))?;
+    temporary.persist(&marker).map_err(|e| format!("cannot atomically replace private probe marker: {}", e.error))?;
     sync_directory(&plan.directory)
 }
 

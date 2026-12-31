@@ -122,8 +122,11 @@ impl BranchExecInput<'_> {
         let source = read_accepted_block(native, block)?;
         let reference = Moe2AwardReference::from_transactions(source.transactions.iter()).map_err(|why| invalid(why.reason()))?;
         let (body, signature) = decode_published_qf1_original(&source)?;
-        if reference.claim != original || reference.attempt != self.input.attempt || reference.close != self.input.close
-            || reference.slot != self.input.slot || self.input.verify_original_signature(&body, &signature)? != original
+        if reference.claim != original
+            || reference.attempt != self.input.attempt
+            || reference.close != self.input.close
+            || reference.slot != self.input.slot
+            || self.input.verify_original_signature(&body, &signature)? != original
         {
             return Err(invalid("QF1 evidence differs from the signed Original or funding reference"));
         }
@@ -137,11 +140,16 @@ impl BranchExecInput<'_> {
 
     /// Mode zero reconstructs the Input root entirely from the certified job.
     pub(super) fn public_input_root_case(
-        &self, native: &dyn ConsensusApi, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+        &self,
+        native: &dyn ConsensusApi,
+        state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
         original: Hash64,
     ) -> io::Result<Option<[Vec<u8>; 2]>> {
         let job = self.input.terms.job_tokens;
-        let size = job.len().checked_mul(4).and_then(|n| n.checked_add(1))
+        let size = job
+            .len()
+            .checked_mul(4)
+            .and_then(|n| n.checked_add(1))
             .filter(|&n| n <= Qf1TerminalRelation::ExecInput.max_disclosure_bytes())
             .ok_or_else(|| invalid("certified job exceeds QF1 input evidence limit"))?;
         let mut disclosure = Vec::with_capacity(size);
@@ -155,8 +163,11 @@ impl BranchExecInput<'_> {
     /// Check the signed trace length using the registered program. This local
     /// relation needs neither a producer opening nor a supplied fault position.
     pub fn public_trace_geometry_case(
-        &self, native: &dyn ConsensusApi, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
-        original: Hash64, model: &misaka_palw_tir_exec::node::qf1::LocalInstance<'_>,
+        &self,
+        native: &dyn ConsensusApi,
+        state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+        original: Hash64,
+        model: &misaka_palw_tir_exec::node::qf1::LocalInstance<'_>,
     ) -> io::Result<Option<[Vec<u8>; 2]>> {
         self.input.check_qf1_instance_binding(model).map_err(io::Error::other)?;
         let disclosure = model.program_disclosure().map_err(io::Error::other)?;
@@ -166,8 +177,11 @@ impl BranchExecInput<'_> {
     /// Reconstruct a refuting verdict from the accepted evidence. The caller
     /// can pay for its inclusion without access to the block producer.
     pub fn public_terminal_verdict_request(
-        &self, native: &dyn ConsensusApi, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
-        original: Hash64, case_block: Hash64,
+        &self,
+        native: &dyn ConsensusApi,
+        state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+        original: Hash64,
+        case_block: Hash64,
     ) -> io::Result<Vec<u8>> {
         let epoch = crate::tb1_exposure::stable_import_epoch(native)?;
         let point = state.last_point().ok_or(io::ErrorKind::WouldBlock)?;
@@ -215,8 +229,11 @@ impl BranchExecInput<'_> {
         let epoch = crate::tb1_exposure::stable_import_epoch(native)?;
         let actor = actor_id(&key.verification_key);
         let draw = state.qf1_panel_draw(original).ok_or_else(|| invalid("missing native PANEL draw"))?;
-        if !self.native_certificate || draw.chain != self.input.chain || draw.original != original
-            || draw.original_block != carrier.original_block || !draw.selected.contains(&actor)
+        if !self.native_certificate
+            || draw.chain != self.input.chain
+            || draw.original != original
+            || draw.original_block != carrier.original_block
+            || !draw.selected.contains(&actor)
             || state.qf1_original_receipt(original) != Some((carrier.original_block, draw.deadline))
             || !native.is_chain_ancestor_of(draw.certificate, self.parent).map_err(io::Error::other)?
             || !matches!(carrier.relation, Qf1TerminalRelation::Stop | Qf1TerminalRelation::End | Qf1TerminalRelation::EarlyEos)
@@ -273,8 +290,12 @@ impl BranchExecInput<'_> {
         let decision = read_accepted_block(native, verdict)?;
         let outcome = resolved.read_verdict_on_branch(native, self.parent, case, verdict)?;
         for (block, expected) in [(&source, resolved.marker()), (&decision, resolved.recorded_verdict_marker(case))] {
-            let marker = block.transactions.first().filter(|tx| tx.is_coinbase())
-                .and_then(|tx| coinbase_payload_extra_data(&tx.payload)).and_then(palw_coinbase_marker);
+            let marker = block
+                .transactions
+                .first()
+                .filter(|tx| tx.is_coinbase())
+                .and_then(|tx| coinbase_payload_extra_data(&tx.payload))
+                .and_then(palw_coinbase_marker);
             if marker != Some(expected) {
                 return Err(invalid("QF1 terminal marker differs from authenticated body"));
             }

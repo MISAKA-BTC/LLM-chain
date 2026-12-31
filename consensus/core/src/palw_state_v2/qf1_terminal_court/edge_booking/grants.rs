@@ -251,7 +251,8 @@ mod tests {
         tx.inputs[0].signature_script.push(1);
         assert!(grants.permits(&tx));
         assert!(!live(id(7), &active).permits(&tx));
-        let empty = Default::default(); assert!(!live(id(6), &empty).permits(&tx));
+        let empty = Default::default();
+        assert!(!live(id(6), &empty).permits(&tx));
         assert!(live(id(6), &active).permits(&tx));
         grants.exclude(&active);
         assert!(!grants.permits(&tx));

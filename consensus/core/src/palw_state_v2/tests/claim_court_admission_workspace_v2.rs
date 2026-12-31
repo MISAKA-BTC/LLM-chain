@@ -259,22 +259,23 @@ fn winning_original_transfers_its_bucket_entry_at_constant_occupancy() {
     let (s, p, existing) = source();
     let extras = PalwTransitionExtrasV1 {
         kernel_route: Some(crate::palw_kernel_route_v1::PalwKernelRouteExtrasV1 {
-            network_domain: h64(41), ruleset_digest: h64(42), ..Default::default()
+            network_domain: h64(41),
+            ruleset_digest: h64(42),
+            ..Default::default()
         }),
         ..Default::default()
     };
     let mut b = TransitionBuilder::new(&s, &p, false, false, false, false, &extras);
     let point = ctx(3, 80, 3);
-    let hard = crate::palw_court_clock_v2::palw_claim_court_reserve_hard_v2(
-        &p, &s.claims[&existing], palw_da_disclose_window_daa_v1(&p),
-    );
+    let hard =
+        crate::palw_court_clock_v2::palw_claim_court_reserve_hard_v2(&p, &s.claims[&existing], palw_da_disclose_window_daa_v1(&p));
     let cap = p.court_capacity_at_v1(point.daa_score).unwrap().admission_claims_per_bucket(p.turn_deadline_daa());
     assert!(cap >= 2);
     for i in 1..cap {
         let room = court::winner_court_bucket_room(&b.state, &p, h64(1), point.daa_score, hard).unwrap();
         assert_eq!((room.legacy_claims, room.winner_reservations, room.capacity), (1, i - 1, cap));
         assert_eq!(room.bucket, hard / room.width_daa);
-        court::reserve_winner_court_bucket(&mut b, &point, h64(1), hard, h64(4000+i), 1024+i).unwrap();
+        court::reserve_winner_court_bucket(&mut b, &point, h64(1), hard, h64(4000 + i), 1024 + i).unwrap();
         if i == 1 {
             assert!(court::reserve_winner_court_bucket(&mut b, &point, h64(1), hard + room.width_daa, h64(4001), 2048).is_err());
             assert_eq!(b.state.winner_work_material_bytes(h64(4001)), Some(1025));
@@ -286,15 +287,15 @@ fn winning_original_transfers_its_bucket_entry_at_constant_occupancy() {
         assert_eq!(preview, court::reserve_winner_court_bucket(b, &point, h64(1), hard, h64(9999), 2048));
         assert!(matches!(preview, Err(PalwStateV2Error::CourtClaimAdmissionFull { admitted, .. }) if admitted == cap));
     };
-    let total: u128 = (1..cap).map(|i| u128::from(1024+i)).sum();
+    let total: u128 = (1..cap).map(|i| u128::from(1024 + i)).sum();
     assert_eq!(b.state.winner_work_material_totals(hard).unwrap(), (total, 0));
     court::release_elapsed_winner_buckets(&mut b, hard).unwrap();
     full(&mut b);
     court::assign_winner_court_bucket(&mut b, hard, h64(4001), h64(5001)).unwrap();
     full(&mut b);
     assert_eq!(b.state.winner_work_material_bytes(h64(4001)), Some(1025));
-    assert_eq!(b.state.winner_work_material_totals(hard).unwrap(), (total-1025, 1025));
-    assert_eq!(b.state.winner_work_material_totals(hard+1).unwrap(), (0, 0));
+    assert_eq!(b.state.winner_work_material_totals(hard).unwrap(), (total - 1025, 1025));
+    assert_eq!(b.state.winner_work_material_totals(hard + 1).unwrap(), (0, 0));
     let cap = u64::try_from(total).unwrap() + 9;
     assert!(b.state.check_winner_material_stock(hard, [4, 5].into_iter(), Some(cap)).is_ok());
     assert!(b.state.check_winner_material_stock(hard, [4, 6].into_iter(), Some(cap)).is_err());
@@ -313,7 +314,13 @@ fn winning_original_transfers_its_bucket_entry_at_constant_occupancy() {
     let mut case_key = crate::palw_state_v2::qf1_terminal_court::key(b'M', &claim.as_bytes());
     case_key.extend_from_slice(h64(5002).as_byte_slice());
     let mut case = crate::palw_tb1::panel_material::PanelMaterialCase {
-        request: h64(6001), deadline: hard, attempt: [1; 32], root: h64(6002), count: 1, index: 0, pending: true,
+        request: h64(6001),
+        deadline: hard,
+        attempt: [1; 32],
+        root: h64(6002),
+        count: 1,
+        index: 0,
+        pending: true,
     };
     b.write_kernel_row_encoded_v1(table, &case_key, Some(&case)).unwrap();
     assert_eq!(b.state.winner_work_material_totals(hard + 1).unwrap(), (0, 1025));
@@ -339,14 +346,18 @@ fn winner_stock_and_sweep_wait_for_the_claims_held_lot() {
     let extras = PalwTransitionExtrasV1 {
         private_common_admission: true,
         kernel_route: Some(crate::palw_kernel_route_v1::PalwKernelRouteExtrasV1 {
-            network_domain: h64(41), ruleset_digest: h64(42), ..Default::default()
+            network_domain: h64(41),
+            ruleset_digest: h64(42),
+            ..Default::default()
         }),
         ..Default::default()
     };
     let mut builder = TransitionBuilder::new(&state, &params, false, false, false, false, &extras);
     let point = ctx(3, 80, 3);
     let hard = crate::palw_court_clock_v2::palw_claim_court_reserve_hard_v2(
-        &params, &state.claims[&existing], palw_da_disclose_window_daa_v1(&params),
+        &params,
+        &state.claims[&existing],
+        palw_da_disclose_window_daa_v1(&params),
     );
     let reservation = h64(4001);
     let claim = h64(5001);
@@ -360,9 +371,12 @@ fn winner_stock_and_sweep_wait_for_the_claims_held_lot() {
     assert_eq!(builder.state.winner_work_material_totals(hard + 1).unwrap(), (0, 0));
     let post_final_key = [super::super::qf1_terminal_court::POST_FINAL_CONTRACT.as_slice(), claim.as_byte_slice()].concat();
     let terms = crate::palw_tb1::exec_registration::PostFinalTerms {
-        last_final_daa: hard, notice_width_daa: 7, miner_liability_sompi: 1, panel_liability_sompi: 1,
+        last_final_daa: hard,
+        notice_width_daa: 7,
+        miner_liability_sompi: 1,
+        panel_liability_sompi: 1,
     };
-    builder.write_kernel_row_encoded_v1(super::super::qf1_terminal_court::TABLE, &post_final_key, Some(&(terms,h64(5)))).unwrap();
+    builder.write_kernel_row_encoded_v1(super::super::qf1_terminal_court::TABLE, &post_final_key, Some(&(terms, h64(5)))).unwrap();
     for duty in [bmr1::Duty::Qf1Miner, bmr1::Duty::Qf1Panel, bmr1::Duty::Qf1Supplier] {
         bmr1::duty_exposure(&mut builder, duty, claim, h64(1), bond_key(1), 1, true).unwrap();
         court::release_elapsed_winner_buckets(&mut builder, hard + 1).unwrap();
@@ -379,41 +393,62 @@ fn winner_slots_share_active_outside_ingress_across_deadline_buckets() {
     let p = p.with_court_outsider_lane_from_daa(Some(0));
     let extras = PalwTransitionExtrasV1 {
         kernel_route: Some(crate::palw_kernel_route_v1::PalwKernelRouteExtrasV1 {
-            network_domain: h64(41), ruleset_digest: h64(42), ..Default::default()
+            network_domain: h64(41),
+            ruleset_digest: h64(42),
+            ..Default::default()
         }),
         ..Default::default()
     };
     let point = ctx(3, 80, 3);
     let turn = p.turn_deadline_daa();
     let width = p.court_capacity_at_v1(point.daa_score).unwrap().admission_bucket_daa(turn, p.window_court());
-    let cap = crate::palw_court_paid_ingress_v1::palw_court_ingress_reserved_claims_cap_v1(palw_max_concurrent_court_sessions_v1(turn));
+    let cap =
+        crate::palw_court_paid_ingress_v1::palw_court_ingress_reserved_claims_cap_v1(palw_max_concurrent_court_sessions_v1(turn));
     let mut b = TransitionBuilder::new(&s, &p, false, false, false, false, &extras);
     assert_eq!(court::court_ingress_reserved_claims_v1(&b.state, &p, point.daa_score), vec![existing]);
     // Fill the non-reserved room with already-open sessions. The legacy claim
     // still needs its own first outside session even when it has no current one.
     let max_sessions = palw_max_concurrent_court_sessions_v1(turn);
     let ladder = crate::palw_bisect::PalwBisectLadderV1::open(
-        &h64(31), &h64(32), &h64(33), &h64(34), crate::palw_bisect::PalwBisectSpaceV1::StepLeaves,
-        8, point.daa_score, point.daa_score + turn,
-    ).unwrap();
+        &h64(31),
+        &h64(32),
+        &h64(33),
+        &h64(34),
+        crate::palw_bisect::PalwBisectSpaceV1::StepLeaves,
+        8,
+        point.daa_score,
+        point.daa_score + turn,
+    )
+    .unwrap();
     for n in 1..max_sessions {
-        b.state.court_sessions.insert(h64(8000+n), PalwCourtSessionStateV2 {
-            claim: h64(6000+n), challenger_bond: PalwBondKeyV2(stored_outpoint(n)), opened_daa: point.daa_score,
-            deadline_daa: point.daa_score + turn, ladder: ladder.clone(), dissection: None,
-        });
+        b.state.court_sessions.insert(
+            h64(8000 + n),
+            PalwCourtSessionStateV2 {
+                claim: h64(6000 + n),
+                challenger_bond: PalwBondKeyV2(stored_outpoint(n)),
+                opened_daa: point.daa_score,
+                deadline_daa: point.daa_score + turn,
+                ladder: ladder.clone(),
+                dissection: None,
+            },
+        );
     }
-    assert!(matches!(court::reserve_winner_court_bucket(&mut b, &point, h64(1), point.daa_score + width, h64(9999), 2048),
-        Err(PalwStateV2Error::CourtSessionsAtCapacity { .. })));
-    assert!(matches!(court::check_winner_court_room(&b.state, &p, h64(1), point.daa_score, point.daa_score + width),
-        Err(PalwStateV2Error::CourtSessionsAtCapacity { .. })));
+    assert!(matches!(
+        court::reserve_winner_court_bucket(&mut b, &point, h64(1), point.daa_score + width, h64(9999), 2048),
+        Err(PalwStateV2Error::CourtSessionsAtCapacity { .. })
+    ));
+    assert!(matches!(
+        court::check_winner_court_room(&b.state, &p, h64(1), point.daa_score, point.daa_score + width),
+        Err(PalwStateV2Error::CourtSessionsAtCapacity { .. })
+    ));
     b.state.court_sessions.clear();
     assert!(cap >= 2);
     for n in 1..cap {
-        court::check_winner_court_room(&b.state, &p, h64(1), point.daa_score, point.daa_score + width*n).unwrap();
-        court::reserve_winner_court_bucket(&mut b, &point, h64(1), point.daa_score + width*n, h64(4000+n), 1024+n).unwrap();
+        court::check_winner_court_room(&b.state, &p, h64(1), point.daa_score, point.daa_score + width * n).unwrap();
+        court::reserve_winner_court_bucket(&mut b, &point, h64(1), point.daa_score + width * n, h64(4000 + n), 1024 + n).unwrap();
     }
     court::assign_winner_court_bucket(&mut b, point.daa_score + width, h64(4001), h64(5001)).unwrap();
-    let later = point.daa_score + width*cap;
+    let later = point.daa_score + width * cap;
     for result in [
         court::check_winner_court_room(&b.state, &p, h64(1), point.daa_score, later),
         court::reserve_winner_court_bucket(&mut b, &point, h64(1), later, h64(9999), 2048),
@@ -431,7 +466,9 @@ fn clocked_stock_transfers_once_and_unclaimed_slots_expire_after_the_inclusive_d
     let (state, params, existing) = source();
     let extras = PalwTransitionExtrasV1 {
         kernel_route: Some(crate::palw_kernel_route_v1::PalwKernelRouteExtrasV1 {
-            network_domain: h64(41), ruleset_digest: h64(42), ..Default::default()
+            network_domain: h64(41),
+            ruleset_digest: h64(42),
+            ..Default::default()
         }),
         ..Default::default()
     };
@@ -439,7 +476,9 @@ fn clocked_stock_transfers_once_and_unclaimed_slots_expire_after_the_inclusive_d
     let policy = params.court_capacity_at_v1(point.daa_score).unwrap();
     let width = policy.admission_bucket_daa(params.turn_deadline_daa(), params.window_court());
     let legacy_hard = crate::palw_court_clock_v2::palw_claim_court_reserve_hard_v2(
-        &params, &state.claims[&existing], palw_da_disclose_window_daa_v1(&params),
+        &params,
+        &state.claims[&existing],
+        palw_da_disclose_window_daa_v1(&params),
     );
     let first = ((point.daa_score.max(legacy_hard) / width) + 1) * width;
     let last = first + width;
@@ -452,12 +491,11 @@ fn clocked_stock_transfers_once_and_unclaimed_slots_expire_after_the_inclusive_d
             court::reserve_winner_stock(&mut builder, &point, class, deadline, slot, bytes, first, last).unwrap();
             assert!(court::reserve_winner_stock(&mut builder, &point, class, deadline + 1, slot, bytes, first, last).is_err());
         }
-        let service_count = |b: &TransitionBuilder<'_>, now| {
-            match court::winner_court_bucket_room(&b.state, &params, class, now, last) {
-                Ok(room) => room.winner_reservations,
-                Err(PalwStateV2Error::CourtClaimAdmissionFull { bucket, admitted, .. }) if bucket == last / width => admitted,
-                other => panic!("unexpected service room: {other:?}"),
-            }
+        let service_count = |b: &TransitionBuilder<'_>, now| match court::winner_court_bucket_room(&b.state, &params, class, now, last)
+        {
+            Ok(room) => room.winner_reservations,
+            Err(PalwStateV2Error::CourtClaimAdmissionFull { bucket, admitted, .. }) if bucket == last / width => admitted,
+            other => panic!("unexpected service room: {other:?}"),
         };
         assert_eq!(service_count(&builder, point.daa_score), 2);
         let mut assigned = 0u128;
@@ -497,7 +535,9 @@ fn pre_exec_service_cover_checks_an_interior_full_bucket_before_writing() {
     let (state, params, existing) = source();
     let extras = PalwTransitionExtrasV1 {
         kernel_route: Some(crate::palw_kernel_route_v1::PalwKernelRouteExtrasV1 {
-            network_domain: h64(41), ruleset_digest: h64(42), ..Default::default()
+            network_domain: h64(41),
+            ruleset_digest: h64(42),
+            ..Default::default()
         }),
         ..Default::default()
     };
@@ -506,7 +546,9 @@ fn pre_exec_service_cover_checks_an_interior_full_bucket_before_writing() {
     let policy = params.court_capacity_at_v1(point.daa_score).unwrap();
     let width = policy.admission_bucket_daa(params.turn_deadline_daa(), params.window_court());
     let legacy_hard = crate::palw_court_clock_v2::palw_claim_court_reserve_hard_v2(
-        &params, &state.claims[&existing], palw_da_disclose_window_daa_v1(&params),
+        &params,
+        &state.claims[&existing],
+        palw_da_disclose_window_daa_v1(&params),
     );
     // Use a bucket after the old claim so it does not change the measured occupancy.
     let middle = ((legacy_hard.max(point.daa_score) / width) + 2) * width;
@@ -518,7 +560,7 @@ fn pre_exec_service_cover_checks_an_interior_full_bucket_before_writing() {
     for i in 0..cap {
         let room = court::timed_winner_court_room(&b.state, &params, class, point.daa_score, middle, middle).unwrap();
         assert_eq!(room.winner_reservations, i);
-        court::reserve_winner_stock(&mut b, &point, class, deadline, h64(7000+i), 1, middle, middle).unwrap();
+        court::reserve_winner_stock(&mut b, &point, class, deadline, h64(7000 + i), 1, middle, middle).unwrap();
     }
     let delta = PalwStateDeltaV2 { point, entries: b.entries.clone() };
     let replay = apply_delta_v2(&state, &delta, &params).unwrap();
@@ -544,7 +586,9 @@ fn shared_marker_slots_reserve_capacity_together_and_replay_atomically() {
     let (state, params, legacy_claim) = source();
     let extras = PalwTransitionExtrasV1 {
         kernel_route: Some(crate::palw_kernel_route_v1::PalwKernelRouteExtrasV1 {
-            network_domain: h64(41), ruleset_digest: h64(42), ..Default::default()
+            network_domain: h64(41),
+            ruleset_digest: h64(42),
+            ..Default::default()
         }),
         ..Default::default()
     };
@@ -552,7 +596,10 @@ fn shared_marker_slots_reserve_capacity_together_and_replay_atomically() {
     let policy = params.court_capacity_at_v1(close.daa_score).unwrap();
     let width = policy.admission_bucket_daa(params.turn_deadline_daa(), params.window_court());
     let old_hard = crate::palw_court_clock_v2::palw_claim_court_reserve_hard_v2(
-        &params, &state.claims[&legacy_claim], palw_da_disclose_window_daa_v1(&params));
+        &params,
+        &state.claims[&legacy_claim],
+        palw_da_disclose_window_daa_v1(&params),
+    );
     let first = (old_hard.max(close.daa_score + 32) / width + 1) * width;
     let last = first + width;
     let deadline = last + 5;
@@ -572,8 +619,19 @@ fn shared_marker_slots_reserve_capacity_together_and_replay_atomically() {
     let turns = plan(&[None, Some((stages, first))]).unwrap();
     for (slot, &turn) in slots.into_iter().zip(&turns) {
         court::reserve_winner_stock(&mut builder, &close, h64(1), deadline, slot, 17, first, last).unwrap();
-        court::reserve_winner_service_vector(&mut builder, &close, deadline, slot, last, rate, cap, Some(turn),
-            (slot == slots[1]).then_some(stages), None).unwrap();
+        court::reserve_winner_service_vector(
+            &mut builder,
+            &close,
+            deadline,
+            slot,
+            last,
+            rate,
+            cap,
+            Some(turn),
+            (slot == slots[1]).then_some(stages),
+            None,
+        )
+        .unwrap();
     }
     let cutoff = close.blue_score + 2;
     court::record_original_cutoff(&mut builder, deadline, slots[1], cutoff).unwrap();
@@ -605,10 +663,20 @@ fn shared_marker_slots_reserve_capacity_together_and_replay_atomically() {
     let policy = PalwBondBudgetPolicyV1::unapproved_probe_v1();
     let mut budget = PalwBondBudgetStateV1::new(close.daa_score, &policy);
     let reward = 17;
-    budget.reserve(&policy, 10_000_000_000, slots[1], bond_key(1), None, close.daa_score,
-        PalwBudgetVectorV1 { reward_sompi: reward, ..PalwBudgetVectorV1::ZERO },
-        PalwBudgetOriginV1::Moe2ExecBound { close: close.block, slot: 1, expires_at: deadline }, false,
-        &mut Vec::new()).unwrap();
+    budget
+        .reserve(
+            &policy,
+            10_000_000_000,
+            slots[1],
+            bond_key(1),
+            None,
+            close.daa_score,
+            PalwBudgetVectorV1 { reward_sompi: reward, ..PalwBudgetVectorV1::ZERO },
+            PalwBudgetOriginV1::Moe2ExecBound { close: close.block, slot: 1, expires_at: deadline },
+            false,
+            &mut Vec::new(),
+        )
+        .unwrap();
     let mut unassigned = restored.clone();
     unassigned.bond_budget = Some(budget);
     let cutoff_point = ctx(8, close.daa_score + 2, cutoff);
@@ -650,9 +718,16 @@ fn shared_marker_slots_reserve_capacity_together_and_replay_atomically() {
         court::assign_winner_stock(&mut assigned, intake.daa_score, h64(1), deadline, slot, claim, first).unwrap();
         let due = [HARD_DUE.as_slice(), &first.to_be_bytes(), claim.as_byte_slice()].concat();
         assigned.write_kernel_row_encoded_v1(TABLE, &due, Some(&true)).unwrap();
-        let clocks = Deadlines { accepted: intake.daa_score, notice_until: intake.daa_score + 1,
-            hard_until: first, material_until: deadline, liability_until: deadline,
-            evidence_bytes: 1, source_body_bytes: 1, max_position_tiles: 1 };
+        let clocks = Deadlines {
+            accepted: intake.daa_score,
+            notice_until: intake.daa_score + 1,
+            hard_until: first,
+            material_until: deadline,
+            liability_until: deadline,
+            evidence_bytes: 1,
+            source_body_bytes: 1,
+            max_position_tiles: 1,
+        };
         let clock_key = [CLOCKS.as_slice(), claim.as_byte_slice()].concat();
         assigned.write_kernel_row_encoded_v1(TABLE, &clock_key, Some(&clocks)).unwrap();
     }
@@ -697,20 +772,31 @@ fn shared_marker_slots_reserve_capacity_together_and_replay_atomically() {
 // Exercise the normal expiry fold and its reversible due-row writes with the
 // assigned phase from the two-slot fixture. The block jumps over DAA 87.
 fn check_skipped_response_retry(
-    assigned: &PalwChainStateV2, params: &PalwStateParamsV2, extras: &PalwTransitionExtrasV1, claim: Hash64,
+    assigned: &PalwChainStateV2,
+    params: &PalwStateParamsV2,
+    extras: &PalwTransitionExtrasV1,
+    claim: Hash64,
 ) {
-    use crate::palw_tb1::{material_supplier::{AttributionPolicy, SupplierFunding}, panel_material::PanelMaterialCase};
+    use crate::palw_tb1::{
+        material_supplier::{AttributionPolicy, SupplierFunding},
+        panel_material::PanelMaterialCase,
+    };
     use qf1_terminal_court::TABLE;
     let actor = h64(7300);
-    let case = PanelMaterialCase { request: h64(7299), deadline: 94, attempt: [0; 32], root: h64(7298),
-        count: 1, index: 0, pending: true };
+    let case =
+        PanelMaterialCase { request: h64(7299), deadline: 94, attempt: [0; 32], root: h64(7298), count: 1, index: 0, pending: true };
     let mut setup = TransitionBuilder::new(assigned, params, false, false, false, false, extras);
-    setup.write_kernel_row_encoded_v1(TABLE, &[b"M".as_slice(), claim.as_byte_slice(), actor.as_byte_slice()].concat(), Some(&case)).unwrap();
+    setup
+        .write_kernel_row_encoded_v1(TABLE, &[b"M".as_slice(), claim.as_byte_slice(), actor.as_byte_slice()].concat(), Some(&case))
+        .unwrap();
     let original = [b"G14MTRN1".as_slice(), claim.as_byte_slice(), actor.as_byte_slice()].concat();
     setup.write_kernel_row_encoded_v1(TABLE, &original, Some(&(87u64, 93u64))).unwrap();
-    let funding = SupplierFunding { attribution: AttributionPolicy { from_daa: 1, inclusion_delay_daa: 1,
-        protected_pair_mass: 1, relay_sompi_per_kg: 1 }, inputs: [stored_outpoint(10), stored_outpoint(11)],
-        fees: [1, 1], reuse_response_change: true };
+    let funding = SupplierFunding {
+        attribution: AttributionPolicy { from_daa: 1, inclusion_delay_daa: 1, protected_pair_mass: 1, relay_sompi_per_kg: 1 },
+        inputs: [stored_outpoint(10), stored_outpoint(11)],
+        fees: [1, 1],
+        reuse_response_change: true,
+    };
     setup.write_kernel_row_encoded_v1(TABLE, &[b"G14SFND2".as_slice(), claim.as_byte_slice()].concat(), Some(&funding)).unwrap();
     let remaining = [b"G14SFEE1".as_slice(), claim.as_byte_slice()].concat();
     setup.write_kernel_row_encoded_v1(TABLE, &remaining, Some(&2u64)).unwrap();
@@ -756,7 +842,9 @@ fn two_shared_slots_reserve_when_only_one_slots_mass_fits() {
     let (state, params, legacy_claim) = source();
     let extras = PalwTransitionExtrasV1 {
         kernel_route: Some(crate::palw_kernel_route_v1::PalwKernelRouteExtrasV1 {
-            network_domain: h64(41), ruleset_digest: h64(42), ..Default::default()
+            network_domain: h64(41),
+            ruleset_digest: h64(42),
+            ..Default::default()
         }),
         winner_exclusive_marker: true,
         ..Default::default()
@@ -765,7 +853,10 @@ fn two_shared_slots_reserve_when_only_one_slots_mass_fits() {
     let policy = params.court_capacity_at_v1(close.daa_score).unwrap();
     let width = policy.admission_bucket_daa(params.turn_deadline_daa(), params.window_court());
     let old_hard = crate::palw_court_clock_v2::palw_claim_court_reserve_hard_v2(
-        &params, &state.claims[&legacy_claim], palw_da_disclose_window_daa_v1(&params));
+        &params,
+        &state.claims[&legacy_claim],
+        palw_da_disclose_window_daa_v1(&params),
+    );
     let first = (old_hard.max(close.daa_score + 3) / width + 1) * width;
     let last = first + width;
     let deadline = last + 5;
@@ -777,7 +868,19 @@ fn two_shared_slots_reserve_when_only_one_slots_mass_fits() {
     let mut builder = TransitionBuilder::new(&state, &params, false, false, false, false, &extras);
     for slot in slots {
         court::reserve_winner_stock(&mut builder, &close, h64(1), deadline, slot, 17, first, last).unwrap();
-        court::reserve_winner_service_vector(&mut builder, &close, deadline, slot, last, rate, cap, Some((2, u8::from(slot == slots[1]), 180)), None, None).unwrap();
+        court::reserve_winner_service_vector(
+            &mut builder,
+            &close,
+            deadline,
+            slot,
+            last,
+            rate,
+            cap,
+            Some((2, u8::from(slot == slots[1]), 180)),
+            None,
+            None,
+        )
+        .unwrap();
     }
     let route = builder.state.kernel_route.as_ref().unwrap();
     for (phase, slot) in slots.into_iter().enumerate() {
@@ -803,7 +906,9 @@ fn timed_slot_rates_follow_registration_assignment_and_release_deltas() {
     let (state, params, legacy_claim) = source();
     let extras = PalwTransitionExtrasV1 {
         kernel_route: Some(crate::palw_kernel_route_v1::PalwKernelRouteExtrasV1 {
-            network_domain: h64(41), ruleset_digest: h64(42), ..Default::default()
+            network_domain: h64(41),
+            ruleset_digest: h64(42),
+            ..Default::default()
         }),
         ..Default::default()
     };
@@ -811,7 +916,9 @@ fn timed_slot_rates_follow_registration_assignment_and_release_deltas() {
     let policy = params.court_capacity_at_v1(close.daa_score).unwrap();
     let width = policy.admission_bucket_daa(params.turn_deadline_daa(), params.window_court());
     let old_deadline = crate::palw_court_clock_v2::palw_claim_court_reserve_hard_v2(
-        &params, &state.claims[&legacy_claim], palw_da_disclose_window_daa_v1(&params),
+        &params,
+        &state.claims[&legacy_claim],
+        palw_da_disclose_window_daa_v1(&params),
     );
     let first = (old_deadline.max(close.daa_score + 3) / width + 1) * width;
     let last = first + width;
@@ -860,8 +967,14 @@ fn timed_slot_rates_follow_registration_assignment_and_release_deltas() {
     let due = [HARD_DUE.as_slice(), &first.to_be_bytes(), won.as_byte_slice()].concat();
     assign.write_kernel_row_encoded_v1(TABLE, &due, Some(&true)).unwrap();
     let clocks = Deadlines {
-        accepted: intake.daa_score, notice_until: intake.daa_score + 1, hard_until: first,
-        material_until: funded, liability_until: funded, evidence_bytes: 1, source_body_bytes: 1, max_position_tiles: 1,
+        accepted: intake.daa_score,
+        notice_until: intake.daa_score + 1,
+        hard_until: first,
+        material_until: funded,
+        liability_until: funded,
+        evidence_bytes: 1,
+        source_body_bytes: 1,
+        max_position_tiles: 1,
     };
     let clock_key = [CLOCKS.as_slice(), won.as_byte_slice()].concat();
     assign.write_kernel_row_encoded_v1(TABLE, &clock_key, Some(&clocks)).unwrap();
@@ -886,7 +999,7 @@ fn timed_slot_rates_follow_registration_assignment_and_release_deltas() {
 #[test]
 fn original_only_court_view_keeps_historical_terms_unset() {
     use crate::config::params::palw_t12_shipped_params;
-    use crate::palw_user_views_v1::{palw_court_state_json_v1, PalwCourtTargetV1};
+    use crate::palw_user_views_v1::{PalwCourtTargetV1, palw_court_state_json_v1};
     let claim = Hash64::from_bytes([1; 64]);
     let original = Hash64::from_bytes([2; 64]);
     let preset = palw_t12_shipped_params();

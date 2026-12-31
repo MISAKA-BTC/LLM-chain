@@ -134,7 +134,10 @@ pub fn simulate_call(snapshot: &EvmStateSnapshot, env: &EthCallEnv, call: &EthCa
 
 /// Non-persistent eth_call may inspect unreviewed code. Asset restrictions still apply.
 pub fn simulate_call_with_authority(
-    snapshot: &EvmStateSnapshot, env: &EthCallEnv, call: &EthCall, pq: Option<&crate::executor::PqExecutionAuthority>,
+    snapshot: &EvmStateSnapshot,
+    env: &EthCallEnv,
+    call: &EthCall,
+    pq: Option<&crate::executor::PqExecutionAuthority>,
 ) -> Result<EthCallOutcome, EvmExecError> {
     run_call(snapshot, env, call, pq, crate::pq_assets::ExecutionMode::ReadOnlySimulation)
 }
@@ -212,12 +215,14 @@ pub fn estimate_gas(snapshot: &EvmStateSnapshot, env: &EthCallEnv, call: &EthCal
 }
 
 pub fn estimate_gas_with_authority(
-    snapshot: &EvmStateSnapshot, env: &EthCallEnv, call: &EthCall, pq: Option<&crate::executor::PqExecutionAuthority>,
+    snapshot: &EvmStateSnapshot,
+    env: &EthCallEnv,
+    call: &EthCall,
+    pq: Option<&crate::executor::PqExecutionAuthority>,
 ) -> Result<u64, EvmExecError> {
     let cap = effective_gas(0, env.gas_limit);
-    let run = |gas_limit| {
-        run_call(snapshot, env, &EthCall { gas_limit, ..call.clone() }, pq, crate::pq_assets::ExecutionMode::Persistent)
-    };
+    let run =
+        |gas_limit| run_call(snapshot, env, &EthCall { gas_limit, ..call.clone() }, pq, crate::pq_assets::ExecutionMode::Persistent);
     let at_cap = run(cap)?;
     if !at_cap.success {
         return Err(EvmExecError::InvalidTx("execution reverted at the gas cap (cannot estimate gas)".to_string()));

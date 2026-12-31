@@ -257,8 +257,10 @@ impl VirtualStateProcessor {
                         }
                         PalwOffenceKindV1::ExecutorEquivocation | PalwOffenceKindV1::CourtExecutorGuilty => {}
                         // Refused above; listed so a routing change that forgets them fails to compile.
-                        PalwOffenceKindV1::Tb1ReleaseConflict | PalwOffenceKindV1::DaDefault | PalwOffenceKindV1::CourtConviction | PalwOffenceKindV1::PrefixExportRefuted => {
-                        }
+                        PalwOffenceKindV1::Tb1ReleaseConflict
+                        | PalwOffenceKindV1::DaDefault
+                        | PalwOffenceKindV1::CourtConviction
+                        | PalwOffenceKindV1::PrefixExportRefuted => {}
                     }
                 } else if matches!(
                     kind,

@@ -23,7 +23,7 @@ const fn cell(key: usize, val: usize) -> usize {
     1 + 4 + key + 4 + val
 }
 pub(super) const fn pool_stock() -> usize {
-    cell(ARCHIVE.len() + 64, 8) + cell(TOTAL.len(), 8) + cell(UNION.len()+64,66)
+    cell(ARCHIVE.len() + 64, 8) + cell(TOTAL.len(), 8) + cell(UNION.len() + 64, 66)
 }
 pub(super) fn member_stock(k: u16) -> io::Result<u64> {
     let positions = usize::from(k);
@@ -60,7 +60,11 @@ fn rows<'a>(route: &'a PalwKernelRouteStateV1, prefix: Vec<u8>) -> impl Iterator
 }
 pub(super) fn scan<R: Read>(k: &[u8], frame: &mut NativeWireReaderV1<R>) -> Option<io::Result<NativeWireShapeV1>> {
     if k.starts_with(UNION) {
-        return Some(if k.len()==UNION.len()+64 { <(u16,Hash64)>::scan_native_wire_v1(frame) } else { Err(invalid("bad P2 union key")) });
+        return Some(if k.len() == UNION.len() + 64 {
+            <(u16, Hash64)>::scan_native_wire_v1(frame)
+        } else {
+            Err(invalid("bad P2 union key"))
+        });
     }
     if k == TOTAL || k.strip_prefix(ARCHIVE).is_some_and(|r| r.len() == 64) {
         return Some(u64::scan_native_wire_v1(frame));
@@ -90,7 +94,12 @@ fn read_vote(raw: &[u8], max: u16) -> io::Result<RetainedVote> {
 }
 fn check_vote(route: &PalwKernelRouteStateV1, src: &OriginalSource, r: &RetainedVote) -> io::Result<()> {
     let cfg = super::super::gc2_protocol_profile::read(route)?.ok_or_else(|| invalid("P2 proof lacks profile"))?;
-    let profile = Gc2Profile::from_retained_original(cfg.manifest, &src.work, super::super::gc2_protocol_profile::read_public_activation(route)?).map_err(|_| invalid("P2 proof full profile differs"))?;
+    let profile = Gc2Profile::from_retained_original(
+        cfg.manifest,
+        &src.work,
+        super::super::gc2_protocol_profile::read_public_activation(route)?,
+    )
+    .map_err(|_| invalid("P2 proof full profile differs"))?;
     let cert =
         super::super::gc2_certification::checked_work(route, src.subject.work_key)?.ok_or_else(|| invalid("missing selected C1"))?;
     let s = &r.context.frozen;
@@ -145,7 +154,7 @@ pub(in crate::palw_state_v2) fn fold_evidence(
     let claim = receipt.original();
     let src = parent.gc2_original_source(claim).map_err(|_| refusal())?.ok_or_else(refusal)?;
     let scope = super::scope(src.work.protocol_profile, src.work.registration_id, src.work.exec_slot).map_err(|_| refusal())?;
-    let mut changed=false;
+    let mut changed = false;
     for vote in &e.voters {
         let k = member_key(VOTE, claim, vote.panel);
         let route = parent.kernel_route.as_ref().ok_or_else(refusal)?;
@@ -185,40 +194,49 @@ pub(in crate::palw_state_v2) fn fold_evidence(
             }
         }
         if !duplicate {
-            changed=true;
+            changed = true;
             b.write_kernel_row_encoded_v1(TABLE, &k, Some(&row))?;
         }
     }
-    if changed{
-        let route=b.state.kernel_route.as_ref().ok_or_else(refusal)?;
-        let union=union_digest(route,claim,cfg.certification.max_positions).map_err(|_|refusal())?;
-        b.write_kernel_row_encoded_v1(TABLE,&key(UNION,claim),Some(&union))?;
+    if changed {
+        let route = b.state.kernel_route.as_ref().ok_or_else(refusal)?;
+        let union = union_digest(route, claim, cfg.certification.max_positions).map_err(|_| refusal())?;
+        b.write_kernel_row_encoded_v1(TABLE, &key(UNION, claim), Some(&union))?;
     }
     Ok(())
 }
-fn union_digest(route:&PalwKernelRouteStateV1,claim:Hash64,max:u16)->io::Result<(u16,Hash64)>{
-    use sha3::{Sha3_512,Digest};
-    let mut hash=Sha3_512::new().chain_update(b"MISAKA/PALW/GC2/selected-positive-union/v2").chain_update(claim.as_bytes());
-    let mut seen=std::collections::BTreeSet::new();
-    let mut fixed=None;
-    for ((_,k),raw) in rows(route,key(VOTE,claim)){
-        let v=read_vote(raw,max)?;
-        if k!=&member_key(VOTE,claim,v.vote.panel) || fixed.replace(v.context).is_some_and(|c|c!=v.context){
+fn union_digest(route: &PalwKernelRouteStateV1, claim: Hash64, max: u16) -> io::Result<(u16, Hash64)> {
+    use sha3::{Digest, Sha3_512};
+    let mut hash = Sha3_512::new().chain_update(b"MISAKA/PALW/GC2/selected-positive-union/v2").chain_update(claim.as_bytes());
+    let mut seen = std::collections::BTreeSet::new();
+    let mut fixed = None;
+    for ((_, k), raw) in rows(route, key(VOTE, claim)) {
+        let v = read_vote(raw, max)?;
+        if k != &member_key(VOTE, claim, v.vote.panel) || fixed.replace(v.context).is_some_and(|c| c != v.context) {
             return Err(invalid("P2 union mixes assignments or panels"));
         }
-        for pos in &v.vote.positions{if pos.index>=max || !seen.insert(pos.index){return Err(invalid("P2 union repeats a position"));}}
-        hash.update((raw.len() as u64).to_le_bytes());hash.update(raw);
+        for pos in &v.vote.positions {
+            if pos.index >= max || !seen.insert(pos.index) {
+                return Err(invalid("P2 union repeats a position"));
+            }
+        }
+        hash.update((raw.len() as u64).to_le_bytes());
+        hash.update(raw);
     }
-    let count=u16::try_from(seen.len()).map_err(|_|invalid("P2 position count overflow"))?;
-    if fixed.is_none_or(|c|count<c.frozen.threshold.approvals() || count>c.frozen.threshold.seats()){
+    let count = u16::try_from(seen.len()).map_err(|_| invalid("P2 position count overflow"))?;
+    if fixed.is_none_or(|c| count < c.frozen.threshold.approvals() || count > c.frozen.threshold.seats()) {
         return Err(invalid("P2 selected evidence union does not cover its original threshold"));
     }
-    Ok((count,Hash64::from_bytes(hash.finalize().into())))
+    Ok((count, Hash64::from_bytes(hash.finalize().into())))
 }
 pub(super) fn check_booked_union(route: &PalwKernelRouteStateV1, claim: Hash64, book: &PoolBookingV2) -> io::Result<()> {
-    let src = super::super::gc2_original_receipt::read_source(route, claim)?.ok_or_else(|| invalid("P2 booked Original is missing"))?;
-    if src.reservation != book.reservation || src.work.protocol_profile != book.protocol_profile
-        || src.work.registration_id != book.registration || src.work.exec_slot != book.exec_slot {
+    let src =
+        super::super::gc2_original_receipt::read_source(route, claim)?.ok_or_else(|| invalid("P2 booked Original is missing"))?;
+    if src.reservation != book.reservation
+        || src.work.protocol_profile != book.protocol_profile
+        || src.work.registration_id != book.registration
+        || src.work.exec_slot != book.exec_slot
+    {
         return Err(invalid("P2 state restoration mixed two original bookings"));
     }
     let certified = super::super::gc2_certification::checked_work(route, src.subject.work_key)?.is_some();
@@ -228,12 +246,16 @@ pub(super) fn check_booked_union(route: &PalwKernelRouteStateV1, claim: Hash64, 
     Ok(())
 }
 
-pub(super) fn close_union(b:&mut TransitionBuilder<'_>,claim:Option<Hash64>)->Result<(),PalwStateV2Error>{
-    let Some(claim)=claim else{return Ok(());};
-    let route=b.state.kernel_route.as_ref().ok_or_else(refusal)?;
-    if !archived(route,claim).map_err(|_|refusal())? && route.aux.contains_key(&(TABLE,key(UNION,claim))){
-        if rows(route,key(VOTE,claim)).next().is_some(){return Err(refusal());}
-        b.write_kernel_row(TABLE,key(UNION,claim),None)?;
+pub(super) fn close_union(b: &mut TransitionBuilder<'_>, claim: Option<Hash64>) -> Result<(), PalwStateV2Error> {
+    let Some(claim) = claim else {
+        return Ok(());
+    };
+    let route = b.state.kernel_route.as_ref().ok_or_else(refusal)?;
+    if !archived(route, claim).map_err(|_| refusal())? && route.aux.contains_key(&(TABLE, key(UNION, claim))) {
+        if rows(route, key(VOTE, claim)).next().is_some() {
+            return Err(refusal());
+        }
+        b.write_kernel_row(TABLE, key(UNION, claim), None)?;
     }
     Ok(())
 }
@@ -372,8 +394,8 @@ pub(in crate::palw_state_v2) fn settle_evidence(
     let filing = super::super::bmr1::qf1::filing_for_gc2(&b.state, claim)?;
     // Qf1FilingSource carries the paying transaction and outpoint. Read clocks
     // from the selected Court's FIRST_NOTICE and BMR1's exact filing receipt.
-    let split_notice=b.state.qf1_split_refutation_notice(claim,&fresh)?;
-    let notice_daa=split_notice.or_else(||b.state.qf1_first_notice(claim).map(|r|r.1)).ok_or_else(refusal)?;
+    let split_notice = b.state.qf1_split_refutation_notice(claim, &fresh)?;
+    let notice_daa = split_notice.or_else(|| b.state.qf1_first_notice(claim).map(|r| r.1)).ok_or_else(refusal)?;
     let clock = b.state.qf1_deadlines(claim).ok_or_else(refusal)?;
     if fresh.filing.transaction == Hash64::default()
         || fresh.filing.funding.is_none()
@@ -452,14 +474,18 @@ pub(super) fn maybe_prune(b: &mut TransitionBuilder<'_>, claim: Option<Hash64>, 
     }
     Ok(())
 }
-fn check_first_certificate_votes(route: &PalwKernelRouteStateV1, claim: Hash64,
-    manifest: &crate::palw_gc2::profile::IsolatedGc2Manifest) -> io::Result<()> {
+fn check_first_certificate_votes(
+    route: &PalwKernelRouteStateV1,
+    claim: Hash64,
+    manifest: &crate::palw_gc2::profile::IsolatedGc2Manifest,
+) -> io::Result<()> {
     if let Some(source) = super::super::gc2_certification::trace_contract_source(route, claim)? {
         let (_, first) = super::super::gc2_certification::work_with_point(route, source.subject.work_key)?
             .ok_or_else(|| invalid("dated signer union lacks a selected certificate"))?;
         let first = first.ok_or_else(|| invalid("dated signer union lacks an accepting point"))?;
         let minimum = Threshold::new(manifest.certification.faults, manifest.certification.max_positions)
-            .map_err(|_| invalid("invalid P2 threshold"))?.approvals();
+            .map_err(|_| invalid("invalid P2 threshold"))?
+            .approvals();
         let mut positions = 0usize;
         for (_, bytes) in rows(route, key(VOTE, claim)) {
             let vote = read_vote(bytes, manifest.certification.max_positions)?;
@@ -467,7 +493,8 @@ fn check_first_certificate_votes(route: &PalwKernelRouteStateV1, claim: Hash64,
                 return Err(invalid("selected vote predates first certificate"));
             }
             if (vote.accepted, vote.daa) == first {
-                positions = positions.checked_add(vote.vote.positions.len())
+                positions = positions
+                    .checked_add(vote.vote.positions.len())
                     .ok_or_else(|| invalid("first certificate position count overflows"))?;
             }
         }
@@ -484,16 +511,18 @@ pub(super) fn validate_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()
     let mut voters = rows(route, VOTE.to_vec()).peekable();
     let mut archive = rows(route, ARCHIVE.to_vec()).peekable();
     let total = permanent_stock(route)?;
-    let mut unions=rows(route,UNION.to_vec()).peekable();
+    let mut unions = rows(route, UNION.to_vec()).peekable();
     if voters.peek().is_none() && archive.peek().is_none() && unions.peek().is_none() && total == 0 {
         return if route.aux.contains_key(&(TABLE, TOTAL.to_vec())) { Err(invalid("empty P2 recovery total")) } else { Ok(()) };
     }
     let cfg = super::super::gc2_protocol_profile::read(route)?
         .filter(|m| m.manifest.version == 2)
         .ok_or_else(|| invalid("P2 votes lack profile"))?;
-    for ((_,k),raw) in unions{
-        let claim=Hash64::from_bytes(k.strip_prefix(UNION).and_then(|s|s.try_into().ok()).ok_or_else(||invalid("P2 malformed union key"))?);
-        if union_digest(route,claim,cfg.manifest.certification.max_positions)?!=borsh::from_slice(raw)?{
+    for ((_, k), raw) in unions {
+        let claim = Hash64::from_bytes(
+            k.strip_prefix(UNION).and_then(|s| s.try_into().ok()).ok_or_else(|| invalid("P2 malformed union key"))?,
+        );
+        if union_digest(route, claim, cfg.manifest.certification.max_positions)? != borsh::from_slice(raw)? {
             return Err(invalid("P2 union digest differs from exact selected signers and positions"));
         }
         check_first_certificate_votes(route, claim, &cfg.manifest)?;
@@ -503,7 +532,7 @@ pub(super) fn validate_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()
         let claim = Hash64::from_bytes(ids[..64].try_into().unwrap());
         let src = super::super::gc2_original_receipt::read_source(route, claim)?.ok_or_else(|| invalid("P2 proof has no source"))?;
         let r = read_vote(raw, cfg.manifest.certification.max_positions)?;
-        if !route.aux.contains_key(&(TABLE,key(UNION,claim))) || ids[64..] != r.vote.panel.as_bytes() {
+        if !route.aux.contains_key(&(TABLE, key(UNION, claim))) || ids[64..] != r.vote.panel.as_bytes() {
             return Err(invalid("P2 proof has different voter"));
         }
         check_vote(route, &src, &r)?;
@@ -514,9 +543,12 @@ pub(super) fn validate_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()
             Hash64::from_bytes(k.strip_prefix(ARCHIVE).and_then(|s| s.try_into().ok()).ok_or_else(|| invalid("bad P2 archive key"))?);
         let expected = borsh::from_slice::<u64>(raw)?;
         let src = super::super::gc2_original_receipt::read_source(route, claim)?.ok_or_else(|| invalid("P2 archive has no source"))?;
-        let refutation = route.aux_row::<crate::palw_tb1::qf1_terminal_carrier::Qf1RefutationReceipt>(
-            TABLE, &super::super::qf1_terminal_court::key(b'F', &claim.as_bytes()),
-        ).ok_or_else(|| invalid("P2 archive lacks its original selected computational refutation"))?;
+        let refutation = route
+            .aux_row::<crate::palw_tb1::qf1_terminal_carrier::Qf1RefutationReceipt>(
+                TABLE,
+                &super::super::qf1_terminal_court::key(b'F', &claim.as_bytes()),
+            )
+            .ok_or_else(|| invalid("P2 archive lacks its original selected computational refutation"))?;
         let filing = super::super::bmr1::qf1::filing_from_route(route, claim)?;
         if filing.1 != refutation.case || refutation.filing.funding.is_none() || refutation.filing.transaction == Hash64::default() {
             return Err(invalid("P2 archive has another Court filing"));
@@ -530,10 +562,15 @@ pub(super) fn validate_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()
             bytes = bytes.checked_add(vote_cost(&r)?).ok_or_else(|| invalid("P2 archive stock overflow"))?;
             for j in 0..r.vote.positions.len() {
                 let debit = detail(route, &src, &r, j)?.ok_or_else(|| invalid("missing P2 signer recovery"))?;
-                let next = cumulative.checked_add(u128::from(debit.principal_debit)).ok_or_else(|| invalid("P2 cumulative debit overflow"))?;
+                let next = cumulative
+                    .checked_add(u128::from(debit.principal_debit))
+                    .ok_or_else(|| invalid("P2 cumulative debit overflow"))?;
                 let share = split.individual_share(cumulative, debit.principal_debit);
-                if (debit.evidence, debit.evidence_case, debit.filing_daa) != filing || debit.decision != refutation.decision
-                    || debit.case != refutation.case || u128::from(debit.finder_reserve) != share {
+                if (debit.evidence, debit.evidence_case, debit.filing_daa) != filing
+                    || debit.decision != refutation.decision
+                    || debit.case != refutation.case
+                    || u128::from(debit.finder_reserve) != share
+                {
                     return Err(invalid("P2 Court recovery or cumulative reporter entitlement differs on restore"));
                 }
                 cumulative = next;
@@ -589,30 +626,41 @@ pub(in crate::palw_state_v2) fn replay_evidence(
                     .map_err(|_| refusal())?;
             }
         }
-        if let Some(id)=k.strip_prefix(UNION) {
-            let claim=Hash64::from_bytes(id.try_into().map_err(|_|refusal())?);
-            let current=route.aux.get(&(TABLE,k.clone()));
+        if let Some(id) = k.strip_prefix(UNION) {
+            let claim = Hash64::from_bytes(id.try_into().map_err(|_| refusal())?);
+            let current = route.aux.get(&(TABLE, k.clone()));
             if current.is_some() {
-                let cfg=s.gc2_protocol_manifest().map_err(|_|refusal())?.ok_or_else(refusal)?;
-                let sum=union_digest(route,claim,cfg.certification.max_positions).map_err(|_|refusal())?;
-                if current.and_then(|v|borsh::from_slice::<(u16,Hash64)>(v).ok())!=Some(sum){return Err(refusal());}
+                let cfg = s.gc2_protocol_manifest().map_err(|_| refusal())?.ok_or_else(refusal)?;
+                let sum = union_digest(route, claim, cfg.certification.max_positions).map_err(|_| refusal())?;
+                if current.and_then(|v| borsh::from_slice::<(u16, Hash64)>(v).ok()) != Some(sum) {
+                    return Err(refusal());
+                }
                 check_first_certificate_votes(route, claim, &cfg).map_err(|_| refusal())?;
-            }else if rows(route,key(VOTE,claim)).next().is_some(){return Err(refusal());}
+            } else if rows(route, key(VOTE, claim)).next().is_some() {
+                return Err(refusal());
+            }
         }
-        if let Some(id)=k.strip_prefix(super::super::gc2_certification::WORK)
-            && !revert && new.is_some() && s.gc2_protocol_manifest().map_err(|_|refusal())?.is_some_and(|m|m.version==2){
-                let work=Hash64::from_bytes(id.try_into().map_err(|_|refusal())?);
-                let c=s.gc2_selected_certification_receipt(work).map_err(|_|refusal())?.ok_or_else(refusal)?;
-                if !route.aux.contains_key(&(TABLE,key(UNION,c.original))){return Err(refusal());}
+        if let Some(id) = k.strip_prefix(super::super::gc2_certification::WORK)
+            && !revert
+            && new.is_some()
+            && s.gc2_protocol_manifest().map_err(|_| refusal())?.is_some_and(|m| m.version == 2)
+        {
+            let work = Hash64::from_bytes(id.try_into().map_err(|_| refusal())?);
+            let c = s.gc2_selected_certification_receipt(work).map_err(|_| refusal())?.ok_or_else(refusal)?;
+            if !route.aux.contains_key(&(TABLE, key(UNION, c.original))) {
+                return Err(refusal());
+            }
         }
         archive_changed |= k.starts_with(ARCHIVE) || k == TOTAL;
     }
-    if archive_changed { validate_snapshot(route).map_err(|_| refusal())?; }
+    if archive_changed {
+        validate_snapshot(route).map_err(|_| refusal())?;
+    }
     Ok(())
 }
 
 #[cfg(test)]
-#[path="signed_fixture.rs"]
+#[path = "signed_fixture.rs"]
 pub(in crate::palw_state_v2) mod signed_fixture;
 
 #[cfg(test)]
@@ -637,6 +685,6 @@ mod tests {
         one[at..at + 4].copy_from_slice(&4u32.to_le_bytes());
         assert!(read_vote(&one, 4).is_err());
         assert!(member_stock(4).unwrap() > member_stock(3).unwrap() + POSITION_BYTES as u64);
-        assert_eq!(pool_stock(), cell(ARCHIVE.len() + 64, 8) + cell(TOTAL.len(), 8) + cell(UNION.len()+64,66));
+        assert_eq!(pool_stock(), cell(ARCHIVE.len() + 64, 8) + cell(TOTAL.len(), 8) + cell(UNION.len() + 64, 66));
     }
 }

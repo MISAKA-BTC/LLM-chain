@@ -109,49 +109,19 @@ struct Opening<'a> {
 impl Opening<'_> {
     fn party(&self, seat: u8, party: Party) -> Result<(&[u8; 2592], Hash64), CliError> {
         let i = usize::from(seat);
-        let dealer = self
-            .plan
-            .funding
-            .grant
-            .holder_keys
-            .get(i)
-            .ok_or_else(|| error("GC2 dealer seat must be 0..3"))?;
+        let dealer = self.plan.funding.grant.holder_keys.get(i).ok_or_else(|| error("GC2 dealer seat must be 0..3"))?;
         let owner = &self.owners[i];
         let message = self
             .terms
-            .consent_message_v2(
-                self.profile,
-                i,
-                &MLDSA87VerificationKey::new(*dealer),
-                &MLDSA87VerificationKey::new(*owner),
-            )
+            .consent_message_v2(self.profile, i, &MLDSA87VerificationKey::new(*dealer), &MLDSA87VerificationKey::new(*owner))
             .map_err(error)?;
-        Ok((
-            if party == Party::Dealer {
-                dealer
-            } else {
-                owner
-            },
-            message,
-        ))
+        Ok((if party == Party::Dealer { dealer } else { owner }, message))
     }
     fn check(&self, a: &Approval) -> Result<[u8; 4627], CliError> {
         let (expected, message) = self.party(a.seat, a.party)?;
-        if (
-            a.version,
-            a.profile,
-            a.reservation,
-            a.plan_transaction,
-            a.parent,
-            a.message,
-        ) != (
-            2,
-            self.profile,
-            self.terms.reservation,
-            self.plan_tx,
-            self.terms.parent,
-            message,
-        ) {
+        if (a.version, a.profile, a.reservation, a.plan_transaction, a.parent, a.message)
+            != (2, self.profile, self.terms.reservation, self.plan_tx, self.terms.parent, message)
+        {
             return Err(error("DEAL2 approval scope differs"));
         }
         let mut signature = [0u8; 4627];
@@ -170,9 +140,7 @@ impl Opening<'_> {
     }
     fn seal(&self, approvals: &[Approval]) -> Result<Vec<u8>, CliError> {
         if approvals.len() != 8 {
-            return Err(error(
-                "GC2DEAL2 needs one dealer and one Bond-owner consent for each of four seats",
-            ));
+            return Err(error("GC2DEAL2 needs one dealer and one Bond-owner consent for each of four seats"));
         }
         let mut rows = vec![None; 8];
         for a in approvals {
@@ -182,20 +150,10 @@ impl Opening<'_> {
                 return Err(error("duplicate GC2DEAL2 approval party/seat"));
             }
         }
-        let signatures = rows
-            .iter()
-            .map(|s| {
-                s.as_ref()
-                    .ok_or_else(|| error("missing GC2DEAL2 signature"))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let signatures =
+            rows.iter().map(|s| s.as_ref().ok_or_else(|| error("missing GC2DEAL2 signature"))).collect::<Result<Vec<_>, _>>()?;
         self.terms
-            .encode_funding_v2(
-                self.profile,
-                signatures
-                    .try_into()
-                    .map_err(|_| error("incorrect GC2DEAL2 party count"))?,
-            )
+            .encode_funding_v2(self.profile, signatures.try_into().map_err(|_| error("incorrect GC2DEAL2 party count"))?)
             .map_err(error)
     }
 }
@@ -207,10 +165,7 @@ async fn owners_at(
     parent: Hash64,
     daa: u64,
 ) -> Result<[[u8; 2592]; 4], CliError> {
-    let points = plan
-        .terms
-        .bonds
-        .map(|b| format!("{}:{}", b.0.transaction_id, b.0.index));
+    let points = plan.terms.bonds.map(|b| format!("{}:{}", b.0.transaction_id, b.0.index));
     let read = node
         .client
         .get_palw_acceptance_reads(kaspa_rpc_core::GetPalwAcceptanceReadsRequest {
@@ -220,42 +175,22 @@ async fn owners_at(
         .await
         .map_err(error)?;
     if !read.available || read.sink != parent.to_string() || read.outpoints.len() != 4 {
-        return Err(error(
-            "GC2 needs the four real principal UTXOs at its pinned sink",
-        ));
+        return Err(error("GC2 needs the four real principal UTXOs at its pinned sink"));
     }
-    let kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) =
-        &node.params.palw_consensus_mode
-    else {
-        return Err(error(
-            "GC2 original Bond preflight needs native PALW consensus",
-        ));
+    let kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &node.params.palw_consensus_mode else {
+        return Err(error("GC2 original Bond preflight needs native PALW consensus"));
     };
     let mut owners = [[0; 2592]; 4];
     let mut operators = std::collections::BTreeSet::new();
     for (i, bond) in plan.terms.bonds.iter().enumerate() {
-        let row = state
-            .bond(bond)
-            .ok_or_else(|| error("original dealer Bond not in the authenticated carriage"))?;
+        let row = state.bond(bond).ok_or_else(|| error("original dealer Bond not in the authenticated carriage"))?;
         let utxo = &read.outpoints[i];
-        let owner: [u8; 2592] = row
-            .pubkey
-            .as_slice()
-            .try_into()
-            .map_err(|_| error("invalid selected Bond owner key extent"))?;
-        let spk = kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(
-            &kaspa_hashes::blake2b_512_address_payload(&owner).as_bytes(),
-        );
-        if !kaspa_consensus_core::palw_state_v2::palw_bond_may_take_work_v2(
-            row,
-            bundle.state.min_collateral_sompi(),
-        ) || kaspa_consensus_core::palw_state_v2::palw_bond_headroom_v1(
-            state,
-            &bundle.state,
-            bond,
-            daa,
-            None,
-        ) < u128::from(plan.funding.policy.dealer_principal)
+        let owner: [u8; 2592] = row.pubkey.as_slice().try_into().map_err(|_| error("invalid selected Bond owner key extent"))?;
+        let spk =
+            kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(&kaspa_hashes::blake2b_512_address_payload(&owner).as_bytes());
+        if !kaspa_consensus_core::palw_state_v2::palw_bond_may_take_work_v2(row, bundle.state.min_collateral_sompi())
+            || kaspa_consensus_core::palw_state_v2::palw_bond_headroom_v1(state, &bundle.state, bond, daa, None)
+                < u128::from(plan.funding.policy.dealer_principal)
             || !operators.insert(row.operator_id)
             || row.operator_id == Hash64::default()
             || utxo.outpoint != points[i]
@@ -264,15 +199,9 @@ async fn owners_at(
             || utxo.amount < plan.funding.policy.dealer_principal
             || utxo.script_version != spk.version()
             || utxo.script_hex != faster_hex::hex_string(spk.script())
-            || utxo.is_coinbase
-                && utxo
-                    .block_daa_score
-                    .checked_add(node.params.coinbase_maturity())
-                    .is_none_or(|m| m > daa)
+            || utxo.is_coinbase && utxo.block_daa_score.checked_add(node.params.coinbase_maturity()).is_none_or(|m| m > daa)
         {
-            return Err(error(
-                "GC2 original principal is absent, immature, duplicated, or has a different owner",
-            ));
+            return Err(error("GC2 original principal is absent, immature, duplicated, or has a different owner"));
         }
         owners[i] = owner;
     }
@@ -283,54 +212,59 @@ pub(crate) async fn run(ctx: &Ctx, args: Args) -> CliResult {
     let params = gc2_plan::local_params(ctx)?;
     let (plan, profile, selected) = gc2_plan::conditional_draft(&args.draft, &params)?;
     if let (Some(selected), Action::Quote { proposed_acceptance_daa }) = (selected, &args.action) {
-        let quote = gc2_plan::current_quote(ctx, &params, Some(args.parent), (&plan).into(), profile,
-            *proposed_acceptance_daa, selected.version).await?;
+        let quote = gc2_plan::current_quote(
+            ctx,
+            &params,
+            Some(args.parent),
+            (&plan).into(),
+            profile,
+            *proposed_acceptance_daa,
+            selected.version,
+        )
+        .await?;
         println!("{}", serde_json::json!({"quote": quote, "matchesDraft": quote.commitment == selected.commitment}));
         return Ok(());
     }
     let node = wallet::connect(ctx).await?;
     if node.params.consensus_params_id() != params.consensus_params_id()
-        || node.params.consensus_schedule_id() != params.consensus_schedule_id() {
+        || node.params.consensus_schedule_id() != params.consensus_schedule_id()
+    {
         return Err(error("local GC2 configuration changed after draft review"));
     }
     let (view, head) = super::mad2_intake_carriage(&node, args.parent).await?;
     let grant = &plan.funding.grant;
-    if node
-        .params
-        .isolated_gc2_profile_at(head.daa_score)
-        .is_none_or(|p| p.id() != profile || p.manifest().version != 2)
+    if node.params.isolated_gc2_profile_at(head.daa_score).is_none_or(|p| p.id() != profile || p.manifest().version != 2)
         || head.blue_score >= grant.exchange_from_blue
         || head.daa_score >= grant.round.release_from_daa
-        || view
-            .state
-            .gc2_consensus_fault_receipt(profile)
-            .map_err(error)?
-            .is_some()
+        || view.state.gc2_consensus_fault_receipt(profile).map_err(error)?.is_some()
     {
-        return Err(error(
-            "GC2 funded admission is outside its active profile, Court state or signed schedule",
-        ));
+        return Err(error("GC2 funded admission is outside its active profile, Court state or signed schedule"));
     }
     if matches!(&args.action, Action::Quote { .. } | Action::FundPlan { .. }) {
         if plan.terms.parent != args.parent {
-            return Err(error(
-                "five-party PLAN3 consent names a different source parent",
-            ));
+            return Err(error("five-party PLAN3 consent names a different source parent"));
         }
         // New agreements use their own signed parent. DEAL2 below reopens the
         // immutable selected PLAN3, including plans signed before this change.
-        let active = node.params.isolated_gc2_profile_at(head.daa_score)
+        let active = node
+            .params
+            .isolated_gc2_profile_at(head.daa_score)
             .ok_or_else(|| error("PLAN3 source parent has no active isolated profile"))?;
         let Some(kaspa_consensus_core::palw_tb1::common_role::RoleSource::Common(cohort)) =
-            kaspa_consensus_core::palw_tb1::common_role::RoleSource::selected(&view.state).map_err(error)? else {
-                return Err(error("PLAN source has no selected common cohort"));
-            };
+            kaspa_consensus_core::palw_tb1::common_role::RoleSource::selected(&view.state).map_err(error)?
+        else {
+            return Err(error("PLAN source has no selected common cohort"));
+        };
         if view.state.gc2_capacity().map_err(error)? != active.capacity_at(head.daa_score) {
             return Err(error("PLAN source capacity differs from its authenticated state"));
         }
         let expected = kaspa_consensus_core::palw_gc2::shared_court_schedule::funding_policy_id_for_cohort(
-            active, head.daa_score, cohort.epoch_number, cohort.assignment,
-        ).map_err(error)?;
+            active,
+            head.daa_score,
+            cohort.epoch_number,
+            cohort.assignment,
+        )
+        .map_err(error)?;
         if plan.terms.capacity_policy != expected {
             return Err(error("PLAN3 differs from the capacity policy of its signed source parent"));
         }
@@ -339,47 +273,59 @@ pub(crate) async fn run(ctx: &Ctx, args: Args) -> CliResult {
         if *proposed_acceptance_daa < head.daa_score || *proposed_acceptance_daa >= grant.round.release_from_daa {
             return Err(error("PLAN3 quote acceptance clock is outside the selected source and release"));
         }
-        let placements = view.state.preview_shared_dealer_plan(
-            &node.params, &plan.funding.policy, &plan.terms.stages, *proposed_acceptance_daa, grant.exchange_until_blue,
-        ).map_err(error)?;
+        let placements = view
+            .state
+            .preview_shared_dealer_plan(
+                &node.params,
+                &plan.funding.policy,
+                &plan.terms.stages,
+                *proposed_acceptance_daa,
+                grant.exchange_until_blue,
+            )
+            .map_err(error)?;
         if super::worker_sink(&node).await? != args.parent {
             return Err(error("selected source changed during the unsigned PLAN3 quote"));
         }
-        println!("{}", serde_json::json!({
-            "signedSource": args.parent, "authenticatedStateAfter": view.parent, "committedStateRoot": view.committed_root,
-            "sourceDaa": head.daa_score, "proposedAcceptanceDaa": proposed_acceptance_daa, "slot": grant.round.slot,
-            "capacityPolicy": plan.terms.capacity_policy, "reservation": plan.terms.reservation, "placements": placements,
-            "selectedAdmission": false,
-        }));
+        println!(
+            "{}",
+            serde_json::json!({
+                "signedSource": args.parent, "authenticatedStateAfter": view.parent, "committedStateRoot": view.committed_root,
+                "sourceDaa": head.daa_score, "proposedAcceptanceDaa": proposed_acceptance_daa, "slot": grant.round.slot,
+                "capacityPolicy": plan.terms.capacity_policy, "reservation": plan.terms.reservation, "placements": placements,
+                "selectedAdmission": false,
+            })
+        );
         return Ok(());
     }
     let owners = owners_at(&node, &view.state, &plan, args.parent, head.daa_score).await?;
     if let Action::FundPlan { approvals, payment } = args.action {
         if let Some(selected) = selected {
-            let quote = gc2_plan::selected_quote(&node.client, &node.params, args.parent, (&plan).into(), profile, selected.accepted_daa, selected.version).await?;
+            let quote = gc2_plan::selected_quote(
+                &node.client,
+                &node.params,
+                args.parent,
+                (&plan).into(),
+                profile,
+                selected.accepted_daa,
+                selected.version,
+            )
+            .await?;
             quote.authorize(selected)?;
         }
         let packet = gc2_plan::seal_conditional(&args.draft, &approvals, &plan, profile, selected)?;
-        return pay(
-            ctx,
-            &node,
-            &view,
-            &plan,
-            profile,
-            args.parent,
-            packet,
-            &payment,
-        )
-        .await;
+        return pay(ctx, &node, &view, &plan, profile, args.parent, packet, &payment).await;
     }
-    let accepted = view
-        .state
-        .gc2_pending_deal_plan(&plan, profile, selected.map(|value| value.assignment()))
+    let accepted = view.state.gc2_pending_deal_plan(&plan, profile, selected.map(|value| value.assignment())).map_err(error)?;
+    if let Some(consent) =
+        selected.filter(|s| s.version == kaspa_consensus_core::palw_state_v2::gc2_dealer_lifecycle::plan2::EVENT_VERSION)
+    {
+        let response = misaka_palw_sdk::state_carriage_rpc::gc2_fence_view(
+            &node.client,
+            args.parent,
+            misaka_palw_sdk::state_carriage_rpc::Gc2FenceView::Funding { reservation: plan.terms.reservation },
+        )
+        .await
         .map_err(error)?;
-    if let Some(consent) = selected.filter(|s| s.version == kaspa_consensus_core::palw_state_v2::gc2_dealer_lifecycle::plan2::EVENT_VERSION) {
-        let response = misaka_palw_sdk::state_carriage_rpc::gc2_fence_view(&node.client, args.parent,
-            misaka_palw_sdk::state_carriage_rpc::Gc2FenceView::Funding { reservation: plan.terms.reservation })
-            .await.map_err(error)?;
         if !response.available || !response.found || response.now_daa != head.daa_score || response.view_json.len() > 2048 {
             return Err(error("live GC2 funding candidate is unavailable"));
         }
@@ -390,20 +336,20 @@ pub(crate) async fn run(ctx: &Ctx, args: Args) -> CliResult {
             "currentCandidateBlue":blue,"currentCandidateDaa":daa,"reservation":plan.terms.reservation,
             "profile":profile,"originalPlan":accepted.transaction,"commitment":consent.commitment});
         let dag = node.client.get_block_dag_info().await.map_err(error)?;
-        if checked != expected || dag.sink != args.parent || dag.virtual_daa_score != daa
-            || blue <= head.blue_score || blue >= grant.exchange_from_blue || daa < head.daa_score || daa >= grant.round.release_from_daa {
+        if checked != expected
+            || dag.sink != args.parent
+            || dag.virtual_daa_score != daa
+            || blue <= head.blue_score
+            || blue >= grant.exchange_from_blue
+            || daa < head.daa_score
+            || daa >= grant.round.release_from_daa
+        {
             return Err(error("GC2 funding preflight differs from the selected PLAN6 or its eight-party signing parent"));
         }
     }
     let mut terms = plan.terms.clone();
     terms.parent = args.parent;
-    let opening = Opening {
-        plan: &plan,
-        terms,
-        profile,
-        plan_tx: accepted.transaction,
-        owners,
-    };
+    let opening = Opening { plan: &plan, terms, profile, plan_tx: accepted.transaction, owners };
     match args.action {
         Action::Inspect => {
             let mut requests = Vec::new();
@@ -422,28 +368,12 @@ pub(crate) async fn run(ctx: &Ctx, args: Args) -> CliResult {
                 "untilDaa":plan.terms.until_daa,"requests":requests})
             );
         }
-        Action::Sign {
-            seat,
-            party,
-            key,
-            journal,
-            out,
-        } => {
+        Action::Sign { seat, party, key, journal, out } => {
             let (expected, message) = opening.party(seat, party)?;
-            let binding = signing_journal::digest(&(
-                "GC2DEAL2",
-                profile,
-                grant.round.slot,
-                seat,
-                party,
-                faster_hex::hex_string(expected),
-            ))?;
+            let binding =
+                signing_journal::digest(&("GC2DEAL2", profile, grant.round.slot, seat, party, faster_hex::hex_string(expected)))?;
             Journal::open(&journal, binding)?;
-            signing_journal::retain(
-                &journal.join("original.json"),
-                &(accepted.transaction, plan.terms.reservation),
-                1024,
-            )?;
+            signing_journal::retain(&journal.join("original.json"), &(accepted.transaction, plan.terms.reservation), 1024)?;
             let journal = Journal::open(&journal.join(args.parent.to_string()), binding)?;
             let request = serde_json::json!({"original":accepted.transaction,"parent":args.parent,"message":message});
             let approval = match journal.begin::<Approval>("consent", &request, 16 << 10)? {
@@ -459,8 +389,7 @@ pub(crate) async fn run(ctx: &Ctx, args: Args) -> CliResult {
                     if signer.public_key() != expected {
                         return Err(error("local key differs from named GC2 dealer/Bond owner"));
                     }
-                    let signature =
-                        signer.sign_with_context(message.as_byte_slice(), CONSENT_DOMAIN_V2);
+                    let signature = signer.sign_with_context(message.as_byte_slice(), CONSENT_DOMAIN_V2);
                     let approval = Approval {
                         version: 2,
                         profile,
@@ -482,26 +411,14 @@ pub(crate) async fn run(ctx: &Ctx, args: Args) -> CliResult {
         }
         Action::Fund { approvals, payment } => {
             if approvals.len() != 8 {
-                return Err(error(
-                    "GC2DEAL2 requires exactly eight detached approval files",
-                ));
+                return Err(error("GC2DEAL2 requires exactly eight detached approval files"));
             }
             let rows = approvals
                 .iter()
                 .map(|p| serde_json::from_slice(&read(p, 16 << 10).map_err(error)?).map_err(error))
                 .collect::<Result<Vec<Approval>, _>>()?;
             let packet = opening.seal(&rows)?;
-            pay(
-                ctx,
-                &node,
-                &view,
-                &plan,
-                profile,
-                args.parent,
-                packet,
-                &payment,
-            )
-            .await?;
+            pay(ctx, &node, &view, &plan, profile, args.parent, packet, &payment).await?;
         }
         Action::FundPlan { .. } | Action::Quote { .. } => unreachable!(),
     }
@@ -523,27 +440,13 @@ async fn pay(
     paid_hex64::check_fee_inputs(&view.state, std::slice::from_ref(&input)).map_err(error)?;
     if plan.funding.fee_inputs.contains(&input.point)
         || plan.terms.bonds.iter().any(|b| b.0 == input.point)
-        || view
-            .state
-            .gc2_native_locked_fee_outpoints()
-            .map_err(error)?
-            .contains(&input.point)
+        || view.state.gc2_native_locked_fee_outpoints().map_err(error)?.contains(&input.point)
     {
-        return Err(error(
-            "admission fee requires a separate ordinary unencumbered input",
-        ));
+        return Err(error("admission fee requires a separate ordinary unencumbered input"));
     }
-    let binding = signing_journal::digest(&(
-        "GC2-admission-payment",
-        node.params.genesis.hash,
-        input.point,
-    ))?;
+    let binding = signing_journal::digest(&("GC2-admission-payment", node.params.genesis.hash, input.point))?;
     Journal::open(&payment.journal, binding)?;
-    signing_journal::retain(
-        &payment.journal.join("original.json"),
-        &(profile, plan.terms.reservation, &packet[..8]),
-        4096,
-    )?;
+    signing_journal::retain(&payment.journal.join("original.json"), &(profile, plan.terms.reservation, &packet[..8]), 4096)?;
     let journal = Journal::open(&payment.journal.join(parent.to_string()), binding)?;
     let request = serde_json::json!({"parent":parent,"packet":signing_journal::digest(&packet)?,"payer":signing_journal::digest(&funding_bytes)?});
     let stage = match journal.begin::<SignedStage>("paid-carrier", &request, 512 << 10)? {
@@ -564,7 +467,8 @@ async fn pay(
                 genesis: node.params.genesis.hash,
                 pinned_block: parent,
                 source_parent: view.parent,
-                expected_producer_peer: None, common_panel_close: None,
+                expected_producer_peer: None,
+                common_panel_close: None,
                 g14_approval: None,
                 public_final: None,
                 model_admission: None,
@@ -613,30 +517,14 @@ async fn check_paid(
             .output
             .value
             .checked_sub(change.value)
-            .is_none_or(|f| {
-                f == 0
-                    || f < plan.funding.policy.minimum_admission_fee
-                    || f > input.approved_fee_cap()
-            })
-        || view
-            .state
-            .gc2_admission_source_parent(packet)
-            .map_err(error)?
-            != Some(parent)
+            .is_none_or(|f| f == 0 || f < plan.funding.policy.minimum_admission_fee || f > input.approved_fee_cap())
+        || view.state.gc2_admission_source_parent(packet).map_err(error)? != Some(parent)
     {
         return Err(error("GC2 paid stage differs from its pinned original"));
     }
-    let entry = UtxoEntry::new(
-        input.output.value,
-        input.output.script_public_key.clone(),
-        input.accepting_daa,
-        false,
-    );
+    let entry = UtxoEntry::new(input.output.value, input.output.script_public_key.clone(), input.accepting_daa, false);
     NativeCarriageMassParamsV22::from_consensus_params(&node.params)
-        .check_transaction(
-            &plan.funding.policy.admission,
-            &PopulatedTransaction::new(&tx, vec![entry]),
-        )
+        .check_transaction(&plan.funding.policy.admission, &PopulatedTransaction::new(&tx, vec![entry]))
         .map_err(error)?;
     let block = super::lifecycle_template(node, parent, &tx).await?;
     if block.header.gc2_extension.security_parent != parent
@@ -644,9 +532,7 @@ async fn check_paid(
         || block.header.daa_score >= plan.funding.grant.round.release_from_daa
         || super::worker_sink(node).await? != parent
     {
-        return Err(error(
-            "GC2 admission no longer fits the actual source parent or signed schedule",
-        ));
+        return Err(error("GC2 admission no longer fits the actual source parent or signed schedule"));
     }
     Ok(())
 }
@@ -658,8 +544,7 @@ mod tests {
     #[test]
     fn gc2_deal2_cli_eight_detached_consents_pin_the_accepted_original_bonds_and_source() {
         let (plan, profile, dealers) = gc2_plan::tests::selected_plan3_fixture();
-        let owners: [ValidatorKey; 4] =
-            std::array::from_fn(|i| ValidatorKey::from_seed([i as u8 + 31; 32]));
+        let owners: [ValidatorKey; 4] = std::array::from_fn(|i| ValidatorKey::from_seed([i as u8 + 31; 32]));
         let mut terms = plan.terms.clone();
         terms.parent = Hash64::from_u64_word(401);
         let plan_tx = Hash64::from_u64_word(402);
@@ -674,11 +559,7 @@ mod tests {
         for seat in 0..4 {
             for party in [Party::Dealer, Party::Owner] {
                 let (_, message) = opening.party(seat, party).unwrap();
-                let key = if party == Party::Dealer {
-                    &dealers[usize::from(seat)]
-                } else {
-                    &owners[usize::from(seat)]
-                };
+                let key = if party == Party::Dealer { &dealers[usize::from(seat)] } else { &owners[usize::from(seat)] };
                 rows.push(Approval {
                     version: 2,
                     profile,
@@ -688,19 +569,14 @@ mod tests {
                     seat,
                     party,
                     message,
-                    signature: faster_hex::hex_string(
-                        &key.sign_with_context(message.as_byte_slice(), CONSENT_DOMAIN_V2),
-                    ),
+                    signature: faster_hex::hex_string(&key.sign_with_context(message.as_byte_slice(), CONSENT_DOMAIN_V2)),
                 });
             }
         }
         let raw = opening.seal(&rows).unwrap();
         assert_eq!(&raw[..8], b"GC2DEAL2");
         assert_eq!(FundingTerms::from_payload(&raw).unwrap(), opening.terms);
-        assert_eq!(
-            raw.len(),
-            kaspa_consensus_core::palw_state_v2::gc2_dealer_funding::consent::FUNDING_V2_BYTES
-        );
+        assert_eq!(raw.len(), kaspa_consensus_core::palw_state_v2::gc2_dealer_funding::consent::FUNDING_V2_BYTES);
         rows.reverse();
         assert_eq!(opening.seal(&rows).unwrap(), raw);
         assert!(opening.seal(&rows[..7]).is_err());

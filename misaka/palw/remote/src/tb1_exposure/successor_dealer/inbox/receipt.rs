@@ -5,16 +5,10 @@ use super::*;
 use std::fs;
 
 fn retained(record: &Delivery) -> Delivery {
-    Delivery {
-        path: record.path.with_extension("received"),
-        aad: record.aad.clone(),
-    }
+    Delivery { path: record.path.with_extension("received"), aad: record.aad.clone() }
 }
 
-pub(super) fn read<const N: usize>(
-    record: &Delivery,
-    storage: &[u8; 32],
-) -> io::Result<[Tb1Field; N]> {
+pub(super) fn read<const N: usize>(record: &Delivery, storage: &[u8; 32]) -> io::Result<[Tb1Field; N]> {
     let original = record.read::<N>(storage);
     let pin = retained(record);
     match original {
@@ -28,9 +22,7 @@ pub(super) fn read<const N: usize>(
                 Err(e) => return Err(e),
                 Ok(meta) => {
                     let primary = fs::symlink_metadata(&record.path)?;
-                    if (meta.dev(), meta.ino()) != (primary.dev(), primary.ino())
-                        && pin.read::<N>(storage)? != value
-                    {
+                    if (meta.dev(), meta.ino()) != (primary.dev(), primary.ino()) && pin.read::<N>(storage)? != value {
                         return Err(invalid("conflicting retained common duty receipt"));
                     }
                 }
@@ -83,36 +75,27 @@ mod tests {
         let sender = generate_key_pair([31; 32]);
         let receiver = generate_key_pair([32; 32]);
         let dir = tempfile::tempdir().unwrap();
-        let row = Delivery {
-            path: dir.path().join("row"),
-            aad: vec![4; 64],
-        };
+        let row = Delivery { path: dir.path().join("row"), aad: vec![4; 64] };
         let key = [17; 32];
         let attempt = |body: &[u8], fail_at: usize| {
             let (mut a, mut b) = UnixStream::pair().unwrap();
             for socket in [&a, &b] {
-                socket
-                    .set_read_timeout(Some(Duration::from_secs(5)))
-                    .unwrap();
-                socket
-                    .set_write_timeout(Some(Duration::from_secs(5)))
-                    .unwrap();
+                socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                socket.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
             }
             let wire = Record::new([7; 64], 0, 0, 1, Phase::Dealer, 0, 1).unwrap();
             std::thread::scope(|scope| {
-                let send = scope
-                    .spawn(|| wire.send_common(&mut a, &sender, &receiver.verification_key, body));
+                let send = scope.spawn(|| wire.send_common(&mut a, &sender, &receiver.verification_key, body));
                 let count = Cell::new(0);
-                let result =
-                    wire.receive_common(&mut b, &receiver, &sender.verification_key, |data| {
-                        accept(&row, &key, data, false, || {
-                            count.set(count.get() + 1);
-                            if count.get() == fail_at {
-                                return Err(io::ErrorKind::WouldBlock.into());
-                            }
-                            Ok(())
-                        })
-                    });
+                let result = wire.receive_common(&mut b, &receiver, &sender.verification_key, |data| {
+                    accept(&row, &key, data, false, || {
+                        count.set(count.get() + 1);
+                        if count.get() == fail_at {
+                            return Err(io::ErrorKind::WouldBlock.into());
+                        }
+                        Ok(())
+                    })
+                });
                 drop(b);
                 (result.is_ok(), send.join().unwrap().is_ok())
             })
@@ -137,10 +120,7 @@ mod tests {
     #[test]
     fn stale_synced_cross_is_not_visible_and_an_existing_original_survives_a_stale_ack() {
         let dir = tempfile::tempdir().unwrap();
-        let record = Delivery {
-            path: dir.path().join("cross"),
-            aad: vec![9; 64],
-        };
+        let record = Delivery { path: dir.path().join("cross"), aad: vec![9; 64] };
         let pending = record.path.with_extension("pending");
         let pin = retained(&record);
         let key = [13; 32];
@@ -177,20 +157,14 @@ mod tests {
     #[test]
     fn lost_name_cannot_authorize_different_input_and_retries_repair_either_name() {
         let tmp = tempfile::tempdir().unwrap();
-        let record = Delivery {
-            path: tmp.path().join("inbound"),
-            aad: vec![1, 2, 3],
-        };
+        let record = Delivery { path: tmp.path().join("inbound"), aad: vec![1, 2, 3] };
         let key = [7; 32];
         let body = [0; 132];
         let mut other = body;
         other[0] = 1;
         let save_received = |bytes: &[u8]| accept(&record, &key, bytes, true, || Ok(()));
         let pin = retained(&record);
-        assert_eq!(
-            read::<2>(&record, &key).unwrap_err().kind(),
-            io::ErrorKind::NotFound
-        );
+        assert_eq!(read::<2>(&record, &key).unwrap_err().kind(), io::ErrorKind::NotFound);
         save(&record, &key, &body, decode_fields::<2>(&body).unwrap()).unwrap();
         assert!(!pin.path.exists());
         assert!(read::<2>(&record, &key).is_ok());
@@ -202,10 +176,7 @@ mod tests {
             assert!(save_received(&other).is_err());
             assert!(!path.exists());
             save_received(&body).unwrap();
-            assert_eq!(
-                fs::metadata(&pin.path).unwrap().ino(),
-                fs::metadata(&record.path).unwrap().ino()
-            );
+            assert_eq!(fs::metadata(&pin.path).unwrap().ino(), fs::metadata(&record.path).unwrap().ino());
         }
         fs::remove_file(&pin.path).unwrap();
         save(&pin, &key, &other, decode_fields::<2>(&other).unwrap()).unwrap();

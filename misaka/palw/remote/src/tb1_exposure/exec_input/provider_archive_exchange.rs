@@ -2,10 +2,7 @@
 use super::{
     ArchiveFile, ProviderArchiveV1, invalid,
     staging::StagingArchive,
-    transport::{
-        ArchiveChunk, ArchivePart, ArchiveReceipt, ArchiveSession, CHUNK_BYTES,
-        SignedArchiveMessage, Signer,
-    },
+    transport::{ArchiveChunk, ArchivePart, ArchiveReceipt, ArchiveSession, CHUNK_BYTES, SignedArchiveMessage, Signer},
 };
 use kaspa_consensus_core::{Hash64, palw_tb1::qf1_terminal_carrier::HistoryWork};
 use std::{
@@ -70,10 +67,7 @@ pub fn receive_with_capacity(
         check_capacity(remaining_bytes(journal_bytes, tile_bytes, &receipt)?)?;
     }
     loop {
-        if !receipt.complete
-            && receipt.journal_offset == journal_bytes
-            && receipt.tiles_offset == tile_bytes
-        {
+        if !receipt.complete && receipt.journal_offset == journal_bytes && receipt.tiles_offset == tile_bytes {
             store.finish(selection.chain, &selection.work, &still_selected)?;
             receipt = store.receipt(session.clone())?;
         }
@@ -84,19 +78,13 @@ pub fn receive_with_capacity(
         if receipt.complete {
             return Ok(());
         }
-        let chunk = SignedArchiveMessage::read_frame(stream)?.verify_upload(
-            &session,
-            &manifest,
-            &selection.owner_key,
-        )?;
+        let chunk = SignedArchiveMessage::read_frame(stream)?.verify_upload(&session, &manifest, &selection.owner_key)?;
         let expected = match chunk.part {
             ArchivePart::Journal => receipt.journal_offset,
             ArchivePart::Tiles => receipt.tiles_offset,
         };
         if chunk.offset != expected {
-            return Err(invalid(
-                "archive chunk differs from the provider's requested offset",
-            ));
+            return Err(invalid("archive chunk differs from the provider's requested offset"));
         }
         store.accept(&session, chunk)?;
         receipt = store.receipt(session.clone())?;
@@ -104,7 +92,8 @@ pub fn receive_with_capacity(
 }
 
 fn remaining_bytes(journal: u64, tiles: u64, receipt: &ArchiveReceipt) -> io::Result<u64> {
-    journal.checked_sub(receipt.journal_offset)
+    journal
+        .checked_sub(receipt.journal_offset)
         .and_then(|left| left.checked_add(tiles.checked_sub(receipt.tiles_offset)?))
         .ok_or_else(|| invalid("invalid remaining provider archive extent"))
 }
@@ -136,25 +125,14 @@ pub fn send_with_initial_receipt(
     }
     stream.write_all(&(bytes.len() as u16).to_be_bytes())?;
     stream.write_all(&bytes)?;
-    let session = SignedArchiveMessage::read_frame(stream)?.verify_challenge(
-        chain,
-        manifest,
-        provider_key,
-    )?;
+    let session = SignedArchiveMessage::read_frame(stream)?.verify_challenge(chain, manifest, provider_key)?;
     SignedArchiveMessage::authorize(&session, sign)?.write_frame(stream)?;
     let mut journal = super::super::open(directory, format!("original-{}.jsonl", manifest.claim))?;
-    let mut tiles = manifest
-        .tiles
-        .as_ref()
-        .map(|_| super::super::open(directory, format!("original-{}.tiles", manifest.claim)))
-        .transpose()?;
+    let mut tiles =
+        manifest.tiles.as_ref().map(|_| super::super::open(directory, format!("original-{}.tiles", manifest.claim))).transpose()?;
     let mut expected_receipt = None;
     loop {
-        let receipt = SignedArchiveMessage::read_frame(stream)?.verify_receipt(
-            &session,
-            manifest,
-            provider_key,
-        )?;
+        let receipt = SignedArchiveMessage::read_frame(stream)?.verify_receipt(&session, manifest, provider_key)?;
         if expected_receipt.is_some_and(|expected| expected != offsets(&receipt)) {
             return Err(invalid("provider receipt skipped or rewound an upload"));
         }
@@ -165,40 +143,19 @@ pub fn send_with_initial_receipt(
             return Ok(());
         }
         let (source, part, offset, total) = if receipt.journal_offset < manifest.journal.bytes {
-            (
-                &mut journal,
-                ArchivePart::Journal,
-                receipt.journal_offset,
-                manifest.journal.bytes,
-            )
+            (&mut journal, ArchivePart::Journal, receipt.journal_offset, manifest.journal.bytes)
         } else {
-            let total = manifest
-                .tiles
-                .as_ref()
-                .ok_or_else(|| invalid("missing archive completion receipt"))?
-                .bytes;
+            let total = manifest.tiles.as_ref().ok_or_else(|| invalid("missing archive completion receipt"))?.bytes;
             if receipt.tiles_offset >= total {
                 return Err(invalid("missing archive completion receipt"));
             }
-            (
-                tiles
-                    .as_mut()
-                    .ok_or_else(|| invalid("missing tile source"))?,
-                ArchivePart::Tiles,
-                receipt.tiles_offset,
-                total,
-            )
+            (tiles.as_mut().ok_or_else(|| invalid("missing tile source"))?, ArchivePart::Tiles, receipt.tiles_offset, total)
         };
         let len = (total - offset).min(CHUNK_BYTES as u64) as usize;
         source.seek(SeekFrom::Start(offset))?;
         let mut bytes = vec![0; len];
         source.read_exact(&mut bytes)?;
-        let chunk = ArchiveChunk {
-            session: session.clone(),
-            part,
-            offset,
-            bytes,
-        };
+        let chunk = ArchiveChunk { session: session.clone(), part, offset, bytes };
         let end = chunk.check_bounds(&session, manifest)?;
         expected_receipt = Some(match part {
             ArchivePart::Journal => (end, receipt.tiles_offset),
@@ -212,25 +169,14 @@ pub fn local_file(directory: &Path, name: String, maximum: u64) -> io::Result<Ar
     let file = super::super::open(directory, name)?;
     let meta = file.metadata()?;
     if !meta.is_file() || meta.len() == 0 || meta.len() > maximum {
-        return Err(invalid(
-            "local file exceeds the selected archive size bound",
-        ));
+        return Err(invalid("local file exceeds the selected archive size bound"));
     }
     let mut digest = blake2b_simd::Params::new().hash_length(64).to_state();
-    let bytes = io::copy(
-        &mut file.take(meta.len() + 1),
-        &mut super::DigestWriter(&mut digest),
-    )?;
+    let bytes = io::copy(&mut file.take(meta.len() + 1), &mut super::DigestWriter(&mut digest))?;
     if bytes != meta.len() {
         return Err(invalid("local file changed while preparing the archive"));
     }
-    let digest = Hash64::from_bytes(
-        digest
-            .finalize()
-            .as_bytes()
-            .try_into()
-            .expect("64-byte file digest"),
-    );
+    let digest = Hash64::from_bytes(digest.finalize().as_bytes().try_into().expect("64-byte file digest"));
     Ok(ArchiveFile { bytes, digest })
 }
 
@@ -245,8 +191,10 @@ mod capacity_tests {
     #[test]
     fn resumed_provider_storage_counts_only_the_authenticated_remaining_extent() {
         let receipt = ArchiveReceipt {
-            session: ArchiveSession { chain: Hash64::default(), archive: Hash64::default(), nonce: [1;32] },
-            journal_offset: 25, tiles_offset: 50, complete: false,
+            session: ArchiveSession { chain: Hash64::default(), archive: Hash64::default(), nonce: [1; 32] },
+            journal_offset: 25,
+            tiles_offset: 50,
+            complete: false,
         };
         assert_eq!(remaining_bytes(25, 60, &receipt).unwrap(), 10);
         assert_eq!(remaining_bytes(25, 50, &receipt).unwrap(), 0);

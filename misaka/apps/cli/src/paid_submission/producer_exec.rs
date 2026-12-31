@@ -1,20 +1,27 @@
 //! Assemble existing, locally signed registration packets into one fee-funded EXEC close.
-use super::{SignedStage, check_paid_profile, check_reserved_supplier_spends, error, panel_directions, save, selected_carriage,
-    signing_journal, spendable_fee_input, worker_sink};
+use super::{
+    SignedStage, check_paid_profile, check_reserved_supplier_spends, error, panel_directions, save, selected_carriage,
+    signing_journal, spendable_fee_input, worker_sink,
+};
 use crate::{CliError, CliResult, node::Ctx, wallet};
 use kaspa_consensus_core::{
-    Hash64, config::Config, palw_state_v2::PalwBondKeyV2,
+    Hash64,
+    config::Config,
+    palw_state_v2::PalwBondKeyV2,
     palw_tb1::{
         exec_close_carrier::{ExecCloseCarrier, carrier_transaction},
         moe2_exec_close::BALLOT_PROGRAM_TAG,
-        panel_policy::{MAX_ORIGINALS, public_panel_policy},
         panel_payee,
+        panel_policy::{MAX_ORIGINALS, public_panel_policy},
     },
     subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
     tx::{Transaction, TransactionOutpoint},
 };
 use misaka_cli::paid_hex64::{candidate_clock, fund, read};
-use std::{collections::{BTreeMap, BTreeSet, HashSet, btree_map::Entry}, path::{Path, PathBuf}};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashSet, btree_map::Entry},
+    path::{Path, PathBuf},
+};
 
 #[path = "producer_exec_watch.rs"]
 mod watch;
@@ -57,9 +64,10 @@ pub(crate) async fn assemble(
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
     } else {
-        let stages = registrations.iter().map(|path| {
-            serde_json::from_slice(&read(path, 512 << 10).map_err(error)?).map_err(error)
-        }).collect::<Result<Vec<SignedStage>, _>>()?;
+        let stages = registrations
+            .iter()
+            .map(|path| serde_json::from_slice(&read(path, 512 << 10).map_err(error)?).map_err(error))
+            .collect::<Result<Vec<SignedStage>, _>>()?;
         (worker_sink(&node).await?, stages)
     };
     assemble_stages(&node, tip, stages, funding, signers, output, None).await
@@ -68,23 +76,32 @@ pub(crate) async fn assemble(
 // A repeated descriptor contributes just one signed carrier to the close.
 // Use the same tie-break when recovering an unfinished assembly plan.
 fn select_program<'a>(programs: &mut BTreeMap<Hash64, &'a Transaction>, tx: &'a Transaction) -> Result<Hash64, CliError> {
-    let descriptor = tx.payload.strip_prefix(BALLOT_PROGRAM_TAG)
-        .and_then(|bytes| bytes.first_chunk::<64>()).copied().map(Hash64::from_bytes)
+    let descriptor = tx
+        .payload
+        .strip_prefix(BALLOT_PROGRAM_TAG)
+        .and_then(|bytes| bytes.first_chunk::<64>())
+        .copied()
+        .map(Hash64::from_bytes)
         .ok_or_else(|| error("unknown transaction in EXEC draft"))?;
     match programs.entry(descriptor) {
-        Entry::Vacant(entry) => { entry.insert(tx); }
+        Entry::Vacant(entry) => {
+            entry.insert(tx);
+        }
         Entry::Occupied(mut entry) => {
             if tx.payload != entry.get().payload {
                 return Err(error("EXEC drafts disagree on a program disclosure"));
             }
-            if tx.id() < entry.get().id() { entry.insert(tx); }
+            if tx.id() < entry.get().id() {
+                entry.insert(tx);
+            }
         }
     }
     Ok(descriptor)
 }
 
 pub(super) fn check_exec_inputs(
-    points: impl IntoIterator<Item = TransactionOutpoint>, reserved: &HashSet<TransactionOutpoint>,
+    points: impl IntoIterator<Item = TransactionOutpoint>,
+    reserved: &HashSet<TransactionOutpoint>,
 ) -> Result<HashSet<TransactionOutpoint>, CliError> {
     let mut unique = HashSet::new();
     for point in points {
@@ -122,15 +139,21 @@ async fn assemble_stages(
     let fresh_t12 = node.params.net.to_string() == "testnet-12" && !grant.is_some_and(|g| g.resuming());
     let reviewed = if fresh_t12 || super::first_exec::configured(&node.params) {
         let observed = super::worker_view(node).await?;
-        let candidate = super::exec_candidate(node, &head, &fee, &observed).await?
+        let candidate = super::exec_candidate(node, &head, &fee, &observed)
+            .await?
             .ok_or_else(|| error("shared EXEC requires a synchronized candidate at the selected parent"))?;
         Some((observed, candidate))
-    } else { None };
+    } else {
+        None
+    };
     let current_clock = match &reviewed {
         Some((_, candidate)) => candidate.clock,
         None => candidate_clock(&node.client, &node.params, &head, &fee).await.map_err(error)?,
     };
-    let (blue, daa) = match grant { Some(grant) => grant.clock(current_clock)?, None => current_clock };
+    let (blue, daa) = match grant {
+        Some(grant) => grant.clock(current_clock)?,
+        None => current_clock,
+    };
     let retained_stages = grant.map(|_| stages.clone());
     let policy = public_panel_policy(&node.params, daa).map_err(error)?;
     let limit = usize::from(policy.max_originals);
@@ -138,26 +161,36 @@ async fn assemble_stages(
         return Err(error("shared EXEC exceeds the selected PANEL policy capacity"));
     }
 
-    let groups = stages.into_iter().map(|stage| {
-        if (stage.genesis, stage.pinned_block, stage.source_parent) != (node.params.genesis.hash, tip, view.parent)
-            || stage.common_panel_close.is_some() || stage.g14_approval.is_some() || stage.public_final.is_some() {
-            return Err(error("registration packet does not bind this selected close parent"));
-        }
-        stage.transactions.into_iter().map(|tx| Transaction::try_from(tx).map_err(error)).collect::<Result<Vec<_>, _>>()
-    }).collect::<Result<Vec<_>, _>>()?;
+    let groups = stages
+        .into_iter()
+        .map(|stage| {
+            if (stage.genesis, stage.pinned_block, stage.source_parent) != (node.params.genesis.hash, tip, view.parent)
+                || stage.common_panel_close.is_some()
+                || stage.g14_approval.is_some()
+                || stage.public_final.is_some()
+            {
+                return Err(error("registration packet does not bind this selected close parent"));
+            }
+            stage.transactions.into_iter().map(|tx| Transaction::try_from(tx).map_err(error)).collect::<Result<Vec<_>, _>>()
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let max_bytes = node.params.max_block_mass as usize;
     let mut drafts = Vec::with_capacity(groups.len());
     let mut programs = BTreeMap::<Hash64, &Transaction>::new();
     for group in &groups {
         let carrier = carrier_transaction(group).map_err(|e| error(format!("registration packet carrier: {e:?}")))?;
-        drafts.push(ExecCloseCarrier::decode(&carrier.payload, 1, max_bytes)
-            .map_err(|e| error(format!("expected one signed registration row: {e:?}")))?);
+        drafts.push(
+            ExecCloseCarrier::decode(&carrier.payload, 1, max_bytes)
+                .map_err(|e| error(format!("expected one signed registration row: {e:?}")))?,
+        );
         let mut disclosure = None;
         for tx in group {
             if tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE {
                 return Err(error("EXEC draft contains a non-lifecycle transaction"));
             }
-            if std::ptr::eq(tx, carrier) || tx.payload.starts_with(panel_payee::TAG) { continue; }
+            if std::ptr::eq(tx, carrier) || tx.payload.starts_with(panel_payee::TAG) {
+                continue;
+            }
             if disclosure.replace(select_program(&mut programs, tx)?).is_some() {
                 return Err(error("an EXEC registration may provide only one program disclosure"));
             }
@@ -168,31 +201,50 @@ async fn assemble_stages(
     }
 
     let first = &drafts[0];
-    let epoch = view.state.tb1_common_prepared_epoch(first.preparation).map_err(error)?
+    let epoch = view
+        .state
+        .tb1_common_prepared_epoch(first.preparation)
+        .map_err(error)?
         .ok_or_else(|| error("shared EXEC requires the selected common PREPARED assignment"))?;
     if grant.is_some_and(|grant| grant.assignment() != epoch.assignment) {
         return Err(error("shared EXEC drafts are outside the authorized assignment"));
     }
-    let rounds = view.state.tb1_prepared_mining_pair(first.preparation, view.parent).map_err(error)?
+    let rounds = view
+        .state
+        .tb1_prepared_mining_pair(first.preparation, view.parent)
+        .map_err(error)?
         .ok_or_else(|| error("missing qualified mining pair for shared EXEC"))?;
     if first.qualified_rounds.as_bytes() != rounds.commitment()
-        || first.closure.round.id() != rounds.exec().id() || first.closure.qual_root != rounds.exec_qual()
+        || first.closure.round.id() != rounds.exec().id()
+        || first.closure.qual_root != rounds.exec_qual()
         || first.closure.policy_root != epoch.plan.rounds[0].freeze_policy.as_bytes()
-        {
+    {
         return Err(error("shared EXEC differs from the selected qualified close"));
     }
     super::first_exec::review_position(node, &view.state, &head, first, blue, daa).await?;
     if !epoch.has_selected_joint() {
         kaspa_consensus_core::palw_tb1::common_role::handover::generation::receipt::check_paid(
-            &node.params, &view.state, &epoch, blue, daa,
-        ).map_err(|why| error(format!("shared EXEC admission refused at Blue {blue} DAA {daa}: {why}")))?;
+            &node.params,
+            &view.state,
+            &epoch,
+            blue,
+            daa,
+        )
+        .map_err(|why| error(format!("shared EXEC admission refused at Blue {blue} DAA {daa}: {why}")))?;
     }
     let payload = ExecCloseCarrier::merge_signed_registrations(&drafts, limit, max_bytes)
         .map_err(|e| error(format!("cannot assemble signed EXEC registrations: {e:?}")))?;
     let close = ExecCloseCarrier::decode(&payload, limit, max_bytes).map_err(|e| error(format!("shared EXEC carrier: {e:?}")))?;
-    let deferred = node.params.palw_post_final_policy_at(daa).and_then(|policy| policy.deferred_award)
-        .filter(|terms| terms.from_daa <= daa).ok_or_else(|| error("shared Court is not active at this close"))?;
-    let clock = node.params.palw_winner_court_clock.filter(|clock| clock.from_daa <= daa)
+    let deferred = node
+        .params
+        .palw_post_final_policy_at(daa)
+        .and_then(|policy| policy.deferred_award)
+        .filter(|terms| terms.from_daa <= daa)
+        .ok_or_else(|| error("shared Court is not active at this close"))?;
+    let clock = node
+        .params
+        .palw_winner_court_clock
+        .filter(|clock| clock.from_daa <= daa)
         .ok_or_else(|| error("missing shared Court clock"))?;
     let (period, width) = deferred.marker_calendar(&node.params, clock).map_err(error)?;
     let free = view.state.remaining_winner_marker_turns(daa, period, width).map_err(error)?;
@@ -203,9 +255,9 @@ async fn assemble_stages(
     }
     let (prepared, preparation) = selected_carriage(&node, close.preparation).await?;
     let freeze = close.closure.commitment(tip);
-    let verified = close.verify_records(tip, freeze, |quote| {
-        prepared.state.bond(&quote.funding_bond).map(|row| row.pubkey.as_slice())
-    }).map_err(|e| error(format!("shared EXEC registration signature or funding: {e:?}")))?;
+    let verified = close
+        .verify_records(tip, freeze, |quote| prepared.state.bond(&quote.funding_bond).map(|row| row.pubkey.as_slice()))
+        .map_err(|e| error(format!("shared EXEC registration signature or funding: {e:?}")))?;
     super::first_exec::review_verified(&node.params, &view.state, &prepared.state, preparation.daa_score, tip, daa, &verified)?;
     use kaspa_consensus_core::palw_tb1::exec_registration::ExecRegistrationProfile;
     let mut required_programs = BTreeSet::new();
@@ -242,11 +294,10 @@ async fn assemble_stages(
         }
         &direct
     };
-    let program_points = check_exec_inputs(
-        programs.values().flat_map(|tx| tx.inputs.iter().map(|i| i.previous_outpoint)), reserved,
-    )?;
-    if program_points.iter().any(|&point| view.state.bond(&PalwBondKeyV2(point)).is_some()
-        || view.state.qf1_supplier_input_reserved(point))
+    let program_points = check_exec_inputs(programs.values().flat_map(|tx| tx.inputs.iter().map(|i| i.previous_outpoint)), reserved)?;
+    if program_points
+        .iter()
+        .any(|&point| view.state.bond(&PalwBondKeyV2(point)).is_some() || view.state.qf1_supplier_input_reserved(point))
     {
         return Err(error("shared EXEC program spends a bond or reserved Court input"));
     }
@@ -259,7 +310,8 @@ async fn assemble_stages(
         points.push(signer.read_funding()?.0.point);
     }
     if let Some((observed, candidate)) = reviewed {
-        let (_, block) = super::exec_template(node, &head, &fee, &observed).await?
+        let (_, block) = super::exec_template(node, &head, &fee, &observed)
+            .await?
             .filter(|(fresh, _)| *fresh == candidate)
             .ok_or_else(|| error("paid EXEC candidate changed during the group budget review"))?;
         if fresh_t12 {
@@ -271,14 +323,40 @@ async fn assemble_stages(
                 .map_err(error)?;
         }
     }
-    let prepared_grants = super::grant_inventory::prepare(node.params.genesis.hash, output, epoch.assignment, None,
-        (tip, view.parent, view.committed_root, blue, daa, signing_journal::digest(&payload)?,
-            fee.accepting_daa, fee.approved_fee_cap(), &fee.output, grants),
-        points, grant.is_some_and(|g| g.resuming()))?;
+    let prepared_grants = super::grant_inventory::prepare(
+        node.params.genesis.hash,
+        output,
+        epoch.assignment,
+        None,
+        (
+            tip,
+            view.parent,
+            view.committed_root,
+            blue,
+            daa,
+            signing_journal::digest(&payload)?,
+            fee.accepting_daa,
+            fee.approved_fee_cap(),
+            &fee.output,
+            grants,
+        ),
+        points,
+        grant.is_some_and(|g| g.resuming()),
+    )?;
     // Bind all original public inputs and the exact clock before any producer signature.
     let journal = match grant {
-        Some(grant) => Some(grant.reserve(&node.params, tip, view.parent, &close, &payload, fee.point,
-            &slots, blue, daa, retained_stages.as_deref().ok_or_else(|| error("missing original EXEC drafts"))?)?),
+        Some(grant) => Some(grant.reserve(
+            &node.params,
+            tip,
+            view.parent,
+            &close,
+            &payload,
+            fee.point,
+            &slots,
+            blue,
+            daa,
+            retained_stages.as_deref().ok_or_else(|| error("missing original EXEC drafts"))?,
+        )?),
         None => None,
     };
     prepared_grants.commit().map_err(error)?;
@@ -292,12 +370,24 @@ async fn assemble_stages(
                 transaction
             }
         }
-    } else { fund(&Config::new(node.params.clone()), fee, payload).map_err(error)? };
+    } else {
+        fund(&Config::new(node.params.clone()), fee, payload).map_err(error)?
+    };
     let mut transactions = vec![transaction];
     transactions.extend(programs.values().map(|tx| kaspa_rpc_core::RpcTransaction::from(*tx)));
     let mut packet = serde_json::json!({"point":view.parent,"transactions":transactions});
-    if let panel_directions::Attachment::SelectedTipChanged(why) =
-        panel_directions::attach_journaled(&node, &view.state, epoch.assignment, tip, blue, daa, &mut packet, signers, journal.as_ref()).await?
+    if let panel_directions::Attachment::SelectedTipChanged(why) = panel_directions::attach_journaled(
+        &node,
+        &view.state,
+        epoch.assignment,
+        tip,
+        blue,
+        daa,
+        &mut packet,
+        signers,
+        journal.as_ref(),
+    )
+    .await?
     {
         return Err(why);
     }
@@ -320,9 +410,12 @@ async fn assemble_stages(
         Some(grant) => grant.publish(output, tip, &node.params, &packet)?,
         None => save(output, tip, &node.params, &packet)?,
     }
-    println!("{}", serde_json::json!({
-        "outcome":"shared_exec_prepared", "selectedParent":tip, "freeze":Hash64::from_bytes(freeze),
-        "slots":slots
-    }));
+    println!(
+        "{}",
+        serde_json::json!({
+            "outcome":"shared_exec_prepared", "selectedParent":tip, "freeze":Hash64::from_bytes(freeze),
+            "slots":slots
+        })
+    );
     Ok(())
 }

@@ -21,17 +21,29 @@
 mod ask;
 mod bond;
 mod bootstrap;
+#[cfg(unix)]
+mod canonical_meter_quote;
 mod config;
+#[cfg(unix)]
+mod court_archive;
 mod eth;
 mod evm_deposit;
 #[cfg(feature = "evm-send")]
 mod evm_send;
 mod forward;
+mod gc2_capacity;
 #[cfg(test)]
 mod key_roles;
 mod keys;
+#[cfg(all(unix, feature = "paid-devnet"))]
+mod market_lock;
+#[cfg(all(unix, feature = "paid-devnet"))]
+mod market_payout;
+mod minimal_review_job;
+mod minimal_services;
 /// `palw claim` — what became of a free-prompt claim: its phase on the chain, and the next step.
 mod model_preflight;
+mod natural_target;
 mod node;
 mod ollama;
 /// ADR-0122: `mining`, `doctor`, `work` — the operator surface over the components.
@@ -39,19 +51,11 @@ mod operator;
 mod pack_gate;
 #[cfg(unix)]
 mod paid_submission;
-#[cfg(unix)]
-mod schedule_control;
-#[cfg(all(unix, feature = "paid-devnet"))]
-mod market_lock;
-#[cfg(all(unix, feature = "paid-devnet"))]
-mod market_payout;
 mod palw_activation_pool;
 mod palw_batch;
 mod palw_capacity_shadow;
 mod palw_claim;
 mod palw_court;
-#[cfg(unix)]
-mod court_archive;
 mod palw_da;
 mod palw_derived;
 /// ADR-0127 Decision 3: `palw settlement` — settled, and how deep in settled PALW anchors.
@@ -66,25 +70,18 @@ mod palw_line;
 /// RFC-0008 PAV3 (2026-10-15 round 3): `palw material-session draft|sign|seal` — a prospective native session enrollment.
 mod palw_material_session;
 mod palw_model;
-mod palw_position;
 mod palw_model_ops;
-mod public_gc2;
-mod gc2_capacity;
 mod palw_panel;
 mod palw_panel_da;
 /// RFC-0010: `palw panel-v3` — the permissionless Panel's observation of a claim (op 220).
 mod palw_panel_v3;
+mod palw_position;
 mod palw_registry;
 mod palw_service;
 mod palw_settlement;
 mod palw_shard_court;
 mod palw_shard_licensing;
 mod palw_status;
-mod natural_target;
-#[cfg(unix)]
-mod canonical_meter_quote;
-mod minimal_review_job;
-mod minimal_services;
 mod palw_tokenizer_registration;
 mod palw_user;
 mod palw_verify_context;
@@ -92,6 +89,9 @@ mod palw_verify_context;
 mod palw_vesting;
 #[cfg(feature = "evm-send")]
 mod prea;
+mod public_gc2;
+#[cfg(unix)]
+mod schedule_control;
 /// ADR-0079 Decision 13: `node security-report` — the host posture, printed from live state.
 mod security;
 mod setup;
@@ -507,7 +507,10 @@ impl SetupCliArgs {
 
 #[cfg(unix)]
 #[derive(Clone, Copy, Debug, ValueEnum)]
-enum CreditTerminalAction { Release, Cancel }
+enum CreditTerminalAction {
+    Release,
+    Cancel,
+}
 
 #[derive(Subcommand, Debug)]
 enum MiningCmd {
@@ -709,27 +712,36 @@ enum MiningCmd {
     ReviewMad2ServiceBonds {
         #[command(flatten)]
         reviewed: paid_submission::ReviewedBlock,
-        #[arg(long)] manifest: std::path::PathBuf,
+        #[arg(long)]
+        manifest: std::path::PathBuf,
     },
     /// Sign the exact reviewed service bond message for the owner's seat.
     #[cfg(unix)]
     SignMad2ServiceBond {
         #[command(flatten)]
         reviewed: paid_submission::ReviewedBlock,
-        #[arg(long)] manifest: std::path::PathBuf,
-        #[arg(long)] slot: u32,
-        #[arg(long)] approved_message: kaspa_consensus_core::Hash64,
-        #[arg(long)] owner_seed: std::path::PathBuf,
+        #[arg(long)]
+        manifest: std::path::PathBuf,
+        #[arg(long)]
+        slot: u32,
+        #[arg(long)]
+        approved_message: kaspa_consensus_core::Hash64,
+        #[arg(long)]
+        owner_seed: std::path::PathBuf,
     },
     /// Fund a separately approved committee consent carrier from collected owner signatures.
     #[cfg(unix)]
     FundMad2ServiceBonds {
         #[command(flatten)]
         reviewed: paid_submission::ReviewedBlock,
-        #[arg(long)] manifest: std::path::PathBuf,
-        #[arg(long)] signatures: std::path::PathBuf,
-        #[arg(long)] funding: std::path::PathBuf,
-        #[arg(long)] output_transaction: std::path::PathBuf,
+        #[arg(long)]
+        manifest: std::path::PathBuf,
+        #[arg(long)]
+        signatures: std::path::PathBuf,
+        #[arg(long)]
+        funding: std::path::PathBuf,
+        #[arg(long)]
+        output_transaction: std::path::PathBuf,
     },
     /// Inspect the public committee, genesis markets and optional model binding at the selected tip.
     #[cfg(unix)]
@@ -947,61 +959,86 @@ enum MiningCmd {
     #[cfg(unix)]
     PrepareScheduleReservation {
         /// JSON freeze and ordered or unordered work/purpose list.
-        #[arg(long)] request: std::path::PathBuf,
+        #[arg(long)]
+        request: std::path::PathBuf,
         /// Selected or proposed SchedulePolicy JSON for static policy validation.
-        #[arg(long)] candidate_policy: std::path::PathBuf,
+        #[arg(long)]
+        candidate_policy: std::path::PathBuf,
         /// Existing output directory. The payload is named reservation-INTENT.packet.
-        #[arg(long)] output_dir: std::path::PathBuf,
+        #[arg(long)]
+        output_dir: std::path::PathBuf,
     },
     /// Write the unfunded release or cancellation payload for one ExecCredit.
     #[cfg(unix)]
     PrepareExecCreditTerminal {
-        #[arg(long, value_enum)] action: CreditTerminalAction,
-        #[arg(long)] network_domain: kaspa_consensus_core::Hash64,
-        #[arg(long)] policy_generation: u64,
-        #[arg(long)] work: kaspa_consensus_core::Hash64,
+        #[arg(long, value_enum)]
+        action: CreditTerminalAction,
+        #[arg(long)]
+        network_domain: kaspa_consensus_core::Hash64,
+        #[arg(long)]
+        policy_generation: u64,
+        #[arg(long)]
+        work: kaspa_consensus_core::Hash64,
         /// Original reservation ID. Required for release and for cancellation of a reserved credit.
-        #[arg(long)] reservation: Option<kaspa_consensus_core::Hash64>,
-        #[arg(long)] output_packet: std::path::PathBuf,
+        #[arg(long)]
+        reservation: Option<kaspa_consensus_core::Hash64>,
+        #[arg(long)]
+        output_packet: std::path::PathBuf,
     },
     /// Sign one selected service seat's independent SCHEDULE channel delegation.
     #[cfg(unix)]
     ProveScheduleChannel {
-        #[arg(long)] pinned_block: kaspa_consensus_core::Hash64,
-        #[arg(long)] plan_body: std::path::PathBuf,
-        #[arg(long)] seat: u8,
-        #[arg(long)] custody: std::path::PathBuf,
-        #[arg(long)] output_proofs: std::path::PathBuf,
+        #[arg(long)]
+        pinned_block: kaspa_consensus_core::Hash64,
+        #[arg(long)]
+        plan_body: std::path::PathBuf,
+        #[arg(long)]
+        seat: u8,
+        #[arg(long)]
+        custody: std::path::PathBuf,
+        #[arg(long)]
+        output_proofs: std::path::PathBuf,
     },
     /// Assemble the four channel delegations into an signed funded transaction file for review.
     #[cfg(unix)]
     FundSchedulePlan {
         /// Candidate SchedulePolicy JSON used before the real plan acceptance block exists.
-        #[arg(long)] candidate_policy: Option<std::path::PathBuf>,
-        #[arg(long)] pinned_block: kaspa_consensus_core::Hash64,
-        #[arg(long)] plan_body: std::path::PathBuf,
-        #[arg(long,num_args=4)] proofs: Vec<std::path::PathBuf>,
-        #[arg(long)] funding: std::path::PathBuf,
-        #[arg(long)] output_packet: std::path::PathBuf,
+        #[arg(long)]
+        candidate_policy: Option<std::path::PathBuf>,
+        #[arg(long)]
+        pinned_block: kaspa_consensus_core::Hash64,
+        #[arg(long)]
+        plan_body: std::path::PathBuf,
+        #[arg(long, num_args = 4)]
+        proofs: Vec<std::path::PathBuf>,
+        #[arg(long)]
+        funding: std::path::PathBuf,
+        #[arg(long)]
+        output_packet: std::path::PathBuf,
     },
     /// Inspect the prospective successor's exact signed TB1 service terms at a selected block.
     #[cfg(unix)]
     ReviewTb1KeyTerms {
         /// Also quote the named fee input without reading payer keys or signing.
-        #[arg(long)] funding: Option<std::path::PathBuf>,
+        #[arg(long)]
+        funding: Option<std::path::PathBuf>,
         /// Save the automatically derived, reviewed successor proposal for all signers.
         #[arg(long, conflicts_with = "event_service")]
         output_successor_proposal: Option<std::path::PathBuf>,
         /// Review event-linked EXEC/PANEL service for a new isolated successor.
-        #[arg(long)] event_service: bool,
-        #[arg(long)] pinned_block: kaspa_consensus_core::Hash64,
-        #[arg(long)] assignment: kaspa_consensus_core::Hash64,
+        #[arg(long)]
+        event_service: bool,
+        #[arg(long)]
+        pinned_block: kaspa_consensus_core::Hash64,
+        #[arg(long)]
+        assignment: kaspa_consensus_core::Hash64,
     },
     /// Sign the assigned seat's key possession statements on the custody host.
     #[cfg(unix)]
     ProveTb1Keys {
         /// Named fee input for unsigned preflight; required for a new default proposal.
-        #[arg(long)] funding: Option<std::path::PathBuf>,
+        #[arg(long)]
+        funding: Option<std::path::PathBuf>,
         /// Exact default proposal returned by review-tb1-key-terms; never a user-selected schedule.
         #[arg(long, requires_all = ["split_terms", "funding"])]
         successor_proposal: Option<std::path::PathBuf>,
@@ -3226,29 +3263,48 @@ enum PalwCmd {
     },
     /// Enter a partial-fill limit at the selected market stage and signed period.
     PositionLimit {
-        #[command(flatten)] key:KeyArgs,
-        #[arg(long)] model:String,
-        #[arg(long, value_parser = ["buy","sell"])] side:String,
-        #[arg(long)] period:u64,
+        #[command(flatten)]
+        key: KeyArgs,
+        #[arg(long)]
+        model: String,
+        #[arg(long, value_parser = ["buy","sell"])]
+        side: String,
+        #[arg(long)]
+        period: u64,
         /// Atomically supersede a same-side order during open listing intake. Buys need fresh funding.
-        #[arg(long)] replace:Option<kaspa_consensus_core::Hash64>,
-        #[arg(long)] lots:u64,
-        #[arg(long)] tick:u32,
-        #[arg(long)] max_fee_sompi:u64,
-        #[arg(long)] expires_ms:u64,
-        #[arg(long)] nonce:u64,
-        #[arg(long)] deadline:u64,
-        #[arg(long)] yes:bool,
+        #[arg(long)]
+        replace: Option<kaspa_consensus_core::Hash64>,
+        #[arg(long)]
+        lots: u64,
+        #[arg(long)]
+        tick: u32,
+        #[arg(long)]
+        max_fee_sompi: u64,
+        #[arg(long)]
+        expires_ms: u64,
+        #[arg(long)]
+        nonce: u64,
+        #[arg(long)]
+        deadline: u64,
+        #[arg(long)]
+        yes: bool,
     },
     /// Cancel one outstanding order on the selected branch before its deadline.
     PositionCancel {
-        #[command(flatten)] key:KeyArgs,
-        #[arg(long)] model:String,
-        #[arg(long)] period:u64,
-        #[arg(long)] target:kaspa_consensus_core::Hash64,
-        #[arg(long)] nonce:u64,
-        #[arg(long)] deadline:u64,
-        #[arg(long)] yes:bool,
+        #[command(flatten)]
+        key: KeyArgs,
+        #[arg(long)]
+        model: String,
+        #[arg(long)]
+        period: u64,
+        #[arg(long)]
+        target: kaspa_consensus_core::Hash64,
+        #[arg(long)]
+        nonce: u64,
+        #[arg(long)]
+        deadline: u64,
+        #[arg(long)]
+        yes: bool,
     },
     /// Buy MOE3 POSITION atoms from a model's permanent pool with a signed native order.
     PositionBuy {
@@ -4418,32 +4474,98 @@ async fn run_cli() -> std::process::ExitCode {
     let paid_devnet = None;
     #[cfg(all(unix, feature = "paid-devnet"))]
     let paid_devnet = if let [manifest, pin, economics] = cli.paid_devnet_profile.as_slice() {
-        if network != "devnet-1" || !cli.rpc.as_deref().is_some_and(node::paid_devnet_rpc_is_loopback)
-            || !matches!(&cli.command, Command::Mining(MiningCmd::ReviewMad2ServiceBonds { .. } | MiningCmd::SignMad2ServiceBond { .. }
-                | MiningCmd::FundMad2ServiceBonds { .. } | MiningCmd::ReviewMad2Enrollment { .. } | MiningCmd::FundMad2Enrollment { .. }
-                | MiningCmd::SignModelContainerBinding { .. } | MiningCmd::PrepareDevnetGenesisBinding { .. }
-                | MiningCmd::ReviewPaidModel { .. } | MiningCmd::QuoteCanonicalModelWork { .. } | MiningCmd::PrepareMad2ModelProposal { .. } | MiningCmd::SignMad2ModelVote { .. }
-                | MiningCmd::ModelMetadata(_) | MiningCmd::ReviewMad2ModelStop(_) | MiningCmd::SignMad2ModelStop { .. } | MiningCmd::PrepareMad2ModelStop { .. }
-                | MiningCmd::PrepareMad2ModelQuorum { .. } | MiningCmd::SubmitPaidHex64 { .. }
-                | MiningCmd::AuthorizeTb1Recovery { .. } | MiningCmd::ReviewTb1Recovery { .. } | MiningCmd::FundTb1Recovery { .. }
-                | MiningCmd::FundTb1EpochStart { .. } | MiningCmd::FundTb1Handover { .. } | MiningCmd::FundTb1RoleFreeze { .. }
-                | MiningCmd::FundTb1Release { .. } | MiningCmd::FundTb1JointReady { .. } | MiningCmd::FundTb1PanelClose { .. }
-                | MiningCmd::FundTb1Ready { .. } | MiningCmd::FundTb1Vss { .. } | MiningCmd::ReviewTb1PanelIntake { .. }
-                | MiningCmd::PrepareTb1PanelAssignments { .. } | MiningCmd::ServePaidPanelArchives { .. } | MiningCmd::ReviewTb1KeyTerms { .. } | MiningCmd::ProveTb1Keys { .. } | MiningCmd::BindTb1Keys { .. }
-                | MiningCmd::ProveScheduleChannel { .. } | MiningCmd::PrepareScheduleReservation { .. } | MiningCmd::FundSchedulePlan { .. } | MiningCmd::ReviewG14Claim { .. } | MiningCmd::FollowPaidClaim { .. } | MiningCmd::ReviewContinuousAwards { .. }
-                | MiningCmd::AssemblePaidExec { .. } | MiningCmd::SignPaidPanelDirection { .. } | MiningCmd::MinePaidSeries { .. } | MiningCmd::MinePaidAssignment { .. } | MiningCmd::FollowPaidRegistration { .. } | MiningCmd::RegisterPaidHex64 { .. } | MiningCmd::PaidHex64 { .. } | MiningCmd::Moe3SourceTemplate { .. })
-                | Command::Wallet(WalletCmd::Falcon(_))
-                | Command::Bond(BondCmd::CapitalPreflight { .. } | BondCmd::AssignCapital { .. } | BondCmd::FundCapitalAssignment { .. }
-                    | BondCmd::RegisterExport { .. } | BondCmd::RegisterSign { .. } | BondCmd::RegisterSubmit { .. }
-                    | BondCmd::Status { .. } | BondCmd::Capability { .. } | BondCmd::Retire { .. })
-                | Command::Wallet(WalletCmd::Utxo(UtxoCmd::List { .. }) | WalletCmd::Send { .. } | WalletCmd::QuoteSend { .. })
-                | Command::Evm(EvmCmd::DepositLock { .. } | EvmCmd::Claim { .. } | EvmCmd::Refund { .. })
-                | Command::Palw(PalwCmd::TirRegistration { .. } | PalwCmd::SubmitObject { .. }
-                    | PalwCmd::Gc2Panel(_) | PalwCmd::Gc2Deal(_) | PalwCmd::Gc2Plan(_) | PalwCmd::Gc2Capacity(_)
-                    | PalwCmd::NaturalTarget { .. } | PalwCmd::QuoteJobEconomics { .. } | PalwCmd::PrepareReviewJob { .. }
-                    | PalwCmd::MinimalOperator(_) | PalwCmd::ResidentAuthority(_) | PalwCmd::SignReviewJob(_)
-                    | PalwCmd::ReviewFee(_) | PalwCmd::PendingReviewFees(_)
-                    | PalwCmd::MarketLock(_) | PalwCmd::MarketPayout(_) | PalwCmd::PositionBuy { .. } | PalwCmd::PositionSell { .. } | PalwCmd::AuctionStatus{..} | PalwCmd::PositionLimit{..} | PalwCmd::PositionCancel{..})) {
+        if network != "devnet-1"
+            || !cli.rpc.as_deref().is_some_and(node::paid_devnet_rpc_is_loopback)
+            || !matches!(
+                &cli.command,
+                Command::Mining(
+                    MiningCmd::ReviewMad2ServiceBonds { .. }
+                        | MiningCmd::SignMad2ServiceBond { .. }
+                        | MiningCmd::FundMad2ServiceBonds { .. }
+                        | MiningCmd::ReviewMad2Enrollment { .. }
+                        | MiningCmd::FundMad2Enrollment { .. }
+                        | MiningCmd::SignModelContainerBinding { .. }
+                        | MiningCmd::PrepareDevnetGenesisBinding { .. }
+                        | MiningCmd::ReviewPaidModel { .. }
+                        | MiningCmd::QuoteCanonicalModelWork { .. }
+                        | MiningCmd::PrepareMad2ModelProposal { .. }
+                        | MiningCmd::SignMad2ModelVote { .. }
+                        | MiningCmd::ModelMetadata(_)
+                        | MiningCmd::ReviewMad2ModelStop(_)
+                        | MiningCmd::SignMad2ModelStop { .. }
+                        | MiningCmd::PrepareMad2ModelStop { .. }
+                        | MiningCmd::PrepareMad2ModelQuorum { .. }
+                        | MiningCmd::SubmitPaidHex64 { .. }
+                        | MiningCmd::AuthorizeTb1Recovery { .. }
+                        | MiningCmd::ReviewTb1Recovery { .. }
+                        | MiningCmd::FundTb1Recovery { .. }
+                        | MiningCmd::FundTb1EpochStart { .. }
+                        | MiningCmd::FundTb1Handover { .. }
+                        | MiningCmd::FundTb1RoleFreeze { .. }
+                        | MiningCmd::FundTb1Release { .. }
+                        | MiningCmd::FundTb1JointReady { .. }
+                        | MiningCmd::FundTb1PanelClose { .. }
+                        | MiningCmd::FundTb1Ready { .. }
+                        | MiningCmd::FundTb1Vss { .. }
+                        | MiningCmd::ReviewTb1PanelIntake { .. }
+                        | MiningCmd::PrepareTb1PanelAssignments { .. }
+                        | MiningCmd::ServePaidPanelArchives { .. }
+                        | MiningCmd::ReviewTb1KeyTerms { .. }
+                        | MiningCmd::ProveTb1Keys { .. }
+                        | MiningCmd::BindTb1Keys { .. }
+                        | MiningCmd::ProveScheduleChannel { .. }
+                        | MiningCmd::PrepareScheduleReservation { .. }
+                        | MiningCmd::FundSchedulePlan { .. }
+                        | MiningCmd::ReviewG14Claim { .. }
+                        | MiningCmd::FollowPaidClaim { .. }
+                        | MiningCmd::ReviewContinuousAwards { .. }
+                        | MiningCmd::AssemblePaidExec { .. }
+                        | MiningCmd::SignPaidPanelDirection { .. }
+                        | MiningCmd::MinePaidSeries { .. }
+                        | MiningCmd::MinePaidAssignment { .. }
+                        | MiningCmd::FollowPaidRegistration { .. }
+                        | MiningCmd::RegisterPaidHex64 { .. }
+                        | MiningCmd::PaidHex64 { .. }
+                        | MiningCmd::Moe3SourceTemplate { .. }
+                ) | Command::Wallet(WalletCmd::Falcon(_))
+                    | Command::Bond(
+                        BondCmd::CapitalPreflight { .. }
+                            | BondCmd::AssignCapital { .. }
+                            | BondCmd::FundCapitalAssignment { .. }
+                            | BondCmd::RegisterExport { .. }
+                            | BondCmd::RegisterSign { .. }
+                            | BondCmd::RegisterSubmit { .. }
+                            | BondCmd::Status { .. }
+                            | BondCmd::Capability { .. }
+                            | BondCmd::Retire { .. }
+                    )
+                    | Command::Wallet(WalletCmd::Utxo(UtxoCmd::List { .. }) | WalletCmd::Send { .. } | WalletCmd::QuoteSend { .. })
+                    | Command::Evm(EvmCmd::DepositLock { .. } | EvmCmd::Claim { .. } | EvmCmd::Refund { .. })
+                    | Command::Palw(
+                        PalwCmd::TirRegistration { .. }
+                            | PalwCmd::SubmitObject { .. }
+                            | PalwCmd::Gc2Panel(_)
+                            | PalwCmd::Gc2Deal(_)
+                            | PalwCmd::Gc2Plan(_)
+                            | PalwCmd::Gc2Capacity(_)
+                            | PalwCmd::NaturalTarget { .. }
+                            | PalwCmd::QuoteJobEconomics { .. }
+                            | PalwCmd::PrepareReviewJob { .. }
+                            | PalwCmd::MinimalOperator(_)
+                            | PalwCmd::ResidentAuthority(_)
+                            | PalwCmd::SignReviewJob(_)
+                            | PalwCmd::ReviewFee(_)
+                            | PalwCmd::PendingReviewFees(_)
+                            | PalwCmd::MarketLock(_)
+                            | PalwCmd::MarketPayout(_)
+                            | PalwCmd::PositionBuy { .. }
+                            | PalwCmd::PositionSell { .. }
+                            | PalwCmd::AuctionStatus { .. }
+                            | PalwCmd::PositionLimit { .. }
+                            | PalwCmd::PositionCancel { .. }
+                    )
+            )
+        {
             eprintln!("paid Devnet profile requires devnet-1, a numeric loopback --rpc and a supported paid operation");
             return std::process::ExitCode::FAILURE;
         }
@@ -4491,9 +4613,14 @@ async fn run_cli() -> std::process::ExitCode {
                 Ok(params)
             }) {
             Ok(params) => Some(std::sync::Arc::new(params)),
-            Err(reason) => { eprintln!("{reason}"); return std::process::ExitCode::FAILURE; }
+            Err(reason) => {
+                eprintln!("{reason}");
+                return std::process::ExitCode::FAILURE;
+            }
         }
-    } else { paid_devnet };
+    } else {
+        paid_devnet
+    };
     let ctx = node::Ctx {
         paid_devnet,
         output: cli.output,
@@ -4527,7 +4654,12 @@ async fn run_cli() -> std::process::ExitCode {
         }),
         #[cfg(unix)]
         Command::Mining(MiningCmd::AuthorizeTb1Recovery {
-            local_rpc_port, custody, review_packet, approved_assignment, seat, output_signature,
+            local_rpc_port,
+            custody,
+            review_packet,
+            approved_assignment,
+            seat,
+            output_signature,
         }) => Box::pin(async move {
             if !ctx.paid_network_selected() {
                 return Err(CliError::new(exit::CONFIG, "TB1 recovery authorization requires a paid network"));
@@ -4535,48 +4667,90 @@ async fn run_cli() -> std::process::ExitCode {
             let network = ctx.network.parse().map_err(|_| CliError::new(exit::CONFIG, "invalid public network"))?;
             let (params, _) = wallet::chain_params(ctx, network)?;
             misaka_palw_remote::tb1_exposure::recovery_authorization::sign_common_recovery_file_for(
-                &params, local_rpc_port, &custody, &review_packet, approved_assignment, seat, &output_signature,
-            ).await.map_err(|e| CliError::new(exit::GENERIC, e.to_string()))?;
+                &params,
+                local_rpc_port,
+                &custody,
+                &review_packet,
+                approved_assignment,
+                seat,
+                &output_signature,
+            )
+            .await
+            .map_err(|e| CliError::new(exit::GENERIC, e.to_string()))?;
             println!("{}", serde_json::json!({"assignment":approved_assignment,"seat":seat,"signatureFile":output_signature}));
             Ok(())
         }),
         #[cfg(unix)]
-        Command::Mining(MiningCmd::ReviewTb1Recovery { pinned_block, approved_assignment, expected_transaction }) => Box::pin(async move {
-            paid_submission::review_tb1_recovery(ctx, pinned_block, approved_assignment, expected_transaction).await
-        }),
+        Command::Mining(MiningCmd::ReviewTb1Recovery { pinned_block, approved_assignment, expected_transaction }) => {
+            Box::pin(async move {
+                paid_submission::review_tb1_recovery(ctx, pinned_block, approved_assignment, expected_transaction).await
+            })
+        }
         #[cfg(unix)]
         Command::Mining(MiningCmd::FundTb1Recovery {
-            reviewed, local_rpc_port, approved_assignment, certificate, funding, output_packet,
+            reviewed,
+            local_rpc_port,
+            approved_assignment,
+            certificate,
+            funding,
+            output_packet,
         }) => Box::pin(async move {
-            paid_submission::fund_tb1_recovery(ctx, reviewed, local_rpc_port, approved_assignment, &certificate, &funding, &output_packet).await
+            paid_submission::fund_tb1_recovery(
+                ctx,
+                reviewed,
+                local_rpc_port,
+                approved_assignment,
+                &certificate,
+                &funding,
+                &output_packet,
+            )
+            .await
         }),
         #[cfg(unix)]
-        Command::Mining(MiningCmd::SignModelContainerBinding { key, reviewed, class, expected_container_root, opening, out }) => Box::pin(async move {
-            paid_submission::binding::sign(ctx, &key.source(), reviewed, class, expected_container_root, &opening, &out).await
-        }),
+        Command::Mining(MiningCmd::SignModelContainerBinding { key, reviewed, class, expected_container_root, opening, out }) => {
+            Box::pin(async move {
+                paid_submission::binding::sign(ctx, &key.source(), reviewed, class, expected_container_root, &opening, &out).await
+            })
+        }
         #[cfg(all(unix, feature = "paid-devnet"))]
         Command::Mining(MiningCmd::PrepareDevnetGenesisBinding {
-            reviewed, class, expected_inventory_root, expected_container_root, opening, out,
+            reviewed,
+            class,
+            expected_inventory_root,
+            expected_container_root,
+            opening,
+            out,
         }) => Box::pin(async move {
             paid_submission::binding::prepare_devnet_genesis(
-                ctx, reviewed, class, expected_inventory_root, expected_container_root, &opening, &out,
-            ).await
+                ctx,
+                reviewed,
+                class,
+                expected_inventory_root,
+                expected_container_root,
+                &opening,
+                &out,
+            )
+            .await
         }),
         #[cfg(unix)]
         Command::Mining(MiningCmd::QuoteCanonicalModelWork {
-            reviewed, candidate, meter, maximum_input_tokens, maximum_generated_tokens, json,
+            reviewed,
+            candidate,
+            meter,
+            maximum_input_tokens,
+            maximum_generated_tokens,
+            json,
         }) => Box::pin(async move {
-            canonical_meter_quote::run(ctx, reviewed, &candidate, &meter,
-                maximum_input_tokens, maximum_generated_tokens, json).await
+            canonical_meter_quote::run(ctx, reviewed, &candidate, &meter, maximum_input_tokens, maximum_generated_tokens, json).await
         }),
         #[cfg(unix)]
-        Command::Mining(MiningCmd::InspectPaidInputs { manifest }) => Box::pin(async move {
-            paid_submission::input_inspection::run(ctx, &manifest)
-        }),
+        Command::Mining(MiningCmd::InspectPaidInputs { manifest }) => {
+            Box::pin(async move { paid_submission::input_inspection::run(ctx, &manifest) })
+        }
         #[cfg(unix)]
-        Command::Mining(MiningCmd::ReviewPaidModel { reviewed, class, disclosure }) => Box::pin(async move {
-            paid_submission::review_paid_model(ctx, reviewed, &class, disclosure.as_deref()).await
-        }),
+        Command::Mining(MiningCmd::ReviewPaidModel { reviewed, class, disclosure }) => {
+            Box::pin(async move { paid_submission::review_paid_model(ctx, reviewed, &class, disclosure.as_deref()).await })
+        }
         #[cfg(unix)]
         Command::Mining(MiningCmd::PrepareMad2ModelProposal { reviewed, candidate, request, output_packet }) => Box::pin(async move {
             let node = wallet::connect(ctx).await?;
@@ -4601,7 +4775,15 @@ async fn run_cli() -> std::process::ExitCode {
         }),
         #[cfg(unix)]
         Command::Mining(MiningCmd::SignMad2ModelVote {
-            reviewed, model, anchor, commitment, decision, manifest, candidate, slot, directory,
+            reviewed,
+            model,
+            anchor,
+            commitment,
+            decision,
+            manifest,
+            candidate,
+            slot,
+            directory,
         }) => Box::pin(async move {
             use kaspa_rpc_core::api::rpc::RpcApi;
             let fail = |why: String| CliError::new(exit::GENERIC, why);
@@ -4612,40 +4794,67 @@ async fn run_cli() -> std::process::ExitCode {
             let pinned_block = reviewed.resolve_at(&node).await?;
             paid_submission::check_paid_profile(&node).await?;
             let (view, head) = paid_submission::selected_carriage(&node, pinned_block).await?;
-            let response = node.client.get_palw_fence_schedule(kaspa_rpc_core::GetPalwFenceScheduleRequest {
-                view: "mad2-admission".into(), key: model.to_string(),
-            }).await.map_err(|e| fail(e.to_string()))?;
+            let response = node
+                .client
+                .get_palw_fence_schedule(kaspa_rpc_core::GetPalwFenceScheduleRequest {
+                    view: "mad2-admission".into(),
+                    key: model.to_string(),
+                })
+                .await
+                .map_err(|e| fail(e.to_string()))?;
             let report: serde_json::Value = serde_json::from_str(&response.view_json).map_err(|e| fail(e.to_string()))?;
             let latest = &report["model"]["latestProposal"];
-            if !response.available || !response.found || report["selectedBlock"] != pinned_block.to_string()
-                || report["selectedDaa"] != head.daa_score || report["model"]["model"] != model.to_string()
-                || latest["anchor"] != anchor.to_string() || latest["state"] != "VOTING"
+            if !response.available
+                || !response.found
+                || report["selectedBlock"] != pinned_block.to_string()
+                || report["selectedDaa"] != head.daa_score
+                || report["model"]["model"] != model.to_string()
+                || latest["anchor"] != anchor.to_string()
+                || latest["state"] != "VOTING"
                 || (decision == "yes" && report["model"]["stopped"].as_bool() != Some(false))
                 || latest["deadlineExclusive"].as_u64().is_none_or(|end| response.now_daa >= end)
-                || node.client.get_block_dag_info().await.map_err(|e| fail(e.to_string()))?.sink != pinned_block {
+                || node.client.get_block_dag_info().await.map_err(|e| fail(e.to_string()))?.sink != pinned_block
+            {
                 return Err(fail("model proposal is no longer open at the pinned sink".into()));
             }
-            let signature = misaka_cli::mad2_vote::sign(&node.params, &view.state, head.daa_score, &manifest, candidate,
-                anchor, commitment, decision == "yes", slot, directory).map_err(|e| fail(e.to_string()))?;
+            let signature = misaka_cli::mad2_vote::sign(
+                &node.params,
+                &view.state,
+                head.daa_score,
+                &manifest,
+                candidate,
+                anchor,
+                commitment,
+                decision == "yes",
+                slot,
+                directory,
+            )
+            .map_err(|e| fail(e.to_string()))?;
             println!("{signature}");
             Ok(())
         }),
         #[cfg(unix)]
-        Command::Mining(MiningCmd::ModelMetadata(action)) =>
-            Box::pin(paid_submission::model_metadata::run(ctx, action)),
+        Command::Mining(MiningCmd::ModelMetadata(action)) => Box::pin(paid_submission::model_metadata::run(ctx, action)),
         #[cfg(unix)]
-        Command::Mining(MiningCmd::ReviewMad2ModelStop(terms)) =>
-            Box::pin(paid_submission::model_stop::run(ctx, terms, paid_submission::model_stop::Operation::Review)),
+        Command::Mining(MiningCmd::ReviewMad2ModelStop(terms)) => {
+            Box::pin(paid_submission::model_stop::run(ctx, terms, paid_submission::model_stop::Operation::Review))
+        }
         #[cfg(unix)]
-        Command::Mining(MiningCmd::SignMad2ModelStop { terms, slot, directory, approved_message }) =>
-            Box::pin(paid_submission::model_stop::run(ctx, terms, paid_submission::model_stop::Operation::Sign {
-                slot, directory, approved_message,
-            })),
+        Command::Mining(MiningCmd::SignMad2ModelStop { terms, slot, directory, approved_message }) => {
+            Box::pin(paid_submission::model_stop::run(
+                ctx,
+                terms,
+                paid_submission::model_stop::Operation::Sign { slot, directory, approved_message },
+            ))
+        }
         #[cfg(unix)]
-        Command::Mining(MiningCmd::PrepareMad2ModelStop { terms, signatures, funding, journal, approved_message, output_packet }) =>
-            Box::pin(paid_submission::model_stop::run(ctx, terms, paid_submission::model_stop::Operation::Fund {
-                signatures, funding, journal, approved_message, output_packet,
-            })),
+        Command::Mining(MiningCmd::PrepareMad2ModelStop { terms, signatures, funding, journal, approved_message, output_packet }) => {
+            Box::pin(paid_submission::model_stop::run(
+                ctx,
+                terms,
+                paid_submission::model_stop::Operation::Fund { signatures, funding, journal, approved_message, output_packet },
+            ))
+        }
         #[cfg(unix)]
         Command::Mining(MiningCmd::ReviewMad2ServiceBonds { reviewed, manifest }) => Box::pin(async move {
             let node = wallet::connect(ctx).await?;
@@ -4657,17 +4866,20 @@ async fn run_cli() -> std::process::ExitCode {
             Ok(())
         }),
         #[cfg(unix)]
-        Command::Mining(MiningCmd::SignMad2ServiceBond { reviewed, manifest, slot, approved_message, owner_seed }) => Box::pin(async move {
-            let consent = paid_submission::sign_mad2_service_bond(
-                ctx, reviewed, &manifest, slot, approved_message, &owner_seed,
-            ).await?;
-            println!("{}", serde_json::json!(consent));
-            Ok(())
-        }),
+        Command::Mining(MiningCmd::SignMad2ServiceBond { reviewed, manifest, slot, approved_message, owner_seed }) => {
+            Box::pin(async move {
+                let consent =
+                    paid_submission::sign_mad2_service_bond(ctx, reviewed, &manifest, slot, approved_message, &owner_seed).await?;
+                println!("{}", serde_json::json!(consent));
+                Ok(())
+            })
+        }
         #[cfg(unix)]
-        Command::Mining(MiningCmd::FundMad2ServiceBonds { reviewed, manifest, signatures, funding, output_transaction }) => Box::pin(async move {
-            paid_submission::fund_mad2_service_bonds(ctx, reviewed, &manifest, &signatures, &funding, &output_transaction).await
-        }),
+        Command::Mining(MiningCmd::FundMad2ServiceBonds { reviewed, manifest, signatures, funding, output_transaction }) => {
+            Box::pin(async move {
+                paid_submission::fund_mad2_service_bonds(ctx, reviewed, &manifest, &signatures, &funding, &output_transaction).await
+            })
+        }
         #[cfg(unix)]
         Command::Mining(MiningCmd::ReviewMad2Enrollment { reviewed, manifest, class }) => Box::pin(async move {
             use kaspa_rpc_core::api::rpc::RpcApi;
@@ -4688,42 +4900,95 @@ async fn run_cli() -> std::process::ExitCode {
             Ok(())
         }),
         #[cfg(unix)]
-        Command::Mining(MiningCmd::FundMad2Enrollment { reviewed, manifest, class, expected_container_root, funding, output_packet }) => Box::pin(async move {
-            paid_submission::fund_mad2_enrollment(ctx, reviewed, &manifest, class, expected_container_root, &funding, &output_packet).await
+        Command::Mining(MiningCmd::FundMad2Enrollment {
+            reviewed,
+            manifest,
+            class,
+            expected_container_root,
+            funding,
+            output_packet,
+        }) => Box::pin(async move {
+            paid_submission::fund_mad2_enrollment(ctx, reviewed, &manifest, class, expected_container_root, &funding, &output_packet)
+                .await
         }),
         #[cfg(unix)]
-        Command::Mining(MiningCmd::FundTb1EpochStart { pinned_block, successor_authority, funding, output_packet }) => Box::pin(async move {
-            paid_submission::fund_tb1_epoch_start(ctx, pinned_block, successor_authority, &funding, &output_packet).await
-        }),
+        Command::Mining(MiningCmd::FundTb1EpochStart { pinned_block, successor_authority, funding, output_packet }) => {
+            Box::pin(async move {
+                paid_submission::fund_tb1_epoch_start(ctx, pinned_block, successor_authority, &funding, &output_packet).await
+            })
+        }
         #[cfg(unix)]
-        Command::Mining(MiningCmd::FundTb1Handover { pinned_block, successor_authority, certificate, funding, output_packet }) => Box::pin(async move {
-            paid_submission::fund_tb1_handover(ctx, pinned_block, successor_authority, &certificate, &funding, &output_packet).await
-        }),
+        Command::Mining(MiningCmd::FundTb1Handover { pinned_block, successor_authority, certificate, funding, output_packet }) => {
+            Box::pin(async move {
+                paid_submission::fund_tb1_handover(ctx, pinned_block, successor_authority, &certificate, &funding, &output_packet)
+                    .await
+            })
+        }
         #[cfg(unix)]
         Command::Mining(MiningCmd::FundTb1RoleFreeze { pinned_block, terms, funding, output_packet }) => Box::pin(async move {
             paid_submission::fund_tb1_role_freeze(ctx, pinned_block, terms.as_deref(), &funding, &output_packet).await
         }),
         #[cfg(unix)]
-        Command::Mining(MiningCmd::FundTb1Release { stage, pinned_block, purpose, close, batch_block, files, funding, output_packet }) => Box::pin(async move {
-            paid_submission::fund_tb1_release(ctx, stage, pinned_block, &purpose, close, batch_block, &files, &funding, &output_packet).await
+        Command::Mining(MiningCmd::FundTb1Release {
+            stage,
+            pinned_block,
+            purpose,
+            close,
+            batch_block,
+            files,
+            funding,
+            output_packet,
+        }) => Box::pin(async move {
+            paid_submission::fund_tb1_release(ctx, stage, pinned_block, &purpose, close, batch_block, &files, &funding, &output_packet)
+                .await
         }),
         #[cfg(unix)]
-        Command::Mining(MiningCmd::FundTb1JointReady { pinned_block, assignment, funding, output_packet }) => Box::pin(async move {
-            paid_submission::fund_tb1_joint_ready(ctx, pinned_block, assignment, &funding, &output_packet).await
+        Command::Mining(MiningCmd::FundTb1JointReady { pinned_block, assignment, funding, output_packet }) => {
+            Box::pin(
+                async move { paid_submission::fund_tb1_joint_ready(ctx, pinned_block, assignment, &funding, &output_packet).await },
+            )
+        }
+        #[cfg(unix)]
+        Command::Mining(MiningCmd::ReviewTb1PanelIntake { pinned_block, exec_close }) => {
+            Box::pin(async move { paid_submission::review_panel_intake(ctx, pinned_block, exec_close).await })
+        }
+        #[cfg(unix)]
+        Command::Mining(MiningCmd::ReviewContinuousAwards {
+            peers,
+            first_claim,
+            second_claim,
+            shared_exec,
+            recovered_original,
+            observed_award,
+        }) => Box::pin(async move {
+            paid_submission::continuous_awards::review(
+                ctx,
+                peers,
+                first_claim,
+                second_claim,
+                shared_exec,
+                recovered_original.as_deref(),
+                observed_award.as_deref(),
+            )
+            .await
         }),
         #[cfg(unix)]
-        Command::Mining(MiningCmd::ReviewTb1PanelIntake { pinned_block, exec_close }) => Box::pin(async move {
-            paid_submission::review_panel_intake(ctx, pinned_block, exec_close).await
-        }),
-        #[cfg(unix)]
-        Command::Mining(MiningCmd::ReviewContinuousAwards { peers, first_claim, second_claim, shared_exec, recovered_original, observed_award }) => Box::pin(async move {
-            paid_submission::continuous_awards::review(ctx, peers, first_claim, second_claim, shared_exec, recovered_original.as_deref(), observed_award.as_deref()).await
-        }),
-        #[cfg(unix)]
-        Command::Mining(MiningCmd::FollowPaidClaim { assignment, series_manifest, series_sha256, series_outbox,
-            request, output_packet, watch_until_daa, inspect_authority }) => Box::pin(async move {
+        Command::Mining(MiningCmd::FollowPaidClaim {
+            assignment,
+            series_manifest,
+            series_sha256,
+            series_outbox,
+            request,
+            output_packet,
+            watch_until_daa,
+            inspect_authority,
+        }) => Box::pin(async move {
             let selector = paid_submission::miner_series::follower::Selector::load(
-                &assignment, series_manifest, series_sha256, series_outbox, ctx.paid_devnet.is_some(),
+                &assignment,
+                series_manifest,
+                series_sha256,
+                series_outbox,
+                ctx.paid_devnet.is_some(),
             )?;
             let grant = misaka_cli::paid_hex64::AssignmentClaimAuthorization::load(&request)
                 .map_err(|e| CliError::new(exit::GENERIC, e.to_string()))?;
@@ -4731,7 +4996,13 @@ async fn run_cli() -> std::process::ExitCode {
             if inspect_authority {
                 let opening = grant.job_opening().map_err(|e| CliError::new(exit::GENERIC, e.to_string()))?;
                 let inputs = grant.inspect_funding().map_err(|e| CliError::new(exit::GENERIC, e.to_string()))?;
-                let stage = if grant.award { "award" } else if grant.actor.is_some() { "replay" } else { "final" };
+                let stage = if grant.award {
+                    "award"
+                } else if grant.actor.is_some() {
+                    "replay"
+                } else {
+                    "final"
+                };
                 let mut report = serde_json::json!({"slot":grant.slot,"stage":stage,"actor":grant.actor,"fundingInputs":inputs,"jobOpening":opening});
                 selector.describe(&mut report);
                 println!("{report}");
@@ -4740,108 +5011,297 @@ async fn run_cli() -> std::process::ExitCode {
             paid_submission::selected_replay::follow(ctx, selector, grant, &output_packet, watch_until_daa).await
         }),
         #[cfg(unix)]
-        Command::Mining(MiningCmd::ReviewG14Claim { pinned_block, claim, require_original, final_marker }) => Box::pin(async move {
-            paid_submission::review_g14_claim(ctx, pinned_block, claim, require_original, final_marker).await
+        Command::Mining(MiningCmd::ReviewG14Claim { pinned_block, claim, require_original, final_marker }) => {
+            Box::pin(async move { paid_submission::review_g14_claim(ctx, pinned_block, claim, require_original, final_marker).await })
+        }
+        #[cfg(unix)]
+        Command::Mining(MiningCmd::ServePaidPanelArchives { listen, received_material_dir, provider_seed, close_authority }) => {
+            Box::pin(async move {
+                paid_submission::panel_archive::serve(ctx, listen, &received_material_dir, &provider_seed, close_authority.as_deref())
+                    .await
+            })
+        }
+        #[cfg(unix)]
+        Command::Mining(MiningCmd::PrepareTb1PanelAssignments {
+            pinned_block,
+            exec_close,
+            materials,
+            received_material_dir,
+            provider_seed,
+            output_assignments,
+        }) => Box::pin(async move {
+            paid_submission::prepare_panel_assignments(
+                ctx,
+                pinned_block,
+                exec_close,
+                materials.as_deref(),
+                received_material_dir.as_deref(),
+                &provider_seed,
+                &output_assignments,
+            )
+            .await
         }),
         #[cfg(unix)]
-        Command::Mining(MiningCmd::ServePaidPanelArchives { listen, received_material_dir, provider_seed, close_authority }) => Box::pin(async move {
-            paid_submission::panel_archive::serve(ctx, listen, &received_material_dir, &provider_seed, close_authority.as_deref()).await
-        }),
+        Command::Mining(MiningCmd::FundTb1PanelClose { pinned_block, signed_close, funding, output_packet }) => {
+            Box::pin(
+                async move { paid_submission::fund_panel_close(ctx, pinned_block, &signed_close, &funding, &output_packet).await },
+            )
+        }
         #[cfg(unix)]
-        Command::Mining(MiningCmd::PrepareTb1PanelAssignments { pinned_block, exec_close, materials, received_material_dir, provider_seed, output_assignments }) => Box::pin(async move {
-            paid_submission::prepare_panel_assignments(ctx, pinned_block, exec_close, materials.as_deref(), received_material_dir.as_deref(), &provider_seed, &output_assignments).await
-        }),
+        Command::Mining(MiningCmd::FundTb1Ready { pinned_block, purpose, signed_ready, funding, output_packet }) => {
+            Box::pin(async move {
+                paid_submission::fund_tb1_ready(ctx, pinned_block, &purpose, &signed_ready, &funding, &output_packet).await
+            })
+        }
         #[cfg(unix)]
-        Command::Mining(MiningCmd::FundTb1PanelClose { pinned_block, signed_close, funding, output_packet }) => Box::pin(async move {
-            paid_submission::fund_panel_close(ctx, pinned_block, &signed_close, &funding, &output_packet).await
-        }),
+        Command::Mining(MiningCmd::FundTb1Vss { pinned_block, purpose, preceding_cut, signed_vss, funding, output_packet }) => {
+            Box::pin(async move {
+                paid_submission::fund_tb1_vss(ctx, pinned_block, &purpose, preceding_cut, &signed_vss, &funding, &output_packet).await
+            })
+        }
         #[cfg(unix)]
-        Command::Mining(MiningCmd::FundTb1Ready { pinned_block, purpose, signed_ready, funding, output_packet }) => Box::pin(async move {
-            paid_submission::fund_tb1_ready(ctx, pinned_block, &purpose, &signed_ready, &funding, &output_packet).await
-        }),
+        Command::Mining(MiningCmd::T12Payments(opts)) => Box::pin(paid_submission::replacement::payments::run(ctx, opts)),
         #[cfg(unix)]
-        Command::Mining(MiningCmd::FundTb1Vss { pinned_block, purpose, preceding_cut, signed_vss, funding, output_packet }) => Box::pin(async move {
-            paid_submission::fund_tb1_vss(ctx, pinned_block, &purpose, preceding_cut, &signed_vss, &funding, &output_packet).await
-        }),
-        #[cfg(unix)]
-        Command::Mining(MiningCmd::T12Payments(opts)) => Box::pin(paid_submission::replacement::payments::run(ctx,opts)),
-        #[cfg(unix)]
-        Command::Mining(MiningCmd::T12Replacement(opts)) => Box::pin(paid_submission::replacement::run(ctx,opts)),
+        Command::Mining(MiningCmd::T12Replacement(opts)) => Box::pin(paid_submission::replacement::run(ctx, opts)),
         #[cfg(unix)]
         Command::Mining(MiningCmd::PrepareTb1Keys { custody, existing_only, schedule_channel }) => Box::pin(async move {
             use misaka_palw_remote::tb1_exposure::common_keys::{existing_common_role_keys, prepare_common_role_keys};
-            let keys = if schedule_channel { misaka_palw_remote::tb1_exposure::common_keys::schedule_channel_key(&custody,existing_only) } else if existing_only { existing_common_role_keys(&custody) } else { prepare_common_role_keys(&custody) }
-                .map_err(|e| CliError::new(exit::GENERIC, e.to_string()))?;
+            let keys = if schedule_channel {
+                misaka_palw_remote::tb1_exposure::common_keys::schedule_channel_key(&custody, existing_only)
+            } else if existing_only {
+                existing_common_role_keys(&custody)
+            } else {
+                prepare_common_role_keys(&custody)
+            }
+            .map_err(|e| CliError::new(exit::GENERIC, e.to_string()))?;
             println!("{keys}");
             Ok(())
         }),
         #[cfg(unix)]
-        Command::Mining(MiningCmd::PrepareScheduleReservation {request,candidate_policy,output_dir}) => Box::pin(async move {
-            schedule_control::reserve(ctx,&request,&candidate_policy,&output_dir).await
+        Command::Mining(MiningCmd::PrepareScheduleReservation { request, candidate_policy, output_dir }) => {
+            Box::pin(async move { schedule_control::reserve(ctx, &request, &candidate_policy, &output_dir).await })
+        }
+        #[cfg(unix)]
+        Command::Mining(MiningCmd::PrepareExecCreditTerminal {
+            action,
+            network_domain,
+            policy_generation,
+            work,
+            reservation,
+            output_packet,
+        }) => Box::pin(async move {
+            schedule_control::terminal(action, network_domain, policy_generation, work, reservation, &output_packet)
         }),
         #[cfg(unix)]
-        Command::Mining(MiningCmd::PrepareExecCreditTerminal {action,network_domain,policy_generation,work,reservation,output_packet}) => Box::pin(async move {
-            schedule_control::terminal(action,network_domain,policy_generation,work,reservation,&output_packet)
+        Command::Mining(MiningCmd::ProveScheduleChannel { pinned_block, plan_body, seat, custody, output_proofs }) => {
+            Box::pin(async move {
+                paid_submission::prove_schedule_channel(ctx, pinned_block, &plan_body, seat, &custody, &output_proofs).await
+            })
+        }
+        #[cfg(unix)]
+        Command::Mining(MiningCmd::FundSchedulePlan { pinned_block, plan_body, proofs, funding, output_packet, candidate_policy }) => {
+            Box::pin(async move {
+                paid_submission::fund_schedule_plan(
+                    ctx,
+                    pinned_block,
+                    &plan_body,
+                    &proofs,
+                    &funding,
+                    &output_packet,
+                    candidate_policy.as_deref(),
+                )
+                .await
+            })
+        }
+        #[cfg(unix)]
+        Command::Mining(MiningCmd::ReviewTb1KeyTerms {
+            pinned_block,
+            assignment,
+            event_service,
+            output_successor_proposal,
+            funding,
+        }) => Box::pin(async move {
+            paid_submission::review_tb1_key_terms(
+                ctx,
+                pinned_block,
+                assignment,
+                event_service,
+                output_successor_proposal.as_deref(),
+                funding.as_deref(),
+            )
+            .await
         }),
         #[cfg(unix)]
-        Command::Mining(MiningCmd::ProveScheduleChannel {pinned_block,plan_body,seat,custody,output_proofs}) => Box::pin(async move {
-            paid_submission::prove_schedule_channel(ctx,pinned_block,&plan_body,seat,&custody,&output_proofs).await
+        Command::Mining(MiningCmd::ProveTb1Keys {
+            pinned_block,
+            assignment,
+            seat,
+            custody,
+            output_proofs,
+            split_terms,
+            successor_proposal,
+            funding,
+        }) => Box::pin(async move {
+            paid_submission::prove_tb1_keys(
+                ctx,
+                pinned_block,
+                assignment,
+                seat,
+                &custody,
+                &output_proofs,
+                split_terms,
+                successor_proposal.as_deref(),
+                funding.as_deref(),
+            )
+            .await
         }),
         #[cfg(unix)]
-        Command::Mining(MiningCmd::FundSchedulePlan {pinned_block,plan_body,proofs,funding,output_packet,candidate_policy}) => Box::pin(async move {
-            paid_submission::fund_schedule_plan(ctx,pinned_block,&plan_body,&proofs,&funding,&output_packet,candidate_policy.as_deref()).await
-        }),
-        #[cfg(unix)]
-        Command::Mining(MiningCmd::ReviewTb1KeyTerms { pinned_block, assignment, event_service, output_successor_proposal, funding }) => Box::pin(async move {
-            paid_submission::review_tb1_key_terms(ctx, pinned_block, assignment, event_service, output_successor_proposal.as_deref(), funding.as_deref()).await
-        }),
-        #[cfg(unix)]
-        Command::Mining(MiningCmd::ProveTb1Keys { pinned_block, assignment, seat, custody, output_proofs, split_terms, successor_proposal, funding }) => Box::pin(async move {
-            paid_submission::prove_tb1_keys(ctx, pinned_block, assignment, seat, &custody, &output_proofs, split_terms, successor_proposal.as_deref(), funding.as_deref()).await
-        }),
-        #[cfg(unix)]
-        Command::Mining(MiningCmd::BindTb1Keys { pinned_block, pinned_block_file, assignment, seat, owner_seed, custody, proofs_file, owner_journal, funding, output_packet, split_terms, successor_proposal }) => Box::pin(async move {
-            paid_submission::prepare_tb1_binding(ctx, pinned_block, pinned_block_file.as_deref(), assignment, seat, &owner_seed, custody.as_deref(), proofs_file.as_deref(), owner_journal.as_deref(), &funding, &output_packet, split_terms, successor_proposal.as_deref()).await
+        Command::Mining(MiningCmd::BindTb1Keys {
+            pinned_block,
+            pinned_block_file,
+            assignment,
+            seat,
+            owner_seed,
+            custody,
+            proofs_file,
+            owner_journal,
+            funding,
+            output_packet,
+            split_terms,
+            successor_proposal,
+        }) => Box::pin(async move {
+            paid_submission::prepare_tb1_binding(
+                ctx,
+                pinned_block,
+                pinned_block_file.as_deref(),
+                assignment,
+                seat,
+                &owner_seed,
+                custody.as_deref(),
+                proofs_file.as_deref(),
+                owner_journal.as_deref(),
+                &funding,
+                &output_packet,
+                split_terms,
+                successor_proposal.as_deref(),
+            )
+            .await
         }),
         #[cfg(unix)]
         Command::Mining(MiningCmd::AssemblePaidExec {
-            registration_packet, inbox, expected_drafts, funding, panel_signers, output_packet, manifest, outbox, checkpoint,
+            registration_packet,
+            inbox,
+            expected_drafts,
+            funding,
+            panel_signers,
+            output_packet,
+            manifest,
+            outbox,
+            checkpoint,
         }) => Box::pin(async move {
             match (manifest, inbox, outbox, funding, panel_signers, output_packet) {
-                (Some(manifest), Some(inbox), Some(outbox), None, None, None) =>
-                    paid_submission::producer_exec::run_manifest(ctx, &manifest, &inbox, &outbox, checkpoint).await,
-                (None, inbox, None, Some(funding), Some(panel_signers), Some(output_packet)) =>
-                    paid_submission::producer_exec::assemble(ctx, &registration_packet, inbox.as_deref(),
-                        expected_drafts.map(usize::from), &funding, &panel_signers, &output_packet).await,
+                (Some(manifest), Some(inbox), Some(outbox), None, None, None) => {
+                    paid_submission::producer_exec::run_manifest(ctx, &manifest, &inbox, &outbox, checkpoint).await
+                }
+                (None, inbox, None, Some(funding), Some(panel_signers), Some(output_packet)) => {
+                    paid_submission::producer_exec::assemble(
+                        ctx,
+                        &registration_packet,
+                        inbox.as_deref(),
+                        expected_drafts.map(usize::from),
+                        &funding,
+                        &panel_signers,
+                        &output_packet,
+                    )
+                    .await
+                }
                 _ => Err(CliError::new(exit::GENERIC, "invalid EXEC producer mode".to_owned())),
             }
         }),
         #[cfg(unix)]
-        Command::Mining(MiningCmd::SignPaidPanelDirection { authority }) => Box::pin(async move {
-            paid_submission::panel_directions::sign(ctx, &authority).await
+        Command::Mining(MiningCmd::SignPaidPanelDirection { authority }) => {
+            Box::pin(async move { paid_submission::panel_directions::sign(ctx, &authority).await })
+        }
+        #[cfg(unix)]
+        Command::Mining(MiningCmd::MinePaidSeries {
+            manifest,
+            outbox,
+            inspect_authority,
+            inspect_rewards,
+            expected_reward_peer,
+            quote,
+            checkpoint,
+        }) => Box::pin(async move {
+            paid_submission::miner_series::run(
+                ctx,
+                &manifest,
+                &outbox,
+                inspect_authority,
+                inspect_rewards,
+                expected_reward_peer.as_deref(),
+                quote,
+                checkpoint,
+            )
+            .await
         }),
         #[cfg(unix)]
-        Command::Mining(MiningCmd::MinePaidSeries { manifest, outbox, inspect_authority, inspect_rewards, expected_reward_peer, quote, checkpoint }) => Box::pin(async move {
-            paid_submission::miner_series::run(ctx, &manifest, &outbox, inspect_authority, inspect_rewards, expected_reward_peer.as_deref(), quote, checkpoint).await
+        Command::Mining(MiningCmd::MinePaidAssignment {
+            assignment,
+            request,
+            mine_request,
+            registration_output,
+            original_output,
+            panel_signers,
+        }) => Box::pin(async move {
+            paid_submission::mine_assignment(
+                ctx,
+                assignment,
+                &request,
+                &mine_request,
+                &registration_output,
+                &original_output,
+                panel_signers.as_deref(),
+            )
+            .await
         }),
         #[cfg(unix)]
-        Command::Mining(MiningCmd::MinePaidAssignment { assignment, request, mine_request, registration_output, original_output, panel_signers }) => Box::pin(async move {
-            paid_submission::mine_assignment(ctx, assignment, &request, &mine_request, &registration_output, &original_output, panel_signers.as_deref()).await
-        }),
-        #[cfg(unix)]
-        Command::Mining(MiningCmd::RegisterPaidHex64 { pinned_block, preparation, request, output_packet, mine_request, original_output }) => Box::pin(async move {
+        Command::Mining(MiningCmd::RegisterPaidHex64 {
+            pinned_block,
+            preparation,
+            request,
+            output_packet,
+            mine_request,
+            original_output,
+        }) => Box::pin(async move {
             let node = wallet::connect(ctx).await?;
             paid_submission::check_paid_profile(&node).await?;
             let fail = |why: String| CliError::new(exit::GENERIC, why);
             let (view, head) = paid_submission::selected_carriage(&node, pinned_block).await?;
-            let rounds = view.state.tb1_prepared_mining_pair(preparation, view.parent).map_err(|e| fail(e.to_string()))?
+            let rounds = view
+                .state
+                .tb1_prepared_mining_pair(preparation, view.parent)
+                .map_err(|e| fail(e.to_string()))?
                 .ok_or_else(|| fail("no qualified EXEC/PANEL preparation at the selected parent".into()))?;
-            let packet = misaka_cli::paid_registration::prepare_online(&node.client, &node.params, &view.state, preparation, &rounds, &head, &request).await
+            let packet = misaka_cli::paid_registration::prepare_online(
+                &node.client,
+                &node.params,
+                &view.state,
+                preparation,
+                &rounds,
+                &head,
+                &request,
+            )
+            .await
+            .map_err(|e| fail(e.to_string()))?;
+            let miner = mine_request
+                .as_deref()
+                .map(misaka_cli::paid_hex64::MinerAuthorization::load)
+                .transpose()
                 .map_err(|e| fail(e.to_string()))?;
-            let miner = mine_request.as_deref().map(misaka_cli::paid_hex64::MinerAuthorization::load)
-                .transpose().map_err(|e| fail(e.to_string()))?;
             if let Some(output) = &original_output {
-                if output == &output_packet { return Err(fail("registration and Original require distinct packet paths".into())); }
+                if output == &output_packet {
+                    return Err(fail("registration and Original require distinct packet paths".into()));
+                }
                 paid_submission::check_new_miner_output(output)?;
             }
             if let Some(auth) = &miner {
@@ -4864,15 +5324,16 @@ async fn run_cli() -> std::process::ExitCode {
             Ok(())
         }),
         #[cfg(unix)]
-        Command::Mining(MiningCmd::Moe3SourceTemplate { original_block, output_request }) => Box::pin(async move {
-            paid_submission::moe3_source_template(ctx, original_block, output_request.as_deref()).await
-        }),
+        Command::Mining(MiningCmd::Moe3SourceTemplate { original_block, output_request }) => {
+            Box::pin(async move { paid_submission::moe3_source_template(ctx, original_block, output_request.as_deref()).await })
+        }
         #[cfg(unix)]
         Command::Mining(MiningCmd::PaidHex64 { pinned_block, request, output_packet }) => Box::pin(async move {
             let node = wallet::connect(ctx).await?;
             paid_submission::check_paid_profile(&node).await?;
             let (verified, header) = paid_submission::selected_carriage(&node, pinned_block).await?;
-            let packet = misaka_cli::paid_hex64::prepare_online(&node.client, &node.params, &verified.state, &request, &header).await
+            let packet = misaka_cli::paid_hex64::prepare_online(&node.client, &node.params, &verified.state, &request, &header)
+                .await
                 .map_err(|why| CliError::new(exit::GENERIC, why.to_string()))?;
             if let Some(path) = output_packet {
                 paid_submission::save(&path, pinned_block, &node.params, &packet)?;
@@ -4881,14 +5342,18 @@ async fn run_cli() -> std::process::ExitCode {
             Ok(())
         }),
         #[cfg(unix)]
-        Command::Mining(MiningCmd::FollowPaidRegistration { registration_packet, request, output_packet, shared_exec }) => Box::pin(async move {
-            let auth = misaka_cli::paid_hex64::MinerAuthorization::load(&request)
-                .map_err(|e| CliError::new(exit::GENERIC, e.to_string()))?;
-            paid_submission::follow_registration(ctx, &registration_packet, auth, &output_packet, shared_exec).await
-        }),
+        Command::Mining(MiningCmd::FollowPaidRegistration { registration_packet, request, output_packet, shared_exec }) => {
+            Box::pin(async move {
+                let auth = misaka_cli::paid_hex64::MinerAuthorization::load(&request)
+                    .map_err(|e| CliError::new(exit::GENERIC, e.to_string()))?;
+                paid_submission::follow_registration(ctx, &registration_packet, auth, &output_packet, shared_exec).await
+            })
+        }
         #[cfg(unix)]
         Command::Mining(MiningCmd::SubmitPaidHex64 { packet, follow_original }) => Box::pin(async move {
-            if follow_original { return paid_submission::follow_original(ctx, &packet).await; }
+            if follow_original {
+                return paid_submission::follow_original(ctx, &packet).await;
+            }
             paid_submission::submit(ctx, &packet).await
         }),
         Command::Mining(MiningCmd::Setup(args)) => Box::pin(async move {
@@ -5369,17 +5834,20 @@ async fn run_cli() -> std::process::ExitCode {
             Box::pin(async move { palw_status::model_tier(ctx, class.as_deref(), json).await })
         }
         Command::Palw(PalwCmd::Arming { json }) => Box::pin(async move { palw_status::arming(ctx, json).await }),
-        Command::Palw(PalwCmd::NaturalTarget { pinned_block, snapshot, json }) =>
-            Box::pin(async move { natural_target::status(ctx, pinned_block, snapshot, json).await }),
-        Command::Palw(PalwCmd::QuoteJobEconomics { pinned_block, job, maximum_ccu, json }) =>
-            Box::pin(async move { natural_target::quote(ctx, pinned_block, &job, maximum_ccu, json).await }),
-        Command::Palw(PalwCmd::PrepareReviewJob { pinned_block, offer, out, json }) =>
-            Box::pin(async move { minimal_review_job::prepare(ctx, pinned_block, &offer, &out, json).await }),
-        Command::Palw(PalwCmd::MinimalOperator(args)) => Box::pin(minimal_services::register_operator(ctx,args)),
-        Command::Palw(PalwCmd::ResidentAuthority(args)) => Box::pin(minimal_services::resident_authority(ctx,args)),
-        Command::Palw(PalwCmd::SignReviewJob(args)) => Box::pin(minimal_services::sign_job(ctx,args)),
-        Command::Palw(PalwCmd::ReviewFee(args)) => Box::pin(minimal_services::quote(ctx,args)),
-        Command::Palw(PalwCmd::PendingReviewFees(args)) => Box::pin(minimal_services::pending(ctx,args)),
+        Command::Palw(PalwCmd::NaturalTarget { pinned_block, snapshot, json }) => {
+            Box::pin(async move { natural_target::status(ctx, pinned_block, snapshot, json).await })
+        }
+        Command::Palw(PalwCmd::QuoteJobEconomics { pinned_block, job, maximum_ccu, json }) => {
+            Box::pin(async move { natural_target::quote(ctx, pinned_block, &job, maximum_ccu, json).await })
+        }
+        Command::Palw(PalwCmd::PrepareReviewJob { pinned_block, offer, out, json }) => {
+            Box::pin(async move { minimal_review_job::prepare(ctx, pinned_block, &offer, &out, json).await })
+        }
+        Command::Palw(PalwCmd::MinimalOperator(args)) => Box::pin(minimal_services::register_operator(ctx, args)),
+        Command::Palw(PalwCmd::ResidentAuthority(args)) => Box::pin(minimal_services::resident_authority(ctx, args)),
+        Command::Palw(PalwCmd::SignReviewJob(args)) => Box::pin(minimal_services::sign_job(ctx, args)),
+        Command::Palw(PalwCmd::ReviewFee(args)) => Box::pin(minimal_services::quote(ctx, args)),
+        Command::Palw(PalwCmd::PendingReviewFees(args)) => Box::pin(minimal_services::pending(ctx, args)),
         Command::Palw(PalwCmd::Budget { bond, claim, model, assignment, json }) => Box::pin(async move {
             let target = palw_status::budget_target(bond, claim, model, assignment)?;
             palw_status::budget(ctx, target, json).await
@@ -5431,19 +5899,42 @@ async fn run_cli() -> std::process::ExitCode {
         }
         Command::Palw(PalwCmd::MaterialSession(cmd)) => Box::pin(async move { palw_material_session::run(cmd) }),
         #[cfg(unix)]
-        Command::Palw(PalwCmd::Gc2Panel(cmd)) => Box::pin(async move { paid_submission::gc2_panel::run(ctx,cmd).await }),
+        Command::Palw(PalwCmd::Gc2Panel(cmd)) => Box::pin(async move { paid_submission::gc2_panel::run(ctx, cmd).await }),
         #[cfg(unix)]
-        Command::Palw(PalwCmd::Gc2Deal(cmd)) => Box::pin(async move { paid_submission::gc2_deal::run(ctx,cmd).await }),
+        Command::Palw(PalwCmd::Gc2Deal(cmd)) => Box::pin(async move { paid_submission::gc2_deal::run(ctx, cmd).await }),
         #[cfg(unix)]
-        Command::Palw(PalwCmd::Gc2Plan(cmd)) => Box::pin(async move { paid_submission::gc2_plan::run(ctx,cmd).await }),
+        Command::Palw(PalwCmd::Gc2Plan(cmd)) => Box::pin(async move { paid_submission::gc2_plan::run(ctx, cmd).await }),
         Command::Palw(PalwCmd::FpSubmit { tx, yes, material_out, capture, dsl_payload }) => Box::pin(async move {
             palw_fp::submit(ctx, &tx, yes, material_out.as_deref(), capture.as_deref(), dsl_payload.as_deref()).await
         }),
-        Command::Palw(PalwCmd::SubmitObject { key, object, yes, allow_duplicate, maximum_total_fee_sompi, fee_outpoint, expected_carrier_txid, reviewed_tip, reviewed_tip_file, signing_journal }) => Box::pin(async move {
+        Command::Palw(PalwCmd::SubmitObject {
+            key,
+            object,
+            yes,
+            allow_duplicate,
+            maximum_total_fee_sompi,
+            fee_outpoint,
+            expected_carrier_txid,
+            reviewed_tip,
+            reviewed_tip_file,
+            signing_journal,
+        }) => Box::pin(async move {
             let point = fee_outpoint.as_deref().map(bond::parse_outpoint).transpose()?;
-            palw_fp::submit_objects_with_funding_and_journal(ctx, &key.source(), &object, yes, allow_duplicate, maximum_total_fee_sompi, point, expected_carrier_txid, reviewed_tip, reviewed_tip_file.as_deref(), signing_journal.as_deref())
-                .await
-                .map(|_| ())
+            palw_fp::submit_objects_with_funding_and_journal(
+                ctx,
+                &key.source(),
+                &object,
+                yes,
+                allow_duplicate,
+                maximum_total_fee_sompi,
+                point,
+                expected_carrier_txid,
+                reviewed_tip,
+                reviewed_tip_file.as_deref(),
+                signing_journal.as_deref(),
+            )
+            .await
+            .map(|_| ())
         }),
         Command::Palw(PalwCmd::BatchRespond { key, bond, claim, ordinal, target, step, offset, body, submit, maximum_fee_sompi }) => {
             Box::pin(async move {
@@ -5686,18 +6177,31 @@ async fn run_cli() -> std::process::ExitCode {
         Command::Palw(PalwCmd::AuctionStatus { model, order, round, commitment_block }) => {
             Box::pin(palw_position::auction_status(ctx, model, order, round, commitment_block))
         }
-        Command::Palw(PalwCmd::PositionLimit {key,model,side,period,replace,lots,tick,max_fee_sompi,expires_ms,nonce,deadline,yes})=>{
+        Command::Palw(PalwCmd::PositionLimit {
+            key,
+            model,
+            side,
+            period,
+            replace,
+            lots,
+            tick,
+            max_fee_sompi,
+            expires_ms,
+            nonce,
+            deadline,
+            yes,
+        }) => {
             use kaspa_consensus_core::palw_state_v2::moe3_order::Side;
-            let buy=side=="buy";
-            let side=match replace {
-                Some(target)=>Side::Replace{target,buy,period,tick,lots,max_fee:max_fee_sompi,expires_ms,nonce},
-                None=>Side::Limit{buy,period,tick,lots,max_fee:max_fee_sompi,expires_ms,nonce},
+            let buy = side == "buy";
+            let side = match replace {
+                Some(target) => Side::Replace { target, buy, period, tick, lots, max_fee: max_fee_sompi, expires_ms, nonce },
+                None => Side::Limit { buy, period, tick, lots, max_fee: max_fee_sompi, expires_ms, nonce },
             };
-            Box::pin(async move {palw_position::trade(ctx,&key.source(),&model,None,side,deadline,yes).await})
+            Box::pin(async move { palw_position::trade(ctx, &key.source(), &model, None, side, deadline, yes).await })
         }
-        Command::Palw(PalwCmd::PositionCancel {key,model,period,target,nonce,deadline,yes})=>{
-            let side=kaspa_consensus_core::palw_state_v2::moe3_order::Side::Cancel{period,target,nonce};
-            Box::pin(async move {palw_position::trade(ctx,&key.source(),&model,None,side,deadline,yes).await})
+        Command::Palw(PalwCmd::PositionCancel { key, model, period, target, nonce, deadline, yes }) => {
+            let side = kaspa_consensus_core::palw_state_v2::moe3_order::Side::Cancel { period, target, nonce };
+            Box::pin(async move { palw_position::trade(ctx, &key.source(), &model, None, side, deadline, yes).await })
         }
         Command::Palw(PalwCmd::PositionBuy { key, model, gross_sompi, min_atoms, deadline, bond, yes }) => {
             let side = kaspa_consensus_core::palw_state_v2::moe3_order::Side::Buy { gross: gross_sompi, min_atoms, sink_index: 0 };
@@ -5841,14 +6345,19 @@ async fn run_cli() -> std::process::ExitCode {
         Command::Wallet(WalletCmd::Utxo(UtxoCmd::Consolidate { max_inputs, max_txs_per_run, sleep_ms, yes, key })) => {
             Box::pin(async move { wallet::consolidate(ctx, &key.source(), max_inputs, !yes, yes, max_txs_per_run, sleep_ms).await })
         }
-        Command::Wallet(WalletCmd::QuoteSend { from, to, amount, outpoint, maximum_fee_sompi, coinbase_only, out }) => Box::pin(async move {
-            let payment = wallet::SendPayment::parse(&amount, outpoint.as_deref())?;
-            wallet::quote_send(ctx, &from, &to, payment, maximum_fee_sompi, coinbase_only, &out).await
-        }),
-        Command::Wallet(WalletCmd::Send { to, amount, outpoint, yes, coinbase_only, quote, signing_journal, key }) => Box::pin(async move {
-            let payment = wallet::SendPayment::parse(&amount, outpoint.as_deref())?;
-            wallet::send(ctx, &key.source(), &to, payment, !yes, yes, coinbase_only, quote.as_deref(), signing_journal.as_deref()).await
-        }),
+        Command::Wallet(WalletCmd::QuoteSend { from, to, amount, outpoint, maximum_fee_sompi, coinbase_only, out }) => {
+            Box::pin(async move {
+                let payment = wallet::SendPayment::parse(&amount, outpoint.as_deref())?;
+                wallet::quote_send(ctx, &from, &to, payment, maximum_fee_sompi, coinbase_only, &out).await
+            })
+        }
+        Command::Wallet(WalletCmd::Send { to, amount, outpoint, yes, coinbase_only, quote, signing_journal, key }) => {
+            Box::pin(async move {
+                let payment = wallet::SendPayment::parse(&amount, outpoint.as_deref())?;
+                wallet::send(ctx, &key.source(), &to, payment, !yes, yes, coinbase_only, quote.as_deref(), signing_journal.as_deref())
+                    .await
+            })
+        }
         Command::Key(KeyCmd::Gen { out }) => Box::pin(async move { key_gen(ctx, &out) }),
         Command::Key(KeyCmd::Address { key }) => Box::pin(async move { key_address(ctx, &key.source()) }),
         Command::Key(KeyCmd::Pubkey { key }) => Box::pin(async move { key_pubkey(ctx, &key.source()) }),
@@ -5862,18 +6371,39 @@ async fn run_cli() -> std::process::ExitCode {
             }
         }),
         #[cfg(unix)]
-        Command::Bond(BondCmd::FundCapitalAssignment { reviewed, terms, descriptor, object, funding, output_packet }) => Box::pin(async move {
-            paid_submission::capital::prepare(ctx, reviewed, &terms, descriptor, &object, &funding, &output_packet).await
-        }),
-        Command::Bond(BondCmd::CapitalPreflight { request }) => Box::pin(async move {
-            bond::preview_capital(ctx, &request).await
-        }),
-        Command::Bond(BondCmd::AssignCapital { key, bond, class_id, amount_sompi, continuity, out,
-            #[cfg(unix)] pinned_block, #[cfg(unix)] pinned_block_file }) => Box::pin(async move {
+        Command::Bond(BondCmd::FundCapitalAssignment { reviewed, terms, descriptor, object, funding, output_packet }) => {
+            Box::pin(async move {
+                paid_submission::capital::prepare(ctx, reviewed, &terms, descriptor, &object, &funding, &output_packet).await
+            })
+        }
+        Command::Bond(BondCmd::CapitalPreflight { request }) => Box::pin(async move { bond::preview_capital(ctx, &request).await }),
+        Command::Bond(BondCmd::AssignCapital {
+            key,
+            bond,
+            class_id,
+            amount_sompi,
+            continuity,
+            out,
             #[cfg(unix)]
-            let review = (pinned_block.is_some() || pinned_block_file.is_some()).then_some(
-                paid_submission::ReviewedBlock { pinned_block, pinned_block_file });
-            bond::assign_capital(ctx, &key.source(), &bond, &class_id, amount_sompi, continuity.as_deref(), &out, #[cfg(unix)] review).await
+            pinned_block,
+            #[cfg(unix)]
+            pinned_block_file,
+        }) => Box::pin(async move {
+            #[cfg(unix)]
+            let review = (pinned_block.is_some() || pinned_block_file.is_some())
+                .then_some(paid_submission::ReviewedBlock { pinned_block, pinned_block_file });
+            bond::assign_capital(
+                ctx,
+                &key.source(),
+                &bond,
+                &class_id,
+                amount_sompi,
+                continuity.as_deref(),
+                &out,
+                #[cfg(unix)]
+                review,
+            )
+            .await
         }),
         Command::Bond(BondCmd::Capability { key, bond, class_id, declare, dry_run, yes }) => Box::pin(async move {
             bond::capability(ctx, &key.source(), bond.as_deref(), class_id.as_deref(), &declare, dry_run, yes).await
@@ -6072,7 +6602,9 @@ async fn run_cli() -> std::process::ExitCode {
             // mode emit a machine-readable error object too.
             if ctx.output == OutputFormat::Json {
                 let mut obj = serde_json::json!({ "ok": false, "error": e.msg, "exitCode": e.code });
-                if let Some(diagnostic) = e.diagnostic { obj["diagnostic"] = serde_json::json!(diagnostic); }
+                if let Some(diagnostic) = e.diagnostic {
+                    obj["diagnostic"] = serde_json::json!(diagnostic);
+                }
                 eprintln!("{obj}");
             } else {
                 eprintln!("error: {}", e.msg);
@@ -6136,80 +6668,153 @@ mod cli_surface_tests {
     #[cfg(unix)]
     #[test]
     fn default_successor_proposal_requires_reviewed_terms_and_has_no_schedule_input() {
-        std::thread::Builder::new().stack_size(16 * 1024 * 1024).spawn(|| {
-            let id = "01".repeat(64);
-            let mut proof = vec!["misaka", "mining", "prove-tb1-keys", "--pinned-block", &id,
-                "--assignment", &id, "--seat", "0", "--custody", "/tmp/custody",
-                "--output-proofs", "/tmp/proofs", "--successor-proposal", "/tmp/proposal.borsh"];
-            assert!(Cli::try_parse_from(&proof).is_err());
-            proof.extend(["--split-terms", &id]);
-            assert!(Cli::try_parse_from(&proof).is_err());
-            proof.extend(["--funding", "/tmp/funding"]);
-            assert!(Cli::try_parse_from(&proof).is_ok());
-            let mut bind = vec!["misaka", "mining", "bind-tb1-keys", "--pinned-block", &id,
-                "--assignment", &id, "--seat", "0", "--owner-seed", "/tmp/owner",
-                "--proofs-file", "/tmp/proofs", "--owner-journal", "/tmp/journal",
-                "--funding", "/tmp/funding", "--output-packet", "/tmp/packet",
-                "--successor-proposal", "/tmp/proposal.borsh"];
-            assert!(Cli::try_parse_from(&bind).is_err());
-            bind.extend(["--split-terms", &id]);
-            assert!(Cli::try_parse_from(&bind).is_ok());
-            let mut deferred = bind.clone();
-            deferred[3] = "--pinned-block-file";
-            deferred[4] = "/tmp/reviewed-block.fifo";
-            assert!(Cli::try_parse_from(&deferred).is_ok());
-            deferred.extend(["--pinned-block", &id]);
-            assert!(Cli::try_parse_from(&deferred).is_err());
-            bind.drain(3..5);
-            assert!(Cli::try_parse_from(&bind).is_err());
-            let review = ["misaka", "mining", "review-tb1-key-terms", "--pinned-block", &id,
-                "--assignment", &id, "--output-successor-proposal", "/tmp/proposal.borsh"];
-            assert!(Cli::try_parse_from(review).is_ok());
-            let mut conflicting = review.to_vec();
-            conflicting.push("--event-service");
-            assert!(Cli::try_parse_from(conflicting).is_err());
-            let manual = ["misaka", "mining", "review-tb1-key-terms", "--pinned-block", &id,
-                "--assignment", &id, "--successor-schedule", "/tmp/opening.borsh"];
-            assert!(Cli::try_parse_from(manual).is_err());
-        }).unwrap().join().unwrap();
+        std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn(|| {
+                let id = "01".repeat(64);
+                let mut proof = vec![
+                    "misaka",
+                    "mining",
+                    "prove-tb1-keys",
+                    "--pinned-block",
+                    &id,
+                    "--assignment",
+                    &id,
+                    "--seat",
+                    "0",
+                    "--custody",
+                    "/tmp/custody",
+                    "--output-proofs",
+                    "/tmp/proofs",
+                    "--successor-proposal",
+                    "/tmp/proposal.borsh",
+                ];
+                assert!(Cli::try_parse_from(&proof).is_err());
+                proof.extend(["--split-terms", &id]);
+                assert!(Cli::try_parse_from(&proof).is_err());
+                proof.extend(["--funding", "/tmp/funding"]);
+                assert!(Cli::try_parse_from(&proof).is_ok());
+                let mut bind = vec![
+                    "misaka",
+                    "mining",
+                    "bind-tb1-keys",
+                    "--pinned-block",
+                    &id,
+                    "--assignment",
+                    &id,
+                    "--seat",
+                    "0",
+                    "--owner-seed",
+                    "/tmp/owner",
+                    "--proofs-file",
+                    "/tmp/proofs",
+                    "--owner-journal",
+                    "/tmp/journal",
+                    "--funding",
+                    "/tmp/funding",
+                    "--output-packet",
+                    "/tmp/packet",
+                    "--successor-proposal",
+                    "/tmp/proposal.borsh",
+                ];
+                assert!(Cli::try_parse_from(&bind).is_err());
+                bind.extend(["--split-terms", &id]);
+                assert!(Cli::try_parse_from(&bind).is_ok());
+                let mut deferred = bind.clone();
+                deferred[3] = "--pinned-block-file";
+                deferred[4] = "/tmp/reviewed-block.fifo";
+                assert!(Cli::try_parse_from(&deferred).is_ok());
+                deferred.extend(["--pinned-block", &id]);
+                assert!(Cli::try_parse_from(&deferred).is_err());
+                bind.drain(3..5);
+                assert!(Cli::try_parse_from(&bind).is_err());
+                let review = [
+                    "misaka",
+                    "mining",
+                    "review-tb1-key-terms",
+                    "--pinned-block",
+                    &id,
+                    "--assignment",
+                    &id,
+                    "--output-successor-proposal",
+                    "/tmp/proposal.borsh",
+                ];
+                assert!(Cli::try_parse_from(review).is_ok());
+                let mut conflicting = review.to_vec();
+                conflicting.push("--event-service");
+                assert!(Cli::try_parse_from(conflicting).is_err());
+                let manual = [
+                    "misaka",
+                    "mining",
+                    "review-tb1-key-terms",
+                    "--pinned-block",
+                    &id,
+                    "--assignment",
+                    &id,
+                    "--successor-schedule",
+                    "/tmp/opening.borsh",
+                ];
+                assert!(Cli::try_parse_from(manual).is_err());
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     #[cfg(unix)]
     #[test]
     fn mad2_and_capital_accept_exactly_one_reviewed_block_source() {
-        std::thread::Builder::new().stack_size(16 * 1024 * 1024).spawn(|| {
-            let app = Cli::command();
-            for (group, command) in [
-                ("mining","sign-model-container-binding"),("mining","quote-canonical-model-work"),
-                #[cfg(feature = "paid-devnet")]
-                ("mining","prepare-devnet-genesis-binding"),
-                ("mining","review-paid-model"),("mining","prepare-mad2-model-proposal"),("mining","prepare-mad2-model-quorum"),("mining","sign-mad2-model-vote"),
-                ("mining","review-mad2-model-stop"),("mining","sign-mad2-model-stop"),("mining","prepare-mad2-model-stop"),
-                ("mining","review-mad2-service-bonds"),("mining","sign-mad2-service-bond"),("mining","fund-mad2-service-bonds"),
-                ("mining","review-mad2-enrollment"),("mining","fund-mad2-enrollment"),
-                ("bond","fund-capital-assignment"),("bond","assign-capital"),
-            ] {
-                let cmd=app.find_subcommand(group).unwrap().find_subcommand(command).unwrap();
-                for name in ["pinned-block","pinned-block-file"] {
-                    assert!(cmd.get_arguments().any(|arg|arg.get_long()==Some(name)),"{command} {name}");
+        std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn(|| {
+                let app = Cli::command();
+                for (group, command) in [
+                    ("mining", "sign-model-container-binding"),
+                    ("mining", "quote-canonical-model-work"),
+                    #[cfg(feature = "paid-devnet")]
+                    ("mining", "prepare-devnet-genesis-binding"),
+                    ("mining", "review-paid-model"),
+                    ("mining", "prepare-mad2-model-proposal"),
+                    ("mining", "prepare-mad2-model-quorum"),
+                    ("mining", "sign-mad2-model-vote"),
+                    ("mining", "review-mad2-model-stop"),
+                    ("mining", "sign-mad2-model-stop"),
+                    ("mining", "prepare-mad2-model-stop"),
+                    ("mining", "review-mad2-service-bonds"),
+                    ("mining", "sign-mad2-service-bond"),
+                    ("mining", "fund-mad2-service-bonds"),
+                    ("mining", "review-mad2-enrollment"),
+                    ("mining", "fund-mad2-enrollment"),
+                    ("bond", "fund-capital-assignment"),
+                    ("bond", "assign-capital"),
+                ] {
+                    let cmd = app.find_subcommand(group).unwrap().find_subcommand(command).unwrap();
+                    for name in ["pinned-block", "pinned-block-file"] {
+                        assert!(cmd.get_arguments().any(|arg| arg.get_long() == Some(name)), "{command} {name}");
+                    }
                 }
-            }
-            let id = "01".repeat(64);
-            let other = "02".repeat(64);
-            let review = ["misaka", "mining", "review-paid-model", "--pinned-block", &id];
-            assert!(Cli::try_parse_from(review).is_err());
-            let args = [review.as_slice(), &["--class", &id, "--class", &other]].concat();
-            let parsed = Cli::try_parse_from(args).unwrap();
-            let Command::Mining(MiningCmd::ReviewPaidModel { class, disclosure, .. }) = parsed.command else { panic!() };
-            assert_eq!(class, vec![id.parse::<kaspa_consensus_core::Hash64>().unwrap(), other.parse::<kaspa_consensus_core::Hash64>().unwrap()]);
-            assert!(disclosure.is_none());
-            let base = ["misaka","mining","review-mad2-service-bonds","--manifest","seats.json"];
-            assert!(Cli::try_parse_from(base).is_err());
-            let file=[base.as_slice(), &["--pinned-block-file", "pin.fifo"]].concat();
-            assert!(Cli::try_parse_from(&file).is_ok());
-            assert!(Cli::try_parse_from([base.as_slice(), &["--pinned-block", &id]].concat()).is_ok());
-            assert!(Cli::try_parse_from([file.as_slice(), &["--pinned-block", &id]].concat()).is_err());
-        }).unwrap().join().unwrap();
+                let id = "01".repeat(64);
+                let other = "02".repeat(64);
+                let review = ["misaka", "mining", "review-paid-model", "--pinned-block", &id];
+                assert!(Cli::try_parse_from(review).is_err());
+                let args = [review.as_slice(), &["--class", &id, "--class", &other]].concat();
+                let parsed = Cli::try_parse_from(args).unwrap();
+                let Command::Mining(MiningCmd::ReviewPaidModel { class, disclosure, .. }) = parsed.command else { panic!() };
+                assert_eq!(
+                    class,
+                    vec![id.parse::<kaspa_consensus_core::Hash64>().unwrap(), other.parse::<kaspa_consensus_core::Hash64>().unwrap()]
+                );
+                assert!(disclosure.is_none());
+                let base = ["misaka", "mining", "review-mad2-service-bonds", "--manifest", "seats.json"];
+                assert!(Cli::try_parse_from(base).is_err());
+                let file = [base.as_slice(), &["--pinned-block-file", "pin.fifo"]].concat();
+                assert!(Cli::try_parse_from(&file).is_ok());
+                assert!(Cli::try_parse_from([base.as_slice(), &["--pinned-block", &id]].concat()).is_ok());
+                assert!(Cli::try_parse_from([file.as_slice(), &["--pinned-block", &id]].concat()).is_err());
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     fn import_cmd() -> clap::Command {
@@ -6313,8 +6918,9 @@ mod cli_surface_tests {
         let profile = ["--paid-devnet-profile", "manifest", "digest", "economics"];
         let role = ["--common-role-release-v2", "role.json", "digest"];
         let parse = |extra: &[&str]| {
-            Cli::try_parse_from(["misaka"].into_iter().chain(profile).chain(role)
-                .chain(extra.iter().copied()).chain(["palw", "vesting"]))
+            Cli::try_parse_from(
+                ["misaka"].into_iter().chain(profile).chain(role).chain(extra.iter().copied()).chain(["palw", "vesting"]),
+            )
         };
         let parsed = parse(&[]).expect("one pinned profile and release");
         assert_eq!(parsed.common_role_release_v2, ["role.json", "digest"]);

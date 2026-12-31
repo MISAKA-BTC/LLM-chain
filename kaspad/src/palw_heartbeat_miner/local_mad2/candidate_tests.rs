@@ -8,7 +8,9 @@ use kaspa_consensus_core::{
     palw_qf1::{CONTEXT, ROLES, ReadoutBinding, ReadoutMetadata, VOCAB, WIDTH},
     palw_state_v2::{PalwBondKeyV2, PalwConsensusObjectV2, PalwPwuRuleV2},
     palw_tir_attempt_v1::{palw_tir_attempt_canonical_v1, palw_tir_canonical_context_v1},
-    palw_tir_class_v1::{PALW_TIR_CLASS_VERSION_V1, PALW_TIR_LAYOUT_VERSION_V1, PalwTirAdmissionCarriageV1, PalwTirClassV1, PalwTirLayoutV1},
+    palw_tir_class_v1::{
+        PALW_TIR_CLASS_VERSION_V1, PALW_TIR_LAYOUT_VERSION_V1, PalwTirAdmissionCarriageV1, PalwTirClassV1, PalwTirLayoutV1,
+    },
     palw_tir_step_v1::PalwTirStepSpaceV1,
     tx::{TransactionInput, TransactionOutpoint},
 };
@@ -54,7 +56,15 @@ fn candidate_class() -> (PalwTirClassV1, u16) {
         commit_tiles: program.blocks.iter().flat_map(|b| &b.nodes).filter(|n| n.commit).map(|_| 64).collect(),
         state_tiles: vec![4],
     };
-    (PalwTirClassV1 { version: PALW_TIR_CLASS_VERSION_V1, program: program.encode(), layout, tokenizer_id: Hash64::from_u64_word(1) }, norm)
+    (
+        PalwTirClassV1 {
+            version: PALW_TIR_CLASS_VERSION_V1,
+            program: program.encode(),
+            layout,
+            tokenizer_id: Hash64::from_u64_word(1),
+        },
+        norm,
+    )
 }
 
 #[test]
@@ -71,23 +81,47 @@ fn paired_tir_packet_binds_registration_and_excludes_mixed_disclosures() {
     assert!(kaspa_consensus_core::palw_qf1::decoder_spec::DecoderSpec::check_final_carry(&space).unwrap_err().contains("I32"));
     let canonical = palw_tir_canonical_context_v1(&class, model, palw_tir_attempt_canonical_v1(&class).unwrap()).unwrap();
     let mut object = PalwConsensusObjectV2::ClassRegisteredTirV1 {
-        class_id: model, artifact_root: h(2), slash_value_per_pwu: 1, pwu_rule: PalwPwuRuleV2::DerivedV1 { pwu_per_inference: 1 },
-        initial_target: 1, share_permille: 0, activation_daa: daa + 60,
+        class_id: model,
+        artifact_root: h(2),
+        slash_value_per_pwu: 1,
+        pwu_rule: PalwPwuRuleV2::DerivedV1 { pwu_per_inference: 1 },
+        initial_target: 1,
+        share_permille: 0,
+        activation_daa: daa + 60,
         admission: Box::new(PalwTirAdmissionCarriageV1 {
-            class, canonical, registrant_bond: PalwBondKeyV2(TransactionOutpoint::new(h(5), 0)), signature: vec![1; MLDSA87_SIGNATURE_LEN],
+            class,
+            canonical,
+            registrant_bond: PalwBondKeyV2(TransactionOutpoint::new(h(5), 0)),
+            signature: vec![1; MLDSA87_SIGNATURE_LEN],
         }),
     };
     let proposal = AdmissionProposal {
-        proposal_id: h(6), model, artifact_root: h(2), registration_ref: registration::registration_ref(&object).unwrap(),
-        descriptor: binding.instance_descriptor(readout.manifest, model, &readout.scales), readout,
-        kernel_contract: registration::active_kernel(&params, daa).unwrap(), measurement_ref: None,
-        policy: h(7), policy_version: 1, generation: 1, deadline_exclusive: daa + 50,
+        proposal_id: h(6),
+        model,
+        artifact_root: h(2),
+        registration_ref: registration::registration_ref(&object).unwrap(),
+        descriptor: binding.instance_descriptor(readout.manifest, model, &readout.scales),
+        readout,
+        kernel_contract: registration::active_kernel(&params, daa).unwrap(),
+        measurement_ref: None,
+        policy: h(7),
+        policy_version: 1,
+        generation: 1,
+        deadline_exclusive: daa + 50,
     };
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("candidate.json");
-    let carrier = |index, payload| Transaction::new(TX_VERSION,
-        vec![TransactionInput::new(TransactionOutpoint::new(h(8), index), vec![1], 0, 1)],
-        vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, payload);
+    let carrier = |index, payload| {
+        Transaction::new(
+            TX_VERSION,
+            vec![TransactionInput::new(TransactionOutpoint::new(h(8), index), vec![1], 0, 1)],
+            vec![],
+            0,
+            SUBNETWORK_ID_PALW_LIFECYCLE,
+            0,
+            payload,
+        )
+    };
     let packet = |p: AdmissionProposal, disclosure: Transaction| {
         let first = carrier(0, p.evidence_payload().unwrap());
         serde_json::json!({

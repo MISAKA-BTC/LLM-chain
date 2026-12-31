@@ -195,7 +195,10 @@ impl MultiConsensusManagementStore {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
                 Err(e) => return Err(StoreError::LocalResourceUnavailable(e.to_string())),
                 Ok(_) => {
-                    return Err(StoreError::DataInconsistency(format!("unregistered generation already exists at {}", path.display())));
+                    return Err(StoreError::DataInconsistency(format!(
+                        "unregistered generation already exists at {}",
+                        path.display()
+                    )));
                 }
             }
         }
@@ -484,9 +487,15 @@ impl Factory {
 
     fn attach_exec_carrier_reader(&self, consensus: &Arc<Consensus>) -> ConsensusCreationResult<()> {
         if self.config.params.palw_winner_schedule_policy().is_some() {
-            let native = super::exec_carrier::NativeHistory(Arc::downgrade(consensus),None);
-            consensus.install_exec_carrier_source(Arc::new(kaspa_consensus_core::palw_state_v2::exec_carrier::ChainCarrierReader(native)))
-                .map_err(|why| kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>("native EXEC carrier reader", why))?;
+            let native = super::exec_carrier::NativeHistory(Arc::downgrade(consensus), None);
+            consensus
+                .install_exec_carrier_source(Arc::new(kaspa_consensus_core::palw_state_v2::exec_carrier::ChainCarrierReader(native)))
+                .map_err(|why| {
+                    kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>(
+                        "native EXEC carrier reader",
+                        why,
+                    )
+                })?;
         }
         Ok(())
     }
@@ -787,7 +796,8 @@ impl ConsensusFactory for Factory {
             self.tx_script_cache_counters.clone(),
             entry.creation_timestamp,
             self.mining_rules.clone(),
-        ).and_then(|consensus| {
+        )
+        .and_then(|consensus| {
             let consensus = Arc::new(consensus);
             self.attach_exec_carrier_reader(&consensus)?;
             Ok(consensus)

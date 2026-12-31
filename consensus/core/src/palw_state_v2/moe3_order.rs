@@ -1,9 +1,12 @@
 //! Ordinary MOE3 orders from the accepted transaction stream. The native
 //! payer's ALL signature binds its inputs, order, cash sink and refund owner.
-pub mod provisional;
 pub mod batch;
+pub mod provisional;
 use super::*;
-use super::{moe3_award::{position, row}, qf1_terminal_court::{TABLE, key}};
+use super::{
+    moe3_award::{position, row},
+    qf1_terminal_court::{TABLE, key},
+};
 use crate::palw_model_market_v1::moe3::trade::{Creator, Trade};
 use crate::tx::{ScriptPublicKey, VerifiableTransaction};
 
@@ -43,16 +46,57 @@ const CLAIM_TAG: &[u8; 8] = b"MOE3CL01";
 pub const TAG: &[u8; 8] = b"MOE3AM01";
 #[derive(Clone, Copy, Debug, Eq, PartialEq, borsh::BorshSerialize, borsh::BorshDeserialize)]
 pub enum Side {
-    Buy { gross: u64, min_atoms: u128, sink_index: u32 },
-    Sell { atoms: u128, min_net: u64 },
+    Buy {
+        gross: u64,
+        min_atoms: u128,
+        sink_index: u32,
+    },
+    Sell {
+        atoms: u128,
+        min_net: u64,
+    },
     ClaimLegacy,
-    Transfer { recipient: Hash64, atoms: u128, nonce: u64 },
-    Approve { spender: Hash64, atoms: u128, nonce: u64 },
-    TransferFrom { owner: Hash64, recipient: Hash64, atoms: u128, nonce: u64 },
-    Limit { buy: bool, period: u64, tick:u32, lots:u64, max_fee:u64, expires_ms:u64, nonce:u64 },
-    Cancel { period:u64, target:Hash64, nonce:u64 },
+    Transfer {
+        recipient: Hash64,
+        atoms: u128,
+        nonce: u64,
+    },
+    Approve {
+        spender: Hash64,
+        atoms: u128,
+        nonce: u64,
+    },
+    TransferFrom {
+        owner: Hash64,
+        recipient: Hash64,
+        atoms: u128,
+        nonce: u64,
+    },
+    Limit {
+        buy: bool,
+        period: u64,
+        tick: u32,
+        lots: u64,
+        max_fee: u64,
+        expires_ms: u64,
+        nonce: u64,
+    },
+    Cancel {
+        period: u64,
+        target: Hash64,
+        nonce: u64,
+    },
     /// Listing only. Supersede one same-side order, with fresh buy funding.
-    Replace { target:Hash64, buy:bool, period:u64, tick:u32, lots:u64, max_fee:u64, expires_ms:u64, nonce:u64 },
+    Replace {
+        target: Hash64,
+        buy: bool,
+        period: u64,
+        tick: u32,
+        lots: u64,
+        max_fee: u64,
+        expires_ms: u64,
+        nonce: u64,
+    },
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq, borsh::BorshSerialize, borsh::BorshDeserialize)]
 pub struct Order {
@@ -97,15 +141,15 @@ pub(crate) fn check_refund_snapshot(
 ) -> std::io::Result<()> {
     use std::io::{Error, ErrorKind};
     let invalid = |why| Error::new(ErrorKind::InvalidData, why);
-    let count = route.aux.get(&(TABLE, DEFERRED_COUNT.to_vec()))
-        .map(|raw| borsh::from_slice::<u32>(raw)).transpose()?;
+    let count = route.aux.get(&(TABLE, DEFERRED_COUNT.to_vec())).map(|raw| borsh::from_slice::<u32>(raw)).transpose()?;
     if count.is_some_and(|n| n == 0 || n as usize > PALW_V2_MAX_PENDING_PAYOUTS) {
         return Err(invalid("invalid MOE3 funded refund count"));
     }
     let expected = count.unwrap_or(0) as usize;
     let mut seen = std::collections::BTreeSet::new();
-    for ((_, key), value) in route.aux.range((TABLE, DEFERRED.to_vec())..)
-        .take_while(|((table, key), _)| *table == TABLE && key.starts_with(DEFERRED)) {
+    for ((_, key), value) in
+        route.aux.range((TABLE, DEFERRED.to_vec())..).take_while(|((table, key), _)| *table == TABLE && key.starts_with(DEFERRED))
+    {
         if seen.len() >= expected || key.len() != DEFERRED.len() + REFUND_KEY_LEN {
             return Err(invalid("MOE3 funded refund exceeds its reserved journal"));
         }
@@ -116,8 +160,10 @@ pub(crate) fn check_refund_snapshot(
             return Err(invalid("empty or duplicate funded MOE3 refund"));
         }
     }
-    if seen.len() != expected { return Err(invalid("MOE3 funded refund journal is incomplete")); }
-    batch::check_snapshot(route,&seen,payouts)
+    if seen.len() != expected {
+        return Err(invalid("MOE3 funded refund journal is incomplete"));
+    }
+    batch::check_snapshot(route, &seen, payouts)
 }
 
 pub fn buy_candidate(tx: &crate::tx::Transaction, genesis: Hash64) -> bool {
@@ -135,11 +181,15 @@ pub fn funded_buy(tx: &impl VerifiableTransaction, genesis: Hash64) -> bool {
 }
 
 pub fn funded_buy_in_view(tx: &crate::tx::Transaction, genesis: Hash64, view: &impl crate::utxo::utxo_view::UtxoView) -> bool {
-    funded_buy_in_view_for_market(tx,genesis,view,false)
+    funded_buy_in_view_for_market(tx, genesis, view, false)
 }
 
-#[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum MarketMode { Pool, Batch, Listing }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MarketMode {
+    Pool,
+    Batch,
+    Listing,
+}
 impl From<Option<batch::Profile>> for MarketMode {
     fn from(active: Option<batch::Profile>) -> Self {
         match active {
@@ -150,20 +200,28 @@ impl From<Option<batch::Profile>> for MarketMode {
     }
 }
 impl From<bool> for MarketMode {
-    fn from(batch:bool) -> Self { if batch {Self::Batch} else {Self::Pool} }
+    fn from(batch: bool) -> Self {
+        if batch { Self::Batch } else { Self::Pool }
+    }
 }
 
-pub fn funded_buy_in_view_for_market(tx:&crate::tx::Transaction,genesis:Hash64,view:&impl crate::utxo::utxo_view::UtxoView,mode:impl Into<MarketMode>)->bool{
-    let mode=mode.into();
-    let batch_active=mode!=MarketMode::Pool;
+pub fn funded_buy_in_view_for_market(
+    tx: &crate::tx::Transaction,
+    genesis: Hash64,
+    view: &impl crate::utxo::utxo_view::UtxoView,
+    mode: impl Into<MarketMode>,
+) -> bool {
+    let mode = mode.into();
+    let batch_active = mode != MarketMode::Pool;
     if !buy_candidate(tx, genesis) && !(batch_active && tx.payload.starts_with(batch::TAG)) {
         return false;
     }
     let Some(entries) = tx.inputs.iter().map(|input| view.get(&input.previous_outpoint)).collect::<Option<Vec<_>>>() else {
         return false;
     };
-    Order::accepted_for_market(&crate::tx::PopulatedTransaction::new(tx, entries),genesis,true,mode)
-        .and_then(|order|order.buy_deposit()).is_some()
+    Order::accepted_for_market(&crate::tx::PopulatedTransaction::new(tx, entries), genesis, true, mode)
+        .and_then(|order| order.buy_deposit())
+        .is_some()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -174,8 +232,7 @@ impl RefundSlots {
         if state.kernel_route.is_none() {
             return Self(0);
         }
-        Self(palw_model_payout_room_v1(state).saturating_sub(deferred_count(state) as usize)
-            .saturating_sub(batch::open_count(state)))
+        Self(palw_model_payout_room_v1(state).saturating_sub(deferred_count(state) as usize).saturating_sub(batch::open_count(state)))
     }
 
     pub fn reserve(&mut self) -> Result<(), PalwStateV2Error> {
@@ -199,7 +256,9 @@ pub(crate) fn check_pq_market_drain(state: &PalwChainStateV2) -> Result<(), &'st
         return Err("parent still owes EVM MarketSettle operations");
     }
     let route = state.kernel_route.as_ref().ok_or("missing market refund state")?;
-    if batch::open_count(state)!=0 {return Err("open auction reservations remain")}
+    if batch::open_count(state) != 0 {
+        return Err("open auction reservations remain");
+    }
     check_refund_snapshot(route, Some(&state.pending_payouts)).map_err(|_| "invalid funded refund journal")?;
     if pending_refunds(state).next().is_some() {
         return Err("deferred market refunds remain");
@@ -271,11 +330,13 @@ pub(super) fn drain_refunds(builder: &mut TransitionBuilder<'_>) -> Result<(), P
 }
 
 impl Side {
-    pub fn deposit(self) -> Option<(u64,u32)> {
+    pub fn deposit(self) -> Option<(u64, u32)> {
         match self {
-            Self::Buy{gross,sink_index,..}=>Some((gross,sink_index)),
-            Self::Limit{buy:true,lots,tick,..}|Self::Replace{buy:true,lots,tick,..}=>Some((lots.checked_mul(100)?.checked_mul(u64::from(tick))?,0)),
-            _=>None
+            Self::Buy { gross, sink_index, .. } => Some((gross, sink_index)),
+            Self::Limit { buy: true, lots, tick, .. } | Self::Replace { buy: true, lots, tick, .. } => {
+                Some((lots.checked_mul(100)?.checked_mul(u64::from(tick))?, 0))
+            }
+            _ => None,
         }
     }
 }
@@ -284,7 +345,7 @@ impl AcceptedOrder {
     /// native market or its payer's funded refund.
     pub fn buy_deposit(&self) -> Option<(crate::tx::TransactionOutpoint, u64, ScriptPublicKey)> {
         let AuthenticatedAction::Trade { order, payer, txid } = self.0 else { return None };
-        let (gross,sink_index)=order.side.deposit()?;
+        let (gross, sink_index) = order.side.deposit()?;
         Some((crate::tx::TransactionOutpoint::new(txid, sink_index), gross, order.sink(payer)))
     }
 
@@ -301,7 +362,7 @@ impl Order {
         match self.side {
             Side::Buy { .. } | Side::Sell { .. } => TAG,
             Side::ClaimLegacy => CLAIM_TAG,
-            Side::Limit{..}|Side::Cancel{..}|Side::Replace{..}=>batch::TAG,
+            Side::Limit { .. } | Side::Cancel { .. } | Side::Replace { .. } => batch::TAG,
             _ => POSITION_TAG,
         }
     }
@@ -314,8 +375,12 @@ impl Order {
 
     pub fn sink(&self, payer: Hash64) -> ScriptPublicKey {
         use sha3::{Digest, Sha3_512};
-        let payload = Sha3_512::new().chain_update(b"MISAKA/private/MOE3/PQ-AMM-deposit/v1")
-            .chain_update(self.payload()).chain_update(payer.as_bytes()).finalize().into();
+        let payload = Sha3_512::new()
+            .chain_update(b"MISAKA/private/MOE3/PQ-AMM-deposit/v1")
+            .chain_update(self.payload())
+            .chain_update(payer.as_bytes())
+            .finalize()
+            .into();
         crate::mldsa87_primitives::p2pkh_mldsa87_spk(&payload)
     }
 
@@ -324,30 +389,49 @@ impl Order {
     }
 
     pub fn accepted_at(tx: &impl VerifiableTransaction, genesis: Hash64, migration_active: bool) -> Option<AcceptedOrder> {
-        Self::accepted_for_market(tx,genesis,migration_active,false)
+        Self::accepted_for_market(tx, genesis, migration_active, false)
     }
 
-    pub fn accepted_for_market(tx:&impl VerifiableTransaction,genesis:Hash64,migration_active:bool,mode:impl Into<MarketMode>)->Option<AcceptedOrder>{
-        let mode=mode.into();
-        let batch_active=mode!=MarketMode::Pool;
-        if tx.tx().subnetwork_id != crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE { return None; }
+    pub fn accepted_for_market(
+        tx: &impl VerifiableTransaction,
+        genesis: Hash64,
+        migration_active: bool,
+        mode: impl Into<MarketMode>,
+    ) -> Option<AcceptedOrder> {
+        let mode = mode.into();
+        let batch_active = mode != MarketMode::Pool;
+        if tx.tx().subnetwork_id != crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE {
+            return None;
+        }
         let payload = &tx.tx().payload;
         let claim = migration_active && payload.starts_with(CLAIM_TAG);
         let (tag, bytes) = payload.split_at_checked(TAG.len())?;
-        if tag != TAG && !(migration_active && (claim || tag == POSITION_TAG || (batch_active && tag==batch::TAG))) { return None; }
+        if tag != TAG && !(migration_active && (claim || tag == POSITION_TAG || (batch_active && tag == batch::TAG))) {
+            return None;
+        }
         let order: Self = borsh::from_slice(bytes).ok()?;
-        if tag != order.tag() || (matches!(order.side,Side::Replace{..}) && mode!=MarketMode::Listing) { return None; }
-        if order.genesis != genesis { return None; }
+        if tag != order.tag() || (matches!(order.side, Side::Replace { .. }) && mode != MarketMode::Listing) {
+            return None;
+        }
+        if order.genesis != genesis {
+            return None;
+        }
         let (payer, signer) = crate::mldsa87_primitives::authenticated_first_payer_key(tx)?;
         if claim {
-            if order.bond.is_some() { return None; }
+            if order.bond.is_some() {
+                return None;
+            }
             let owner = crate::palw_model_market_v1::palw_model_holder_of_pubkey_v1(signer);
             return Some(AcceptedOrder(AuthenticatedAction::Legacy { model: order.model, deadline: order.deadline, owner, payer }));
         }
-        if matches!(order.side,Side::Limit{buy:true,..}|Side::Replace{buy:true,..}) && order.side.deposit().is_none(){return None}
-        if let Some((gross,sink_index)) = order.side.deposit() {
+        if matches!(order.side, Side::Limit { buy: true, .. } | Side::Replace { buy: true, .. }) && order.side.deposit().is_none() {
+            return None;
+        }
+        if let Some((gross, sink_index)) = order.side.deposit() {
             let out = tx.tx().outputs.get(sink_index as usize)?;
-            if gross == 0 || out.value != gross || out.script_public_key != order.sink(payer) { return None; }
+            if gross == 0 || out.value != gross || out.script_public_key != order.sink(payer) {
+                return None;
+            }
         }
         Some(AcceptedOrder(AuthenticatedAction::Trade { order, payer, txid: tx.tx().id() }))
     }
@@ -383,36 +467,57 @@ impl PalwChainStateV2 {
     /// This also applies to small orders whose creator fee would round to zero.
     pub(super) fn moe3_registered_payees_known(&self, model: Hash64) -> bool {
         let Some(line) = self.model_line_or_founding(&model) else { return false };
-        if !line.owner.is_some_and(|key| self.bond(&key).is_some()) { return false; }
-        if line.contributor_permille_of_leg == 0 { return true; }
+        if !line.owner.is_some_and(|key| self.bond(&key).is_some()) {
+            return false;
+        }
+        if line.contributor_permille_of_leg == 0 {
+            return true;
+        }
         let Some(version) = self.model_version(&model, line.current) else { return false };
         match version.adopted_from {
             None => true,
-            Some(id) => self.model_proposals.get(&id).is_some_and(|proposal|
-                proposal.line_id == model && self.bond(&proposal.by).is_some()),
+            Some(id) => {
+                self.model_proposals.get(&id).is_some_and(|proposal| proposal.line_id == model && self.bond(&proposal.by).is_some())
+            }
         }
     }
 
     pub(crate) fn moe3_trade_payees_admitted(&self, model: Hash64, creator: Creator, daa: u64, cut: Option<u64>) -> bool {
-        creator != Creator::LegacyRegistered || !cut.is_some_and(|activation| daa >= activation) || self.moe3_registered_payees_known(model)
+        creator != Creator::LegacyRegistered
+            || !cut.is_some_and(|activation| daa >= activation)
+            || self.moe3_registered_payees_known(model)
     }
 
-    fn order_quote(&self, order: Order, payer: Hash64, daa: u64, cut: Option<u64>, burn_only: bool)
-        -> Result<Option<(Trade, u128, Vec<u8>)>, PalwStateV2Error>
-    {
+    fn order_quote(
+        &self,
+        order: Order,
+        payer: Hash64,
+        daa: u64,
+        cut: Option<u64>,
+        burn_only: bool,
+    ) -> Result<Option<(Trade, u128, Vec<u8>)>, PalwStateV2Error> {
         use crate::palw_model_market_v1::{PalwModelSellWindowV1, palw_model_sell_window_v1};
         if palw_model_sell_window_v1(daa, order.deadline) != PalwModelSellWindowV1::Live
-            || !self.model_mining_authorized_at_cut(order.model, daa, cut) { return Ok(None); }
+            || !self.model_mining_authorized_at_cut(order.model, daa, cut)
+        {
+            return Ok(None);
+        }
         let Some(market) = self.read_moe3_market(order.model)? else { return Ok(None) };
         let Some(creator) = self.moe3_trade_terms(order.model, daa, cut, burn_only) else { return Ok(None) };
-        if !self.moe3_trade_payees_admitted(order.model, creator, daa, cut) { return Ok(None); }
+        if !self.moe3_trade_payees_admitted(order.model, creator, daa, cut) {
+            return Ok(None);
+        }
         let Some(account) = self.position_source(order.model, payer, order.bond) else { return Ok(None) };
         let held: u128 = self.position_value(&account)?;
         let priced = match order.side {
-            Side::Buy { gross, min_atoms, .. } => market.buy_atoms(gross, creator).ok()
+            Side::Buy { gross, min_atoms, .. } => market
+                .buy_atoms(gross, creator)
+                .ok()
                 .filter(|quote| quote.atoms >= min_atoms)
                 .and_then(|quote| Some((quote, held.checked_add(quote.atoms)?))),
-            Side::Sell { atoms, min_net } => market.sell_atoms(atoms, creator).ok()
+            Side::Sell { atoms, min_net } => market
+                .sell_atoms(atoms, creator)
+                .ok()
                 .filter(|quote| quote.cash.net >= min_net)
                 .and_then(|quote| Some((quote, held.checked_sub(atoms)?))),
             _ => None,
@@ -421,22 +526,29 @@ impl PalwChainStateV2 {
     }
 }
 
-pub(super) fn fold(builder: &mut TransitionBuilder<'_>, point: &PalwBlockContextV2, accepted: AcceptedOrder) -> Result<(), PalwStateV2Error> {
+pub(super) fn fold(
+    builder: &mut TransitionBuilder<'_>,
+    point: &PalwBlockContextV2,
+    accepted: AcceptedOrder,
+) -> Result<(), PalwStateV2Error> {
     let (order, payer, txid) = match accepted.0 {
         AuthenticatedAction::Legacy { model, deadline, owner, payer } => {
-            use crate::palw_model_market_v1::{palw_model_sell_window_v1, PalwModelSellWindowV1};
+            use crate::palw_model_market_v1::{PalwModelSellWindowV1, palw_model_sell_window_v1};
             if palw_model_sell_window_v1(point.daa_score, deadline) == PalwModelSellWindowV1::Live
-                && super::moe3_migration::claim_legacy_position(builder, model, owner, payer)? > 0 {
+                && super::moe3_migration::claim_legacy_position(builder, model, owner, payer)? > 0
+            {
                 builder.model_moves += 1;
             }
             return Ok(());
         }
         AuthenticatedAction::Trade { order, payer, txid } => (order, payer, txid),
     };
-    if order.tag()==batch::TAG {
-        return batch::apply(builder,point,order,payer,txid);
+    if order.tag() == batch::TAG {
+        return batch::apply(builder, point, order, payer, txid);
     }
-    if order.tag() == POSITION_TAG { return fold_position(builder, point, order, payer); }
+    if order.tag() == POSITION_TAG {
+        return fold_position(builder, point, order, payer);
+    }
     let refund = |builder: &mut TransitionBuilder<'_>| {
         if let Side::Buy { gross, .. } = order.side {
             // Source-specific queue key. A retry/reorg replays the same UTXO
@@ -449,11 +561,25 @@ pub(super) fn fold(builder: &mut TransitionBuilder<'_>, point: &PalwBlockContext
         }
         Ok(())
     };
-    if builder.extras.batch_auction.is_some(){return refund(builder)}
-    let Some((trade, held, out_key)) = builder.state.order_quote(order, payer, point.daa_score, builder.extras.current_protocol_cut, builder.extras.moe3_burn_only)? else { return refund(builder) };
+    if builder.extras.batch_auction.is_some() {
+        return refund(builder);
+    }
+    let Some((trade, held, out_key)) = builder.state.order_quote(
+        order,
+        payer,
+        point.daa_score,
+        builder.extras.current_protocol_cut,
+        builder.extras.moe3_burn_only,
+    )?
+    else {
+        return refund(builder);
+    };
     let selling = matches!(order.side, Side::Sell { .. });
-    let rows = if builder.extras.moe3_burn_only { usize::from(selling) }
-        else { TransitionBuilder::model_payout_rows_would_add(selling, false) };
+    let rows = if builder.extras.moe3_burn_only {
+        usize::from(selling)
+    } else {
+        TransitionBuilder::model_payout_rows_would_add(selling, false)
+    };
     if builder.check_model_payout_room(rows).is_err() {
         return refund(builder);
     }
@@ -470,7 +596,9 @@ pub(super) fn fold(builder: &mut TransitionBuilder<'_>, point: &PalwBlockContext
         builder.write_model_fee(point, &order.model, &txid, SELL_LEG, Some(payer), trade.cash.net)?;
     }
     builder.write_kernel_row_encoded_v1(TABLE, &key(b'n', &order.model.as_bytes()), Some(&trade.after))?;
-    if held == 0 { builder.write_kernel_row(TABLE, out_key, None)?; } else {
+    if held == 0 {
+        builder.write_kernel_row(TABLE, out_key, None)?;
+    } else {
         builder.write_kernel_row_encoded_v1(TABLE, &out_key, Some(&held))?;
     }
     builder.model_moves += 1;
@@ -576,9 +704,10 @@ fn allowance_key(source: &[u8], owner: Hash64, spender: Hash64) -> Vec<u8> {
 }
 
 impl PalwChainStateV2 {
-    pub(super) fn read_moe3_market(&self, model: Hash64)
-        -> Result<Option<crate::palw_model_market_v1::moe3::MarketAmounts>, PalwStateV2Error>
-    {
+    pub(super) fn read_moe3_market(
+        &self,
+        model: Hash64,
+    ) -> Result<Option<crate::palw_model_market_v1::moe3::MarketAmounts>, PalwStateV2Error> {
         let Some(raw) = self.kernel_route.as_ref().and_then(|r| r.aux.get(&(TABLE, key(b'n', &model.as_bytes())))) else {
             return Ok(None);
         };
@@ -598,7 +727,11 @@ impl PalwChainStateV2 {
     }
 
     pub fn moe3_allowance(
-        &self, model: Hash64, owner: Hash64, bond: Option<PalwBondKeyV2>, spender: Hash64,
+        &self,
+        model: Hash64,
+        owner: Hash64,
+        bond: Option<PalwBondKeyV2>,
+        spender: Hash64,
     ) -> Result<u128, PalwStateV2Error> {
         let Some(source) = self.position_source(model, owner, bond) else { return Ok(0) };
         self.position_value(&allowance_key(&source, owner, spender))
@@ -623,18 +756,25 @@ fn write_atoms(builder: &mut TransitionBuilder<'_>, key: Vec<u8>, atoms: u128) -
 
 /// Only released atoms reach the wallet and bond position rows. Award installation
 /// requires both the original liability horizon and settled-anchor maturity.
-fn fold_position(builder: &mut TransitionBuilder<'_>, point: &PalwBlockContextV2, order: Order, signer: Hash64)
-    -> Result<(), PalwStateV2Error>
-{
+fn fold_position(
+    builder: &mut TransitionBuilder<'_>,
+    point: &PalwBlockContextV2,
+    order: Order,
+    signer: Hash64,
+) -> Result<(), PalwStateV2Error> {
     let (owner, atoms, nonce) = match order.side {
         Side::Transfer { atoms, nonce, .. } | Side::Approve { atoms, nonce, .. } => (signer, atoms, nonce),
         Side::TransferFrom { owner, atoms, nonce, .. } => (owner, atoms, nonce),
         _ => unreachable!(),
     };
-    if !matches!(crate::palw_model_market_v1::palw_model_sell_window_v1(point.daa_score, order.deadline),
-        crate::palw_model_market_v1::PalwModelSellWindowV1::Live)
-        || builder.state.read_moe3_market(order.model)?.is_none()
-        || builder.state.moe3_next_nonce(order.model, signer)? != nonce { return Ok(()) }
+    if !matches!(
+        crate::palw_model_market_v1::palw_model_sell_window_v1(point.daa_score, order.deadline),
+        crate::palw_model_market_v1::PalwModelSellWindowV1::Live
+    ) || builder.state.read_moe3_market(order.model)?.is_none()
+        || builder.state.moe3_next_nonce(order.model, signer)? != nonce
+    {
+        return Ok(());
+    }
     let Some(next) = nonce.checked_add(1) else { return Ok(()) };
     let Some(source) = builder.state.position_source(order.model, owner, order.bond) else { return Ok(()) };
     match order.side {
@@ -643,7 +783,9 @@ fn fold_position(builder: &mut TransitionBuilder<'_>, point: &PalwBlockContextV2
             let held: u128 = builder.state.position_value(&source)?;
             let Some(left) = held.checked_sub(atoms) else { return Ok(()) };
             let dest = wallet_position(order.model, recipient);
-            let credit = if dest == source { held } else {
+            let credit = if dest == source {
+                held
+            } else {
                 let balance: u128 = builder.state.position_value(&dest)?;
                 let Some(credit) = balance.checked_add(atoms) else { return Ok(()) };
                 credit
@@ -677,7 +819,11 @@ pub struct PositionView {
 
 impl PalwChainStateV2 {
     pub fn moe3_position_view(
-        &self, model: Hash64, owner: Hash64, spender: Hash64, bond: Option<PalwBondKeyV2>,
+        &self,
+        model: Hash64,
+        owner: Hash64,
+        spender: Hash64,
+        bond: Option<PalwBondKeyV2>,
     ) -> std::io::Result<PositionView> {
         use std::io::{Error, ErrorKind};
         let route = self.kernel_route.as_ref().ok_or(ErrorKind::WouldBlock)?;
@@ -687,7 +833,8 @@ impl PalwChainStateV2 {
         let corrupt = |e: PalwStateV2Error| Error::new(ErrorKind::InvalidData, e.to_string());
         Ok(PositionView {
             settlement: None,
-            market, root: self.state_root(),
+            market,
+            root: self.state_root(),
             balance: self.position_value(&source).map_err(corrupt)?,
             allowance: self.position_value(&allowance_key(&source, owner, spender)).map_err(corrupt)?,
             next_nonce: self.moe3_next_nonce(model, owner).map_err(corrupt)?,

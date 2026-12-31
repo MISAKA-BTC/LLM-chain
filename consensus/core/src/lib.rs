@@ -175,7 +175,6 @@ pub mod errors;
 /// types (block-body payload, executor-output header, EVM-domain newtypes).
 /// Types only; the revm executor lives behind the `evm` cargo feature (P2).
 pub mod evm;
-pub mod pq_accounts;
 /// ADR-0072 SA-2: the fork-id handshake — what a node has crossed, and what it will cross next.
 pub mod fork_id_v1;
 pub mod hashing;
@@ -295,7 +294,9 @@ pub mod palw_chain_weight;
 /// ADR-0103 Decision 1 — a checkpoint's chunk is tried against the cache-write rows it claims to
 /// hold, in one move. A consensus object behind `Params::palw_held_context`, `None` everywhere.
 pub mod palw_checkpoint_court_v1;
+pub mod pq_accounts;
 // Scoped historical-context storage is typechecked before production wiring.
+pub mod palw_canonical_ccu_v1;
 mod palw_claim_local_context_nodes_v2;
 pub mod palw_claim_local_v1;
 pub mod palw_class_admission_v2;
@@ -394,6 +395,9 @@ pub mod palw_exposure;
 pub mod palw_facts;
 /// ADR-0152 v3.1 N10 / §7.3 P2-8c: the node's half of `PanelFalseValidV2` (node policy, never validity).
 pub mod palw_false_valid_filing_v1;
+/// **RFC-0018 §7 — SecurityCertified** (Gate C, adopted 2026-10-15, dormant): commit-then-draw m-of-k positive attestation from the
+/// global verifier pool; the policy, rows and pure rules.
+pub mod palw_fast_final600;
 pub mod palw_flat_model_seal_v6;
 pub mod palw_flat_model_vector_da_v3;
 pub mod palw_flat_model_vector_da_v7;
@@ -414,9 +418,6 @@ pub mod palw_fp_admission_v3;
 /// RFC-0001 §2.6 stage 2: FP job version 11 — the prefix-state receipt; dormant behind `palw_fp_prefix_state`.
 pub mod palw_fp_answer_accounting_v1;
 pub mod palw_fp_beacon_v3;
-pub mod palw_mas1;
-pub mod palw_qf1;
-pub mod palw_tb1;
 pub mod palw_fp_constraint_job_v1;
 /// RFC-0001 §2.5: the decode constraint's second subset and automaton bounds; dormant behind `palw_fp_constraint_v2`.
 pub mod palw_fp_constraint_v2;
@@ -551,6 +552,7 @@ pub mod palw_legacy_public_filer_v1;
 /// checkpoint commitments. Land-stage, consensus-inert.
 pub mod palw_legs;
 pub mod palw_lifecycle_objects_v2;
+pub mod palw_mas1;
 /// ADR-0099 Decision 1 — a model is a manifest, and the Measured Model Artifact is what the
 /// network makes of it: the deterministic half any node recomputes and refuses by the field, the
 /// self-reported half carried and labelled. Consensus-inert.
@@ -560,6 +562,7 @@ pub mod palw_measured_model_v1;
 pub mod palw_memory_routing_v2;
 /// RFC-0007 Part II (consensus half), Part IV.1 and Part IV.2 (spec 18): the witness manifest, the global audit mesh with its traps, and staged (capped) onboarding — each dormant behind its own fence.
 pub mod palw_mesh_v1;
+pub mod palw_minimal_economics_v1;
 pub mod palw_mode_v2;
 pub mod palw_model_artifact_v2;
 pub mod palw_model_benefits_v1;
@@ -590,6 +593,7 @@ pub mod palw_model_vector_v2;
 /// `palw_native_liability_horizon_v1`; kernel route aux 144).
 pub mod palw_native_liability_hold_v1;
 pub mod palw_native_resource_v1;
+pub mod palw_natural_target_v1;
 pub mod palw_network_room_v1;
 /// ADR-0152 v2 F2: one adjudicator for a false `Valid`, bound to the claim's committed root —
 /// called by the processor and the fold alike. Consensus-inert until
@@ -673,6 +677,7 @@ pub mod palw_provider_court_v1;
 pub mod palw_public_material_v1;
 pub mod palw_public_token_table_v1;
 pub mod palw_pwu;
+pub mod palw_qf1;
 pub mod palw_qwen25_profile;
 pub mod palw_qwen36_ops;
 pub mod palw_qwen36_profile;
@@ -733,19 +738,16 @@ pub mod palw_seat_availability_v1;
 /// ADR-0098 — the panel's coverage of one claim, measured with the draw the seats run
 /// (ADR-0077 Decision 8): the number ADR-0081 Decision 8 asked for and never took. A report.
 pub mod palw_seat_coverage_v1;
-/// **RFC-0018 §7 — SecurityCertified** (Gate C, adopted 2026-10-15, dormant): commit-then-draw m-of-k positive attestation from the
-/// global verifier pool; the policy, rows and pure rules.
-pub mod palw_fast_final600;
-pub mod palw_minimal_economics_v1;
-pub mod palw_canonical_ccu_v1;
-pub mod palw_natural_target_v1;
+pub mod palw_tb1;
 
+pub mod market_external_v1;
+pub mod market_external_v2;
+pub mod palw_autonomous_income;
+pub mod palw_fast_worker_v1;
+pub mod palw_gc2;
+pub mod palw_minimal_randomness_v1;
 pub mod palw_minimal_review_v1;
 pub mod palw_minimal_reward_v1;
-pub mod palw_minimal_randomness_v1;
-pub mod palw_fast_worker_v1;
-pub mod palw_autonomous_income;
-pub mod palw_gc2;
 pub mod palw_security_certification_v1;
 /// ADR-0133 S1 runtime: map a V2 segment onto the decode-call window a checkpoint resume covers.
 pub mod palw_segment_resume_v1;
@@ -791,9 +793,6 @@ pub mod palw_state_proof_v1;
 /// RFC-0036 (Proposed): parent-root-pinned row reads and change-set writes, a bounded cache, and the full-state adapter (dormant).
 pub mod palw_state_row_access_v1;
 pub mod palw_state_v2;
-pub mod palw_tx_profile;
-pub mod market_external_v1;
-pub mod market_external_v2;
 /// MISAKA PALW step function v1 (ADR-0030): the frozen operator taxonomy, the shape-profile
 /// v3 schema and identity, and the step-index bijection a one-step refutation names steps
 /// with. Land-stage, consensus-inert — every profile VALUE is registration-measured; only
@@ -866,19 +865,20 @@ pub mod palw_tir_step_v1;
 pub mod palw_tir_v1;
 /// RFC-0002 Phase F step F8: an IR class's canonical work vector, classified and priced by structure alone.
 pub mod palw_tir_work_v1;
+pub mod palw_tokenizer_finish_derivation_cache_v1;
 pub mod palw_tokenizer_json_stream_v1;
+pub mod palw_tokenizer_registration_carriage_v1;
+pub mod palw_tokenizer_registration_snapshot_v1;
+pub mod palw_tokenizer_registration_state_v1;
+pub mod palw_tokenizer_registration_v1;
 pub mod palw_tokenizer_rendering_v1;
 pub mod palw_tokenizer_rendering_v2;
-pub mod palw_tokenizer_finish_derivation_cache_v1;
-pub mod palw_tokenizer_registration_v1;
-pub mod palw_tokenizer_registration_state_v1;
-pub mod palw_tokenizer_registration_snapshot_v1;
-pub mod palw_tokenizer_registration_carriage_v1;
 /// MISAKA PALW canonical transcendentals (ADR-0031): transcriptions of the SPECIFIC exp/log
 /// algorithms the pinned classes run (ggml's vector polynomial; glibc 2.39's expf/logf in
 /// both contraction variants), written in ruleset-v2 arithmetic. Land-stage, consensus-inert;
 /// exact-bits validation against the class binaries is the registration gate.
 pub mod palw_transcendental;
+pub mod palw_tx_profile;
 /// RFC-0004 Part II: the typed-roots fence `palw_typed_roots_v1` — dormant, no height, refused when armed.
 pub mod palw_typed_roots_v1;
 pub mod palw_unresolved_bound_v1;
@@ -1201,10 +1201,10 @@ pub mod palw_native_audit_page_v39;
 pub mod palw_native_audit_proof_v39;
 pub mod palw_native_calibration_v39;
 pub mod palw_tir_funded_original_envelope_v1;
+pub mod palw_tir_protected_fp_envelope_v2;
 pub mod palw_tir_public_carriage_v1;
 pub mod palw_tir_public_claim_v1;
 pub mod palw_tir_public_custody_v1;
-pub mod palw_tir_protected_fp_envelope_v2;
 pub mod palw_tir_public_fp_envelope_v1;
 
 pub mod palw_native_state_anchor_v39;
@@ -1301,13 +1301,13 @@ pub mod palw_tir_funded_original_envelope_v3;
 pub mod palw_verifier_fee_consent_v1;
 pub mod palw_verifier_watch_v1;
 
-pub mod palw_logits_q24_v2;
 /// RFC-0059 / ADR-0227 / RFC-0056 §17 / RFC-0057 §17 / RFC-0058 §16 (`PALW-AN1`): Miner nonce-derived input binding (`s -> input_root`), single-pass trace root (`trace_root`), `output_root`, `ticket < theta(D_e)`, Panel full re-execution, and model-free Node local Court.
 pub mod palw_an1_input_binding_and_panel_court_v1;
 /// RFC-0055 / RFC-0056 (`UAI1` / `CAD1`): Common pre-admission compact `Preseal` / `WorkTicket <= T(D)` gate, 10-dimensional flow calendar, and 120s `D_(b+2)` difficulty controller.
 pub mod palw_claim_admission_difficulty_v1;
 /// RFC-0057 (`CPN1`) & RFC-0058 §12: `ObligationKey`, `PositiveNonce` (`R_panel` bound), `ActionNonce` (no future-seed wait), sparse partial Fisher–Yates challenge selector, and split part assembly.
 pub mod palw_court_nonce_binding_v1;
+pub mod palw_logits_q24_v2;
 /// RFC-0058 (`SWC1`): Staged work commitments (`RegistrationId` / `OpportunityId` -> `R_job` / `JobSeed` -> `ComputationalWorkKey` -> `OriginalId` -> `R_ticket` / `WorkTicket` -> `R_panel`) and 5 one-time ledgers (`TrialUse`, `WorkUse`, `StageUse`, `OriginalState`, `RightsUse`).
 pub mod palw_staged_work_commitments_v1;
 /// RFC-0048 / 0049 / 0050 / 0055 / 0058: Unified consensus eligibility gate (`MatureEligible` / `EligibilitySnapshot`), 5-phase same-batch refutation priority, and global 1 BPS carrier permit book (`UnifiedCarrierV1`).

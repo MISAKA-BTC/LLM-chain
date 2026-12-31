@@ -347,12 +347,7 @@ impl Rig {
         let bond = self.chain.bonds[card];
         let mut t = self
             .api()
-            .build_block_template_with_evm(
-                miner,
-                Box::new(OnetimeTxSelector::new(txs)),
-                TemplateBuildMode::Standard,
-                evm,
-            )
+            .build_block_template_with_evm(miner, Box::new(OnetimeTxSelector::new(txs)), TemplateBuildMode::Standard, evm)
             .expect("a template");
         assert!(kaspa_consensus_core::pow_layer0::is_palw_attempt_algo_id(t.block.header.pow_algo_id), "the attempt lane");
         if !inject.is_empty() {
@@ -1080,9 +1075,13 @@ async fn rule_e_cold_rows_match_the_warm_snapshot_and_require_each_stored_post_s
     let (root, delta) = vp.palw_state_v2_store.read().delta_of(previous).unwrap();
     let wrong = Hash64::default();
     assert_ne!(root, wrong);
-    vp.palw_state_v2_store.write().set_delta_record_for_tests(
-        previous, PalwStateDeltaRecordV2 { state_root: wrong, delta_borsh: borsh::to_vec(&delta).unwrap() },
-    ).unwrap();
+    vp.palw_state_v2_store
+        .write()
+        .set_delta_record_for_tests(
+            previous,
+            PalwStateDeltaRecordV2 { state_root: wrong, delta_borsh: borsh::to_vec(&delta).unwrap() },
+        )
+        .unwrap();
     vp.native_rows.lock().clear();
     let broken = vp.native_evaluate(sink).snapshot;
     assert_eq!(broken.stop, Some(SettlementStopV1::MissingHistory));

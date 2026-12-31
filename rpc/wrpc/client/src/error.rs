@@ -127,11 +127,14 @@ pub(crate) fn from_transport_error(error: RpcError) -> kaspa_rpc_core::error::Rp
     use workflow_rpc::error::ServerError;
     match &error {
         RpcError::Timeout => CoreError::ClientRequestTimeout,
-        RpcError::Disconnect | RpcError::WebSocketError(WebSocketError::NotConnected) =>
-            CoreError::Diagnostic(Box::new(RpcDiagnostic::new(DiagnosticCode::Disconnected, RetryClass::Reconnect, error.to_string()))),
-        RpcError::RpcCall(ServerError::Text(text)) | RpcError::ServerError(ServerError::Text(text)) =>
-            CoreError::from_wrpc_message(text).unwrap_or_else(|| CoreError::RpcSubsystem(error.to_string())),
-        RpcError::JsonServerError(json) => serde_json::to_value(json).ok()
+        RpcError::Disconnect | RpcError::WebSocketError(WebSocketError::NotConnected) => {
+            CoreError::Diagnostic(Box::new(RpcDiagnostic::new(DiagnosticCode::Disconnected, RetryClass::Reconnect, error.to_string())))
+        }
+        RpcError::RpcCall(ServerError::Text(text)) | RpcError::ServerError(ServerError::Text(text)) => {
+            CoreError::from_wrpc_message(text).unwrap_or_else(|| CoreError::RpcSubsystem(error.to_string()))
+        }
+        RpcError::JsonServerError(json) => serde_json::to_value(json)
+            .ok()
             .and_then(|v| CoreError::from_wrpc_message(v.get("message")?.as_str()?))
             .unwrap_or_else(|| CoreError::RpcSubsystem(error.to_string())),
         _ => CoreError::RpcSubsystem(error.to_string()),

@@ -393,7 +393,9 @@ impl Fow1CertifiedPaymentV1 {
     /// Earliest DAA a public winner's market payment can pass its evidence and
     /// reward clocks. Settled-anchor maturity and actual block inclusion are separate.
     pub fn public_market_clock_floor(
-        params: &crate::palw_state_v2::PalwStateParamsV2, accepted_daa: u64, original_deadline: u64,
+        params: &crate::palw_state_v2::PalwStateParamsV2,
+        accepted_daa: u64,
+        original_deadline: u64,
     ) -> Option<u64> {
         let expiry = crate::palw_panel_var_v1::palw_panel_liability_expiry_v1(original_deadline, params.window_court());
         let hold = crate::palw_g14_gates_v1::palw_certified_final_reward_held_until_v1(params, accepted_daa, original_deadline);
@@ -420,16 +422,25 @@ impl Fow1CertifiedPaymentV1 {
             return Err("FOW1 Final exceeds the current settled-anchor count");
         }
         let escaped = state.palw_escaped_second_clock_depth_v1(Some(depth), now, window);
-        if escaped.is_none() || crate::palw_vesting_v1::palw_vesting_lock_is_live_v1(
-            self.bonded_final_daa.unwrap_or(self.evidence_expiry), baseline, now, settled, escaped, window,
-        ) {
+        if escaped.is_none()
+            || crate::palw_vesting_v1::palw_vesting_lock_is_live_v1(
+                self.bonded_final_daa.unwrap_or(self.evidence_expiry),
+                baseline,
+                now,
+                settled,
+                escaped,
+                window,
+            )
+        {
             return Err("FOW1 export awaits settled-anchor maturity");
         }
         Ok(())
     }
 
     pub(crate) fn exports_vested_value(
-        &self, release: &crate::palw_model_market_v1::moe2::settlement::Moe2WorkerRelease, market_export: bool,
+        &self,
+        release: &crate::palw_model_market_v1::moe2::settlement::Moe2WorkerRelease,
+        market_export: bool,
     ) -> bool {
         market_export || (self.workers_vest && (release.miner_now != 0 || release.panel_now != 0))
     }
@@ -485,10 +496,25 @@ impl Fow1CertificationSubjectV1 {
             ],
         );
         let producer_consent = crate::palw_tb1::exec_registration::producer_consent_message(chain, registration, source.slot);
-        Self { id, original_block, accepted_daa, source, class, beneficiary, producer_consent, producer: None, original_deadline, work }
+        Self {
+            id,
+            original_block,
+            accepted_daa,
+            source,
+            class,
+            beneficiary,
+            producer_consent,
+            producer: None,
+            original_deadline,
+            work,
+        }
     }
 
-    pub(crate) fn with_original_producer(mut self, parent: &PalwChainStateV2, txs: &[crate::tx::Transaction]) -> Result<Self, &'static str> {
+    pub(crate) fn with_original_producer(
+        mut self,
+        parent: &PalwChainStateV2,
+        txs: &[crate::tx::Transaction],
+    ) -> Result<Self, &'static str> {
         self.producer = match parent.qf1_original_producer(self.source.claim, self.original_block) {
             Some(bond) => Some(bond),
             None => crate::palw_tb1::exec_registration::original_producer(txs, parent, self.beneficiary, &self.producer_consent)?,
@@ -514,7 +540,8 @@ impl Fow1CertificationSubjectV1 {
         state.last_point().is_some_and(|point| point.block == parent && point.daa_score < self.original_deadline)
             && self.original_deadline <= candidate_daa
             && self.matches_original_receipt(state)
-            && state.qf1_court_outcome_at(self.source.claim, candidate_daa) == Some(crate::palw_state_v2::Qf1CourtOutcome::ReplayVerified)
+            && state.qf1_court_outcome_at(self.source.claim, candidate_daa)
+                == Some(crate::palw_state_v2::Qf1CourtOutcome::ReplayVerified)
     }
 
     /// Read only the dedicated, decided native Gate C row for this subject.
@@ -543,28 +570,41 @@ impl Fow1CertificationSubjectV1 {
         let payout = state.bond(&producer)?.payout_payload;
         if let Some(owner) = state.qf1_post_final_subject(self.source.claim) {
             let receipt = state.fow1_public_final_receipt(self.id())?;
-            if owner.as_bytes() != *self.id() || receipt.claim != self.source.claim || receipt.miner != producer
-                || receipt.payout != payout || !self.matches_original_receipt(state)
+            if owner.as_bytes() != *self.id()
+                || receipt.claim != self.source.claim
+                || receipt.miner != producer
+                || receipt.payout != payout
+                || !self.matches_original_receipt(state)
                 || crate::palw_tb1::exec_registration::bonded_beneficiary(&producer, payout) != self.beneficiary
                 || state.qf1_final_work_owner(self.work) != Some(owner)
                 || state.qf1_final_attempt_owner_for(self.source).ok()? != Some(owner)
-                || !state.paid_work_authorized(self, now, None) || !state.qf1_award_court_ready(self.source.claim, now) {
+                || !state.paid_work_authorized(self, now, None)
+                || !state.qf1_award_court_ready(self.source.claim, now)
+            {
                 return None;
             }
             // The separate source-liability fold checks export cap, available collateral,
             // material retention and the original funding deadline on the actual award.
             let evidence_expiry = state.qf1_deadlines(self.source.claim)?.liability_until.checked_add(1)?;
-            return Some(Fow1CertifiedPaymentV1 { miner: producer, evidence_expiry,
-                bonded_final_daa: Some(receipt.final_daa), settled_at_final: state.qf1_settled_at_final(self.work),
-                workers_vest: params.rcore_plus_active_at(receipt.final_daa), reward_held_until: None });
+            return Some(Fow1CertifiedPaymentV1 {
+                miner: producer,
+                evidence_expiry,
+                bonded_final_daa: Some(receipt.final_daa),
+                settled_at_final: state.qf1_settled_at_final(self.work),
+                workers_vest: params.rcore_plus_active_at(receipt.final_daa),
+                reward_held_until: None,
+            });
         }
         let (final_daa, liability_start) = if state.fow1_public_original(self.source.claim).is_some() {
             let receipt = state.fow1_public_final_receipt(self.id())?;
             let mut current = state.fow1_public_final_cut(self, now)?;
             current.final_daa = receipt.final_daa;
             let owner = Some(Hash64::from_bytes(*self.id()));
-            if receipt.final_daa > now || receipt.final_daa < self.original_deadline || current != receipt
-                || !state.paid_work_authorized(self, now, None) || state.qf1_final_work_owner(self.work) != owner
+            if receipt.final_daa > now
+                || receipt.final_daa < self.original_deadline
+                || current != receipt
+                || !state.paid_work_authorized(self, now, None)
+                || state.qf1_final_work_owner(self.work) != owner
                 || state.qf1_final_attempt_owner_for(self.source).ok()? != owner
             {
                 return None;
@@ -587,7 +627,11 @@ impl Fow1CertificationSubjectV1 {
             bonded_final_daa: None,
             evidence_expiry: crate::palw_panel_var_v1::palw_panel_liability_expiry_v1(liability_start, params.window_court()),
             workers_vest: params.rcore_plus_active_at(final_daa),
-            reward_held_until: crate::palw_g14_gates_v1::palw_certified_final_reward_held_until_v1(params, self.accepted_daa, liability_start),
+            reward_held_until: crate::palw_g14_gates_v1::palw_certified_final_reward_held_until_v1(
+                params,
+                self.accepted_daa,
+                liability_start,
+            ),
         })
     }
 
@@ -1036,15 +1080,23 @@ pub fn fow1_certification_duties_v1(
         let original = Hash64::from_bytes(row.claim);
         let Some((original_block, _)) = state.qf1_original_receipt(original) else { continue };
         let Some(anchor) = row.anchor else { continue };
-        owed.push(Fow1CertificationDutyV1 { certification_id, original, original_block, anchor, drawn_daa: row.drawn_daa,
-            deadline_daa: row.deadline_daa, positions });
+        owed.push(Fow1CertificationDutyV1 {
+            certification_id,
+            original,
+            original_block,
+            anchor,
+            drawn_daa: row.drawn_daa,
+            deadline_daa: row.deadline_daa,
+            positions,
+        });
     }
     owed.sort_by_key(|d| (d.deadline_daa, d.certification_id));
     owed
 }
 
 fn owed_draw_positions(row: &PalwClaimCertificationRowV1, mine: &EligDigestV1, daa: u64) -> Option<u32> {
-    if row.anchor.is_none() || row.outcome.is_some() || daa >= row.deadline_daa || row.attestations.iter().any(|a| a.verifier == *mine) {
+    if row.anchor.is_none() || row.outcome.is_some() || daa >= row.deadline_daa || row.attestations.iter().any(|a| a.verifier == *mine)
+    {
         return None;
     }
     let positions = u32::try_from(row.draws.iter().filter(|d| *d == mine).count()).ok()?;
@@ -1226,11 +1278,22 @@ mod public_market_clock_tests {
     fn bonded_final_allows_market_export_with_the_full_reserved_liability() {
         let payment = Fow1CertifiedPaymentV1 {
             miner: crate::palw_state_v2::PalwBondKeyV2(crate::tx::TransactionOutpoint::new(Hash64::from_bytes([1; 64]), 0)),
-            evidence_expiry: 101, bonded_final_daa: Some(12), settled_at_final: Some(5),
-            workers_vest: true, reward_held_until: None,
+            evidence_expiry: 101,
+            bonded_final_daa: Some(12),
+            settled_at_final: Some(5),
+            workers_vest: true,
+            reward_held_until: None,
         };
-        let mut release = Moe2WorkerRelease { reward: 20, miner_now: 0, panel_now: 1, vest_until: None,
-            liability_until: 100, signed_hard_deadline: 110, material_ttl_until: 100, retire_not_before: 100 };
+        let mut release = Moe2WorkerRelease {
+            reward: 20,
+            miner_now: 0,
+            panel_now: 1,
+            vest_until: None,
+            liability_until: 100,
+            signed_hard_deadline: 110,
+            material_ttl_until: 100,
+            retire_not_before: 100,
+        };
         assert!(payment.check_release(11, &release, true).is_err());
         assert!(payment.check_release(12, &release, true).is_ok());
         release.liability_until -= 1;
@@ -1247,12 +1310,23 @@ mod public_market_clock_tests {
         for (accepted, floor) in [(99, expiry), (100, expiry + 1)] {
             let payment = Fow1CertifiedPaymentV1 {
                 miner: crate::palw_state_v2::PalwBondKeyV2(crate::tx::TransactionOutpoint::new(Hash64::from_bytes([1; 64]), 0)),
-                evidence_expiry: expiry, bonded_final_daa: None, settled_at_final: None, workers_vest: true,
+                evidence_expiry: expiry,
+                bonded_final_daa: None,
+                settled_at_final: None,
+                workers_vest: true,
                 reward_held_until: crate::palw_g14_gates_v1::palw_certified_final_reward_held_until_v1(&params, accepted, end),
             };
             let until = payment.minimum_liability_until();
-            let release = Moe2WorkerRelease { reward: 1, miner_now: 0, panel_now: 0, vest_until: None,
-                liability_until: until, signed_hard_deadline: floor, material_ttl_until: until, retire_not_before: until };
+            let release = Moe2WorkerRelease {
+                reward: 1,
+                miner_now: 0,
+                panel_now: 0,
+                vest_until: None,
+                liability_until: until,
+                signed_hard_deadline: floor,
+                material_ttl_until: until,
+                retire_not_before: until,
+            };
             assert_eq!(Fow1CertifiedPaymentV1::public_market_clock_floor(&params, accepted, end), Some(floor));
             assert!(payment.check_release(floor - 1, &release, true).is_err());
             assert!(payment.check_release(floor, &release, true).is_ok());

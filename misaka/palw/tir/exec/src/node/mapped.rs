@@ -9,10 +9,10 @@
 //! refuses any difference. Replacing the file by rename (the supported way to update an artifact)
 //! leaves this inode untouched, so a mapping keeps serving the bytes it verified.
 
+use misaka_palw_tir_artifact::TensorFile;
 use std::fs::File;
 use std::path::Path;
 use std::sync::Arc;
-use misaka_palw_tir_artifact::TensorFile;
 
 /// What `fstat` says about the mapped inode: equal stamps before and after mean no in-place write
 /// (a write moves the modification time; a truncation also moves the length). The change time is
@@ -72,7 +72,8 @@ impl MappedFile {
             // SAFETY: a fresh private read-only mapping of an open file descriptor; the result is
             // checked against MAP_FAILED before use (the mapping holds its own reference; the
             // descriptor is kept only to re-check the inode's stamp).
-            let ptr = unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ, libc::MAP_PRIVATE, file.descriptor().as_raw_fd(), 0) };
+            let ptr =
+                unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ, libc::MAP_PRIVATE, file.descriptor().as_raw_fd(), 0) };
             if ptr == libc::MAP_FAILED {
                 return Err(std::io::Error::last_os_error());
             }

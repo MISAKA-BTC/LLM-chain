@@ -309,8 +309,11 @@ impl CommonDutySettings {
             common_role_release_v2: params.palw_common_role_release_v2,
             recovery_daa: params.palw_tb1_common_roles_cut()?,
             winner_registration_daa: params.palw_ticket_qualified_panel_v1?.daa_score(),
-            difficulty_snapshot, target_high, target_low,
-            court_clock: params.palw_winner_court_clock?, bond_policy: params.palw_bmr1_policy?,
+            difficulty_snapshot,
+            target_high,
+            target_low,
+            court_clock: params.palw_winner_court_clock?,
+            bond_policy: params.palw_bmr1_policy?,
             service_capacity: params.palw_winner_service_capacity,
             local_evidence: params.palw_local_evidence_policy,
             post_final: params.palw_post_final_policy,
@@ -424,14 +427,29 @@ impl OverrideParams {
             };
         }
         unchanged!(
-            timestamp_deviation_tolerance, past_median_time_window_size, difficulty_window_size,
-            min_difficulty_window_size, coinbase_payload_script_public_key_max_len, max_coinbase_payload_len,
-            max_tx_inputs, max_tx_outputs, max_signature_script_len,
-            max_script_public_key_len, mass_per_tx_byte, mass_per_script_pub_key_byte,
-            mass_per_sig_op, max_block_mass, storage_mass_parameter,
-            deflationary_phase_daa_score, pre_deflationary_phase_base_subsidy, skip_proof_of_work,
-            max_block_level, pruning_proof_m, blockrate,
-            pre_crescendo_target_time_per_block, crescendo_activation,
+            timestamp_deviation_tolerance,
+            past_median_time_window_size,
+            difficulty_window_size,
+            min_difficulty_window_size,
+            coinbase_payload_script_public_key_max_len,
+            max_coinbase_payload_len,
+            max_tx_inputs,
+            max_tx_outputs,
+            max_signature_script_len,
+            max_script_public_key_len,
+            mass_per_tx_byte,
+            mass_per_script_pub_key_byte,
+            mass_per_sig_op,
+            max_block_mass,
+            storage_mass_parameter,
+            deflationary_phase_daa_score,
+            pre_deflationary_phase_base_subsidy,
+            skip_proof_of_work,
+            max_block_level,
+            pruning_proof_m,
+            blockrate,
+            pre_crescendo_target_time_per_block,
+            crescendo_activation,
         )
     }
 }
@@ -519,8 +537,9 @@ impl TryFrom<NetworkId> for TransactionParams {
         // Transaction construction is also available on targets that cannot assemble
         // the native PALW genesis state. Resolve these preset defaults before any such work.
         match (network.network_type, network.suffix) {
-            (NetworkType::Mainnet | NetworkType::Devnet | NetworkType::Simnet, None)
-            | (NetworkType::Testnet, Some(10 | 11 | 12)) => Ok(DEFAULT_TRANSACTION_PARAMS),
+            (NetworkType::Mainnet | NetworkType::Devnet | NetworkType::Simnet, None) | (NetworkType::Testnet, Some(10 | 11 | 12)) => {
+                Ok(DEFAULT_TRANSACTION_PARAMS)
+            }
             (NetworkType::Testnet, None) => Err(NetworkIdError::MissingNetworkSuffix(network.to_string())),
             _ => Err(NetworkIdError::InvalidNetworkId(network.to_string())),
         }
@@ -4544,12 +4563,19 @@ pub fn palw_v2_claim_lattice_daa_v1(
     da_court: Option<ForkActivation>,
     class_verify_deadline: Option<ForkActivation>,
 ) -> u64 {
-    palw_claim_lattice_for_cap(bundle, da_court, class_verify_deadline, crate::palw_class_verify_deadline_v1::PALW_CLASS_VERIFY_CAP_DAA_V1)
+    palw_claim_lattice_for_cap(
+        bundle,
+        da_court,
+        class_verify_deadline,
+        crate::palw_class_verify_deadline_v1::PALW_CLASS_VERIFY_CAP_DAA_V1,
+    )
 }
 
 fn palw_claim_lattice_for_cap(
-    bundle: &crate::palw_mode_v2::PalwConsensusParamsV2, da_court: Option<ForkActivation>,
-    class_verify_deadline: Option<ForkActivation>, verify_cap: u64,
+    bundle: &crate::palw_mode_v2::PalwConsensusParamsV2,
+    da_court: Option<ForkActivation>,
+    class_verify_deadline: Option<ForkActivation>,
+    verify_cap: u64,
 ) -> u64 {
     let state = &bundle.state;
     if class_verify_deadline.filter(|f| *f != ForkActivation::never()).is_none() {
@@ -4700,11 +4726,8 @@ impl Params {
         // `the_v2_pruning_depth_is_the_derivation_and_the_inherited_floor_never_binds`).
         let lattice = self.claim_lattice_for_genesis(bundle, self.palw_da_court);
         let required = palw_v2_pruning_depth_for_lattice_v1(&self.blockrate, bundle, lattice);
-        self.blockrate.pruning_depth = if self.has_private_paid_qf1_fast_genesis() {
-            required
-        } else {
-            self.blockrate.pruning_depth.max(required)
-        };
+        self.blockrate.pruning_depth =
+            if self.has_private_paid_qf1_fast_genesis() { required } else { self.blockrate.pruning_depth.max(required) };
         self
     }
 
@@ -4712,7 +4735,10 @@ impl Params {
     // reject any claim whose derived verification cost exceeds window_receipt. Installing even a
     // future measured row restores the full D_cap bound before the genesis can validate.
     fn claim_lattice_for_genesis(&self, bundle: &crate::palw_mode_v2::PalwConsensusParamsV2, da: Option<ForkActivation>) -> u64 {
-        if self.has_private_paid_qf1_fast_genesis() && self.palw_class_verify_rows.is_empty() && bundle.state.class_verify_rows().is_empty() {
+        if self.has_private_paid_qf1_fast_genesis()
+            && self.palw_class_verify_rows.is_empty()
+            && bundle.state.class_verify_rows().is_empty()
+        {
             palw_claim_lattice_for_cap(bundle, da, self.palw_class_verify_deadline, bundle.state.window_receipt())
         } else {
             palw_v2_claim_lattice_daa_v1(bundle, da, self.palw_class_verify_deadline)
@@ -5510,13 +5536,11 @@ impl Params {
         if self.net.network_type() == NetworkType::Mainnet {
             return self.mainnet_model_profile_at(daa_score).is_some();
         }
-        self.private_common_admission()
-            || self.palw_common_admission_v1_fence().is_some_and(|f| f.is_active(daa_score))
+        self.private_common_admission() || self.palw_common_admission_v1_fence().is_some_and(|f| f.is_active(daa_score))
     }
 
     pub fn palw_fow1_public_final_active_at(&self, daa_score: u64) -> bool {
-        self.private_fow1_public_final()
-            || self.palw_common_admission_v1_fence().is_some_and(|f| f.is_active(daa_score))
+        self.private_fow1_public_final() || self.palw_common_admission_v1_fence().is_some_and(|f| f.is_active(daa_score))
     }
 
     pub fn palw_current_protocol_cut(&self) -> Option<u64> {
@@ -5536,59 +5560,81 @@ impl Params {
     }
 
     fn validate_palw_current_protocol_v1(&self) -> Result<(), crate::palw_mode_v2::PalwModeV2Error> {
-        if (self.is_palw_testnet12_genesis() || self.is_paid_devnet()) && self.palw_current_protocol_cut().is_some_and(|cut| self.public_model_profile_at(cut).is_none()) {
+        if (self.is_palw_testnet12_genesis() || self.is_paid_devnet())
+            && self.palw_current_protocol_cut().is_some_and(|cut| self.public_model_profile_at(cut).is_none())
+        {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid(
                 "testnet-12 current protocol requires funded MAD2 governance terms at the same DAA",
             ));
         }
         if let Some(profile) = self.palw_t12_model_governance
-            && (!(self.is_palw_testnet12_genesis() || self.is_paid_devnet()) || self.public_model_profile_at(profile.activation_daa).is_none()) {
+            && (!(self.is_palw_testnet12_genesis() || self.is_paid_devnet())
+                || self.public_model_profile_at(profile.activation_daa).is_none())
+        {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("invalid testnet-12 funded model governance profile"));
         }
         // Existing books carry the original fee bit through fills, reservations and replay.
         // Never reprice resting orders or mix two units of account in the same book.
         if let Some(start) = self.palw_moe3_burn_only.filter(|f| *f != ForkActivation::never())
             && (!(self.palw_current_protocol_active_at(start.daa_score()) || self.private_common_admission())
-                || self.palw_batch_auction.is_some_and(|p| p.activation_daa < start.daa_score())) {
+                || self.palw_batch_auction.is_some_and(|p| p.activation_daa < start.daa_score()))
+        {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid(
                 "MOE3 burn-only fees require the current protocol and must precede or coincide with book activation",
             ));
         }
         if let Some(start) = self.palw_moe3_market_burn_v2.filter(|f| *f != ForkActivation::never())
-            && self.palw_current_protocol_cut().is_none_or(|cut| start.daa_score() <= cut) {
+            && self.palw_current_protocol_cut().is_none_or(|cut| start.daa_score() <= cut)
+        {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("MOE3 market burn must follow the current protocol cut"));
         }
         if let Some(policy) = self.palw_qf1_supplier_attribution
             && (!policy.valid(self.max_block_mass)
-                || self.palw_winner_court_clock.is_none_or(|clock| clock.from_daa > policy.from_daa
-                    || clock.daa_per_service_unit <= policy.inclusion_delay_daa)
-                || self.palw_bmr1_policy.is_none_or(|bmr| bmr.from_daa > policy.from_daa)) {
+                || self
+                    .palw_winner_court_clock
+                    .is_none_or(|clock| clock.from_daa > policy.from_daa || clock.daa_per_service_unit <= policy.inclusion_delay_daa)
+                || self.palw_bmr1_policy.is_none_or(|bmr| bmr.from_daa > policy.from_daa))
+        {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("invalid funded QF1 supplier attribution policy"));
         }
         if let Some(policy) = self.palw_post_final_policy
-            && (policy.deferred_award.is_some_and(|award| award.from_daa == u64::MAX
-                    || award.from_daa < policy.from_daa || award.economic_depth == 0
+            && (policy.deferred_award.is_some_and(|award| {
+                award.from_daa == u64::MAX
+                    || award.from_daa < policy.from_daa
+                    || award.economic_depth == 0
                     || self.palw_winner_court_clock.is_none_or(|clock| award.marker_calendar(self, clock).is_err())
-                    || self.palw_current_protocol_cut().is_none_or(|cut| award.from_daa < cut))
-                || policy.from_daa == u64::MAX || self.palw_split_filing_policy_at(policy.from_daa).is_none()
-                || self.palw_winner_court_clock.is_none_or(|clock| clock.from_daa > policy.from_daa
-                    || policy.terms(policy.from_daa, clock, policy.max_reward_sompi).is_err())
-                || self.palw_bmr1_policy.is_none_or(|bond| bond.from_daa > policy.from_daa
-                    || policy.miner_liability_sompi > bond.miner_cap || policy.panel_liability_sompi > bond.panel_principal)) {
+                    || self.palw_current_protocol_cut().is_none_or(|cut| award.from_daa < cut)
+            }) || policy.from_daa == u64::MAX
+                || self.palw_split_filing_policy_at(policy.from_daa).is_none()
+                || self.palw_winner_court_clock.is_none_or(|clock| {
+                    clock.from_daa > policy.from_daa || policy.terms(policy.from_daa, clock, policy.max_reward_sompi).is_err()
+                })
+                || self.palw_bmr1_policy.is_none_or(|bond| {
+                    bond.from_daa > policy.from_daa
+                        || policy.miner_liability_sompi > bond.miner_cap
+                        || policy.panel_liability_sompi > bond.panel_principal
+                }))
+        {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("post-Final policy exceeds funded Court or Bond terms"));
         }
         if let Some(split) = self.palw_split_filing_policy
-            && (!split.valid() || self.palw_local_evidence_policy_at(split.from_daa).is_none()) {
+            && (!split.valid() || self.palw_local_evidence_policy_at(split.from_daa).is_none())
+        {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("split Court transport requires active local evidence service"));
         }
         if let Some(local) = self.palw_local_evidence_policy
-            && (!local.valid() || self.palw_split_filing_policy.is_none_or(|split| split.from_daa != local.from_daa)
+            && (!local.valid()
+                || self.palw_split_filing_policy.is_none_or(|split| split.from_daa != local.from_daa)
                 || self.palw_qf1_supplier_attribution.is_none_or(|supplier| supplier.from_daa > local.from_daa)
-                || self.palw_winner_service_capacity_at(local.from_daa).is_none()) {
-            return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("local evidence requires funded Court service and independent filing at the same boundary"));
+                || self.palw_winner_service_capacity_at(local.from_daa).is_none())
+        {
+            return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid(
+                "local evidence requires funded Court service and independent filing at the same boundary",
+            ));
         }
         if self.palw_winner_service_capacity.is_some()
-            && (self.palw_winner_court_clock.is_none() || self.valid_winner_service_capacity().is_none()) {
+            && (self.palw_winner_court_clock.is_none() || self.valid_winner_service_capacity().is_none())
+        {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("invalid residual Court service capacity"));
         }
         if self.palw_winner_court_clock.is_some_and(|policy| !policy.valid()) {
@@ -5598,23 +5644,29 @@ impl Params {
             && (self.palw_current_protocol_cut().is_none_or(|cut| cut > policy.from_daa)
                 || self.palw_rcore_plus_fence().is_none_or(|gate| !gate.is_active(policy.from_daa))
                 || !self.palw_common_admission_v1_fence().is_some_and(|gate| gate.is_active(policy.from_daa))
-                || policy.service_period_daa == 0 || policy.registrant_principal == 0
-                || policy.unwind_units < 2 || policy.from_daa == u64::MAX
-                || policy.panel_principal == 0 || policy.miner_cap == 0 || policy.max_review_daa == 0)
+                || policy.service_period_daa == 0
+                || policy.registrant_principal == 0
+                || policy.unwind_units < 2
+                || policy.from_daa == u64::MAX
+                || policy.panel_principal == 0
+                || policy.miner_cap == 0
+                || policy.max_review_daa == 0)
         {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("invalid public BMR1 policy"));
         }
         if self.net.network_type() == NetworkType::Mainnet
             && (self.palw_current_protocol_cut().is_some() || self.palw_common_admission_v1_fence().is_some())
             && (self.mainnet_model_profile().is_none()
-                || self.genesis.hash_merkle_root != crate::merkle::calc_hash_merkle_root(self.genesis.build_genesis_transactions().iter())
+                || self.genesis.hash_merkle_root
+                    != crate::merkle::calc_hash_merkle_root(self.genesis.build_genesis_transactions().iter())
                 || crate::header::Header::from(&self.genesis).hash != self.genesis.hash)
         {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("missing or inconsistent mainnet governance genesis manifest"));
         }
         if let Some(cut) = self.palw_current_protocol_v1.filter(|f| *f != ForkActivation::never())
-            && self.palw_full_protocol_v1_fence().is_none_or(|full| full.daa_score() > cut.daa_score()
-                || (full.daa_score() == cut.daa_score() && self.mainnet_model_profile().is_none()))
+            && self.palw_full_protocol_v1_fence().is_none_or(|full| {
+                full.daa_score() > cut.daa_score() || (full.daa_score() == cut.daa_score() && self.mainnet_model_profile().is_none())
+            })
         {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid(
                 "palw_current_protocol_v1 must follow full protocol activation",
@@ -5627,7 +5679,8 @@ impl Params {
             };
             let policy = self.first_lead_genesis_policy().ok_or(Invalid("missing first Lead genesis policy"))?;
             if bundle.state.first_lead_policy != Some(policy)
-                || self.palw_current_protocol_cut().is_none_or(|cut| cut > policy.activation) {
+                || self.palw_current_protocol_cut().is_none_or(|cut| cut > policy.activation)
+            {
                 return Err(Invalid("first Lead policy differs from genesis"));
             }
             policy.validate(bundle.state.bond_budget().ok_or(Invalid("missing first Lead budget"))?).map_err(Invalid)?;
@@ -5635,22 +5688,35 @@ impl Params {
         if (self.palw_mainnet_paid_tb1.is_some() || self.mainnet_model_profile().is_some_and(|profile| profile.registered_hex64))
             && !self.mainnet_paid_tb1_matches_genesis()
         {
-            return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("registered mainnet HEX64 needs a matching funded TB1 and winner profile"));
+            return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid(
+                "registered mainnet HEX64 needs a matching funded TB1 and winner profile",
+            ));
         }
         if self.palw_tb1_common_roles_v1.is_some_and(|at| at != ForkActivation::never())
-            && !self.is_palw_testnet12_genesis() && !self.is_paid_devnet() && self.mainnet_paid_tb1_profile().is_none()
+            && !self.is_palw_testnet12_genesis()
+            && !self.is_paid_devnet()
+            && self.mainnet_paid_tb1_profile().is_none()
         {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("missing public common TB1 profile"));
         }
-        if (self.is_palw_testnet12_genesis() || self.is_paid_devnet()) && self.palw_current_protocol_cut() != self.palw_tb1_common_roles_cut() {
-            return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("testnet-12 current protocol and common TB1 roles require the same activation DAA"));
+        if (self.is_palw_testnet12_genesis() || self.is_paid_devnet())
+            && self.palw_current_protocol_cut() != self.palw_tb1_common_roles_cut()
+        {
+            return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid(
+                "testnet-12 current protocol and common TB1 roles require the same activation DAA",
+            ));
         }
         if self.palw_tb1_common_roles_cut().is_some() {
             let Some((_, policy)) = self.palw_tb1_recovery_signing_profile() else {
-                return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("initial TB1 recovery requires the pinned predecessor params and adopted capacity table"));
+                return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid(
+                    "initial TB1 recovery requires the pinned predecessor params and adopted capacity table",
+                ));
             };
-            if !policy.short_freeze || !policy.authenticated_handover || policy.max_open_assignments == 0
-                || !policy.reserves_verification_work() || !policy.reserves_public_evidence(4)
+            if !policy.short_freeze
+                || !policy.authenticated_handover
+                || policy.max_open_assignments == 0
+                || !policy.reserves_verification_work()
+                || !policy.reserves_public_evidence(4)
                 || policy.partition.0[..2].iter().any(|&mass| mass == 0 || mass >= self.max_block_mass)
             {
                 return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("invalid authenticated TB1 capacity profile"));
@@ -5659,15 +5725,21 @@ impl Params {
         if self.palw_t12_initial_recovery_v1.filter(|at| *at != ForkActivation::never()).map(|at| at.daa_score())
             != self.palw_tb1_common_roles_cut().filter(|_| self.is_palw_testnet12_genesis())
         {
-            return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("initial TB1 recovery and common roles require the same activation DAA"));
+            return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid(
+                "initial TB1 recovery and common roles require the same activation DAA",
+            ));
         }
         if self.palw_ticket_qualified_panel_v1.is_some_and(|at| at != ForkActivation::never())
             && self.palw_ticket_qualified_panel_v1.and_then(|at| self.winner_stock_limit(at.daa_score())).is_none()
         {
-            return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("ticket-qualified Panel requires a positive winner material stock"));
+            return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid(
+                "ticket-qualified Panel requires a positive winner material stock",
+            ));
         }
         if self.palw_ticket_qualified_panel_v1.is_some_and(|at| at != ForkActivation::never())
-            && !self.is_palw_testnet12_genesis() && !self.is_paid_devnet() && self.mainnet_paid_tb1_profile().is_none()
+            && !self.is_palw_testnet12_genesis()
+            && !self.is_paid_devnet()
+            && self.mainnet_paid_tb1_profile().is_none()
         {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid(
                 "ticket-qualified Panel registration requires a public winner profile",
@@ -5680,14 +5752,25 @@ impl Params {
                 "winner registration requires a scheduled Court policy and residual service capacity",
             ));
         }
-        if self.palw_ticket_qualified_panel_v1.is_some_and(|at| at != ForkActivation::never() && !self.winner_registration_inputs_valid(at.daa_score())) {
-            return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("winner registration requires an adopted difficulty snapshot and target"));
+        if self
+            .palw_ticket_qualified_panel_v1
+            .is_some_and(|at| at != ForkActivation::never() && !self.winner_registration_inputs_valid(at.daa_score()))
+        {
+            return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid(
+                "winner registration requires an adopted difficulty snapshot and target",
+            ));
         }
         if self.palw_tx_profile.is_some() && self.palw_winner_schedule_policy().is_none() {
-            return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("isolated EXEC_TX requires matching GC2, recovery and SCHEDULE policies"));
+            return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid(
+                "isolated EXEC_TX requires matching GC2, recovery and SCHEDULE policies",
+            ));
         }
-        if self.palw_exec_schedule.is_some_and(|policy| policy.activation_daa != u64::MAX) && self.palw_winner_schedule_policy().is_none() {
-            return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("EXEC schedule requires active winner registration and finite positive limits"));
+        if self.palw_exec_schedule.is_some_and(|policy| policy.activation_daa != u64::MAX)
+            && self.palw_winner_schedule_policy().is_none()
+        {
+            return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid(
+                "EXEC schedule requires active winner registration and finite positive limits",
+            ));
         }
         Ok(())
     }
@@ -5710,8 +5793,7 @@ impl Params {
     }
 
     pub fn palw_paid_qf1_active_at(&self, daa_score: u64) -> bool {
-        self.private_paid_qf1()
-            || self.palw_full_protocol_v1_fence().is_some_and(|f| f.is_active(daa_score))
+        self.private_paid_qf1() || self.palw_full_protocol_v1_fence().is_some_and(|f| f.is_active(daa_score))
     }
 
     /// Prospective testnet-12 boundary at the block accepting a new duty.
@@ -5719,7 +5801,9 @@ impl Params {
     pub fn palw_tb1_common_roles_cut(&self) -> Option<u64> {
         if self.is_palw_testnet12_genesis() || self.is_paid_devnet() || self.mainnet_paid_tb1_profile().is_some() {
             self.palw_tb1_common_roles_v1.filter(|at| *at != ForkActivation::never()).map(|at| at.daa_score())
-        } else { None }
+        } else {
+            None
+        }
     }
 
     /// Generation one's base params fingerprint is frozen with its adopted capacity
@@ -5741,9 +5825,11 @@ impl Params {
                 return manifest.predecessor_params() == Some(*base) && policy.id() == manifest.stage_policy().id();
             }
             if self.is_palw_testnet12_genesis() {
-                *base == PALW_T12_PRE_RECOVERY_PARAMS_ID && policy.id() == crate::palw_tb1::stage_capacity::TESTNET12_INITIAL_POLICY.id()
+                *base == PALW_T12_PRE_RECOVERY_PARAMS_ID
+                    && policy.id() == crate::palw_tb1::stage_capacity::TESTNET12_INITIAL_POLICY.id()
             } else {
-                self.mainnet_paid_tb1_profile().is_some_and(|card| card.predecessor_params == *base && card.stage_capacity.id() == policy.id())
+                self.mainnet_paid_tb1_profile()
+                    .is_some_and(|card| card.predecessor_params == *base && card.stage_capacity.id() == policy.id())
             }
         })
     }
@@ -5774,7 +5860,9 @@ impl Params {
     pub fn palw_t12_initial_recovery_cut(&self) -> Option<u64> {
         if self.is_palw_testnet12_genesis() {
             self.palw_t12_initial_recovery_v1.filter(|at| *at != ForkActivation::never()).map(|at| at.daa_score())
-        } else { None }
+        } else {
+            None
+        }
     }
 
     pub fn palw_t12_initial_recovery_active_at(&self, daa_score: u64) -> bool {
@@ -5783,20 +5871,28 @@ impl Params {
 
     #[cfg(feature = "private-integration-config")]
     pub fn paid_devnet_manifest(&self) -> Option<&super::paid_devnet::GenesisManifest> {
-        self.paid_devnet.as_deref().filter(|manifest| self.net == super::paid_devnet::NETWORK
-            && self.genesis.hash == manifest.genesis_hash())
+        self.paid_devnet
+            .as_deref()
+            .filter(|manifest| self.net == super::paid_devnet::NETWORK && self.genesis.hash == manifest.genesis_hash())
     }
 
     /// Local holder authority scope for the original isolated v7 rolling-Court contract.
     pub fn is_paid_rolling_court_v7(&self) -> bool {
         #[cfg(feature = "private-integration-config")]
-        { self.paid_devnet_manifest().is_some_and(|manifest| manifest.is_rolling_court_v7()) }
+        {
+            self.paid_devnet_manifest().is_some_and(|manifest| manifest.is_rolling_court_v7())
+        }
         #[cfg(not(feature = "private-integration-config"))]
-        { false }
+        {
+            false
+        }
     }
 
     pub fn palw_prospective_court_close_bound(
-        &self, state: &crate::palw_state_v2::PalwChainStateV2, blue: u64, daa: u64,
+        &self,
+        state: &crate::palw_state_v2::PalwChainStateV2,
+        blue: u64,
+        daa: u64,
     ) -> std::io::Result<Option<u64>> {
         #[cfg(feature = "private-integration-config")]
         if let Some(schedule) = self.paid_devnet_manifest().and_then(|manifest| manifest.rolling_court()) {
@@ -5817,8 +5913,11 @@ impl Params {
         activation: crate::palw_gc2::public_activation::PublicActivationV1,
         predecessor: Params,
     ) -> Result<(), String> {
-        if predecessor.palw_public_gc2.is_some() || predecessor.palw_public_gc2_predecessor.is_some()
-            || predecessor.is_paid_devnet() || self.is_paid_devnet() {
+        if predecessor.palw_public_gc2.is_some()
+            || predecessor.palw_public_gc2_predecessor.is_some()
+            || predecessor.is_paid_devnet()
+            || self.is_paid_devnet()
+        {
             return Err("public GC2 requires one exact public predecessor without nested activation".into());
         }
         #[cfg(feature = "private-integration-config")]
@@ -5826,7 +5925,8 @@ impl Params {
             return Err("public and isolated GC2 profiles cannot coexist".into());
         }
         predecessor.validate_palw_v2().map_err(|e| format!("invalid GC2 predecessor: {e}"))?;
-        let profile = activation.adopt(&predecessor)
+        let profile = activation
+            .adopt(&predecessor)
             .map_err(|e| format!("public GC2 profile differs from the historical predecessor: {e:?}"))?;
         if self.palw_public_gc2.is_some_and(|existing| existing.without_public_minimal_activation() != profile) {
             return Err("an installed public GC2 activation cannot be replaced".into());
@@ -5844,7 +5944,8 @@ impl Params {
         }
         configured.palw_public_gc2 = self.palw_public_gc2.or(Some(profile));
         configured.palw_public_gc2_predecessor = Some(Box::new(predecessor));
-        activation.validate_current(&configured)
+        activation
+            .validate_current(&configured)
             .map_err(|e| format!("public GC2 profile differs from the prospective configuration: {e:?}"))?;
         configured.validate_mad2_first_predecessor().map_err(|err| err.to_string())?;
         *self = configured;
@@ -5854,9 +5955,7 @@ impl Params {
     /// Add one explicitly reviewed capacity descriptor to its unchanged base
     /// capability. Only the descriptor is removed in the hash comparison below;
     /// no clock, fee, target, confirmation condition or predecessor is inferred.
-    pub fn install_gc2_capacity(
-        &mut self, capacity: crate::palw_gc2::capacity_v1::IsolatedCapacityV1,
-    ) -> Result<(), String> {
+    pub fn install_gc2_capacity(&mut self, capacity: crate::palw_gc2::capacity_v1::IsolatedCapacityV1) -> Result<(), String> {
         #[cfg(not(feature = "private-integration-config"))]
         {
             let _ = capacity;
@@ -5869,8 +5968,11 @@ impl Params {
             }
             let original = self.isolated_gc2.ok_or("capacity requires an installed isolated P2 base")?;
             if original.minimal_activation().is_some() {
-                return if original.capacity() == Some(capacity) { Ok(()) }
-                    else { Err("capacity cannot alter the exact predecessor of an installed MinimalGC2 activation".into()) };
+                return if original.capacity() == Some(capacity) {
+                    Ok(())
+                } else {
+                    Err("capacity cannot alter the exact predecessor of an installed MinimalGC2 activation".into())
+                };
             }
             if original.capacity().is_some_and(|old| old != capacity) {
                 return Err("an installed prospective capacity cannot be replaced".into());
@@ -5908,11 +6010,17 @@ impl Params {
     /// Installed capability already checked against its exact network and predecessor pins.
     /// The historical name is kept for common GC2 consumers on both permitted profiles.
     pub fn isolated_gc2_profile(&self) -> Option<crate::palw_gc2::profile::Gc2Profile> {
-        if let Some(profile) = self.palw_public_gc2 { return Some(profile); }
+        if let Some(profile) = self.palw_public_gc2 {
+            return Some(profile);
+        }
         #[cfg(feature = "private-integration-config")]
-        { self.isolated_gc2 }
+        {
+            self.isolated_gc2
+        }
         #[cfg(not(feature = "private-integration-config"))]
-        { None }
+        {
+            None
+        }
     }
 
     pub fn isolated_gc2_profile_at(&self, daa: u64) -> Option<crate::palw_gc2::profile::Gc2Profile> {
@@ -5921,11 +6029,11 @@ impl Params {
 
     /// A separately fenced Court schedule on one operator-pinned isolated P2 profile.
     pub fn isolated_court_schedule_active_at(&self, daa: u64) -> bool {
-        self.isolated_gc2_profile_at(daa).is_some_and(|profile|
+        self.isolated_gc2_profile_at(daa).is_some_and(|profile| {
             profile.manifest().genesis == self.genesis.hash
-                && (profile.public_activation_id().is_some()
-                    || self.net == NetworkId::with_suffix(NetworkType::Devnet, 1))
-                && crate::palw_gc2::court_schedule::active(profile, daa))
+                && (profile.public_activation_id().is_some() || self.net == NetworkId::with_suffix(NetworkType::Devnet, 1))
+                && crate::palw_gc2::court_schedule::active(profile, daa)
+        })
     }
 
     pub fn isolated_maturity_rules_at(&self, daa: u64) -> Option<crate::palw_gc2::profile::MaturityRules> {
@@ -5933,9 +6041,7 @@ impl Params {
     }
 
     #[cfg(feature = "private-integration-config")]
-    pub fn install_isolated_gc2_profile(
-        &mut self, manifest: crate::palw_gc2::profile::IsolatedGc2Manifest,
-    ) -> Result<(), String> {
+    pub fn install_isolated_gc2_profile(&mut self, manifest: crate::palw_gc2::profile::IsolatedGc2Manifest) -> Result<(), String> {
         let retained_capacity = self.isolated_gc2.and_then(|profile| profile.capacity());
         let mut base = self.clone();
         base.isolated_gc2 = base.isolated_gc2.map(|profile| profile.without_capacity());
@@ -5953,16 +6059,19 @@ impl Params {
     }
 
     pub fn isolated_gc2_dealer_descriptor(&self) -> Option<&crate::palw_state_v2::gc2_dealer_fold::IsolatedDealerDescriptor> {
-        if let Some(profile) = &self.palw_public_gc2 { return Some(&profile.manifest().dealer); }
+        if let Some(profile) = &self.palw_public_gc2 {
+            return Some(&profile.manifest().dealer);
+        }
         #[cfg(feature = "private-integration-config")]
         {
             self.paid_devnet_manifest().and_then(|manifest| {
-                manifest.gc2_dealer_descriptor()
-                    .or_else(|| self.isolated_gc2.as_ref().map(|profile| &profile.manifest().dealer))
+                manifest.gc2_dealer_descriptor().or_else(|| self.isolated_gc2.as_ref().map(|profile| &profile.manifest().dealer))
             })
         }
         #[cfg(not(feature = "private-integration-config"))]
-        { None }
+        {
+            None
+        }
     }
 
     pub fn isolated_gc2_dealer_active_at(&self, daa: u64) -> bool {
@@ -5971,18 +6080,26 @@ impl Params {
 
     pub fn is_paid_devnet(&self) -> bool {
         #[cfg(feature = "private-integration-config")]
-        { self.paid_devnet_manifest().is_some() }
+        {
+            self.paid_devnet_manifest().is_some()
+        }
         #[cfg(not(feature = "private-integration-config"))]
-        { false }
+        {
+            false
+        }
     }
 
     /// Only a separate, genesis-pinned private rehearsal can delay this
     /// class's market. No network flag or mutable activation can select it.
     pub fn paid_devnet_deferred_listing(&self) -> Option<(crate::Hash64, crate::Hash64)> {
         #[cfg(feature = "private-integration-config")]
-        { self.paid_devnet_manifest()?.deferred_listing() }
+        {
+            self.paid_devnet_manifest()?.deferred_listing()
+        }
         #[cfg(not(feature = "private-integration-config"))]
-        { None }
+        {
+            None
+        }
     }
 
     pub fn paid_devnet_transition_rules_at(&self, _daa: u64) -> crate::palw_state_v2::PaidDevnetTransitionRulesV1 {
@@ -6014,7 +6131,8 @@ impl Params {
     }
 
     pub fn palw_deferred_award_fence(&self) -> Option<ForkActivation> {
-        self.palw_post_final_policy?.deferred_award
+        self.palw_post_final_policy?
+            .deferred_award
             .filter(|policy| policy.from_daa != u64::MAX)
             .map(|policy| ForkActivation::new(policy.from_daa))
     }
@@ -6057,9 +6175,12 @@ impl Params {
         // obligations; a positive remainder is only the native packing bound.
         let tb1 = self.palw_tb1_stage_capacity_policy();
         let mass_room = |axis: usize| self.max_block_mass.checked_sub(tb1.map_or(0, |p| p.partition.0[axis]));
-        (cap.compute_mass > 0 && cap.compute_mass < mass_room(0)?
-            && cap.transient_mass > 0 && cap.transient_mass < mass_room(1)?
-            && cap.verification_units > 0).then_some(cap)
+        (cap.compute_mass > 0
+            && cap.compute_mass < mass_room(0)?
+            && cap.transient_mass > 0
+            && cap.transient_mass < mass_room(1)?
+            && cap.verification_units > 0)
+            .then_some(cap)
     }
 
     fn winner_stock_limit(&self, daa: u64) -> Option<u64> {
@@ -6079,7 +6200,8 @@ impl Params {
             && self.winner_stock_limit(daa).is_some()
             && self.palw_winner_court_clock.is_none_or(|clock| daa < clock.from_daa || self.valid_winner_service_capacity().is_some())
             && self.palw_winner_difficulty.is_some_and(|(snapshot, target)| {
-                snapshot != crate::Hash64::default() && target != [0; 33]
+                snapshot != crate::Hash64::default()
+                    && target != [0; 33]
                     && crate::palw_tb1::exec_registration::exec_target_threshold(&target).is_some()
             })
     }
@@ -6089,8 +6211,11 @@ impl Params {
         let policy = tx.external_payout?;
         let profile = self.isolated_gc2_profile_at(daa)?;
         let activation = profile.minimal_activation_at(daa)?;
-        (profile.public_activation_id().is_none() && tx.matches_schedule(&activation.schedule)
-            && policy.genesis == self.genesis.hash && policy.network == activation.network).then_some(policy)
+        (profile.public_activation_id().is_none()
+            && tx.matches_schedule(&activation.schedule)
+            && policy.genesis == self.genesis.hash
+            && policy.network == activation.network)
+            .then_some(policy)
     }
 
     pub fn market_lock_policy_at(&self, daa: u64) -> Option<crate::market_external_v1::LockPolicy> {
@@ -6099,51 +6224,77 @@ impl Params {
 
     /// The full profile and its matching schedule are validated at startup.
     pub fn palw_tx_profile_at(&self, daa: u64) -> Option<crate::palw_tx_profile::TxProfile> {
-        self.palw_tx_profile.filter(|p| daa >= p.activation_daa && self.is_paid_devnet()
-            && self.palw_exec_schedule.is_some_and(|s| s.activation_daa == p.activation_daa))
+        self.palw_tx_profile.filter(|p| {
+            daa >= p.activation_daa
+                && self.is_paid_devnet()
+                && self.palw_exec_schedule.is_some_and(|s| s.activation_daa == p.activation_daa)
+        })
     }
 
     pub fn palw_winner_schedule_policy(&self) -> Option<crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy> {
-        self.palw_exec_schedule.filter(|p| p.plan_anchor != crate::Hash64::default() && self.palw_schedule_candidate_valid(p)
-            && self.palw_tb1_common_roles_active_at(p.activation_daa)
-            && (self.palw_t12_initial_recovery_active_at(p.activation_daa)
-                || (self.is_paid_devnet() && self.palw_common_recovery_active_at(p.activation_daa)))
-            && self.palw_bmr1_policy.is_some_and(|bond| bond.from_daa <= p.activation_daa)
-            && self.palw_winner_court_clock.is_some_and(|court| court.from_daa <= p.activation_daa && court.valid()))
+        self.palw_exec_schedule.filter(|p| {
+            p.plan_anchor != crate::Hash64::default()
+                && self.palw_schedule_candidate_valid(p)
+                && self.palw_tb1_common_roles_active_at(p.activation_daa)
+                && (self.palw_t12_initial_recovery_active_at(p.activation_daa)
+                    || (self.is_paid_devnet() && self.palw_common_recovery_active_at(p.activation_daa)))
+                && self.palw_bmr1_policy.is_some_and(|bond| bond.from_daa <= p.activation_daa)
+                && self.palw_winner_court_clock.is_some_and(|court| court.from_daa <= p.activation_daa && court.valid())
+        })
     }
 
     /// The eventual acceptance block is unknown when a plan transaction is funded.
     /// All profile checks except the later selection of that exact anchor apply.
     pub fn palw_schedule_candidate_valid(&self, p: &crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy) -> bool {
-        p.activation_daa != u64::MAX && self.palw_ticket_qualified_panel_active_at(p.activation_daa)
-            && p.plan_history_limit().is_some() && p.purpose_domain != crate::Hash64::default()
-            && p.carrier_network != [0; 32] && p.credit_lifetime_daa != 0 && p.permit_lifetime_slots != 0 && p.carrier_meter.valid(p.flow_cap)
-            && p.exec_slot_mask != 0 && p.exec_slot_mask != u64::MAX
+        p.activation_daa != u64::MAX
+            && self.palw_ticket_qualified_panel_active_at(p.activation_daa)
+            && p.plan_history_limit().is_some()
+            && p.purpose_domain != crate::Hash64::default()
+            && p.carrier_network != [0; 32]
+            && p.credit_lifetime_daa != 0
+            && p.permit_lifetime_slots != 0
+            && p.carrier_meter.valid(p.flow_cap)
+            && p.exec_slot_mask != 0
+            && p.exec_slot_mask != u64::MAX
             && p.rate_clock.elapsed_ms(self.genesis.timestamp).and_then(|ms| p.control_slot(ms)).is_some()
             && p.calendar_can_progress()
             && p.max_plan_entries != 0
             && p.schedule_partition.0.iter().all(|&value| value > 0)
             && crate::palw_tb1::stage_capacity::TESTNET12_INITIAL_POLICY.partition.subtract(p.schedule_partition).is_some()
             && match self.palw_tx_profile {
-                None => p.allocation_policy == crate::palw_unified_carrier_and_eligibility_v1::schedule::allocation::rank_pair_policy_id(),
-                Some(profile) => self.is_paid_devnet() && profile.matches_schedule(p)
-                    && profile.external_payout.is_none_or(|l| self.genesis.hash == l.genesis
-                        && self.palw_fast_final600.is_some_and(|f| f.network == l.network))
-                    && profile.external_lock.is_none_or(|l| self.genesis.hash == l.genesis
-                        && self.palw_fast_final600.is_some_and(|f| f.network == l.network))
-                    && self.palw_common_admission_active_at(p.activation_daa)
-                    && self.isolated_gc2_profile_at(p.activation_daa).is_some()
-                    && self.palw_fast_final600.is_some_and(|f| f.active_at(p.activation_daa) && f.validate_native_activation().is_ok()),
+                None => {
+                    p.allocation_policy == crate::palw_unified_carrier_and_eligibility_v1::schedule::allocation::rank_pair_policy_id()
+                }
+                Some(profile) => {
+                    self.is_paid_devnet()
+                        && profile.matches_schedule(p)
+                        && profile.external_payout.is_none_or(|l| {
+                            self.genesis.hash == l.genesis && self.palw_fast_final600.is_some_and(|f| f.network == l.network)
+                        })
+                        && profile.external_lock.is_none_or(|l| {
+                            self.genesis.hash == l.genesis && self.palw_fast_final600.is_some_and(|f| f.network == l.network)
+                        })
+                        && self.palw_common_admission_active_at(p.activation_daa)
+                        && self.isolated_gc2_profile_at(p.activation_daa).is_some()
+                        && self
+                            .palw_fast_final600
+                            .is_some_and(|f| f.active_at(p.activation_daa) && f.validate_native_activation().is_ok())
+                }
             }
-            && p.max_schedule_slots != 0 && p.max_reservation_changes != 0
+            && p.max_schedule_slots != 0
+            && p.max_reservation_changes != 0
     }
 
     pub fn palw_paid_registration_target(&self, close_daa: u64) -> Option<(crate::Hash64, [u8; 33])> {
-        if !self.palw_paid_qf1_active_at(close_daa) { return None; }
+        if !self.palw_paid_qf1_active_at(close_daa) {
+            return None;
+        }
         if self.palw_ticket_qualified_panel_v1.is_some_and(|at| at != ForkActivation::never() && at.is_active(close_daa)) {
             return self.palw_winner_difficulty.filter(|_| self.winner_registration_inputs_valid(close_daa));
         }
-        if self.net.network_type() == NetworkType::Mainnet { return None; }
+        if self.net.network_type() == NetworkType::Mainnet {
+            return None;
+        }
         Some((self.genesis.hash, crate::palw_qf1::private_paid::TARGET))
     }
 
@@ -6161,9 +6312,7 @@ impl Params {
             return self.mainnet_paid_tb1_profile().filter(|card| daa_score >= card.activation_daa).map(|card| card.predecessor_plan);
         }
         self.private_tb1_bootstrap_plan().or_else(|| {
-            self.palw_full_protocol_v1_fence()
-                .filter(|f| f.is_active(daa_score))
-                .map(|_| Self::palw_t12_public_tb1_plan_id_v1())
+            self.palw_full_protocol_v1_fence().filter(|f| f.is_active(daa_score)).map(|_| Self::palw_t12_public_tb1_plan_id_v1())
         })
     }
 
@@ -6177,7 +6326,8 @@ impl Params {
         self.private_mad2_plan().or_else(|| self.private_tb1_bootstrap_plan()).or_else(|| {
             (self.net == NetworkId::with_suffix(NetworkType::Testnet, 12)
                 && self.genesis.hash == crate::config::genesis::PALW_T12_GENESIS.hash)
-                .then(|| self.initial_tb1_plan_at(daa_score)).flatten()
+                .then(|| self.initial_tb1_plan_at(daa_score))
+                .flatten()
         })
     }
 
@@ -6190,38 +6340,37 @@ impl Params {
             return self.mainnet_paid_tb1_profile().filter(|card| daa_score >= card.activation_daa).map(|card| card.panel.id());
         }
         self.private_tb1_panel_policy().or_else(|| {
-            self.palw_full_protocol_v1_fence()
-                .filter(|f| f.is_active(daa_score))
-                .map(|_| if self.is_palw_testnet12_genesis() && self.palw_ticket_qualified_panel_active_at(daa_score) {
+            self.palw_full_protocol_v1_fence().filter(|f| f.is_active(daa_score)).map(|_| {
+                if self.is_palw_testnet12_genesis() && self.palw_ticket_qualified_panel_active_at(daa_score) {
                     if let Some(stage) = self.palw_t12_g14_roles.filter(|s| daa_score >= s.activation_daa) {
                         stage.policy
                     } else {
                         Self::palw_t12_winner_panel_policy_id()
                     }
-                } else { Self::palw_t12_public_panel_policy_id_v1() })
+                } else {
+                    Self::palw_t12_public_panel_policy_id_v1()
+                }
+            })
         })
     }
 
     pub fn palw_qf1_public_material_active_at(&self, daa_score: u64) -> bool {
-        self.private_qf1_public_material()
-            || self.palw_full_protocol_v1_fence().is_some_and(|f| f.is_active(daa_score))
+        self.private_qf1_public_material() || self.palw_full_protocol_v1_fence().is_some_and(|f| f.is_active(daa_score))
     }
 
     /// Historical Final and public-End validation used the private material flag.
     /// Public replicas switch to the DAA schedule together at the protocol cut.
     pub fn palw_final_material_validation_at(&self, daa_score: u64) -> bool {
-        self.private_qf1_public_material() || (self.palw_current_protocol_active_at(daa_score)
-            && self.palw_qf1_public_material_active_at(daa_score))
+        self.private_qf1_public_material()
+            || (self.palw_current_protocol_active_at(daa_score) && self.palw_qf1_public_material_active_at(daa_score))
     }
 
     pub fn palw_qf1_filing_source_active_at(&self, daa_score: u64) -> bool {
-        self.private_qf1_filing_source()
-            || self.palw_full_protocol_v1_fence().is_some_and(|f| f.is_active(daa_score))
+        self.private_qf1_filing_source() || self.palw_full_protocol_v1_fence().is_some_and(|f| f.is_active(daa_score))
     }
 
     pub fn palw_retained_exec_roots_active_at(&self, daa_score: u64) -> bool {
-        self.private_retained_exec_roots()
-            || self.palw_full_protocol_v1_fence().is_some_and(|f| f.is_active(daa_score))
+        self.private_retained_exec_roots() || self.palw_full_protocol_v1_fence().is_some_and(|f| f.is_active(daa_score))
     }
 
     pub fn validate_palw_full_protocol_v1(&self) -> Result<(), crate::palw_mode_v2::PalwModeV2Error> {
@@ -6247,10 +6396,7 @@ impl Params {
         let Some(at) = self.palw_common_admission_v1_fence() else {
             return Ok(());
         };
-        let dependencies = [
-            self.palw_model_panel_one_v1_fence(),
-            self.palw_model_panel_one_retention_v1_fence(),
-        ];
+        let dependencies = [self.palw_model_panel_one_v1_fence(), self.palw_model_panel_one_retention_v1_fence()];
         if dependencies.iter().any(|f| f.is_none_or(|f| f == ForkActivation::never() || f.daa_score() > at.daa_score())) {
             return Err(PalwModeV2Error::Invalid(
                 "palw_common_admission_v1 requires ModelOne and ModelOne retention at or before its activation",
@@ -7257,22 +7403,27 @@ impl Params {
         if installed_minimal.is_some() && installed_minimal != public_minimal {
             return Err("an installed public Minimal descriptor cannot be replaced".into());
         }
-        let prospective_capacity = overrides.palw_gc2_capacity
-            .or_else(|| self.isolated_gc2_profile().and_then(|profile| profile.capacity()));
-        let public_activation = overrides.palw_public_gc2
-            .or_else(|| self.palw_public_gc2.and_then(|profile| profile.public_activation()));
+        let prospective_capacity =
+            overrides.palw_gc2_capacity.or_else(|| self.isolated_gc2_profile().and_then(|profile| profile.capacity()));
+        let public_activation =
+            overrides.palw_public_gc2.or_else(|| self.palw_public_gc2.and_then(|profile| profile.public_activation()));
         if self.palw_public_gc2.is_some_and(|installed| installed.public_activation() != public_activation) {
             return Err("an installed public GC2 activation cannot be replaced".into());
         }
         let public_predecessor = if public_activation.is_some() {
             let base = self.public_gc2_predecessor().cloned().unwrap_or_else(|| self.clone());
             Some(if let Some(prior) = &overrides.palw_public_gc2_predecessor {
-                if prior.palw_public_gc2.is_some() || prior.palw_public_gc2_predecessor.is_some() || prior.palw_public_minimal_gc2.is_some()
-                    || prior.palw_common_duty.is_some_and(|duty| duty.common_role_release_v2.is_some()) {
+                if prior.palw_public_gc2.is_some()
+                    || prior.palw_public_gc2_predecessor.is_some()
+                    || prior.palw_public_minimal_gc2.is_some()
+                    || prior.palw_common_duty.is_some_and(|duty| duty.common_role_release_v2.is_some())
+                {
                     return Err("public GC2 predecessor overlay cannot contain a nested activation".into());
                 }
                 base.override_params(prior.as_ref().clone())?
-            } else { base })
+            } else {
+                base
+            })
         } else {
             if overrides.palw_public_gc2_predecessor.is_some() {
                 return Err("a predecessor overlay requires an explicit public GC2 activation".into());
@@ -7286,8 +7437,13 @@ impl Params {
         }
         // A paid-duty/public-GC2 overlay on the unchanged public genesis retains
         // historical fences. Native parameter experiments keep their existing rules.
-        let keep_public_fences = (overrides.palw_common_duty.is_some() || public_activation.is_some() || prospective_capacity.is_some() || stage.is_some() || mad2_first.is_some())
-            && (self.is_palw_testnet12_genesis() || self.is_paid_devnet()) && overrides.matches_native_params(&self);
+        let keep_public_fences = (overrides.palw_common_duty.is_some()
+            || public_activation.is_some()
+            || prospective_capacity.is_some()
+            || stage.is_some()
+            || mad2_first.is_some())
+            && (self.is_palw_testnet12_genesis() || self.is_paid_devnet())
+            && overrides.matches_native_params(&self);
         let mut configured = Self {
             dns_seeders: self.dns_seeders,
             net: self.net,
@@ -7465,11 +7621,20 @@ impl Params {
             palw_model_panel_one_retention_v1: self.palw_model_panel_one_retention_v1,
             palw_common_admission_v1: self.palw_common_admission_v1,
             palw_full_protocol_v1: self.palw_full_protocol_v1,
-            palw_current_protocol_v1: overrides.palw_common_duty.map(|p| ForkActivation::new(p.recovery_daa)).or(self.palw_current_protocol_v1),
+            palw_current_protocol_v1: overrides
+                .palw_common_duty
+                .map(|p| ForkActivation::new(p.recovery_daa))
+                .or(self.palw_current_protocol_v1),
             palw_tb1_common_capacity: self.palw_tb1_common_capacity,
             palw_common_role_release_v2: None,
-            palw_tb1_common_roles_v1: overrides.palw_common_duty.map(|p| ForkActivation::new(p.recovery_daa)).or(self.palw_tb1_common_roles_v1),
-            palw_t12_initial_recovery_v1: overrides.palw_common_duty.map(|p| ForkActivation::new(p.recovery_daa)).or(self.palw_t12_initial_recovery_v1),
+            palw_tb1_common_roles_v1: overrides
+                .palw_common_duty
+                .map(|p| ForkActivation::new(p.recovery_daa))
+                .or(self.palw_tb1_common_roles_v1),
+            palw_t12_initial_recovery_v1: overrides
+                .palw_common_duty
+                .map(|p| ForkActivation::new(p.recovery_daa))
+                .or(self.palw_t12_initial_recovery_v1),
             palw_winner_difficulty: overrides.palw_common_duty.map(|p| p.difficulty()).or(self.palw_winner_difficulty),
             palw_exec_schedule: overrides.palw_exec_schedule.or(self.palw_exec_schedule),
             palw_tx_profile: overrides.palw_tx_profile.or(self.palw_tx_profile),
@@ -7491,15 +7656,24 @@ impl Params {
             isolated_gc2: self.isolated_gc2,
             palw_mainnet_paid_tb1: self.palw_mainnet_paid_tb1.clone(),
             palw_winner_material_stock_bytes: self.palw_winner_material_stock_bytes,
-            palw_ticket_qualified_panel_v1: overrides.palw_common_duty.map(|p| ForkActivation::new(p.winner_registration_daa)).or(self.palw_ticket_qualified_panel_v1),
+            palw_ticket_qualified_panel_v1: overrides
+                .palw_common_duty
+                .map(|p| ForkActivation::new(p.winner_registration_daa))
+                .or(self.palw_ticket_qualified_panel_v1),
             palw_batch_auction: self.palw_batch_auction,
             palw_moe3_market_burn_v2: self.palw_moe3_market_burn_v2,
             palw_moe3_burn_only: self.palw_moe3_burn_only,
-            palw_qf1_supplier_attribution: overrides.palw_common_duty.and_then(|p| p.supplier_attribution).or(self.palw_qf1_supplier_attribution),
+            palw_qf1_supplier_attribution: overrides
+                .palw_common_duty
+                .and_then(|p| p.supplier_attribution)
+                .or(self.palw_qf1_supplier_attribution),
             palw_post_final_policy: overrides.palw_common_duty.and_then(|p| p.post_final).or(self.palw_post_final_policy),
             palw_split_filing_policy: overrides.palw_common_duty.and_then(|p| p.split_filing).or(self.palw_split_filing_policy),
             palw_local_evidence_policy: overrides.palw_common_duty.and_then(|p| p.local_evidence).or(self.palw_local_evidence_policy),
-            palw_winner_service_capacity: overrides.palw_common_duty.and_then(|p| p.service_capacity).or(self.palw_winner_service_capacity),
+            palw_winner_service_capacity: overrides
+                .palw_common_duty
+                .and_then(|p| p.service_capacity)
+                .or(self.palw_winner_service_capacity),
             palw_winner_court_clock: overrides.palw_common_duty.map(|p| p.court_clock).or(self.palw_winner_court_clock),
             palw_bmr1_policy: overrides.palw_common_duty.map(|p| p.bond_policy).or(self.palw_bmr1_policy),
             palw_t12_model_governance: overrides.palw_common_duty.and_then(|p| p.model_governance).or(self.palw_t12_model_governance),
@@ -7748,7 +7922,7 @@ impl Params {
         }
         if let Some(id) = enrollment_id {
             return crate::palw_state_v2::t12_expired::apply_release(&configured, id)
-                .map_err(|why|format!("unavailable or inconsistent T12 enrollment release: {why}"));
+                .map_err(|why| format!("unavailable or inconsistent T12 enrollment release: {why}"));
         }
         Ok(configured)
     }
@@ -10419,7 +10593,9 @@ pub fn palw_v2_params_with_class_rows_v1(
     #[cfg(not(feature = "private-integration-config"))]
     let paid_model: Option<(crate::Hash64, crate::palw_tir_class_v1::PalwTirClassV1)> = None;
     let tir_rules = if tfo3_model || paid_model.is_some() {
-        if tfo3_model { params.palw_class_semantics_v1 = Some(ForkActivation::always()); }
+        if tfo3_model {
+            params.palw_class_semantics_v1 = Some(ForkActivation::always());
+        }
         (crate::palw_tir_v1::PALW_T12_TIR_V1_ENTRY.set)(&mut params, Some(ForkActivation::always()));
         Some(crate::palw_tir_admission_v1::PalwTirAdmissionRulesV1::at(&params, 0).ok_or(invalid("missing genesis TIR rules"))?)
     } else {
@@ -10438,7 +10614,9 @@ pub fn palw_v2_params_with_class_rows_v1(
             .genesis_objects
             .iter_mut()
             .find_map(|object| match object {
-                crate::palw_state_v2::PalwConsensusObjectV2::ClassRegistered { class_id, slash_value_per_pwu, .. } if *class_id == base => {
+                crate::palw_state_v2::PalwConsensusObjectV2::ClassRegistered { class_id, slash_value_per_pwu, .. }
+                    if *class_id == base =>
+                {
                     Some(slash_value_per_pwu)
                 }
                 _ => None,
@@ -10782,7 +10960,8 @@ pub fn palw_v2_params_with_class_rows_v1(
                     .ok_or(invalid("invalid canonical job in paid Devnet model opening"))?;
                 (inventory, class, canonical)
             } else {
-                borsh::from_slice(include_bytes!("tfo3-smollm2-genesis-class.borsh")).map_err(|_| invalid("invalid TFO3 genesis card"))?
+                borsh::from_slice(include_bytes!("tfo3-smollm2-genesis-class.borsh"))
+                    .map_err(|_| invalid("invalid TFO3 genesis card"))?
             };
         let class_id = class.class_id(&artifact);
         let registration = crate::palw_tir_admission_v1::palw_tir_post_genesis_registration_v1(
@@ -11709,11 +11888,17 @@ pub fn mainnet_shipped_params() -> Params {
     let governance = if MAINNET_PARAMS.genesis.coinbase_payload.ends_with(ModelGovernanceProfile::AUTONOMOUS_TAG) {
         // Older cards remain readable under their original contract. Do not
         // silently install a new public chain with the historical grants.
-        Some(ModelGovernanceProfile::from_genesis_payload(MAINNET_PARAMS.genesis.coinbase_payload)
-            .expect("malformed mainnet model governance manifest"))
-    } else { None };
-    assert!(!MAINNET_PARAMS.genesis.coinbase_payload.ends_with(ModelGovernanceProfile::TAG),
-        "new Mainnet releases require the autonomous model governance card");
+        Some(
+            ModelGovernanceProfile::from_genesis_payload(MAINNET_PARAMS.genesis.coinbase_payload)
+                .expect("malformed mainnet model governance manifest"),
+        )
+    } else {
+        None
+    };
+    assert!(
+        !MAINNET_PARAMS.genesis.coinbase_payload.ends_with(ModelGovernanceProfile::TAG),
+        "new Mainnet releases require the autonomous model governance card"
+    );
     if PALW_MAINNET_GENESIS_ARTIFACT_ROOT == crate::Hash64::from_bytes([0u8; 64]) {
         // **A card is two constants and they are read by two different gates** (mainnet audit,
         // 2026-09-05). The ruleset keys off the artifact root — this branch — while the PREMINE
@@ -12615,17 +12800,15 @@ pub fn palw_rc_shipped_params() -> Params {
 pub fn palw_t12_shipped_params() -> Params {
     let mut params = palw_t12_public_params_over_v1(palw_t12_base_params());
     // Deployed pre-recovery fingerprint at DAA 23,770. Keep it stable when future fences are added.
-    params.palw_tb1_common_capacity = Some((
-        PALW_T12_PRE_RECOVERY_PARAMS_ID,
-        &crate::palw_tb1::stage_capacity::TESTNET12_INITIAL_POLICY,
-    ));
+    params.palw_tb1_common_capacity =
+        Some((PALW_T12_PRE_RECOVERY_PARAMS_ID, &crate::palw_tb1::stage_capacity::TESTNET12_INITIAL_POLICY));
     params
 }
 
 // Pre-recovery fingerprint reported by all four deployed testnet-12 nodes at DAA 23,770.
 const PALW_T12_PRE_RECOVERY_PARAMS_ID: Hash = Hash::from_bytes([
-    0x4d, 0x2b, 0x4f, 0xaf, 0x3b, 0xa1, 0xbf, 0xd7, 0x40, 0xe3, 0x74, 0xc7, 0xd6, 0xf9, 0x62, 0x0b,
-    0xbd, 0x6a, 0x67, 0x2e, 0xd8, 0x7b, 0xaa, 0xd4, 0x70, 0x0a, 0xcb, 0x6d, 0x6f, 0xe1, 0x4d, 0x9e,
+    0x4d, 0x2b, 0x4f, 0xaf, 0x3b, 0xa1, 0xbf, 0xd7, 0x40, 0xe3, 0x74, 0xc7, 0xd6, 0xf9, 0x62, 0x0b, 0xbd, 0x6a, 0x67, 0x2e, 0xd8,
+    0x7b, 0xaa, 0xd4, 0x70, 0x0a, 0xcb, 0x6d, 0x6f, 0xe1, 0x4d, 0x9e,
 ]);
 
 /// All-model producer migration, separately scheduled after the kernel slice.
@@ -12783,12 +12966,19 @@ pub(super) fn paid_devnet_base(manifest: std::sync::Arc<super::paid_devnet::Gene
 /// Build the short-window card with its committed private genesis present from the first
 /// validation. Its premine and bond keys stay on the same drill salt as the public configuration.
 #[cfg(feature = "private-integration-config")]
-pub fn private_paid_fast_card(salt: &crate::config::drill::PalwDrillSaltV1, genesis: crate::config::genesis::GenesisBlock) -> Result<Params, String> {
+pub fn private_paid_fast_card(
+    salt: &crate::config::drill::PalwDrillSaltV1,
+    genesis: crate::config::genesis::GenesisBlock,
+) -> Result<Params, String> {
     let mut base = palw_t12_base_params();
     base.genesis = genesis;
-    if !base.has_private_paid_qf1_fast_genesis() { return Err("invalid short paid genesis".into()); }
+    if !base.has_private_paid_qf1_fast_genesis() {
+        return Err("invalid short paid genesis".into());
+    }
     let work = base.heartbeat_work_log2_for_genesis();
-    if let Some(heartbeat) = &mut base.palw_heartbeat { heartbeat.work_log2 = work; }
+    if let Some(heartbeat) = &mut base.palw_heartbeat {
+        heartbeat.work_log2 = work;
+    }
     // The inherited C7 exception names only the 2M row, which this isolated card omits.
     // The registered 8k row follows standard SR-1, as it does in the T12 card.
     base.palw_rcore_conservative_classes = &[];
@@ -13861,7 +14051,8 @@ fn palw_t12_params_with_registry_v1(
     bonds: Vec<crate::palw_fp_devnet_v3::PalwGenesisBondSpecV1>,
     genesis_utxos: crate::utxo::utxo_collection::UtxoCollection,
 ) -> Params {
-    try_t12_params_with_registry(base, bonds, genesis_utxos).unwrap_or_else(|e| panic!("the testnet-12 genesis card does not assemble: {e}"))
+    try_t12_params_with_registry(base, bonds, genesis_utxos)
+        .unwrap_or_else(|e| panic!("the testnet-12 genesis card does not assemble: {e}"))
 }
 
 fn try_t12_params_with_registry(
@@ -13869,7 +14060,8 @@ fn try_t12_params_with_registry(
     bonds: Vec<crate::palw_fp_devnet_v3::PalwGenesisBondSpecV1>,
     genesis_utxos: crate::utxo::utxo_collection::UtxoCollection,
 ) -> Result<Params, crate::palw_mode_v2::PalwModeV2Error> {
-    let held_rows = if base.has_private_paid_qf1_fast_genesis() { &PALW_T12_GENESIS_HELD_ROWS[..1] } else { &PALW_T12_GENESIS_HELD_ROWS[..] };
+    let held_rows =
+        if base.has_private_paid_qf1_fast_genesis() { &PALW_T12_GENESIS_HELD_ROWS[..1] } else { &PALW_T12_GENESIS_HELD_ROWS[..] };
     let params = palw_v2_params_with_class_rows_v1(
         base,
         PALW_RC_GENESIS_ARTIFACT_ROOT,
@@ -14954,7 +15146,8 @@ pub fn palw_v2_params_on_base(
     // Decision 4's seat floor is 130,000 MSK. testnet-12 runs the mainnet-assumed bonds too (user
     // decision 2026-09-24). Chosen by network like the windows above: testnet-11 and devnet keep the
     // policy floor, and their bundles and fingerprints do not move.
-    let min_collateral = if base.is_paid_devnet() || base.net.network_type == crate::network::NetworkType::Mainnet
+    let min_collateral = if base.is_paid_devnet()
+        || base.net.network_type == crate::network::NetworkType::Mainnet
         || (base.net.network_type == crate::network::NetworkType::Testnet && base.net.suffix == Some(12))
     {
         crate::palw_fp_devnet_v3::PALW_MAINNET_MIN_COLLATERAL_SOMPI

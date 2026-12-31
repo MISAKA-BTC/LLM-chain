@@ -143,7 +143,8 @@ impl ProcessMemoryBudget {
     pub fn reserve(self: &Arc<Self>, role: &'static str, bytes: u64) -> Result<TirMemoryLeaseV1, String> {
         let mut usage = self.usage.lock().unwrap();
         let free = self.capacity - usage.reserved_bytes;
-        let local_refusal = || format!("TIR host budget refused {role}: requested {bytes} bytes, {free} available of {}", self.capacity);
+        let local_refusal =
+            || format!("TIR host budget refused {role}: requested {bytes} bytes, {free} available of {}", self.capacity);
         if bytes > free && self.capacity_observer.get().is_none() {
             return Err(local_refusal());
         }

@@ -49,7 +49,8 @@ impl VirtualStateProcessor {
         ctx: &UtxoProcessingContext<'_>,
         palw_state: &kaspa_consensus_core::palw_native_resource_v1::NativeChainStateV1,
         template_payload: Option<&kaspa_consensus_core::evm::EvmExecutionPayload>,
-    ) -> Result<Option<(kaspa_consensus_core::evm::EvmExecutionResult, std::collections::BTreeSet<[u8; 20]>)>, EvmChainContextFaultV2> {
+    ) -> Result<Option<(kaspa_consensus_core::evm::EvmExecutionResult, std::collections::BTreeSet<[u8; 20]>)>, EvmChainContextFaultV2>
+    {
         use crate::model::stores::evm::EvmPayloadStoreReader;
         ctx.require_no_evm_stage_v3().map_err(|why| EvmChainContextFaultV2::Local(why.into()))?;
         let fences = self.palw_evm_market_fences_at(header.daa_score);
@@ -127,7 +128,9 @@ impl VirtualStateProcessor {
         let mut vacant = pq_enrollment::requested(ctx, palw_state);
         pq_enrollment::exclude_accounts(&mut vacant, &parent_snapshot);
         pq_enrollment::exclude_accounts(&mut vacant, &child_snapshot);
-        for claim in &result.applied_deposit_claims { vacant.remove(&claim.evm_address.as_bytes()); }
+        for claim in &result.applied_deposit_claims {
+            vacant.remove(&claim.evm_address.as_bytes());
+        }
         self.check_legacy_bridge_exit(header.daa_score, &result)?;
         Ok(Some((result, vacant)))
     }
@@ -140,7 +143,8 @@ impl VirtualStateProcessor {
         ctx: &UtxoProcessingContext<'_>,
         _palw_state: &kaspa_consensus_core::palw_native_resource_v1::NativeChainStateV1,
         _template_payload: Option<&kaspa_consensus_core::evm::EvmExecutionPayload>,
-    ) -> Result<Option<(kaspa_consensus_core::evm::EvmExecutionResult, std::collections::BTreeSet<[u8; 20]>)>, EvmChainContextFaultV2> {
+    ) -> Result<Option<(kaspa_consensus_core::evm::EvmExecutionResult, std::collections::BTreeSet<[u8; 20]>)>, EvmChainContextFaultV2>
+    {
         ctx.require_no_evm_stage_v3().map_err(|why| EvmChainContextFaultV2::Local(why.into()))?;
         if header.daa_score >= self.evm_activation_daa_score {
             panic!("Manifest fee projection reached an active EVM lane in a binary built without evm");
@@ -310,7 +314,9 @@ impl VirtualStateProcessor {
         // ADR-0089: the pipeline pre-executed without the window; past the fence its result is
         // consumed and discarded, and the block is executed inline with the market inputs.
         let pipelined = pipeline.and_then(|p| p.recv(current)).filter(|result| {
-            market.pq.is_none() && !market_fences.evm_active && !market_fences.protected_market_exits
+            market.pq.is_none()
+                && !market_fences.evm_active
+                && !market_fences.protected_market_exits
                 && match result {
                     Ok(staged) => staged.result.header.gas_limit == user_gas_cap,
                     // An error carries no executed gas-limit identity: the worker
@@ -541,7 +547,9 @@ impl VirtualStateProcessor {
             .map_err(PalwLocalTransitionFaultV1::into_rule_error_v1)?;
         let expected_settlements = market_context.as_ref().map(|c| c.settlements.as_slice()).unwrap_or(&[]);
         let market = kaspa_evm::EvmMarketInput {
-            pq: self.pq_execution_authority(template_palw_state.as_ref(), template_selected_parent, header.daa_score).map_err(PalwLocalTransitionFaultV1::into_rule_error_v1)?,
+            pq: self
+                .pq_execution_authority(template_palw_state.as_ref(), template_selected_parent, header.daa_score)
+                .map_err(PalwLocalTransitionFaultV1::into_rule_error_v1)?,
             palw_view: None,
             palw_view_owned_v2: market_context.as_ref().map(|c| c.view.clone()),
             fences: market_fences,
@@ -566,7 +574,8 @@ impl VirtualStateProcessor {
                 // Reuse the execution authority pinned to the template's
                 // selected parent. Do not carry an old key across a cut.
                 let fee = match market.pq.as_ref() {
-                    Some(auth) => match auth.template_priority_fee(&raw, header.daa_score)
+                    Some(auth) => match auth
+                        .template_priority_fee(&raw, header.daa_score)
                         .map_err(|e| RuleError::EvmTemplateExecutionFailed(e.to_string()))?
                     {
                         Some(cap) => Ok(cap),
@@ -644,26 +653,24 @@ impl VirtualStateProcessor {
             EvmChainContextFaultV2::Invalid(why) => RuleError::EvmTemplateExecutionFailed(why),
         };
         let (result, _, _, _, parent_snapshot) = match parent_override {
-            Some(seed) => {
-                evm_execute_acceptance_with_parent(
-                    &self.evm_header_store,
-                    &self.evm_state_store,
-                    &self.evm_payload_store,
-                    selected_parent,
-                    &sorted_mergeset,
-                    &header,
-                    &own_payload,
-                    Some(seed),
-                    self.evm_gas_pool_v2_activation_daa_score,
-                    self.evm_f002_withdraw_cap_activation_daa_score,
-                    self.evm_bridge_ledger_activation_daa_score,
-                    self.evm_f003_mldsa_verify_activation_daa_score,
-                    self.evm_typed_receipt_root_activation_daa_score,
-                    user_gas_cap,
-                    market.clone(),
-                )
-                .map_err(mapper)?
-            }
+            Some(seed) => evm_execute_acceptance_with_parent(
+                &self.evm_header_store,
+                &self.evm_state_store,
+                &self.evm_payload_store,
+                selected_parent,
+                &sorted_mergeset,
+                &header,
+                &own_payload,
+                Some(seed),
+                self.evm_gas_pool_v2_activation_daa_score,
+                self.evm_f002_withdraw_cap_activation_daa_score,
+                self.evm_bridge_ledger_activation_daa_score,
+                self.evm_f003_mldsa_verify_activation_daa_score,
+                self.evm_typed_receipt_root_activation_daa_score,
+                user_gas_cap,
+                market.clone(),
+            )
+            .map_err(mapper)?,
             None => {
                 // C-01 S9b: with 206 retired there is no 206 seed for an EVM-active parent. Unlike the
                 // verifier (which HALTs to avoid a fork), a PRODUCER failure must never crash the node —
@@ -979,8 +986,14 @@ impl VirtualStateProcessor {
                         })?;
                 }
                 let lease = reserve_native_pending_requests_v1(bytes).map_err(RuleError::LocalNativeCapacityUnavailable)?;
-                let validated =
-                    self.validate_native_input_context(tx, &stores.utxo_set, point.daa_score, self.native_registry(point.daa_score, Some(parent)).map_err(RuleError::LocalNativeCapacityUnavailable)?, TxValidationFlags::Full, None);
+                let validated = self.validate_native_input_context(
+                    tx,
+                    &stores.utxo_set,
+                    point.daa_score,
+                    self.native_registry(point.daa_score, Some(parent)).map_err(RuleError::LocalNativeCapacityUnavailable)?,
+                    TxValidationFlags::Full,
+                    None,
+                );
                 let Ok(validated) = validated else { return Ok(None) };
                 if let Some(lease) = &lease {
                     lease.materialized_v1();
@@ -1024,7 +1037,9 @@ impl VirtualStateProcessor {
         let Some(lane) = self.palw_execution_lane.filter(|lane| lane.activation.is_active(virtual_state.daa_score)) else {
             return Err(RuleError::UnknownPowAlgoId(POW_ALGO_ID_PALW_ROUND_V1));
         };
-        let annex = self.native_redemption_params_v33.isolated_gc2_profile_at(virtual_state.daa_score)
+        let annex = self
+            .native_redemption_params_v33
+            .isolated_gc2_profile_at(virtual_state.daa_score)
             .filter(|p| p.exec_annex_at(virtual_state.daa_score) && round.is_some());
         let anchor = if annex.is_some() {
             let parent = self.gc2_template_security_parent(&virtual_state).map_err(RuleError::LocalNativeCapacityUnavailable)?;
@@ -1033,9 +1048,13 @@ impl VirtualStateProcessor {
             }
             parent
         } else {
-            self.ghostdag_store.get_selected_parent(virtual_state.ghostdag_data.selected_parent)
-                .ok().filter(|anchor| !kaspa_consensus_core::blockhash::BlockHashExtensions::is_origin(anchor))
-                .ok_or_else(|| RuleError::BadRoundLaneParents("the sink has no chain block beneath it to anchor a round block".into()))?
+            self.ghostdag_store
+                .get_selected_parent(virtual_state.ghostdag_data.selected_parent)
+                .ok()
+                .filter(|anchor| !kaspa_consensus_core::blockhash::BlockHashExtensions::is_origin(anchor))
+                .ok_or_else(|| {
+                    RuleError::BadRoundLaneParents("the sink has no chain block beneath it to anchor a round block".into())
+                })?
         };
         let check_fold = if annex.is_some() {
             let stores = self.virtual_stores.read();
@@ -1044,9 +1063,13 @@ impl VirtualStateProcessor {
                 return Err(RuleError::InvalidGc2Header("EXEC virtual generation changed".into()));
             }
             let reverse = virtual_state.utxo_diff.clone().to_reversed();
-            Some(self.annex_lane_fold(&stores, anchor, &[], &reverse, &self.initial_active_bond_view())
-                .map_err(|e| gc2_virtual_v1::local(e).into_rule_error_v1())?)
-        } else { None };
+            Some(
+                self.annex_lane_fold(&stores, anchor, &[], &reverse, &self.initial_active_bond_view())
+                    .map_err(|e| gc2_virtual_v1::local(e).into_rule_error_v1())?,
+            )
+        } else {
+            None
+        };
         // §7.2: the width in force at the anchor. The round block's own DAA score is at least the
         // anchor's and widths only grow, so a mergeset bounded by this passes the header's bound.
         let round_width = lane.width_at_daa(self.headers_store.get_daa_score(anchor).unwrap_or_default());
@@ -1090,7 +1113,9 @@ impl VirtualStateProcessor {
             }
             all
         };
-        if annex.is_some() { round_tips.clear(); }
+        if annex.is_some() {
+            round_tips.clear();
+        }
         for (_, tip) in round_tips {
             if parents_with_anchor(&parents).len() >= max_block_parents {
                 break;
@@ -1161,11 +1186,13 @@ impl VirtualStateProcessor {
                 return Err(RuleError::InvalidGc2Header("EXEC lane crossed its contract boundary".into()));
             }
             kaspa_consensus_core::header::GC2_HEADER_VERSION
-        } else { exec_lane_template_version(
-            daa_window.daa_score,
-            self.evm_activation_daa_score,
-            self.native_redemption_params_v33.isolated_gc2_profile_at(daa_window.daa_score).is_some(),
-        )? };
+        } else {
+            exec_lane_template_version(
+                daa_window.daa_score,
+                self.evm_activation_daa_score,
+                self.native_redemption_params_v33.isolated_gc2_profile_at(daa_window.daa_score).is_some(),
+            )?
+        };
         // This header can fall on a different side of transport activation
         // than the virtual DAA used during initial transaction selection.
         if round.is_some()
@@ -1267,9 +1294,13 @@ impl VirtualStateProcessor {
             header.palw_state_root = root;
             header.utxo_commitment = utxo;
             header.accepted_id_merkle_root = ids;
-            header = header.with_gc2_extension(kaspa_consensus_core::header::Gc2HeaderExtension {
-                contract_id: profile.id(), security_parent: anchor, ordered_acceptance_root: order,
-            }).map_err(|e| RuleError::InvalidGc2Header(e.to_string()))?;
+            header = header
+                .with_gc2_extension(kaspa_consensus_core::header::Gc2HeaderExtension {
+                    contract_id: profile.id(),
+                    security_parent: anchor,
+                    ordered_acceptance_root: order,
+                })
+                .map_err(|e| RuleError::InvalidGc2Header(e.to_string()))?;
         }
         let calculated_fees =
             if template.calculated_fees.len() + 1 == transactions.len() { template.calculated_fees } else { Vec::new() };

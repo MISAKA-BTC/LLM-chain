@@ -129,7 +129,9 @@ pub(crate) fn approved_rule(
     now: u64,
     pending: Option<&BTreeMap<Hash64, u64>>,
 ) -> Result<Option<Rule>, &'static str> {
-    if params.first_lead_testnet12.is_some_and(|f| f.exec_v4()) { return Ok(None); }
+    if params.first_lead_testnet12.is_some_and(|f| f.exec_v4()) {
+        return Ok(None);
+    }
     let Some(card) = params.first_lead_policy.filter(|p| now >= p.activation) else { return Ok(None) };
     if params.first_lead_testnet12.is_some() && now < t12::FROM {
         return Ok(None);
@@ -174,7 +176,9 @@ pub(crate) fn selected_plan(
     now: u64,
     model: Hash64,
 ) -> Result<Option<Plan>, &'static str> {
-    if params.first_lead_testnet12.is_some_and(|f| f.exec_v4()) { return Ok(None); }
+    if params.first_lead_testnet12.is_some_and(|f| f.exec_v4()) {
+        return Ok(None);
+    }
     let Some(card) = params.first_lead_policy.filter(|p| now >= p.activation) else { return Ok(None) };
     let Some(old) = budget.models.get(&Plan::model_key(model)) else { return Ok(None) };
     if params.first_lead_testnet12.is_some() && now < t12::FROM {
@@ -184,7 +188,8 @@ pub(crate) fn selected_plan(
         t12::position(state, budget, model, None, card)
     } else {
         state.first_lead_market_position(model)
-    }.ok_or("missing first Lead opening")?;
+    }
+    .ok_or("missing first Lead opening")?;
     let plan = card.plan(model, pos, old.epoch)?;
     if !is_record(old) || old.capital == SPLIT || plan.row(old.capital) != *old {
         return Err("invalid first Lead history");

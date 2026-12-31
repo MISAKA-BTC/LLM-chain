@@ -9,8 +9,8 @@ use crate::{
     config::params::Params,
     mldsa87_primitives::p2pkh_mldsa87_payload,
     palw_bond_budget_v1::{
-        PalwBondBudgetMirrorV1, PalwBondBudgetPolicyV1, PalwBondBudgetStateV1, PalwBudgetAskV1, PalwBudgetDimV1,
-        PalwBudgetOriginV1, PalwBudgetRefusalV1, PalwBudgetVectorV1, PalwBudgetWriteV1,
+        PalwBondBudgetMirrorV1, PalwBondBudgetPolicyV1, PalwBondBudgetStateV1, PalwBudgetAskV1, PalwBudgetDimV1, PalwBudgetOriginV1,
+        PalwBudgetRefusalV1, PalwBudgetVectorV1, PalwBudgetWriteV1,
     },
     palw_fast_final600::{
         ConsensusTimeMs, EXEC_RELEASE_END_MS, FastFinalProfileV1, ORIGINAL_WINDOW_MS, PREPARED_CYCLES_AHEAD,
@@ -46,7 +46,9 @@ fn key(p: &[u8], id: Hash64) -> Vec<u8> {
 fn queue_key(lease: Hash64, sequence: u64) -> Vec<u8> {
     [QUEUE, lease.as_byte_slice(), &sequence.to_be_bytes()].concat()
 }
-fn fee_payer(key: &[u8]) -> Hash64 { kaspa_hashes::blake2b_512_address_payload(key) }
+fn fee_payer(key: &[u8]) -> Hash64 {
+    kaspa_hashes::blake2b_512_address_payload(key)
+}
 pub(super) fn fee_key(input: TransactionOutpoint) -> Vec<u8> {
     [FEE_LOCK, &borsh::to_vec(&input).expect("fixed outpoint")].concat()
 }
@@ -93,12 +95,12 @@ impl AcceptedJobOfferV1 {
         self.offer.id()
     }
     fn validate(&self) -> io::Result<()> {
-        if self.accepted.block==Hash64::default()||self.accepted.block==self.offer.source_anchor{
-            return Err(invalid("invalid immutable job offer acceptance point"))
+        if self.accepted.block == Hash64::default() || self.accepted.block == self.offer.source_anchor {
+            return Err(invalid("invalid immutable job offer acceptance point"));
         }
         self.validate_terms()
     }
-    fn validate_terms(&self)->io::Result<()> {
+    fn validate_terms(&self) -> io::Result<()> {
         if self.reward_reservation != self.offer.reward_reservation()
             || self.reserved_reward_sompi != self.offer.job.quote.limits.max_reward
             || self.fee_source_amount < self.offer.original_fee.maximum_fee
@@ -159,32 +161,56 @@ impl PalwChainStateV2 {
     /// Immutable acceptance-time public contract. Historical and isolated Jobs
     /// keep their original receipt, without a synthetic public binding.
     pub fn fast_job_public_contract(&self, id: Hash64) -> io::Result<Option<Hash64>> {
-        let stored = self.kernel_route.as_ref().and_then(|route| route.aux.get(&(TABLE, key(PUBLIC_CONTRACT, id))))
-            .map(|raw| borsh::from_slice::<Hash64>(raw)).transpose()?;
+        let stored = self
+            .kernel_route
+            .as_ref()
+            .and_then(|route| route.aux.get(&(TABLE, key(PUBLIC_CONTRACT, id))))
+            .map(|raw| borsh::from_slice::<Hash64>(raw))
+            .transpose()?;
         let Some(row) = self.fast_cycle_offer(id)? else {
-            if stored.is_some() { return Err(invalid("public contract lost its accepted Job")); }
+            if stored.is_some() {
+                return Err(invalid("public contract lost its accepted Job"));
+            }
             return Ok(None);
         };
-        if stored != public_offer_contract(self, &row)? { return Err(invalid("public Job contract differs from its receipt")); }
+        if stored != public_offer_contract(self, &row)? {
+            return Err(invalid("public Job contract differs from its receipt"));
+        }
         Ok(stored)
     }
 
     /// Shared by assignment, unsigned preflight, selected acceptance and replay.
     /// For an independent intake only the one contractual sequence can win.
-    pub fn fast_job_window(&self, duty: &super::fast_cycle::FastCycleLeaseReceipt,
-        sequence: u64, clock: ConsensusTimeMs, blue: u64, daa: u64) -> io::Result<bool> {
+    pub fn fast_job_window(
+        &self,
+        duty: &super::fast_cycle::FastCycleLeaseReceipt,
+        sequence: u64,
+        clock: ConsensusTimeMs,
+        blue: u64,
+        daa: u64,
+    ) -> io::Result<bool> {
         let lease = &duty.lease;
         if !lease.admits_sequence(sequence) || clock.0 >= lease.intake_cut(&duty.profile, sequence).map_err(invalid)? {
             return Ok(false);
         }
-        if !lease.independent() { return Ok(true); }
+        if !lease.independent() {
+            return Ok(true);
+        }
         if crate::palw_fast_final600::cycle::CycleLeaseV1::intake_sequence(&duty.profile, clock).map_err(invalid)? != sequence
-            || daa >= lease.original_service_until_exclusive_daa { return Ok(false); }
-        let Some(ready) = self.fast_vss_ready(duty.id(), sequence)? else { return Ok(false); };
+            || daa >= lease.original_service_until_exclusive_daa
+        {
+            return Ok(false);
+        }
+        let Some(ready) = self.fast_vss_ready(duty.id(), sequence)? else {
+            return Ok(false);
+        };
         let refs = crate::palw_fast_final600::cycle::CyclePlanV1::independent(lease, sequence)
-            .and_then(|plan| plan.round_refs(lease, &duty.profile)).map_err(invalid)?;
-        Ok(ready.lease == duty.id() && ready.cycle_sequence == sequence
-            && ready.accepted.blue_score < blue && ready.accepted.daa_score <= daa
+            .and_then(|plan| plan.round_refs(lease, &duty.profile))
+            .map_err(invalid)?;
+        Ok(ready.lease == duty.id()
+            && ready.cycle_sequence == sequence
+            && ready.accepted.blue_score < blue
+            && ready.accepted.daa_score <= daa
             && ready.accepted.clock_ms <= clock.0
             && ready.rounds.iter().zip(refs).all(|(q, r)| q.round == r.id()))
     }
@@ -227,7 +253,11 @@ impl PalwChainStateV2 {
         {
             return Err(invalid("signed execution terms change the original frozen job authority"));
         }
-        let slot = queue.inner_offer_ids.binary_search(&id).ok().and_then(|i| u64::try_from(i).ok())
+        let slot = queue
+            .inner_offer_ids
+            .binary_search(&id)
+            .ok()
+            .and_then(|i| u64::try_from(i).ok())
             .ok_or_else(|| invalid("funded offer has no frozen registration slot"))?;
         Ok(Some((row, slot)))
     }
@@ -298,20 +328,32 @@ pub fn inclusion_clock(
 /// locked-input predicate covering responsibility bonds, DNS, GC2 and all
 /// other existing reservations. No caller-created receipt is accepted.
 pub fn verify_admission(
-    params:&Params,native:&dyn ConsensusApi,state:&PalwChainStateV2,point:PalwBlockContextV2,payload:&[u8],
-    candidate_spends:impl Fn(&TransactionOutpoint)->bool,
-    unspent:impl FnMut(&TransactionOutpoint)->Option<UtxoEntry>,locked:impl FnMut(&TransactionOutpoint)->bool,
-)->io::Result<VerifiedJobAdmission>{
-    if point.block==Hash64::default()||state.last_point().is_none_or(|p|p.block==point.block){
-        return Err(invalid("job admission requires an actual distinct accepting block"))
+    params: &Params,
+    native: &dyn ConsensusApi,
+    state: &PalwChainStateV2,
+    point: PalwBlockContextV2,
+    payload: &[u8],
+    candidate_spends: impl Fn(&TransactionOutpoint) -> bool,
+    unspent: impl FnMut(&TransactionOutpoint) -> Option<UtxoEntry>,
+    locked: impl FnMut(&TransactionOutpoint) -> bool,
+) -> io::Result<VerifiedJobAdmission> {
+    if point.block == Hash64::default() || state.last_point().is_none_or(|p| p.block == point.block) {
+        return Err(invalid("job admission requires an actual distinct accepting block"));
     }
-    let profile=params.palw_fast_final600_at(point.daa_score).ok_or_else(||invalid("inactive job offer profile"))?;
-    let body=offer::decode_and_verify(payload,&profile,|bond|state.bond(bond)?.pubkey.as_slice().try_into().ok())?;
-    let (receipt,capital,ask,review_snapshot,review_fee)=project_offer(
-        params,native,state,point,body,candidate_spends,unspent,locked)?;
+    let profile = params.palw_fast_final600_at(point.daa_score).ok_or_else(|| invalid("inactive job offer profile"))?;
+    let body = offer::decode_and_verify(payload, &profile, |bond| state.bond(bond)?.pubkey.as_slice().try_into().ok())?;
+    let (receipt, capital, ask, review_snapshot, review_fee) =
+        project_offer(params, native, state, point, body, candidate_spends, unspent, locked)?;
     receipt.validate()?;
-    let proof=VerifiedJobAdmission{expected_parent: state.last_point().ok_or_else(||invalid("missing Job parent"))?.block,receipt,capital,ask,review_snapshot,review_fee};
-    check_initial_stock(state,&proof)?;
+    let proof = VerifiedJobAdmission {
+        expected_parent: state.last_point().ok_or_else(|| invalid("missing Job parent"))?.block,
+        receipt,
+        capital,
+        ask,
+        review_snapshot,
+        review_fee,
+    };
+    check_initial_stock(state, &proof)?;
     Ok(proof)
 }
 
@@ -421,33 +463,40 @@ impl RewardReservation {
 /// one prospective Job at its exact selected source. This returns no admission
 /// token, reserves no funds and cannot prove a multi-Job or future horizon.
 pub fn preflight_unsigned(
-    params:&Params,native:&dyn ConsensusApi,state:&PalwChainStateV2,body:&JobOfferV1,
-    candidate_blue:u64,candidate_daa:u64,
-    unspent:impl FnMut(&TransactionOutpoint)->Option<UtxoEntry>,locked:impl FnMut(&TransactionOutpoint)->bool,
-)->io::Result<()>{
-    if body.version!=2||body.review.is_none(){return Err(invalid("unsigned minimal preflight requires explicit v2 terms"))}
-    let parent=state.last_point().ok_or_else(||invalid("unsigned Job preflight lacks selected parent"))?;
-    if candidate_blue<=parent.blue_score||candidate_daa<parent.daa_score{
-        return Err(invalid("unsigned Job preflight has stale native candidate clocks"))
+    params: &Params,
+    native: &dyn ConsensusApi,
+    state: &PalwChainStateV2,
+    body: &JobOfferV1,
+    candidate_blue: u64,
+    candidate_daa: u64,
+    unspent: impl FnMut(&TransactionOutpoint) -> Option<UtxoEntry>,
+    locked: impl FnMut(&TransactionOutpoint) -> bool,
+) -> io::Result<()> {
+    if body.version != 2 || body.review.is_none() {
+        return Err(invalid("unsigned minimal preflight requires explicit v2 terms"));
+    }
+    let parent = state.last_point().ok_or_else(|| invalid("unsigned Job preflight lacks selected parent"))?;
+    if candidate_blue <= parent.blue_score || candidate_daa < parent.daa_score {
+        return Err(invalid("unsigned Job preflight has stale native candidate clocks"));
     }
     // Zero is a non-authoritative sizing sentinel for the not-yet-existing
     // accepting block. validate() and bind() cannot accept this projection.
-    let point=PalwBlockContextV2{block:Hash64::default(),daa_score:candidate_daa,blue_score:candidate_blue,subsidy:0};
-    let (row,capital,ask,snapshot,fee)=project_offer(params,native,state,point,body.clone(),|_|false,unspent,locked)
-        .map_err(unsigned_hold)?;
-    let lease=state.fast_cycle_lease(body.lease)?.ok_or_else(||invalid("Court capacity lease missing"))?;
-    let policy=lease.profile.court;
-    policy.check_native_terms(body.job.court,body.job.local,body.job.split,policy.per_turn).map_err(invalid)?;
+    let point = PalwBlockContextV2 { block: Hash64::default(), daa_score: candidate_daa, blue_score: candidate_blue, subsidy: 0 };
+    let (row, capital, ask, snapshot, fee) =
+        project_offer(params, native, state, point, body.clone(), |_| false, unspent, locked).map_err(unsigned_hold)?;
+    let lease = state.fast_cycle_lease(body.lease)?.ok_or_else(|| invalid("Court capacity lease missing"))?;
+    let policy = lease.profile.court;
+    policy.check_native_terms(body.job.court, body.job.local, body.job.split, policy.per_turn).map_err(invalid)?;
     // Identical configured native slice to PalwTransitionExtrasV1 at acceptance.
     // No signature/admission receipt is synthesized and no capacity is reserved.
-    let supply=params.palw_winner_service_capacity_at(point.daa_score)
-        .ok_or_else(||invalid("missing actual native Court supply"))?;
+    let supply =
+        params.palw_winner_service_capacity_at(point.daa_score).ok_or_else(|| invalid("missing actual native Court supply"))?;
     // Check count before sizing the book: a full phase table would
     // otherwise fail free_phase() as an invalid row and stall the worker.
-    if let Some(hold) = super::court6h::job_capacity_hold(state,point.daa_score,policy,supply).map_err(io::Error::other)? {
+    if let Some(hold) = super::court6h::job_capacity_hold(state, point.daa_score, policy, supply).map_err(io::Error::other)? {
         return Err(hold.into_error());
     }
-    check_initial_stock_parts(state,&row,snapshot.as_ref(),fee.as_ref()).map_err(unsigned_hold)?;
+    check_initial_stock_parts(state, &row, snapshot.as_ref(), fee.as_ref()).map_err(unsigned_hold)?;
     let crate::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else {
         return Err(invalid("missing FastJob consensus bundle"));
     };
@@ -466,28 +515,44 @@ fn unsigned_hold(error: io::Error) -> io::Error {
 }
 
 fn project_offer(
-    params:&Params,native:&dyn ConsensusApi,state:&PalwChainStateV2,point:PalwBlockContextV2,body:JobOfferV1,
-    candidate_spends:impl Fn(&TransactionOutpoint)->bool,
-    mut unspent:impl FnMut(&TransactionOutpoint)->Option<UtxoEntry>,mut locked:impl FnMut(&TransactionOutpoint)->bool,
-)->io::Result<(AcceptedJobOfferV1,u64,PalwBudgetAskV1,
-    Option<crate::palw_minimal_review_v1::MinimalCandidateSnapshotV1>,Option<super::minimal_review_fee::VerifiedFeeReserveV1>)>{
-    let parent=state.last_point().ok_or_else(||invalid("job queue lacks native parent"))?;
-    let profile=params.palw_fast_final600_at(point.daa_score).ok_or_else(||invalid("inactive job offer profile"))?;
+    params: &Params,
+    native: &dyn ConsensusApi,
+    state: &PalwChainStateV2,
+    point: PalwBlockContextV2,
+    body: JobOfferV1,
+    candidate_spends: impl Fn(&TransactionOutpoint) -> bool,
+    mut unspent: impl FnMut(&TransactionOutpoint) -> Option<UtxoEntry>,
+    mut locked: impl FnMut(&TransactionOutpoint) -> bool,
+) -> io::Result<(
+    AcceptedJobOfferV1,
+    u64,
+    PalwBudgetAskV1,
+    Option<crate::palw_minimal_review_v1::MinimalCandidateSnapshotV1>,
+    Option<super::minimal_review_fee::VerifiedFeeReserveV1>,
+)> {
+    let parent = state.last_point().ok_or_else(|| invalid("job queue lacks native parent"))?;
+    let profile = params.palw_fast_final600_at(point.daa_score).ok_or_else(|| invalid("inactive job offer profile"))?;
     body.validate(&profile)?;
     let lease = state.fast_cycle_lease(body.lease)?.ok_or_else(|| invalid("job queue lacks accepted cycle lease"))?;
     if !lease.review_window_possible(&body, point.daa_score)? {
         return Err(io::Error::new(io::ErrorKind::InvalidData, ClaimCapacityHold::ReviewWindow));
     }
     let public = if body.version == 2 && params.genesis.hash == crate::config::genesis::PALW_T12_GENESIS.hash {
-        let descriptor = params.isolated_gc2_profile().and_then(|p| p.public_minimal_activation_at(point.daa_score))
+        let descriptor = params
+            .isolated_gc2_profile()
+            .and_then(|p| p.public_minimal_activation_at(point.daa_score))
             .ok_or_else(|| invalid("public Minimal Job requires its explicitly activated native contract"))?;
-        if params.palw_exec_schedule != Some(descriptor.schedule) || profile != descriptor.profile
+        if params.palw_exec_schedule != Some(descriptor.schedule)
+            || profile != descriptor.profile
             || body.job.gc2.protocol_profile != descriptor.base_profile_id
-            || state.gc2_minimal_contract()? != Some(super::gc2_protocol_profile::MinimalContract::Public(descriptor)) {
+            || state.gc2_minimal_contract()? != Some(super::gc2_protocol_profile::MinimalContract::Public(descriptor))
+        {
             return Err(invalid("public Minimal Job parent has a different cycle, schedule or adopted contract"));
         }
         Some(descriptor)
-    } else { None };
+    } else {
+        None
+    };
 
     // Revalidate the exact signed source through authenticated selected history.
     // A later tip cannot reprice the offer or replace its candidate snapshot;
@@ -495,14 +560,17 @@ fn project_offer(
     let mut review_snapshot = None;
     let mut source_seen = false;
     let mut check_source = |source: &PalwChainStateV2| -> io::Result<()> {
-        if source_seen { return Err(invalid("Job source reader repeated its authenticated state")); }
+        if source_seen {
+            return Err(invalid("Job source reader repeated its authenticated state"));
+        }
         let at = source.last_point().ok_or(io::ErrorKind::WouldBlock)?;
         if at.block != body.source_anchor || at.blue_score > parent.blue_score || at.daa_score > parent.daa_score {
             return Err(invalid("Job source differs from its signed selected ancestor"));
         }
         if let Some(descriptor) = public {
             if at.daa_score < descriptor.activation_daa
-                || source.gc2_minimal_contract()? != Some(super::gc2_protocol_profile::MinimalContract::Public(descriptor)) {
+                || source.gc2_minimal_contract()? != Some(super::gc2_protocol_profile::MinimalContract::Public(descriptor))
+            {
                 return Err(invalid("signed public Job source does not carry its exact adopted Minimal contract"));
             }
         }
@@ -518,17 +586,21 @@ fn project_offer(
         source_seen = true;
         Ok(())
     };
-    if body.source_anchor == parent.block { check_source(state)?; }
-    else {
+    if body.source_anchor == parent.block {
+        check_source(state)?;
+    } else {
         if !native.is_chain_ancestor_of(body.source_anchor, parent.block).map_err(io::Error::other)? {
             return Err(invalid("Job source anchor is outside selected history"));
         }
         native.palw_tb1_read_schedule_state(parent.block, body.source_anchor, &mut check_source)?;
     }
-    if !source_seen { return Err(io::ErrorKind::WouldBlock.into()); }
+    if !source_seen {
+        return Err(io::ErrorKind::WouldBlock.into());
+    }
     if let Some(given) = body.job.economics {
-        let current = state.verified_model_work(params, body.job.class_id, body.job.accepted_model, point.daa_score)?
-            .ok_or_else(||invalid("offered model is no longer eligible for new intake"))?;
+        let current = state
+            .verified_model_work(params, body.job.class_id, body.job.accepted_model, point.daa_score)?
+            .ok_or_else(|| invalid("offered model is no longer eligible for new intake"))?;
         if given.profile != profile.id() || current.model().id() != given.model_work_profile {
             return Err(invalid("new Job crosses its original model or target generation"));
         }
@@ -551,10 +623,14 @@ fn project_offer(
         || lease.lease.profile != profile.id()
         || !lease.lease.admits_sequence(body.cycle_sequence)
         || !state.fast_job_window(&lease, body.cycle_sequence, clock, point.blue_score, point.daa_score)?
-        || (lease.lease.independent() && (!params.is_paid_devnet() || body.version != 2 || !global.is_empty()
-            || state.fast_vss_ready(body.lease, body.cycle_sequence)?.is_none_or(|ready|
-                !(body.job.earliest_open_daa..=body.job.latest_open_daa).contains(&ready.accepted.daa_score))
-            || route.aux.contains_key(&(TABLE, key(ASSIGNED, body.job.id())))))
+        || (lease.lease.independent()
+            && (!params.is_paid_devnet()
+                || body.version != 2
+                || !global.is_empty()
+                || state
+                    .fast_vss_ready(body.lease, body.cycle_sequence)?
+                    .is_none_or(|ready| !(body.job.earliest_open_daa..=body.job.latest_open_daa).contains(&ready.accepted.daa_score))
+                || route.aux.contains_key(&(TABLE, key(ASSIGNED, body.job.id())))))
         || body.cycle_sequence < current
         || body.cycle_sequence > last
         || state.fast_cycle_queue(body.lease, body.cycle_sequence)?.is_some()
@@ -578,9 +654,8 @@ fn project_offer(
     NativeCarriageMassParamsV22::from_consensus_params(params).packet_mass(&body.original_fee.envelope).map_err(io::Error::other)?;
     let (capital, ask) =
         body.job.quote.budget_ask_at(params, state, point.daa_score).map_err(|e| io::Error::other(format!("{e:?}")))?;
-    let review_fee = super::minimal_review_fee::prepare_reserve(
-        params, state, &body, point, &candidate_spends, &mut unspent, &mut locked,
-    )?;
+    let review_fee =
+        super::minimal_review_fee::prepare_reserve(params, state, &body, point, &candidate_spends, &mut unspent, &mut locked)?;
     let receipt = AcceptedJobOfferV1 {
         reward_reservation: body.reward_reservation(),
         reserved_reward_sompi: ask.reward_sompi,
@@ -594,15 +669,23 @@ fn project_offer(
         original_fee_released: false,
     };
     receipt.validate_terms()?;
-    Ok((receipt,capital,ask,review_snapshot,review_fee))
+    Ok((receipt, capital, ask, review_snapshot, review_fee))
 }
 
 fn public_offer_contract(state: &PalwChainStateV2, row: &AcceptedJobOfferV1) -> io::Result<Option<Hash64>> {
-    if row.offer.version != 2 { return Ok(None); }
-    let Some(super::gc2_protocol_profile::MinimalContract::Public(value)) = state.gc2_minimal_contract()? else { return Ok(None); };
-    if row.accepted.daa_score < value.activation_daa { return Ok(None); }
-    if row.offer.profile != value.profile.id() || row.offer.network != value.network
-        || row.offer.job.gc2.protocol_profile != value.base_profile_id {
+    if row.offer.version != 2 {
+        return Ok(None);
+    }
+    let Some(super::gc2_protocol_profile::MinimalContract::Public(value)) = state.gc2_minimal_contract()? else {
+        return Ok(None);
+    };
+    if row.accepted.daa_score < value.activation_daa {
+        return Ok(None);
+    }
+    if row.offer.profile != value.profile.id()
+        || row.offer.network != value.network
+        || row.offer.job.gc2.protocol_profile != value.base_profile_id
+    {
         return Err(invalid("public Job differs from its original cycle or P2 scope"));
     }
     Ok(Some(value.id()?))
@@ -610,48 +693,68 @@ fn public_offer_contract(state: &PalwChainStateV2, row: &AcceptedJobOfferV1) -> 
 
 /// The unsigned preflight and accepting fold must account for the same
 /// initial rows before any reward or fee reservation is bound.
-fn check_initial_stock(state:&PalwChainStateV2,proof:&VerifiedJobAdmission)->io::Result<()>{
-    check_initial_stock_parts(state,&proof.receipt,proof.review_snapshot.as_ref(),proof.review_fee.as_ref())
+fn check_initial_stock(state: &PalwChainStateV2, proof: &VerifiedJobAdmission) -> io::Result<()> {
+    check_initial_stock_parts(state, &proof.receipt, proof.review_snapshot.as_ref(), proof.review_fee.as_ref())
 }
-fn check_initial_stock_parts(state:&PalwChainStateV2,row:&AcceptedJobOfferV1,
-    snapshot:Option<&crate::palw_minimal_review_v1::MinimalCandidateSnapshotV1>,
-    fee:Option<&super::minimal_review_fee::VerifiedFeeReserveV1>)->io::Result<()>{
-    let offer=&row.offer;
-    if offer.review.is_none(){return Ok(())}
-    let snapshot=snapshot.ok_or_else(||invalid("review Job lost frozen candidates"))?;
-    let fee=fee.ok_or_else(||invalid("review Job lost exact funded fee account"))?;
-    let duty = state.fast_cycle_lease(offer.lease)?.ok_or_else(||invalid("missing Job lease"))?;
+fn check_initial_stock_parts(
+    state: &PalwChainStateV2,
+    row: &AcceptedJobOfferV1,
+    snapshot: Option<&crate::palw_minimal_review_v1::MinimalCandidateSnapshotV1>,
+    fee: Option<&super::minimal_review_fee::VerifiedFeeReserveV1>,
+) -> io::Result<()> {
+    let offer = &row.offer;
+    if offer.review.is_none() {
+        return Ok(());
+    }
+    let snapshot = snapshot.ok_or_else(|| invalid("review Job lost frozen candidates"))?;
+    let fee = fee.ok_or_else(|| invalid("review Job lost exact funded fee account"))?;
+    let duty = state.fast_cycle_lease(offer.lease)?.ok_or_else(|| invalid("missing Job lease"))?;
     if duty.lease.independent() {
         super::minimal_review_fee::ownership::check_free(state, offer)?;
     }
     super::minimal_review_fee::check_review_slots(state, Some(&duty))?;
-    let initial_review=super::minimal_review::candidate_snapshot_row_growth(state,snapshot)?;
-    let mut total=initial_review;
-    let mut add=|n:u64|->io::Result<()>{total=total.checked_add(n).ok_or_else(||invalid("Job initial stock overflow"))?;Ok(())};
-    let frame=|k:Vec<u8>,size:usize|->io::Result<u64>{
-        if state.kernel_route.as_ref().ok_or_else(||invalid("Job preflight has no native rows"))?.aux.contains_key(&(TABLE,k.clone())){
-            return Err(invalid("Job initial frame already exists"))
-        }
-        u64::try_from(9+k.len()+size).map_err(|_|invalid("Job initial frame overflow"))
+    let initial_review = super::minimal_review::candidate_snapshot_row_growth(state, snapshot)?;
+    let mut total = initial_review;
+    let mut add = |n: u64| -> io::Result<()> {
+        total = total.checked_add(n).ok_or_else(|| invalid("Job initial stock overflow"))?;
+        Ok(())
     };
-    let id=row.id();
-    add(frame(key(OFFER,id),borsh::object_length(row)?)?)?;
-    let hash_bytes=borsh::object_length(&id)?;
+    let frame = |k: Vec<u8>, size: usize| -> io::Result<u64> {
+        if state
+            .kernel_route
+            .as_ref()
+            .ok_or_else(|| invalid("Job preflight has no native rows"))?
+            .aux
+            .contains_key(&(TABLE, k.clone()))
+        {
+            return Err(invalid("Job initial frame already exists"));
+        }
+        u64::try_from(9 + k.len() + size).map_err(|_| invalid("Job initial frame overflow"))
+    };
+    let id = row.id();
+    add(frame(key(OFFER, id), borsh::object_length(row)?)?)?;
+    let hash_bytes = borsh::object_length(&id)?;
     if duty.lease.independent() {
-        add(frame(key(ASSIGNED,offer.job.id()),hash_bytes)?)?;
+        add(frame(key(ASSIGNED, offer.job.id()), hash_bytes)?)?;
     }
-    if public_offer_contract(state, row)?.is_some() { add(frame(key(PUBLIC_CONTRACT,id),hash_bytes)?)?; }
-    for k in [collection::collect_key(offer.lease,offer.cycle_sequence,id),
-        collection::global_offer_key(offer.profile,offer.cycle_sequence,id),key(FUNDING,row.reward_reservation),
-        fee_key(offer.original_fee.input),key(ACTIVE,id)]{
-        add(frame(k,hash_bytes)?)?;
+    if public_offer_contract(state, row)?.is_some() {
+        add(frame(key(PUBLIC_CONTRACT, id), hash_bytes)?)?;
+    }
+    for k in [
+        collection::collect_key(offer.lease, offer.cycle_sequence, id),
+        collection::global_offer_key(offer.profile, offer.cycle_sequence, id),
+        key(FUNDING, row.reward_reservation),
+        fee_key(offer.original_fee.input),
+        key(ACTIVE, id),
+    ] {
+        add(frame(k, hash_bytes)?)?;
     }
     add(fee.initial_retained_bytes(state)?)?;
-    add(super::court6h::job_capacity_row_growth(state,&row.accepted,offer)?)?;
-    if state.fast_cycle_collected_offers(offer.lease,offer.cycle_sequence)?.is_empty(){
-        add(super::fast_cycle::pending_cycle_row_growth(state,offer.lease,offer.cycle_sequence)?)?;
+    add(super::court6h::job_capacity_row_growth(state, &row.accepted, offer)?)?;
+    if state.fast_cycle_collected_offers(offer.lease, offer.cycle_sequence)?.is_empty() {
+        add(super::fast_cycle::pending_cycle_row_growth(state, offer.lease, offer.cycle_sequence)?)?;
     }
-    super::fast_cycle::check_review_court_stock(state,offer.lease,total,initial_review)
+    super::fast_cycle::check_review_court_stock(state, offer.lease, total, initial_review)
 }
 
 /// Charge the exact serialized auxiliary frame against the lease's shared
@@ -691,10 +794,20 @@ pub(super) fn bind(
         || builder.state.fast_cycle_offer(id).map_err(|_| INVALID)?.is_some()
         || builder.state.fast_cycle_queue(offer.lease, offer.cycle_sequence).map_err(|_| INVALID)?.is_some()
         || !lease.review_window_possible(offer, point.daa_score).map_err(|_| INVALID)?
-        || (lease.lease.independent() && (!global.is_empty() || offer.version != 2
-            || !builder.state.fast_job_window(&lease,offer.cycle_sequence,ConsensusTimeMs(row.accepted_clock_ms),
-                point.blue_score,point.daa_score).map_err(|_| INVALID)?
-            || builder.state.kernel_route.as_ref().ok_or(INVALID)?.aux.contains_key(&(TABLE,key(ASSIGNED,offer.job.id())))))
+        || (lease.lease.independent()
+            && (!global.is_empty()
+                || offer.version != 2
+                || !builder
+                    .state
+                    .fast_job_window(
+                        &lease,
+                        offer.cycle_sequence,
+                        ConsensusTimeMs(row.accepted_clock_ms),
+                        point.blue_score,
+                        point.daa_score,
+                    )
+                    .map_err(|_| INVALID)?
+                || builder.state.kernel_route.as_ref().ok_or(INVALID)?.aux.contains_key(&(TABLE, key(ASSIGNED, offer.job.id())))))
         || global.len() as u64 >= lease.profile.max_jobs_per_cycle
         || global.contains(&id)
         || global
@@ -704,12 +817,14 @@ pub(super) fn bind(
     {
         return Err(INVALID);
     }
-    check_initial_stock(&builder.state,proof).map_err(|_|INVALID)?;
+    check_initial_stock(&builder.state, proof).map_err(|_| INVALID)?;
     match (&offer.review, &proof.review_snapshot) {
         (None, None) => (),
         (Some(terms), Some(snapshot))
-            if terms.candidate_snapshot == snapshot.id() && terms.snapshot_parent == snapshot.parent.block
-                && snapshot.lease == offer.lease && snapshot.job_scope == offer.job.id() =>
+            if terms.candidate_snapshot == snapshot.id()
+                && terms.snapshot_parent == snapshot.parent.block
+                && snapshot.lease == offer.lease
+                && snapshot.job_scope == offer.job.id() =>
         {
             super::minimal_review::retain_candidate_snapshot(builder, point, snapshot, proof.expected_parent)?;
         }
@@ -727,7 +842,9 @@ pub(super) fn bind(
     if let Some(contract) = public_offer_contract(&builder.state, row).map_err(|_| INVALID)? {
         write(builder, offer.lease, key(PUBLIC_CONTRACT, id), Some(&contract))?;
     }
-    if lease.lease.independent() { write(builder,offer.lease,key(ASSIGNED,offer.job.id()),Some(&id))?; }
+    if lease.lease.independent() {
+        write(builder, offer.lease, key(ASSIGNED, offer.job.id()), Some(&id))?;
+    }
     write(builder, offer.lease, key(OFFER, id), Some(row))?;
     match (&offer.review, &proof.review_fee) {
         (None, None) => (),
@@ -744,7 +861,7 @@ pub(super) fn bind(
         super::fast_cycle::pending_cycle(builder, offer.lease, offer.cycle_sequence, true)?;
     }
     if offer.review.is_some() {
-        super::fast_cycle::reserve_review_court_stock(builder,offer.lease,id)?;
+        super::fast_cycle::reserve_review_court_stock(builder, offer.lease, id)?;
     }
     Ok(())
 }
@@ -822,8 +939,8 @@ pub(super) fn sweep(
         }
         if changed {
             write(builder, row.offer.lease, key(OFFER, id), Some(&row))?;
-            if row.offer.review.is_some() && (row.original_fee_released || matches!(row.phase,JobPhaseV1::Unexecuted{..})) {
-                super::fast_cycle::release_review_court_stock(builder,row.offer.lease,id)?;
+            if row.offer.review.is_some() && (row.original_fee_released || matches!(row.phase, JobPhaseV1::Unexecuted { .. })) {
+                super::fast_cycle::release_review_court_stock(builder, row.offer.lease, id)?;
             }
             super::court6h::release_job_capacity(builder, point, &row.offer)?;
             if !matches!(row.phase, JobPhaseV1::Queued) && (row.original_fee_paid.is_some() || row.original_fee_released) {
@@ -846,7 +963,9 @@ pub(super) fn sweep(
 }
 
 pub(crate) fn scan_row<R: io::Read>(k: &[u8], reader: &mut NativeWireReaderV1<R>) -> io::Result<NativeWireShapeV1> {
-    if let Some(shape) = execution::scan_row(k, reader)? { return Ok(shape); }
+    if let Some(shape) = execution::scan_row(k, reader)? {
+        return Ok(shape);
+    }
     if let Some(shape) = funding::scan_row(k, reader)? {
         return Ok(shape);
     }
@@ -895,8 +1014,8 @@ mod validation;
 pub use validation::retained_bytes;
 pub(super) use validation::{check_delta, finish_delta, validate_state};
 
-pub mod funding;
 pub mod execution;
+pub mod funding;
 
 #[cfg(test)]
 mod reward_tests {

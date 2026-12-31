@@ -1,10 +1,16 @@
 //! Reversible, private multi-block recovery. The host supplies the
 //! authenticated parent snapshot, including its ancestry, consumed capacity,
 //! eligible funds and the enrolled plan. No public startup or relay hook.
-use super::{ledger::Window, transport_capacity::{Reservations, Resources}};
+use super::{
+    ledger::Window,
+    transport_capacity::{Reservations, Resources},
+};
 use crate::{
-    Hash64, config::params::Params, constants::{MAX_SOMPI, TX_VERSION},
-    hashing::tx::hash, mass::{MassCalculator, transaction_estimated_serialized_size},
+    Hash64,
+    config::params::Params,
+    constants::{MAX_SOMPI, TX_VERSION},
+    hashing::tx::hash,
+    mass::{MassCalculator, transaction_estimated_serialized_size},
     mldsa87_primitives::p2pkh_mldsa87_payload,
     palw_attempt_v2::palw_network_domain_v2_for,
     palw_mode_v2::{PALW_MIRRORED_STANDARD_TX_MASS, PALW_STANDARD_TX_BYTES},
@@ -16,9 +22,16 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use kaspa_hashes::blake2b_512_keyed;
 pub use misaka_pq_auth::governance_draft::FrozenDecision;
 use misaka_pq_auth::{
-    SignaturePolicy, verify,
-    account::{AccountPolicy, KEY_PAIR_BYTES, recovery_fee::{Context, Input, Operation, Output, Request}},
-    governance_draft::{Authority, EmergencyPlan, recovery_v2::{Ballot, SIGNATURE_BYTES}},
+    SignaturePolicy,
+    account::{
+        AccountPolicy, KEY_PAIR_BYTES,
+        recovery_fee::{Context, Input, Operation, Output, Request},
+    },
+    governance_draft::{
+        Authority, EmergencyPlan,
+        recovery_v2::{Ballot, SIGNATURE_BYTES},
+    },
+    verify,
 };
 use std::{collections::BTreeMap, io};
 
@@ -59,8 +72,16 @@ impl Policy<'_> {
     pub fn restrictions(&self) -> io::Result<Hash64> {
         let p = self.payer;
         let bytes = borsh::to_vec(&(
-            p.account.owner, p.account.key_commitment, p.account.generation, p.account.require_both_for_spend,
-            p.max_fee, p.max_inputs, p.max_outputs, self.total, self.storage_mass, self.slh_verify_work,
+            p.account.owner,
+            p.account.key_commitment,
+            p.account.generation,
+            p.account.require_both_for_spend,
+            p.max_fee,
+            p.max_inputs,
+            p.max_outputs,
+            self.total,
+            self.storage_mass,
+            self.slh_verify_work,
         ))?;
         Ok(blake2b_512_keyed(b"MISAKA/isolated/recovery-v2/restrictions", &bytes))
     }
@@ -210,8 +231,13 @@ impl Effect {
     }
 
     fn replace(
-        &self, state: &mut State, funds: &mut UtxoCollection, before: &State, after: &State,
-        remove: Option<&(TransactionOutpoint, UtxoEntry)>, add: Option<&(TransactionOutpoint, UtxoEntry)>,
+        &self,
+        state: &mut State,
+        funds: &mut UtxoCollection,
+        before: &State,
+        after: &State,
+        remove: Option<&(TransactionOutpoint, UtxoEntry)>,
+        add: Option<&(TransactionOutpoint, UtxoEntry)>,
     ) -> io::Result<()> {
         if state != before || remove.is_some_and(|(p, u)| funds.get(p) != Some(u)) || add.is_some_and(|(p, _)| funds.contains_key(p)) {
             return Err(invalid());
@@ -286,12 +312,20 @@ impl<'a> FeeWitness<'a> {
         if self.keys.len() != KEY_PAIR_BYTES || self.signature.len() != SIGNATURE_BYTES {
             return Err(invalid());
         }
-        Ok([FEE_TAG, &self.nonce.to_be_bytes(), &self.expires_daa.to_be_bytes(), &self.fee_limit.to_be_bytes(), self.keys, self.signature].concat())
+        Ok([
+            FEE_TAG,
+            &self.nonce.to_be_bytes(),
+            &self.expires_daa.to_be_bytes(),
+            &self.fee_limit.to_be_bytes(),
+            self.keys,
+            self.signature,
+        ]
+        .concat())
     }
 
     fn decode(raw: &'a [u8]) -> io::Result<Self> {
         let raw = raw.strip_prefix(FEE_TAG).filter(|r| r.len() + 8 == WITNESS_BYTES).ok_or_else(invalid)?;
-        let word = |i| u64::from_be_bytes(raw[i..i+8].try_into().expect("fixed fee witness"));
+        let word = |i| u64::from_be_bytes(raw[i..i + 8].try_into().expect("fixed fee witness"));
         let (keys, signature) = raw[24..].split_at(KEY_PAIR_BYTES);
         Ok(Self { nonce: word(0), expires_daa: word(8), fee_limit: word(16), keys, signature })
     }
@@ -304,37 +338,63 @@ impl<'a> FeeWitness<'a> {
         unsigned.inputs.first_mut().ok_or_else(invalid)?.signature_script.clear();
         let input = &unsigned.inputs[0];
         let inputs = [Input {
-            txid: input.previous_outpoint.transaction_id, index: input.previous_outpoint.index, sequence: input.sequence,
-            owner: p2pkh_mldsa87_payload(&entry.script_public_key).ok_or_else(invalid)?, amount: entry.amount, unencumbered: true,
+            txid: input.previous_outpoint.transaction_id,
+            index: input.previous_outpoint.index,
+            sequence: input.sequence,
+            owner: p2pkh_mldsa87_payload(&entry.script_public_key).ok_or_else(invalid)?,
+            amount: entry.amount,
+            unencumbered: true,
         }];
-        let outputs = tx.outputs.iter().map(|o| Ok(Output {
-            owner: p2pkh_mldsa87_payload(&o.script_public_key).ok_or_else(invalid)?, amount: o.value,
-        })).collect::<io::Result<Vec<_>>>()?;
-        let body = context.digest(&Request {
-            operation: Operation::CryptoRecoveryActivate, payload: hash(&unsigned), nonce: self.nonce,
-            expires_daa: self.expires_daa, fee_limit: self.fee_limit, inputs: &inputs, outputs: &outputs,
-        }, daa).map_err(|_| invalid())?;
+        let outputs = tx
+            .outputs
+            .iter()
+            .map(|o| Ok(Output { owner: p2pkh_mldsa87_payload(&o.script_public_key).ok_or_else(invalid)?, amount: o.value }))
+            .collect::<io::Result<Vec<_>>>()?;
+        let body = context
+            .digest(
+                &Request {
+                    operation: Operation::CryptoRecoveryActivate,
+                    payload: hash(&unsigned),
+                    nonce: self.nonce,
+                    expires_daa: self.expires_daa,
+                    fee_limit: self.fee_limit,
+                    inputs: &inputs,
+                    outputs: &outputs,
+                },
+                daa,
+            )
+            .map_err(|_| invalid())?;
         Ok(blake2b_512_keyed(FEE_DOMAIN, body.as_byte_slice()))
     }
 }
 
 fn check_capacity(
-    params: &Params, policy: &Policy<'_>, block: &Block<'_>, tx: &impl VerifiableTransaction, votes: u64,
+    params: &Params,
+    policy: &Policy<'_>,
+    block: &Block<'_>,
+    tx: &impl VerifiableTransaction,
+    votes: u64,
 ) -> io::Result<Resources> {
     let raw = tx.tx();
     let tx_bytes = transaction_estimated_serialized_size(raw).max(borsh::object_length(raw)? as u64);
-    if tx_bytes > PALW_STANDARD_TX_BYTES || policy.total.0.contains(&u64::MAX) || policy.storage_mass == u64::MAX
-        || policy.slh_verify_work == 0 || params.mass_per_tx_byte == 0
+    if tx_bytes > PALW_STANDARD_TX_BYTES
+        || policy.total.0.contains(&u64::MAX)
+        || policy.storage_mass == u64::MAX
+        || policy.slh_verify_work == 0
+        || params.mass_per_tx_byte == 0
     {
         return Err(invalid());
     }
-    tx_bytes.checked_mul(params.mass_per_tx_byte)
+    tx_bytes
+        .checked_mul(params.mass_per_tx_byte)
         .and_then(|a| a.checked_add(tx_bytes.checked_mul(params.mass_per_script_pub_key_byte)?))
-        .and_then(|a| a.checked_add(params.mass_per_sig_op)).ok_or_else(invalid)?;
+        .and_then(|a| a.checked_add(params.mass_per_sig_op))
+        .ok_or_else(invalid)?;
     let calc = MassCalculator::new_with_consensus_params(params);
     let masses = calc.calc_non_contextual_masses(raw);
     let storage = calc.calc_contextual_masses(tx).ok_or_else(invalid)?.storage_mass;
-    if raw.mass() != storage || masses.max().max(storage) > params.max_block_mass.min(PALW_MIRRORED_STANDARD_TX_MASS)
+    if raw.mass() != storage
+        || masses.max().max(storage) > params.max_block_mass.min(PALW_MIRRORED_STANDARD_TX_MASS)
         || policy.storage_mass.min(params.max_block_mass).checked_sub(block.reserved.storage_mass).is_none_or(|n| n < storage)
     {
         return Err(invalid());
@@ -353,28 +413,38 @@ fn check_capacity(
 }
 
 fn selected_ballot(
-    state: &State, params: &Params, policy: &Policy<'_>, block: &Block<'_>, decision: &FrozenDecision<'_>,
+    state: &State,
+    params: &Params,
+    policy: &Policy<'_>,
+    block: &Block<'_>,
+    decision: &FrozenDecision<'_>,
 ) -> io::Result<(Ballot, (Hash64, Hash64, Hash64), Hash64)> {
     let daa = block.accepting_daa;
     let launch = params.native_pq_launch().ok_or_else(invalid)?;
     let network = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
     if params.genesis.hash == crate::config::genesis::PALW_T12_GENESIS.hash
         || !block.window.allows(params, block.selected.parent(), block.containing_daa, daa)
-        || block.block == Hash64::default() || block.block == block.window.parent
+        || block.block == Hash64::default()
+        || block.block == block.window.parent
         || state.last_block == Some(block.block)
-        || decision.network != network || decision.genesis != params.genesis.hash
+        || decision.network != network
+        || decision.genesis != params.genesis.hash
         || decision.roster_generation != launch.recovery_generation
         || decision.roster.len() != launch.recovery_roster.len()
         || decision.roster.iter().zip(launch.recovery_roster).any(|(seat, key)| seat.keys != key)
-        || decision.parent == Hash64::default() || decision.prerequisite_state == Hash64::default()
-        || policy.enrolled == Hash64::default() || decision.proposal == Hash64::default()
-        || decision.opens_daa < block.window.opens_daa || decision.expires_daa > block.window.closes_daa
+        || decision.parent == Hash64::default()
+        || decision.prerequisite_state == Hash64::default()
+        || policy.enrolled == Hash64::default()
+        || decision.proposal == Hash64::default()
+        || decision.opens_daa < block.window.opens_daa
+        || decision.expires_daa > block.window.closes_daa
         || block.containing_daa < decision.opens_daa
     {
         return Err(invalid());
     }
     let anchor_daa = block.selected.anchor_daa(decision.parent, decision.prerequisite_state)?.ok_or_else(invalid)?;
-    if anchor_daa > decision.opens_daa || !block.selected.contains(decision.parent)?
+    if anchor_daa > decision.opens_daa
+        || !block.selected.contains(decision.parent)?
         || state.last_block.map(|id| block.selected.contains(id)).transpose()? == Some(false)
         || policy.restrictions()? != policy.plan.restrictions
         || block.selected.policy_generation()? != (decision.prior_policy, decision.generation)
@@ -395,12 +465,19 @@ fn selected_ballot(
     let next_policy = match decision.authority {
         Authority::FreezeMlDsa87 { .. } if state.freeze.is_none() => policy.plan.frozen_policy,
         Authority::ActivateRecovery { freeze_decision, successor_policy, .. }
-            if state.successor.is_none() && state.enrolment == Some(enrolment) => {
-            let freeze = state.freeze.as_ref().filter(|r| {
-                r.id == freeze_decision && r.generation == decision.generation && r.activation_daa <= anchor_daa
-                    && r.anchor != decision.parent
-                    && r.policy == decision.prior_policy
-            }).ok_or_else(invalid)?;
+            if state.successor.is_none() && state.enrolment == Some(enrolment) =>
+        {
+            let freeze = state
+                .freeze
+                .as_ref()
+                .filter(|r| {
+                    r.id == freeze_decision
+                        && r.generation == decision.generation
+                        && r.activation_daa <= anchor_daa
+                        && r.anchor != decision.parent
+                        && r.policy == decision.prior_policy
+                })
+                .ok_or_else(invalid)?;
             if !block.selected.contains(freeze.block)? {
                 return Err(invalid());
             }
@@ -413,8 +490,12 @@ fn selected_ballot(
 }
 
 pub fn preview(
-    state: &State, params: &Params, policy: &Policy<'_>, block: &Block<'_>,
-    decision: &FrozenDecision<'_>, tx: &impl VerifiableTransaction,
+    state: &State,
+    params: &Params,
+    policy: &Policy<'_>,
+    block: &Block<'_>,
+    decision: &FrozenDecision<'_>,
+    tx: &impl VerifiableTransaction,
 ) -> io::Result<Effect> {
     let (ballot, enrolment, next_policy) = selected_ballot(state, params, policy, block, decision)?;
     let mut after = state.expired_at(block.accepting_daa);
@@ -422,11 +503,16 @@ pub fn preview(
     // inspected and charged. The host binds this hash into accepted history.
     let snapshot = tx.tx().clone();
     let raw = &snapshot;
-    if raw.version != TX_VERSION || raw.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE || raw.gas != 0
-        || raw.inputs.len() != 1 || params.max_tx_inputs < 1
-        || raw.outputs.len() > 1 || raw.outputs.len() > params.max_tx_outputs
+    if raw.version != TX_VERSION
+        || raw.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE
+        || raw.gas != 0
+        || raw.inputs.len() != 1
+        || params.max_tx_inputs < 1
+        || raw.outputs.len() > 1
+        || raw.outputs.len() > params.max_tx_outputs
         || raw.outputs.iter().any(|out| out.script_public_key.script().len() > params.max_script_public_key_len)
-        || raw.inputs[0].sig_op_count != 1 || !raw.id_is_current()
+        || raw.inputs[0].sig_op_count != 1
+        || !raw.id_is_current()
     {
         return Err(invalid());
     }
@@ -436,9 +522,13 @@ pub fn preview(
     }
     let witness = FeeWitness::decode(&raw.inputs[0].signature_script)?;
     let payer = policy.payer;
-    if payer.network != decision.network || payer.genesis != decision.genesis || payer.plan != policy.enrolled
-        || payer.crypto_generation != decision.generation || payer.account != payer.pre_enrolled
-        || payer.next_nonce != state.nonce || witness.expires_daa != decision.expires_daa
+    if payer.network != decision.network
+        || payer.genesis != decision.genesis
+        || payer.plan != policy.enrolled
+        || payer.crypto_generation != decision.generation
+        || payer.account != payer.pre_enrolled
+        || payer.next_nonce != state.nonce
+        || witness.expires_daa != decision.expires_daa
         || !payer.account.matches_keys(witness.keys)
         || block.selected.payer_account(payer.account.owner)? != Some(payer.account)
     {
@@ -446,20 +536,31 @@ pub fn preview(
     }
     let input = raw.inputs[0].previous_outpoint;
     let funds = block.selected.ordinary_funds(&input, block.accepting_daa)?.filter(|u| tx.utxo(0) == Some(u)).ok_or_else(invalid)?;
-    if funds.amount > MAX_SOMPI || (funds.is_coinbase && block.accepting_daa.saturating_sub(funds.block_daa_score) < params.coinbase_maturity()) {
+    if funds.amount > MAX_SOMPI
+        || (funds.is_coinbase && block.accepting_daa.saturating_sub(funds.block_daa_score) < params.coinbase_maturity())
+    {
         return Err(invalid());
     }
     let populated = PopulatedTransaction::new(raw, vec![funds.clone()]);
     let required = check_capacity(params, policy, block, &populated, if matches!(action, Action::Vote(..)) { 1 } else { 0 })?;
     match action {
         Action::Vote(seat, signature) => {
-            let pending = after.pending.get_or_insert_with(|| Pending { ballot: ballot.id(), expires: decision.expires_daa, votes: BTreeMap::new() });
+            let pending = after.pending.get_or_insert_with(|| Pending {
+                ballot: ballot.id(),
+                expires: decision.expires_daa,
+                votes: BTreeMap::new(),
+            });
             if pending.votes.contains_key(&seat) || !ballot.verify_seat(decision, seat, signature) {
                 return Err(invalid());
             }
-            pending.votes.insert(seat, VoteRef {
-                block: block.block, tx: raw.id(), signature: blake2b_512_keyed(b"MISAKA/isolated/recovery-v2/vote-bytes", signature),
-            });
+            pending.votes.insert(
+                seat,
+                VoteRef {
+                    block: block.block,
+                    tx: raw.id(),
+                    signature: blake2b_512_keyed(b"MISAKA/isolated/recovery-v2/vote-bytes", signature),
+                },
+            );
         }
         Action::Apply(mask) => {
             let quorum = 2 * ((decision.roster.len() - 1) / 3) + 1;
@@ -476,8 +577,14 @@ pub fn preview(
                 votes.insert(seat, *vote);
             }
             let record = Decision {
-                id: ballot.id(), anchor: decision.parent, block: block.block, tx: raw.id(), activation_daa: decision.activation_daa,
-                policy: next_policy, generation: decision.generation.checked_add(1).ok_or_else(invalid)?, votes,
+                id: ballot.id(),
+                anchor: decision.parent,
+                block: block.block,
+                tx: raw.id(),
+                activation_daa: decision.activation_daa,
+                policy: next_policy,
+                generation: decision.generation.checked_add(1).ok_or_else(invalid)?,
+                votes,
             };
             if matches!(decision.authority, Authority::FreezeMlDsa87 { .. }) {
                 after.freeze = Some(record);
@@ -488,20 +595,27 @@ pub fn preview(
         }
     }
     let digest = witness.digest(&payer, raw, &funds, block.accepting_daa)?;
-    let payer_key = &witness.keys[KEY_PAIR_BYTES-64..];
+    let payer_key = &witness.keys[KEY_PAIR_BYTES - 64..];
     if payer_key.iter().all(|&byte| byte == 0)
         || !verify(SignaturePolicy::SlhDsaShake256s, payer_key, witness.signature, digest.as_byte_slice(), FEE_DOMAIN)
     {
         return Err(invalid());
     }
     let fee = funds.amount.checked_sub(raw.outputs.first().map_or(0, |o| o.value)).ok_or_else(invalid)?;
-    let change = raw.outputs.first().map(|out| (TransactionOutpoint::new(raw.id(), 0),
-        UtxoEntry::new(out.value, out.script_public_key.clone(), block.accepting_daa, false)));
+    let change = raw.outputs.first().map(|out| {
+        (TransactionOutpoint::new(raw.id(), 0), UtxoEntry::new(out.value, out.script_public_key.clone(), block.accepting_daa, false))
+    });
     after.nonce = state.nonce.checked_add(1).ok_or_else(invalid)?;
     after.last_block = Some(block.block);
     Ok(Effect {
-        selected_parent: block.window.parent, before: state.clone(), after, input: (input, funds), change,
-        fee, required, signed_tx_hash: hash(raw),
+        selected_parent: block.window.parent,
+        before: state.clone(),
+        after,
+        input: (input, funds),
+        change,
+        fee,
+        required,
+        signed_tx_hash: hash(raw),
     })
 }
 

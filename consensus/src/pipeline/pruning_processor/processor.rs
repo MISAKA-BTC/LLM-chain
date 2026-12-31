@@ -261,7 +261,8 @@ impl PruningProcessor {
         // in order to make sure the node is already connected and receiving blocks before we start background recovery operations
         let mut recovered = false;
         let idle_gc_interval = Duration::from_secs(60);
-        let mut gc_ticks = if self.config.is_archival { crossbeam_channel::never() } else { crossbeam_channel::after(idle_gc_interval) };
+        let mut gc_ticks =
+            if self.config.is_archival { crossbeam_channel::never() } else { crossbeam_channel::after(idle_gc_interval) };
         loop {
             let sink_ghostdag_data = crossbeam_channel::select! {
                 recv(self.receiver) -> message => match message {
@@ -409,9 +410,7 @@ impl PruningProcessor {
             //
             // Trivially true (and skipped) on every network with no V2 bundle.
             if !self.virtual_processor.palw_pruning_point_allowed_v2(new_pruning_point) {
-                info!(
-                    "Pruning point retained at {current_pruning_point} after PALW deferred candidate {new_pruning_point}"
-                );
+                info!("Pruning point retained at {current_pruning_point} after PALW deferred candidate {new_pruning_point}");
                 return true;
             }
             let retention_period_root = pruning_point_read.retention_period_root().unwrap();
@@ -581,7 +580,9 @@ impl PruningProcessor {
 
     fn court_evm_pins(&self, point: BlockHash) -> Result<BlockHashSet, String> {
         let mut pins = BlockHashSet::default();
-        if self.config.palw_winner_court_clock.is_none() { return Ok(pins); }
+        if self.config.palw_winner_court_clock.is_none() {
+            return Ok(pins);
+        }
         let kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &self.config.palw_consensus_mode else {
             return Ok(pins);
         };
@@ -595,9 +596,14 @@ impl PruningProcessor {
                 let other = snapshot.is_none().then_some(point);
                 if store.release_resident_court_pins(other, &mut pins).map_err(|e| format!("Court pin peer row: {e}"))? {
                     info!("Court pin {stage} at {point}: released exclusive opposite row, retrying once");
-                    let hit = store.collect_court_pins(&bundle.state, snapshot, &mut pins)
+                    let hit = store
+                        .collect_court_pins(&bundle.state, snapshot, &mut pins)
                         .map_err(|e| format!("Court pin {stage} retry after {} ms: {e}", started.elapsed().as_millis()))?;
-                    info!("Court pin {stage} retry at {point}: resident={hit}, union={}, elapsed_ms={}", pins.len(), started.elapsed().as_millis());
+                    info!(
+                        "Court pin {stage} retry at {point}: resident={hit}, union={}, elapsed_ms={}",
+                        pins.len(),
+                        started.elapsed().as_millis()
+                    );
                     return Ok(pins);
                 }
             }
@@ -813,10 +819,7 @@ impl PruningProcessor {
 
         // Now we traverse the anti-future of the new pruning point starting from origin and going up.
         // The most efficient way to traverse the entire DAG from the bottom-up is via the reachability tree
-        info!(
-            "Pruning {new_pruning_point}: traversal_setup_us={}",
-            traversal.acquired_at.elapsed().as_micros()
-        );
+        info!("Pruning {new_pruning_point}: traversal_setup_us={}", traversal.acquired_at.elapsed().as_micros());
         traversal.stage = "dag-rows";
         let mut queue = VecDeque::<BlockHash>::from_iter(reachability_read.get_children(ORIGIN).unwrap().iter().copied());
         let (mut counter, mut traversed) = (0, 0);

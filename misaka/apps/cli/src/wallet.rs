@@ -127,7 +127,9 @@ pub(crate) async fn connect(ctx: &Ctx) -> Result<NodeView, CliError> {
     if ctx.override_params_file.is_some() || params.is_paid_devnet() {
         let status = client.get_palw_node_status().await.map_err(|e| CliError::new(exit::CONNECTION, e.to_string()))?;
         if (params.is_paid_devnet() && status.genesis_hash != params.genesis.hash.to_string())
-            || status.consensus_params_id != params.consensus_params_id().to_string() || status.consensus_schedule_id != params.consensus_schedule_id().to_string() {
+            || status.consensus_params_id != params.consensus_params_id().to_string()
+            || status.consensus_schedule_id != params.consensus_schedule_id().to_string()
+        {
             return Err(CliError::new(exit::NETWORK_MISMATCH, "node and local consensus override fingerprints differ".to_string()));
         }
     }
@@ -144,7 +146,11 @@ pub(crate) fn chain_params(
     network: NetworkId,
 ) -> Result<(Params, Option<kaspa_consensus_core::config::drill::PalwDrillSaltV1>), CliError> {
     if let Some(params) = &ctx.paid_devnet {
-        if !params.is_paid_devnet() || network != params.net || ctx.palw_drill_genesis_salt.is_some() || ctx.override_params_file.is_some() {
+        if !params.is_paid_devnet()
+            || network != params.net
+            || ctx.palw_drill_genesis_salt.is_some()
+            || ctx.override_params_file.is_some()
+        {
             return Err(CliError::new(exit::NETWORK_MISMATCH, "isolated Devnet context differs from the selected network"));
         }
         return Ok((params.as_ref().clone(), None));
@@ -162,10 +168,12 @@ pub(crate) fn chain_params(
             return Err(CliError::new(exit::CONFIG, "mainnet does not support --override-params-file".to_string()));
         }
         let file = std::fs::File::open(path).map_err(|e| CliError::new(exit::CONFIG, format!("opening {}: {e}", path.display())))?;
-        let overrides = serde_json::from_reader(file).map_err(|e| CliError::new(exit::CONFIG, format!("reading {}: {e}", path.display())))?;
-        params.override_params(overrides)
-            .map_err(|e| CliError::new(exit::CONFIG, format!("invalid consensus overrides: {e}")))?
-    } else { params };
+        let overrides =
+            serde_json::from_reader(file).map_err(|e| CliError::new(exit::CONFIG, format!("reading {}: {e}", path.display())))?;
+        params.override_params(overrides).map_err(|e| CliError::new(exit::CONFIG, format!("invalid consensus overrides: {e}")))?
+    } else {
+        params
+    };
     let params = params.validated_runtime_params().map_err(|e| CliError::new(exit::CONFIG, e))?;
     Ok((params, salt))
 }
@@ -449,8 +457,12 @@ async fn locked_bond_outpoints(nv: &NodeView) -> Result<LockedOutpoints, CliErro
             return Err(CliError::new(exit::GENERIC, "bond pagination changed its DAA view"));
         }
         pov = Some(resp.pov_daa_score);
-        let continuation = wallet_page_next(cursor.as_deref().unwrap_or(""),
-            resp.next_cursor.as_deref().unwrap_or(""), resp.bonds.len(), &mut cursors)?;
+        let continuation = wallet_page_next(
+            cursor.as_deref().unwrap_or(""),
+            resp.next_cursor.as_deref().unwrap_or(""),
+            resp.bonds.len(),
+            &mut cursors,
+        )?;
         for b in resp.bonds {
             // **A shape this wallet does not understand is an error, not a silent pass** (re-audit
             // R-5). Dropping an unparseable entry left exactly the outpoint this function exists to
@@ -586,9 +598,14 @@ fn parse_outpoint_str(s: &str) -> Option<TransactionOutpoint> {
 /// Cursor tokens are opaque; progress means a nonempty page and a new token.
 /// Duplicate outpoints are checked across the entire enumeration separately.
 fn wallet_page_next(
-    current: &str, next: &str, rows: usize, seen: &mut std::collections::HashSet<String>,
+    current: &str,
+    next: &str,
+    rows: usize,
+    seen: &mut std::collections::HashSet<String>,
 ) -> Result<Option<String>, CliError> {
-    if next.is_empty() { return Ok(None); }
+    if next.is_empty() {
+        return Ok(None);
+    }
     if rows == 0 || next == current || !seen.insert(next.to_string()) {
         return Err(CliError::new(exit::GENERIC, "wallet RPC pagination did not advance"));
     }
@@ -653,8 +670,7 @@ fn mass_calc(p: &Params) -> MassCalculator {
 pub(crate) fn estimate_fee(key: &ValidatorKey, p: &Params, n_inputs: usize, consolidate: bool) -> u64 {
     let spk = pay_to_address_script(&key.funding_address(p.prefix()));
     if !consolidate {
-        return send_quote::estimate_send_fee(p, &spk, n_inputs.max(1))
-            .unwrap_or(kaspa_pq_validator_core::PALW_TX_FEE_FLOOR_SOMPI);
+        return send_quote::estimate_send_fee(p, &spk, n_inputs.max(1)).unwrap_or(kaspa_pq_validator_core::PALW_TX_FEE_FLOOR_SOMPI);
     }
     let n = n_inputs.max(1);
     let per = u64::MAX / (2 * n as u64);
@@ -1063,8 +1079,15 @@ impl SendPayment {
 }
 
 pub async fn send(
-    ctx: &Ctx, ks: &KeySource, to: &str, payment: SendPayment, dry_run: bool,
-    yes: bool, coinbase_only: bool, quote: Option<&std::path::Path>, signing_journal: Option<&std::path::Path>,
+    ctx: &Ctx,
+    ks: &KeySource,
+    to: &str,
+    payment: SendPayment,
+    dry_run: bool,
+    yes: bool,
+    coinbase_only: bool,
+    quote: Option<&std::path::Path>,
+    signing_journal: Option<&std::path::Path>,
 ) -> CliResult {
     if matches!(payment, SendPayment::Amount(0) | SendPayment::Outpoint { amount: Some(0), .. }) {
         return Err(CliError::new(exit::GENERIC, "--amount must be > 0 (sompi)"));
@@ -1074,19 +1097,25 @@ pub async fn send(
         if let (Some(quote), Some(directory), true) = (quote, signing_journal, yes && !dry_run) {
             return send_quote::journal::send(ctx, ks, to, payment, coinbase_only, quote, directory).await;
         }
-        return Err(CliError::new(exit::GENERIC, "exact-input send requires --yes, --quote and --signing-journal on a supported host"));
+        return Err(CliError::new(
+            exit::GENERIC,
+            "exact-input send requires --yes, --quote and --signing-journal on a supported host",
+        ));
     }
-    if signing_journal.is_some() { return Err(CliError::new(exit::GENERIC, "--signing-journal requires --outpoint")); }
+    if signing_journal.is_some() {
+        return Err(CliError::new(exit::GENERIC, "--signing-journal requires --outpoint"));
+    }
     let nv = connect(ctx).await?;
     // A supplied unsigned quote is rechecked before opening a key, then again
     // immediately before signing. It is a spending limit, never an authorization.
     let reviewed = if let Some(path) = quote {
         let expected = send_quote::Quote::load(path)?;
-        let fresh = send_quote::prepare(&nv, &expected.from, to, payment,
-            expected.maximum_fee_sompi, coinbase_only).await?;
+        let fresh = send_quote::prepare(&nv, &expected.from, to, payment, expected.maximum_fee_sompi, coinbase_only).await?;
         expected.require_same(&fresh.quote)?;
         Some(expected)
-    } else { None };
+    } else {
+        None
+    };
     let key = ks.load_key()?;
     let from_addr = key.funding_address(nv.params.prefix());
     let to_addr = Address::try_from(to).map_err(|e| CliError::new(exit::GENERIC, format!("bad --to address: {e}")))?;
@@ -1098,17 +1127,18 @@ pub async fn send(
         if from_addr.to_string() != expected.from {
             return Err(CliError::new(exit::GENERIC, "signing key differs from the reviewed send payer"));
         }
-        let fresh = send_quote::prepare(&nv, &expected.from, to, payment,
-            expected.maximum_fee_sompi, coinbase_only).await?;
+        let fresh = send_quote::prepare(&nv, &expected.from, to, payment, expected.maximum_fee_sompi, coinbase_only).await?;
         expected.require_same(&fresh.quote)?;
         (fresh.funding, fresh.quote.fee_sompi, fresh.quote.change_sompi, fresh.quote.amount_sompi)
     } else {
         let SendPayment::Amount(amount_sompi) = payment else {
             return Err(CliError::new(exit::GENERIC, "an exact input requires a reviewed quote"));
         };
-        let (fundings, fee, sum) = send_quote::select(&nv.params, &from_addr,
-            page_all(&nv, &from_addr).await?, amount_sompi, coinbase_only)?;
-        let change = sum.checked_sub(amount_sompi).and_then(|n| n.checked_sub(fee))
+        let (fundings, fee, sum) =
+            send_quote::select(&nv.params, &from_addr, page_all(&nv, &from_addr).await?, amount_sompi, coinbase_only)?;
+        let change = sum
+            .checked_sub(amount_sompi)
+            .and_then(|n| n.checked_sub(fee))
             .ok_or_else(|| CliError::new(exit::GENERIC, "send amount and fee overflow"))?;
         (fundings, fee, change, amount_sompi)
     };
@@ -1117,22 +1147,34 @@ pub async fn send(
         .map_err(|e| CliError::new(exit::GENERIC, format!("build send: {e}")))?;
     let submit = yes && !dry_run;
     let txid = if submit {
-        Some(nv.client.submit_transaction(RpcTransaction::from(&tx), false).await
-            .map_err(|e| CliError::new(exit::TX_REJECTED, format!("submit send: {e}")))?.to_string())
-    } else { None };
+        Some(
+            nv.client
+                .submit_transaction(RpcTransaction::from(&tx), false)
+                .await
+                .map_err(|e| CliError::new(exit::TX_REJECTED, format!("submit send: {e}")))?
+                .to_string(),
+        )
+    } else {
+        None
+    };
     match ctx.output {
-        OutputFormat::Json => println!("{}", json!({
-            "ok": true, "dryRun": !submit, "from": from_addr.to_string(), "to": to_addr.to_string(),
-            "amountSompi": amount_sompi, "feeSompi": fee, "changeSompi": change,
-            "inputs": fundings.len(), "txid": txid
-        })),
+        OutputFormat::Json => println!(
+            "{}",
+            json!({
+                "ok": true, "dryRun": !submit, "from": from_addr.to_string(), "to": to_addr.to_string(),
+                "amountSompi": amount_sompi, "feeSompi": fee, "changeSompi": change,
+                "inputs": fundings.len(), "txid": txid
+            })
+        ),
         OutputFormat::Human => {
             println!("From    : {from_addr}");
             println!("To      : {to_addr}");
             println!("Amount  : {} BILI", sompi_to_msk(amount_sompi));
             println!("Fee     : {fee} sompi   Inputs: {}   Change: {} BILI", fundings.len(), sompi_to_msk(change));
             println!("Mode    : {}", if submit { "SUBMIT" } else { "signed preview (no submit; pass --yes to broadcast)" });
-            if let Some(t) = &txid { println!("Txid    : {t}"); }
+            if let Some(t) = &txid {
+                println!("Txid    : {t}");
+            }
         }
     }
     let _ = nv.client.disconnect().await;
@@ -1140,8 +1182,13 @@ pub async fn send(
 }
 
 pub async fn quote_send(
-    ctx: &Ctx, from: &str, to: &str, amount: SendPayment, maximum_fee: u64,
-    coinbase_only: bool, out: &std::path::Path,
+    ctx: &Ctx,
+    from: &str,
+    to: &str,
+    amount: SendPayment,
+    maximum_fee: u64,
+    coinbase_only: bool,
+    out: &std::path::Path,
 ) -> CliResult {
     send_quote::run(ctx, from, to, amount, maximum_fee, coinbase_only, out).await
 }

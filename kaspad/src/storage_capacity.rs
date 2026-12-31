@@ -76,8 +76,7 @@ pub fn storage_budget_config(
 // checks other writers, WAL, the physical margin and the measured volume.
 fn proof_scratch_shortfall(config: &StorageBudgetConfig) -> Option<(u64, u64)> {
     let required = kaspa_database::pruning_scratch::required_budget_bytes();
-    let available = config.budgets[StorageCategory::IbdSpill.index()]
-        .min(config.cap_bytes.saturating_sub(config.safety_margin_bytes));
+    let available = config.budgets[StorageCategory::IbdSpill.index()].min(config.cap_bytes.saturating_sub(config.safety_margin_bytes));
     (available < required).then_some((available, required))
 }
 

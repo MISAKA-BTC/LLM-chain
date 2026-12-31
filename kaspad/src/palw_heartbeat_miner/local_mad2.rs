@@ -7,15 +7,18 @@
 //! A first committee submission additionally reserves the one-time intent in
 //! testnet12-mad2-first-submit.json in the same operator directory.
 mod first_submission;
-use first_submission::Enrollment;
 use borsh::BorshDeserialize;
+use first_submission::Enrollment;
 use kaspa_consensus_core::{
     BlockHash, Hash64,
-    config::{Config, params::Params},
     block::BlockTemplate,
     coinbase::{coinbase_payload_extra_data, palw_coinbase_marker},
+    config::{Config, params::Params},
     hashing::tx::hash,
-    palw_tb1::mad2_admission::{AdmissionProposal, PROPOSAL_TAG, registration::{self, CANDIDATE_TAG, HEX64_TAG}},
+    palw_tb1::mad2_admission::{
+        AdmissionProposal, PROPOSAL_TAG,
+        registration::{self, CANDIDATE_TAG, HEX64_TAG},
+    },
     subnets::{SUBNETWORK_ID_NATIVE, SUBNETWORK_ID_PALW_LIFECYCLE},
     tx::Transaction,
 };
@@ -45,7 +48,11 @@ struct Packet {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
-enum SingleStage { Enrollment, Vote, Stop }
+enum SingleStage {
+    Enrollment,
+    Vote,
+    Stop,
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -77,29 +84,45 @@ struct PaidPacket {
 impl PaidPacket {
     fn into_local(self, params: &Params, daa: u64) -> io::Result<LocalMad2> {
         use kaspa_consensus_core::palw_tb1::{
-            exec_close_carrier::{EXEC_CLOSE_CARRIER_TAG, ExecCloseCarrier}, moe2_exec_close::BALLOT_PROGRAM_TAG,
-            panel_payee, panel_policy::{MAX_ORIGINALS, public_panel_policy},
+            exec_close_carrier::{EXEC_CLOSE_CARRIER_TAG, ExecCloseCarrier},
+            moe2_exec_close::BALLOT_PROGRAM_TAG,
+            panel_payee,
+            panel_policy::{MAX_ORIGINALS, public_panel_policy},
         };
         if self.genesis != params.genesis.hash
-            || self.source_parent == self.pinned_block || !(2..=1 + MAX_ORIGINALS + 3).contains(&self.transactions.len()) {
+            || self.source_parent == self.pinned_block
+            || !(2..=1 + MAX_ORIGINALS + 3).contains(&self.transactions.len())
+        {
             return Err(io::Error::other("invalid public mining packet genesis, parent or carrier count"));
         }
-        let transactions = self.transactions.into_iter().map(Transaction::try_from).collect::<Result<Vec<_>, _>>()
+        let transactions = self
+            .transactions
+            .into_iter()
+            .map(Transaction::try_from)
+            .collect::<Result<Vec<_>, _>>()
             .map_err(|e| io::Error::other(e.to_string()))?;
-        if transactions.len() > 5 && (!transactions[0].payload.starts_with(EXEC_CLOSE_CARRIER_TAG)
-            || self.public_final.is_some() || self.g14_approval.is_some()) {
+        if transactions.len() > 5
+            && (!transactions[0].payload.starts_with(EXEC_CLOSE_CARRIER_TAG)
+                || self.public_final.is_some()
+                || self.g14_approval.is_some())
+        {
             return Err(io::Error::other("invalid carrier count for the signed mining stage"));
         }
         let mut inputs = std::collections::HashSet::new();
         for tx in &transactions {
-            if tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE || tx.inputs.len() != 1
-                || !inputs.insert(tx.inputs[0].previous_outpoint) {
+            if tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE
+                || tx.inputs.len() != 1
+                || !inputs.insert(tx.inputs[0].previous_outpoint)
+            {
                 return Err(io::Error::other("mining packet requires distinct funded lifecycle carriers"));
             }
         }
         use kaspa_consensus_core::palw_tb1::qf1_original_carrier;
-        if self.public_final.is_some() && self.g14_approval.is_some() { return Err(io::Error::other("conflicting mining stages")); }
-        let has_canonical = transactions.iter().any(|tx| tx.payload.starts_with(kaspa_consensus_core::palw_canonical_ccu_v1::admission::TAG));
+        if self.public_final.is_some() && self.g14_approval.is_some() {
+            return Err(io::Error::other("conflicting mining stages"));
+        }
+        let has_canonical =
+            transactions.iter().any(|tx| tx.payload.starts_with(kaspa_consensus_core::palw_canonical_ccu_v1::admission::TAG));
         if has_canonical != self.model_admission.is_some() {
             return Err(io::Error::other("canonical model mining packet requires its typed reviewed admission terms"));
         }
@@ -108,8 +131,12 @@ impl PaidPacket {
             return Err(io::Error::other("fresh TIR disclosure requires its reviewed commitment"));
         }
         let (commitment, deadline) = if let Some(marker) = self.fresh_commitment {
-            if self.model_admission.is_some() || self.public_final.is_some() || self.g14_approval.is_some()
-                || self.source_parent == Hash64::default() || self.pinned_block == Hash64::default() || marker == Hash64::default()
+            if self.model_admission.is_some()
+                || self.public_final.is_some()
+                || self.g14_approval.is_some()
+                || self.source_parent == Hash64::default()
+                || self.pinned_block == Hash64::default()
+                || marker == Hash64::default()
             {
                 return Err(io::Error::other("fresh TIR proposal conflicts with another stage or lacks reviewed scope"));
             }
@@ -127,8 +154,11 @@ impl PaidPacket {
                 palw_attempt_v2::palw_network_domain_v2_for,
                 palw_tb1::{mad2_authority, mad2_first},
             };
-            if self.public_final.is_some() || self.g14_approval.is_some() || transactions.len() != 2
-                || mad2_authority::consent_outpoints(&transactions[1].payload).is_none() {
+            if self.public_final.is_some()
+                || self.g14_approval.is_some()
+                || transactions.len() != 2
+                || mad2_authority::consent_outpoints(&transactions[1].payload).is_none()
+            {
                 return Err(io::Error::other("expected the committee enrollment and its funded bond consents"));
             }
             if params.palw_t12_model_authority.is_some_and(|f| daa >= f.activation_daa) {
@@ -152,7 +182,10 @@ impl PaidPacket {
             terms.check_group(&transactions)?;
             (terms.marker, terms.deadline_exclusive)
         } else if transactions[0].payload.starts_with(qf1_original_carrier::TAG) {
-            let chain = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(self.genesis));
+            let chain = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
+                params.net.to_string().as_bytes(),
+                Some(self.genesis),
+            );
             qf1_original_carrier::winner_packet_terms(&chain.as_bytes(), &transactions).map_err(io::Error::other)?
         } else {
             let limit = if params.palw_tb1_panel_policy_at(daa).is_some() {
@@ -163,18 +196,28 @@ impl PaidPacket {
             let payload = &transactions[0].payload;
             let close = ExecCloseCarrier::decode(payload, limit, params.max_block_mass as usize)
                 .map_err(|why| io::Error::other(format!("invalid funded EXEC close: {why:?}")))?;
-            let (programs, payees) = transactions[1..].split_at(
-                transactions[1..].partition_point(|tx| tx.payload.starts_with(BALLOT_PROGRAM_TAG)),
-            );
-            if programs.is_empty() || programs.len() > close.registration_count().max(1) || payees.len() > 3
-                || payees.iter().any(|tx| !tx.payload.starts_with(panel_payee::TAG)) {
+            let (programs, payees) =
+                transactions[1..].split_at(transactions[1..].partition_point(|tx| tx.payload.starts_with(BALLOT_PROGRAM_TAG)));
+            if programs.is_empty()
+                || programs.len() > close.registration_count().max(1)
+                || payees.len() > 3
+                || payees.iter().any(|tx| !tx.payload.starts_with(panel_payee::TAG))
+            {
                 return Err(io::Error::other("invalid EXEC program or Panel payment carrier"));
             }
             let commitment = Hash64::from_bytes(close.closure.commitment(self.pinned_block));
             let deadline = close.closure.round.release_from_daa;
             (commitment, deadline)
         };
-        Ok(LocalMad2 { parent: self.pinned_block, reviewed_parent: self.source_parent, deadline, commitment, native_marker:false, resident_final: false, transactions })
+        Ok(LocalMad2 {
+            parent: self.pinned_block,
+            reviewed_parent: self.source_parent,
+            deadline,
+            commitment,
+            native_marker: false,
+            resident_final: false,
+            transactions,
+        })
     }
 }
 
@@ -188,13 +231,14 @@ fn fresh_proposal(transactions: &[Transaction], params: &Params, daa: u64) -> io
     if transactions.iter().any(|tx| !tx.id_is_current() || tx.inputs.first().is_none_or(|i| i.signature_script.is_empty()))
         || !params.palw_common_admission_active_at(daa)
         || params.public_model_profile_at(daa).is_some_and(|profile| profile.policy_id != proposal.policy)
-        || daa >= proposal.deadline_exclusive || proposal.deadline_exclusive == u64::MAX
+        || daa >= proposal.deadline_exclusive
+        || proposal.deadline_exclusive == u64::MAX
     {
         return Err(io::Error::other("invalid TIR proposal funding, policy or deadline"));
     }
     let kernel = registration::active_kernel(params, daa).ok_or_else(|| io::Error::other("inactive TIR kernel"))?;
-    let object = registration::decode_candidate(bytes, params)
-        .ok_or_else(|| io::Error::other("invalid MAD2 TIR registration disclosure"))?;
+    let object =
+        registration::decode_candidate(bytes, params).ok_or_else(|| io::Error::other("invalid MAD2 TIR registration disclosure"))?;
     // The selected-state native marker also requires the active registrant bond,
     // its valid signature, the current committee term and technical preflight.
     if !matches!(&object, PalwConsensusObjectV2::ClassRegisteredTirV1 { admission, .. }
@@ -209,89 +253,146 @@ fn fresh_proposal(transactions: &[Transaction], params: &Params, daa: u64) -> io
 /// Versioned resident groups are selected through the existing explicitly
 /// configured local packet path. Every candidate still passes native template validation.
 #[derive(Deserialize)]
-#[serde(rename_all="camelCase",deny_unknown_fields)]
-struct ResidentPacketV2{
-    version:u16,genesis:Hash64,profile:Hash64,payer_policy:Hash64,group_id:Hash64,selected_parent:Hash64,
-    deadline_exclusive:u64,stage:ResidentStageV2,transactions:Vec<kaspa_rpc_core::RpcTransaction>,
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ResidentPacketV2 {
+    version: u16,
+    genesis: Hash64,
+    profile: Hash64,
+    payer_policy: Hash64,
+    group_id: Hash64,
+    selected_parent: Hash64,
+    deadline_exclusive: u64,
+    stage: ResidentStageV2,
+    transactions: Vec<kaspa_rpc_core::RpcTransaction>,
 }
 #[derive(Deserialize)]
-#[serde(tag="kind",rename_all="snake_case",deny_unknown_fields)]
-enum ResidentStageV2{
-    Exec{cycle:Hash64},
-    Final{terms:kaspa_consensus_core::palw_tb1::qf1_work_carrier::FinalPacketTerms},
-    Supply{claim:Hash64},
-    Original{offer:Hash64},
-    WorkFault{claim:Hash64},
-    MaterialRequest{claim:Hash64},
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum ResidentStageV2 {
+    Exec { cycle: Hash64 },
+    Final { terms: kaspa_consensus_core::palw_tb1::qf1_work_carrier::FinalPacketTerms },
+    Supply { claim: Hash64 },
+    Original { offer: Hash64 },
+    WorkFault { claim: Hash64 },
+    MaterialRequest { claim: Hash64 },
 }
-impl ResidentPacketV2{
-    fn into_local(self,params:&Params,daa:u64)->io::Result<LocalMad2>{
-        let profile=params.palw_fast_final600_at(daa).filter(|p|p.id()==self.profile)
-            .ok_or_else(||io::Error::other("resident mining group differs from adopted profile"))?;
-        if self.version!=2||self.genesis!=params.genesis.hash||self.payer_policy==Hash64::default()||self.group_id==Hash64::default()
-            ||self.selected_parent==Hash64::default()||self.deadline_exclusive<=daa||self.deadline_exclusive==u64::MAX
-            ||self.transactions.is_empty()||self.transactions.len()as u64>profile.max_jobs_per_cycle.saturating_add(3){
+impl ResidentPacketV2 {
+    fn into_local(self, params: &Params, daa: u64) -> io::Result<LocalMad2> {
+        let profile = params
+            .palw_fast_final600_at(daa)
+            .filter(|p| p.id() == self.profile)
+            .ok_or_else(|| io::Error::other("resident mining group differs from adopted profile"))?;
+        if self.version != 2
+            || self.genesis != params.genesis.hash
+            || self.payer_policy == Hash64::default()
+            || self.group_id == Hash64::default()
+            || self.selected_parent == Hash64::default()
+            || self.deadline_exclusive <= daa
+            || self.deadline_exclusive == u64::MAX
+            || self.transactions.is_empty()
+            || self.transactions.len() as u64 > profile.max_jobs_per_cycle.saturating_add(3)
+        {
             return Err(io::Error::other("resident group has invalid finite native scope"));
         }
-        let transactions=self.transactions.into_iter().map(Transaction::try_from).collect::<Result<Vec<_>,_>>()
-            .map_err(|e|io::Error::other(e.to_string()))?;
-        let mut inputs=std::collections::HashSet::new();
-        if transactions.iter().any(|tx|tx.subnetwork_id!=SUBNETWORK_ID_PALW_LIFECYCLE||tx.inputs.len()!=1
-            ||!inputs.insert(tx.inputs[0].previous_outpoint)||!tx.id_is_current()){
+        let transactions = self
+            .transactions
+            .into_iter()
+            .map(Transaction::try_from)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| io::Error::other(e.to_string()))?;
+        let mut inputs = std::collections::HashSet::new();
+        if transactions.iter().any(|tx| {
+            tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE
+                || tx.inputs.len() != 1
+                || !inputs.insert(tx.inputs[0].previous_outpoint)
+                || !tx.id_is_current()
+        }) {
             return Err(io::Error::other("resident group changes exact funded lifecycle members"));
         }
         let resident_final = matches!(&self.stage, ResidentStageV2::Final { .. });
-        let (commitment,native_marker)=match self.stage{
-            ResidentStageV2::Exec{cycle}=>{
+        let (commitment, native_marker) = match self.stage {
+            ResidentStageV2::Exec { cycle } => {
                 use kaspa_consensus_core::palw_state_v2::fast_jobs::execution::ExecCloseV2;
-                let close=ExecCloseV2::decode(&transactions[0].payload,profile.max_jobs_per_cycle,profile.max_payload_bytes)?;
-                if close.cycle!=cycle||close.parent!=self.selected_parent||transactions.len()<2
-                    ||transactions[1..].iter().any(|tx|!tx.payload.starts_with(kaspa_consensus_core::palw_tb1::moe2_exec_close::BALLOT_PROGRAM_TAG)){
+                let close = ExecCloseV2::decode(&transactions[0].payload, profile.max_jobs_per_cycle, profile.max_payload_bytes)?;
+                if close.cycle != cycle
+                    || close.parent != self.selected_parent
+                    || transactions.len() < 2
+                    || transactions[1..]
+                        .iter()
+                        .any(|tx| !tx.payload.starts_with(kaspa_consensus_core::palw_tb1::moe2_exec_close::BALLOT_PROGRAM_TAG))
+                {
                     return Err(io::Error::other("resident EXEC group changes its original freeze or programs"));
                 }
-                (Hash64::default(),true)
-            },
-            ResidentStageV2::Final{terms}=>{
+                (Hash64::default(), true)
+            }
+            ResidentStageV2::Final { terms } => {
                 terms.check_group(&transactions).map_err(io::Error::other)?;
-                if terms.deadline_exclusive!=self.deadline_exclusive{return Err(io::Error::other("resident Final deadline changed"));}
-                (terms.marker,false)
-            },
-            ResidentStageV2::Supply{claim}=>{
+                if terms.deadline_exclusive != self.deadline_exclusive {
+                    return Err(io::Error::other("resident Final deadline changed"));
+                }
+                (terms.marker, false)
+            }
+            ResidentStageV2::Supply { claim } => {
                 use kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference;
                 use kaspa_consensus_core::palw_tb1::panel_material::PUBLIC_END_REQUEST_TAG;
-                if transactions.len()!=2||!transactions[0].payload.starts_with(PUBLIC_END_REQUEST_TAG)
-                    ||transactions[0].payload.get(PUBLIC_END_REQUEST_TAG.len()..PUBLIC_END_REQUEST_TAG.len()+64)!=Some(claim.as_byte_slice())
-                    ||transactions[0].payload.get(PUBLIC_END_REQUEST_TAG.len()+64)!=Some(&0x83)
-                    ||Moe2AwardReference::decode(&transactions[1].payload).map_err(|e|io::Error::other(e.reason()))?.claim!=claim{
+                if transactions.len() != 2
+                    || !transactions[0].payload.starts_with(PUBLIC_END_REQUEST_TAG)
+                    || transactions[0].payload.get(PUBLIC_END_REQUEST_TAG.len()..PUBLIC_END_REQUEST_TAG.len() + 64)
+                        != Some(claim.as_byte_slice())
+                    || transactions[0].payload.get(PUBLIC_END_REQUEST_TAG.len() + 64) != Some(&0x83)
+                    || Moe2AwardReference::decode(&transactions[1].payload).map_err(|e| io::Error::other(e.reason()))?.claim != claim
+                {
                     return Err(io::Error::other("resident supply group lacks the exact provided opening and reference"));
                 }
-                (Hash64::default(),true)
-            },
-            ResidentStageV2::WorkFault{claim}=>{
-                if transactions.len()!=1||kaspa_consensus_core::palw_minimal_review_v1::court::WorkFactsCaseV1::decode(&transactions[0].payload)?.claim!=claim{
+                (Hash64::default(), true)
+            }
+            ResidentStageV2::WorkFault { claim } => {
+                if transactions.len() != 1
+                    || kaspa_consensus_core::palw_minimal_review_v1::court::WorkFactsCaseV1::decode(&transactions[0].payload)?.claim
+                        != claim
+                {
                     return Err(io::Error::other("resident objective fault changes its exact Claim or evidence"));
                 }
-                (Hash64::default(),true)
-            },
-            ResidentStageV2::MaterialRequest{claim}=>{
+                (Hash64::default(), true)
+            }
+            ResidentStageV2::MaterialRequest { claim } => {
                 use kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference;
-                if transactions.len()!=2||Moe2AwardReference::decode(&transactions[1].payload).map_err(|e|io::Error::other(e.reason()))?.claim!=claim{
+                if transactions.len() != 2
+                    || Moe2AwardReference::decode(&transactions[1].payload).map_err(|e| io::Error::other(e.reason()))?.claim != claim
+                {
                     return Err(io::Error::other("resident objective acquisition changes its Original reference"));
                 }
-                misaka_palw_remote::tb1_exposure::exec_input::registered_audit::minimal_facts::requested_coordinate(&transactions[0].payload,claim)?;
-                (Hash64::default(),true)
-            },
-            ResidentStageV2::Original{offer}=>{
-                if offer==Hash64::default(){return Err(io::Error::other("resident Original has no exact offer"));}
-                let chain=kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(params.net.to_string().as_bytes(),Some(self.genesis));
-                let(marker,deadline)=kaspa_consensus_core::palw_tb1::qf1_original_carrier::winner_packet_terms(&chain.as_bytes(),&transactions)
-                    .map_err(io::Error::other)?;
-                if deadline!=self.deadline_exclusive{return Err(io::Error::other("resident Original deadline changed"));}
-                (marker,false)
-            },
+                misaka_palw_remote::tb1_exposure::exec_input::registered_audit::minimal_facts::requested_coordinate(
+                    &transactions[0].payload,
+                    claim,
+                )?;
+                (Hash64::default(), true)
+            }
+            ResidentStageV2::Original { offer } => {
+                if offer == Hash64::default() {
+                    return Err(io::Error::other("resident Original has no exact offer"));
+                }
+                let chain = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
+                    params.net.to_string().as_bytes(),
+                    Some(self.genesis),
+                );
+                let (marker, deadline) =
+                    kaspa_consensus_core::palw_tb1::qf1_original_carrier::winner_packet_terms(&chain.as_bytes(), &transactions)
+                        .map_err(io::Error::other)?;
+                if deadline != self.deadline_exclusive {
+                    return Err(io::Error::other("resident Original deadline changed"));
+                }
+                (marker, false)
+            }
         };
-        Ok(LocalMad2{parent:self.selected_parent,reviewed_parent:self.selected_parent,deadline:self.deadline_exclusive,
-            commitment,native_marker,resident_final,transactions})
+        Ok(LocalMad2 {
+            parent: self.selected_parent,
+            reviewed_parent: self.selected_parent,
+            deadline: self.deadline_exclusive,
+            commitment,
+            native_marker,
+            resident_final,
+            transactions,
+        })
     }
 }
 
@@ -321,8 +422,11 @@ fn check_stop(payload: &[u8], parent: Hash64, deadline: u64) -> io::Result<()> {
     let mut bytes = payload.strip_prefix(SCOPED_TAG).ok_or_else(|| io::Error::other("expected scoped MODEL_STOP"))?;
     let control = <Control as BorshDeserialize>::deserialize(&mut bytes)?;
     let _scope = <(Hash64, Hash64) as BorshDeserialize>::deserialize(&mut bytes)?;
-    if control.deadline != deadline || control.parent != parent || bytes.is_empty()
-        || !matches!(control.action, Action::Stop { cause } if cause != Hash64::default()) {
+    if control.deadline != deadline
+        || control.parent != parent
+        || bytes.is_empty()
+        || !matches!(control.action, Action::Stop { cause } if cause != Hash64::default())
+    {
         return Err(io::Error::other("MODEL_STOP differs from reviewed parent, purpose or deadline"));
     }
     Ok(())
@@ -338,10 +442,13 @@ pub(super) struct Publication {
 }
 
 pub(super) async fn stable_epoch(session: &kaspa_consensusmanager::ConsensusProxy) -> Option<u64> {
-    session.clone().spawn_blocking(|native| {
-        let (status, stable) = native.pruning_import_status().ok()?;
-        (stable && status.active.is_none() && !status.utxos_started && !status.utxos_imported).then_some(status.epoch)
-    }).await
+    session
+        .clone()
+        .spawn_blocking(|native| {
+            let (status, stable) = native.pruning_import_status().ok()?;
+            (stable && status.active.is_none() && !status.utxos_started && !status.utxos_imported).then_some(status.epoch)
+        })
+        .await
 }
 
 impl Publication {
@@ -354,12 +461,14 @@ impl Publication {
     }
 
     pub(super) async fn current(
-        &self, session: &kaspa_consensusmanager::ConsensusProxy, path: &Path, reader: &PacketReader,
-        parent: BlockHash, block: &kaspa_consensus_core::block::Block,
+        &self,
+        session: &kaspa_consensusmanager::ConsensusProxy,
+        path: &Path,
+        reader: &PacketReader,
+        parent: BlockHash,
+        block: &kaspa_consensus_core::block::Block,
     ) -> io::Result<bool> {
-        let digest = reader.inspect_packet(path, block.header.daa_score, |bytes, _, _| {
-            Ok(Some(blake2b_simd::blake2b(bytes)))
-        }).await?;
+        let digest = reader.inspect_packet(path, block.header.daa_score, |bytes, _, _| Ok(Some(blake2b_simd::blake2b(bytes)))).await?;
         let epoch = stable_epoch(session).await;
         let parents_current = crate::palw_producer::local_template_current(session, parent, block.header.direct_parents()).await;
         Ok(self.matches(digest, epoch, parents_current))
@@ -380,7 +489,9 @@ impl PacketReader {
     // asynchronous heartbeat executor. The entire owned buffer stays with
     // one blocking operation. Its output carries no publication authority.
     async fn inspect_packet<T: Send + 'static>(
-        &self, path: &Path, daa: u64,
+        &self,
+        path: &Path,
+        daa: u64,
         inspect: impl FnOnce(&[u8], &Params, u64) -> io::Result<Option<T>> + Send + 'static,
     ) -> io::Result<Option<T>> {
         let path = path.to_owned();
@@ -393,7 +504,9 @@ impl PacketReader {
             let _permit = permit;
             let Some(bytes) = LocalMad2::read_bytes(&path, &config.params, daa)? else { return Ok(None) };
             inspect(&bytes, &config.params, daa)
-        }).await.map_err(io::Error::other)?
+        })
+        .await
+        .map_err(io::Error::other)?
     }
 
     pub(super) async fn reread(&self, path: &Path, daa: u64) -> io::Result<Option<LocalMad2>> {
@@ -409,7 +522,9 @@ impl LocalMad2 {
     }
 
     fn read_bytes(path: &Path, params: &Params, daa: u64) -> io::Result<Option<Vec<u8>>> {
-        if params.net.network_type() == kaspa_consensus_core::network::NetworkType::Mainnet && params.public_model_profile_at(daa).is_none() {
+        if params.net.network_type() == kaspa_consensus_core::network::NetworkType::Mainnet
+            && params.public_model_profile_at(daa).is_none()
+        {
             return Ok(None);
         }
         if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
@@ -420,16 +535,19 @@ impl LocalMad2 {
             Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(err) => return Err(err),
         };
-        let max_bytes=params.palw_fast_final600.map_or(1<<20,|p|p.max_payload_bytes.saturating_mul(4).saturating_add(1<<20).min(64<<20));
+        let max_bytes =
+            params.palw_fast_final600.map_or(1 << 20, |p| p.max_payload_bytes.saturating_mul(4).saturating_add(1 << 20).min(64 << 20));
         if !metadata.is_file() || metadata.len() > max_bytes {
             return Err(io::Error::other("invalid local MAD2 packet file"));
         }
         let mut bytes = Vec::new();
         {
             use std::os::unix::fs::OpenOptionsExt;
-            let file=fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW|libc::O_NONBLOCK).open(path)?;
-            if !file.metadata()?.is_file(){return Err(io::Error::other("local mining packet must be a regular file"));}
-            file.take(max_bytes+1).read_to_end(&mut bytes)?;
+            let file = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
+            if !file.metadata()?.is_file() {
+                return Err(io::Error::other("local mining packet must be a regular file"));
+            }
+            file.take(max_bytes + 1).read_to_end(&mut bytes)?;
         }
         if bytes.len() as u64 > max_bytes {
             return Err(io::Error::other("oversized local MAD2 packet"));
@@ -447,14 +565,16 @@ impl LocalMad2 {
             return Err(io::Error::other("packet belongs to another local publication authority"));
         }
         let packet = match decoded {
-            AdmissionPacket::Resident(packet) => return packet.into_local(params,daa).map(Some),
+            AdmissionPacket::Resident(packet) => return packet.into_local(params, daa).map(Some),
             AdmissionPacket::Paid(packet) => return packet.into_local(params, daa).map(Some),
             AdmissionPacket::Proposal(packet) => packet,
             AdmissionPacket::Single(packet) => {
                 use kaspa_consensus_core::palw_tb1::{mad2_admission::QUORUM_TAG, mad2_authority};
                 let tx = Transaction::try_from(packet.transaction).map_err(|e| io::Error::other(e.to_string()))?;
                 let (tag, deadline) = match (packet.stage, packet.deadline_exclusive) {
-                    (SingleStage::Enrollment, None) if params.palw_t12_model_authority.is_none_or(|f| daa < f.activation_daa) => (mad2_authority::TAG, u64::MAX),
+                    (SingleStage::Enrollment, None) if params.palw_t12_model_authority.is_none_or(|f| daa < f.activation_daa) => {
+                        (mad2_authority::TAG, u64::MAX)
+                    }
                     (SingleStage::Vote, Some(end)) if end > 0 => (QUORUM_TAG, end),
                     (SingleStage::Stop, Some(end)) if daa < end && params.public_model_profile_at(daa).is_some() => {
                         use kaspa_consensus_core::palw_tb1::mad2_admission::control::SCOPED_TAG;
@@ -463,13 +583,23 @@ impl LocalMad2 {
                     }
                     _ => return Err(io::Error::other("invalid MAD2 stage deadline")),
                 };
-                if packet.template_parent == packet.selected_parent || tx.id() != packet.transaction_id || tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE
-                    || tx.inputs.len() != 1 || !tx.payload.starts_with(tag) || packet.marker == Hash64::default() {
+                if packet.template_parent == packet.selected_parent
+                    || tx.id() != packet.transaction_id
+                    || tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE
+                    || tx.inputs.len() != 1
+                    || !tx.payload.starts_with(tag)
+                    || packet.marker == Hash64::default()
+                {
                     return Err(io::Error::other("signed MAD2 carrier differs from its submission"));
                 }
                 return Ok(Some(Self {
-                    parent: packet.template_parent, reviewed_parent: packet.selected_parent,
-                    deadline, commitment: packet.marker, native_marker:false, resident_final: false, transactions: vec![tx],
+                    parent: packet.template_parent,
+                    reviewed_parent: packet.selected_parent,
+                    deadline,
+                    commitment: packet.marker,
+                    native_marker: false,
+                    resident_final: false,
+                    transactions: vec![tx],
                 }));
             }
         };
@@ -497,7 +627,8 @@ impl LocalMad2 {
             reviewed_parent: packet.selected_parent,
             deadline: packet.deadline_exclusive,
             commitment: packet.commitment,
-            native_marker:false, resident_final: false,
+            native_marker: false,
+            resident_final: false,
             transactions: vec![first, second],
         }))
     }
@@ -633,8 +764,10 @@ impl LocalMad2 {
     }
 
     fn matches_admission(&self, parent: BlockHash, daa: u64, marker: Option<[u8; 64]>, body: &[Transaction]) -> bool {
-        self.parent == parent && daa < self.deadline
-            && (self.native_marker || marker == Some(self.commitment.as_bytes())) && self.exact_carriers(body)
+        self.parent == parent
+            && daa < self.deadline
+            && (self.native_marker || marker == Some(self.commitment.as_bytes()))
+            && self.exact_carriers(body)
     }
 }
 
@@ -655,14 +788,21 @@ impl super::PalwHeartbeatMinerService {
     }
 
     async fn local_packet_at(
-        &self, session: &kaspa_consensusmanager::ConsensusProxy, ordinary: &BlockTemplate,
-        miner_data: kaspa_consensus_core::coinbase::MinerData, path: &Path, resident: Option<bool>,
+        &self,
+        session: &kaspa_consensusmanager::ConsensusProxy,
+        ordinary: &BlockTemplate,
+        miner_data: kaspa_consensus_core::coinbase::MinerData,
+        path: &Path,
+        resident: Option<bool>,
     ) -> Result<Option<(BlockTemplate, u64, Option<Publication>)>, String> {
         let params = &self.flow_context.config.params;
         let daa = ordinary.block.header.daa_score;
-        let loaded = self.packet_reader.inspect_packet(path, daa, move |bytes, params, daa| {
-            Ok(LocalMad2::decode_for(bytes, params, daa, resident)?.map(|packet| (packet, blake2b_simd::blake2b(bytes))))
-        }).await;
+        let loaded = self
+            .packet_reader
+            .inspect_packet(path, daa, move |bytes, params, daa| {
+                Ok(LocalMad2::decode_for(bytes, params, daa, resident)?.map(|packet| (packet, blake2b_simd::blake2b(bytes))))
+            })
+            .await;
         let (packet, digest) = match loaded {
             Ok(Some(pair)) => pair,
             Ok(None) => return Ok(None),
@@ -710,8 +850,11 @@ impl super::PalwHeartbeatMinerService {
             // The reviewed carriage commits the semantic SecurityParent under
             // GC2, which can differ from the raw GHOSTDAG selected parent.
             let parent = packet.parent;
-            let selected = session.clone().spawn_blocking(move |native| native.get_selected_parent_hash(parent))
-                .await.map_err(|e| e.to_string())?;
+            let selected = session
+                .clone()
+                .spawn_blocking(move |native| native.get_selected_parent_hash(parent))
+                .await
+                .map_err(|e| e.to_string())?;
             if selected != packet.reviewed_parent {
                 return Err("template parent does not select the reviewed carriage parent".into());
             }
@@ -729,22 +872,30 @@ impl super::PalwHeartbeatMinerService {
             // The template builder assumes the manager already checked transaction
             // isolation. This local pair bypasses insertion into the mempool.
             let carriers = packet.transactions.clone();
-            session.clone().spawn_blocking(move |native| {
-                for tx in carriers {
-                    let mut checked = kaspa_consensus_core::tx::MutableTransaction::from_tx(tx);
-                    native.validate_mempool_transaction(&mut checked, &Default::default()).map_err(|e| e.to_string())?;
-                }
-                Ok::<_, String>(())
-            }).await?;
+            session
+                .clone()
+                .spawn_blocking(move |native| {
+                    for tx in carriers {
+                        let mut checked = kaspa_consensus_core::tx::MutableTransaction::from_tx(tx);
+                        native.validate_mempool_transaction(&mut checked, &Default::default()).map_err(|e| e.to_string())?;
+                    }
+                    Ok::<_, String>(())
+                })
+                .await?;
         }
-        let Some((candidate, earliest)) = self.checked_local_template(session, ordinary, miner_data, selected, Some(packet)).await? else {
+        let Some((candidate, earliest)) = self.checked_local_template(session, ordinary, miner_data, selected, Some(packet)).await?
+        else {
             return Ok(None);
         };
         if !packet.matches(&candidate) {
             return Err("signed carriers, parent, deadline or native coinbase admission marker mismatch".into());
         }
         let _ = misaka_palw_remote::tb1_exposure::runtime_events::original_carriage(
-            None, packet.parent, packet.deadline, &packet.transactions);
+            None,
+            packet.parent,
+            packet.deadline,
+            &packet.transactions,
+        );
         Ok(Some((candidate, earliest)))
     }
 
@@ -847,20 +998,29 @@ mod tests {
         use kaspa_consensus_core::palw_tb1::mad2_admission::control::{Action, Control, SCOPED_TAG};
         let h = Hash64::from_u64_word;
         let encode = |action| {
-            let terms = Control { model:h(1), artifact:h(2), policy:h(3), version:1, parent:h(4),
-                predecessor:None, sequence:1, deadline:42, action };
+            let terms = Control {
+                model: h(1),
+                artifact: h(2),
+                policy: h(3),
+                version: 1,
+                parent: h(4),
+                predecessor: None,
+                sequence: 1,
+                deadline: 42,
+                action,
+            };
             let mut bytes = SCOPED_TAG.to_vec();
             borsh::to_writer(&mut bytes, &terms).unwrap();
-            borsh::to_writer(&mut bytes, &(h(6),h(7))).unwrap();
+            borsh::to_writer(&mut bytes, &(h(6), h(7))).unwrap();
             bytes.push(1);
             bytes
         };
-        let stop = encode(Action::Stop{cause:h(5)});
-        assert!(check_stop(&stop,h(4),42).is_ok());
-        assert!(check_stop(&stop,h(3),42).is_err());
-        assert!(check_stop(&stop,h(4),43).is_err());
-        assert!(check_stop(&encode(Action::Release{stop:h(5)}),h(4),42).is_err());
-        assert!(check_stop(&stop[..stop.len()-1],h(4),42).is_err());
+        let stop = encode(Action::Stop { cause: h(5) });
+        assert!(check_stop(&stop, h(4), 42).is_ok());
+        assert!(check_stop(&stop, h(3), 42).is_err());
+        assert!(check_stop(&stop, h(4), 43).is_err());
+        assert!(check_stop(&encode(Action::Release { stop: h(5) }), h(4), 42).is_err());
+        assert!(check_stop(&stop[..stop.len() - 1], h(4), 42).is_err());
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -873,11 +1033,13 @@ mod tests {
         let (release, hold) = std::sync::mpsc::channel();
         let other = reader.clone();
         let watcher = tokio::spawn(async move {
-            other.inspect_packet(&path, 8, move |_, _, _| {
-                started.send(()).unwrap();
-                hold.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
-                Ok(Some(()))
-            }).await
+            other
+                .inspect_packet(&path, 8, move |_, _, _| {
+                    started.send(()).unwrap();
+                    hold.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+                    Ok(Some(()))
+                })
+                .await
         });
         ready.await.unwrap();
         watcher.abort();
@@ -938,9 +1100,8 @@ mod tests {
             palw_gc2::capacity_v1::CapacityAnchorV1,
             palw_tb1::{mad2_authority, mad2_first::FirstEnrollmentV1},
         };
-        let manifest: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../docs/evidence/palw/testnet12-mad2-enrollment-public.json"
-        )).unwrap();
+        let manifest: serde_json::Value =
+            serde_json::from_str(include_str!("../../../docs/evidence/palw/testnet12-mad2-enrollment-public.json")).unwrap();
         let hex = manifest["mad2EnrollmentPayloadHex"].as_str().unwrap().as_bytes();
         let mut payload = vec![0; hex.len() / 2];
         faster_hex::hex_decode(hex, &mut payload).unwrap();
@@ -949,12 +1110,25 @@ mod tests {
             let mut transactions = vec![];
             for (i, bytes) in [payload.as_slice(), consent.as_slice()].iter().enumerate() {
                 let mut tx = carrier(bytes);
-                tx.inputs.push(TransactionInput::new(kaspa_consensus_core::tx::TransactionOutpoint::new(parent, i as u32), vec![1], 0, 0));
+                tx.inputs.push(TransactionInput::new(
+                    kaspa_consensus_core::tx::TransactionOutpoint::new(parent, i as u32),
+                    vec![1],
+                    0,
+                    0,
+                ));
                 tx.finalize();
                 transactions.push(kaspa_rpc_core::RpcTransaction::from(&tx));
             }
-            PaidPacket { genesis: kaspa_consensus_core::config::genesis::PALW_T12_GENESIS.hash, pinned_block: parent,
-                source_parent: Hash64::from_u64_word(1), g14_approval: None, public_final: None, model_admission: None, fresh_commitment: None, transactions }
+            PaidPacket {
+                genesis: kaspa_consensus_core::config::genesis::PALW_T12_GENESIS.hash,
+                pinned_block: parent,
+                source_parent: Hash64::from_u64_word(1),
+                g14_approval: None,
+                public_final: None,
+                model_admission: None,
+                fresh_commitment: None,
+                transactions,
+            }
         };
         // Envelope framing only. The native validator verifies every member consent.
         let mut body = mad2_authority::BOND_CONSENT_TAG.to_vec();
@@ -969,11 +1143,22 @@ mod tests {
         assert!(stage(body.clone()).into_local(&kaspa_consensus_core::config::params::MAINNET_PARAMS, daa).is_err());
         let policy_id = manifest["mad2TermsHex"].as_str().unwrap()[..128].parse().unwrap();
         let profile = kaspa_consensus_core::palw_tb1::mad2_profile::ModelGovernanceProfile {
-            activation_daa: daa, full_protocol_daa: full, admission_plan: Params::palw_t12_public_tb1_plan_id_v1(),
-            policy_id, safety_assignment: Hash64::from_u64_word(3), resume_assignment: Hash64::from_u64_word(4),
-            pause_sompi: 0, resume_sompi: 0, service_until_exclusive: daa + 4096, evidence_window_daa: 64,
-            service_bond_sompi: 20_165_333_013, max_retirement_review_daa: 64, registered_hex64: true,
-            service_grant: false, retirement_review_grant: true, retirement_grant: true,
+            activation_daa: daa,
+            full_protocol_daa: full,
+            admission_plan: Params::palw_t12_public_tb1_plan_id_v1(),
+            policy_id,
+            safety_assignment: Hash64::from_u64_word(3),
+            resume_assignment: Hash64::from_u64_word(4),
+            pause_sompi: 0,
+            resume_sompi: 0,
+            service_until_exclusive: daa + 4096,
+            evidence_window_daa: 64,
+            service_bond_sompi: 20_165_333_013,
+            max_retirement_review_daa: 64,
+            registered_hex64: true,
+            service_grant: false,
+            retirement_review_grant: true,
+            retirement_grant: true,
         };
         params.palw_current_protocol_v1 = Some(kaspa_consensus_core::config::params::ForkActivation::new(daa));
         params.palw_t12_model_governance = Some(profile);
@@ -988,9 +1173,8 @@ mod tests {
         assert!(!packet.exact_carriers(&packet.transactions[..1]));
 
         // Install against a complete predecessor, including its original common-duty settings.
-        let overrides = serde_json::from_slice(include_bytes!(
-            "../../../misaka/apps/cli/tests/fixtures/testnet12-paid-review-only.json"
-        )).unwrap();
+        let overrides =
+            serde_json::from_slice(include_bytes!("../../../misaka/apps/cli/tests/fixtures/testnet12-paid-review-only.json")).unwrap();
         let mut params = palw_t12_shipped_params().override_params(overrides).unwrap();
         let daa = 100_000;
         let profile = params.public_model_profile_at(daa).unwrap();
@@ -1010,8 +1194,10 @@ mod tests {
         let mut migrated = params.clone();
         let at = activation_daa + 100;
         migrated.palw_t12_model_authority = Some(kaspa_consensus_core::palw_tb1::mad2_profile::t12::Fence {
-            genesis: params.genesis.hash, activation_daa: at,
-            prior_params: params.consensus_params_id(), prior_schedule: params.consensus_schedule_id(),
+            genesis: params.genesis.hash,
+            activation_daa: at,
+            prior_params: params.consensus_params_id(),
+            prior_schedule: params.consensus_schedule_id(),
         });
         assert!(stage(body.clone()).into_local(&migrated, at - 1).is_ok());
         assert!(stage(body.clone()).into_local(&migrated, at).is_err());
@@ -1019,16 +1205,28 @@ mod tests {
         // Closing the committee enrollment lane cannot consume or block
         // an independent G14 publication at this same boundary.
         let (terms, group) = g14_group(at + 1);
-        let transactions = group.into_iter().enumerate().map(|(i, mut tx)| {
-            let source = kaspa_consensus_core::tx::TransactionOutpoint::new(terms.claim, i as u32);
-            tx.inputs.push(TransactionInput::new(source, vec![1], 0, 0));
-            tx.finalize();
-            kaspa_rpc_core::RpcTransaction::from(&tx)
-        }).collect();
+        let transactions = group
+            .into_iter()
+            .enumerate()
+            .map(|(i, mut tx)| {
+                let source = kaspa_consensus_core::tx::TransactionOutpoint::new(terms.claim, i as u32);
+                tx.inputs.push(TransactionInput::new(source, vec![1], 0, 0));
+                tx.finalize();
+                kaspa_rpc_core::RpcTransaction::from(&tx)
+            })
+            .collect();
         let approval = PaidPacket {
-            genesis: migrated.genesis.hash, pinned_block: parent, source_parent: Hash64::from_u64_word(1),
-            g14_approval: Some(terms), public_final: None, model_admission: None, fresh_commitment: None, transactions,
-        }.into_local(&migrated, at).unwrap();
+            genesis: migrated.genesis.hash,
+            pinned_block: parent,
+            source_parent: Hash64::from_u64_word(1),
+            g14_approval: Some(terms),
+            public_final: None,
+            model_admission: None,
+            fresh_commitment: None,
+            transactions,
+        }
+        .into_local(&migrated, at)
+        .unwrap();
         assert!(Enrollment::for_packet(&migrated, at, &approval).unwrap().is_none());
         assert!(approval.matches_admission(parent, at, Some(terms.marker.as_bytes()), &approval.transactions));
         assert!(!approval.matches_admission(parent, at + 1, Some(terms.marker.as_bytes()), &approval.transactions));
@@ -1042,9 +1240,8 @@ mod tests {
         let path = tmp.path().join("packet.json");
         let sent = Publication { path: Default::default(), first: Some(intent), digest: blake2b_simd::blake2b(b"reviewed"), epoch: 5 };
         sent.reserve_first(&path, parent, Hash64::from_u64_word(99)).unwrap();
-        let record: serde_json::Value = serde_json::from_slice(
-            &fs::read(tmp.path().join("testnet12-mad2-first-submit.json")).unwrap()
-        ).unwrap();
+        let record: serde_json::Value =
+            serde_json::from_slice(&fs::read(tmp.path().join("testnet12-mad2-first-submit.json")).unwrap()).unwrap();
         assert_eq!(record["enrollment"]["stageId"], serde_json::json!(first.id().unwrap()));
         for (i, tx) in packet.transactions.iter().enumerate() {
             assert_eq!(record["enrollment"]["transactionIds"][i], serde_json::json!(tx.id()));
@@ -1063,11 +1260,22 @@ mod tests {
 
     #[test]
     fn exec_stage_preserves_parent_freeze_and_requires_independent_funding() {
-        use kaspa_consensus_core::palw_tb1::{exec_close_carrier::EXEC_CLOSE_CARRIER_TAG,
-            freeze::{Tb1MiningClosure, Tb1MiningPurpose, Tb1MiningRound}, moe2_exec_close::BALLOT_PROGRAM_TAG};
-        let round = Tb1MiningRound { chain_id: [1; 64], roster_root: [2; 64], role_epoch: 1, logical_round: 2,
-            purpose: Tb1MiningPurpose::Exec, schedule_id: [3; 64], close_blue_score: 19,
-            release_from_daa: 20, deadline_exclusive_daa: 40 };
+        use kaspa_consensus_core::palw_tb1::{
+            exec_close_carrier::EXEC_CLOSE_CARRIER_TAG,
+            freeze::{Tb1MiningClosure, Tb1MiningPurpose, Tb1MiningRound},
+            moe2_exec_close::BALLOT_PROGRAM_TAG,
+        };
+        let round = Tb1MiningRound {
+            chain_id: [1; 64],
+            roster_root: [2; 64],
+            role_epoch: 1,
+            logical_round: 2,
+            purpose: Tb1MiningPurpose::Exec,
+            schedule_id: [3; 64],
+            close_blue_score: 19,
+            release_from_daa: 20,
+            deadline_exclusive_daa: 40,
+        };
         let closure = Tb1MiningClosure { round, qual_root: [4; 64], consumer_set_root: [5; 64], policy_root: [6; 64] };
         // Only the local packet envelope is exercised here. Native template admission verifies the signatures.
         let mut wire = EXEC_CLOSE_CARRIER_TAG.to_vec();
@@ -1082,12 +1290,25 @@ mod tests {
             let mut txs = Vec::new();
             for (payload, index) in [(wire.as_slice(), 0), (BALLOT_PROGRAM_TAG.as_slice(), second_index)] {
                 let mut tx = carrier(payload);
-                tx.inputs.push(TransactionInput::new(kaspa_consensus_core::tx::TransactionOutpoint::new(parent, index), vec![1], 0, 0));
+                tx.inputs.push(TransactionInput::new(
+                    kaspa_consensus_core::tx::TransactionOutpoint::new(parent, index),
+                    vec![1],
+                    0,
+                    0,
+                ));
                 tx.finalize();
                 txs.push(kaspa_rpc_core::RpcTransaction::from(&tx));
             }
-            PaidPacket { genesis: kaspa_consensus_core::config::genesis::PALW_T12_GENESIS.hash, pinned_block: parent, g14_approval: None, public_final: None,
-                source_parent: Hash64::from_u64_word(1), model_admission: None, fresh_commitment: None, transactions: txs }
+            PaidPacket {
+                genesis: kaspa_consensus_core::config::genesis::PALW_T12_GENESIS.hash,
+                pinned_block: parent,
+                g14_approval: None,
+                public_final: None,
+                source_parent: Hash64::from_u64_word(1),
+                model_admission: None,
+                fresh_commitment: None,
+                transactions: txs,
+            }
         };
         let local = packet(1).into_local(&palw_t12_shipped_params(), 8).unwrap();
         assert!(local.matches_admission(parent, 19, Some(closure.commitment(parent)), &local.transactions));
@@ -1097,10 +1318,17 @@ mod tests {
     }
 
     fn g14_group(deadline_exclusive: u64) -> (kaspa_consensus_core::palw_tb1::panel_reply_carrier::G14PacketTerms, [Transaction; 2]) {
-        use kaspa_consensus_core::{palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
-            palw_tb1::panel_reply_carrier::{G14PacketTerms, PANEL_REPLY_KEY_BYTES, PANEL_REPLY_SIGNATURE_BYTES, TAG}};
-        let job = Moe2AwardReference { claim: Hash64::from_u64_word(5), attempt: [7; 32],
-            close: Hash64::from_u64_word(8), slot: 0, reservation: Hash64::from_u64_word(9) };
+        use kaspa_consensus_core::{
+            palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
+            palw_tb1::panel_reply_carrier::{G14PacketTerms, PANEL_REPLY_KEY_BYTES, PANEL_REPLY_SIGNATURE_BYTES, TAG},
+        };
+        let job = Moe2AwardReference {
+            claim: Hash64::from_u64_word(5),
+            attempt: [7; 32],
+            close: Hash64::from_u64_word(8),
+            slot: 0,
+            reservation: Hash64::from_u64_word(9),
+        };
         let terms = G14PacketTerms { claim: job.claim, marker: Hash64::from_u64_word(11), deadline_exclusive };
         let mut reply = TAG.to_vec();
         reply.resize(TAG.len() + PANEL_REPLY_KEY_BYTES + PANEL_REPLY_SIGNATURE_BYTES, 0);
@@ -1109,20 +1337,25 @@ mod tests {
     }
 
     fn check_final_after_service(params: &Params, daa: u64, claim: Hash64, reference: &Transaction) {
-        use kaspa_consensus_core::palw_tb1::qf1_work_carrier::{FinalPacketTerms, FINAL_TAG, TAG};
+        use kaspa_consensus_core::palw_tb1::qf1_work_carrier::{FINAL_TAG, FinalPacketTerms, TAG};
         let parent = Hash64::from_u64_word(112);
         let terms = FinalPacketTerms { claim, marker: Hash64::from_u64_word(113), deadline_exclusive: daa + 1 };
         let group = [carrier(FINAL_TAG), carrier(&reference.payload), carrier(&[TAG.as_slice(), &[1]].concat())];
-        let transactions: Vec<_> = group.into_iter().enumerate().map(|(index, mut tx)| {
-            let source = kaspa_consensus_core::tx::TransactionOutpoint::new(parent, index as u32);
-            tx.inputs.push(TransactionInput::new(source, vec![1], 0, 0));
-            tx.finalize();
-            kaspa_rpc_core::RpcTransaction::from(&tx)
-        }).collect();
+        let transactions: Vec<_> = group
+            .into_iter()
+            .enumerate()
+            .map(|(index, mut tx)| {
+                let source = kaspa_consensus_core::tx::TransactionOutpoint::new(parent, index as u32);
+                tx.inputs.push(TransactionInput::new(source, vec![1], 0, 0));
+                tx.finalize();
+                kaspa_rpc_core::RpcTransaction::from(&tx)
+            })
+            .collect();
         let bytes = serde_json::to_vec(&serde_json::json!({
             "genesis": params.genesis.hash, "pinned_block": parent, "source_parent": Hash64::from_u64_word(111),
             "public_final": terms, "transactions": transactions,
-        })).unwrap();
+        }))
+        .unwrap();
         assert!(LocalMad2::decode_for(&bytes, params, daa, Some(true)).is_err());
         let packet = LocalMad2::decode_for(&bytes, params, daa, Some(false)).unwrap().unwrap();
         assert!(Enrollment::for_packet(params, daa, &packet).unwrap().is_none());
@@ -1144,10 +1377,17 @@ mod tests {
 
     #[test]
     fn final_packet_requires_its_exact_claim_and_work_disclosure() {
-        use kaspa_consensus_core::{palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
-            palw_tb1::qf1_work_carrier::{FinalPacketTerms, FINAL_TAG, TAG}};
-        let job = Moe2AwardReference { claim: Hash64::from_u64_word(3), attempt: [4; 32],
-            close: Hash64::from_u64_word(5), slot: 1, reservation: Hash64::from_u64_word(6) };
+        use kaspa_consensus_core::{
+            palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
+            palw_tb1::qf1_work_carrier::{FINAL_TAG, FinalPacketTerms, TAG},
+        };
+        let job = Moe2AwardReference {
+            claim: Hash64::from_u64_word(3),
+            attempt: [4; 32],
+            close: Hash64::from_u64_word(5),
+            slot: 1,
+            reservation: Hash64::from_u64_word(6),
+        };
         let terms = FinalPacketTerms { claim: job.claim, marker: Hash64::from_u64_word(7), deadline_exclusive: 20 };
         let group = [carrier(FINAL_TAG), carrier(&job.encode()), carrier(&[TAG.as_slice(), &[1]].concat())];
         assert!(terms.check_group(&group).is_ok());
@@ -1165,8 +1405,13 @@ mod tests {
         }
         let parent = Hash64::from_u64_word(101);
         let packet = LocalMad2 {
-            parent, reviewed_parent: parent, deadline: terms.deadline_exclusive,
-            commitment: terms.marker, native_marker: false, resident_final: true, transactions: signed.clone(),
+            parent,
+            reviewed_parent: parent,
+            deadline: terms.deadline_exclusive,
+            commitment: terms.marker,
+            native_marker: false,
+            resident_final: true,
+            transactions: signed.clone(),
         };
         let selected = packet.combined_selection(&[signed[2].clone(), signed[0].clone()]).unwrap();
         assert_eq!(selected, signed);
@@ -1187,13 +1432,25 @@ mod tests {
         use kaspa_consensus_core::tx::TransactionOutpoint;
         let parent = Hash64::from_u64_word(111);
         let mut packet = LocalMad2 {
-            parent, reviewed_parent: parent, deadline: 20, commitment: parent, native_marker: false, resident_final: true,
+            parent,
+            reviewed_parent: parent,
+            deadline: 20,
+            commitment: parent,
+            native_marker: false,
+            resident_final: true,
             transactions: vec![carrier(b"request"), carrier(b"reference"), carrier(b"work")],
         };
-        let transfer = |source, index| Transaction::new(
-            TX_VERSION, vec![TransactionInput::new(TransactionOutpoint::new(source, index), vec![], 0, 0)],
-            vec![], 0, SUBNETWORK_ID_NATIVE, 0, vec![],
-        );
+        let transfer = |source, index| {
+            Transaction::new(
+                TX_VERSION,
+                vec![TransactionInput::new(TransactionOutpoint::new(source, index), vec![], 0, 0)],
+                vec![],
+                0,
+                SUBNETWORK_ID_NATIVE,
+                0,
+                vec![],
+            )
+        };
         let first = transfer(parent, 1);
         let large = transfer(parent, 2);
         let last = transfer(parent, 3);
@@ -1203,7 +1460,13 @@ mod tests {
         for axis in 0..3 {
             let mass = |tx: &Transaction| {
                 let mut row = [0; 3];
-                row[axis] = if tx.id() == coinbase.id() { 0 } else if tx.id() == large.id() { 5 } else { 2 };
+                row[axis] = if tx.id() == coinbase.id() {
+                    0
+                } else if tx.id() == large.id() {
+                    5
+                } else {
+                    2
+                };
                 row
             };
             assert!(!fits_mass(combined.iter().map(mass), 10));
@@ -1254,7 +1517,8 @@ mod tests {
             parent: Hash64::default(),
             deadline: 7,
             commitment: Hash64::default(),
-            native_marker:false, resident_final: false,
+            native_marker: false,
+            resident_final: false,
             transactions: vec![proposal.clone(), disclosure.clone()],
         };
         let spend = |parent: &Transaction, tag: u8| {
@@ -1292,7 +1556,8 @@ mod tests {
             parent: Hash64::default(),
             deadline: 7,
             commitment: Hash64::default(),
-            native_marker:false, resident_final: false,
+            native_marker: false,
+            resident_final: false,
             transactions: vec![proposal.clone(), disclosure.clone()],
         };
         let normal = Transaction::new(TX_VERSION, vec![], vec![], 0, SUBNETWORK_ID_NATIVE, 0, vec![5]);

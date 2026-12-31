@@ -1,9 +1,9 @@
 //! Candidate RFC-LLMarket-Dynamic-Coinbase §3. No production defaults.
 //! Canonical order and finality are determined by the selected-state fold.
 //! A regular award consumes its allowance only when funding is reserved.
-use super::{Allocation, Refusal, allocate_coinbase};
 #[cfg(test)]
 use super::auction::Clearing;
+use super::{Allocation, Refusal, allocate_coinbase};
 use crate::Hash64;
 use Refusal::{InvalidMarket, OutsideQuote, Overflow};
 use borsh::{BorshDeserialize, BorshSerialize};

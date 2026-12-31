@@ -524,7 +524,8 @@ mod tests {
         // Native route restoration must continue rejecting that incomplete
         // owner graph; round-trip the cursor row whose replay is tested here.
         let incomplete = borsh::from_slice::<PalwKernelRouteStateV1>(&borsh::to_vec(accepted_route).unwrap())
-            .err().expect("an orphan conditional cursor is not a restorable native route");
+            .err()
+            .expect("an orphan conditional cursor is not a restorable native route");
         assert_eq!(incomplete.kind(), io::ErrorKind::InvalidData);
         assert!(incomplete.to_string().contains("selected GC2 original or progress row missing"));
         let cursor_bytes = accepted_route.aux.get(&(TABLE, key(STATE, id))).unwrap();

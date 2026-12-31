@@ -131,9 +131,7 @@ impl VirtualStateProcessor {
         }
         let native = self.palw_historical_state_checked_v1(tip)?;
         let point = native.state().last_point().ok_or(ErrorKind::WouldBlock)?;
-        if point.block != tip
-            || point.daa_score < policy.activation_daa
-            || params.palw_tx_profile_at(point.daa_score) != Some(policy)
+        if point.block != tip || point.daa_score < policy.activation_daa || params.palw_tx_profile_at(point.daa_score) != Some(policy)
         {
             return Err(ErrorKind::WouldBlock.into());
         }

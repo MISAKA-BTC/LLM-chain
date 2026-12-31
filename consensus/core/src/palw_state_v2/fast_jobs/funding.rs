@@ -121,10 +121,13 @@ fn registration(native: &dyn ConsensusApi, state: &PalwChainStateV2, close: &Blo
 }
 
 pub(super) fn check_original_slot(
-    state: &PalwChainStateV2, terms: &crate::palw_fast_final600::CycleTermsV1, offer_id: Hash64, slot: u64,
+    state: &PalwChainStateV2,
+    terms: &crate::palw_fast_final600::CycleTermsV1,
+    offer_id: Hash64,
+    slot: u64,
 ) -> io::Result<()> {
-    let (funded, actual_slot) = state.fast_cycle_offer_and_slot_for_terms(terms)?
-        .ok_or_else(|| invalid("Original quote lost the reward funding index"))?;
+    let (funded, actual_slot) =
+        state.fast_cycle_offer_and_slot_for_terms(terms)?.ok_or_else(|| invalid("Original quote lost the reward funding index"))?;
     if funded.id() != offer_id || actual_slot != slot {
         return Err(invalid("Original quote changes the funded offer or its frozen slot"));
     }
@@ -276,8 +279,12 @@ pub struct OriginalPaymentV1 {
 impl OriginalPaymentV1 {
     /// Coordinates from a native paid receipt; source validity remains checked
     /// by fast_job_original_payment_matches before granting any authority.
-    pub fn offer(&self) -> Hash64 { self.opening.offer }
-    pub fn claim(&self) -> Hash64 { self.opening.claim }
+    pub fn offer(&self) -> Hash64 {
+        self.opening.offer
+    }
+    pub fn claim(&self) -> Hash64 {
+        self.opening.claim
+    }
 }
 
 fn read_pending(state: &PalwChainStateV2, offer: Hash64) -> io::Result<Option<OriginalOpening>> {

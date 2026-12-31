@@ -42,9 +42,8 @@ async fn j1_user_journey_text_prompt_to_certified_text_result_on_the_panel_one_k
         let mut network = palw_t12_shipped_params();
         let candidate = clock(&w.net);
         network.palw_common_admission_v1 = Some(ForkActivation::new(candidate.next_daa));
-        let quote = palw_kernel_classes_with_network_v1(
-            &w.net.chain.tip_state().1, &w.net.bundle.state, &candidate, Some(&network),
-        ).unwrap();
+        let quote =
+            palw_kernel_classes_with_network_v1(&w.net.chain.tip_state().1, &w.net.bundle.state, &candidate, Some(&network)).unwrap();
         assert_eq!(quote["coefficientSource"], "commonAdmissionCandidate");
         let current = quote["classes"].as_array().unwrap().iter().find(|c| c["classId"] == class_id).unwrap();
         assert_eq!(current["tier"], "1.0");

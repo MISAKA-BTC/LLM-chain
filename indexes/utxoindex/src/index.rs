@@ -33,7 +33,6 @@ const RESYNC_CHUNK_SIZE: usize = 2048; // Increased from 1k (used in go-kaspad),
 pub struct UtxoIndex {
     consensus_manager: Arc<ConsensusManager>,
     store: Store,
-
 }
 
 impl UtxoIndex {
@@ -59,8 +58,7 @@ impl UtxoIndex {
         db: Arc<DB>,
         bootstrap_session: Option<&dyn ConsensusApi>,
     ) -> UtxoIndexResult<Arc<RwLock<Self>>> {
-        let mut utxoindex =
-            Self { consensus_manager: consensus_manager.clone(), store: Store::new(db) };
+        let mut utxoindex = Self { consensus_manager: consensus_manager.clone(), store: Store::new(db) };
         let synced = match bootstrap_session {
             Some(session) => utxoindex.is_synced_with_session(session)?,
             None => utxoindex.is_synced()?,

@@ -1,6 +1,6 @@
 //! Reopen one selected GC2 Original under its immutable signed runtime.
 //! These values are local replay owners, never deserialized authority.
-use super::{certified_hex64_program, RegisteredDecoder};
+use super::{RegisteredDecoder, certified_hex64_program};
 use crate::{
     Hash64,
     block::Block,
@@ -22,15 +22,22 @@ pub(crate) struct SelectedGc2Input {
 
 impl SelectedGc2Input {
     pub(crate) fn open(
-        state: &PalwChainStateV2, reference: Moe2AwardReference, original_block: Hash64,
-        original: &Qf1OriginalCarrier<'_>, close: &Block, descriptor: Hash64,
+        state: &PalwChainStateV2,
+        reference: Moe2AwardReference,
+        original_block: Hash64,
+        original: &Qf1OriginalCarrier<'_>,
+        close: &Block,
+        descriptor: Hash64,
         registration: &ExecRegistration<'_>,
     ) -> Result<Self, NativeDecodeErrorV1<&'static str>> {
         use NativeDecodeErrorV1::{Decode, Resource};
         if registration.gc2_terms.is_none() {
             return Err(Decode("legacy Original cannot use GC2 replay"));
         }
-        let opening = original.gc2.as_ref().and_then(|annex| annex.job_tokens.as_ref())
+        let opening = original
+            .gc2
+            .as_ref()
+            .and_then(|annex| annex.job_tokens.as_ref())
             .ok_or(Decode("selected GC2 Original requires its original O2 prompt"))?;
         if opening.count() != registration.job_tokens {
             return Err(Decode("GC2 replay prompt count differs from the signed slot"));
@@ -51,34 +58,48 @@ impl SelectedGc2Input {
         if class.layout_digest() != record.layout_digest {
             return Err(Decode("GC2 replay layout differs from the original registered class"));
         }
-        let unavailable = || Resource(NativeCoverageV1::unsupported::<Self>(
-            "selected GC2 Court replay", "authenticated Original source/profile is unavailable"));
-        let profile = state.gc2_original_profile(reference.claim).map_err(|_| unavailable())?
-            .ok_or_else(unavailable)?;
+        let unavailable = || {
+            Resource(NativeCoverageV1::unsupported::<Self>(
+                "selected GC2 Court replay",
+                "authenticated Original source/profile is unavailable",
+            ))
+        };
+        let profile = state.gc2_original_profile(reference.claim).map_err(|_| unavailable())?.ok_or_else(unavailable)?;
         let runtime = Runtime::from_verified_registration(profile, registration, &class, base, frame)
             .map_err(|_| Decode("GC2 replay runtime differs from the original signed contract"))?;
         let job = opening.read_for_registration_native_v1(registration).map_err(|error| match error {
-            crate::palw_gc2::original::OriginalOpeningError::Capacity =>
-                Resource(NativeCoverageV1::unsupported::<Self>("selected GC2 Court replay", "O2 prompt allocation unavailable")),
+            crate::palw_gc2::original::OriginalOpeningError::Capacity => {
+                Resource(NativeCoverageV1::unsupported::<Self>("selected GC2 Court replay", "O2 prompt allocation unavailable"))
+            }
             crate::palw_gc2::original::OriginalOpeningError::Invalid(why) => Decode(why),
         })?;
-        let input = runtime.derive_selected_input(state, reference, original_block, original, &job)
-            .map_err(runtime_error)?;
+        let input = runtime.derive_selected_input(state, reference, original_block, original, &job).map_err(runtime_error)?;
         let decoder = runtime.decoder().clone();
-        if decoder.descriptor != descriptor || input.container_label() != reference.attempt
+        if decoder.descriptor != descriptor
+            || input.container_label() != reference.attempt
             || input.tokens().get(SEED_TOKENS as usize..) != Some(job.as_slice())
         {
             return Err(Decode("GC2 replay input or container label differs from the selected Original"));
         }
-        if let Some(owner) = &mut workspace { owner.materialized_v1(); }
+        if let Some(owner) = &mut workspace {
+            owner.materialized_v1();
+        }
         Ok(Self { decoder, input, _workspace: workspace })
     }
 
-    pub(crate) fn tokens(&self) -> &[u32] { self.input.tokens() }
-    pub(crate) fn canonical_attempt(&self) -> Hash64 { self.input.canonical_attempt() }
-    pub(crate) fn work_key(&self) -> Hash64 { self.input.work_key() }
+    pub(crate) fn tokens(&self) -> &[u32] {
+        self.input.tokens()
+    }
+    pub(crate) fn canonical_attempt(&self) -> Hash64 {
+        self.input.canonical_attempt()
+    }
+    pub(crate) fn work_key(&self) -> Hash64 {
+        self.input.work_key()
+    }
     pub(crate) fn commitment(&self, label: &[u8; 32]) -> Result<(u64, Hash64), &'static str> {
-        if self.input.container_label() != *label { return Err("GC2 replay container label differs from its full attempt"); }
+        if self.input.container_label() != *label {
+            return Err("GC2 replay container label differs from its full attempt");
+        }
         Ok(self.input.input_commitment(self.decoder.descriptor))
     }
     pub(crate) fn check_job(&self, job: &[u32]) -> Result<(), &'static str> {
@@ -104,14 +125,16 @@ impl SelectedGc2Input {
     }
 }
 
-
 /// Existing certified-Original readers return static reasons. These two
 /// failures concern authenticated local history, never candidate evidence.
 pub(crate) fn authentication_error(why: &'static str) -> NativeDecodeErrorV1<&'static str> {
     match why {
-        "inconsistent GC2 Original source" | "a first GC2 Original requires authenticated runtime input" =>
+        "inconsistent GC2 Original source" | "a first GC2 Original requires authenticated runtime input" => {
             NativeDecodeErrorV1::Resource(NativeCoverageV1::unsupported::<SelectedGc2Input>(
-                "selected GC2 Court replay", "authenticated Original source is unavailable")),
+                "selected GC2 Court replay",
+                "authenticated Original source is unavailable",
+            ))
+        }
         _ => NativeDecodeErrorV1::Decode(why),
     }
 }
@@ -119,9 +142,12 @@ pub(crate) fn authentication_error(why: &'static str) -> NativeDecodeErrorV1<&'s
 pub(crate) fn runtime_error(error: crate::palw_gc2::runtime::RuntimeError) -> NativeDecodeErrorV1<&'static str> {
     use crate::palw_gc2::runtime::RuntimeError;
     match error {
-        RuntimeError::Capacity | RuntimeError::History =>
+        RuntimeError::Capacity | RuntimeError::History => {
             NativeDecodeErrorV1::Resource(NativeCoverageV1::unsupported::<SelectedGc2Input>(
-                "selected GC2 Court replay", "original runtime capacity or authenticated history unavailable")),
+                "selected GC2 Court replay",
+                "original runtime capacity or authenticated history unavailable",
+            ))
+        }
         _ => NativeDecodeErrorV1::Decode("GC2 replay differs from its immutable full-width Original"),
     }
 }
@@ -138,9 +164,10 @@ mod tests {
         assert!(selected.commitment(&[0; 32]).is_err());
         let bytes: Vec<_> = [270u32, 271, 272].into_iter().flat_map(u32::to_le_bytes).collect();
         selected.check_job_bytes(&bytes).unwrap();
-        let mut changed = bytes.clone(); changed[8] ^= 1;
+        let mut changed = bytes.clone();
+        changed[8] ^= 1;
         assert!(selected.check_job_bytes(&changed).is_err());
-        assert!(selected.check_job_bytes(&bytes[..bytes.len()-1]).is_err());
+        assert!(selected.check_job_bytes(&bytes[..bytes.len() - 1]).is_err());
     }
 
     #[test]

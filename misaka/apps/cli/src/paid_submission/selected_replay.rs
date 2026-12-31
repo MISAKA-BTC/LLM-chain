@@ -1,6 +1,7 @@
 //! The selected G14 seat follows one common assignment using its local model and fee authority.
 use super::{
-    SignedStage, worker_sink, read_with_transport_retry, check_paid_profile, contains_signed_group, error, qf1_source_body, save, selected_carriage, submit_selected_claim,
+    SignedStage, check_paid_profile, contains_signed_group, error, qf1_source_body, read_with_transport_retry, save,
+    selected_carriage, submit_selected_claim, worker_sink,
 };
 use crate::{CliError, CliResult, node::Ctx, wallet};
 use kaspa_consensus_core::{
@@ -38,9 +39,12 @@ pub(super) async fn exec_close(
             state.tb1_short_freeze(round).map_err(error)?,
             point.daa_score,
             epoch.plan.rounds[RecoveryPurpose::Exec.ordinal() as usize].deadline_exclusive_daa,
-            |block| state.tb1_exec_close_receipt(block)
-                .filter(|receipt| receipt.preparation_for(block) == Some(ready.block))
-                .map(|receipt| Hash64::from_bytes(receipt.freeze_id)),
+            |block| {
+                state
+                    .tb1_exec_close_receipt(block)
+                    .filter(|receipt| receipt.preparation_for(block) == Some(ready.block))
+                    .map(|receipt| Hash64::from_bytes(receipt.freeze_id))
+            },
         );
     }
     if let Some(block) = cached.filter(|block| belongs(*block)) {
@@ -66,16 +70,21 @@ pub(super) async fn exec_close(
         }
         if blue <= target {
             if blue == target && state.tb1_exec_close_receipt(block).is_none() {
-                use kaspa_consensus_core::palw_tb1::exec_close_carrier::{carrier_transaction, ExecCloseCarrierError};
+                use kaspa_consensus_core::palw_tb1::exec_close_carrier::{ExecCloseCarrierError, carrier_transaction};
                 let body = qf1_source_body(node, state, block).await?;
                 if !matches!(carrier_transaction(&body.transactions), Err(ExecCloseCarrierError::Missing)) {
                     return Err(error("selected EXEC close carrier and receipt cannot be reconciled"));
                 }
             }
             if blue != target || state.tb1_exec_close_receipt(block).is_none() {
-                return Err(CliError::new(crate::exit::PAID_WINDOW_EXPIRED, format!("selected branch passed EXEC close blue {target} without this registration")));
+                return Err(CliError::new(
+                    crate::exit::PAID_WINDOW_EXPIRED,
+                    format!("selected branch passed EXEC close blue {target} without this registration"),
+                ));
             }
-            if !belongs(block) { return Err(error("selected EXEC close belongs to another preparation")); }
+            if !belongs(block) {
+                return Err(error("selected EXEC close belongs to another preparation"));
+            }
             return Ok(Some(block));
         }
         last_blue = Some(blue);
@@ -93,7 +102,10 @@ fn selected_short_close(
         Some([publication, close, freeze]) if publication != close && freeze_for_close(close) == Some(freeze) => Ok(Some(close)),
         Some(_) => Err(error("EXEC freeze differs from its selected close")),
         None if daa < deadline_exclusive => Ok(None),
-        None => Err(CliError::new(crate::exit::PAID_WINDOW_EXPIRED, format!("EXEC publication deadline {deadline_exclusive} passed without a selected short freeze"))),
+        None => Err(CliError::new(
+            crate::exit::PAID_WINDOW_EXPIRED,
+            format!("EXEC publication deadline {deadline_exclusive} passed without a selected short freeze"),
+        )),
     }
 }
 
@@ -107,7 +119,8 @@ pub(super) async fn reconnect_follower(ctx: &Ctx, previous: &wallet::NodeView) -
         };
         if candidate.params.genesis.hash != previous.params.genesis.hash
             || candidate.params.consensus_params_id() != previous.params.consensus_params_id()
-            || candidate.params.consensus_schedule_id() != previous.params.consensus_schedule_id() {
+            || candidate.params.consensus_schedule_id() != previous.params.consensus_schedule_id()
+        {
             return Err(error("reconnected claim worker profile differs from its original authorization"));
         }
         match candidate.client.get_server_info().await {
@@ -164,8 +177,13 @@ impl SignedRetry {
     }
 }
 
-pub(crate) async fn follow(ctx: &Ctx, selector: super::miner_series::follower::Selector,
-    auth: AssignmentClaimAuthorization, output: &Path, until: u64) -> CliResult {
+pub(crate) async fn follow(
+    ctx: &Ctx,
+    selector: super::miner_series::follower::Selector,
+    auth: AssignmentClaimAuthorization,
+    output: &Path,
+    until: u64,
+) -> CliResult {
     let slot = auth.slot;
     let mut saved: Option<SignedStage> = match File::open(output) {
         Ok(file) => Some(serde_json::from_reader(file).map_err(error)?),
@@ -235,10 +253,15 @@ pub(crate) async fn follow(ctx: &Ctx, selector: super::miner_series::follower::S
         cached_close = match exec_close(&node, &view.state, assignment, cached_close).await {
             Ok(close) => close,
             Err(e) if e.code == crate::exit::PAID_WINDOW_EXPIRED && saved.is_none() => {
-                if worker_sink(&node).await? != tip { continue; }
-                println!("{}", serde_json::json!({"outcome":"assignment_closed_without_exec","assignment":assignment,
+                if worker_sink(&node).await? != tip {
+                    continue;
+                }
+                println!(
+                    "{}",
+                    serde_json::json!({"outcome":"assignment_closed_without_exec","assignment":assignment,
                     "slot":slot,"sink":tip,"stateAt":view.parent,"headerDaa":head.daa_score,"headerBlue":head.blue_score,
-                    "reason":e.msg,"nextAction":"end_assignment_watch"}));
+                    "reason":e.msg,"nextAction":"end_assignment_watch"})
+                );
                 return Ok(());
             }
             Err(e) => {
@@ -258,37 +281,49 @@ pub(crate) async fn follow(ctx: &Ctx, selector: super::miner_series::follower::S
             // already contain a certificate that has not reached this view yet.
             let point = view.state.last_point().ok_or_else(|| error("missing committed intake point"))?;
             let receipt = view.state.tb1_exec_close_receipt(close).ok_or_else(|| error("missing selected EXEC close"))?;
-            let schedule = view.state.tb1_prepared_mining_pair(receipt.preparation, point.block).map_err(error)?
+            let schedule = view
+                .state
+                .tb1_prepared_mining_pair(receipt.preparation, point.block)
+                .map_err(error)?
                 .ok_or_else(|| error("missing Original intake schedule"))?;
             let certified = match view.state.read_certified_exec(view.parent, close) {
                 Ok(_) => true,
                 Err(kaspa_consensus_core::palw_state_v2::CertifiedExecReadError::MissingCertificate { .. }) => false,
                 Err(cause) => return Err(error(cause)),
             };
-            if super::exec_publication_expired(point.daa_score, schedule.exec().deadline_exclusive_daa, certified)
-            {
-                if worker_sink(&node).await? != tip { continue; }
+            if super::exec_publication_expired(point.daa_score, schedule.exec().deadline_exclusive_daa, certified) {
+                if worker_sink(&node).await? != tip {
+                    continue;
+                }
                 if saved.is_some() {
                     return Err(error("saved claim stage lost its selected EXEC certificate"));
                 }
-                println!("{}", serde_json::json!({"outcome":"assignment_closed_without_exec_certificate",
+                println!(
+                    "{}",
+                    serde_json::json!({"outcome":"assignment_closed_without_exec_certificate",
                     "assignment":assignment,"execClose":close,"slot":slot,"stateAt":point.block,"stateDaa":point.daa_score,
-                    "deadlineExclusive":schedule.exec().deadline_exclusive_daa,"sink":tip,"stateRoot":view.committed_root}));
+                    "deadlineExclusive":schedule.exec().deadline_exclusive_daa,"sink":tip,"stateRoot":view.committed_root})
+                );
                 return Ok(());
             }
-            let selected = view.state.tb1_common_prepared_epoch(receipt.preparation).map_err(error)?
-                .is_some_and(|e| e.has_selected_joint());
+            let selected =
+                view.state.tb1_common_prepared_epoch(receipt.preparation).map_err(error)?.is_some_and(|e| e.has_selected_joint());
             if ((selected && point.daa_score >= schedule.panel().release_from_daa)
                 || (!selected && point.blue_score >= schedule.panel().close_blue_score))
                 && view.state.qf1_panel_intake(close, point.block).is_some()
             {
-                if worker_sink(&node).await? != tip { continue; }
+                if worker_sink(&node).await? != tip {
+                    continue;
+                }
                 if saved.is_some() {
                     return Err(error("signed claim stage lost its selected Original after intake closed"));
                 }
-                println!("{}", serde_json::json!({"outcome":"intake_closed_without_selected_original",
+                println!(
+                    "{}",
+                    serde_json::json!({"outcome":"intake_closed_without_selected_original",
                     "assignment":assignment,"execClose":close,"slot":slot,"panelCloseBlue":schedule.panel().close_blue_score,
-                    "sink":tip,"stateRoot":view.committed_root}));
+                    "sink":tip,"stateRoot":view.committed_root})
+                );
                 return Ok(());
             }
             continue;
@@ -300,12 +335,17 @@ pub(crate) async fn follow(ctx: &Ctx, selector: super::miner_series::follower::S
             if (job.claim, job.close, job.slot) != (claim, close, slot) {
                 return Err(error("expired award differs from selected assignment"));
             }
-            let (expires_at, released) = super::selected_award::selected_release(&view, &job)?
-                .ok_or_else(|| error("missing unawarded release receipt"))?;
-            if worker_sink(&node).await? != tip { continue; }
-            println!("{}", serde_json::json!({"outcome":"unawarded_reservation_released","claim":claim,
+            let (expires_at, released) =
+                super::selected_award::selected_release(&view, &job)?.ok_or_else(|| error("missing unawarded release receipt"))?;
+            if worker_sink(&node).await? != tip {
+                continue;
+            }
+            println!(
+                "{}",
+                serde_json::json!({"outcome":"unawarded_reservation_released","claim":claim,
                 "execClose":close,"slot":slot,"reservation":job.reservation,"expiresAt":expires_at,"released":released,
-                "sink":tip,"stateAt":view.parent,"stateDaa":view.parent_daa,"stateRoot":view.committed_root}));
+                "sink":tip,"stateAt":view.parent,"stateDaa":view.parent_daa,"stateRoot":view.committed_root})
+            );
             return Ok(());
         }
         let outcome = view.state.qf1_court_outcome(claim);
@@ -318,13 +358,20 @@ pub(crate) async fn follow(ctx: &Ctx, selector: super::miner_series::follower::S
         // Otherwise a closed Court ends only this grant, including for builders
         // which would wait indefinitely for an impossible Final.
         if let Some(reason) = terminal
-            && (auth.actor.is_some() || (saved.is_none() && view.state.qf1_post_final_subject(claim).is_none()
-                && view.state.moe3_award_receipt(claim).is_none()))
+            && (auth.actor.is_some()
+                || (saved.is_none()
+                    && view.state.qf1_post_final_subject(claim).is_none()
+                    && view.state.moe3_award_receipt(claim).is_none()))
         {
             let receipt = view.state.qf1_first_refutation(claim);
-            if worker_sink(&node).await? != tip { continue; }
-            println!("{}", serde_json::json!({"outcome":reason,"claim":claim,"originalBlock":intake.original_block,
-                "decisionBlock":receipt.map(|r| r.decision),"sink":tip,"stateAt":view.parent,"stateRoot":view.committed_root}));
+            if worker_sink(&node).await? != tip {
+                continue;
+            }
+            println!(
+                "{}",
+                serde_json::json!({"outcome":reason,"claim":claim,"originalBlock":intake.original_block,
+                "decisionBlock":receipt.map(|r| r.decision),"sink":tip,"stateAt":view.parent,"stateRoot":view.committed_root})
+            );
             return Ok(());
         }
         let Some(draw) = view.state.qf1_bound_panel_draw(chain, claim, view.parent) else {
@@ -364,8 +411,24 @@ pub(crate) async fn follow(ctx: &Ctx, selector: super::miner_series::follower::S
             continue;
         }
         let Some(actor) = auth.actor else {
-            if follow_final(ctx, &node, &view, &head, &auth, claim, close, intake.original_block, &draw, output, &mut saved, &mut retry,
-                &mut final_timing, &mut final_attempted).await? {
+            if follow_final(
+                ctx,
+                &node,
+                &view,
+                &head,
+                &auth,
+                claim,
+                close,
+                intake.original_block,
+                &draw,
+                output,
+                &mut saved,
+                &mut retry,
+                &mut final_timing,
+                &mut final_attempted,
+            )
+            .await?
+            {
                 return Ok(());
             }
             continue;
@@ -407,7 +470,9 @@ pub(crate) async fn follow(ctx: &Ctx, selector: super::miner_series::follower::S
             let end = view.state.qf1_hard_end(claim).unwrap_or(draw.deadline);
             // The head's decision becomes visible only in a committed parent.
             if view.parent_daa >= end {
-                if worker_sink(&node).await? != tip { continue; }
+                if worker_sink(&node).await? != tip {
+                    continue;
+                }
                 return Err(error("G14 Court handoff reached its adjudication deadline without a selected refutation"));
             }
             continue;
@@ -424,8 +489,10 @@ pub(crate) async fn follow(ctx: &Ctx, selector: super::miner_series::follower::S
             }
             if saved.is_none() {
                 let mut clock = replay_started.take().map(|(_, clock)| clock);
-                let packet = match auth.prepare_timed(&node.client, &node.params, &view.state, &head, close,
-                    intake.original_block, clock.as_mut()).await {
+                let packet = match auth
+                    .prepare_timed(&node.client, &node.params, &view.state, &head, close, intake.original_block, clock.as_mut())
+                    .await
+                {
                     Ok(packet) => packet,
                     Err(e) if e.is::<misaka_cli::paid_hex64::CandidateTipChanged>() || e.is::<ApprovalClockWait>() => continue,
                     Err(e) if e.is::<misaka_cli::paid_hex64::ModelFetchPending>() => {
@@ -441,9 +508,13 @@ pub(crate) async fn follow(ctx: &Ctx, selector: super::miner_series::follower::S
                             return Err(error("G14 Court handoff differs from selected Original"));
                         }
                         court_handoff = Some(duty);
-                        let outcome = if filing.terminal_request { "terminal_material_requested_locally" } else { "court_filing_prepared" };
-                        println!("{}", serde_json::json!({"outcome":outcome,"claim":claim,
-                            "originalBlock":intake.original_block,"handoff":filing.path}));
+                        let outcome =
+                            if filing.terminal_request { "terminal_material_requested_locally" } else { "court_filing_prepared" };
+                        println!(
+                            "{}",
+                            serde_json::json!({"outcome":outcome,"claim":claim,
+                            "originalBlock":intake.original_block,"handoff":filing.path})
+                        );
                         continue;
                     }
                     Err(e) => return Err(error(e)),
@@ -473,7 +544,8 @@ pub(crate) async fn follow(ctx: &Ctx, selector: super::miner_series::follower::S
                 }
             } else {
                 if view.state.gc2_conditional_g14_id(claim).map_err(error)?.is_some()
-                    && !super::claim_service_ready(&node, &head, "g14", claim).await? {
+                    && !super::claim_service_ready(&node, &head, "g14", claim).await?
+                {
                     tokio::time::sleep(Duration::from_millis(500)).await;
                     last_tip = None;
                     continue;
@@ -489,7 +561,9 @@ pub(crate) async fn follow(ctx: &Ctx, selector: super::miner_series::follower::S
                     }
                     return Err(e);
                 }
-                if let Some((_, clock)) = replay_timing.as_mut() { clock.submitted(); }
+                if let Some((_, clock)) = replay_timing.as_mut() {
+                    clock.submitted();
+                }
                 continue;
             }
         }
@@ -519,7 +593,9 @@ pub(super) fn claim_review_error(e: Box<dyn std::error::Error>) -> CliError {
 }
 
 fn selected_marker(post: Option<Hash64>, attempt: Option<Hash64>) -> Result<Option<Hash64>, CliError> {
-    if let Some(expected) = post && attempt != Some(expected) {
+    if let Some(expected) = post
+        && attempt != Some(expected)
+    {
         return Err(error("selected Final subject differs from attempt ownership"));
     }
     Ok(attempt)
@@ -529,10 +605,15 @@ fn selected_marker(post: Option<Hash64>, attempt: Option<Hash64>) -> Result<Opti
 // this exact Original. This only defers local signing/submission for one
 // tip. Only the selected parent receipt below can complete the watch.
 fn final_in_tip(txs: &[Transaction]) -> Option<Moe2AwardReference> {
-    use kaspa_consensus_core::{subnets::SUBNETWORK_ID_PALW_LIFECYCLE, palw_tb1::qf1_work_carrier::{FINAL_TAG, work_disclosure}};
+    use kaspa_consensus_core::{
+        palw_tb1::qf1_work_carrier::{FINAL_TAG, work_disclosure},
+        subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+    };
     let mut requests = txs.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.as_slice() == FINAL_TAG);
     requests.next()?;
-    if requests.next().is_some() { return None; }
+    if requests.next().is_some() {
+        return None;
+    }
     work_disclosure(txs).ok()?;
     Moe2AwardReference::from_transactions(txs).ok()
 }
@@ -590,7 +671,9 @@ async fn follow_final(
         let owner = state.gc2_final_owner_at_slot(claim, original, close, auth.slot).map_err(error)?;
         if owner.is_some() {
             marker = selected_marker(marker, owner)?;
-        } else if marker.is_none() && approval.is_some() && !state.qf1_has_post_final_contract(claim)
+        } else if marker.is_none()
+            && approval.is_some()
+            && !state.qf1_has_post_final_contract(claim)
             && matches!(state.qf1_court_outcome(claim), Some(Qf1CourtOutcome::ReplayVerified))
         {
             // Older contracts do not create a post-Final subject row.
@@ -692,7 +775,10 @@ mod short_close_tests {
 
     #[test]
     fn competing_final_is_a_tip_local_wait_and_never_a_receipt() {
-        use kaspa_consensus_core::{subnets::SUBNETWORK_ID_PALW_LIFECYCLE, palw_tb1::qf1_work_carrier::{FINAL_TAG, TAG}};
+        use kaspa_consensus_core::{
+            palw_tb1::qf1_work_carrier::{FINAL_TAG, TAG},
+            subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+        };
         let h = Hash64::from_u64_word;
         let reference = Moe2AwardReference { claim: h(1), close: h(2), slot: 3, reservation: h(4), attempt: [5; 32] };
         let tx = |payload| Transaction::new(0, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, payload);

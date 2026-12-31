@@ -38,12 +38,7 @@ pub(crate) enum Owner {
     /// binds this owner and the original batch, permanently consumes its ID
     /// on this branch and proves the original retention bound. A tombstone
     /// query additionally requires all original input dispositions settled.
-    Closed {
-        owner: Id,
-        receipt: Id,
-        terminal_edge: u64,
-        evidence_end_exclusive: u64,
-    },
+    Closed { owner: Id, receipt: Id, terminal_edge: u64, evidence_end_exclusive: u64 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -122,12 +117,7 @@ impl Book {
                 Owner::Live if entry.is_none() => return Err(invalid()),
                 Owner::Live => continue,
                 Owner::Unknown => {}
-                Owner::Closed {
-                    owner,
-                    receipt,
-                    terminal_edge,
-                    evidence_end_exclusive,
-                } => {
+                Owner::Closed { owner, receipt, terminal_edge, evidence_end_exclusive } => {
                     if owner != id || receipt == [0; 64] || terminal_edge > at.base_edge {
                         return Err(invalid());
                     }
@@ -165,13 +155,7 @@ impl Book {
             }
         }
         check_view(at, ledger)?;
-        Ok(Rollover {
-            original: self,
-            at,
-            prior,
-            returned,
-            uncertain_stock_from,
-        })
+        Ok(Rollover { original: self, at, prior, returned, uncertain_stock_from })
     }
 }
 
@@ -189,9 +173,7 @@ impl Rollover<'_> {
         {
             return Err(invalid());
         }
-        if self
-            .uncertain_stock_from
-            .is_some_and(|edge| batch.slots.iter().any(|s| s.load[8] != 0 && s.end > edge))
+        if self.uncertain_stock_from.is_some_and(|edge| batch.slots.iter().any(|s| s.load[8] != 0 && s.end > edge))
             || ledger.owner(id, &batch.slots, &batch.coins)? != Owner::Fresh
         {
             return Err(pending());
@@ -287,12 +269,7 @@ mod tests {
     }
 
     fn closed(n: u64, edge: u64, end: u64) -> Owner {
-        Owner::Closed {
-            owner: key(n),
-            receipt: [9; 64],
-            terminal_edge: edge,
-            evidence_end_exclusive: end,
-        }
+        Owner::Closed { owner: key(n), receipt: [9; 64], terminal_edge: edge, evidence_end_exclusive: end }
     }
 
     struct View {
@@ -303,11 +280,7 @@ mod tests {
 
     impl View {
         fn new(n: u64) -> Self {
-            Self {
-                at: at(n),
-                owners: BTreeMap::from([(key(n), Owner::Fresh)]),
-                inputs: BTreeMap::from([(coin(n), Input::Spendable)]),
-            }
+            Self { at: at(n), owners: BTreeMap::from([(key(n), Owner::Fresh)]), inputs: BTreeMap::from([(coin(n), Input::Spendable)]) }
         }
     }
 
@@ -348,13 +321,7 @@ mod tests {
             ledger.owners.insert(key(n), Owner::Fresh);
             ledger.inputs.insert(coin(n), Input::Spendable);
             ledger.owners.insert(key(n - 1), closed(n - 1, n, n + 1));
-            ledger.inputs.insert(
-                coin(n - 1),
-                Input::Spent {
-                    owner: key(n - 1),
-                    receipt: [9; 64],
-                },
-            );
+            ledger.inputs.insert(coin(n - 1), Input::Spent { owner: key(n - 1), receipt: [9; 64] });
             let change = book.rollover(at(n), &ledger).unwrap();
             let projected = propose(change.prior(), n);
             change.verify(change.prior(), &projected, &ledger).unwrap();
@@ -400,21 +367,12 @@ mod tests {
         let mut book = initial();
         book.reserve(key(5), &[slot(2, 3, 8)], &[coin(5), coin(6)]).unwrap();
         let mut ledger = View::new(2);
-        let returned = Input::Returned {
-            owner: key(5),
-            receipt: [9; 64],
-        };
+        let returned = Input::Returned { owner: key(5), receipt: [9; 64] };
         ledger.inputs.insert(coin(5), returned);
         ledger.inputs.insert(coin(6), Input::Spendable);
         ledger.owners.insert(key(5), closed(5, 2, 3));
         assert_eq!(book.rollover(at(2), &ledger).unwrap().prior(), &book);
-        ledger.inputs.insert(
-            coin(6),
-            Input::Spent {
-                owner: key(5),
-                receipt: [9; 64],
-            },
-        );
+        ledger.inputs.insert(coin(6), Input::Spent { owner: key(5), receipt: [9; 64] });
         ledger.owners.insert(key(5), closed(5, 2, 4));
         assert_eq!(book.rollover(at(2), &ledger).unwrap().prior(), &book);
         ledger.owners.insert(key(5), closed(5, 2, 3));
@@ -432,21 +390,9 @@ mod tests {
         assert!(change.verify(change.prior(), &role, &ledger).is_err());
         ledger.inputs.insert(coin(6), Input::Unknown);
         assert!(change.verify(change.prior(), &role, &ledger).is_err());
-        ledger.inputs.insert(
-            coin(6),
-            Input::Spent {
-                owner: key(1),
-                receipt: [9; 64],
-            },
-        );
+        ledger.inputs.insert(coin(6), Input::Spent { owner: key(1), receipt: [9; 64] });
         assert!(book.rollover(at(2), &ledger).is_err());
-        ledger.inputs.insert(
-            coin(6),
-            Input::Spent {
-                owner: key(5),
-                receipt: [8; 64],
-            },
-        );
+        ledger.inputs.insert(coin(6), Input::Spent { owner: key(5), receipt: [8; 64] });
         assert!(book.rollover(at(2), &ledger).is_err());
         assert!(book.contains(key(5)));
     }
@@ -459,13 +405,7 @@ mod tests {
         book.reserve(key(6), &[slot(4, 5, 2)], &[coin(6)]).unwrap();
         let mut ledger = View::new(2);
         ledger.owners.insert(key(6), closed(6, 2, 3));
-        ledger.inputs.insert(
-            coin(6),
-            Input::Returned {
-                owner: key(6),
-                receipt: [9; 64],
-            },
-        );
+        ledger.inputs.insert(coin(6), Input::Returned { owner: key(6), receipt: [9; 64] });
         assert_eq!(book.rollover(at(2), &ledger).unwrap().prior(), &book);
         ledger.owners.insert(key(5), closed(6, 2, 3));
         assert!(book.rollover(at(2), &ledger).is_err());

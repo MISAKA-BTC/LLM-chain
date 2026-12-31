@@ -31,7 +31,9 @@ impl ScheduleOpening {
     }
 
     pub fn next(&self) -> Option<Self> {
-        if self.blue_stride == 0 { return None; }
+        if self.blue_stride == 0 {
+            return None;
+        }
         let mut next = self.clone();
         for round in &mut next.rounds {
             for cut in &mut round.vss_and_freeze_blue {
@@ -91,8 +93,10 @@ impl ScheduleOpening {
         seats: &[CommonRoleSeat; 4],
     ) -> io::Result<Option<RecoveryPlan>> {
         if let Some(decision) = state.tb1_generation_decision(assignment)? {
-            if decision.rules != terms.next_schedule || state.tb1_successor_schedule(assignment)?.is_some()
-                || borsh::to_vec(decision.opening()?)? != borsh::to_vec(self)? {
+            if decision.rules != terms.next_schedule
+                || state.tb1_successor_schedule(assignment)?.is_some()
+                || borsh::to_vec(decision.opening()?)? != borsh::to_vec(self)?
+            {
                 return Ok(None);
             }
             return Ok(generation::plan(self, terms, seats));
@@ -102,7 +106,10 @@ impl ScheduleOpening {
 
     /// The next generation has no opening until its own ROLE result is accepted.
     pub fn following_terms(
-        &self, state: &PalwChainStateV2, assignment: Hash64, terms: &CommonRoleTerms,
+        &self,
+        state: &PalwChainStateV2,
+        assignment: Hash64,
+        terms: &CommonRoleTerms,
     ) -> io::Result<Option<CommonRoleTerms>> {
         if let Some(decision) = state.tb1_generation_decision(assignment)? {
             // A historical decision can survive many rotations. A restart must
@@ -121,10 +128,14 @@ impl ScheduleOpening {
             let Some(receipt) = state.tb1_common_handover(round)? else { return Ok(None) };
             let Some(selected) = state.tb1_common_role_assignment(source)? else { return Ok(None) };
             let Some(next) = generation::next_terms(terms) else { return Ok(None) };
-            if receipt.assignment != assignment || receipt.source_round != source
-                || selected.round != source || selected.freeze != assignment
-                || selected.block != decision.source || receipt.seats != selected.seats
-                || receipt.plan.suite != terms.next_suite || receipt.plan.rounds[2].freeze_policy != next.policy_root()
+            if receipt.assignment != assignment
+                || receipt.source_round != source
+                || selected.round != source
+                || selected.freeze != assignment
+                || selected.block != decision.source
+                || receipt.seats != selected.seats
+                || receipt.plan.suite != terms.next_suite
+                || receipt.plan.rounds[2].freeze_policy != next.policy_root()
                 || borsh::to_vec(&receipt.opening)? != expected
             {
                 return Ok(None);
@@ -137,19 +148,23 @@ impl ScheduleOpening {
     /// Derive the next ROLE contract from the actual authenticated opening,
     /// including a KEY06 schedule selected by this assignment.
     pub fn successor_for_assignment(
-        &self, state: &PalwChainStateV2, assignment: Hash64, terms: &CommonRoleTerms,
+        &self,
+        state: &PalwChainStateV2,
+        assignment: Hash64,
+        terms: &CommonRoleTerms,
     ) -> io::Result<Option<(Self, CommonRoleTerms)>> {
         Ok(self.terms_for_assignment(state, assignment, terms)?.and_then(|selected| self.successor(&selected)))
     }
 
     fn terms_for_assignment(
-        &self, state: &PalwChainStateV2, assignment: Hash64, terms: &CommonRoleTerms,
+        &self,
+        state: &PalwChainStateV2,
+        assignment: Hash64,
+        terms: &CommonRoleTerms,
     ) -> io::Result<Option<CommonRoleTerms>> {
         let mut selected = terms.clone();
         if let Some(enrolled) = state.tb1_successor_schedule(assignment)? {
-            if borsh::to_vec(&enrolled)? != borsh::to_vec(self)?
-                || state.tb1_unanimous_event_intent(assignment)?.is_none()
-            {
+            if borsh::to_vec(&enrolled)? != borsh::to_vec(self)? || state.tb1_unanimous_event_intent(assignment)?.is_none() {
                 return Ok(None);
             }
             selected.next_schedule = self.commitment();
@@ -173,24 +188,23 @@ impl CourtSchedule {
     pub const BYTES: usize = 1 + (2 * 64 + 4 * 8 + 4) + (3 * (8 * 8 + 64) + 2 * 8);
 
     pub fn valid(&self) -> bool {
-        (1..=16).contains(&self.protected_successors)
-            && self.first_opening.successor(&self.first_terms).is_some()
+        (1..=16).contains(&self.protected_successors) && self.first_opening.successor(&self.first_terms).is_some()
     }
 
-    pub fn close_bound(&self, state: &PalwChainStateV2, blue: u64, daa: u64, step: u64)
-        -> io::Result<Option<u64>>
-    {
+    pub fn close_bound(&self, state: &PalwChainStateV2, blue: u64, daa: u64, step: u64) -> io::Result<Option<u64>> {
         let mut proposed = None;
         let opening = if let Some(round) = state.tb1_current_common_handover()? {
             if let Some(selected) = state.tb1_common_role_assignment(round)? {
                 proposed = state.tb1_successor_schedule(selected.freeze)?;
             }
-            let handover = state.tb1_common_handover(round)?
+            let handover = state
+                .tb1_common_handover(round)?
                 .filter(|receipt| receipt.round() == round)
                 .ok_or_else(|| io::Error::other("missing selected Court schedule handover"))?;
             handover.opening.next().ok_or_else(|| io::Error::other("TB1 schedule exhausted"))?
         } else {
-            let recovery = state.tb1_common_initial_recovery()?
+            let recovery = state
+                .tb1_common_initial_recovery()?
                 .ok_or_else(|| io::Error::other("missing selected first cohort for Court schedule"))?;
             if recovery.terms.plan.rounds[2].freeze_policy != self.first_terms.policy_root() {
                 return Err(io::Error::other("initial Court schedule differs from signed ROLE terms"));
@@ -204,16 +218,23 @@ impl CourtSchedule {
         Ok(original.max(proposed))
     }
 
-    fn bound_from(&self, mut opening: ScheduleOpening, blue: u64, daa: u64, step: u64)
-        -> io::Result<Option<u64>>
-    {
+    fn bound_from(&self, mut opening: ScheduleOpening, blue: u64, daa: u64, step: u64) -> io::Result<Option<u64>> {
         let mut last = None;
         for generation in 0..self.protected_successors {
-            last = last.max(opening.rounds[..2].iter().filter_map(|round| {
-                super::super::stage_capacity::mining_close_daa_bound(
-                    blue, daa, step, round.vss_and_freeze_blue[5], round.release_from_daa,
-                )
-            }).max());
+            last = last.max(
+                opening.rounds[..2]
+                    .iter()
+                    .filter_map(|round| {
+                        super::super::stage_capacity::mining_close_daa_bound(
+                            blue,
+                            daa,
+                            step,
+                            round.vss_and_freeze_blue[5],
+                            round.release_from_daa,
+                        )
+                    })
+                    .max(),
+            );
             if generation + 1 < self.protected_successors {
                 opening = opening.next().ok_or_else(|| io::Error::other("TB1 schedule exhausted"))?;
             }
@@ -290,8 +311,16 @@ impl Handover {
             }
         }
         let Some(epoch_number) = source.epoch_number().checked_add(1) else { return Ok(None) };
-        let receipt =
-            Self { epoch_number, block, parent, source_round, assignment: selected.freeze, plan, seats: selected.seats, opening: schedule };
+        let receipt = Self {
+            epoch_number,
+            block,
+            parent,
+            source_round,
+            assignment: selected.freeze,
+            plan,
+            seats: selected.seats,
+            opening: schedule,
+        };
         Ok(state.tb1_common_handover(receipt.round())?.is_none().then_some(receipt))
     }
 }
@@ -355,7 +384,9 @@ mod tests {
         let unchanged = borsh::to_vec(&terms).unwrap();
         let mut proposed = original.clone();
         for round in &mut proposed.rounds {
-            for cut in &mut round.vss_and_freeze_blue { *cut += 2; }
+            for cut in &mut round.vss_and_freeze_blue {
+                *cut += 2;
+            }
             round.release_from_daa += 1;
         }
         let validate = |opening: &ScheduleOpening| crate::palw_tb1::split_contract::proposed_role_terms(&original, opening, &terms);

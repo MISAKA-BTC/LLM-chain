@@ -115,31 +115,42 @@ impl ReservationBook {
         weights: &[(Hash64, u128)],
         verification: Option<&[(VerificationRole, Hash64, u128)]>,
     ) -> Result<(), ReservationError> {
-        let ceiling=state.last_point().ok_or(ReservationError::MissingSource)?.subsidy;
-        self.reserve_with_limit(state,coinbase,ceiling,weights,verification)
+        let ceiling = state.last_point().ok_or(ReservationError::MissingSource)?.subsidy;
+        self.reserve_with_limit(state, coinbase, ceiling, weights, verification)
     }
 
     /// New minimal Jobs already authenticated C from their original CCU and
     /// fee contract. The legacy block-schedule metadata is not that issuance
     /// ceiling. This remains an accounting projection, never a mint permit.
     pub(crate) fn reserve_minimal_review(
-        &mut self,state:&PalwChainStateV2,
-        quote:&crate::palw_state_v2::minimal_review_fee::MinimalReviewRewardQuoteV1,model:Hash64,
-    )->Result<(),ReservationError>{
-        let original=state.minimal_review_original_offer(quote.claim)
-            .map_err(|_|ReservationError::SourceMismatch)?.ok_or(ReservationError::SourceMismatch)?;
-        if original.id()!=quote.offer || original.offer.job.quote.model!=model
-            || state.minimal_review_reward_quote(quote.claim,quote.nominal_sompi)
-                .map_err(|_|ReservationError::SourceMismatch)?!=Some(*quote){
-            return Err(ReservationError::SourceMismatch)
+        &mut self,
+        state: &PalwChainStateV2,
+        quote: &crate::palw_state_v2::minimal_review_fee::MinimalReviewRewardQuoteV1,
+        model: Hash64,
+    ) -> Result<(), ReservationError> {
+        let original = state
+            .minimal_review_original_offer(quote.claim)
+            .map_err(|_| ReservationError::SourceMismatch)?
+            .ok_or(ReservationError::SourceMismatch)?;
+        if original.id() != quote.offer
+            || original.offer.job.quote.model != model
+            || state.minimal_review_reward_quote(quote.claim, quote.nominal_sompi).map_err(|_| ReservationError::SourceMismatch)?
+                != Some(*quote)
+        {
+            return Err(ReservationError::SourceMismatch);
         }
-        self.reserve_with_limit(state,u128::from(quote.nominal_sompi),quote.nominal_sompi,&[(model,1)],None)
+        self.reserve_with_limit(state, u128::from(quote.nominal_sompi), quote.nominal_sompi, &[(model, 1)], None)
     }
 
-    fn reserve_with_limit(&mut self,state:&PalwChainStateV2,coinbase:u128,ceiling:u64,
-        weights:&[(Hash64,u128)],verification:Option<&[(VerificationRole,Hash64,u128)]>)
-        ->Result<(),ReservationError>{
-        let point=state.last_point().ok_or(ReservationError::MissingSource)?;
+    fn reserve_with_limit(
+        &mut self,
+        state: &PalwChainStateV2,
+        coinbase: u128,
+        ceiling: u64,
+        weights: &[(Hash64, u128)],
+        verification: Option<&[(VerificationRole, Hash64, u128)]>,
+    ) -> Result<(), ReservationError> {
+        let point = state.last_point().ok_or(ReservationError::MissingSource)?;
         if self.rows.contains_key(&point.block) {
             return Err(ReservationError::SourceAlreadyAllocated);
         }
@@ -219,16 +230,34 @@ mod tests {
     #[test]
     fn a_structurally_valid_minimal_quote_cannot_replace_native_ccu_authority() {
         use crate::palw_state_v2::minimal_review_fee::MinimalReviewRewardQuoteV1;
-        let h=Hash64::from_u64_word;
-        let q=MinimalReviewRewardQuoteV1{version:2,offer:h(1),claim:h(2),payer:h(3),fee_finalization:h(4),
-            nominal_sompi:100,panel_budget_sompi:5,paid_service_sompi:2,reimbursement_sompi:2,
-            unissued_sompi:3,issued_sompi:97};
+        let h = Hash64::from_u64_word;
+        let q = MinimalReviewRewardQuoteV1 {
+            version: 2,
+            offer: h(1),
+            claim: h(2),
+            payer: h(3),
+            fee_finalization: h(4),
+            nominal_sompi: 100,
+            panel_budget_sompi: 5,
+            paid_service_sompi: 2,
+            reimbursement_sompi: 2,
+            unissued_sompi: 3,
+            issued_sompi: 97,
+        };
         q.validate().unwrap();
-        assert_eq!(ReservationBook::default().reserve_minimal_review(&PalwChainStateV2::genesis(),&q,h(5)),
-            Err(ReservationError::SourceMismatch));
-        let legacy=SourceTerms{source:h(1),state_root:h(2),coinbase:101,subsidy:100,
-            weights:vec![(h(3),1)],verification_plan:None};
-        assert_eq!(legacy.resolve(),Err(ReservationError::Accounting(Refusal::OutsideQuote)));
+        assert_eq!(
+            ReservationBook::default().reserve_minimal_review(&PalwChainStateV2::genesis(), &q, h(5)),
+            Err(ReservationError::SourceMismatch)
+        );
+        let legacy = SourceTerms {
+            source: h(1),
+            state_root: h(2),
+            coinbase: 101,
+            subsidy: 100,
+            weights: vec![(h(3), 1)],
+            verification_plan: None,
+        };
+        assert_eq!(legacy.resolve(), Err(ReservationError::Accounting(Refusal::OutsideQuote)));
     }
 
     #[test]
@@ -262,9 +291,11 @@ impl SourceReservation {
         use kaspa_math::Uint512;
         let outside = ReservationError::Accounting(Refusal::OutsideQuote);
         let limits = offer.limits;
-        if offer.plan != Moe2WorkerPlan::Moe3Atoms || self.coinbase() > u128::from(limits.max_reward)
+        if offer.plan != Moe2WorkerPlan::Moe3Atoms
+            || self.coinbase() > u128::from(limits.max_reward)
             || offer.price_limits.max_output_slippage_bps > 10_000
-            || anchor.virtual_cash != live.virtual_cash || anchor.issued != live.issued
+            || anchor.virtual_cash != live.virtual_cash
+            || anchor.issued != live.issued
         {
             return Err(outside);
         }
@@ -277,9 +308,10 @@ impl SourceReservation {
             expected_gross_atoms: None,
         };
         let budget = *self.allocation.models.get(&offer.model).ok_or(ReservationError::UnknownModel)?;
-        let reference = anchor.quote(budget, QuoteLimits {
-            min_miner_atoms: 0, max_gross_atoms: u128::MAX, max_lp_atoms: u128::MAX, ..bounds
-        }).map_err(ReservationError::Accounting)?.ok_or(ReservationError::Accounting(Refusal::LiquidityDust))?;
+        let reference = anchor
+            .quote(budget, QuoteLimits { min_miner_atoms: 0, max_gross_atoms: u128::MAX, max_lp_atoms: u128::MAX, ..bounds })
+            .map_err(ReservationError::Accounting)?
+            .ok_or(ReservationError::Accounting(Refusal::LiquidityDust))?;
         let trade = self.quote_market(offer.model, live, bounds)?.ok_or(ReservationError::Accounting(Refusal::LiquidityDust))?;
         let wide = Uint512::from_u128;
         let bps = wide(10_000);

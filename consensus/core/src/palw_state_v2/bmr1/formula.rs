@@ -50,7 +50,12 @@ fn read(state: &PalwChainStateV2, bond: PalwBondKeyV2, id: Hash64) -> Result<Opt
 /// The priced escrow has its own claim and reverse-lot records. Review can
 /// freeze a larger balance than either obligation still authorizes.
 pub(super) fn priced_court_escrow(
-    state: &PalwChainStateV2, bond: PalwBondKeyV2, claim: Hash64, model: Hash64, index: u64, maximum: u64,
+    state: &PalwChainStateV2,
+    bond: PalwBondKeyV2,
+    claim: Hash64,
+    model: Hash64,
+    index: u64,
+    maximum: u64,
 ) -> Result<bool, crate::palw_bmr1::Refusal> {
     use crate::palw_bmr1::Refusal;
     let Some(row) = read(state, bond, claim).map_err(|_| Refusal::WrongSource)? else { return Ok(false) };
@@ -59,7 +64,9 @@ pub(super) fn priced_court_escrow(
         return Err(Refusal::WrongSource);
     }
     let now = state.last_point().ok_or(Refusal::WrongSource)?.daa_score;
-    let deadline = route.aux.get(&(TABLE, key(b'i', &claim.as_bytes())))
+    let deadline = route
+        .aux
+        .get(&(TABLE, key(b'i', &claim.as_bytes())))
         .map(|raw| borsh::from_slice::<u64>(raw).map_err(|_| Refusal::WrongSource))
         .transpose()?;
     let budget = if deadline.is_some_and(|daa| daa <= now) { 0 } else { row.budget };
@@ -111,8 +118,12 @@ fn resize(
         return Ok(());
     }
     let backing = builder.state.bond(&bond).ok_or(INVALID)?;
-    let mut source =
-        builder.state.bmr1_source_checked_v1(bond)?.unwrap_or(Source { funding: bond, owner: backing.operator_id, sequence: 0, reserved: 0 });
+    let mut source = builder.state.bmr1_source_checked_v1(bond)?.unwrap_or(Source {
+        funding: bond,
+        owner: backing.operator_id,
+        sequence: 0,
+        reserved: 0,
+    });
     if source.funding != bond || source.owner != backing.operator_id {
         return Err(INVALID);
     }
@@ -225,20 +236,31 @@ pub(in crate::palw_state_v2) fn bind_budget(
 /// After the live escrow releases, its original budget can still own a
 /// priced principal. A review may also retain a detached, uncollectible tail.
 pub(super) fn court_budget_lot(
-    state: &PalwChainStateV2, bond: PalwBondKeyV2, id: Hash64,
+    state: &PalwChainStateV2,
+    bond: PalwBondKeyV2,
+    id: Hash64,
 ) -> Result<Option<(Lot, u64)>, PalwStateV2Error> {
     let Some(row) = read(state, bond, id)? else { return Ok(None) };
-    if row.live != 0 || row.budget == 0 || state.bmr1_retirement(row.model).is_some() { return Ok(None); }
+    if row.live != 0 || row.budget == 0 || state.bmr1_retirement(row.model).is_some() {
+        return Ok(None);
+    }
     let lot = state.bmr1_lot(bond, row.index).ok_or(INVALID)?;
-    if lot.model != row.model || !lot.held || lot.remaining < row.budget { return Err(INVALID); }
+    if lot.model != row.model || !lot.held || lot.remaining < row.budget {
+        return Err(INVALID);
+    }
     Ok(Some((lot, row.budget)))
 }
 
 pub(super) fn settle_court_budget_lot(
-    builder: &mut TransitionBuilder<'_>, id: Hash64, mut lot: Lot, debit: u64,
+    builder: &mut TransitionBuilder<'_>,
+    id: Hash64,
+    mut lot: Lot,
+    debit: u64,
 ) -> Result<Lot, PalwStateV2Error> {
     let mut row = read(&builder.state, lot.funding, id)?.ok_or(INVALID)?;
-    if row.index != lot.index || row.live != 0 || lot.model != row.model { return Err(INVALID); }
+    if row.index != lot.index || row.live != 0 || lot.model != row.model {
+        return Err(INVALID);
+    }
     row.budget = row.budget.checked_sub(debit).ok_or(INVALID)?;
     if lot.remaining == 0 {
         builder.write_kernel_row(TABLE, owner(lot.funding, lot.index), None)?;

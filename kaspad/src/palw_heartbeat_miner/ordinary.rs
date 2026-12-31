@@ -217,12 +217,7 @@ mod tests {
         let payment = tx(SUBNETWORK_ID_NATIVE, &[1]);
         let role = tx(SUBNETWORK_ID_PALW_LIFECYCLE, b"TB1CRF01");
         let panel = tx(SUBNETWORK_ID_PALW_LIFECYCLE, PANEL_CLOSE_TAG);
-        let arrivals = [
-            (tx(SUBNETWORK_ID_NATIVE, &[2]), 12),
-            (panel, 12),
-            (role.clone(), 13),
-            (role, 12),
-        ];
+        let arrivals = [(tx(SUBNETWORK_ID_NATIVE, &[2]), 12), (panel, 12), (role.clone(), 13), (role, 12)];
         let attempts = Cell::new(0);
         let refresh = super::super::template_refresh::on_admission(
             (0, 0),

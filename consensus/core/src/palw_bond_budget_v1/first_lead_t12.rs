@@ -46,7 +46,10 @@ impl BorshSerialize for Testnet12Fence {
     fn serialize<W: std::io::Write>(&self, writer: &mut W) -> std::io::Result<()> {
         // V3 has no trailing Option discriminant. The activation selects
         // the version and V4 appends the complete fixed-size history pin.
-        BorshSerialize::serialize(&(self.prior_params, self.prior_schedule, self.genesis, self.activation_daa, self.openings), writer)?;
+        BorshSerialize::serialize(
+            &(self.prior_params, self.prior_schedule, self.genesis, self.activation_daa, self.openings),
+            writer,
+        )?;
         if let Some(history) = self.exec_history {
             BorshSerialize::serialize(&history, writer)?;
         }
@@ -61,11 +64,17 @@ impl Testnet12Fence {
     #[cfg(feature = "private-integration-config")]
     pub(crate) fn isolated(prior: &Params) -> Option<Self> {
         let tb = prior.palw_tb1_generation?;
-        if !prior.is_paid_devnet() || prior.genesis.hash == crate::config::genesis::PALW_T12_GENESIS.hash
-            || prior.genesis.daa_score != 0 || prior.palw_mad2_first.is_some()
-            || prior.palw_first_lead_t12.is_some() || prior.first_lead_genesis_policy().is_some()
-            || tb.activation_daa != PRIVATE_EXEC - 1 || tb.genesis != prior.genesis.hash
-            || tb.follow_plan.is_none() || tb.edge_commitments.is_none() || tb.restart.is_none()
+        if !prior.is_paid_devnet()
+            || prior.genesis.hash == crate::config::genesis::PALW_T12_GENESIS.hash
+            || prior.genesis.daa_score != 0
+            || prior.palw_mad2_first.is_some()
+            || prior.palw_first_lead_t12.is_some()
+            || prior.first_lead_genesis_policy().is_some()
+            || tb.activation_daa != PRIVATE_EXEC - 1
+            || tb.genesis != prior.genesis.hash
+            || tb.follow_plan.is_none()
+            || tb.edge_commitments.is_none()
+            || tb.restart.is_none()
         {
             return None;
         }
@@ -86,8 +95,10 @@ impl Testnet12Fence {
     }
 
     fn private_exec(&self) -> bool {
-        cfg!(feature = "private-integration-config") && self.activation_daa == PRIVATE_EXEC
-            && self.genesis != crate::config::genesis::PALW_T12_GENESIS.hash && self.exec_history.is_some()
+        cfg!(feature = "private-integration-config")
+            && self.activation_daa == PRIVATE_EXEC
+            && self.genesis != crate::config::genesis::PALW_T12_GENESIS.hash
+            && self.exec_history.is_some()
     }
 
     fn origin(&self) -> u64 {
@@ -128,7 +139,11 @@ impl Testnet12Fence {
             // post-Final policy. Do not commit the legacy escrow as its price.
             return keyed64(
                 b"MISAKA/Testnet12/first-lead/v4/mad2-plans/v3",
-                &[&enc(self), &enc(&(ORIGIN, SPAN, FROM, EXEC_V4_LEADS, EXEC_V4_EPOCHS, EXEC_V4_MAX_PRICES)), b"post-final/max_reward_sompi"],
+                &[
+                    &enc(self),
+                    &enc(&(ORIGIN, SPAN, FROM, EXEC_V4_LEADS, EXEC_V4_EPOCHS, EXEC_V4_MAX_PRICES)),
+                    b"post-final/max_reward_sompi",
+                ],
             );
         }
         keyed64(b"MISAKA/Testnet12/first-lead/v3", &[&enc(self), &enc(&(ORIGIN, SPAN, FROM, PRICE, 1u64, SPAN))])
@@ -179,9 +194,13 @@ impl Testnet12Fence {
         let Some(card) = policy(current, mirror) else { return false };
         let profile = if self.private_exec() {
             #[cfg(feature = "private-integration-config")]
-            { Self::isolated(prior).as_ref() == Some(self) }
+            {
+                Self::isolated(prior).as_ref() == Some(self)
+            }
             #[cfg(not(feature = "private-integration-config"))]
-            { false }
+            {
+                false
+            }
         } else {
             prior.palw_mad2_first.is_some_and(|f| f.activation_daa < self.activation_daa) && self.canonical()
         };
@@ -209,7 +228,8 @@ pub(crate) fn policy(params: &Params, mirror: &PalwBondBudgetMirrorV1) -> Option
     let fence = params.palw_first_lead_t12?;
     let origin = fence.origin();
     let network = if fence.private_exec() { params.is_paid_devnet() } else { params.is_palw_testnet12_genesis() };
-    if !network || mirror.from_daa != origin
+    if !network
+        || mirror.from_daa != origin
         || mirror.allocation.as_ref() != Some(&(origin, palw_model_bond_allocation_estimate_v1()))
         || mirror.policy.digest() != crate::palw_values_p4_v1::palw_bond_budget_policy_provisional_v1().digest()
     {
@@ -354,7 +374,10 @@ mod tests {
         let legacy = |f: Testnet12Fence| enc(&(f.prior_params, f.prior_schedule, f.genesis, f.activation_daa, f.openings));
         assert!(!old.exec_v4() && old.valid_activation() && old.valid_history(100));
         assert_eq!(enc(&old), legacy(old));
-        assert_eq!(old.id(), keyed64(b"MISAKA/Testnet12/first-lead/v3", &[&legacy(old), &enc(&(ORIGIN, SPAN, FROM, PRICE, 1u64, SPAN))]));
+        assert_eq!(
+            old.id(),
+            keyed64(b"MISAKA/Testnet12/first-lead/v3", &[&legacy(old), &enc(&(ORIGIN, SPAN, FROM, PRICE, 1u64, SPAN))])
+        );
         let json = serde_json::to_value(old).unwrap();
         assert!(json.get("exec_history").is_none());
         assert_eq!(serde_json::from_value::<Testnet12Fence>(json).unwrap(), old);
@@ -362,10 +385,16 @@ mod tests {
         let pin = f.exec_history.unwrap();
         // Neither earlier draft preserved the order of ordinary partial
         // reservations against transferred proposal funds across a roll.
-        let candidate = |domain: &[u8]| keyed64(
-            domain,
-            &[&enc(&f), &enc(&(ORIGIN, SPAN, FROM, EXEC_V4_LEADS, EXEC_V4_EPOCHS, EXEC_V4_MAX_PRICES)), b"post-final/max_reward_sompi"],
-        );
+        let candidate = |domain: &[u8]| {
+            keyed64(
+                domain,
+                &[
+                    &enc(&f),
+                    &enc(&(ORIGIN, SPAN, FROM, EXEC_V4_LEADS, EXEC_V4_EPOCHS, EXEC_V4_MAX_PRICES)),
+                    b"post-final/max_reward_sompi",
+                ],
+            )
+        };
         assert_eq!(f.id(), candidate(b"MISAKA/Testnet12/first-lead/v4/mad2-plans/v3"));
         assert_ne!(f.id(), candidate(b"MISAKA/Testnet12/first-lead/v4/mad2-plans/v2"));
         assert_ne!(f.id(), candidate(b"MISAKA/Testnet12/first-lead/v4/mad2-plans/v1"));
@@ -444,8 +473,15 @@ mod tests {
         mirror.from_daa = PRIVATE_ORIGIN;
         mirror.allocation.as_mut().unwrap().0 = PRIVATE_ORIGIN;
         let mut book = PalwBondBudgetStateV1::new(PRIVATE_ORIGIN, &mirror.policy);
-        book.roll_epoch_v3(mirror.allocation_at(PRIVATE_ORIGIN).unwrap(), 0, PRIVATE_ORIGIN,
-            |_| (0, false), &BTreeMap::new(), |_, amount| amount, &mut vec![]);
+        book.roll_epoch_v3(
+            mirror.allocation_at(PRIVATE_ORIGIN).unwrap(),
+            0,
+            PRIVATE_ORIGIN,
+            |_| (0, false),
+            &BTreeMap::new(),
+            |_, amount| amount,
+            &mut vec![],
+        );
         assert!(f.exec_checkpoint_matches(141, Some(&book)));
         assert!(!f.exec_checkpoint_matches(142, Some(&book)));
         book.accrue(1, &mut vec![]);

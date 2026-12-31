@@ -14,16 +14,29 @@ pub struct FoundBatch {
 }
 
 impl FoundBatch {
-    pub fn batch<'a>(self, freeze: &'a ScheduleFreeze, freeze_block: Hash64, suite: Hash64, timing: ScheduleTimingPlan) -> ScheduleBatch<'a> {
-        ScheduleBatch { freeze, freeze_block, stability: self.stability, suite, timing,
-            carrier: self.carrier, batch_tx: self.transaction, accepting: self.accepted_in }
+    pub fn batch<'a>(
+        self,
+        freeze: &'a ScheduleFreeze,
+        freeze_block: Hash64,
+        suite: Hash64,
+        timing: ScheduleTimingPlan,
+    ) -> ScheduleBatch<'a> {
+        ScheduleBatch {
+            freeze,
+            freeze_block,
+            stability: self.stability,
+            suite,
+            timing,
+            carrier: self.carrier,
+            batch_tx: self.transaction,
+            accepting: self.accepted_in,
+        }
     }
 }
 
 /// Collect the selected path (exclusive freeze, inclusive tip) within the
 /// signed scan budget. Check its direction before reading transaction bodies.
-fn selected_path(native: &dyn ConsensusApi, block: Hash64, mut cursor: Hash64, max_blocks: usize)
-    -> io::Result<Vec<(Hash64, u64)>> {
+fn selected_path(native: &dyn ConsensusApi, block: Hash64, mut cursor: Hash64, max_blocks: usize) -> io::Result<Vec<(Hash64, u64)>> {
     let mut path = Vec::new();
     let mut previous_score = None;
     while cursor != block {
@@ -47,8 +60,14 @@ impl ScheduleRound {
     /// releasing a share. The release gate also checks the present tip's time
     /// and that the reservation remains open.
     pub fn find_stability(
-        &self, native: &dyn ConsensusApi, tip: Hash64, prepared: &SchedulePreparation<'_>,
-        timing: ScheduleTimingPlan, max_blocks: usize, mut remaining_entries: usize, mut candidate_checks: usize,
+        &self,
+        native: &dyn ConsensusApi,
+        tip: Hash64,
+        prepared: &SchedulePreparation<'_>,
+        timing: ScheduleTimingPlan,
+        max_blocks: usize,
+        mut remaining_entries: usize,
+        mut candidate_checks: usize,
     ) -> io::Result<Option<ScheduleStability>> {
         let freeze = &prepared.freeze;
         if timing.commitment()? != self.timing_plan || freeze.tb1_round_ref(self.suite, self.timing_plan) != self.round_ref() {
@@ -56,24 +75,36 @@ impl ScheduleRound {
         }
         let freeze_id = freeze.tb1_freeze_id(self.round_ref(), &prepared.qualification().root(), prepared.freeze_block);
         for (accepted_in, blue) in selected_path(native, prepared.freeze_block, tip, max_blocks)? {
-            if blue >= timing.release_from { break; }
+            if blue >= timing.release_from {
+                break;
+            }
             let mut found = None;
             visit_schedule_carriers_at(native, accepted_in, &mut remaining_entries, |carrier, tx| {
                 if found.is_none() {
-                    found = self.stability_from_record(native, prepared, freeze_id, accepted_in, carrier, tx, &mut candidate_checks)?;
+                    found =
+                        self.stability_from_record(native, prepared, freeze_id, accepted_in, carrier, tx, &mut candidate_checks)?;
                 }
                 Ok(())
             })?;
-            if found.is_some() { return Ok(found); }
+            if found.is_some() {
+                return Ok(found);
+            }
         }
         Ok(None)
     }
 
     fn stability_from_record(
-        &self, native: &dyn ConsensusApi, prepared: &SchedulePreparation<'_>, freeze_id: Hash64,
-        accepted_in: Hash64, carrier: Hash64, tx: SchedulePayload<'_>, candidate_checks: &mut usize,
+        &self,
+        native: &dyn ConsensusApi,
+        prepared: &SchedulePreparation<'_>,
+        freeze_id: Hash64,
+        accepted_in: Hash64,
+        carrier: Hash64,
+        tx: SchedulePayload<'_>,
+        candidate_checks: &mut usize,
     ) -> io::Result<Option<ScheduleStability>> {
-        if !tx.payload.strip_prefix(SCHEDULE_FREEZE_TAG.as_slice()).is_some_and(|suffix| suffix.starts_with(freeze_id.as_byte_slice())) {
+        if !tx.payload.strip_prefix(SCHEDULE_FREEZE_TAG.as_slice()).is_some_and(|suffix| suffix.starts_with(freeze_id.as_byte_slice()))
+        {
             return Ok(None);
         }
         debit(candidate_checks)?;
@@ -91,9 +122,17 @@ impl ScheduleRound {
     /// A caller reading an existing certificate must still obtain its seed
     /// with published_seed(), which authenticates the actual coinbase marker.
     pub fn find_certificate_batch(
-        &self, native: &dyn ConsensusApi, parent: Hash64, certificate_blue: u64, marker: Option<&[u8; 64]>,
-        prepared: &SchedulePreparation<'_>, timing: ScheduleTimingPlan, limits: PublicationLimits,
-        max_blocks: usize, mut remaining_entries: usize, mut candidate_checks: usize,
+        &self,
+        native: &dyn ConsensusApi,
+        parent: Hash64,
+        certificate_blue: u64,
+        marker: Option<&[u8; 64]>,
+        prepared: &SchedulePreparation<'_>,
+        timing: ScheduleTimingPlan,
+        limits: PublicationLimits,
+        max_blocks: usize,
+        mut remaining_entries: usize,
+        mut candidate_checks: usize,
     ) -> io::Result<Option<FoundBatch>> {
         let freeze = &prepared.freeze;
         let block = prepared.freeze_block;
@@ -101,7 +140,9 @@ impl ScheduleRound {
         if timing.commitment()? != self.timing_plan || freeze.tb1_round_ref(self.suite, self.timing_plan) != self.round_ref() {
             return Err(invalid("SCHEDULE history differs from the prepared round"));
         }
-        if !(timing.release_from..timing.deadline_exclusive).contains(&certificate_blue) { return Ok(None); }
+        if !(timing.release_from..timing.deadline_exclusive).contains(&certificate_blue) {
+            return Ok(None);
+        }
         let freeze_id = freeze.tb1_freeze_id(self.round_ref(), &prepared.qualification().root(), block);
         let path = selected_path(native, block, parent, max_blocks)?;
         if path.last().is_some_and(|(_, position)| *position >= certificate_blue) {
@@ -111,17 +152,23 @@ impl ScheduleRound {
         let mut result = None;
         for (accepted_in, blue) in path {
             visit_schedule_carriers_at(native, accepted_in, &mut remaining_entries, |carrier, tx| {
-                if result.is_some() { return Ok(()); }
+                if result.is_some() {
+                    return Ok(());
+                }
                 if blue < timing.release_from && stability.is_none() {
-                    stability = self.stability_from_record(native, prepared, freeze_id, accepted_in, carrier, tx, &mut candidate_checks)?;
-                } else if blue >= timing.release_from && tx.payload.starts_with(b"TB1REL01")
+                    stability =
+                        self.stability_from_record(native, prepared, freeze_id, accepted_in, carrier, tx, &mut candidate_checks)?;
+                } else if blue >= timing.release_from
+                    && tx.payload.starts_with(b"TB1REL01")
                     && let Some(stability) = stability
                 {
                     debit(&mut candidate_checks)?;
                     let found = FoundBatch { stability, carrier, transaction: tx.id(), accepted_in };
                     let batch = found.batch(freeze, block, self.suite, timing);
                     match batch.template_marker(native, parent, certificate_blue, prepared, limits) {
-                        Ok(verified) if marker.is_none() || verified.for_candidate(parent, certificate_blue) == marker => result = Some(found),
+                        Ok(verified) if marker.is_none() || verified.for_candidate(parent, certificate_blue) == marker => {
+                            result = Some(found)
+                        }
                         Ok(_) => (),
                         Err(err) if err.kind() == ErrorKind::InvalidData => (),
                         Err(err) => return Err(err),
@@ -129,14 +176,17 @@ impl ScheduleRound {
                 }
                 Ok(())
             })?;
-            if result.is_some() { break; }
+            if result.is_some() {
+                break;
+            }
         }
         Ok(result)
     }
 }
 
 fn debit(remaining: &mut usize) -> io::Result<()> {
-    *remaining = remaining.checked_sub(1)
+    *remaining = remaining
+        .checked_sub(1)
         .ok_or_else(|| Error::new(ErrorKind::InvalidData, "SCHEDULE certificate reconstruction exceeds verification budget"))?;
     Ok(())
 }

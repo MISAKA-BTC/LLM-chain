@@ -1,7 +1,7 @@
 //! Recover exactly the two batches installed by begin(). No authority to
 //! release funds. The reconstructed prior is private to an independent replay.
-use super::{Book, Id};
 use super::super::{Funding, Lane, Paid, Service};
+use super::{Book, Id};
 use std::io;
 
 const WORDS: usize = 6 + 4 + 6 + 4 + 5 * 9;
@@ -18,7 +18,11 @@ impl Service {
         let lane = self.lane;
         let mut bytes = [0; ONE];
         let fields = [lane.start_edges, self.first_freeze, lane.freeze_from_daa, lane.release_daa, lane.end_daa, lane.max_edges]
-            .into_iter().chain(lane.phase_edges).chain(lane.min_blue).chain(self.rates).chain(self.demand.into_iter().flatten());
+            .into_iter()
+            .chain(lane.phase_edges)
+            .chain(lane.min_blue)
+            .chain(self.rates)
+            .chain(self.demand.into_iter().flatten());
         for (chunk, n) in bytes.chunks_exact_mut(8).zip(fields) {
             chunk.copy_from_slice(&n.to_le_bytes());
         }
@@ -74,7 +78,9 @@ impl Terms {
             0 => None,
             1 => {
                 let (id, rest) = data.split_first_chunk::<64>().ok_or_else(invalid)?;
-                if *id == [0; 64] { return Err(invalid()); }
+                if *id == [0; 64] {
+                    return Err(invalid());
+                }
                 *data = rest;
                 Some((*id, Service::read(data)?, Service::read(data)?))
             }
@@ -146,13 +152,18 @@ impl Book {
         let mut prior = self.clone();
         let mut take = |owner: Id, fixed: usize| -> io::Result<Funding<'_>> {
             let batch = self.owners.get(&owner).and_then(Option::as_ref).ok_or_else(invalid)?;
-            if owner == [0; 64] || batch.slots.len() <= fixed || batch.coins.is_empty()
-                || prior.owners.remove(&owner).flatten().is_none() {
+            if owner == [0; 64]
+                || batch.slots.len() <= fixed
+                || batch.coins.is_empty()
+                || prior.owners.remove(&owner).flatten().is_none()
+            {
                 return Err(invalid());
             }
             prior.slots = prior.slots.checked_sub(batch.slots.len()).ok_or_else(invalid)?;
             for coin in &batch.coins {
-                if !prior.coins.remove(coin) { return Err(invalid()); }
+                if !prior.coins.remove(coin) {
+                    return Err(invalid());
+                }
             }
             Ok(Funding { owner, coins: &batch.coins, duties: &batch.slots[fixed..] })
         };

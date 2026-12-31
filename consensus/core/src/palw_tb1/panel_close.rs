@@ -49,7 +49,7 @@ impl PanelConsumerCommitment {
         Ok(())
     }
 
-    fn bind_common_pool(&mut self, reserved: Hash64, eligible: &[(Hash64,u64)]) -> io::Result<()> {
+    fn bind_common_pool(&mut self, reserved: Hash64, eligible: &[(Hash64, u64)]) -> io::Result<()> {
         self.hash.update(b"MISAKA/PALW/GC2/common-g14-pool/v2");
         self.hash.update(reserved.as_byte_slice());
         self.hash.update(u32::try_from(eligible.len()).map_err(|_| invalid("P2 G14 population overflow"))?.to_be_bytes());
@@ -160,8 +160,15 @@ pub(super) fn indexed_panel_close(
     if let Some(epoch) = state.tb1_common_prepared_epoch(accepted.preparation)?.filter(|e| e.has_selected_joint()) {
         let (native, params) = clock.ok_or_else(|| invalid("selected PANEL requires pinned history"))?;
         super::common_role::handover::generation::edge_contract::anchor::paid_close::check(
-            params, state, native, &epoch, accepted.preparation, parent, candidate.header.blue_score,
-            candidate.header.daa_score, Some(exec_close),
+            params,
+            state,
+            native,
+            &epoch,
+            accepted.preparation,
+            parent,
+            candidate.header.blue_score,
+            candidate.header.daa_score,
+            Some(exec_close),
         )?;
     } else if candidate.header.blue_score != round.close_blue_score {
         return Err(invalid("PANEL close missed its fixed score"));

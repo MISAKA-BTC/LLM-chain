@@ -1,35 +1,29 @@
 //! RFC-0061 private profile for signed qualification, release and seed reconstruction.
 //! The native owner supplies the authenticated roster, VSS outcomes, original
 //! timing plan, branch positions and resource limits for the frozen purpose.
-pub mod split_windows;
-pub mod split_contract;
-pub mod stage_capacity;
-#[cfg(test)]
-mod network_parity;
 pub mod bootstrap;
-pub mod common_role;
 pub mod candidate_carriage;
 pub mod common_keys;
 pub mod common_rebootstrap;
-#[cfg(test)]
-pub mod g1_policy_review;
-pub mod winner_capacity;
-pub mod winner_clock;
-pub mod material_supplier;
-pub mod fast_court_consent;
-pub mod split_filing;
+pub mod common_role;
 pub mod exec_close_carrier;
 pub mod exec_registration;
+pub mod fast_court_consent;
 pub mod freeze;
+#[cfg(test)]
+pub mod g1_policy_review;
 pub mod mad2_admission;
 pub mod mad2_authority;
 pub mod mad2_first;
 pub mod mad2_profile;
-pub mod paid_profile;
-pub mod mad2_rotation;
 pub mod mad2_proposal;
 pub mod mad2_quorum;
+pub mod mad2_rotation;
+pub mod material_supplier;
 pub mod moe2_exec_close;
+#[cfg(test)]
+mod network_parity;
+pub mod paid_profile;
 pub mod panel_close;
 pub mod panel_material;
 pub mod panel_mismatch;
@@ -46,17 +40,24 @@ pub mod rebootstrap;
 pub mod reconstruction;
 pub mod release_batch_carrier;
 pub mod releases;
-pub mod signatures;
 pub mod short_freeze;
+pub mod signatures;
+pub mod split_contract;
+pub mod split_filing;
+pub mod split_windows;
+pub mod stage_capacity;
 pub mod vss_holder;
 pub mod vss_public;
+pub mod winner_capacity;
+pub mod winner_clock;
 
 use kaspa_math::{Uint576, Uint3072};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Check a retained private-profile body before interpreting its auxiliary payment or work carriers.
 pub fn verify_accepted_body(
-    block: &crate::block::Block, expected: crate::Hash64,
+    block: &crate::block::Block,
+    expected: crate::Hash64,
 ) -> Result<(), crate::palw_native_resource_v1::NativeDecodeErrorV1<()>> {
     use crate::Hash64;
     use crate::palw_native_resource_v1::{

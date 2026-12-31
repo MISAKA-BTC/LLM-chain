@@ -4,16 +4,24 @@ use crate::palw_native_resource_v1::NativeDecodeErrorV1;
 #[derive(Debug)]
 pub(super) struct HistoryFailure(NativeDecodeErrorV1<String>);
 impl From<String> for HistoryFailure {
-    fn from(why: String) -> Self { Self(NativeDecodeErrorV1::Decode(why)) }
+    fn from(why: String) -> Self {
+        Self(NativeDecodeErrorV1::Decode(why))
+    }
 }
 impl From<&str> for HistoryFailure {
-    fn from(why: &str) -> Self { Self::from(why.to_owned()) }
+    fn from(why: &str) -> Self {
+        Self::from(why.to_owned())
+    }
 }
 impl From<NativeDecodeErrorV1<String>> for HistoryFailure {
-    fn from(why: NativeDecodeErrorV1<String>) -> Self { Self(why) }
+    fn from(why: NativeDecodeErrorV1<String>) -> Self {
+        Self(why)
+    }
 }
 impl HistoryFailure {
-    pub(super) fn into_native(self) -> NativeDecodeErrorV1<String> { self.0 }
+    pub(super) fn into_native(self) -> NativeDecodeErrorV1<String> {
+        self.0
+    }
 }
 
 /// Compatibility API only. Native admission and autonomous workers use the
@@ -39,8 +47,14 @@ mod tests {
             program_digest: *blake2b_simd::blake2b(&program).as_array(),
             inventory_root: execution.binding.artifact_root.as_bytes(),
             inventory_leaves: PalwTirInventoryIndexV1::new(&p).unwrap().leaf_count(),
-            tokenizer_id: [0; 64], max_new_tokens: 2, eos: None,
-            block: 0, layer: 0, node: 0, slot: 0, width: 4,
+            tokenizer_id: [0; 64],
+            max_new_tokens: 2,
+            eos: None,
+            block: 0,
+            layer: 0,
+            node: 0,
+            slot: 0,
+            width: 4,
         };
         let base = spec.encode();
         let frame = blake2b_simd::Params::new().key(crate::palw_qf1::decoder_spec::DOMAIN).hash(&base).as_bytes().to_vec();
@@ -60,15 +74,19 @@ mod tests {
         let original = wire.clone();
         let checker = NativeDemandCheckerV1::new(NativeSnapshotResourceLimitsV1 { memory_bytes: 0, database_bytes: 0 });
         let evaluated = std::cell::Cell::new(false);
-        let result = with_parameters_index_v1(&spec, &wire, b"PALWHIS1", |_, _| {
-            evaluated.set(true);
-            Ok(7u32)
-        }, |_| {
-            match checker.reserve_requests_v1(1, 0) {
+        let result = with_parameters_index_v1(
+            &spec,
+            &wire,
+            b"PALWHIS1",
+            |_, _| {
+                evaluated.set(true);
+                Ok(7u32)
+            },
+            |_| match checker.reserve_requests_v1(1, 0) {
                 Err(why) => Err(NativeDecodeErrorV1::Resource(why)),
                 Ok(_) => panic!("one byte cannot fit in a zero-byte local reservation"),
-            }
-        });
+            },
+        );
         assert!(matches!(result.map_err(HistoryFailure::into_native), Err(NativeDecodeErrorV1::Resource(_))));
         assert!(!evaluated.get());
         assert_eq!(wire, original);
@@ -80,12 +98,18 @@ mod tests {
     fn court_inventory_malformed_stream_is_decode_before_any_native_index_reservation() {
         let (spec, wire) = params();
         for bad in [&wire[..7], b"BAD-TAG1".as_slice()] {
-            let result = with_parameters_index_v1(&spec, bad, b"PALWHIS1", |_, _| -> Result<(), String> {
-                panic!("malformed stream cannot enter numerical evaluation")
-            }, |_| panic!("malformed stream cannot reserve an inventory"));
+            let result = with_parameters_index_v1(
+                &spec,
+                bad,
+                b"PALWHIS1",
+                |_, _| -> Result<(), String> { panic!("malformed stream cannot enter numerical evaluation") },
+                |_| panic!("malformed stream cannot reserve an inventory"),
+            );
             assert!(matches!(result.map_err(HistoryFailure::into_native), Err(NativeDecodeErrorV1::Decode(_))));
         }
-        assert!(matches!(verify_parameter_piece_native_v1(b"not canonical TIR", crate::Hash64::default(), &[0; 4]),
-            Err(NativeDecodeErrorV1::Decode(_))));
+        assert!(matches!(
+            verify_parameter_piece_native_v1(b"not canonical TIR", crate::Hash64::default(), &[0; 4]),
+            Err(NativeDecodeErrorV1::Decode(_))
+        ));
     }
 }

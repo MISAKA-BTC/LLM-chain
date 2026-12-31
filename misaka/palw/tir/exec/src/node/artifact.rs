@@ -195,7 +195,9 @@ impl TirArtifactV1 {
     /// Open and authenticate a flat artifact before its job deadline. Interrupted
     /// inventory scans return no artifact and never populate its cached root.
     pub fn open_authenticated_with_control(
-        path: &Path, policy: TirResidencyPolicyV1, control: &super::qf1::RunControl,
+        path: &Path,
+        policy: TirResidencyPolicyV1,
+        control: &super::qf1::RunControl,
     ) -> Result<Self, String> {
         Self::open_authenticated_with_progress(path, policy, control, &mut |_, _| {})
     }
@@ -203,7 +205,10 @@ impl TirArtifactV1 {
     /// Report logical inventory bytes visited and total declared payload bytes.
     /// A completed byte count alone does not authenticate the returned root.
     pub fn open_authenticated_with_progress(
-        path: &Path, policy: TirResidencyPolicyV1, control: &super::qf1::RunControl, progress: &mut dyn FnMut(u64, u64),
+        path: &Path,
+        policy: TirResidencyPolicyV1,
+        control: &super::qf1::RunControl,
+        progress: &mut dyn FnMut(u64, u64),
     ) -> Result<Self, String> {
         let check = || control.check().map_err(str::to_owned);
         Self::open_authenticated_with_rules(path, policy, TirTierRulesV1::default(), &check, progress)
@@ -211,7 +216,10 @@ impl TirArtifactV1 {
 
     /// Authenticate the inventory using the selected placement, polling the caller between reads.
     pub fn open_authenticated_with_rules(
-        path: &Path, policy: TirResidencyPolicyV1, rules: TirTierRulesV1, check: &(dyn Fn() -> Result<(), String> + Sync),
+        path: &Path,
+        policy: TirResidencyPolicyV1,
+        rules: TirTierRulesV1,
+        check: &(dyn Fn() -> Result<(), String> + Sync),
         progress: &mut dyn FnMut(u64, u64),
     ) -> Result<Self, String> {
         let mut artifact = Self::open_with_rules_checked(path, policy, rules, check, progress)?;
@@ -254,32 +262,36 @@ impl TirArtifactV1 {
     /// Open under the selected placement, polling during weight reads and binding.
     /// Mapped weights retain the lazy inventory behavior of `open_with_rules`.
     pub fn open_with_rules_checked(
-        path: &Path, policy: TirResidencyPolicyV1, rules: TirTierRulesV1, check: &(dyn Fn() -> Result<(), String> + Sync),
+        path: &Path,
+        policy: TirResidencyPolicyV1,
+        rules: TirTierRulesV1,
+        check: &(dyn Fn() -> Result<(), String> + Sync),
         progress: &mut dyn FnMut(u64, u64),
     ) -> Result<Self, String> {
         check()?;
         let container = Arc::new(PalwTirContainerV1::open(path).map_err(|e| format!("{}: {e}", path.display()))?);
         let plan = TirPlan::compile(&container.program).map_err(|e| format!("{}: {e}", path.display()))?;
         let what = path.display().to_string();
-        let declined = match TirWeightStoreV1::open_checked(&container, policy, rules, check, progress).map_err(|e| format!("{what}: {e}"))? {
-            TirStoreOpenV1::Resident(store) => {
-                let params = bind_resident(&plan, &what, &store, check, &|j, layer| store.pinned(j, layer))?;
-                return Ok(TirArtifactV1 {
-                    params,
-                    plan,
-                    container,
-                    tree: OnceLock::new(),
-                    root: OnceLock::new(),
-                    composite: None,
-                    private: BTreeMap::new(),
-                    _composite_lease: None,
-                    declined: None,
-                    weights: TirWeightsV1::Resident(store),
-                });
-            }
-            TirStoreOpenV1::Declined(d) => Some(d),
-            TirStoreOpenV1::PageCache => None,
-        };
+        let declined =
+            match TirWeightStoreV1::open_checked(&container, policy, rules, check, progress).map_err(|e| format!("{what}: {e}"))? {
+                TirStoreOpenV1::Resident(store) => {
+                    let params = bind_resident(&plan, &what, &store, check, &|j, layer| store.pinned(j, layer))?;
+                    return Ok(TirArtifactV1 {
+                        params,
+                        plan,
+                        container,
+                        tree: OnceLock::new(),
+                        root: OnceLock::new(),
+                        composite: None,
+                        private: BTreeMap::new(),
+                        _composite_lease: None,
+                        declined: None,
+                        weights: TirWeightsV1::Resident(store),
+                    });
+                }
+                TirStoreOpenV1::Declined(d) => Some(d),
+                TirStoreOpenV1::PageCache => None,
+            };
         let map = Arc::new(MappedFile::from_tensor_file(container.tensor_file()).map_err(|e| format!("{}: {e}", path.display()))?);
         let params = bind(&plan, &what, check, &|j, layer| container.locate(j, layer).map(|(off, len)| (map.as_ref(), off, len)))?;
         Ok(TirArtifactV1 {
@@ -325,7 +337,9 @@ impl TirArtifactV1 {
         parent_root: Option<Hash64>,
         policy: TirResidencyPolicyV1,
     ) -> Result<Self, String> {
-        if let Some(root) = parent_root && root != r.parent_root {
+        if let Some(root) = parent_root
+            && root != r.parent_root
+        {
             return Err(format!("{}: supplied parent root {root} differs from {}", parent.display(), r.parent_root));
         }
         let container = Arc::new(PalwTirContainerV1::open(parent).map_err(|e| format!("{}: {e}", parent.display()))?);
@@ -367,12 +381,9 @@ impl TirArtifactV1 {
         }
     }
 
-    fn composite_mapped(
-        container: Arc<PalwTirContainerV1>,
-        section: &Path,
-        r: &PalwTirCompositeRefV1,
-    ) -> Result<Self, String> {
-        let map = Arc::new(MappedFile::from_tensor_file(container.tensor_file()).map_err(|e| format!("{}: {e}", container.path.display()))?);
+    fn composite_mapped(container: Arc<PalwTirContainerV1>, section: &Path, r: &PalwTirCompositeRefV1) -> Result<Self, String> {
+        let map =
+            Arc::new(MappedFile::from_tensor_file(container.tensor_file()).map_err(|e| format!("{}: {e}", container.path.display()))?);
         Self::composite_from_mapping(container, map, section, r, None)
     }
 
@@ -445,11 +456,14 @@ impl TirArtifactV1 {
         let plan = TirPlan::compile(&opened.program).map_err(|e| format!("{}: {e}", section.display()))?;
         let what = format!("{} over {}", section.display(), parent.display());
         // The adapter, read whole and pinned: the candidate's own params, read every forward.
-        let file = TirWeightFileV1::from_tensor_file(section, opened.tensor_file()).map_err(|e| format!("{}: {e}", section.display()))?;
+        let file =
+            TirWeightFileV1::from_tensor_file(section, opened.tensor_file()).map_err(|e| format!("{}: {e}", section.display()))?;
         let mut bytes = 0u64;
         // TirHeldBytesV1 allocates a whole number of u64 words for each instance.
         let mut count = |len: u64| -> Result<(), String> {
-            bytes = len.checked_next_multiple_of(8).and_then(|n| bytes.checked_add(n))
+            bytes = len
+                .checked_next_multiple_of(8)
+                .and_then(|n| bytes.checked_add(n))
                 .ok_or_else(|| format!("{what}: composite weight size overflow"))?;
             Ok(())
         };
@@ -674,7 +688,9 @@ impl TirArtifactV1 {
     /// Reserve the transient tensor I/O buffer for the full duration of an inventory scan or export.
     /// Small tensors use their actual size; large ones are processed in chunks of at most 64 KiB.
     pub fn with_tensor_buffer<R>(
-        &self, largest_tensor_bytes: u64, use_buffer: impl FnOnce(&mut [u8]) -> Result<R, String>,
+        &self,
+        largest_tensor_bytes: u64,
+        use_buffer: impl FnOnce(&mut [u8]) -> Result<R, String>,
     ) -> Result<R, String> {
         let bytes = largest_tensor_bytes.min(64 * 1024);
         let _scratch = if let Some(reserve) = super::memory::memory_reserver_v1() {
@@ -705,15 +721,21 @@ impl TirArtifactV1 {
             palw_tir_inventory_leaf_count_v1(program).map_err(|e| e.to_string())?;
             let largest = (start..end)
                 .map(|j| kaspa_consensus_core::palw_tir_artifact_v1::palw_tir_tensor_bytes_v1(program, j))
-                .max().unwrap_or(0);
+                .max()
+                .unwrap_or(0);
             self.with_tensor_buffer(largest, |tile| {
                 let mut frontier = PalwArtifactMerkleFrontierV1::new();
                 let read = |j, layer, at, buf: &mut [u8]| self.read_bytes(j, layer, at, buf);
                 for (j, layer) in self.plan.param_instances_in_order() {
                     if (start..end).contains(&j) {
                         authenticate_instance(
-                            program, j, layer, InstanceBytes::Paged { tile, read: &read },
-                            &|| Ok(()), &mut |leaf| frontier.push(leaf), &mut |_, _| {},
+                            program,
+                            j,
+                            layer,
+                            InstanceBytes::Paged { tile, read: &read },
+                            &|| Ok(()),
+                            &mut |leaf| frontier.push(leaf),
+                            &mut |_, _| {},
                         )?;
                     }
                 }

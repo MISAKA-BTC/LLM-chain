@@ -68,12 +68,13 @@ pub(super) fn bind_original_dealer_lots(builder: &mut TransitionBuilder<'_>, fun
 
 impl PalwChainStateV2 {
     pub(super) fn gc2_original_dealer_bonds_held_by_court(&self, reservation: Hash64, until: u64) -> io::Result<bool> {
-        let route=self.kernel_route.as_ref().ok_or_else(||invalid("missing GC2 sponsor release court state"))?;
-        let lots:OriginalLots=route.aux_row(TABLE,&key(ORIGINAL_LOTS,reservation)).ok_or_else(||invalid("missing GC2 original dealer positions"))?;
-        if lots.reservation!=reservation || lots.until_daa!=until || lots.principal_per_seat==0 {
+        let route = self.kernel_route.as_ref().ok_or_else(|| invalid("missing GC2 sponsor release court state"))?;
+        let lots: OriginalLots =
+            route.aux_row(TABLE, &key(ORIGINAL_LOTS, reservation)).ok_or_else(|| invalid("missing GC2 original dealer positions"))?;
+        if lots.reservation != reservation || lots.until_daa != until || lots.principal_per_seat == 0 {
             return Err(invalid("GC2 sponsor release changes original dealer positions"));
         }
-        Ok(lots.seats.iter().any(|s|self.court_service_holds_bond_v1(&s.bond)))
+        Ok(lots.seats.iter().any(|s| self.court_service_holds_bond_v1(&s.bond)))
     }
 
     /// Check the ordinary receipt for each established offence against this
@@ -141,41 +142,67 @@ impl PalwChainStateV2 {
 /// Returned principal remains in the original registered bond. The existing
 /// BMR1 release removes only this reservation's four liability lots. A prior
 /// debit needs its own adjudicated accounting, and cannot use this clean path.
-pub(in crate::palw_state_v2) fn release_clean_gc2_dealer_principal(builder:&mut TransitionBuilder<'_>,
-    reservation:Hash64,slot:Hash64,until:u64,now:u64)->Result<bool,PalwStateV2Error>{
-    let fail=||PalwStateV2Error::DeltaMismatch("GC2 clean principal release differs from the original four signed lots");
-    let state=&builder.state;
-    let route=state.kernel_route.as_ref().ok_or_else(fail)?;
-    if route.aux.get(&(TABLE,key(super::gc2_dealer_fold::USED_RESERVATION_PREFIX,reservation))).map(Vec::as_slice)!=Some(slot.as_byte_slice()){
+pub(in crate::palw_state_v2) fn release_clean_gc2_dealer_principal(
+    builder: &mut TransitionBuilder<'_>,
+    reservation: Hash64,
+    slot: Hash64,
+    until: u64,
+    now: u64,
+) -> Result<bool, PalwStateV2Error> {
+    let fail = || PalwStateV2Error::DeltaMismatch("GC2 clean principal release differs from the original four signed lots");
+    let state = &builder.state;
+    let route = state.kernel_route.as_ref().ok_or_else(fail)?;
+    if route.aux.get(&(TABLE, key(super::gc2_dealer_fold::USED_RESERVATION_PREFIX, reservation))).map(Vec::as_slice)
+        != Some(slot.as_byte_slice())
+    {
         return Err(fail());
     }
-    if now<=until || route.aux.contains_key(&(TABLE,key(super::gc2_dealer_reader::ACTIVE_SLOT_PREFIX,slot)))
-        || state.tb1_stage_has_open_case(reservation) || state.court_service_holds_claim_v1(&reservation)
-        || state.qf1_unresolved_post_final_duty(reservation){return Ok(false);}
-    let original:OriginalLots=route.aux_row(TABLE,&key(ORIGINAL_LOTS,reservation)).ok_or_else(fail)?;
-    if original.reservation!=reservation || original.until_daa!=until || original.principal_per_seat==0{return Err(fail());}
-    for seat in &original.seats{
-        let lot=state.gc2_held_service_lot(reservation,seat.bond).ok_or_else(fail)?;
-        if lot.index!=seat.index || lot.owner!=seat.owner || lot.remaining>original.principal_per_seat{return Err(fail());}
-        if lot.remaining<original.principal_per_seat || lot.liability_until.is_some() || state.court_service_holds_bond_v1(&seat.bond){
+    if now <= until
+        || route.aux.contains_key(&(TABLE, key(super::gc2_dealer_reader::ACTIVE_SLOT_PREFIX, slot)))
+        || state.tb1_stage_has_open_case(reservation)
+        || state.court_service_holds_claim_v1(&reservation)
+        || state.qf1_unresolved_post_final_duty(reservation)
+    {
+        return Ok(false);
+    }
+    let original: OriginalLots = route.aux_row(TABLE, &key(ORIGINAL_LOTS, reservation)).ok_or_else(fail)?;
+    if original.reservation != reservation || original.until_daa != until || original.principal_per_seat == 0 {
+        return Err(fail());
+    }
+    for seat in &original.seats {
+        let lot = state.gc2_held_service_lot(reservation, seat.bond).ok_or_else(fail)?;
+        if lot.index != seat.index || lot.owner != seat.owner || lot.remaining > original.principal_per_seat {
+            return Err(fail());
+        }
+        if lot.remaining < original.principal_per_seat
+            || lot.liability_until.is_some()
+            || state.court_service_holds_bond_v1(&seat.bond)
+        {
             return Ok(false);
         }
     }
     // The full original balance was independently verified for every exact
     // source before an empty adjudicated-debit set can enter this audit.
-    let clean=std::array::from_fn(|_|Vec::new());
-    let seats=state.audit_gc2_dealer_recoveries(reservation,now,&clean).map_err(|_|fail())?;
-    for seat in seats{
-        bmr1::common_tb1::release_service_seat(builder,reservation,seat.owner,seat.bond,seat.remaining)?;
+    let clean = std::array::from_fn(|_| Vec::new());
+    let seats = state.audit_gc2_dealer_recoveries(reservation, now, &clean).map_err(|_| fail())?;
+    for seat in seats {
+        bmr1::common_tb1::release_service_seat(builder, reservation, seat.owner, seat.bond, seat.remaining)?;
     }
     Ok(true)
 }
 
-pub(in crate::palw_state_v2) fn check_closed_gc2_dealer_principal(route:&crate::palw_kernel_route_v1::PalwKernelRouteStateV1,
-    reservation:Hash64,until:u64)->io::Result<()>{
-    let original:OriginalLots=route.aux_row(TABLE,&key(ORIGINAL_LOTS,reservation)).ok_or_else(||invalid("GC2 terminal lost original lot indices"))?;
-    if original.reservation!=reservation || original.until_daa!=until || original.principal_per_seat==0
-        || original.seats.iter().any(|s|!bmr1::common_tb1::gc2_closed_service_lot(route,reservation,s.bond,s.owner,s.index)){
+pub(in crate::palw_state_v2) fn check_closed_gc2_dealer_principal(
+    route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1,
+    reservation: Hash64,
+    until: u64,
+) -> io::Result<()> {
+    let original: OriginalLots =
+        route.aux_row(TABLE, &key(ORIGINAL_LOTS, reservation)).ok_or_else(|| invalid("GC2 terminal lost original lot indices"))?;
+    if original.reservation != reservation
+        || original.until_daa != until
+        || original.principal_per_seat == 0
+        || original.seats.iter().any(|s| !bmr1::common_tb1::gc2_closed_service_lot(route, reservation, s.bond, s.owner, s.index))
+    {
         return Err(invalid("GC2 terminal has not returned the exact four original dealer positions"));
     }
     Ok(())

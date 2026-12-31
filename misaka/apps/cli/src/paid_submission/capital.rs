@@ -34,7 +34,9 @@ struct Terms {
 
 pub(super) fn inspect_terms(bytes: &[u8], network: &str) -> CliResult {
     let terms: Terms = serde_json::from_slice(bytes).map_err(error)?;
-    if terms.network != network { return Err(error("capital terms network mismatch")); }
+    if terms.network != network {
+        return Err(error("capital terms network mismatch"));
+    }
     crate::bond::parse_outpoint(&terms.registrant_bond)?;
     crate::bond::parse_outpoint(&terms.input)?;
     Ok(())
@@ -44,7 +46,11 @@ pub(super) fn is_assignment_payload(payload: &[u8]) -> bool {
     payload.get(..2) == Some(PALW_LIFECYCLE_TX_VERSION_V2.to_le_bytes().as_slice()) && payload.get(2) == Some(&140)
 }
 
-fn check_assignment<'a>(object: &'a PalwConsensusObjectV2, owner: PalwBondKeyV2, expected: &[(Hash64, u64)]) -> Result<&'a [u8], CliError> {
+fn check_assignment<'a>(
+    object: &'a PalwConsensusObjectV2,
+    owner: PalwBondKeyV2,
+    expected: &[(Hash64, u64)],
+) -> Result<&'a [u8], CliError> {
     let PalwConsensusObjectV2::BondCapitalAssignedV1 { bond, sequence: 1, assignments, signature } = object else {
         return Err(error("expected the bond owner's first capital assignment"));
     };
@@ -159,7 +165,11 @@ pub(crate) async fn prepare(
     }
     let object = borsh::from_slice(&bytes).map_err(error)?;
     let request = kaspa_consensus_core::palw_bond_budget_v1::preflight::Request {
-        bond, primary: model, amount_sompi: terms.assignment_sompi, sequence: 1, continuity: terms.continuity.clone(),
+        bond,
+        primary: model,
+        amount_sompi: terms.assignment_sompi,
+        sequence: 1,
+        continuity: terms.continuity.clone(),
     };
     let assignments = crate::bond::capital_vector(&node, pinned, &request, &view, &head).await?;
     let signature = check_assignment(&object, bond, &assignments)?;

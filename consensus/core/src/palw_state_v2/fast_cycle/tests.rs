@@ -27,17 +27,24 @@ pub(crate) fn finish(mut b: TransitionBuilder<'_>, p: PalwBlockContextV2, elapse
 pub(crate) fn fixture() -> (PalwStateParamsV2, PalwChainStateV2, VerifiedLeaseAdmission, PalwTransitionExtrasV1) {
     fixture_with_profile(|_| {})
 }
-pub(crate) fn fixture_with_profile(update: impl FnOnce(&mut FastFinalProfileV1)) -> (PalwStateParamsV2, PalwChainStateV2, VerifiedLeaseAdmission, PalwTransitionExtrasV1) {
+pub(crate) fn fixture_with_profile(
+    update: impl FnOnce(&mut FastFinalProfileV1),
+) -> (PalwStateParamsV2, PalwChainStateV2, VerifiedLeaseAdmission, PalwTransitionExtrasV1) {
     fixture_with_profile_and_stock(update, None)
 }
 
 /// Set the test lease capacity before sealing and validating its admission.
 /// Production VerifiedLeaseAdmission remains immutable outside its issuer.
-pub(crate) fn fixture_with_retained_stock(capacity: Option<u64>) -> (PalwStateParamsV2, PalwChainStateV2, VerifiedLeaseAdmission, PalwTransitionExtrasV1) {
+pub(crate) fn fixture_with_retained_stock(
+    capacity: Option<u64>,
+) -> (PalwStateParamsV2, PalwChainStateV2, VerifiedLeaseAdmission, PalwTransitionExtrasV1) {
     fixture_with_profile_and_stock(|_| {}, capacity)
 }
 
-fn fixture_with_profile_and_stock(update: impl FnOnce(&mut FastFinalProfileV1), capacity: Option<u64>) -> (PalwStateParamsV2, PalwChainStateV2, VerifiedLeaseAdmission, PalwTransitionExtrasV1) {
+fn fixture_with_profile_and_stock(
+    update: impl FnOnce(&mut FastFinalProfileV1),
+    capacity: Option<u64>,
+) -> (PalwStateParamsV2, PalwChainStateV2, VerifiedLeaseAdmission, PalwTransitionExtrasV1) {
     let p = PalwStateParamsV2::new(100, 10, 40, 20, 500, 1000, h(1), 4, 1000, 100, 1000, 0).unwrap();
     let extras = PalwTransitionExtrasV1 { private_common_admission: true, ..Default::default() };
     let mut state = PalwChainStateV2::genesis();
@@ -101,7 +108,9 @@ fn fixture_with_profile_and_stock(update: impl FnOnce(&mut FastFinalProfileV1), 
         original_evidence_until_exclusive_daa: 300,
         coverage_until_ms: profile.cycle_start(2).unwrap() + PAYLOAD_EXPIRE_MS,
     };
-    if let Some(capacity) = capacity { lease.resources.0[5] = capacity; }
+    if let Some(capacity) = capacity {
+        lease.resources.0[5] = capacity;
+    }
     lease.seal_intents();
     let receipt = FastCycleLeaseReceipt {
         lease,
@@ -251,13 +260,14 @@ fn source_bound_lease_fold_requires_the_revalidated_current_parent() {
     assert_eq!(rejected.state.state_root(), parent.state_root());
 }
 
-
 #[test]
 fn unsigned_preflight_counts_the_same_held_court_charge_as_the_fold() {
-    use crate::palw_state_v2::{PalwClaimPhaseV2, PalwClaimSourceV2, PalwClaimStateV2, PalwCourtSessionStateV2, palw_bond_headroom_v1};
     use crate::config::params::ForkActivation;
     use crate::palw_bisect::{PalwBisectLadderV1, PalwBisectSpaceV1};
     use crate::palw_mode_v2::PalwConsensusMode;
+    use crate::palw_state_v2::{
+        PalwClaimPhaseV2, PalwClaimSourceV2, PalwClaimStateV2, PalwCourtSessionStateV2, palw_bond_headroom_v1,
+    };
     let (p, mut state, verified, _) = fixture();
     let p = p.with_rcore_plus_mirrors(Some(0), 1000, vec![]);
     let mut params = crate::config::params::palw_t12_release_v2_params();
@@ -274,24 +284,51 @@ fn unsigned_preflight_counts_the_same_held_court_charge_as_the_fold() {
     // A rooted ledger fixture for the work-room predicate, not a substitute
     // for native claim admission or a proof that the challenge is correct.
     state.class_step_ladders.insert(class, 2);
-    state.claims.insert(claim, PalwClaimStateV2 {
-        source: PalwClaimSourceV2::Attempt, class_id: class, bond: producer, pwu: 1,
-        accepted_daa: 100, rebound_daa: None, accepted_blue_score: 100, accepted_block: h(100),
-        trace_root: h(913), output_root: h(914), execution_root: h(915), trace_chunk_count: 1,
-        trace_retention_daa: 1000, reserved: 10, immature_contribution: 0, escrowed_reward: 200,
-        work_leaves: 0, work_id: None, phase: PalwClaimPhaseV2::Provisional,
-        rights_reserved: 0, job_identity: h(916), rcore: Default::default(),
-    });
-    state.court_sessions.insert(session, PalwCourtSessionStateV2 {
-        claim, challenger_bond: challenger, opened_daa: 120, deadline_daa: 500,
-        ladder: PalwBisectLadderV1::open(&h(913), &h(914), &h(915), &h(916),
-            PalwBisectSpaceV1::StepLeaves, 2, 120, 130).unwrap(),
-        dissection: None,
-    });
+    state.claims.insert(
+        claim,
+        PalwClaimStateV2 {
+            source: PalwClaimSourceV2::Attempt,
+            class_id: class,
+            bond: producer,
+            pwu: 1,
+            accepted_daa: 100,
+            rebound_daa: None,
+            accepted_blue_score: 100,
+            accepted_block: h(100),
+            trace_root: h(913),
+            output_root: h(914),
+            execution_root: h(915),
+            trace_chunk_count: 1,
+            trace_retention_daa: 1000,
+            reserved: 10,
+            immature_contribution: 0,
+            escrowed_reward: 200,
+            work_leaves: 0,
+            work_id: None,
+            phase: PalwClaimPhaseV2::Provisional,
+            rights_reserved: 0,
+            job_identity: h(916),
+            rcore: Default::default(),
+        },
+    );
+    state.court_sessions.insert(
+        session,
+        PalwCourtSessionStateV2 {
+            claim,
+            challenger_bond: challenger,
+            opened_daa: 120,
+            deadline_daa: 500,
+            ladder: PalwBisectLadderV1::open(&h(913), &h(914), &h(915), &h(916), PalwBisectSpaceV1::StepLeaves, 2, 120, 130).unwrap(),
+            dissection: None,
+        },
+    );
     state.courts_by_challenger.insert((challenger, session));
     let extras = PalwTransitionExtrasV1 {
-        audit_2026_09_23_active: true, settled_anchor_depth: params.palw_settled_anchor_depth,
-        offence_attribution_active: true, held_context_ladder: Some(ladder_cap), ..Default::default()
+        audit_2026_09_23_active: true,
+        settled_anchor_depth: params.palw_settled_anchor_depth,
+        offence_attribution_active: true,
+        held_context_ladder: Some(ladder_cap),
+        ..Default::default()
     };
     let b = TransitionBuilder::new(&state, &p, false, false, false, false, &extras);
     let actual = unsigned_current_work_headroom(&params, &state, &challenger, 121).unwrap();
@@ -368,31 +405,44 @@ fn independent_round_prepares_without_jobs_skips_missed_cycles_and_reverts() {
     let (plan, refs) = after.fast_vss_plan(id, 1_000_000).unwrap().unwrap();
     assert_eq!(plan.cycle_sequence, 1_000_000);
     assert_eq!(after.fast_vss_active().unwrap().len(), 1);
-    for round in refs { assert!(after.fast_vss_freeze(round.id()).unwrap().is_none()); }
-    assert!(!after.fast_job_window(&verified.receipt, 1_000_000,
-        ConsensusTimeMs(profile.cycle_start(1_000_000).unwrap() - 100_000), 123, 123).unwrap());
+    for round in refs {
+        assert!(after.fast_vss_freeze(round.id()).unwrap().is_none());
+    }
+    assert!(
+        !after
+            .fast_job_window(
+                &verified.receipt,
+                1_000_000,
+                ConsensusTimeMs(profile.cycle_start(1_000_000).unwrap() - 100_000),
+                123,
+                123
+            )
+            .unwrap()
+    );
     assert!(retained_stock(&after, id).unwrap() > retained_stock(&prior, id).unwrap());
     let held = fast_vss::prepared_stock(&after, id).unwrap();
     assert!(held > 0);
-    assert_eq!(available_retained_stock(&after, id).unwrap() + held + retained_stock(&after, id).unwrap(),
-        verified.receipt.lease.resources.0[5]);
+    assert_eq!(
+        available_retained_stock(&after, id).unwrap() + held + retained_stock(&after, id).unwrap(),
+        verified.receipt.lease.resources.0[5]
+    );
     fast_vss::validate_restored_state(&after).unwrap();
     let replay = apply_delta_v2(&prior, &delta, &p).unwrap();
     assert_eq!(replay.state_root(), after.state_root());
     assert_eq!(revert_delta_v2(&replay, &delta, &p).unwrap().state_root(), prior.state_root());
 }
 
-
 /// Only the common ROLE registration and owner-authorized lots are seeded.
 /// Round initialization, phase clocks, signed Ready rows and joint closing
 /// are exercised by the native transition code in fast_vss.
-pub(crate) fn independent_fixture(keys: [[u8; 2592]; 4]) ->
-    (PalwStateParamsV2, PalwChainStateV2, Hash64, PalwTransitionExtrasV1) {
+pub(crate) fn independent_fixture(keys: [[u8; 2592]; 4]) -> (PalwStateParamsV2, PalwChainStateV2, Hash64, PalwTransitionExtrasV1) {
     lease_fixture(keys, CycleLeaseV1::INDEPENDENT)
 }
 
-pub(crate) fn lease_fixture(keys: [[u8; 2592]; 4], version: u16) ->
-    (PalwStateParamsV2, PalwChainStateV2, Hash64, PalwTransitionExtrasV1) {
+pub(crate) fn lease_fixture(
+    keys: [[u8; 2592]; 4],
+    version: u16,
+) -> (PalwStateParamsV2, PalwChainStateV2, Hash64, PalwTransitionExtrasV1) {
     let (p, mut parent, mut verified, extras) = fixture();
     let profile = verified.receipt.profile;
     let lease = &mut verified.receipt.lease;
@@ -406,8 +456,13 @@ pub(crate) fn lease_fixture(keys: [[u8; 2592]; 4], version: u16) ->
         let seat = i as u8;
         let (operator, bond) = verified.receipt.seats[i];
         let binding = crate::palw_tb1::common_keys::CommonDutyKeyBinding {
-            network: lease.network, assignment: lease.role_assignment, operator, bond, seat,
-            signing_key: *key, channels: [h(51 + i as u64), h(61 + i as u64), h(71 + i as u64)],
+            network: lease.network,
+            assignment: lease.role_assignment,
+            operator,
+            bond,
+            seat,
+            signing_key: *key,
+            channels: [h(51 + i as u64), h(61 + i as u64), h(71 + i as u64)],
         };
         lease.operational_keys[i] = crate::palw_fast_final600::permit::owner_key_commitment(key);
         let k = super::super::qf1_terminal_court::common_keys_row(lease.role_assignment, seat);

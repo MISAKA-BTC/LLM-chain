@@ -35,19 +35,25 @@ impl PalwChainStateV2 {
     /// Read the same profile-wide index used for admission, including other
     /// leases. This is an occupancy observation, never an offer reservation.
     pub fn fast_cycle_profile_occupancy(
-        &self, profile: &FastFinalProfileV1, sequence: u64, observation_limit: usize,
+        &self,
+        profile: &FastFinalProfileV1,
+        sequence: u64,
+        observation_limit: usize,
     ) -> io::Result<Vec<(Hash64, Hash64)>> {
         if profile.max_jobs_per_cycle > observation_limit as u64 {
             return Err(invalid("profile job bound exceeds observation limit"));
         }
         let expected = profile.id();
-        global_ids(self, profile, sequence)?.into_iter().map(|id| {
-            let row = self.fast_cycle_offer(id)?.ok_or_else(|| invalid("global offer receipt missing"))?;
-            if row.offer.profile != expected || row.offer.cycle_sequence != sequence {
-                return Err(invalid("global offer crosses profile or sequence"));
-            }
-            Ok((id, row.offer.lease))
-        }).collect()
+        global_ids(self, profile, sequence)?
+            .into_iter()
+            .map(|id| {
+                let row = self.fast_cycle_offer(id)?.ok_or_else(|| invalid("global offer receipt missing"))?;
+                if row.offer.profile != expected || row.offer.cycle_sequence != sequence {
+                    return Err(invalid("global offer crosses profile or sequence"));
+                }
+                Ok((id, row.offer.lease))
+            })
+            .collect()
     }
 
     /// Accepted offers before or after freeze. This does not grant a round.

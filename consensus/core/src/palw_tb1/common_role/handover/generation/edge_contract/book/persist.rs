@@ -127,10 +127,7 @@ impl Book {
             }
             slots -= ns;
             coins -= nc;
-            let mut batch = Batch {
-                slots: Vec::with_capacity(ns),
-                coins: Vec::with_capacity(nc),
-            };
+            let mut batch = Batch { slots: Vec::with_capacity(ns), coins: Vec::with_capacity(nc) };
             for _ in 0..ns {
                 let start = u64::from_le_bytes(input.take()?);
                 let end = u64::from_le_bytes(input.take()?);
@@ -163,12 +160,8 @@ impl Book {
         let mut used = [0u64; 9];
         for (_, start, load) in events {
             for axis in 0..9 {
-                used[axis] = if start {
-                    used[axis].checked_add(load[axis])
-                } else {
-                    used[axis].checked_sub(load[axis])
-                }
-                .ok_or_else(invalid)?;
+                used[axis] =
+                    if start { used[axis].checked_add(load[axis]) } else { used[axis].checked_sub(load[axis]) }.ok_or_else(invalid)?;
                 if used[axis] > book.cap[axis] {
                     return Err(invalid());
                 }
@@ -184,11 +177,7 @@ mod tests {
     use super::*;
 
     fn slot(start: u64, end: u64, n: u64) -> Slot {
-        Slot {
-            start,
-            end,
-            load: [n; 9],
-        }
+        Slot { start, end, load: [n; 9] }
     }
 
     fn rejected(bytes: &[u8]) {

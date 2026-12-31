@@ -50,12 +50,19 @@ impl NativeEvidence<'_> {
             let Some(duty) = self.state.tb1_common_service_duty(cut.assignment).map_err(io::Error::other)? else { return Ok(None) };
             let Some(binding) = self.state.tb1_common_duty_keys(cut.assignment, seat)? else { return Ok(None) };
             let Some((at, freeze)) = self.state.schedule_evidence_freeze(cut.generation, cut.round)? else { return Ok(None) };
-            if cut.anchor != policy.plan_anchor || cut.freeze != at || cut.qual != left.context.qual_root
-                || freeze.tb1_freeze_id(signed_round, &cut.qual, at) != cut.freeze_id || cut.freeze_id.as_bytes() != left.context.freeze_id
-                || self.daa >= cut.evidence_end || self.daa >= duty.evidence_until_exclusive
+            if cut.anchor != policy.plan_anchor
+                || cut.freeze != at
+                || cut.qual != left.context.qual_root
+                || freeze.tb1_freeze_id(signed_round, &cut.qual, at) != cut.freeze_id
+                || cut.freeze_id.as_bytes() != left.context.freeze_id
+                || self.daa >= cut.evidence_end
+                || self.daa >= duty.evidence_until_exclusive
                 || duty.seats[left.holder_slot] != (binding.operator, binding.bond)
                 || self.state.tb1_common_release_conflict(cut.assignment, seat)?.is_some()
-                || !signed_rows_match(&rows, cut.dealers, &binding.signing_key, RELEASE_CONTEXT) { return Ok(None); }
+                || !signed_rows_match(&rows, cut.dealers, &binding.signing_key, RELEASE_CONTEXT)
+            {
+                return Ok(None);
+            }
             return Ok(Some((cut.assignment, seat)));
         }
         let plan = SchedulePlan::read_all(self.native, &policy, self.parent)?

@@ -93,17 +93,24 @@ impl VirtualStateProcessor {
     /// registry before it applies objects (fold step 1d), so the answer can be one lifecycle step
     /// behind the fold's, in either direction. A carrier that slips through that step is refused by
     /// the fold like any other; past the audit fence that refusal is refunded (P-B1).
-    pub(super) fn palw_mempool_market_refusal(&self, tx: &Transaction, virtual_daa_score: u64, view: &impl UtxoView) -> Option<String> {
+    pub(super) fn palw_mempool_market_refusal(
+        &self,
+        tx: &Transaction,
+        virtual_daa_score: u64,
+        view: &impl UtxoView,
+    ) -> Option<String> {
         if !self.palw_market_gated_at(tx, virtual_daa_score) {
             return None;
         }
         let state_params = self.palw_state_params_v2.as_ref()?;
         let (chain_point, state) = self.palw_v2_reader_state(state_params).ok().flatten()?;
-        let paid = self.palw_current_protocol_active_at(virtual_daa_score) &&
-            kaspa_consensus_core::palw_state_v2::moe3_order::funded_buy_in_view_for_market(
-                        tx, self.genesis.hash, view,
-                        self.native_redemption_params_v33.palw_batch_auction.filter(|p| virtual_daa_score >= p.activation_daa),
-                    );
+        let paid = self.palw_current_protocol_active_at(virtual_daa_score)
+            && kaspa_consensus_core::palw_state_v2::moe3_order::funded_buy_in_view_for_market(
+                tx,
+                self.genesis.hash,
+                view,
+                self.native_redemption_params_v33.palw_batch_auction.filter(|p| virtual_daa_score >= p.activation_daa),
+            );
         self.palw_mempool_market_refusal_with(tx, virtual_daa_score, chain_point, &state, paid)
     }
 
@@ -145,9 +152,13 @@ impl VirtualStateProcessor {
         // full — the fold would refuse it and have no row to pay it back from, and its MSK would stay
         // in the sink. A fresh budget: this one carrier against the room the next block leaves. The
         // template carries one budget across its carriers as well (`palw_template_market_budget`).
-        kaspa_consensus_core::palw_state_v2::PalwModelCarrierBudgetV1::for_parent(state, self.palw_current_protocol_active_at(virtual_daa_score)).admit_authenticated(tx, funded_buy).err().map(|full| {
-            format!("{full}: its move or its refund would overflow the payout queue (P-B1: refunds count against the cap)")
-        })
+        kaspa_consensus_core::palw_state_v2::PalwModelCarrierBudgetV1::for_parent(
+            state,
+            self.palw_current_protocol_active_at(virtual_daa_score),
+        )
+        .admit_authenticated(tx, funded_buy)
+        .err()
+        .map(|full| format!("{full}: its move or its refund would overflow the payout queue (P-B1: refunds count against the cap)"))
     }
 
     /// **MSK-26A (2026-09 pre-freeze security review): this fleet never relays or mines a DNS slashing
@@ -526,10 +537,14 @@ impl VirtualStateProcessor {
         let spendable: Vec<(bool, bool)> = txs
             .iter()
             .map(|tx| {
-                let spendable = tx.inputs.iter().all(|input| UtxoView::get(&virtual_read.utxo_set, &input.previous_outpoint).is_some());
-                let funded_buy = spendable && self.palw_current_protocol_active_at(virtual_state.daa_score)
+                let spendable =
+                    tx.inputs.iter().all(|input| UtxoView::get(&virtual_read.utxo_set, &input.previous_outpoint).is_some());
+                let funded_buy = spendable
+                    && self.palw_current_protocol_active_at(virtual_state.daa_score)
                     && kaspa_consensus_core::palw_state_v2::moe3_order::funded_buy_in_view_for_market(
-                        tx, self.genesis.hash, &virtual_read.utxo_set,
+                        tx,
+                        self.genesis.hash,
+                        &virtual_read.utxo_set,
                         self.native_redemption_params_v33.palw_batch_auction.filter(|p| virtual_state.daa_score >= p.activation_daa),
                     );
                 (spendable, funded_buy)
@@ -551,7 +566,10 @@ impl VirtualStateProcessor {
         }
         let state_params = self.palw_state_params_v2.as_ref()?;
         let (_, state) = self.palw_v2_reader_state(state_params).ok().flatten()?;
-        Some(kaspa_consensus_core::palw_state_v2::PalwModelCarrierBudgetV1::for_parent(&state, self.palw_current_protocol_active_at(virtual_daa_score)))
+        Some(kaspa_consensus_core::palw_state_v2::PalwModelCarrierBudgetV1::for_parent(
+            &state,
+            self.palw_current_protocol_active_at(virtual_daa_score),
+        ))
     }
 
     /// ADR-0109 Decision 3: the PALW bond gate at the virtual tip — the bonds the registry holds
@@ -586,7 +604,7 @@ impl VirtualStateProcessor {
             locked: self.palw_v2_locked_bond_outpoints(&state, now_daa)?,
             burns: self.palw_v2_bond_burn_obligations(&state, now_daa)?,
             case_source_parent: (self.native_redemption_params_v33.palw_t12_enrollment.is_some()
-                || self.native_redemption_params_v33.isolated_gc2_profile_at(now_daa).is_some_and(|p|p.manifest().version==2)
+                || self.native_redemption_params_v33.isolated_gc2_profile_at(now_daa).is_some_and(|p| p.manifest().version == 2)
                 || self.native_redemption_params_v33.native_pq_launch().is_some_and(|p| now_daa >= p.activation_daa)
                 || positive_case.as_ref().is_ok_and(|locks| !locks.is_empty())
                 || assignment.as_ref().is_ok_and(|locks| !locks.is_empty()))
@@ -1026,18 +1044,28 @@ impl VirtualStateProcessor {
 
     /// The quote is priced from the selected parent of the authenticated EXEC preparation.
     pub(in crate::pipeline::virtual_processor) fn exec_reservation_anchor_score(
-        &self, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2, tip: BlockHash, close: BlockHash, slot: u64, reservation: BlockHash,
+        &self,
+        state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+        tip: BlockHash,
+        close: BlockHash,
+        slot: u64,
+        reservation: BlockHash,
     ) -> Result<u64, &'static str> {
         let preparation = match state.tb1_exec_close_receipt(close) {
             Some(receipt) => receipt.preparation_for(close).ok_or("mismatched EXEC close receipt")?,
             None => {
                 let header = self.headers_store.get_header(close).map_err(|_| "missing EXEC close header")?;
-                self.block_transactions_store.read_private_moe2_exec_slot(&header, slot, reservation)
-                    .map_err(|_| "missing bound EXEC registration")?.0
+                self.block_transactions_store
+                    .read_private_moe2_exec_slot(&header, slot, reservation)
+                    .map_err(|_| "missing bound EXEC registration")?
+                    .0
             }
         };
         if !self.reachability_service.try_is_chain_ancestor_of(close, tip).map_err(|_| "unknown EXEC close history")?
-            || !self.reachability_service.try_is_chain_ancestor_of(preparation, close).map_err(|_| "unknown EXEC preparation history")?
+            || !self
+                .reachability_service
+                .try_is_chain_ancestor_of(preparation, close)
+                .map_err(|_| "unknown EXEC preparation history")?
         {
             return Err("EXEC reservation is outside the selected ledger");
         }
@@ -1056,7 +1084,9 @@ impl VirtualStateProcessor {
         // identify the retained SecurityParent branch.
         let (generation, snapshot) = self.lkg_virtual_state.load_versioned();
         if self.native_redemption_params_v33.palw_tx_profile_at(snapshot.daa_score).is_some() {
-            let protected = self.native_redemption_params_v33.isolated_gc2_profile_at(snapshot.daa_score)
+            let protected = self
+                .native_redemption_params_v33
+                .isolated_gc2_profile_at(snapshot.daa_score)
                 .and_then(|gc2| self.gc2_checked_market_publication_v1(gc2).ok())
                 .is_some_and(|(_, confirmed, _)| {
                     self.gc2_is_chain_ancestor_inner_checked_v1(candidate_point, confirmed).unwrap_or(false)
@@ -1102,8 +1132,9 @@ impl VirtualStateProcessor {
             return false;
         }
         // A funded winner keeps its EXEC registration and price anchor available through settlement.
-        let public_winner_history = state.last_point().is_some_and(|tip|
-            self.native_redemption_params_v33.palw_ticket_qualified_panel_active_at(tip.daa_score));
+        let public_winner_history = state
+            .last_point()
+            .is_some_and(|tip| self.native_redemption_params_v33.palw_ticket_qualified_panel_active_at(tip.daa_score));
         if (self.private_moe2_registration_from.is_some() || public_winner_history)
             && let Some(budget) = state.bond_budget()
         {
@@ -1142,14 +1173,19 @@ impl VirtualStateProcessor {
             state_params.rfc0018_v1().is_some_and(|mirror| mirror.gate_c_at(state.last_point().map_or(0, |point| point.daa_score)));
         let claim_local = state_params.claim_local_settlement_active_at(state.last_point().map_or(0, |point| point.daa_score));
         if gate_c || claim_local {
-            let progress = match kaspa_consensus_core::palw_security_certification_v1::checked_pruning_progress_ceiling_v1(&state, state_params) {
+            let progress = match kaspa_consensus_core::palw_security_certification_v1::checked_pruning_progress_ceiling_v1(
+                &state,
+                state_params,
+            ) {
                 Ok(progress) => progress,
                 Err(reason) => {
                     warn!("PALW pruning held at candidate {candidate_point}: {reason}");
                     return false;
                 }
             };
-            if let Some(bound) = progress && header.blue_score > bound {
+            if let Some(bound) = progress
+                && header.blue_score > bound
+            {
                 info!("PALW pruning held: candidate={candidate_point} reason=CLAIM_RETENTION_ACTIVE ceiling={bound}");
                 return false;
             }
@@ -1157,7 +1193,8 @@ impl VirtualStateProcessor {
         // Gate C also preserves the lowest frontier a conviction could restore.
         // Below Gate C the ordinary frontier still applies after the claim-local check.
         if gate_c {
-            if let Some(bound) = kaspa_consensus_core::palw_security_certification_v1::palw_frontier_rollback_bound_v1(&state, state_params)
+            if let Some(bound) =
+                kaspa_consensus_core::palw_security_certification_v1::palw_frontier_rollback_bound_v1(&state, state_params)
                 && header.blue_score > bound
             {
                 info!("PALW pruning held: candidate={candidate_point} reason=FRONTIER_ROLLBACK_BOUND ceiling={bound}");
@@ -2689,7 +2726,9 @@ impl VirtualStateProcessor {
         let fp = self.palw_freeprompt_params_v3.as_ref()?;
         let beacon = self.palw_beacon_fact_of_candidate(point.block, slot).ok()?;
         let mut end = beacon.beacon_daa.checked_add(fp.receipt_use_window_daa())?;
-        if let Some(hard) = kaspa_consensus_core::palw_state_v2::palw_protected_receipt_spend_deadline_v1(state, &id, claim.accepted_daa).ok()? {
+        if let Some(hard) =
+            kaspa_consensus_core::palw_state_v2::palw_protected_receipt_spend_deadline_v1(state, &id, claim.accepted_daa).ok()?
+        {
             end = end.min(hard);
         }
         let pricing = self.palw_fp_pricing()?;
@@ -4102,7 +4141,8 @@ impl VirtualStateProcessor {
             if self.palw_snapshot_builtin_class_v1(*id, class, snapshot.class_semantics.get(id))? {
                 continue;
             }
-            let Some(record) = store.get_checked(*id).map_err(|why| format!("snapshot class {id} declaration read failed: {why}"))? else {
+            let Some(record) = store.get_checked(*id).map_err(|why| format!("snapshot class {id} declaration read failed: {why}"))?
+            else {
                 if complete {
                     return Err(format!("snapshot class {id} has no declaration index row"));
                 }
@@ -5059,19 +5099,22 @@ impl VirtualStateProcessor {
         ctx: &UtxoProcessingContext,
         state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
         daa: u64,
-    ) -> Result<(std::collections::HashSet<TransactionOutpoint>, kaspa_consensus_core::palw_state_v2::Tb1FeeGrants), PalwLocalTransitionFaultV1> {
+    ) -> Result<
+        (std::collections::HashSet<TransactionOutpoint>, kaspa_consensus_core::palw_state_v2::Tb1FeeGrants),
+        PalwLocalTransitionFaultV1,
+    > {
         use kaspa_consensus_core::palw_state_v2::PalwConsensusObjectV2;
         // Check every source whose ordinary inputs can be accepted on this
         // SecurityParent, including principal declared by an effective GC2 sibling.
-        let blocks=if let Some(order)=ctx.gc2_order() {
+        let blocks = if let Some(order) = ctx.gc2_order() {
             order.blocks().to_vec()
         } else {
             std::iter::once(ctx.selected_parent())
                 .chain(ctx.ghostdag_data.consensus_ordered_mergeset_without_selected_parent(self.ghostdag_store.deref()))
                 .collect()
         };
-        let mut mergeset_txs:Vec<_>=blocks.into_iter()
-            .flat_map(|block| (*self.block_transactions_store.get(block).unwrap()).clone()).collect();
+        let mut mergeset_txs: Vec<_> =
+            blocks.into_iter().flat_map(|block| (*self.block_transactions_store.get(block).unwrap()).clone()).collect();
         // The TB1 fee exception is consulted only for a spend. Scan *all*
         // inputs before filtering any lifecycle payloads, including all
         // effective GC2 siblings. Do not infer emptiness from a block tag.
@@ -5171,14 +5214,19 @@ impl VirtualStateProcessor {
     // reservation. Keep these points in the principal exclusion set as
     // well as the ordinary spend gate. Reuse grants across transactions.
     pub(in crate::pipeline::virtual_processor) fn tb1_fee_grants_at(
-        &self, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2, daa: u64,
+        &self,
+        state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+        daa: u64,
     ) -> Result<kaspa_consensus_core::palw_state_v2::Tb1FeeGrants, PalwLocalTransitionFaultV1> {
         if !kaspa_consensus_core::palw_state_v2::tb1_booking_carrier::enabled(&self.native_redemption_params_v33, daa) {
             return Ok(Default::default());
         }
-        self.with_carrier_history(state, |history| state.tb1_fee_grants_at_parent(&self.native_redemption_params_v33, history, daa)).map_err(|_| PalwLocalTransitionFaultV1::Context(
-            kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::StoreUnreadable,
-        ))
+        self.with_carrier_history(state, |history| state.tb1_fee_grants_at_parent(&self.native_redemption_params_v33, history, daa))
+            .map_err(|_| {
+                PalwLocalTransitionFaultV1::Context(
+                    kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::StoreUnreadable,
+                )
+            })
     }
 
     pub(in crate::pipeline::virtual_processor) fn palw_v2_locks_and_tb1_inputs(
@@ -5194,21 +5242,31 @@ impl VirtualStateProcessor {
         let duty_gate = self.palw_audit_2026_09_23_at(now_daa) || self.palw_kernel_opv_fence().is_some();
         let mut out = std::collections::HashSet::new();
         if self.native_redemption_params_v33.isolated_gc2_dealer_active_at(now_daa) {
-            out.extend(state.gc2_native_locked_fee_outpoints().map_err(|_| PalwLocalTransitionFaultV1::Context(
-                kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::StoreUnreadable,
-            ))?);
+            out.extend(state.gc2_native_locked_fee_outpoints().map_err(|_| {
+                PalwLocalTransitionFaultV1::Context(
+                    kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::StoreUnreadable,
+                )
+            })?);
         }
-        out.extend(state.fast_job_locked_fee_outpoints().map_err(|_| PalwLocalTransitionFaultV1::Context(
-            kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::StoreUnreadable,
-        ))?);
-        let reserved = state.tb1_edge_locked_fee_outpoints().map_err(|_| PalwLocalTransitionFaultV1::Context(
-            kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::StoreUnreadable,
-        ))?;
+        out.extend(state.fast_job_locked_fee_outpoints().map_err(|_| {
+            PalwLocalTransitionFaultV1::Context(
+                kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::StoreUnreadable,
+            )
+        })?);
+        let reserved = state.tb1_edge_locked_fee_outpoints().map_err(|_| {
+            PalwLocalTransitionFaultV1::Context(
+                kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::StoreUnreadable,
+            )
+        })?;
         out.extend(reserved.iter().copied());
-        out.extend(state.minimal_review_fee_locked_outpoints().map_err(|_| PalwLocalTransitionFaultV1::Context(
-            kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::StoreUnreadable,
-        ))?);
-        if self.palw_bond_params_v2.is_none() {return Ok((out, reserved));}
+        out.extend(state.minimal_review_fee_locked_outpoints().map_err(|_| {
+            PalwLocalTransitionFaultV1::Context(
+                kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::StoreUnreadable,
+            )
+        })?);
+        if self.palw_bond_params_v2.is_none() {
+            return Ok((out, reserved));
+        }
         for (key, record) in state.bonds_iter() {
             if self.palw_v2_bond_is_locked(state, key, record, now_daa, duty_gate)? {
                 out.insert(key.0);
@@ -5349,7 +5407,10 @@ impl VirtualStateProcessor {
         parent: BlockHash,
         daa: u64,
         body: &[Transaction],
-    ) -> Result<Option<kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference>, PalwLocalTransitionFaultV1> {
+    ) -> Result<
+        Option<kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference>,
+        PalwLocalTransitionFaultV1,
+    > {
         use kaspa_consensus_core::{
             palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
             palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable,
@@ -5362,13 +5423,16 @@ impl VirtualStateProcessor {
         let Some(coinbase) = body.first().filter(|tx| tx.is_coinbase()) else { return Ok(None) };
         let Some(claim) = paid_devnet_source_claim(&coinbase.payload) else { return Ok(None) };
         let Some((original, _)) = state.qf1_original_receipt(claim) else { return Ok(None) };
-        let original_body = self.qf1_source_block_at(state, original)
-            .map_err(|_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable))?;
+        let original_body =
+            self.qf1_source_block_at(state, original).map_err(|_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable))?;
         let Ok(job) = Moe2AwardReference::from_transactions(original_body.transactions.iter()) else { return Ok(None) };
         let Ok(data) = self.coinbase_manager.deserialize_coinbase_payload(&coinbase.payload) else { return Ok(None) };
-        let matches = job.claim == claim && state.last_point().is_some_and(|point| point.block == parent)
+        let matches = job.claim == claim
+            && state.last_point().is_some_and(|point| point.block == parent)
             && state.moe3_template_original(job, daa, params.palw_current_protocol_cut()) == Ok(original)
-            && data.subsidy > 0 && data.miner_data.script_public_key == state.moe3_source_script(self.genesis.hash, job, params.moe3_market_burn_active(daa));
+            && data.subsidy > 0
+            && data.miner_data.script_public_key
+                == state.moe3_source_script(self.genesis.hash, job, params.moe3_market_burn_active(daa));
         Ok(matches.then_some(job))
     }
 
@@ -5389,18 +5453,23 @@ impl VirtualStateProcessor {
             subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
         };
         let params = &self.native_redemption_params_v33;
-        if !params.is_paid_devnet() || !params.palw_fow1_public_final_active_at(daa)
+        if !params.is_paid_devnet()
+            || !params.palw_fow1_public_final_active_at(daa)
             || !txs.iter().any(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.as_slice() == TAG)
         {
             return withheld;
         }
-        let (Ok(job), Ok(body), Some(point)) = (Moe2AwardSource::from_transactions(txs.iter()), self.qf1_source_transactions(source), state.last_point()) else {
+        let (Ok(job), Ok(body), Some(point)) =
+            (Moe2AwardSource::from_transactions(txs.iter()), self.qf1_source_transactions(source), state.last_point())
+        else {
             return withheld;
         };
         let Some(tx) = body.first().filter(|tx| tx.is_coinbase()) else { return withheld };
         let Ok(coinbase) = self.coinbase_manager.deserialize_coinbase_payload(&tx.payload) else { return withheld };
-        if point.block != source || paid_devnet_source_claim(&tx.payload) != Some(job.reference.claim)
-            || coinbase.miner_data.script_public_key != state.moe3_source_script(self.genesis.hash, job.reference, params.moe3_market_burn_active(point.daa_score))
+        if point.block != source
+            || paid_devnet_source_claim(&tx.payload) != Some(job.reference.claim)
+            || coinbase.miner_data.script_public_key
+                != state.moe3_source_script(self.genesis.hash, job.reference, params.moe3_market_burn_active(point.daa_score))
             || state.moe3_template_original(job.reference, daa, params.palw_current_protocol_cut()).is_err()
             || state.claims_iter().any(|(_, claim)| claim.accepted_block == source && claim.escrowed_reward != 0)
         {
@@ -5544,14 +5613,21 @@ impl VirtualStateProcessor {
         point: &kaspa_consensus_core::palw_state_v2::PalwBlockContextV2,
     ) -> Result<BlockHashMap<u64>, PalwLocalTransitionFaultV1> {
         let mut withheld = BlockHashMap::default();
-        if self.native_redemption_params_v33.palw_fast_final600_at(point.daa_score).is_some(){
-            for block in ghostdag_data.unordered_mergeset_without_selected_parent(){
-                if mergeset_non_daa.contains(&block){continue}
-                if let Some((_,nominal))=self.minimal_declared_source_v1(block).map_err(|e|
-                    PalwLocalTransitionFaultV1::Resource(kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>(
-                        "minimal merged source",&e.to_string())))?{
+        if self.native_redemption_params_v33.palw_fast_final600_at(point.daa_score).is_some() {
+            for block in ghostdag_data.unordered_mergeset_without_selected_parent() {
+                if mergeset_non_daa.contains(&block) {
+                    continue;
+                }
+                if let Some((_, nominal)) = self.minimal_declared_source_v1(block).map_err(|e| {
+                    PalwLocalTransitionFaultV1::Resource(
+                        kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>(
+                            "minimal merged source",
+                            &e.to_string(),
+                        ),
+                    )
+                })? {
                     // A non-selected source has no immediate, unique award.
-                    withheld.insert(block,nominal);
+                    withheld.insert(block, nominal);
                 }
             }
         }
@@ -5718,25 +5794,28 @@ impl VirtualStateProcessor {
     > {
         // Only the lifecycle-specific cold reader drives authenticated slices.
         // Ordinary reads preserve the existing one-slice pause behavior.
-        let restore_activation = |state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2|
-            -> kaspa_database::prelude::StoreResult<()> {
-            if !restore_activation_history { return Ok(()); }
-            self.restore_minimal_gc2_activation_history_v1(state).map_err(|e| {
-                if e.kind() == std::io::ErrorKind::InvalidData {
-                    kaspa_database::prelude::StoreError::DataInconsistency(e.to_string())
-                } else {
-                    kaspa_database::prelude::StoreError::LocalResourceUnavailable(e.to_string())
+        let restore_activation =
+            |state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2| -> kaspa_database::prelude::StoreResult<()> {
+                if !restore_activation_history {
+                    return Ok(());
                 }
-            })
-        };
-        let sink = self.gc2_virtual_ledger_tip_v1(captured)
+                self.restore_minimal_gc2_activation_history_v1(state).map_err(|e| {
+                    if e.kind() == std::io::ErrorKind::InvalidData {
+                        kaspa_database::prelude::StoreError::DataInconsistency(e.to_string())
+                    } else {
+                        kaspa_database::prelude::StoreError::LocalResourceUnavailable(e.to_string())
+                    }
+                })
+            };
+        let sink = self
+            .gc2_virtual_ledger_tip_v1(captured)
             .map_err(|e| kaspa_database::prelude::StoreError::LocalResourceUnavailable(e.to_string()))?;
         // Release the local snapshot mutex before any native history read.
-        let cached = self.palw_reader_snapshot.lock().as_ref()
-            .filter(|(at, _)| *at == sink).map(|(_, state)| Arc::clone(state));
+        let cached = self.palw_reader_snapshot.lock().as_ref().filter(|(at, _)| *at == sink).map(|(_, state)| Arc::clone(state));
         if let Some(state) = cached {
             restore_activation(&state)?;
-            state.check_gc2_configured_state(&self.native_redemption_params_v33)
+            state
+                .check_gc2_configured_state(&self.native_redemption_params_v33)
                 .map_err(|e| kaspa_database::prelude::StoreError::DataInconsistency(e.to_string()))?;
             self.check_minimal_gc2_activation_history_v1(&state).map_err(|e| {
                 if e.kind() == std::io::ErrorKind::InvalidData {
@@ -5756,7 +5835,8 @@ impl VirtualStateProcessor {
         restore_activation(&tip_state)?;
         self.validate_reader_native_checkpoint_v1(&tip_state, params, boundary_blue)?;
         if tip_block == sink {
-            tip_state.check_gc2_configured_state(&self.native_redemption_params_v33)
+            tip_state
+                .check_gc2_configured_state(&self.native_redemption_params_v33)
                 .map_err(|e| kaspa_database::prelude::StoreError::DataInconsistency(e.to_string()))?;
             // The common case: the store's own cache holds it; keep no second copy.
             *self.palw_reader_snapshot.lock() = None;
@@ -5767,7 +5847,8 @@ impl VirtualStateProcessor {
                 "native reader cannot authenticate sink {sink} from tip {tip_block}: reachability unavailable"
             )));
         }
-        let path = self.ledger_chain_path_v1(tip_block, sink)
+        let path = self
+            .ledger_chain_path_v1(tip_block, sink)
             .map_err(|e| kaspa_database::prelude::StoreError::LocalResourceUnavailable(e.to_string()))?;
         match crate::processes::palw_state_walk::walk_chain_path_retained_v1(
             &store,
@@ -5779,7 +5860,8 @@ impl VirtualStateProcessor {
             Ok(state) => {
                 restore_activation(&state)?;
                 self.validate_reader_native_checkpoint_v1(&state, params, boundary_blue)?;
-                state.check_gc2_configured_state(&self.native_redemption_params_v33)
+                state
+                    .check_gc2_configured_state(&self.native_redemption_params_v33)
                     .map_err(|e| kaspa_database::prelude::StoreError::DataInconsistency(e.to_string()))?;
                 let state = Arc::new(state);
                 *self.palw_reader_snapshot.lock() = Some((sink, Arc::clone(&state)));
@@ -7536,7 +7618,10 @@ impl VirtualStateProcessor {
             return kaspa_consensus_core::palw_tb1::mad2_admission::registration::verify_candidate_signature(
                 state,
                 object,
-                kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(self.network_id_bytes.as_slice(), Some(self.genesis.hash)),
+                kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
+                    self.network_id_bytes.as_slice(),
+                    Some(self.genesis.hash),
+                ),
                 Self::verify_mldsa87_with_context_bool,
             );
         }
@@ -9307,7 +9392,10 @@ impl VirtualStateProcessor {
     }
 
     /// Full RFC-0005..0020 public activation helpers (QF1 REVIEW_HOLD lifted, TB1/MAD2 4-node committee).
-    pub(in crate::pipeline::virtual_processor) fn palw_tb1_bootstrap_plan_at(&self, daa_score: u64) -> Option<kaspa_consensus_core::Hash64> {
+    pub(in crate::pipeline::virtual_processor) fn palw_tb1_bootstrap_plan_at(
+        &self,
+        daa_score: u64,
+    ) -> Option<kaspa_consensus_core::Hash64> {
         self.private_tb1_bootstrap_plan.or_else(|| self.native_redemption_params_v33.palw_tb1_bootstrap_plan_at(daa_score))
     }
 
@@ -9322,7 +9410,10 @@ impl VirtualStateProcessor {
         self.private_mad2_plan.or_else(|| self.native_redemption_params_v33.palw_mad2_plan_at(daa_score))
     }
 
-    pub(in crate::pipeline::virtual_processor) fn palw_tb1_panel_policy_at(&self, daa_score: u64) -> Option<kaspa_consensus_core::Hash64> {
+    pub(in crate::pipeline::virtual_processor) fn palw_tb1_panel_policy_at(
+        &self,
+        daa_score: u64,
+    ) -> Option<kaspa_consensus_core::Hash64> {
         self.private_tb1_panel_policy.or_else(|| self.native_redemption_params_v33.palw_tb1_panel_policy_at(daa_score))
     }
 
@@ -9589,7 +9680,8 @@ impl VirtualStateProcessor {
         let mut scheduled_work = std::collections::BTreeSet::new();
         if let Some(policy) = schedule_policy.filter(|_| !ordered.is_empty()) {
             let source = self.exec_carrier_source.get().ok_or(PalwLocalTransitionFaultV1::Context(
-                kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable))?;
+                kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable,
+            ))?;
             let window = match source.inclusion_window(ghostdag_data.selected_parent, accepting_block, daa_score, &policy) {
                 Ok(window) => match self.exec_rate_clock_ms(ghostdag_data.selected_parent, &policy) {
                     Ok(ms) if window.rate_clock_ms == ms => window,
@@ -9602,14 +9694,19 @@ impl VirtualStateProcessor {
                 Err(LookupError::Local(fault)) => return Err(PalwLocalTransitionFaultV1::Context(fault)),
             };
             for &block in &ordered {
-                let unavailable = |_| PalwLocalTransitionFaultV1::Context(
-                    kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable);
+                let unavailable = |_| {
+                    PalwLocalTransitionFaultV1::Context(
+                        kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable,
+                    )
+                };
                 let header = self.headers_store.get_header(block).map_err(unavailable)?;
                 let Ok(envelope) = PalwExecV2Envelope::decode(&header.palw_commitment) else { continue };
                 let anchor = self.ghostdag_store.get_selected_parent(block).map_err(unavailable)?;
-                if envelope.validate_shape().is_err() || envelope.anchor != anchor
+                if envelope.validate_shape().is_err()
+                    || envelope.anchor != anchor
                     || envelope.expected_payload_root(header.hash_merkle_root) != Some(envelope.payload_root)
-                    || envelope.network_domain != self.palw_network_domain_v2() {
+                    || envelope.network_domain != self.palw_network_domain_v2()
+                {
                     continue;
                 }
                 let receipt = match source.merged(ghostdag_data.selected_parent, block, &policy) {
@@ -9623,15 +9720,26 @@ impl VirtualStateProcessor {
                     Err(LookupError::Local(fault)) => return Err(PalwLocalTransitionFaultV1::Context(fault)),
                 }
                 let Some(spend) = receipt.spend() else { continue };
-                if !window.admits_merged_slot(spend.slot, &policy) || envelope.anchor != spend.signed_anchor
+                if !window.admits_merged_slot(spend.slot, &policy)
+                    || envelope.anchor != spend.signed_anchor
                     || envelope.executor_bond != spend.producer
-                    || !matches!((envelope.subtype, spend.purpose),
+                    || !matches!(
+                        (envelope.subtype, spend.purpose),
                         (kaspa_consensus_core::palw_exec_v2::PalwExecSubtypeV2::Tx, ExecPurpose::Transactions)
-                        | (kaspa_consensus_core::palw_exec_v2::PalwExecSubtypeV2::Slice, ExecPurpose::Slice)) {
+                            | (kaspa_consensus_core::palw_exec_v2::PalwExecSubtypeV2::Slice, ExecPurpose::Slice)
+                    )
+                {
                     continue;
                 }
-                if let Some(lineage) = receipt.merged_lineage(state, ghostdag_data.selected_parent, block, &policy,
-                    self.palw_network_domain_v2(), daa_score, self.native_redemption_params_v33.palw_current_protocol_cut()) {
+                if let Some(lineage) = receipt.merged_lineage(
+                    state,
+                    ghostdag_data.selected_parent,
+                    block,
+                    &policy,
+                    self.palw_network_domain_v2(),
+                    daa_score,
+                    self.native_redemption_params_v33.palw_current_protocol_cut(),
+                ) {
                     authenticated.insert(block, (receipt, lineage));
                 }
             }
@@ -9644,8 +9752,11 @@ impl VirtualStateProcessor {
         for block in ordered {
             use kaspa_consensus_core::palw_exec_view_v1::{PalwRoundLineageV1, PalwRoundRefusalV1 as Refusal};
             let verified = authenticated.get(&block);
-            if schedule_policy.is_some() && verified.and_then(|(c, _)| c.spend()).is_none_or(|s|
-                scheduled_slots.contains(&s.slot) || scheduled_work.contains(&s.work)) {
+            if schedule_policy.is_some()
+                && verified
+                    .and_then(|(c, _)| c.spend())
+                    .is_none_or(|s| scheduled_slots.contains(&s.slot) || scheduled_work.contains(&s.work))
+            {
                 verdicts.judged.push((block, Err(Refusal::PermitNotGranted)));
                 continue;
             }
@@ -9654,13 +9765,17 @@ impl VirtualStateProcessor {
             if let Some((receipt, _)) = verified
                 && let Some(spend) = receipt.spend().filter(|s| s.purpose == ExecPurpose::Slice)
             {
-                let missing_history = || PalwLocalTransitionFaultV1::Context(
-                    kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable);
+                let missing_history = || {
+                    PalwLocalTransitionFaultV1::Context(
+                        kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable,
+                    )
+                };
                 let header = self.headers_store.get_header(block).map_err(|_| missing_history())?;
                 let parent = self.ghostdag_store.get_selected_parent(block).map_err(|_| missing_history())?;
-                let bound = exec_v2 && PalwExecV2Envelope::decode(&header.palw_commitment).is_ok_and(|envelope| {
-                    envelope.matches_scheduled_slice(self.palw_network_domain_v2(), parent, spend.signed_anchor, spend.producer)
-                });
+                let bound = exec_v2
+                    && PalwExecV2Envelope::decode(&header.palw_commitment).is_ok_and(|envelope| {
+                        envelope.matches_scheduled_slice(self.palw_network_domain_v2(), parent, spend.signed_anchor, spend.producer)
+                    });
                 if bound {
                     scheduled_slots.insert(spend.slot);
                     scheduled_work.insert(spend.work);
@@ -9671,7 +9786,8 @@ impl VirtualStateProcessor {
                 continue;
             }
             // Historical slices are judged by the fold and carry no TX permit.
-            if verified.is_none() && exec_v2
+            if verified.is_none()
+                && exec_v2
                 && self.headers_store.get_header(block).is_ok_and(|header| {
                     PalwExecV2Envelope::is_v2_carriage(&header.palw_commitment)
                         && PalwExecV2Envelope::decode(&header.palw_commitment)
@@ -9767,7 +9883,9 @@ impl VirtualStateProcessor {
             })();
             match judged {
                 Ok((used, lineage, bond)) => {
-                    if let Some((receipt, _)) = verified && let Some(spend) = receipt.spend() {
+                    if let Some((receipt, _)) = verified
+                        && let Some(spend) = receipt.spend()
+                    {
                         scheduled_work.insert(spend.work);
                         scheduled_slots.insert(spend.slot);
                         verdicts.scheduled.push(receipt.clone());
@@ -11174,13 +11292,11 @@ impl VirtualStateProcessor {
     pub(in crate::pipeline::virtual_processor) fn palw_fp_pricing(
         &self,
     ) -> Option<kaspa_consensus_core::palw_state_v2::PalwFpPricingV1> {
-        self.palw_state_params_v2
-            .as_ref()
-            .map(|state| {
-                let mut pricing = kaspa_consensus_core::palw_state_v2::PalwFpPricingV1::of(state, self.palw_canonical_work_daa);
-                pricing.private_short_award = self.tfo3_short_award;
-                pricing
-            })
+        self.palw_state_params_v2.as_ref().map(|state| {
+            let mut pricing = kaspa_consensus_core::palw_state_v2::PalwFpPricingV1::of(state, self.palw_canonical_work_daa);
+            pricing.private_short_award = self.tfo3_short_award;
+            pricing
+        })
     }
 
     /// ADR-0137: `W₀` for a block of `daa_score` paying `subsidy`, where the work target is in
@@ -11248,9 +11364,8 @@ impl VirtualStateProcessor {
                     cache.entry(*class_id).or_insert_with(|| {
                         let program = admission.class.decode_program().ok()?;
                         let min_select_arms = self.palw_state_params_v2.as_ref()?.tir_fence2_active_at(0);
-                        kaspa_consensus_core::palw_tir_work_v1::palw_tir_model_work_v2(
-                            &program, &admission.canonical, min_select_arms,
-                        ).ok()
+                        kaspa_consensus_core::palw_tir_work_v1::palw_tir_model_work_v2(&program, &admission.canonical, min_select_arms)
+                            .ok()
                     });
                     continue;
                 }
@@ -11917,9 +12032,18 @@ impl VirtualStateProcessor {
                 }
             };
             if self.native_redemption_params_v33.palw_fast_final600_at(header.daa_score).is_some()
-                && self.minimal_declared_source_v1(*blue).map_err(|e|
-                    PalwLocalTransitionFaultV1::Resource(kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>(
-                        "minimal merged source",&e.to_string())))?.is_some(){
+                && self
+                    .minimal_declared_source_v1(*blue)
+                    .map_err(|e| {
+                        PalwLocalTransitionFaultV1::Resource(
+                            kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>(
+                                "minimal merged source",
+                                &e.to_string(),
+                            ),
+                        )
+                    })?
+                    .is_some()
+            {
                 // Its dedicated monetary source is withheld in every anticone;
                 // it does not become another BASE claim or work credit.
                 continue;
@@ -13173,26 +13297,37 @@ impl VirtualStateProcessor {
         }
     }
 
-    pub(crate) fn preflight_common_carrier(&self, tip:BlockHash, anchor:BlockHash, body:&kaspa_consensus_core::block::Block,
-        policy:&kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy) -> std::io::Result<()> {
+    pub(crate) fn preflight_common_carrier(
+        &self,
+        tip: BlockHash,
+        anchor: BlockHash,
+        body: &kaspa_consensus_core::block::Block,
+        policy: &kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy,
+    ) -> std::io::Result<()> {
         use kaspa_consensus_core::palw_state_v2::exec_carrier::LookupError;
         let source = self.exec_carrier_source.get().ok_or(std::io::ErrorKind::NotFound)?;
         let error = |e| match e {
-            LookupError::Invalid(why) => std::io::Error::new(std::io::ErrorKind::InvalidData,why),
+            LookupError::Invalid(why) => std::io::Error::new(std::io::ErrorKind::InvalidData, why),
             LookupError::Local(f) => std::io::Error::other(f.to_string()),
         };
-        let receipt = source.candidate(tip,anchor,body,policy).map_err(error)?;
+        let receipt = source.candidate(tip, anchor, body, policy).map_err(error)?;
         if let Some(spend) = receipt.spend() {
-            let window = source.inclusion_window(tip,None,body.header.daa_score,policy).map_err(error)?;
-            let admitted = if self.native_redemption_params_v33.isolated_gc2_profile_at(body.header.daa_score)
-                .is_some_and(|p| p.exec_annex_at(body.header.daa_score)) {
+            let window = source.inclusion_window(tip, None, body.header.daa_score, policy).map_err(error)?;
+            let admitted = if self
+                .native_redemption_params_v33
+                .isolated_gc2_profile_at(body.header.daa_score)
+                .is_some_and(|p| p.exec_annex_at(body.header.daa_score))
+            {
                 // A new EXEC is signed in its own slot. The later ordinary
                 // importer separately requires a strictly later control slot.
-                tip == anchor && body.header.direct_parents() == [anchor]
+                tip == anchor
+                    && body.header.direct_parents() == [anchor]
                     && window.permits_signing_slot(spend.slot, policy.permit_lifetime_slots)
-            } else { window.admits_merged_slot(spend.slot, policy) };
+            } else {
+                window.admits_merged_slot(spend.slot, policy)
+            };
             if !admitted {
-                return Err(std::io::Error::new(std::io::ErrorKind::InvalidData,"signed permit outside carrier slot window"));
+                return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "signed permit outside carrier slot window"));
             }
         }
         Ok(())
@@ -13202,12 +13337,14 @@ impl VirtualStateProcessor {
     /// instance, including a staging instance during IBD. Never substitute
     /// the virtual tip's timestamp when reading a historical permit.
     pub(crate) fn exec_rate_clock_ms(
-        &self, parent: BlockHash, policy: &kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy,
+        &self,
+        parent: BlockHash,
+        policy: &kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy,
     ) -> Result<u64, kaspa_consensus_core::palw_state_v2::exec_carrier::LookupError> {
+        use kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1;
         use kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable;
         use kaspa_consensus_core::palw_state_v2::exec_carrier::LookupError;
         use kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::NativeRateClockPolicy;
-        use kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1;
         let stamp = self.headers_store.get_timestamp(parent).map_err(|_| LookupError::Local(HistoryUnavailable))?;
         let previous = match policy.rate_clock {
             NativeRateClockPolicy::SelectedParentTimestampV1 { .. } => None,
@@ -13216,28 +13353,39 @@ impl VirtualStateProcessor {
                 if daa < policy.activation_daa {
                     None
                 } else {
-                    let state = self.palw_candidate_state_v2_checked(parent).map_err(|why| LookupError::Local(match why {
-                        PalwWeighFaultV2::NoOpinion => HistoryUnavailable,
-                        PalwWeighFaultV2::StoreUnreadable => PalwSourceBootstrapContextFaultV1::StoreUnreadable,
-                        PalwWeighFaultV2::NativeCapacityUnavailable => PalwSourceBootstrapContextFaultV1::CapacityUnavailable,
-                    }))?;
+                    let state = self.palw_candidate_state_v2_checked(parent).map_err(|why| {
+                        LookupError::Local(match why {
+                            PalwWeighFaultV2::NoOpinion => HistoryUnavailable,
+                            PalwWeighFaultV2::StoreUnreadable => PalwSourceBootstrapContextFaultV1::StoreUnreadable,
+                            PalwWeighFaultV2::NativeCapacityUnavailable => PalwSourceBootstrapContextFaultV1::CapacityUnavailable,
+                        })
+                    })?;
                     if state.last_point().map(|point| point.block) != Some(parent) {
                         return Err(LookupError::Local(HistoryUnavailable));
                     }
-                    Some(state.selected_rate_clock_ms().map_err(|_| LookupError::Local(PalwSourceBootstrapContextFaultV1::StoreUnreadable))?
-                        .ok_or(LookupError::Local(HistoryUnavailable))?)
+                    Some(
+                        state
+                            .selected_rate_clock_ms()
+                            .map_err(|_| LookupError::Local(PalwSourceBootstrapContextFaultV1::StoreUnreadable))?
+                            .ok_or(LookupError::Local(HistoryUnavailable))?,
+                    )
                 }
             }
         };
         policy.rate_clock.fold_elapsed_ms(previous, stamp).ok_or(LookupError::Invalid("SCHEDULE parent clock precedes profile origin"))
     }
 
-    pub(crate) fn exec_schedule_policy_at(&self, daa: u64) -> Option<kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy> {
-        self.native_redemption_params_v33.palw_winner_schedule_policy().filter(|policy|
-            daa >= policy.activation_daa && self.palw_common_admission_active_at(daa)
-            && self.native_redemption_params_v33.palw_common_recovery_active_at(daa)
-            && self.native_redemption_params_v33.palw_tb1_common_roles_active_at(daa)
-            && self.native_redemption_params_v33.palw_ticket_qualified_panel_active_at(daa))
+    pub(crate) fn exec_schedule_policy_at(
+        &self,
+        daa: u64,
+    ) -> Option<kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy> {
+        self.native_redemption_params_v33.palw_winner_schedule_policy().filter(|policy| {
+            daa >= policy.activation_daa
+                && self.palw_common_admission_active_at(daa)
+                && self.native_redemption_params_v33.palw_common_recovery_active_at(daa)
+                && self.native_redemption_params_v33.palw_tb1_common_roles_active_at(daa)
+                && self.native_redemption_params_v33.palw_ticket_qualified_panel_active_at(daa)
+        })
     }
 
     /// **ADR-0125 §7.4: the round's view from the selected-parent PALW snapshot**, never the store tip.
@@ -13252,14 +13400,19 @@ impl VirtualStateProcessor {
         if !lane.activation.is_active(virtual_state.daa_score) {
             return None;
         }
-        let annex = self.native_redemption_params_v33.isolated_gc2_profile_at(virtual_state.daa_score)
+        let annex = self
+            .native_redemption_params_v33
+            .isolated_gc2_profile_at(virtual_state.daa_score)
             .is_some_and(|p| p.exec_annex_at(virtual_state.daa_score));
         let (sink, anchor) = if annex {
             let parent = self.gc2_template_security_parent(&virtual_state).ok()?;
             (parent, parent)
         } else {
             let sink = virtual_state.ghostdag_data.selected_parent;
-            let anchor = self.ghostdag_store.get_selected_parent(sink).ok()
+            let anchor = self
+                .ghostdag_store
+                .get_selected_parent(sink)
+                .ok()
                 .filter(|anchor| !kaspa_consensus_core::blockhash::BlockHashExtensions::is_origin(anchor))?;
             (sink, anchor)
         };
@@ -13282,27 +13435,39 @@ impl VirtualStateProcessor {
                 Some(plan) => {
                     let window = source.inclusion_window(sink, None, virtual_state.daa_score, &policy).ok()?;
                     let clock = self.exec_rate_clock_ms(sink, &policy).ok()?;
-                    (window.rate_clock_ms == clock && window.permits_signing_slot(plan.slot, policy.permit_lifetime_slots)).then_some(plan)
+                    (window.rate_clock_ms == clock && window.permits_signing_slot(plan.slot, policy.permit_lifetime_slots))
+                        .then_some(plan)
                 }
                 None => None,
             };
-            planned.filter(|p| p.selected_parent == sink && p.template_anchor == anchor && p.signed_round == round)
+            planned
+                .filter(|p| p.selected_parent == sink && p.template_anchor == anchor && p.signed_round == round)
                 .and_then(|p| {
-                    let permit = state.planned_lane_permit(&p, &policy, self.palw_network_domain_v2(), virtual_state.daa_score,
-                        self.native_redemption_params_v33.palw_current_protocol_cut())?;
-                    let tx = p.hold.purpose == kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::ExecPurpose::Transactions;
+                    let permit = state.planned_lane_permit(
+                        &p,
+                        &policy,
+                        self.palw_network_domain_v2(),
+                        virtual_state.daa_score,
+                        self.native_redemption_params_v33.palw_current_protocol_cut(),
+                    )?;
+                    let tx = p.hold.purpose
+                        == kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::ExecPurpose::Transactions;
                     scheduled = Some(p);
                     tx.then_some(permit)
-                }).into_iter().collect()
+                })
+                .into_iter()
+                .collect()
         } else {
             state
-            .round_schedule(span)
-            .map(|schedule| {
-                kaspa_consensus_core::palw_execution_lane_v1::palw_execution_permits_v2(schedule, round, width, tickets_only)
-            })
-            .unwrap_or_default()
+                .round_schedule(span)
+                .map(|schedule| {
+                    kaspa_consensus_core::palw_execution_lane_v1::palw_execution_permits_v2(schedule, round, width, tickets_only)
+                })
+                .unwrap_or_default()
         };
-        let used = if policy.is_some() { Vec::new() } else {
+        let used = if policy.is_some() {
+            Vec::new()
+        } else {
             (0..width).filter(|index| state.round_permit_used(span, round, *index)).collect()
         };
         let (finals_span, finals) = state.round_finals();

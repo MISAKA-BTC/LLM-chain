@@ -634,11 +634,7 @@ fn mean_seconds(millis: u64, samples: u64) -> String {
         return "<0.001".into();
     }
     let mean = (u128::from(millis) + u128::from(samples / 2)) / u128::from(samples);
-    if mean % 1000 == 0 {
-        (mean / 1000).to_string()
-    } else {
-        format!("{}.{:03}", mean / 1000, mean % 1000)
-    }
+    if mean % 1000 == 0 { (mean / 1000).to_string() } else { format!("{}.{:03}", mean / 1000, mean % 1000) }
 }
 
 fn giga(compute: u128) -> String {

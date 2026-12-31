@@ -115,9 +115,11 @@ pub fn allocate_coinbase(coinbase: u128, max_coinbase: u128, weights: &[(Hash64,
 /// Split an already authenticated service pool in the committed seat order.
 pub(crate) fn service_payments<T: Copy>(recipients: &[T], total: u64) -> impl Iterator<Item = (T, u64)> + '_ {
     let seats = recipients.len() as u64;
-    recipients.iter().copied().enumerate().map(move |(i, recipient)| {
-        (recipient, total / seats + u64::from((i as u64) < total % seats))
-    })
+    recipients
+        .iter()
+        .copied()
+        .enumerate()
+        .map(move |(i, recipient)| (recipient, total / seats + u64::from((i as u64) < total % seats)))
 }
 
 /// All POSITION fields count atoms (100,000,000 atoms per POSITION).
@@ -154,8 +156,13 @@ impl MarketAmounts {
     pub fn at_registration() -> Self {
         let issued = u128::from(super::PALW_MODEL_POSITION_SUPPLY_V1) * POSITION_ATOMS_PER_WHOLE;
         Self {
-            virtual_cash: u128::from(super::PALW_MODEL_MARKET_VIRTUAL_SOMPI_V2), real_cash: 0, seed_floor: 0,
-            inventory: issued, holders: 0, retired: 0, issued,
+            virtual_cash: u128::from(super::PALW_MODEL_MARKET_VIRTUAL_SOMPI_V2),
+            real_cash: 0,
+            seed_floor: 0,
+            inventory: issued,
+            holders: 0,
+            retired: 0,
+            issued,
         }
     }
 

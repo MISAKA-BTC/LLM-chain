@@ -86,11 +86,7 @@ impl<'a> Mailboxes<'a> {
     fn stamp(path: &std::path::Path) -> Option<Install> {
         use std::os::unix::fs::MetadataExt;
         let entry = std::fs::symlink_metadata(path).ok()?;
-        entry.is_file().then(|| Install {
-            device: entry.dev(),
-            inode: entry.ino(),
-            changed: (entry.ctime(), entry.ctime_nsec()),
-        })
+        entry.is_file().then(|| Install { device: entry.dev(), inode: entry.ino(), changed: (entry.ctime(), entry.ctime_nsec()) })
     }
 
     // The miner owns this watch for one bounded nonce search. Outside

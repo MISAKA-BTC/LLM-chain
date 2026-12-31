@@ -3,16 +3,25 @@
 //! create a live reservation. No old contract dispatches this writer.
 pub mod carrier;
 mod grants;
-pub use grants::Tb1FeeGrants;
 use super::*;
 use crate::{
     api::ConsensusApi,
     palw_kernel_route_v1::PalwKernelRouteStateV1,
     palw_tb1::common_role::handover::generation::edge_contract::{
-        anchor::{self, Projection, consent::{Challenge, Consent}, fees::HolderBudget},
-        book::{Book, branch::Branch, persist::MAX_ENCODED_BYTES, reopen::{Terms, MAX_BYTES}},
+        anchor::{
+            self, Projection,
+            consent::{Challenge, Consent},
+            fees::HolderBudget,
+        },
+        book::{
+            Book,
+            branch::Branch,
+            persist::MAX_ENCODED_BYTES,
+            reopen::{MAX_BYTES, Terms},
+        },
     },
 };
+pub use grants::Tb1FeeGrants;
 use std::io;
 
 pub(super) const KEY: &[u8] = b"TB1/selected-book/v1";
@@ -33,7 +42,9 @@ fn decode(raw: &[u8]) -> io::Result<([Hash64; 8], u64, Book)> {
 }
 
 fn frame(raw: &[u8]) -> io::Result<([Hash64; 8], u64, Book, Option<Terms>)> {
-    if raw.len() > MAX_ROW { return Err(invalid()); }
+    if raw.len() > MAX_ROW {
+        return Err(invalid());
+    }
     let (raw, grants) = grants::split(raw)?;
     if !(HEADER..=MAX_ROW).contains(&raw.len()) || !(raw.starts_with(TAG) || raw.starts_with(REPLAY_TAG)) {
         return Err(invalid());
@@ -46,7 +57,9 @@ fn frame(raw: &[u8]) -> io::Result<([Hash64; 8], u64, Book, Option<Terms>)> {
     let mut body = &raw[HEADER..];
     let terms = if raw.starts_with(REPLAY_TAG) { Some(Terms::read(&mut body)?) } else { None };
     let book = Book::decode(body)?;
-    if grants.is_some_and(|ids| ids.len() != book.locked_inputs().len() * 64) { return Err(invalid()); }
+    if grants.is_some_and(|ids| ids.len() != book.locked_inputs().len() * 64) {
+        return Err(invalid());
+    }
     if fields.contains(&Hash64::default())
         || fields[2] == fields[3]
         || !book.contains(fields[1].as_bytes())
@@ -64,7 +77,9 @@ fn frame(raw: &[u8]) -> io::Result<([Hash64; 8], u64, Book, Option<Terms>)> {
 // writer also Borsh-encodes the inner Vec<u8> before inserting that value.
 // Both lengths occupy space even though MAX_ROW bounds only the inner body.
 fn stored_charge(raw_len: usize) -> Option<u64> {
-    if raw_len > MAX_ROW { return None; }
+    if raw_len > MAX_ROW {
+        return None;
+    }
     raw_len.checked_add(1 + 4 + KEY.len() + 4 + 4)?.try_into().ok()
 }
 
@@ -103,7 +118,9 @@ fn encode_with(fields: [Hash64; 8], base: u64, book: &Book, terms: Option<Terms>
         raw.extend_from_slice(id.as_byte_slice());
     }
     raw.extend_from_slice(&base.to_le_bytes());
-    if let Some(terms) = terms { terms.append(&mut raw); }
+    if let Some(terms) = terms {
+        terms.append(&mut raw);
+    }
     raw.extend_from_slice(&encoded);
     raw
 }
@@ -125,13 +142,19 @@ fn check_replacement(old: &[u8], new: &[u8]) -> io::Result<()> {
     let Some(terms) = terms else {
         return if old_terms.is_none() { Ok(()) } else { Err(invalid()) };
     };
-    if old_terms.is_none() || old_ids[0] != ids[0] || old_ids[1] == ids[1]
-        || old_ids[2] == ids[2] || old_ids[3] == ids[3] || previous >= base
+    if old_terms.is_none()
+        || old_ids[0] != ids[0]
+        || old_ids[1] == ids[1]
+        || old_ids[2] == ids[2]
+        || old_ids[3] == ids[3]
+        || previous >= base
     {
         return Err(invalid());
     }
     let (prior, _, _) = book.replay_inputs(ids[1].as_bytes(), terms)?;
-    if prior != old_book { return Err(invalid()); }
+    if prior != old_book {
+        return Err(invalid());
+    }
     grants::preserves(unframe(old)?, &old_book, unframe(new)?, &book)?;
     Ok(())
 }
@@ -140,7 +163,8 @@ fn check_replacement(old: &[u8], new: &[u8]) -> io::Result<()> {
 // Retaining the same inputs does not prove descent from a particular duty.
 fn check_lineage(initial: Hash64, predecessor: Hash64, successor: Hash64, old: Option<Hash64>) -> io::Result<()> {
     if [initial, predecessor, successor].contains(&Hash64::default())
-        || successor == initial || predecessor == successor
+        || successor == initial
+        || predecessor == successor
         || old != (predecessor != initial).then_some(predecessor)
     {
         return Err(invalid());
@@ -179,7 +203,8 @@ fn binding(route: &PalwKernelRouteStateV1, raw: &[u8]) -> io::Result<Book> {
         if decision.predecessor == initial.terms.assignment() {
             book.check_initial_owners(assignment.as_bytes(), terms)?;
         }
-        let matches = |purpose: RecoveryPurpose, service: &crate::palw_tb1::common_role::handover::generation::edge_contract::Service| {
+        let matches = |purpose: RecoveryPurpose,
+                       service: &crate::palw_tb1::common_role::handover::generation::edge_contract::Service| {
             let signed = &hand.opening.rounds[purpose.ordinal() as usize];
             service.lane.min_blue == signed.vss_and_freeze_blue
                 && service.lane.release_daa == signed.release_from_daa
@@ -187,7 +212,9 @@ fn binding(route: &PalwKernelRouteStateV1, raw: &[u8]) -> io::Result<Book> {
                 && stage.matches_successor_slices(purpose, &service.demand)
         };
         if !matches(RecoveryPurpose::Role, &terms.role)
-            || terms.paid.is_some_and(|(_, exec, panel)| !matches(RecoveryPurpose::Exec, &exec) || !matches(RecoveryPurpose::Panel, &panel))
+            || terms
+                .paid
+                .is_some_and(|(_, exec, panel)| !matches(RecoveryPurpose::Exec, &exec) || !matches(RecoveryPurpose::Panel, &panel))
         {
             return Err(invalid());
         }
@@ -214,9 +241,7 @@ impl PalwChainStateV2 {
             return Ok(Vec::new());
         }
         let book = binding(route, raw)?;
-        Ok(book.locked_inputs().map(|(id, index)| {
-            crate::tx::TransactionOutpoint::new(Hash64::from_bytes(id), index)
-        }).collect())
+        Ok(book.locked_inputs().map(|(id, index)| crate::tx::TransactionOutpoint::new(Hash64::from_bytes(id), index)).collect())
     }
 
     /// A legacy row has locks but never grants. An unrelated obligation
@@ -225,9 +250,8 @@ impl PalwChainStateV2 {
         let Some(route) = self.kernel_route_state_v1() else { return Ok(Default::default()) };
         let Some(raw) = current(route)?.filter(|r| r.starts_with(grants::TAG)) else { return Ok(Default::default()) };
         let book = binding(route, raw)?;
-        let points = book.locked_inputs().map(|(id, index)| {
-            crate::tx::TransactionOutpoint::new(Hash64::from_bytes(id), index)
-        }).collect();
+        let points =
+            book.locked_inputs().map(|(id, index)| crate::tx::TransactionOutpoint::new(Hash64::from_bytes(id), index)).collect();
         let mut approved = Tb1FeeGrants::read(raw, &book)?;
         approved.exclude(&conflicting_inputs(self, &points)?);
         Ok(approved)
@@ -236,39 +260,60 @@ impl PalwChainStateV2 {
     /// Rebuild only the current generation's VSS grants from the selected
     /// parent. Legacy and exact-ID rows require no extra history.
     pub fn tb1_fee_grants_at_parent(
-        &self, params: &crate::config::params::Params, history: &dyn ConsensusApi, daa: u64,
+        &self,
+        params: &crate::config::params::Params,
+        history: &dyn ConsensusApi,
+        daa: u64,
     ) -> io::Result<Tb1FeeGrants> {
         use crate::palw_tb1::{rebootstrap::RecoveryPurpose, vss_public::successor_ready::CommonVssEpoch};
         let Some(route) = self.kernel_route_state_v1() else { return Ok(Default::default()) };
         let Some(raw) = current(route)?.filter(|r| r.starts_with(grants::SCOPED)) else { return self.tb1_fee_grants() };
-        if !carrier::enabled(params, daa) { return Ok(Default::default()); }
+        if !carrier::enabled(params, daa) {
+            return Ok(Default::default());
+        }
         let (ids, base, book, terms) = frame(raw)?;
         let terms = terms.ok_or_else(invalid)?;
         let Some(epoch) = CommonVssEpoch::from_state(self)? else { return Ok(Default::default()) };
-        if epoch.assignment != ids[1] || epoch.activated_at != ids[2] { return Ok(Default::default()); }
+        if epoch.assignment != ids[1] || epoch.activated_at != ids[2] {
+            return Ok(Default::default());
+        }
         let services = [terms.paid.map(|(_, e, _)| e), terms.paid.map(|(_, _, p)| p), Some(terms.role)];
-        if services.iter().flatten().all(|s| daa >= s.lane.release_daa) { return Ok(Default::default()); }
+        if services.iter().flatten().all(|s| daa >= s.lane.release_daa) {
+            return Ok(Default::default());
+        }
         let Some(projection) = anchor::role_lock::fee_parent(params, self, history, ids[1])? else {
             return Ok(Default::default());
         };
         let selected = projection.receipt().selected;
-        if selected.generation != epoch.epoch_number || epoch.authority_id != Some(selected.authority)
-            || selected.state_daa > daa { return Ok(Default::default()); }
+        if selected.generation != epoch.epoch_number || epoch.authority_id != Some(selected.authority) || selected.state_daa > daa {
+            return Ok(Default::default());
+        }
         let mut windows = Vec::new();
         for purpose in RecoveryPurpose::ORDERED {
             let i = purpose.ordinal() as usize;
             let Some(service) = services[i] else { continue };
-            if daa >= service.lane.release_daa { continue; }
-            let cuts = if purpose == RecoveryPurpose::Role { &projection.progress().role }
-                else if let Ok(Some(pair)) = &projection.progress().paid { &pair[i] } else { continue };
+            if daa >= service.lane.release_daa {
+                continue;
+            }
+            let cuts = if purpose == RecoveryPurpose::Role {
+                &projection.progress().role
+            } else if let Ok(Some(pair)) = &projection.progress().paid {
+                &pair[i]
+            } else {
+                continue;
+            };
             if let Some((2, header, _)) = cuts.publication() {
                 windows.push((projection.round(purpose)?, Hash64::from_bytes(header.block)));
             }
         }
-        if windows.is_empty() { return Ok(Default::default()); }
+        if windows.is_empty() {
+            return Ok(Default::default());
+        }
         let mut points = std::collections::HashSet::new();
         book.check_new_inputs(ids[1].as_bytes(), base, terms, |_, id, index| {
-            if !points.insert(crate::tx::TransactionOutpoint::new(Hash64::from_bytes(id), index)) { return Err(invalid()); }
+            if !points.insert(crate::tx::TransactionOutpoint::new(Hash64::from_bytes(id), index)) {
+                return Err(invalid());
+            }
             Ok(())
         })?;
         let mut grants = Tb1FeeGrants::live(raw, &book, epoch.keys, windows, &points)?;
@@ -280,15 +325,21 @@ impl PalwChainStateV2 {
     /// booking. The replay input cannot silently discard a retained duty,
     /// replace the capacity or treat a missing prior row as a fresh start.
     pub(crate) fn tb1_edge_predecessor(
-        &self, predecessor: Hash64, ceiling: [u64; 9],
+        &self,
+        predecessor: Hash64,
+        ceiling: [u64; 9],
     ) -> io::Result<((Hash64, Option<Hash64>, u64), Book)> {
         let route = self.kernel_route_state_v1().ok_or_else(invalid)?;
         let origin = self.tb1_common_initial_recovery()?.ok_or_else(invalid)?;
         let previous = current(route)?;
         if predecessor == origin.terms.assignment() {
-            if previous.is_some() { return Err(invalid()); }
+            if previous.is_some() {
+                return Err(invalid());
+            }
             let book = Book::new(ceiling).map_err(|_| invalid())?;
-            if !book.exclusive_marker_limit() { return Err(invalid()); }
+            if !book.exclusive_marker_limit() {
+                return Err(invalid());
+            }
             return Ok(((origin.block, None, 0), book));
         }
         let raw = previous.ok_or(io::ErrorKind::WouldBlock)?;
@@ -304,7 +355,9 @@ impl PalwChainStateV2 {
         let origin = self.tb1_common_initial_recovery()?.ok_or_else(invalid)?;
         let expected = (predecessor != origin.terms.assignment()).then_some(predecessor);
         let found = current(route)?.map(|raw| decode(raw).map(|(ids, _, _)| ids[1])).transpose()?;
-        if expected != found { return Err(io::ErrorKind::WouldBlock.into()); }
+        if expected != found {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
         Ok(())
     }
 
@@ -342,29 +395,30 @@ impl PalwChainStateV2 {
 // supplier change, unsettled escrows or MOE3 funding. Recheck the exact new
 // batches against the ledger at admission and on the successor side of replay.
 // Do not reprice retained inputs: a previous generation may have spent them.
-fn check_selected_inputs(
-    state: &PalwChainStateV2, book: &Book, assignment: Hash64, base: u64, terms: Terms,
-) -> io::Result<()> {
+fn check_selected_inputs(state: &PalwChainStateV2, book: &Book, assignment: Hash64, base: u64, terms: Terms) -> io::Result<()> {
     let mut points = std::collections::HashSet::new();
     book.check_new_inputs(assignment.as_bytes(), base, terms, |_, id, index| {
         let point = crate::tx::TransactionOutpoint::new(Hash64::from_bytes(id), index);
-        if !points.insert(point) { return Err(invalid()); }
+        if !points.insert(point) {
+            return Err(invalid());
+        }
         Ok(())
     })?;
     check_obligations(state, &points)
 }
 
-fn check_obligations(
-    state: &PalwChainStateV2, points: &std::collections::HashSet<crate::tx::TransactionOutpoint>,
-) -> io::Result<()> {
-    if points.is_empty() || !conflicting_inputs(state, points)?.is_empty() { return Err(invalid()); }
+fn check_obligations(state: &PalwChainStateV2, points: &std::collections::HashSet<crate::tx::TransactionOutpoint>) -> io::Result<()> {
+    if points.is_empty() || !conflicting_inputs(state, points)?.is_empty() {
+        return Err(invalid());
+    }
     Ok(())
 }
 
 // A later competing obligation suppresses that grant alone. Failure to read
 // the obligation index is still a history error, never an empty index.
 fn conflicting_inputs(
-    state: &PalwChainStateV2, points: &std::collections::HashSet<crate::tx::TransactionOutpoint>,
+    state: &PalwChainStateV2,
+    points: &std::collections::HashSet<crate::tx::TransactionOutpoint>,
 ) -> io::Result<std::collections::HashSet<crate::tx::TransactionOutpoint>> {
     let route = state.kernel_route_state_v1().ok_or_else(invalid)?;
     let mut conflicts = std::collections::HashSet::new();
@@ -379,10 +433,13 @@ fn conflicting_inputs(
         }
     }
     let escrow = state.funded_escrows_v1().values().filter(|e| e.settled_by.is_none()).map(|e| e.funding_outpoint);
-    conflicts.extend(escrow.chain(state.gc2_native_locked_fee_outpoints()?)
-        .chain(state.fast_job_locked_fee_outpoints()?)
-        .chain(state.minimal_review_fee_locked_outpoints()?)
-        .filter(|p| points.contains(p)));
+    conflicts.extend(
+        escrow
+            .chain(state.gc2_native_locked_fee_outpoints()?)
+            .chain(state.fast_job_locked_fee_outpoints()?)
+            .chain(state.minimal_review_fee_locked_outpoints()?)
+            .filter(|p| points.contains(p)),
+    );
     Ok(conflicts)
 }
 
@@ -416,7 +473,9 @@ pub(in crate::palw_state_v2) fn verify_at_parent(
     let projection = anchor::booking_at_parent(params, history, parent, assignment, request)?;
     // A planner may retry ROLE alone. Never drop half of a signed batch.
     let terms = projection.stored_terms()?;
-    if terms.paid.is_some() != paid { return Err(invalid()); }
+    if terms.paid.is_some() != paid {
+        return Err(invalid());
+    }
     let selected = projection.receipt().selected;
     check_selected_inputs(parent, projection.book(), assignment, projection.prior().prefix().base_edge, terms)?;
     let raw = granted_row(parent, &projection, &budget)?;
@@ -431,7 +490,9 @@ pub(in crate::palw_state_v2) fn verify_at_parent(
         let quote = quotes.next().ok_or_else(invalid)?;
         let tx = crate::tx::MutableTransaction::with_entries(quote.unsigned.clone(), vec![entry.clone()]);
         let mass = calculator.calc_contextual_masses(&tx.as_verifiable()).ok_or_else(invalid)?;
-        if quote.unsigned.mass() != mass.storage_mass { return Err(invalid()); }
+        if quote.unsigned.mass() != mass.storage_mass {
+            return Err(invalid());
+        }
         Ok(entry)
     })?;
     challenge.verify(consents)?;
@@ -439,9 +500,14 @@ pub(in crate::palw_state_v2) fn verify_at_parent(
 }
 
 fn verify_scoped_at_parent(
-    parent: &PalwChainStateV2, params: &crate::config::params::Params, history: &dyn ConsensusApi,
-    context: &PalwBlockContextV2, request: anchor::request::BookingRequest<'_>,
-    fees: &[anchor::fees::preflight::ConsistencyFee], total_cap: u64, consents: &[Consent<'_>],
+    parent: &PalwChainStateV2,
+    params: &crate::config::params::Params,
+    history: &dyn ConsensusApi,
+    context: &PalwBlockContextV2,
+    request: anchor::request::BookingRequest<'_>,
+    fees: &[anchor::fees::preflight::ConsistencyFee],
+    total_cap: u64,
+    consents: &[Consent<'_>],
     available: impl FnMut(crate::tx::TransactionOutpoint) -> io::Result<crate::tx::UtxoEntry>,
 ) -> io::Result<CheckedBooking> {
     let assignment = Hash64::from_bytes(request.funding.owner);
@@ -449,40 +515,59 @@ fn verify_scoped_at_parent(
     let projection = anchor::booking_at_parent(params, history, parent, assignment, request)?;
     let terms = projection.stored_terms()?;
     let selected = projection.receipt().selected;
-    if terms.paid.is_some() != paid || !carrier::enabled(params, selected.state_daa) { return Err(invalid()); }
+    if terms.paid.is_some() != paid || !carrier::enabled(params, selected.state_daa) {
+        return Err(invalid());
+    }
     parent.tb1_edge_admission_open(selected.predecessor)?;
     check_selected_inputs(parent, projection.book(), assignment, projection.prior().prefix().base_edge, terms)?;
     let scopes = projection.consistency_fee_preflight(params, fees, total_cap, context.daa_score, available)?;
     let raw = scoped_row(parent, &projection, fees, &scopes)?;
-    anchor::consent::consistency::Challenge::derive(
-        selected.state_block, selected.state_root, &raw, fees, &scopes, total_cap,
-    )?.verify(consents)?;
+    anchor::consent::consistency::Challenge::derive(selected.state_block, selected.state_root, &raw, fees, &scopes, total_cap)?
+        .verify(consents)?;
     checked_row(parent, &projection, context, raw)
 }
 
 fn checked_row(
-    parent: &PalwChainStateV2, projection: &Projection, context: &PalwBlockContextV2, raw: Vec<u8>,
+    parent: &PalwChainStateV2,
+    projection: &Projection,
+    context: &PalwBlockContextV2,
+    raw: Vec<u8>,
 ) -> io::Result<CheckedBooking> {
     let selected = projection.receipt().selected;
     let route = parent.kernel_route_state_v1().ok_or_else(invalid)?;
-    if binding(route, &raw)? != *projection.book() { return Err(invalid()); }
+    if binding(route, &raw)? != *projection.book() {
+        return Err(invalid());
+    }
     if let Some(old) = current(route)? {
         let (ids, base, book) = decode(old)?;
-        if ids[0] != selected.genesis || ids[1] != selected.predecessor
-            || base >= projection.prior().prefix().base_edge || &book != projection.prior().book() {
+        if ids[0] != selected.genesis
+            || ids[1] != selected.predecessor
+            || base >= projection.prior().prefix().base_edge
+            || &book != projection.prior().book()
+        {
             return Err(invalid());
         }
     }
-    Ok(CheckedBooking { point: *context, parent: selected.state_block, root: selected.state_root,
-        predecessor: selected.predecessor, raw })
+    Ok(CheckedBooking {
+        point: *context,
+        parent: selected.state_block,
+        root: selected.state_root,
+        predecessor: selected.predecessor,
+        raw,
+    })
 }
 
 impl CheckedBooking {
     pub(in crate::palw_state_v2) fn apply(
-        &self, builder: &mut TransitionBuilder<'_>, context: &PalwBlockContextV2,
+        &self,
+        builder: &mut TransitionBuilder<'_>,
+        context: &PalwBlockContextV2,
     ) -> Result<(), PalwStateV2Error> {
-        if self.point != *context || builder.state.last_point().map(|p| p.block) != Some(self.parent)
-            || builder.state.state_root() != self.root || builder.state.tb1_edge_admission_open(self.predecessor).is_err() {
+        if self.point != *context
+            || builder.state.last_point().map(|p| p.block) != Some(self.parent)
+            || builder.state.state_root() != self.root
+            || builder.state.tb1_edge_admission_open(self.predecessor).is_err()
+        {
             return Err(PalwStateV2Error::DeltaMismatch("wrong TB1 admission block"));
         }
         builder.write_kernel_row_encoded_v1(TABLE, KEY, Some(&self.raw))
@@ -490,14 +575,21 @@ impl CheckedBooking {
 }
 
 fn scoped_row(
-    parent: &PalwChainStateV2, projection: &Projection, fees: &[anchor::fees::preflight::ConsistencyFee], scopes: &[Hash64],
+    parent: &PalwChainStateV2,
+    projection: &Projection,
+    fees: &[anchor::fees::preflight::ConsistencyFee],
+    scopes: &[Hash64],
 ) -> io::Result<Vec<u8>> {
-    if scopes.len() != fees.len() { return Err(invalid()); }
+    if scopes.len() != fees.len() {
+        return Err(invalid());
+    }
     let route = parent.kernel_route_state_v1().ok_or_else(invalid)?;
     let prior = current(route)?.map(|old| (old, projection.prior().book()));
     let pairs = fees.iter().zip(scopes).map(|(f, &scope)| (f.point, scope)).collect::<Vec<_>>();
     let bytes = grants::encode_scoped(&row(projection)?, projection.book(), prior, &pairs)?;
-    if !projection.booking_fits(stored_charge(bytes.len()).ok_or_else(invalid)?) { return Err(invalid()); }
+    if !projection.booking_fits(stored_charge(bytes.len()).ok_or_else(invalid)?) {
+        return Err(invalid());
+    }
     Ok(bytes)
 }
 
@@ -505,7 +597,9 @@ fn granted_row(parent: &PalwChainStateV2, projection: &Projection, budget: &Hold
     let route = parent.kernel_route_state_v1().ok_or_else(invalid)?;
     let prior = current(route)?.map(|old| (old, projection.prior().book()));
     let bytes = grants::encode(&row(projection)?, projection.book(), prior, budget)?;
-    if !projection.booking_fits(stored_charge(bytes.len()).ok_or_else(invalid)?) { return Err(invalid()); }
+    if !projection.booking_fits(stored_charge(bytes.len()).ok_or_else(invalid)?) {
+        return Err(invalid());
+    }
     Ok(bytes)
 }
 
@@ -520,9 +614,13 @@ fn stage(builder: &mut TransitionBuilder<'_>, projection: &Projection, budget: &
     builder.state.tb1_edge_admission_open(selected.predecessor).map_err(|_| bad())?;
     let route = builder.state.kernel_route_state_v1().ok_or_else(bad)?;
     check_selected_inputs(
-        &builder.state, projection.book(), selected.assignment, projection.prior().prefix().base_edge,
+        &builder.state,
+        projection.book(),
+        selected.assignment,
+        projection.prior().prefix().base_edge,
         projection.stored_terms().map_err(|_| bad())?,
-    ).map_err(|_| PalwStateV2Error::DeltaMismatch("conflicting TB1 booking inputs"))?;
+    )
+    .map_err(|_| PalwStateV2Error::DeltaMismatch("conflicting TB1 booking inputs"))?;
     let raw = granted_row(&builder.state, projection, budget).map_err(|_| bad())?;
     if let Some(old) = current(route).map_err(|_| bad())? {
         let (ids, base, old_book) = decode(old).map_err(|_| bad())?;
@@ -543,21 +641,26 @@ fn stage(builder: &mut TransitionBuilder<'_>, projection: &Projection, budget: &
 // Read the generation decision on the side of the delta that still
 // contains the successor. Undo may remove that decision in the same delta.
 pub(in crate::palw_state_v2) fn check_successor(
-    state: &PalwChainStateV2, entries: &[PalwDeltaEntryV2],
+    state: &PalwChainStateV2,
+    entries: &[PalwDeltaEntryV2],
 ) -> Result<(), PalwStateV2Error> {
     let bad = || PalwStateV2Error::DeltaMismatch("unbound TB1 booking predecessor");
     for entry in entries {
         let PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key, old, new: Some(new) } = entry else { continue };
-        if key != KEY { continue; }
+        if key != KEY {
+            continue;
+        }
         let raw = unframe(new).map_err(|_| bad())?;
-        if !grants::split(raw).map_err(|_| bad())?.0.starts_with(REPLAY_TAG) { continue; }
+        if !grants::split(raw).map_err(|_| bad())?.0.starts_with(REPLAY_TAG) {
+            continue;
+        }
         let (ids, base, book, terms) = frame(raw).map_err(|_| bad())?;
         check_selected_inputs(state, &book, ids[1], base, terms.ok_or_else(bad)?)
             .map_err(|_| PalwStateV2Error::DeltaMismatch("conflicting TB1 booking inputs"))?;
         let initial = state.tb1_common_initial_recovery().map_err(|_| bad())?.ok_or_else(bad)?;
         let decision = state.tb1_generation_decision(ids[1]).map_err(|_| bad())?.ok_or_else(bad)?;
-        let previous = old.as_ref().map(|bytes| unframe(bytes).and_then(decode).map(|(ids, _, _)| ids[1]))
-            .transpose().map_err(|_| bad())?;
+        let previous =
+            old.as_ref().map(|bytes| unframe(bytes).and_then(decode).map(|(ids, _, _)| ids[1])).transpose().map_err(|_| bad())?;
         check_lineage(initial.terms.assignment(), decision.predecessor, ids[1], previous).map_err(|_| bad())?;
     }
     Ok(())
@@ -574,8 +677,7 @@ pub(in crate::palw_state_v2) fn finish_delta(state: &PalwChainStateV2, entries: 
             return Err(PalwStateV2Error::DeltaMismatch("duplicate or removed TB1 booking"));
         }
         if let (Some(old), Some(new)) = (old, new) {
-            check_replacement(old, new)
-                .map_err(|_| PalwStateV2Error::DeltaMismatch("discontinuous TB1 booking history"))?;
+            check_replacement(old, new).map_err(|_| PalwStateV2Error::DeltaMismatch("discontinuous TB1 booking history"))?;
         }
         changed = true;
     }
@@ -593,62 +695,82 @@ impl Projection {
 
     /// Authorize only this generation's ROLE input. A retained grant for
     /// an older generation or an EXEC/PANEL booking cannot fund this lane.
-    pub fn check_role_fee_grant(
-        &self, native: &dyn ConsensusApi, tx: &crate::tx::Transaction, signed: bool,
-    ) -> io::Result<()> {
+    pub fn check_role_fee_grant(&self, native: &dyn ConsensusApi, tx: &crate::tx::Transaction, signed: bool) -> io::Result<()> {
         self.check_view(native)?;
         let selected = self.receipt().selected;
         let [input] = tx.inputs.as_slice() else { return Err(invalid()) };
         let point = input.previous_outpoint;
         let mut seen = false;
         self.book().check_new_inputs(
-            selected.assignment.as_bytes(), self.prior().prefix().base_edge, self.stored_terms()?,
+            selected.assignment.as_bytes(),
+            self.prior().prefix().base_edge,
+            self.stored_terms()?,
             |owner, id, index| {
                 if id == point.transaction_id.as_bytes() && index == point.index {
-                    if seen || owner != selected.assignment.as_bytes() { return Err(invalid()); }
+                    if seen || owner != selected.assignment.as_bytes() {
+                        return Err(invalid());
+                    }
                     seen = true;
                 }
                 Ok(())
             },
         )?;
-        if !seen { return Err(invalid()); }
+        if !seen {
+            return Err(invalid());
+        }
         let mut checked = false;
         native.palw_tb1_read_schedule_state(selected.state_block, selected.state_block, &mut |parent| {
-            if checked || parent.state_root() != selected.state_root { return Err(invalid()); }
+            if checked || parent.state_root() != selected.state_root {
+                return Err(invalid());
+            }
             parent.tb1_reopen_edge_booking(self)?;
             let grants = parent.tb1_fee_grants()?;
             checked = if signed { grants.permits(tx) } else { grants.permits_unsigned(tx) };
-            if !checked { return Err(invalid()); }
+            if !checked {
+                return Err(invalid());
+            }
             Ok(())
         })?;
-        if !checked { return Err(invalid()); }
+        if !checked {
+            return Err(invalid());
+        }
         self.check_view(native)
     }
 
     /// Isolated preflight only. This digest cannot be passed to the exact
     /// transaction approval path, nor does deriving it install any locks.
     pub fn consistency_reservation_challenge(
-        &self, params: &crate::config::params::Params, native: &dyn ConsensusApi,
-        fees: &[anchor::fees::preflight::ConsistencyFee], total_cap: u64,
+        &self,
+        params: &crate::config::params::Params,
+        native: &dyn ConsensusApi,
+        fees: &[anchor::fees::preflight::ConsistencyFee],
+        total_cap: u64,
     ) -> io::Result<anchor::consent::consistency::Challenge> {
         self.check_admission_view(native)?;
         let selected = self.receipt().selected;
-        if params.genesis.hash != selected.genesis || !carrier::enabled(params, selected.state_daa)
+        if params.genesis.hash != selected.genesis
+            || !carrier::enabled(params, selected.state_daa)
             || params.palw_tb1_generation.is_none_or(|rules| rules.id() != selected.rules_id)
         {
             return Err(invalid());
         }
-        let scopes = self.with_available_fees(native, |daa, available| {
-            self.consistency_fee_preflight(params, fees, total_cap, daa, available)
-        })?;
+        let scopes = self
+            .with_available_fees(native, |daa, available| self.consistency_fee_preflight(params, fees, total_cap, daa, available))?;
         let mut result = None;
         native.palw_tb1_read_schedule_state(selected.state_block, selected.state_block, &mut |parent| {
-            if result.is_some() || parent.state_root() != selected.state_root { return Err(invalid()); }
+            if result.is_some() || parent.state_root() != selected.state_root {
+                return Err(invalid());
+            }
             parent.tb1_edge_admission_open(selected.predecessor)?;
             check_selected_inputs(parent, self.book(), selected.assignment, self.prior().prefix().base_edge, self.stored_terms()?)?;
             let record = scoped_row(parent, self, fees, &scopes)?;
             result = Some(anchor::consent::consistency::Challenge::derive(
-                selected.state_block, selected.state_root, &record, fees, &scopes, total_cap,
+                selected.state_block,
+                selected.state_root,
+                &record,
+                fees,
+                &scopes,
+                total_cap,
             )?);
             Ok(())
         })?;
@@ -664,7 +786,9 @@ impl Projection {
         let selected = self.receipt().selected;
         let mut raw = None;
         native.palw_tb1_read_schedule_state(selected.state_block, selected.state_block, &mut |parent| {
-            if raw.is_some() || parent.state_root() != selected.state_root { return Err(invalid()); }
+            if raw.is_some() || parent.state_root() != selected.state_root {
+                return Err(invalid());
+            }
             // Recheck the same ledger-only obligations as native admission.
             // The UTXO lock list alone does not cover supplier and award funds.
             parent.tb1_edge_admission_open(selected.predecessor)?;
@@ -741,7 +865,10 @@ mod tests {
         let entries = [
             PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key: vec![0], old: None, new: Some(vec![1]) },
             PalwDeltaEntryV2::KernelRouteRow {
-                table: TABLE, key: KEY.to_vec(), old: None, new: Some(borsh::to_vec(REPLAY_TAG.as_slice()).unwrap()),
+                table: TABLE,
+                key: KEY.to_vec(),
+                old: None,
+                new: Some(borsh::to_vec(REPLAY_TAG.as_slice()).unwrap()),
             },
         ];
         check_successor(&state, &entries[..1]).unwrap();
@@ -898,14 +1025,21 @@ mod tests {
             let mut demand = [[0, 1, 1, 1, 1, 1, 1, 1, 1]; 5];
             demand[4][0] = 1;
             let lane = Lane {
-                start_edges: 1, phase_edges: [48, 16, 16, 16], min_blue: [1; 6],
-                freeze_from_daa: 11, release_daa: 65, end_daa: 66, max_edges: 102,
+                start_edges: 1,
+                phase_edges: [48, 16, 16, 16],
+                min_blue: [1; 6],
+                freeze_from_daa: 11,
+                release_daa: 65,
+                end_daa: 66,
+                max_edges: 102,
             };
             let terms = Terms { role: Service { lane, rates: [1; 4], first_freeze: 101, demand }, paid: None };
             let offsets = [(2, 50), (50, 66), (66, 82), (82, 98), (101, 103), (1, 120)];
-            let slots: Vec<_> = offsets.into_iter().enumerate().map(|(i, (lo, hi))| Slot {
-                start: base + lo, end: base + hi, load: demand[i % 5],
-            }).collect();
+            let slots: Vec<_> = offsets
+                .into_iter()
+                .enumerate()
+                .map(|(i, (lo, hi))| Slot { start: base + lo, end: base + hi, load: demand[i % 5] })
+                .collect();
             b.reserve(a, &slots, &[(a, coin)]).unwrap();
             let bytes = borsh::to_vec(&encode_with(fields, base, &b, Some(terms))).unwrap();
             assert!(frame(unframe(&bytes).unwrap()).is_ok());
@@ -943,7 +1077,9 @@ impl PalwChainStateV2 {
     pub(crate) fn tb1_require_retained_batches(&self, prior: &Book, owners: [[u8; 64]; 2]) -> io::Result<()> {
         let route = self.kernel_route_state_v1().ok_or_else(invalid)?;
         let raw = current(route)?.ok_or_else(invalid)?;
-        if !binding(route, raw)?.retains_batches(prior, owners) { return Err(invalid()); }
+        if !binding(route, raw)?.retains_batches(prior, owners) {
+            return Err(invalid());
+        }
         Ok(())
     }
 }

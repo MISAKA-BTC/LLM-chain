@@ -350,9 +350,10 @@ pub(crate) async fn sign(ctx: &crate::node::Ctx, args: SignArgs) -> CliResult {
     signing_gate_v1(mode, accepted).map_err(|g| err(exit::NOT_READY, format!("E-MODE-UNVERIFIED: nothing was signed — {g}")))?;
     // A self-funded bond uses the already loaded owner for both signatures.
     // Standard input is a single-use key source.
-    let separate_payer = args.payer_key_file.map(|path| {
-        crate::keys::KeySource { key_file: Some(path), key_stdin: false }.load_key().map(KeySigner)
-    }).transpose()?;
+    let separate_payer = args
+        .payer_key_file
+        .map(|path| crate::keys::KeySource { key_file: Some(path), key_stdin: false }.load_key().map(KeySigner))
+        .transpose()?;
     let payer = separate_payer.as_ref().unwrap_or(&owner);
     let owner_signed =
         bond_owner_sign_v1(&b, &policy, &owner).map_err(|e| err(exit::NOT_READY, format!("nothing was signed: {e}")))?;
@@ -577,7 +578,11 @@ mod tests {
         }
         let name = "self_funded_register_sign_reads_standard_input_once";
         let mut child = Command::new(std::env::current_exe().unwrap())
-            .args([name, "--nocapture"]).env(CHILD, "1").stdin(Stdio::piped()).spawn().unwrap();
+            .args([name, "--nocapture"])
+            .env(CHILD, "1")
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
         child.stdin.take().unwrap().write_all("01".repeat(32).as_bytes()).unwrap();
         assert!(child.wait().unwrap().success());
     }

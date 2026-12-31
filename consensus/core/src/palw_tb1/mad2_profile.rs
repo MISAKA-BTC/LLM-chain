@@ -44,8 +44,13 @@ impl ModelGovernanceProfile {
     }
 
     fn autonomous_terms(self) -> bool {
-        self.valid_terms() && self.registered_hex64 && self.pause_sompi == 0 && self.resume_sompi == 0
-            && !self.service_grant && !self.retirement_review_grant && !self.retirement_grant
+        self.valid_terms()
+            && self.registered_hex64
+            && self.pause_sompi == 0
+            && self.resume_sompi == 0
+            && !self.service_grant
+            && !self.retirement_review_grant
+            && !self.retirement_grant
     }
 
     /// Only the admission and stop ballots can create new decisions. The old
@@ -98,7 +103,9 @@ impl Params {
         self.palw_current_protocol_v1 = at;
         self.palw_common_admission_v1 = at;
         self.mainnet_model_profile().ok_or(PalwModeV2Error::Invalid("invalid mainnet governance terms"))?;
-        if profile.registered_hex64 { self.install_mainnet_paid_tb1(&profile)?; }
+        if profile.registered_hex64 {
+            self.install_mainnet_paid_tb1(&profile)?;
+        }
         if self.autonomous_model_governance_at(u64::MAX) {
             self.sync_palw_bond_budget_v1();
         }
@@ -107,13 +114,19 @@ impl Params {
     }
 
     pub fn mainnet_model_profile(&self) -> Option<ModelGovernanceProfile> {
-        if self.net.network_type() != NetworkType::Mainnet { return None; }
+        if self.net.network_type() != NetworkType::Mainnet {
+            return None;
+        }
         let p = ModelGovernanceProfile::from_genesis_payload(self.genesis.coinbase_payload)?;
         let autonomous = self.genesis.coinbase_payload.ends_with(ModelGovernanceProfile::AUTONOMOUS_TAG);
-        if !p.valid_terms() || (!autonomous && p.burn_policy().is_none()) || self.palw_full_protocol_v1_fence()?.daa_score() != p.full_protocol_daa
+        if !p.valid_terms()
+            || (!autonomous && p.burn_policy().is_none())
+            || self.palw_full_protocol_v1_fence()?.daa_score() != p.full_protocol_daa
             || self.palw_current_protocol_cut() != Some(p.activation_daa)
             || self.palw_common_admission_v1_fence()?.daa_score() != p.activation_daa
-        { return None; }
+        {
+            return None;
+        }
         Some(p)
     }
 
@@ -124,7 +137,9 @@ impl Params {
     }
 
     pub fn model_rotation_profile_at(&self, daa: u64) -> Option<ModelGovernanceProfile> {
-        if self.restricted_model_authority_at(daa) { return None; }
+        if self.restricted_model_authority_at(daa) {
+            return None;
+        }
         self.public_model_profile_at(daa)
     }
 
@@ -135,16 +150,17 @@ impl Params {
             return self.mainnet_model_profile_at(daa);
         }
         let profile = self.palw_t12_model_governance?;
-        let plan = if self.is_paid_devnet() {
-            self.palw_tb1_bootstrap_plan_at(daa)?
-        } else {
-            Self::palw_t12_public_tb1_plan_id_v1()
-        };
-        ((self.is_palw_testnet12_genesis() || self.is_paid_devnet()) && profile.valid_terms() && profile.pause_sompi == 0 && profile.resume_sompi == 0 && daa >= profile.activation_daa
+        let plan = if self.is_paid_devnet() { self.palw_tb1_bootstrap_plan_at(daa)? } else { Self::palw_t12_public_tb1_plan_id_v1() };
+        ((self.is_palw_testnet12_genesis() || self.is_paid_devnet())
+            && profile.valid_terms()
+            && profile.pause_sompi == 0
+            && profile.resume_sompi == 0
+            && daa >= profile.activation_daa
             && self.palw_full_protocol_v1_fence()?.daa_score() == profile.full_protocol_daa
             && self.palw_current_protocol_cut() == Some(profile.activation_daa)
             && self.palw_common_admission_v1_fence()?.is_active(profile.activation_daa)
-            && profile.admission_plan == plan).then_some(profile)
+            && profile.admission_plan == plan)
+            .then_some(profile)
     }
 
     pub fn mainnet_model_profile_at(&self, daa: u64) -> Option<ModelGovernanceProfile> {
@@ -152,16 +168,20 @@ impl Params {
     }
 }
 
-
 impl ModelGovernanceProfile {
     fn valid_terms(self) -> bool {
-        self.activation_daa != u64::MAX && self.full_protocol_daa <= self.activation_daa
+        self.activation_daa != u64::MAX
+            && self.full_protocol_daa <= self.activation_daa
             && self.max_retirement_review_daa > 0
-            && self.policy_id != Hash64::default() && self.admission_plan != Hash64::default()
+            && self.policy_id != Hash64::default()
+            && self.admission_plan != Hash64::default()
             && self.activation_daa < self.service_until_exclusive
-            && self.evidence_window_daa > 0 && self.service_until_exclusive.checked_add(self.evidence_window_daa).is_some()
-            && self.service_bond_sompi > 0 && self.service_bond_sompi <= crate::constants::MAX_SOMPI
-            && self.safety_assignment != Hash64::default() && self.resume_assignment != Hash64::default()
+            && self.evidence_window_daa > 0
+            && self.service_until_exclusive.checked_add(self.evidence_window_daa).is_some()
+            && self.service_bond_sompi > 0
+            && self.service_bond_sompi <= crate::constants::MAX_SOMPI
+            && self.safety_assignment != Hash64::default()
+            && self.resume_assignment != Hash64::default()
             && self.safety_assignment != self.resume_assignment
     }
 }
@@ -169,19 +189,29 @@ impl ModelGovernanceProfile {
 #[cfg(test)]
 pub(crate) fn test_profile(activation_daa: u64, full_protocol_daa: u64) -> ModelGovernanceProfile {
     ModelGovernanceProfile {
-        activation_daa, full_protocol_daa, admission_plan: Params::palw_t12_public_tb1_plan_id_v1(),
-        policy_id: Hash64::from_u64_word(2), safety_assignment: Hash64::from_u64_word(3),
-        resume_assignment: Hash64::from_u64_word(4), pause_sompi: 0, resume_sompi: 0,
-        service_until_exclusive: activation_daa + 90, evidence_window_daa: 21, service_bond_sompi: 13,
-        max_retirement_review_daa: 8, registered_hex64: true, service_grant: true,
-        retirement_review_grant: false, retirement_grant: false,
+        activation_daa,
+        full_protocol_daa,
+        admission_plan: Params::palw_t12_public_tb1_plan_id_v1(),
+        policy_id: Hash64::from_u64_word(2),
+        safety_assignment: Hash64::from_u64_word(3),
+        resume_assignment: Hash64::from_u64_word(4),
+        pause_sompi: 0,
+        resume_sompi: 0,
+        service_until_exclusive: activation_daa + 90,
+        evidence_window_daa: 21,
+        service_bond_sompi: 13,
+        max_retirement_review_daa: 8,
+        registered_hex64: true,
+        service_grant: true,
+        retirement_review_grant: false,
+        retirement_grant: false,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::params::{palw_t12_shipped_params, ForkActivation};
+    use crate::config::params::{ForkActivation, palw_t12_shipped_params};
 
     #[test]
     fn autonomous_card_rejects_extra_grants_and_preserves_old_networks() {
@@ -225,8 +255,14 @@ mod tests {
         let terms = test_profile(100, 0);
         let stop_id = Hash64::from_u64_word(1);
         let control = Control {
-            model: stop_id, artifact: stop_id, policy: terms.policy_id, version: 1,
-            parent: stop_id, predecessor: None, sequence: 1, deadline: 120,
+            model: stop_id,
+            artifact: stop_id,
+            policy: terms.policy_id,
+            version: 1,
+            parent: stop_id,
+            predecessor: None,
+            sequence: 1,
+            deadline: 120,
             action: Action::Stop { cause: stop_id },
         };
         let release = Control { action: Action::Release { stop: stop_id }, ..control };

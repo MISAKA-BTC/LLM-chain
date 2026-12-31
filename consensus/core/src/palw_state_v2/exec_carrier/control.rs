@@ -20,7 +20,9 @@ pub const RESERVE_V2: &[u8; 8] = b"EXCRSV02";
 fn reserve_tag(allocation: Hash64) -> &'static [u8; 8] {
     if crate::palw_unified_carrier_and_eligibility_v1::schedule::allocation::tx_policy(allocation).is_some() {
         RESERVE_V2
-    } else { RESERVE }
+    } else {
+        RESERVE
+    }
 }
 pub const RELEASE: &[u8; 8] = b"EXCREL01";
 pub const CANCEL: &[u8; 8] = b"EXCCAN01";
@@ -48,7 +50,9 @@ impl ReserveOpening {
             Sha3_512::new()
                 .chain_update(if reserve_tag(self.freeze.allocation_policy) == RESERVE_V2 {
                     b"MISAKA/PALW/SCHEDULE/reserve-opening/v2"
-                } else { b"MISAKA/PALW/SCHEDULE/reserve-opening/v1" })
+                } else {
+                    b"MISAKA/PALW/SCHEDULE/reserve-opening/v1"
+                })
                 .chain_update(borsh::to_vec(self)?)
                 .finalize()
                 .into(),
@@ -62,7 +66,8 @@ impl ReserveOpening {
     }
 
     pub fn decode(payload: &[u8], policy: &SchedulePolicy) -> io::Result<Self> {
-        let mut rest = payload.strip_prefix(reserve_tag(policy.allocation_policy)).ok_or_else(|| invalid("invalid reservation tag"))?;
+        let mut rest =
+            payload.strip_prefix(reserve_tag(policy.allocation_policy)).ok_or_else(|| invalid("invalid reservation tag"))?;
         let freeze = ScheduleFreeze::deserialize(&mut rest)?;
         let count = u32::deserialize(&mut rest)?;
         if count == 0 || count > policy.max_reservation_changes || u64::from(count) * 65 != rest.len() as u64 {
@@ -291,7 +296,7 @@ fn changes(
             if cancel {
                 // Unreserved children are invalidated by the shared budget.
                 // They have no retained hold to erase or individual stock to spend.
-                if hold.is_none() && super::tx_budget::child(route,work).is_some() {
+                if hold.is_none() && super::tx_budget::child(route, work).is_some() {
                     return Err(invalid("unreserved EXEC_TX child has no terminal row"));
                 }
                 if !matches!(

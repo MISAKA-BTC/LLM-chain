@@ -79,8 +79,7 @@ impl ChannelSigner for MLDSA87KeyPair {
         &self.verification_key
     }
     fn write_signature(&self, stream: &mut impl Write, msg: &[u8; 64], context: &[u8]) -> io::Result<()> {
-        let sig =
-            ml_dsa_87::sign(&self.signing_key, msg, context, random()?).map_err(|_| invalid("TB1 handshake signing failed"))?;
+        let sig = ml_dsa_87::sign(&self.signing_key, msg, context, random()?).map_err(|_| invalid("TB1 handshake signing failed"))?;
         stream.write_all(sig.as_slice())
     }
     fn verify(stream: &mut impl Read, public: &Self::Public, msg: &[u8; 64], context: &[u8]) -> io::Result<()> {

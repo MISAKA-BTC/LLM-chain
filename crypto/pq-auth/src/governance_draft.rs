@@ -17,8 +17,8 @@ use kaspa_hashes::{Hash64, blake2b_512_keyed};
 use std::collections::BTreeSet;
 
 mod checkpoint;
-pub mod transport;
 pub mod recovery_v2;
+pub mod transport;
 pub use checkpoint::VoteReservation;
 
 const UPDATE: &[u8] = b"MISAKA/draft/crypto/update/yes";

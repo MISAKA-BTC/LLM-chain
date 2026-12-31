@@ -221,11 +221,15 @@ pub(in crate::palw_state_v2) fn bind_round_freeze(
 fn close_index(cycle: &CycleVssStateV1, freeze: &FastRoundFreezeReceiptV1) -> Vec<u8> {
     if cycle.plan.version == 2 || (cycle.plan.version == CyclePlanV1::INDEPENDENT && freeze.purpose == 1) {
         [REVIEW_CLOSE, freeze.close.block.as_byte_slice(), freeze.round.as_byte_slice()].concat()
-    } else { key(CLOSE, freeze.close.block) }
+    } else {
+        key(CLOSE, freeze.close.block)
+    }
 }
 pub(super) fn freeze_reserved_panel(
-    b: &mut TransitionBuilder<'_>, scope: &crate::palw_minimal_randomness_v1::ReviewRandomnessScopeV1,
-    point: PalwBlockContextV2, clock: ConsensusTimeMs,
+    b: &mut TransitionBuilder<'_>,
+    scope: &crate::palw_minimal_randomness_v1::ReviewRandomnessScopeV1,
+    point: PalwBlockContextV2,
+    clock: ConsensusTimeMs,
 ) -> Result<(), PalwStateV2Error> {
     let id = cycle_id(scope.lease, scope.cycle_sequence);
     let cycle = b.state.fast_vss_cycle(id).map_err(|_| INVALID)?.ok_or(INVALID)?;
@@ -233,47 +237,72 @@ pub(super) fn freeze_reserved_panel(
     let start = cycle.profile.cycle_start(scope.cycle_sequence).map_err(|_| INVALID)?;
     let first = start.checked_add(crate::palw_fast_final600::ORIGINAL_WINDOW_MS[0]).ok_or(INVALID)?;
     let (_, end) = release_window(&b.state, &cycle, 1).map_err(|_| INVALID)?;
-    if !(first..end).contains(&clock.0) || clock.0 >= scope.original_deadline_ms
-        || point.daa_score >= scope.original_deadline_daa || cycle.reclaimed_at.is_some() { return Ok(()); }
+    if !(first..end).contains(&clock.0)
+        || clock.0 >= scope.original_deadline_ms
+        || point.daa_score >= scope.original_deadline_daa
+        || cycle.reclaimed_at.is_some()
+    {
+        return Ok(());
+    }
     let round = cycle.round_refs(&b.state).map_err(|_| INVALID)?[1].id();
     let mut freeze = FastRoundFreezeReceiptV1 {
-        cycle: id, purpose: 1, round, close: PhaseCutV1::at(point, clock),
+        cycle: id,
+        purpose: 1,
+        round,
+        close: PhaseCutV1::at(point, clock),
         selected_parent: b.state.last_point().ok_or(INVALID)?.block,
-        preparation: ready.accepted.block, qual_root: ready.rounds[1].qual_root,
-        consumer_root: scope.candidate_set, policy_root: cycle.profile.review.ok_or(INVALID)?.id(),
+        preparation: ready.accepted.block,
+        qual_root: ready.rounds[1].qual_root,
+        consumer_root: scope.candidate_set,
+        policy_root: cycle.profile.review.ok_or(INVALID)?.id(),
         freeze: Hash64::default(),
     };
     freeze.freeze = freeze.commitment();
     if let Some(previous) = b.state.fast_vss_freeze(round).map_err(|_| INVALID)? {
-        if review::independent_panel(&b.state, &cycle, &previous).map_err(|_| INVALID)? != *scope { return Err(INVALID); }
+        if review::independent_panel(&b.state, &cycle, &previous).map_err(|_| INVALID)? != *scope {
+            return Err(INVALID);
+        }
         return Ok(());
     }
-    if review::independent_panel(&b.state, &cycle, &freeze).map_err(|_| INVALID)? != *scope { return Err(INVALID); }
+    if review::independent_panel(&b.state, &cycle, &freeze).map_err(|_| INVALID)? != *scope {
+        return Err(INVALID);
+    }
     transition::write(b, scope.lease, key(FREEZE, round), Some(&freeze))?;
     transition::write(b, scope.lease, close_index(&cycle, &freeze), Some(&round))
 }
 
 pub(super) fn bind_review_freeze(
-    builder: &mut TransitionBuilder<'_>, point: PalwBlockContextV2, row: FastRoundFreezeReceiptV1,
+    builder: &mut TransitionBuilder<'_>,
+    point: PalwBlockContextV2,
+    row: FastRoundFreezeReceiptV1,
 ) -> Result<(), PalwStateV2Error> {
     let cycle = builder.state.fast_vss_cycle(row.cycle).map_err(|_| INVALID)?.ok_or(INVALID)?;
     let scope = review::check_scope(&builder.state, &cycle).map_err(|_| INVALID)?;
     let set = builder.state.minimal_review_candidate_set(scope.claim).map_err(|_| INVALID)?.ok_or(INVALID)?;
     let ready = cycle.ready().ok_or(INVALID)?;
     let idx = usize::from(row.purpose);
-    if idx >= 2 || row.close.block != point.block || row.close.blue_score != point.blue_score
+    if idx >= 2
+        || row.close.block != point.block
+        || row.close.blue_score != point.blue_score
         || row.close.daa_score != point.daa_score
         || row.selected_parent != builder.state.last_point().ok_or(INVALID)?.block
-        || row.consumer_root != scope.candidate_set || row.policy_root != set.policy.id()
-        || row.preparation != ready.accepted.block || row.qual_root != ready.rounds[idx].qual_root
+        || row.consumer_root != scope.candidate_set
+        || row.policy_root != set.policy.id()
+        || row.preparation != ready.accepted.block
+        || row.qual_root != ready.rounds[idx].qual_root
         || row.round != cycle.round_refs(&builder.state).map_err(|_| INVALID)?[idx].id()
-        || row.freeze != row.commitment() || row.close.blue_score <= ready.accepted.blue_score
+        || row.freeze != row.commitment()
+        || row.close.blue_score <= ready.accepted.blue_score
         || row.close.clock_ms > scope.bounds().map_err(|_| INVALID)?[6]
         || row.close.daa_score >= scope.original_deadline_daa
         || builder.state.fast_vss_freeze(row.round).map_err(|_| INVALID)?.is_some()
-    { return Err(INVALID) }
+    {
+        return Err(INVALID);
+    }
     let index = close_index(&cycle, &row);
-    if builder.state.kernel_route.as_ref().ok_or(INVALID)?.aux.contains_key(&(TABLE, index.clone())) { return Err(INVALID) }
+    if builder.state.kernel_route.as_ref().ok_or(INVALID)?.aux.contains_key(&(TABLE, index.clone())) {
+        return Err(INVALID);
+    }
     transition::write(builder, cycle.plan.lease, key(FREEZE, row.round), Some(&row))?;
     transition::write(builder, cycle.plan.lease, index, Some(&row.round))
 }
@@ -294,9 +323,12 @@ fn scope(state: &PalwChainStateV2, round: Hash64) -> io::Result<(CycleVssStateV1
             return Err(invalid("no alternate G14 draw for independent lease"));
         }
         let set = state.minimal_review_candidate_set(scope.claim)?.ok_or_else(|| invalid("review freeze lost candidates"))?;
-        if freeze.consumer_root != scope.candidate_set || freeze.policy_root != set.policy.id()
+        if freeze.consumer_root != scope.candidate_set
+            || freeze.policy_root != set.policy.id()
             || row.round_refs(state)?[freeze.purpose as usize].id() != round
-        { return Err(invalid("review freeze changes its independent purpose or fixed candidates")); }
+        {
+            return Err(invalid("review freeze changes its independent purpose or fixed candidates"));
+        }
     }
     Ok((row, freeze, qualified))
 }
@@ -353,14 +385,19 @@ pub fn verify_publication(
     }
     let review_bounds = if cycle.plan.version == 2 {
         let scope = review::check_scope(state, &cycle)?;
-        if point.daa_score >= scope.original_deadline_daa { return Err(invalid("review publication exceeds original deadline")); }
+        if point.daa_score >= scope.original_deadline_daa {
+            return Err(invalid("review publication exceeds original deadline"));
+        }
         Some(scope.bounds().map_err(invalid)?)
-    } else { None };
+    } else {
+        None
+    };
     let keys = role_keys(state, cycle.plan.lease)?;
     let accepted = PhaseCutV1::at(point, clock);
     let packet = || FastPublicationPacketV1 { cycle: cycle.id(), round, accepted, payload: payload.to_vec() };
     let mutation = if payload.starts_with(wire::SHORT_TAG) {
-        if state.fast_vss_short_freeze(round)?.is_some() || wire::short_header(payload)? != (round, freeze.close.block, freeze.freeze)
+        if state.fast_vss_short_freeze(round)?.is_some()
+            || wire::short_header(payload)? != (round, freeze.close.block, freeze.freeze)
             || review_bounds.is_some_and(|b| clock.0 > b[6])
         {
             return Err(invalid("duplicate or substituted cycle short-freeze"));
@@ -378,7 +415,9 @@ pub fn verify_publication(
             return Err(invalid("cycle publication precedes stable freeze or signed release start"));
         }
         if payload.starts_with(wire::RELEASE_TAG) {
-            if review_bounds.is_some_and(|b| clock.0 > b[7]) { return Err(invalid("review share exceeds original release phase")); }
+            if review_bounds.is_some_and(|b| clock.0 > b[7]) {
+                return Err(invalid("review share exceeds original release phase"));
+            }
             let release = wire::verify_release(&keys, &qualified, freeze.freeze, payload)?;
             let k = [SHARE, round.as_byte_slice(), &[release.holder]].concat();
             if state.kernel_route.as_ref().is_some_and(|r| r.aux.contains_key(&(TABLE, k)))
@@ -388,7 +427,9 @@ pub fn verify_publication(
             }
             PublicationMutationV1::Share(packet(), release.holder)
         } else {
-            if review_bounds.is_some_and(|b| clock.0 <= b[7]) { return Err(invalid("review certificate precedes complete release cut")); }
+            if review_bounds.is_some_and(|b| clock.0 <= b[7]) {
+                return Err(invalid("review certificate precedes complete release cut"));
+            }
             let header = wire::certificate_header(payload)?;
             let releases = state.fast_vss_releases(round)?;
             if releases.iter().any(|r| r.accepted.blue_score >= point.blue_score) {
@@ -476,8 +517,7 @@ pub(super) fn scan<R: io::Read>(k: &[u8], r: &mut NativeWireReaderV1<R>) -> io::
     if k.strip_prefix(FREEZE).is_some_and(|s| s.len() == 64) {
         return FastRoundFreezeReceiptV1::scan_native_wire_v1(r);
     }
-    if k.strip_prefix(CLOSE).is_some_and(|s| s.len() == 64)
-        || k.strip_prefix(REVIEW_CLOSE).is_some_and(|s| s.len() == 128) {
+    if k.strip_prefix(CLOSE).is_some_and(|s| s.len() == 64) || k.strip_prefix(REVIEW_CLOSE).is_some_and(|s| s.len() == 128) {
         return Hash64::scan_native_wire_v1(r);
     }
     if k.strip_prefix(CERT).is_some_and(|s| s.len() == 64) {
@@ -536,27 +576,37 @@ pub(super) fn validate(state: &PalwChainStateV2, signatures: bool) -> io::Result
         let review_scope = if cycle.plan.version == 2 { Some(review::check_scope(state, &cycle)?) } else { None };
         let panel_scope = if cycle.plan.version == CyclePlanV1::INDEPENDENT && freeze.purpose == 1 {
             Some(review::independent_panel(state, &cycle, &freeze)?)
-        } else { None };
-        if cycle.plan.version == 2 && freeze.purpose == 0
-            && state.fast_cycle_lease(cycle.plan.lease)?.is_none_or(|d| d.lease.independent()) {
+        } else {
+            None
+        };
+        if cycle.plan.version == 2
+            && freeze.purpose == 0
+            && state.fast_cycle_lease(cycle.plan.lease)?.is_none_or(|d| d.lease.independent())
+        {
             return Err(invalid("retained G14 substitutes independent PANEL"));
         }
-        let in_time = |at: PhaseCutV1| panel_scope.is_none_or(|s|
-            at.daa_score < s.original_deadline_daa && at.clock_ms < s.original_deadline_ms);
+        let in_time = |at: PhaseCutV1| {
+            panel_scope.is_none_or(|s| at.daa_score < s.original_deadline_daa && at.clock_ms < s.original_deadline_ms)
+        };
         let review_bounds = review_scope.as_ref().map(|s| s.bounds().map_err(invalid)).transpose()?;
         let freeze_timing_valid = if let Some(bounds) = review_bounds {
             freeze.close.clock_ms > bounds[5] && freeze.close.clock_ms <= bounds[6]
         } else {
             freeze.close.clock_ms < if freeze.purpose == 0 { start } else { through }
-                && (freeze.purpose == 0 || freeze.close.clock_ms >= start
-                    .checked_add(crate::palw_fast_final600::ORIGINAL_WINDOW_MS[0])
-                    .ok_or_else(|| invalid("PANEL intake overflow"))?)
+                && (freeze.purpose == 0
+                    || freeze.close.clock_ms
+                        >= start
+                            .checked_add(crate::palw_fast_final600::ORIGINAL_WINDOW_MS[0])
+                            .ok_or_else(|| invalid("PANEL intake overflow"))?)
         };
         if let Some(scope) = review_scope {
             let set = state.minimal_review_candidate_set(scope.claim)?.ok_or_else(|| invalid("review freeze lost original set"))?;
-            if freeze.consumer_root != scope.candidate_set || freeze.policy_root != set.policy.id()
+            if freeze.consumer_root != scope.candidate_set
+                || freeze.policy_root != set.policy.id()
                 || freeze.close.daa_score >= scope.original_deadline_daa
-            { return Err(invalid("review freeze changes original candidate or deadline")); }
+            {
+                return Err(invalid("review freeze changes original candidate or deadline"));
+            }
         }
         if q.round != round
             || q.qual_root != freeze.qual_root
@@ -578,8 +628,11 @@ pub(super) fn validate(state: &PalwChainStateV2, signatures: bool) -> io::Result
         let stable = state.fast_vss_short_freeze(round)?;
         if let Some(stable) = &stable {
             packet_scope(&cycle, &freeze, stable, *point, now)?;
-            if !in_time(stable.accepted) || stable.accepted.blue_score <= freeze.close.blue_score || stable.accepted.clock_ms > through
-                || review_bounds.is_some_and(|b| stable.accepted.clock_ms > b[6]) {
+            if !in_time(stable.accepted)
+                || stable.accepted.blue_score <= freeze.close.blue_score
+                || stable.accepted.clock_ms > through
+                || review_bounds.is_some_and(|b| stable.accepted.clock_ms > b[6])
+            {
                 return Err(invalid("short-freeze outside original publication window"));
             }
             if stable.payload.is_empty() {
@@ -607,8 +660,11 @@ pub(super) fn validate(state: &PalwChainStateV2, signatures: bool) -> io::Result
         {
             packet_scope(&cycle, &freeze, &packet, *point, now)?;
             let stable = stable.as_ref().ok_or_else(|| invalid("shares lost prior short-freeze"))?;
-            if !in_time(packet.accepted) || packet.accepted.blue_score <= stable.accepted.blue_score || !(from..=through).contains(&packet.accepted.clock_ms)
-                || review_bounds.is_some_and(|b| packet.accepted.clock_ms > b[7]) {
+            if !in_time(packet.accepted)
+                || packet.accepted.blue_score <= stable.accepted.blue_score
+                || !(from..=through).contains(&packet.accepted.clock_ms)
+                || review_bounds.is_some_and(|b| packet.accepted.clock_ms > b[7])
+            {
                 return Err(invalid("shares precede stable freeze or differ from signed release interval"));
             }
             if packet.payload.is_empty() {
@@ -632,7 +688,8 @@ pub(super) fn validate(state: &PalwChainStateV2, signatures: bool) -> io::Result
         }
         if let Some(cert) = state.fast_vss_certificate(round)? {
             let stable = stable.as_ref().ok_or_else(|| invalid("certificate lost short-freeze"))?;
-            if !in_time(cert.accepted) || cert.cycle != cycle.id()
+            if !in_time(cert.accepted)
+                || cert.cycle != cycle.id()
                 || cert.round != round
                 || cert.purpose != freeze.purpose
                 || cert.close != freeze.close.block
@@ -821,11 +878,12 @@ pub(super) fn reclaim(builder: &mut TransitionBuilder<'_>, cycle: &CycleVssState
 }
 
 pub fn certificate_from_route(
-    route:&crate::palw_kernel_route_v1::PalwKernelRouteStateV1,round:Hash64,
-)->io::Result<Option<FastCertificateReceiptV1>> {
-    let Some(raw)=route.aux.get(&(TABLE,key(CERT,round))) else{return Ok(None)};
-    let cert:FastCertificateReceiptV1=borsh::from_slice(raw)?;
-    if cert.round!=round||cert.purpose>1||cert.accepted.block==Hash64::default(){
+    route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1,
+    round: Hash64,
+) -> io::Result<Option<FastCertificateReceiptV1>> {
+    let Some(raw) = route.aux.get(&(TABLE, key(CERT, round))) else { return Ok(None) };
+    let cert: FastCertificateReceiptV1 = borsh::from_slice(raw)?;
+    if cert.round != round || cert.purpose > 1 || cert.accepted.block == Hash64::default() {
         return Err(invalid("native certificate row changes its scope"));
     }
     Ok(Some(cert))

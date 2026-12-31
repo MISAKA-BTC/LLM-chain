@@ -27,7 +27,8 @@ pub(super) struct ExitGate {
 impl ExitGate {
     pub(super) fn validated_bound(&self, processor: &VirtualStateProcessor) -> Result<Option<u64>, NativeCoverageV1> {
         let Some(confirmed) = self.confirmed else { return Ok(None) };
-        processor.check_market_commitments_v2(confirmed)
+        processor
+            .check_market_commitments_v2(confirmed)
             .map_err(|e| NativeCoverageV1::unsupported::<Self>("MDC protected prefix", &e.to_string()))?;
         Ok(self.protected_before)
     }
@@ -173,11 +174,13 @@ impl ExitGate {
             held == 0
                 || current_market
                     && Order::accepted_for_market(
-                        tx, processor.genesis.hash, true,
+                        tx,
+                        processor.genesis.hash,
+                        true,
                         processor.native_redemption_params_v33.palw_batch_auction.filter(|p| score >= p.activation_daa),
                     )
-                        .and_then(|order| order.buy_deposit())
-                        .is_some_and(|(_, gross, _)| u128::from(gross) >= held)
+                    .and_then(|order| order.buy_deposit())
+                    .is_some_and(|(_, gross, _)| u128::from(gross) >= held)
         });
         if let Some(why) = unavailable {
             return Err(why);

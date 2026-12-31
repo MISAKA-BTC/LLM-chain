@@ -73,7 +73,8 @@ impl PalwChainStateV2 {
     // repeated history reads without cloning every key and consent.
     fn has_generation_opening(&self, block: Hash64) -> bool {
         let key = [model_service::OPENING, block.as_byte_slice()].concat();
-        self.first_raw(&key).and_then(|raw| raw.split_first_chunk::<4>())
+        self.first_raw(&key)
+            .and_then(|raw| raw.split_first_chunk::<4>())
             .is_some_and(|(len, bytes)| !bytes.is_empty() && u32::from_le_bytes(*len) as usize == bytes.len())
     }
 
@@ -83,9 +84,7 @@ impl PalwChainStateV2 {
         if let Some(raw) = self.first_raw(REGISTERED) {
             let (_, _, daa): (Hash64, Hash64, u64) = borsh::from_slice(raw)?;
             let current = self.mad2_admission_authority().ok_or_else(invalid)?;
-            if daa >= cut || self.mad2_generation(current.block).is_none()
-                || !self.has_generation_opening(current.block)
-            {
+            if daa >= cut || self.mad2_generation(current.block).is_none() || !self.has_generation_opening(current.block) {
                 return Err(invalid());
             }
         }
@@ -261,7 +260,10 @@ mod tests {
         // An adopted boundary alone is insufficient for an operator to
         // prepare a cut. A branch with no registration still replays.
         let selected = crate::palw_gc2::capacity_v1::CapacityAnchorV1 {
-            block: point.block, daa_score: point.daa_score, blue_score: point.blue_score, palw_state: child.state_root(),
+            block: point.block,
+            daa_score: point.daa_score,
+            blue_score: point.blue_score,
+            palw_state: child.state_root(),
         };
         let at = point.daa_score + 100;
         use crate::palw_tb1::{mad2_authority::AdmissionAuthorityReceipt, mad2_profile::t12::Fence};
@@ -271,7 +273,10 @@ mod tests {
         let mut enrolled = child.clone();
         let rows = &mut enrolled.kernel_route.as_mut().unwrap().aux;
         let authority = AdmissionAuthorityReceipt {
-            block: point.block, marker: [1; 64], policy: params.public_model_profile_at(at).unwrap().policy_id, version: 1,
+            block: point.block,
+            marker: [1; 64],
+            policy: params.public_model_profile_at(at).unwrap().policy_id,
+            version: 1,
         };
         let opening = [model_service::OPENING, point.block.as_byte_slice()].concat();
         let generation = [model_service::GENERATION, point.block.as_byte_slice()].concat();

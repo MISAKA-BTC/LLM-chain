@@ -4,7 +4,9 @@ use super::*;
 use crate::palw_artifact::artifact_node_v1;
 use crate::palw_qf1::decoder_spec::DecoderSpec;
 
-fn h(n: u64) -> Hash64 { Hash64::from_u64_word(n) }
+fn h(n: u64) -> Hash64 {
+    Hash64::from_u64_word(n)
+}
 fn point(n: u64) -> PalwBlockContextV2 {
     PalwBlockContextV2 { block: h(n), daa_score: n, blue_score: n, subsidy: 0 }
 }
@@ -22,9 +24,10 @@ fn tree(spec: &[u8; 64], attempt: &[u8; 32], kind: u8, records: &[Vec<u8>], at: 
         nodes = nodes.chunks(2).map(|p| if p.len() == 2 { artifact_node_v1(&p[0], &p[1]) } else { p[0] }).collect();
         index /= 2;
     }
-    let root = terminal::hash(b"MISAKA/PALW/TIR/hex64-work/root/v1", &[
-        spec, attempt, &[kind], &(records.len() as u64).to_le_bytes(), nodes[0].as_byte_slice(),
-    ]);
+    let root = terminal::hash(
+        b"MISAKA/PALW/TIR/hex64-work/root/v1",
+        &[spec, attempt, &[kind], &(records.len() as u64).to_le_bytes(), nodes[0].as_byte_slice()],
+    );
     (root, path)
 }
 struct LocalFixture {
@@ -71,15 +74,25 @@ impl LocalFixture {
 fn local_fixture(tokens: &[u32], terminal_tag: u8) -> LocalFixture {
     assert!(!tokens.is_empty());
     let desc = DecoderSpec {
-        program_digest: h(100).as_bytes(), inventory_root: h(101).as_bytes(), inventory_leaves: 1,
-        tokenizer_id: h(102).as_bytes(), max_new_tokens: tokens.len() as u32, eos: Some(7),
-        block: 1, layer: 0, node: 0, slot: 0, width: 1,
+        program_digest: h(100).as_bytes(),
+        inventory_root: h(101).as_bytes(),
+        inventory_leaves: 1,
+        tokenizer_id: h(102).as_bytes(),
+        max_new_tokens: tokens.len() as u32,
+        eos: Some(7),
+        block: 1,
+        layer: 0,
+        node: 0,
+        slot: 0,
+        width: 1,
     };
     let base = desc.encode();
     let mut frame = desc.digest().as_bytes().to_vec();
     for values in [Vec::new(), (0..16u32).collect(), Vec::new(), Vec::new()] {
         frame.extend_from_slice(&(values.len() as u32).to_le_bytes());
-        for value in values { frame.extend_from_slice(&value.to_le_bytes()); }
+        for value in values {
+            frame.extend_from_slice(&value.to_le_bytes());
+        }
     }
     let spec = *blake2b_simd::Params::new().key(b"MISAKA/PALW/TIR/hex64-decoder-frame/v1").hash(&frame).as_array();
     let attempt = [9; 32];
@@ -92,7 +105,9 @@ fn local_fixture(tokens: &[u32], terminal_tag: u8) -> LocalFixture {
     for value in [counts[3] as u32 - 1, tokens.len() as u32, desc.max_new_tokens, last] {
         end.extend_from_slice(&value.to_le_bytes());
     }
-    for root in &roots[..3] { end.extend_from_slice(root.as_byte_slice()); }
+    for root in &roots[..3] {
+        end.extend_from_slice(root.as_byte_slice());
+    }
     let mut trace: Vec<_> = (0..counts[3] - 1).map(|n| n.to_le_bytes().to_vec()).collect();
     trace.push(end.clone());
     let (trace_root, terminal_path) = tree(&spec, &attempt, 4, &trace, trace.len() - 1);
@@ -101,12 +116,19 @@ fn local_fixture(tokens: &[u32], terminal_tag: u8) -> LocalFixture {
     LocalFixture {
         pinned: PinnedWork { spec, attempt, ticket, counts, roots },
         facts: CanonicalExecutionFactsV1 {
-            version: crate::palw_canonical_ccu_v1::VERSION, input_tokens: 65,
+            version: crate::palw_canonical_ccu_v1::VERSION,
+            input_tokens: 65,
             generated_tokens: tokens.len() as u32,
             stop: if last == 7 { CanonicalStopV1::Eos } else { CanonicalStopV1::Limit },
-            last_token: last, reused_prefix: None, routes: Vec::new(),
+            last_token: last,
+            reused_prefix: None,
+            routes: Vec::new(),
         },
-        base, frame, answers, terminal: end, terminal_path,
+        base,
+        frame,
+        answers,
+        terminal: end,
+        terminal_path,
     }
 }
 
@@ -174,9 +196,15 @@ fn replay_attribution_binds_each_role_signature_and_its_own_original_lot() {
     let accepted = calculate_provisional_approval(&set, &allocations, [&signed[0], &signed[1]], point(14), 20_000, &checked).unwrap();
     // Attribution-only fixture. No VerifiedMinimalApprovalV1 or native court
     // receipt is synthesized, and no settlement or Slash is claimed here.
-    let fault = VerifiedWorkFactsFaultV1 { receipt: WorkFactsFaultReceiptV1 {
-        version: VERSION, source: *checked.source(), work: checked.binding(), evidence: h(400), kind: WorkFactsFaultKindV1::TerminalFacts,
-    } };
+    let fault = VerifiedWorkFactsFaultV1 {
+        receipt: WorkFactsFaultReceiptV1 {
+            version: VERSION,
+            source: *checked.source(),
+            work: checked.binding(),
+            evidence: h(400),
+            kind: WorkFactsFaultKindV1::TerminalFacts,
+        },
+    };
     for i in 0..2 {
         let attributed = attribute_replay_receipt(&accepted, &set, &allocations[i], &signed[i], &fault).unwrap();
         assert_eq!(attributed.receipt().operator, set.candidates[i].operator_id);
@@ -195,17 +223,22 @@ fn replay_attribution_binds_each_role_signature_and_its_own_original_lot() {
 
 #[test]
 fn hostile_court_vector_lengths_are_rejected_before_disclosure_allocation() {
-    let mut bytes=WORK_FAULT_TAG.to_vec();
+    let mut bytes = WORK_FAULT_TAG.to_vec();
     bytes.extend_from_slice(&VERSION.to_le_bytes());
     bytes.extend_from_slice(Hash64::from_u64_word(1).as_byte_slice());
     bytes.push(0); // Terminal variant, but no body can satisfy this length.
     bytes.extend_from_slice(&u32::MAX.to_le_bytes());
     assert!(WorkFactsCaseV1::decode(&bytes).is_err());
-    let mut unknown=bytes.clone();unknown[8+2+64]=255;
+    let mut unknown = bytes.clone();
+    unknown[8 + 2 + 64] = 255;
     assert!(WorkFactsCaseV1::decode(&unknown).is_err());
-    let tiny=WorkFactsCaseV1 {version:VERSION,claim:Hash64::from_u64_word(1),
-        evidence:WorkFactsEvidenceV1::Terminal{opening:vec![1]}};
-    let mut trailing=tiny.encode().unwrap();trailing.push(0);
+    let tiny = WorkFactsCaseV1 {
+        version: VERSION,
+        claim: Hash64::from_u64_word(1),
+        evidence: WorkFactsEvidenceV1::Terminal { opening: vec![1] },
+    };
+    let mut trailing = tiny.encode().unwrap();
+    trailing.push(0);
     assert!(WorkFactsCaseV1::decode(&trailing).is_err());
-    assert!(WorkFactsCaseV1{evidence:WorkFactsEvidenceV1::Terminal{opening:Vec::new()},..tiny}.encode().is_err());
+    assert!(WorkFactsCaseV1 { evidence: WorkFactsEvidenceV1::Terminal { opening: Vec::new() }, ..tiny }.encode().is_err());
 }

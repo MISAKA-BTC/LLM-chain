@@ -3,7 +3,9 @@
 use super::*;
 use crate::palw_tb1::{qf1_terminal_carrier::TAG, winner_clock::Policy};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, borsh::BorshSerialize, borsh::BorshDeserialize, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, borsh::BorshSerialize, borsh::BorshDeserialize, serde::Serialize, serde::Deserialize,
+)]
 pub struct ServiceVector {
     pub compute_mass: u64,
     pub transient_mass: u64,
@@ -14,19 +16,24 @@ impl ServiceVector {
     /// The shared-stage contract carries the consent and archive-independent award
     /// reference on the same block as the normal worker's other transactions.
     pub fn include_shared_worker_groups(
-        &mut self, params: &Params, context_bytes: usize, job_tokens: u32,
+        &mut self,
+        params: &Params,
+        context_bytes: usize,
+        job_tokens: u32,
     ) -> Result<[(&'static str, u64, u64); 2], &'static str> {
         let panel = super::super::panel_reply_carrier::TAG.len() + MLDSA87_PUBKEY_LEN + MLDSA87_SIGNATURE_LEN;
         let reference = LENGTH as u64;
-        let award_reference = reference.checked_add(u64::try_from(context_bytes).map_err(|_| "winner reference overflow")?)
+        let award_reference = reference
+            .checked_add(u64::try_from(context_bytes).map_err(|_| "winner reference overflow")?)
             .ok_or("winner reference overflow")?;
         let approval = [panel as u64, reference, crate::palw_bmr1_consent::Responsibility::PAYLOAD_BYTES as u64];
-        let award = [crate::palw_state_v2::moe3_award::TAG.len() as u64, award_reference,
-            super::super::qf1_work_carrier::TAG.len() as u64 + 4 * u64::from(job_tokens)];
-        let groups = [
-            carrier_stage(params, "bondedPanelApproval", &approval, true)?,
-            carrier_stage(params, "fundedAward", &award, true)?,
+        let award = [
+            crate::palw_state_v2::moe3_award::TAG.len() as u64,
+            award_reference,
+            super::super::qf1_work_carrier::TAG.len() as u64 + 4 * u64::from(job_tokens),
         ];
+        let groups =
+            [carrier_stage(params, "bondedPanelApproval", &approval, true)?, carrier_stage(params, "fundedAward", &award, true)?];
         for (_, compute, transient) in groups {
             self.compute_mass = self.compute_mass.max(compute);
             self.transient_mass = self.transient_mass.max(transient);
@@ -59,33 +66,56 @@ pub(crate) fn covered_filing_fits(params: &Params, size: usize, rate: ServiceVec
 /// Signed replay may run while the Node adjudicates one filed local relation:
 /// meter the independent replay and the permitted element/term evaluations.
 pub fn winner_service_rate(
-    params: &Params, context_bytes: usize, job_tokens: u32, trace_leaves: u64, policy: Policy, mandatory_direct: (u64, u64), split: Option<super::SplitFilingPolicy>,
+    params: &Params,
+    context_bytes: usize,
+    job_tokens: u32,
+    trace_leaves: u64,
+    policy: Policy,
+    mandatory_direct: (u64, u64),
+    split: Option<super::SplitFilingPolicy>,
 ) -> Result<ServiceVector, &'static str> {
     winner_service_rate_for(params, context_bytes, job_tokens, trace_leaves, policy, mandatory_direct, split, false)
 }
 
 pub fn winner_service_rate_gc2(
-    params: &Params, context_bytes: usize, job_tokens: u32, trace_leaves: u64, policy: Policy,
-    mandatory_direct: (u64, u64), split: Option<super::SplitFilingPolicy>,
+    params: &Params,
+    context_bytes: usize,
+    job_tokens: u32,
+    trace_leaves: u64,
+    policy: Policy,
+    mandatory_direct: (u64, u64),
+    split: Option<super::SplitFilingPolicy>,
 ) -> Result<ServiceVector, &'static str> {
     winner_service_rate_for(params, context_bytes, job_tokens, trace_leaves, policy, mandatory_direct, split, true)
 }
 
 fn winner_service_rate_for(
-    params: &Params, context_bytes: usize, job_tokens: u32, trace_leaves: u64, policy: Policy,
-    mandatory_direct: (u64, u64), split: Option<super::SplitFilingPolicy>, gc2: bool,
+    params: &Params,
+    context_bytes: usize,
+    job_tokens: u32,
+    trace_leaves: u64,
+    policy: Policy,
+    mandatory_direct: (u64, u64),
+    split: Option<super::SplitFilingPolicy>,
+    gc2: bool,
 ) -> Result<ServiceVector, &'static str> {
-    if !policy.valid() { return Err("invalid winner service clock"); }
+    if !policy.valid() {
+        return Err("invalid winner service clock");
+    }
     let stages = winner_contract_stage_masses_for(params, context_bytes, job_tokens, trace_leaves, true, gc2)?;
-    let supplier = supplier_original_stage_for(params, context_bytes, params.palw_qf1_supplier_attribution.is_some(), gc2.then_some(job_tokens))?;
+    let supplier =
+        supplier_original_stage_for(params, context_bytes, params.palw_qf1_supplier_attribution.is_some(), gc2.then_some(job_tokens))?;
     let (compute, transient) = mandatory_direct;
     if compute == 0 || transient == 0 || compute.max(transient) > params.max_block_mass {
         return Err("invalid mandatory Court filing Mass");
     }
     let direct = ("mandatoryDirectCourt", compute, transient);
     let limits = &crate::palw_qf1::tir_court::LIMITS;
-    let verification_units = policy.replay_units_per_daa.checked_add(limits.max_elements)
-        .and_then(|n| n.checked_add(limits.max_terms)).ok_or("winner verification rate overflow")?;
+    let verification_units = policy
+        .replay_units_per_daa
+        .checked_add(limits.max_elements)
+        .and_then(|n| n.checked_add(limits.max_terms))
+        .ok_or("winner verification rate overflow")?;
     // Like independent-witness streams below, the new O2 declaration pays
     // for its additional canonical wire bytes in the shared verification axis.
     // This is new-contract capacity accounting; legacy vectors are unchanged.
@@ -93,17 +123,21 @@ fn winner_service_rate_for(
         let annex = u64::try_from(crate::palw_gc2::original::annex_bytes_for_job(job_tokens)?)
             .map_err(|_| "GC2 Original verification size overflow")?;
         verification_units.checked_add(annex).ok_or("GC2 Original verification rate overflow")?
-    } else { verification_units };
+    } else {
+        verification_units
+    };
     let mut rate = ServiceVector { verification_units, ..Default::default() };
     for (_, compute, transient) in stages.into_iter().chain([supplier, direct]) {
         rate.compute_mass = rate.compute_mass.max(compute);
         rate.transient_mass = rate.transient_mass.max(transient);
     }
     if let Some(split) = split {
-        if !split.valid() { return Err("invalid split witness service policy"); }
+        if !split.valid() {
+            return Err("invalid split witness service policy");
+        }
         let overhead = crate::palw_tb1::split_filing::SPLIT_HEADER_BYTES as u64;
-        let (_, compute, transient) = carrier_stage(params, "independentWitnessPart",
-            &[overhead + u64::from(split.chunk_bytes), LENGTH as u64], true)?;
+        let (_, compute, transient) =
+            carrier_stage(params, "independentWitnessPart", &[overhead + u64::from(split.chunk_bytes), LENGTH as u64], true)?;
         // Stages inside one signed slot are serial, so the slot keeps their maximum.
         // Shared-calendar admission places slots on distinct marker turns, so those
         // Mass peaks are not simultaneous. Verification units remain additive.
@@ -113,9 +147,12 @@ fn winner_service_rate_for(
         // a manifest-sized traversal allowance per part. The original vector
         // already includes one bounded Court adjudication and ongoing replay.
         let chunks = u64::from(split.witness_bytes.div_ceil(split.chunk_bytes));
-        let stream = chunks.checked_mul(overhead).and_then(|n| n.checked_add(u64::from(split.witness_bytes)))
+        let stream = chunks
+            .checked_mul(overhead)
+            .and_then(|n| n.checked_add(u64::from(split.witness_bytes)))
             .ok_or("independent witness verification cost overflows")?;
-        rate.verification_units = rate.verification_units.checked_add(stream).ok_or("independent witness verification budget overflows")?;
+        rate.verification_units =
+            rate.verification_units.checked_add(stream).ok_or("independent witness verification budget overflows")?;
     }
     Ok(rate)
 }
@@ -128,9 +165,21 @@ mod tests {
     fn shared_worker_groups_price_the_actual_approval_and_award_carriers() {
         use crate::{Hash64, palw_bmr1_consent::Responsibility, palw_state_v2::PalwBondKeyV2, tx::TransactionOutpoint};
         let id = Hash64::default();
-        let terms = Responsibility { chain: [0;64], profile: id, claim: id, original_block: id, execution: id,
-            model: id, certificate: id, duty: [0;64], actor: id, bond: PalwBondKeyV2(TransactionOutpoint::default()),
-            lot: 1, cap: 2, until_exclusive: 3 };
+        let terms = Responsibility {
+            chain: [0; 64],
+            profile: id,
+            claim: id,
+            original_block: id,
+            execution: id,
+            model: id,
+            certificate: id,
+            duty: [0; 64],
+            actor: id,
+            bond: PalwBondKeyV2(TransactionOutpoint::default()),
+            lot: 1,
+            cap: 2,
+            until_exclusive: 3,
+        };
         let key = libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey::new([0; MLDSA87_PUBKEY_LEN]);
         let sig = libcrux_ml_dsa::ml_dsa_87::MLDSA87Signature::new([0; MLDSA87_SIGNATURE_LEN]);
         let consent = terms.payload(&key, &sig, &sig);
@@ -155,10 +204,22 @@ mod tests {
     fn slot_rate_preserves_unfragmentable_filings_and_leaves_native_capacity() {
         let params = &crate::config::params::TESTNET_PARAMS;
         let policy = Policy {
-            from_daa: 1, notice: 1, hard: 6, material: 6, liability: 6, data: 1,
-            reexecution: 1, filing: 1, adjudication: 1, inclusion: 1,
-            daa_per_service_unit: 1, replay_units_per_daa: 9, network_stock_bytes: 1 << 20,
-            evidence_bytes: 1, source_body_bytes: 1, max_position_tiles: 1,
+            from_daa: 1,
+            notice: 1,
+            hard: 6,
+            material: 6,
+            liability: 6,
+            data: 1,
+            reexecution: 1,
+            filing: 1,
+            adjudication: 1,
+            inclusion: 1,
+            daa_per_service_unit: 1,
+            replay_units_per_daa: 9,
+            network_stock_bytes: 1 << 20,
+            evidence_bytes: 1,
+            source_body_bytes: 1,
+            max_position_tiles: 1,
         };
         let (_, compute, transient) = carrier_stage(params, "directCourt", &[36_000, LENGTH as u64], true).unwrap();
         let rate = winner_service_rate(params, 300, 3, 10, policy, (compute, transient), None).unwrap();

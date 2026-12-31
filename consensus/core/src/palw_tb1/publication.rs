@@ -43,15 +43,24 @@ pub enum PreparedMiningRound {
 
 impl PreparedMiningRound {
     pub fn round(&self) -> super::freeze::Tb1MiningRound {
-        match self { Self::Bootstrap(r) => r.round(), Self::Common { round, .. } => *round }
+        match self {
+            Self::Bootstrap(r) => r.round(),
+            Self::Common { round, .. } => *round,
+        }
     }
 
     pub fn root(&self) -> [u8; 64] {
-        match self { Self::Bootstrap(r) => r.qualification().root(), Self::Common { root, .. } => *root }
+        match self {
+            Self::Bootstrap(r) => r.qualification().root(),
+            Self::Common { root, .. } => *root,
+        }
     }
 
     pub fn dealers(&self) -> &[usize] {
-        match self { Self::Bootstrap(r) => r.dealers(), Self::Common { dealers, .. } => dealers }
+        match self {
+            Self::Bootstrap(r) => r.dealers(),
+            Self::Common { dealers, .. } => dealers,
+        }
     }
 
     pub fn bootstrap(&self) -> io::Result<Tb1Qualification<'_>> {
@@ -67,8 +76,10 @@ impl PreparedMiningRound {
             Self::Common { dealers, .. } => {
                 let records = (max_mass / super::release_batch_carrier::SIGNATURE_BYTES).min(4);
                 let errors = records.checked_sub(3).ok_or_else(|| invalid("common quorum exceeds block capacity"))?;
-                let matrix_cells = super::reconstruction::matrix_cells(1, errors, records).ok()
-                    .and_then(|n| n.checked_mul(dealers.len())).ok_or_else(|| invalid("common release matrix exceeds capacity"))?;
+                let matrix_cells = super::reconstruction::matrix_cells(1, errors, records)
+                    .ok()
+                    .and_then(|n| n.checked_mul(dealers.len()))
+                    .ok_or_else(|| invalid("common release matrix exceeds capacity"))?;
                 Ok(PublicationLimits { records, message_bytes: max_mass, matrix_cells })
             }
         }
@@ -120,11 +131,16 @@ impl SelectedHolderFreeze {
             } else {
                 (*pair.panel(), pair.panel_qual(), 1)
             };
-            selected_edge = state.tb1_common_prepared_epoch(preparation)?.is_some_and(|e| e.has_selected_joint() && joint.matches_common(&e));
+            selected_edge =
+                state.tb1_common_prepared_epoch(preparation)?.is_some_and(|e| e.has_selected_joint() && joint.matches_common(&e));
             if round.schedule_id != assignment.as_bytes() || joint.plan != assignment || joint.block != preparation {
                 return Err(invalid("common freeze and preparation name different assignments"));
             }
-            PreparedMiningRound::Common { round, root, dealers: joint.rounds[index].qualified_ends().map(|(dealer, _)| dealer).collect() }
+            PreparedMiningRound::Common {
+                round,
+                root,
+                dealers: joint.rounds[index].qualified_ends().map(|(dealer, _)| dealer).collect(),
+            }
         } else {
             let (exec, panel) = state.tb1_exec_panel_preparation(preparation, parent).ok_or_else(pending)?;
             PreparedMiningRound::Bootstrap(if purpose == Tb1MiningPurpose::Exec { exec } else { panel })
@@ -133,8 +149,10 @@ impl SelectedHolderFreeze {
         let header = native.get_header(close).map_err(Error::other)?;
         // Only a retained EXEC or PANEL receipt verified under the selected-edge contract
         // can attest an overshot floor; a header on its own never can.
-        if round.purpose != purpose || header.blue_score < round.close_blue_score
-            || (!selected_edge && header.blue_score != round.close_blue_score) || header.daa_score >= round.release_from_daa
+        if round.purpose != purpose
+            || header.blue_score < round.close_blue_score
+            || (!selected_edge && header.blue_score != round.close_blue_score)
+            || header.daa_score >= round.release_from_daa
             || round.release_from_daa >= round.deadline_exclusive_daa
             || native.get_ghostdag_data(close).map_err(Error::other)?.selected_parent != marked_parent
             || !native.is_chain_ancestor_of(close, parent).map_err(Error::other)?
@@ -163,7 +181,8 @@ impl SelectedHolderRound {
                 if receipt.block != close || block.hash() != close {
                     return Err(invalid("TB1 EXEC close identity mismatch"));
                 }
-                let closure = ExecCloseCarrier::closure_from_block(&block, message_limit).map_err(|_| invalid("invalid TB1 EXEC close carrier"))?;
+                let closure = ExecCloseCarrier::closure_from_block(&block, message_limit)
+                    .map_err(|_| invalid("invalid TB1 EXEC close carrier"))?;
                 (exec, closure, receipt.freeze_id)
             }
             Tb1MiningPurpose::Panel => {
@@ -177,7 +196,9 @@ impl SelectedHolderRound {
             }
             Tb1MiningPurpose::ModelAudit => return Err(invalid("expected TB1 EXEC or PANEL holder round")),
         };
-        if closure.round.purpose != purpose || resolve_published_freeze(native, close, &closure, &prepared.qualification())? != expected_freeze {
+        if closure.round.purpose != purpose
+            || resolve_published_freeze(native, close, &closure, &prepared.qualification())? != expected_freeze
+        {
             return Err(invalid("TB1 holder round differs from accepted close"));
         }
         Ok(Self { closure, prepared, message_limit })
@@ -272,7 +293,8 @@ pub fn batch_commitment(rows: &[PublishedRelease<'_>], limits: PublicationLimits
 // a certificate both require their own branch, signature and quorum checks.
 pub fn release_batch_template_marker(transactions: &[crate::tx::Transaction], max_bytes: usize) -> Option<[u8; 64]> {
     use super::release_batch_carrier::{TAG, decode_release_batch};
-    let mut carriers = transactions.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.starts_with(TAG));
+    let mut carriers =
+        transactions.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.starts_with(TAG));
     let payload = &carriers.next()?.payload;
     if payload.len() > max_bytes || carriers.next().is_some() {
         return None;
@@ -385,7 +407,8 @@ impl PublicationView {
         match self {
             Self::Finalized(snapshot) => BranchPublicationGate::check_finalized_branch(native, close, parent, snapshot),
             Self::Short { point, certificate } => {
-                if *point != parent || *certificate == close
+                if *point != parent
+                    || *certificate == close
                     || !native.is_chain_ancestor_of(close, *certificate).map_err(Error::other)?
                     || (*certificate != parent && !native.is_chain_ancestor_of(*certificate, parent).map_err(Error::other)?)
                 {
@@ -459,7 +482,15 @@ pub fn verify_prepared_exec_certificate(
     candidate: &Block,
     limits: PublicationLimits,
 ) -> io::Result<ExecCertificateReceipt> {
-    let (gate, prepared) = BranchPublicationGate::observe_retained(native, parent_state, parent, close, Tb1MiningPurpose::Exec, close_limit, observation)?;
+    let (gate, prepared) = BranchPublicationGate::observe_retained(
+        native,
+        parent_state,
+        parent,
+        close,
+        Tb1MiningPurpose::Exec,
+        close_limit,
+        observation,
+    )?;
     let marker = BranchPublicationGate::certificate_marker(candidate)?;
     let derived = gate.candidate_for_prepared(native, parent, settlement, batch, candidate, &prepared, limits)?;
     let publication = gate.publication_from_marker(candidate, marker, derived)?;
@@ -522,16 +553,28 @@ pub fn verify_prepared_panel_certificate(
 /// Validate a PANEL certificate from the selected parent's accepted close and qualification.
 #[allow(clippy::too_many_arguments)]
 pub fn verify_retained_panel_certificate(
-    native: &dyn ConsensusApi, parent: Hash64, state: &PalwChainStateV2, close: Hash64, close_limit: usize,
-    observation: &PublicationView, settlement: &PublicationView, batch: Hash64, candidate: &Block,
+    native: &dyn ConsensusApi,
+    parent: Hash64,
+    state: &PalwChainStateV2,
+    close: Hash64,
+    close_limit: usize,
+    observation: &PublicationView,
+    settlement: &PublicationView,
+    batch: Hash64,
+    candidate: &Block,
     limits: PublicationLimits,
 ) -> io::Result<PanelCertificateReceipt> {
-    let (gate, prepared) = BranchPublicationGate::observe_retained(native, state, parent, close, Tb1MiningPurpose::Panel, close_limit, observation)?;
+    let (gate, prepared) =
+        BranchPublicationGate::observe_retained(native, state, parent, close, Tb1MiningPurpose::Panel, close_limit, observation)?;
     let marker = BranchPublicationGate::certificate_marker(candidate)?;
     let derived = gate.candidate_for_prepared(native, parent, settlement, batch, candidate, &prepared, limits)?;
     let publication = gate.publication_from_marker(candidate, marker, derived)?;
     Ok(PanelCertificateReceipt {
-        certificate: publication.certificate, parent, close, freeze_id: publication.freeze_id, seed: *publication.seed.as_bytes(),
+        certificate: publication.certificate,
+        parent,
+        close,
+        freeze_id: publication.freeze_id,
+        seed: *publication.seed.as_bytes(),
     })
 }
 
@@ -546,7 +589,9 @@ impl VerifiedTb1Publication {
         closure: &Tb1MiningClosure,
         freeze_id: [u8; 64],
     ) -> io::Result<(Hash64, Tb1BeaconSeed)> {
-        let Some(verified) = self.panel_closure else { return Err(invalid("expected a PANEL certificate")); };
+        let Some(verified) = self.panel_closure else {
+            return Err(invalid("expected a PANEL certificate"));
+        };
         if self.close != close
             || verified.round.id() != closure.round.id()
             || verified.qual_root != closure.qual_root
@@ -571,14 +616,26 @@ impl BranchPublicationGate {
         settlement: &NativeSettlementSnapshotV1,
     ) -> io::Result<Self> {
         let freeze_id = resolve_published_freeze(native, close, closure, qualified)?;
-        Self::observe_freeze(native, close, &closure.round, qualified.root(), freeze_id,
-            (closure.round.purpose == Tb1MiningPurpose::Panel).then_some(*closure), &PublicationView::Finalized(settlement.clone()))
+        Self::observe_freeze(
+            native,
+            close,
+            &closure.round,
+            qualified.root(),
+            freeze_id,
+            (closure.round.purpose == Tb1MiningPurpose::Panel).then_some(*closure),
+            &PublicationView::Finalized(settlement.clone()),
+        )
     }
 
     /// Resolve the freeze from the accepted branch state before applying the original finality and timing checks.
     pub fn observe_retained(
-        native: &dyn ConsensusApi, state: &PalwChainStateV2, parent: Hash64, close: Hash64, purpose: Tb1MiningPurpose,
-        close_limit: usize, settlement: &PublicationView,
+        native: &dyn ConsensusApi,
+        state: &PalwChainStateV2,
+        parent: Hash64,
+        close: Hash64,
+        purpose: Tb1MiningPurpose,
+        close_limit: usize,
+        settlement: &PublicationView,
     ) -> io::Result<(Self, PreparedMiningRound)> {
         let selected = SelectedHolderFreeze::from_state(native, state, parent, close, purpose, close_limit)?;
         let panel = if purpose == Tb1MiningPurpose::Panel {
@@ -588,9 +645,18 @@ impl BranchPublicationGate {
                 return Err(invalid("TB1 PANEL close differs from its retained qualification"));
             }
             Some(closure)
-        } else { None };
-        let mut gate = Self::observe_freeze(native, close, &selected.prepared.round(), selected.prepared.root(),
-            selected.freeze_id, panel, settlement)?;
+        } else {
+            None
+        };
+        let mut gate = Self::observe_freeze(
+            native,
+            close,
+            &selected.prepared.round(),
+            selected.prepared.root(),
+            selected.freeze_id,
+            panel,
+            settlement,
+        )?;
         let round = selected.prepared.round();
         if let Some(source) = super::common_role::RoleSource::for_schedule(state, Hash64::from_bytes(round.schedule_id))? {
             use super::rebootstrap::RecoveryPurpose;
@@ -602,9 +668,12 @@ impl BranchPublicationGate {
             let ready = source.joint_ready(state)?.ok_or_else(|| invalid("successor freeze lacks joint Ready"))?;
             let i = purpose.ordinal() as usize;
             let schedule = &source.plan().rounds[i];
-            if round.roster_root != source.plan().roster.as_bytes() || round.role_epoch != source.epoch_number()
-                || round.logical_round != purpose.ordinal() || round.close_blue_score != schedule.vss_and_freeze_blue[5]
-                || round.release_from_daa != schedule.release_from_daa || round.deadline_exclusive_daa != schedule.deadline_exclusive_daa
+            if round.roster_root != source.plan().roster.as_bytes()
+                || round.role_epoch != source.epoch_number()
+                || round.logical_round != purpose.ordinal()
+                || round.close_blue_score != schedule.vss_and_freeze_blue[5]
+                || round.release_from_daa != schedule.release_from_daa
+                || round.deadline_exclusive_daa != schedule.deadline_exclusive_daa
                 || !ready.rounds[i].qualified_ends().map(|(dealer, _)| dealer).eq(selected.prepared.dealers().iter().copied())
                 || !native.is_chain_ancestor_of(ready.block, close).map_err(Error::other)?
             {
@@ -625,8 +694,11 @@ impl BranchPublicationGate {
                 if gate.short_certificate.is_none() {
                     return Err(invalid("event release requires the selected short freeze certificate"));
                 }
-                gate.event_reservation = Some(state.tb1_stage_reservation(source.plan_id())?
-                    .ok_or_else(|| invalid("event release lacks its signed allocation"))?);
+                gate.event_reservation = Some(
+                    state
+                        .tb1_stage_reservation(source.plan_id())?
+                        .ok_or_else(|| invalid("event release lacks its signed allocation"))?,
+                );
             }
             gate.successor = Some(Box::new(SuccessorPublication { source, ready, purpose }));
         }
@@ -643,8 +715,13 @@ impl BranchPublicationGate {
     }
 
     fn observe_freeze(
-        native: &dyn ConsensusApi, close: Hash64, round: &super::freeze::Tb1MiningRound, qual_root: [u8; 64], freeze_id: [u8; 64],
-        panel_closure: Option<Tb1MiningClosure>, settlement: &PublicationView,
+        native: &dyn ConsensusApi,
+        close: Hash64,
+        round: &super::freeze::Tb1MiningRound,
+        qual_root: [u8; 64],
+        freeze_id: [u8; 64],
+        panel_closure: Option<Tb1MiningClosure>,
+        settlement: &PublicationView,
     ) -> io::Result<Self> {
         let stable_block = settlement.point();
         settlement.check(native, close, stable_block)?;
@@ -756,7 +833,12 @@ impl BranchPublicationGate {
     }
 
     fn successor_for_header(
-        &self, native: &dyn ConsensusApi, batch: Hash64, header: &Header, successor: &SuccessorPublication, limits: PublicationLimits,
+        &self,
+        native: &dyn ConsensusApi,
+        batch: Hash64,
+        header: &Header,
+        successor: &SuccessorPublication,
+        limits: PublicationLimits,
     ) -> io::Result<([u8; 64], Tb1BeaconSeed)> {
         if batch == self.stable_block || !native.is_chain_ancestor_of(self.stable_block, batch).map_err(Error::other)? {
             return Err(invalid("successor batch precedes stable freeze"));
@@ -769,9 +851,15 @@ impl BranchPublicationGate {
         self.check_window(header.daa_score)?;
         if let Some(reservation) = &self.event_reservation {
             use super::split_windows::Service;
-            if !super::release_batch_carrier::event_release_source_permits(native, &block.header, successor.source.plan_id(), successor.purpose, self.close)?
-                || !reservation.event_permits(successor.purpose, Service::Release, block.header.blue_score, block.header.daa_score)
-                || !reservation.event_permits(successor.purpose, Service::Certificate, header.blue_score, header.daa_score) {
+            if !super::release_batch_carrier::event_release_source_permits(
+                native,
+                &block.header,
+                successor.source.plan_id(),
+                successor.purpose,
+                self.close,
+            )? || !reservation.event_permits(successor.purpose, Service::Release, block.header.blue_score, block.header.daa_score)
+                || !reservation.event_permits(successor.purpose, Service::Certificate, header.blue_score, header.daa_score)
+            {
                 return Err(invalid("successor publication differs from its signed event allocation"));
             }
         }
@@ -779,7 +867,12 @@ impl BranchPublicationGate {
         let context = Tb1ReleaseContext { round_ref: round_ref.as_byte_slice(), qual_root: self.qual_root, freeze_id: self.freeze_id };
         let cut = self.release_cut(context, header)?;
         super::release_batch_carrier::successor_certificate_from_batch(
-            &block, &successor.source, &successor.ready, successor.purpose, &cut, limits,
+            &block,
+            &successor.source,
+            &successor.ready,
+            successor.purpose,
+            &cut,
+            limits,
         )
     }
 
@@ -814,8 +907,14 @@ impl BranchPublicationGate {
     }
 
     pub fn candidate_for_prepared(
-        &self, native: &dyn ConsensusApi, parent: Hash64, settlement: &PublicationView,
-        batch: Hash64, candidate: &Block, prepared: &PreparedMiningRound, limits: PublicationLimits,
+        &self,
+        native: &dyn ConsensusApi,
+        parent: Hash64,
+        settlement: &PublicationView,
+        batch: Hash64,
+        candidate: &Block,
+        prepared: &PreparedMiningRound,
+        limits: PublicationLimits,
     ) -> io::Result<([u8; 64], Tb1BeaconSeed)> {
         let bootstrap = match prepared {
             PreparedMiningRound::Bootstrap(round) => Some(round.qualification()),
@@ -830,8 +929,14 @@ impl BranchPublicationGate {
     }
 
     fn candidate_with_keys(
-        &self, native: &dyn ConsensusApi, parent: Hash64, settlement: &PublicationView,
-        batch: Hash64, candidate: &Block, q: Option<&Tb1Qualification<'_>>, limits: PublicationLimits,
+        &self,
+        native: &dyn ConsensusApi,
+        parent: Hash64,
+        settlement: &PublicationView,
+        batch: Hash64,
+        candidate: &Block,
+        q: Option<&Tb1Qualification<'_>>,
+        limits: PublicationLimits,
     ) -> io::Result<([u8; 64], Tb1BeaconSeed)> {
         if settlement.certificate() != self.short_certificate {
             return Err(invalid("TB1 publication views disagree on the freeze authority"));
@@ -844,9 +949,7 @@ impl BranchPublicationGate {
             return self.successor_for_header(native, batch, &candidate.header, successor, limits);
         }
         let q = q.ok_or_else(|| invalid("missing bootstrap release keys"))?;
-        with_published_batch(native, batch, limits, |rows| {
-            self.assemble_for_header(native, batch, &candidate.header, rows, q, limits)
-        })
+        with_published_batch(native, batch, limits, |rows| self.assemble_for_header(native, batch, &candidate.header, rows, q, limits))
     }
 
     /// Resolve an in-flight certificate with its own header and coinbase.
@@ -872,13 +975,20 @@ impl BranchPublicationGate {
     }
 
     fn publication_from_marker(
-        &self, candidate: &Block, marker: [u8; 64], (expected, seed): ([u8; 64], Tb1BeaconSeed),
+        &self,
+        candidate: &Block,
+        marker: [u8; 64],
+        (expected, seed): ([u8; 64], Tb1BeaconSeed),
     ) -> io::Result<VerifiedTb1Publication> {
         if marker != expected {
             return Err(invalid("TB1 certificate differs from candidate block"));
         }
         Ok(VerifiedTb1Publication {
-            certificate: candidate.hash(), close: self.close, panel_closure: self.panel_closure, freeze_id: self.freeze_id, seed,
+            certificate: candidate.hash(),
+            close: self.close,
+            panel_closure: self.panel_closure,
+            freeze_id: self.freeze_id,
+            seed,
         })
     }
 
@@ -971,8 +1081,7 @@ mod short_publication_tests {
         fn is_chain_ancestor_of(&self, ancestor: Hash64, mut block: Hash64) -> ConsensusResult<bool> {
             let genesis = Hash64::from_bytes([0; 64]);
             while block != ancestor && block != genesis {
-                block = self.0.iter().find(|(child, _)| *child == block)
-                    .ok_or(ConsensusError::MissingData(block))?.1;
+                block = self.0.iter().find(|(child, _)| *child == block).ok_or(ConsensusError::MissingData(block))?.1;
             }
             Ok(block == ancestor)
         }
@@ -984,9 +1093,18 @@ mod short_publication_tests {
         let history = SelectedParents(vec![(close, genesis), (parent, close), (later, parent), (sibling, genesis)]);
         let check = |history: &SelectedParents, generation, finalized| {
             let snapshot = NativeSettlementSnapshotV1 {
-                version: 1, ruleset_id: Default::default(), policy_id: genesis, retirement_daa: 0,
-                generation, frontier: Some(generation), latest: Some(generation), safe: finalized, finalized,
-                depth: 1, unique_work: "1".into(), stop: None,
+                version: 1,
+                ruleset_id: Default::default(),
+                policy_id: genesis,
+                retirement_daa: 0,
+                generation,
+                frontier: Some(generation),
+                latest: Some(generation),
+                safe: finalized,
+                finalized,
+                depth: 1,
+                unique_work: "1".into(),
+                stop: None,
             };
             PublicationView::Finalized(snapshot).check(history, close, parent)
         };
@@ -1003,12 +1121,14 @@ mod short_publication_tests {
         let [genesis, close, certificate, pre_batch, batch, late, fork, unknown] =
             [0, 1, 2, 3, 4, 5, 6, 7].map(|id| Hash64::from_bytes([id; 64]));
         let history = SelectedParents(vec![
-            (close, genesis), (certificate, close), (pre_batch, certificate),
-            (batch, pre_batch), (late, batch), (fork, close),
+            (close, genesis),
+            (certificate, close),
+            (pre_batch, certificate),
+            (batch, pre_batch),
+            (late, batch),
+            (fork, close),
         ]);
-        let check = |point, receipt, parent| {
-            PublicationView::Short { point, certificate: receipt }.check(&history, close, parent)
-        };
+        let check = |point, receipt, parent| PublicationView::Short { point, certificate: receipt }.check(&history, close, parent);
         check(pre_batch, certificate, pre_batch).unwrap();
         check(pre_batch, pre_batch, pre_batch).unwrap();
         for receipt in [genesis, close, batch, late, fork] {

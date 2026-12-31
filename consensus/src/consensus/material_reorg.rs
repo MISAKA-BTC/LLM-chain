@@ -122,9 +122,10 @@ impl Consensus {
             && before.ghostdag_data.selected_parent == after.ghostdag_data.selected_parent
             && before.daa_score == after.daa_score;
         let now = after.daa_score;
-        let owed = palw_material_hold::material_owed_from_snapshot_v1(stable, after.ghostdag_data.selected_parent, snapshot, |state| {
-            kaspa_consensus_core::palw_da_rcore_v1::palw_capture_owed_v1(state, &self.config.params, claim, now)
-        })?;
+        let owed =
+            palw_material_hold::material_owed_from_snapshot_v1(stable, after.ghostdag_data.selected_parent, snapshot, |state| {
+                kaspa_consensus_core::palw_da_rcore_v1::palw_capture_owed_v1(state, &self.config.params, claim, now)
+            })?;
         Ok((owed, (after.ghostdag_data.selected_parent, now)))
     }
 

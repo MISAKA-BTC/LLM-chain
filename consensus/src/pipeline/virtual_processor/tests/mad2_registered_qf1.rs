@@ -2,8 +2,8 @@ use super::*;
 use crate::model::stores::virtual_state::VirtualStateStoreReader;
 use kaspa_consensus_core::palw_qf1::readout_court::ReadoutRegistration;
 use misaka_palw_remote::tb1_exposure::mad2_ballot::{
-    AdmissionEnrollment, AdmissionRoster, AdmissionSignature, ModelClass, OpenProposal, Proposal, Vote, read_latest_qf1_work_vote,
-    read_exec_registration_vote, read_native_qf1_work_vote, read_published_qf1_work_vote,
+    AdmissionEnrollment, AdmissionRoster, AdmissionSignature, ModelClass, OpenProposal, Proposal, Vote, read_exec_registration_vote,
+    read_latest_qf1_work_vote, read_native_qf1_work_vote, read_published_qf1_work_vote,
 };
 
 pub(super) fn enrollment() -> (kaspa_consensus_core::palw_tb1::bootstrap::Tb1BootstrapPlan, Vec<u8>) {
@@ -14,7 +14,10 @@ pub(super) fn enrollment_after_prefix(offset: u64) -> (kaspa_consensus_core::pal
     enrollment_for_policy(offset, Hash64::from_u64_word(2))
 }
 
-pub(super) fn enrollment_for_policy(offset: u64, policy: Hash64) -> (kaspa_consensus_core::palw_tb1::bootstrap::Tb1BootstrapPlan, Vec<u8>) {
+pub(super) fn enrollment_for_policy(
+    offset: u64,
+    policy: Hash64,
+) -> (kaspa_consensus_core::palw_tb1::bootstrap::Tb1BootstrapPlan, Vec<u8>) {
     use kaspa_consensus_core::palw_tb1::{
         bootstrap::Tb1BootstrapPlan,
         mad2_authority::{assignment_digest, assignment_terms, enrollment_payload},
@@ -75,7 +78,11 @@ async fn include_control(
 pub(super) fn resume_burn_peer(node: &Rig, db: TestConsensus) -> Rig {
     let parts = (node.config.clone(), node.bundle.clone(), vec![], vec![]);
     let chain = super::super::super::t12_round_lane_e2e::t12_reopened_chain(
-        db, &node.config, &node.bundle, node.chain.ctx.simulated_time, node.chain.nonce_for_reopen(),
+        db,
+        &node.config,
+        &node.bundle,
+        node.chain.ctx.simulated_time,
+        node.chain.nonce_for_reopen(),
     );
     let mut peer = Rig::resumed(chain, &parts, node.wallets.clone(), node.nonce + 100);
     if node.api().has_validation_time_for_test() {
@@ -220,12 +227,14 @@ async fn burn_preflight(
     // Reuse the quote from before the paid control on both selected branches.
     let config = node.config.params.clone();
     let mut quote = super::super::super::g14_registration_e2e::private_moe2::moe2_reservation::registration_quote(
-        state, model.class, node.chain.bonds[1], node.bundle.state.bond_budget().unwrap().policy.digest(),
+        state,
+        model.class,
+        node.chain.bonds[1],
+        node.bundle.state.bond_budget().unwrap().policy.digest(),
     );
     quote.deadline = daa + 100;
-    let ask = |s: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2| {
-        quote.budget_ask_at(&config, s, s.last_point().unwrap().daa_score)
-    };
+    let ask =
+        |s: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2| quote.budget_ask_at(&config, s, s.last_point().unwrap().daa_score);
     let preview = |s: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2| {
         quote.preview_at_position(&config, state, s, s.last_point().unwrap().daa_score, quote.limits.max_reward)
     };
@@ -238,7 +247,10 @@ async fn burn_preflight(
         let pre_work = node.vp().resolve_private_moe2_award_work(state, source_ref, work_wire).unwrap();
         let paused_work = node.vp().resolve_private_moe2_award_work(&after_pause, source_ref, work_wire).unwrap();
         assert_eq!(pre_work.key(), paused_work.key());
-        assert_eq!(state.qf1_original_receipt(source_ref.reference.claim), after_pause.qf1_original_receipt(source_ref.reference.claim));
+        assert_eq!(
+            state.qf1_original_receipt(source_ref.reference.claim),
+            after_pause.qf1_original_receipt(source_ref.reference.claim)
+        );
         assert_eq!(ask(&after_pause).unwrap_err(), ModelBurnPaused);
         assert_eq!(after_pause.model_burn_receipt(model.class), Some(first.receipt));
     }
@@ -250,7 +262,8 @@ async fn burn_preflight(
         resume_burn_peer(node, cold)
     });
     let before_resume = node.chain.sink();
-    let (inputs, resume_fee, resume_source, resume_entry) = include_control(node, resume_tx.clone(), if funded { 20 } else { 0 }).await;
+    let (inputs, resume_fee, resume_source, resume_entry) =
+        include_control(node, resume_tx.clone(), if funded { 20 } else { 0 }).await;
     assert_eq!(inputs, vec![change]);
     let paid = ValidatedTransaction { tx: &resume_tx, entries: inputs, calculated_fee: resume_fee };
     let position = CarrierPosition::from_entry(resume_source, &resume_entry);
@@ -314,11 +327,20 @@ async fn burn_preflight(
         let peer = fork.as_mut().unwrap();
         let stale = Control { predecessor: carrier::initial_predecessor(network, model.class), ..resume };
         let stale_sig = libcrux_ml_dsa::ml_dsa_87::sign(
-            &TestConsensus::palw_v2_registry_keypair(card).signing_key, &stale.resume_message(), carrier::RESUME_DOMAIN, [101; 32],
-        ).unwrap();
+            &TestConsensus::palw_v2_registry_keypair(card).signing_key,
+            &stale.resume_message(),
+            carrier::RESUME_DOMAIN,
+            [101; 32],
+        )
+        .unwrap();
         let mut conflict = Transaction::new(
-            crate::constants::TX_VERSION, vec![TransactionInput::new(change_out, vec![], 0, 1)],
-            resume_tx.outputs.clone(), 0, resume_tx.subnetwork_id.clone(), 0, stale.payload(stale_sig.as_ref()),
+            crate::constants::TX_VERSION,
+            vec![TransactionInput::new(change_out, vec![], 0, 1)],
+            resume_tx.outputs.clone(),
+            0,
+            resume_tx.subnetwork_id.clone(),
+            0,
+            stale.payload(stale_sig.as_ref()),
         );
         let change = peer.api().get_virtual_utxo_entry(change_out).unwrap();
         super::super::super::t12_round_lane_e2e::sign_spend(&mut conflict, change, payer, node.config.params.storage_mass_parameter);
@@ -335,8 +357,16 @@ async fn burn_preflight(
             stable_panel::arrive(node, block, "competing MAD2 spend").await;
         }
         let (selected, current) = node.chain.tip_state();
-        assert_eq!(selected, peer.chain.sink(), "common={} resume_tip={} competing_status={:?} selected_daa={} common_daa={}",
-            before_resume, tip, node.api().block_status(peer.chain.sink()), node.chain.daa_of(selected), node.chain.daa_of(before_resume));
+        assert_eq!(
+            selected,
+            peer.chain.sink(),
+            "common={} resume_tip={} competing_status={:?} selected_daa={} common_daa={}",
+            before_resume,
+            tip,
+            node.api().block_status(peer.chain.sink()),
+            node.chain.daa_of(selected),
+            node.chain.daa_of(before_resume)
+        );
         assert_eq!(current.state_root(), peer.chain.tip_state().1.state_root());
         assert_eq!(ask(&current).unwrap_err(), ModelBurnPaused);
         assert_eq!(preview(&current).unwrap_err(), ModelBurnPaused);
@@ -375,7 +405,8 @@ pub(super) async fn vote_before_preparation(
     let keys = (0..4).map(|i| ml_dsa_87::generate_key_pair([170 + i; 32])).collect::<Vec<_>>();
     let public = keys.iter().map(|key| key.verification_key.clone()).collect::<Vec<_>>();
     let chain = node.config.params.net.to_string();
-    let roster = AdmissionRoster { chain_id: &chain, genesis: node.config.params.genesis.hash, epoch: 1, keys: &public, fault_budget: 1 };
+    let roster =
+        AdmissionRoster { chain_id: &chain, genesis: node.config.params.genesis.hash, epoch: 1, keys: &public, fault_budget: 1 };
     let mut miner = new_miner_data();
     miner.extra_data.clear();
     let include_payload = |node: &mut Rig, payload| stable_panel::evidence_template(node, miner.clone(), payload);
@@ -383,7 +414,8 @@ pub(super) async fn vote_before_preparation(
     let enrolled = node.take(candidate, "MAD2 enrollment before EXEC preparation").await;
     await_certificate_fixture_checkpoint(node, &enrolled.header).await;
     let authority = node.api().palw_mad2_admission_authority(enrolled.hash()).unwrap().unwrap();
-    let assigned = AdmissionEnrollment { accepting_block: authority.block, authorized_marker: authority.marker, max_roster: keys.len() };
+    let assigned =
+        AdmissionEnrollment { accepting_block: authority.block, authorized_marker: authority.marker, max_roster: keys.len() };
     let proposal = Proposal {
         id: enrolled.hash(),
         descriptor: model.descriptor,
@@ -398,13 +430,15 @@ pub(super) async fn vote_before_preparation(
     let candidate = include_payload(node, proposal.evidence_payload().unwrap());
     let opening = node.take(candidate, "MAD2 proposal before EXEC preparation").await;
     await_certificate_fixture_checkpoint(node, &opening.header).await;
-    let opened = OpenProposal::read_registered_qf1(node.api().as_ref(), &roster, &assigned, &proposal, opening.hash(), model, program).unwrap();
+    let opened =
+        OpenProposal::read_registered_qf1(node.api().as_ref(), &roster, &assigned, &proposal, opening.hash(), model, program).unwrap();
     let signatures = keys[..3]
         .iter()
         .enumerate()
         .map(|(i, key)| opened.sign_vote(node.api().as_ref(), dir, i as u32, key, Vote::Yes, [87; 32]).unwrap())
         .collect::<Vec<_>>();
-    let rows = signatures.iter().enumerate().map(|(i, signature)| AdmissionSignature { slot: i as u32, signature }).collect::<Vec<_>>();
+    let rows =
+        signatures.iter().enumerate().map(|(i, signature)| AdmissionSignature { slot: i as u32, signature }).collect::<Vec<_>>();
     let candidate = include_payload(node, opened.assigned_quorum_payload(Vote::Yes, &rows).unwrap());
     let accepted = node.take(candidate, "MAD2 quorum before EXEC preparation").await;
     await_certificate_fixture_checkpoint(node, &accepted.header).await;
@@ -459,8 +493,17 @@ pub(super) fn check_mining_intent(
             subsidy: node.vp().coinbase_manager.calc_block_subsidy(candidate.header.daa_score),
         };
         let checked = verify_moe2_exec_close_candidate(
-            node.api().as_ref(), &node.config.params, &point, &candidate, parent,
-            |_, expected| Ok(marker.as_ref() == Some(expected)), rounds, &state, quote_state, 1, 16,
+            node.api().as_ref(),
+            &node.config.params,
+            &point,
+            &candidate,
+            parent,
+            |_, expected| Ok(marker.as_ref() == Some(expected)),
+            rounds,
+            &state,
+            quote_state,
+            1,
+            16,
         );
         if let Some(expected) = expected_error {
             assert_eq!(checked.err().unwrap().to_string(), expected);
@@ -477,8 +520,17 @@ pub(super) fn check_mining_intent(
                 fence.catalogs = fence.catalogs.clone().with_edition(activation, vec![designation]);
                 config.sync_palw_model_tier_v1();
                 let result = verify_moe2_exec_close_candidate(
-                    node.api().as_ref(), &config, &point, &candidate, parent,
-                    |_, expected| Ok(marker.as_ref() == Some(expected)), rounds, &state, quote_state, 1, 16,
+                    node.api().as_ref(),
+                    &config,
+                    &point,
+                    &candidate,
+                    parent,
+                    |_, expected| Ok(marker.as_ref() == Some(expected)),
+                    rounds,
+                    &state,
+                    quote_state,
+                    1,
+                    16,
                 );
                 if activation == point.daa_score {
                     assert_eq!(result.err().unwrap().to_string(), "MAD2 additional proposal requires a registered additional model");
@@ -550,7 +602,10 @@ pub(super) async fn exercise(
         "EXEC registration window closed"
     );
     assert!(inputs.pre_draw_registration_vote(node.api().as_ref(), authority, u64::MAX, wire).is_err());
-    assert_eq!(inputs.pre_draw_registration_vote(node.api().as_ref(), tip, slot, wire).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    assert_eq!(
+        inputs.pre_draw_registration_vote(node.api().as_ref(), tip, slot, wire).unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
     assert_eq!(lookup(tip, signature).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
     let wrong_signature = ml_dsa_87::MLDSA87Signature::new([0; _]);
     assert!(lookup(authority, &wrong_signature).is_err());
@@ -608,7 +663,13 @@ pub(super) async fn exercise(
         let pending = OpenProposal::read_registered_qf1(cold.as_ref(), &roster, &enrollment, &proposal, anchor, model, wire).unwrap();
         assert!(OpenProposal::read_registered_qf1(cold.as_ref(), &roster, &enrollment, &wrong, anchor, model, wire).is_err());
         let sig = pending.sign_vote(cold.as_ref(), dir.path(), 0, &keys[0], Vote::Yes, [67; 32]).unwrap();
-        ml_dsa_87::verify(&keys[0].verification_key, &opened.ballot(Vote::Yes), kaspa_consensus_core::palw_tb1::mad2_quorum::SIGN_DOMAIN, &sig).unwrap();
+        ml_dsa_87::verify(
+            &keys[0].verification_key,
+            &opened.ballot(Vote::Yes),
+            kaspa_consensus_core::palw_tb1::mad2_quorum::SIGN_DOMAIN,
+            &sig,
+        )
+        .unwrap();
         assert!(pending.sign_vote(cold.as_ref(), dir.path(), 0, &keys[0], Vote::No, [67; 32]).is_err());
     }
     let sigs = keys[..3]

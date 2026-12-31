@@ -484,7 +484,10 @@ impl crate::config::params::Params {
 
     /// S2 and S3 price a private heartbeat at twelve bits; its genesis and ruleset commit the choice.
     pub fn heartbeat_work_log2_for_genesis(&self) -> u32 {
-        if self.has_protected_drill_tag(TFO3_SHORT_CLOCK_TAG) || self.has_protected_drill_tag(TFO3_FUNDED_SHORT_TAG) || self.has_private_paid_qf1_fast_genesis() {
+        if self.has_protected_drill_tag(TFO3_SHORT_CLOCK_TAG)
+            || self.has_protected_drill_tag(TFO3_FUNDED_SHORT_TAG)
+            || self.has_private_paid_qf1_fast_genesis()
+        {
             12
         } else {
             crate::pow_layer0::PALW_HEARTBEAT_WORK_LOG2
@@ -2363,12 +2366,18 @@ mod tfo3_genesis_model_tests {
             assert_eq!(params.has_tfo3_short_award_genesis(), short);
             assert_eq!(params.palw_heartbeat.unwrap().work_log2, if short { 12 } else { crate::pow_layer0::PALW_HEARTBEAT_WORK_LOG2 });
             let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else { panic!("missing genesis bundle") };
-            let slash = bundle.genesis_objects.iter().find_map(|object| match object {
-                PalwConsensusObjectV2::ClassRegistered { class_id, slash_value_per_pwu, .. } if *class_id == bundle.state.base_class_id() => {
-                    Some(*slash_value_per_pwu)
-                }
-                _ => None,
-            }).unwrap();
+            let slash = bundle
+                .genesis_objects
+                .iter()
+                .find_map(|object| match object {
+                    PalwConsensusObjectV2::ClassRegistered { class_id, slash_value_per_pwu, .. }
+                        if *class_id == bundle.state.base_class_id() =>
+                    {
+                        Some(*slash_value_per_pwu)
+                    }
+                    _ => None,
+                })
+                .unwrap();
             // S2 native claim 48f1263e: 20,259 normalized PWU, 25% export,
             // 320,084,650,080 sompi worker carve and 46,953,160,500,520 sompi room.
             let reserved = 20_259_u128 * u128::from(slash);

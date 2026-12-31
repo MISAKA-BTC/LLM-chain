@@ -154,16 +154,19 @@ impl IbdFlow {
     }
 
     pub(super) async fn request_pq_pruning_parent(
-        &mut self, consensus: &ConsensusProxy, parent: BlockHash,
+        &mut self,
+        consensus: &ConsensusProxy,
+        parent: BlockHash,
     ) -> Result<kaspa_consensus_core::palw_state_v2::PalwStateCarriageV2, ProtocolError> {
         if self.router.properties().protocol_version < crate::flow_context::PROTOCOL_VERSION_PALW_SNAPSHOT_COMPRESSED {
             return Err(ProtocolError::PruningSidecarUnavailable("PQ predecessor", parent.to_string()));
         }
         let mut spill = Some(SnapshotSpill::new().map_err(|why| ProtocolError::LocalNativeResourceUnavailable(why.to_string()))?);
         let nonce = fallback_nonce_v1(&[]);
-        let (carriage, _) = self.receive_pruning_point_palw_chunks(
-            consensus, parent, &mut None, &mut spill, &nonce, SNAPSHOT_CODEC_ZLIB_V1, None,
-        ).await?.ok_or(ProtocolError::PruningSidecarUnavailable("PQ predecessor", parent.to_string()))?;
+        let (carriage, _) = self
+            .receive_pruning_point_palw_chunks(consensus, parent, &mut None, &mut spill, &nonce, SNAPSHOT_CODEC_ZLIB_V1, None)
+            .await?
+            .ok_or(ProtocolError::PruningSidecarUnavailable("PQ predecessor", parent.to_string()))?;
         Ok(carriage)
     }
 

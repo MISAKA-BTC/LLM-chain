@@ -4,7 +4,7 @@ mod authority;
 mod dispatch;
 mod jobs;
 mod leases;
-pub(super) const LEASE_TAG: &[u8;4] = leases::TAG;
+pub(super) const LEASE_TAG: &[u8; 4] = leases::TAG;
 pub(super) use jobs::ready as job_packet_ready;
 mod progress;
 mod publication;
@@ -23,6 +23,7 @@ use kaspa_consensus_core::{
     subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
 };
 use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87KeyPair, MLDSA87VerificationKey};
+use misaka_palw_remote::tb1_exposure::resident_authority::successor_generation;
 use misaka_palw_remote::tb1_exposure::successor_dealer::common::fast_cycle::{DealerCustody, DealerPlan};
 use std::{
     collections::BTreeMap,
@@ -31,7 +32,6 @@ use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
-use misaka_palw_remote::tb1_exposure::resident_authority::successor_generation;
 pub(super) const TAG: &[u8; 4] = b"FCP1";
 fn bad(why: impl std::fmt::Display) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, why.to_string())
@@ -215,8 +215,13 @@ impl ActiveWorker {
             .iter()
             .flat_map(|c| c.rounds.iter().enumerate().map(move |(p, r)| (c, p, r)))
             .filter(|(c, _, r)| {
-                let through = c.review.and_then(|s| s.bounds().ok().map(|b| b[8])).or_else(||
-                    snapshot.profile.cycle_start(c.sequence).ok().and_then(|s| s.checked_add(kaspa_consensus_core::palw_fast_final600::PANEL_READY_END_MS)));
+                let through = c.review.and_then(|s| s.bounds().ok().map(|b| b[8])).or_else(|| {
+                    snapshot
+                        .profile
+                        .cycle_start(c.sequence)
+                        .ok()
+                        .and_then(|s| s.checked_add(kaspa_consensus_core::palw_fast_final600::PANEL_READY_END_MS))
+                });
                 c.phases_ms[0] <= snapshot.clock.0
                     && through.is_some_and(|end| snapshot.clock.0 <= end)
                     && r.certificate.is_none()
@@ -346,11 +351,17 @@ impl ActiveWorker {
             .get(route.purpose as usize)
             .filter(|r| r.round.id() == route.round)
             .ok_or_else(|| bad("private request changes accepted full RoundRefV2"))?;
-        if route.cross != publication::SHORT_ROUTE
-            && (snapshot.clock.0 < cycle.phases_ms[0] || snapshot.clock.0 > cycle.phases_ms[1]) {
+        if route.cross != publication::SHORT_ROUTE && (snapshot.clock.0 < cycle.phases_ms[0] || snapshot.clock.0 > cycle.phases_ms[1])
+        {
             return Err(bad("cycle private request outside native exchange window"));
         }
-        self.authority.round(&self.root, snapshot.point.daa_score, route.lease, cycle.review.as_ref().map(|s| s.claim), &round.round)?;
+        self.authority.round(
+            &self.root,
+            snapshot.point.daa_score,
+            route.lease,
+            cycle.review.as_ref().map(|s| s.claim),
+            &round.round,
+        )?;
         self.authority.private_attempt(&self.root, snapshot.point.daa_score, &raw)?;
         let channels = self.channels(native, &snapshot, route.purpose as usize)?;
         let roster = snapshot.holder_keys.map(MLDSA87VerificationKey::new);
@@ -387,15 +398,27 @@ impl Worker {
             || self.active.as_ref().and_then(|a| a.jobs.as_ref()).is_some_and(|source| source.protects_source(point))
     }
     pub(super) fn protected_job_sources(&self) -> Vec<kaspa_consensus_core::tx::TransactionOutpoint> {
-        let mut out=self.protected_sources.clone();
-        if let Some(source)=self.active.as_ref().and_then(|a|a.jobs.as_ref()){out.extend(source.protected_sources());}
-        out.sort_by_key(|p| (p.transaction_id, p.index));out.dedup();out
+        let mut out = self.protected_sources.clone();
+        if let Some(source) = self.active.as_ref().and_then(|a| a.jobs.as_ref()) {
+            out.extend(source.protected_sources());
+        }
+        out.sort_by_key(|p| (p.transaction_id, p.index));
+        out.dedup();
+        out
     }
     pub fn open(root: &Path, params: &Params) -> io::Result<Option<Self>> {
         if params.palw_fast_final600.is_none() {
             return Ok(None);
         }
-        Ok(Some(Self { params: params.clone(), root: root.into(), active: None, protected_sources: jobs::planned_sources(root)?, last_progress: None, authority_wait: Default::default(), new_payload_allowed: false }))
+        Ok(Some(Self {
+            params: params.clone(),
+            root: root.into(),
+            active: None,
+            protected_sources: jobs::planned_sources(root)?,
+            last_progress: None,
+            authority_wait: Default::default(),
+            new_payload_allowed: false,
+        }))
     }
     pub fn set_new_payload_admission(&mut self, allowed: bool) {
         self.new_payload_allowed = allowed;
@@ -437,38 +460,60 @@ impl Worker {
                 Some(source) => source.supply(&active.root, &active.params, &mut active.authority, native, tip, epoch),
                 None => Ok(()),
             }
-        } else { Ok(()) };
+        } else {
+            Ok(())
+        };
         let obligations = active.poll(native, tip, epoch, settings);
         obligations.and(leases).and(jobs)
     }
     pub(super) fn fundable_lease(
-        &mut self, native: &dyn ConsensusApi, tip: Hash64, epoch: u64,
+        &mut self,
+        native: &dyn ConsensusApi,
+        tip: Hash64,
+        epoch: u64,
     ) -> io::Result<Option<leases::LeasePacket>> {
-        view::current(native,tip,epoch)?;
-        if !self.ready(tip,epoch)? {return Ok(None);}
-        let active=self.active.as_mut().ok_or_else(||bad("lease dispatcher lost holder authority"))?;
-        let Some(source)=&mut active.leases else{return Ok(None)};
-        source.fundable(native,&active.params,tip,epoch)
+        view::current(native, tip, epoch)?;
+        if !self.ready(tip, epoch)? {
+            return Ok(None);
+        }
+        let active = self.active.as_mut().ok_or_else(|| bad("lease dispatcher lost holder authority"))?;
+        let Some(source) = &mut active.leases else { return Ok(None) };
+        source.fundable(native, &active.params, tip, epoch)
     }
     pub(super) fn receive_lease(
-        &mut self,native:&dyn ConsensusApi,tip:Hash64,epoch:u64,stream:&mut TimedStream,
-    )->io::Result<()> {
-        view::current(native,tip,epoch)?;
-        if !self.ready(tip,epoch)? {return Err(io::ErrorKind::WouldBlock.into());}
-        let active=self.active.as_mut().ok_or_else(||bad("lease receiver lost holder authority"))?;
-        let source=active.leases.as_mut().ok_or_else(||bad("lease receiver lacks its explicit owner policy"))?;
-        source.receive(native,&active.params,tip,epoch,&active.key,self.new_payload_allowed,stream)
+        &mut self,
+        native: &dyn ConsensusApi,
+        tip: Hash64,
+        epoch: u64,
+        stream: &mut TimedStream,
+    ) -> io::Result<()> {
+        view::current(native, tip, epoch)?;
+        if !self.ready(tip, epoch)? {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        let active = self.active.as_mut().ok_or_else(|| bad("lease receiver lost holder authority"))?;
+        let source = active.leases.as_mut().ok_or_else(|| bad("lease receiver lacks its explicit owner policy"))?;
+        source.receive(native, &active.params, tip, epoch, &active.key, self.new_payload_allowed, stream)
     }
     pub(super) fn fundable_job(
-        &mut self, native: &dyn ConsensusApi, tip: Hash64, epoch: u64,
+        &mut self,
+        native: &dyn ConsensusApi,
+        tip: Hash64,
+        epoch: u64,
     ) -> io::Result<Option<(Hash64, jobs::JobPacket)>> {
         view::current(native, tip, epoch)?;
-        if !self.ready(tip, epoch)? { return Ok(None); }
+        if !self.ready(tip, epoch)? {
+            return Ok(None);
+        }
         let active = self.active.as_mut().ok_or_else(|| bad("job dispatcher lost worker authority"))?;
         active.authority.check_dispatch(native.get_virtual_daa_score())?;
-        let Some(source) = &mut active.jobs else { return Ok(None); };
+        let Some(source) = &mut active.jobs else {
+            return Ok(None);
+        };
         // Drain already signed offers while new-payload admission is paused.
-        Ok(source.fundable(&active.root, &active.authority, native, &active.params, tip, epoch)?.map(|packet| (active.authority.id(), packet)))
+        Ok(source
+            .fundable(&active.root, &active.authority, native, &active.params, tip, epoch)?
+            .map(|packet| (active.authority.id(), packet)))
     }
     pub fn receive(
         &mut self,
@@ -496,9 +541,7 @@ mod tests {
     fn policy_wait_never_loads_a_worker_seed_or_claims_final_gap_acceptance() {
         use kaspa_consensus_core::{
             palw_fast_final600::{FastFinalProfileV1, native_activation_ready},
-            palw_tb1::winner_capacity::{
-                LocalEvidencePolicy, ServiceVector, SplitFilingPolicy, fast_court::FastCourtPolicyV1,
-            },
+            palw_tb1::winner_capacity::{LocalEvidencePolicy, ServiceVector, SplitFilingPolicy, fast_court::FastCourtPolicyV1},
         };
         let root = tempfile::tempdir().unwrap();
         let mut params = kaspa_consensus_core::config::params::palw_t12_shipped_params();
@@ -510,7 +553,9 @@ mod tests {
         // Shipped T12 intentionally has no fast profile and opens no worker.
         let profile = FastFinalProfileV1 {
             network: kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
-                params.net.to_string().as_bytes(), Some(params.genesis.hash)),
+                params.net.to_string().as_bytes(),
+                Some(params.genesis.hash),
+            ),
             activation_daa: 900_001,
             origin_ms: 1_700_000_000_000,
             capacity_commitment: Hash64::from_u64_word(2),
@@ -538,14 +583,17 @@ mod tests {
                     parallel_openings: 1,
                 },
                 split: SplitFilingPolicy {
-                    from_daa: 1, cases_per_claim: 1, witness_bytes: 256,
-                    chunk_bytes: 128, min_fee_per_part: 1,
+                    from_daa: 1,
+                    cases_per_claim: 1,
+                    witness_bytes: 256,
+                    chunk_bytes: 128,
+                    min_fee_per_part: 1,
                 },
-                per_turn: ServiceVector {
-                    compute_mass: 1 << 20, transient_mass: 1 << 20, verification_units: 1_000_000,
-                },
+                per_turn: ServiceVector { compute_mass: 1 << 20, transient_mass: 1 << 20, verification_units: 1_000_000 },
                 aggregate_per_interval: ServiceVector {
-                    compute_mass: 1 << 24, transient_mass: 1 << 24, verification_units: 16_000_000,
+                    compute_mass: 1 << 24,
+                    transient_mass: 1 << 24,
+                    verification_units: 16_000_000,
                 },
                 max_active_claims: 16,
             },
@@ -556,8 +604,7 @@ mod tests {
             review: None,
         };
         profile.validate().unwrap();
-        assert_eq!(native_activation_ready(&profile),
-            Err("MinimalGC2 activation requires CCU, target and complete review policies"));
+        assert_eq!(native_activation_ready(&profile), Err("MinimalGC2 activation requires CCU, target and complete review policies"));
         params.palw_fast_final600 = Some(profile);
         let mut worker = Worker::open(root.path(), &params).unwrap().unwrap();
         worker.set_new_payload_admission(true);

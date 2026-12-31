@@ -38,8 +38,12 @@ impl Policy {
                     && self.maximum_total_fee_sompi < u64::MAX
             }
         };
-        if self.original != original || self.genesis != genesis || self.not_before_daa >= self.expires_daa
-            || self.expires_daa == u64::MAX || !permitted_limits {
+        if self.original != original
+            || self.genesis != genesis
+            || self.not_before_daa >= self.expires_daa
+            || self.expires_daa == u64::MAX
+            || !permitted_limits
+        {
             return Err("invalid finite carrier policy or different configured genesis/original".into());
         }
         Ok(())

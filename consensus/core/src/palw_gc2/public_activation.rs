@@ -34,13 +34,13 @@ pub struct PublicCalendarV2 {
 }
 
 impl PublicCalendarV2 {
-    pub const RULES: Self = Self {
-        origin_daa: 0, width: 180, period: 4,
-        max_phase_work: 65_536, max_selected_edges: 65_536, max_positions: 128,
-    };
+    pub const RULES: Self =
+        Self { origin_daa: 0, width: 180, period: 4, max_phase_work: 65_536, max_selected_edges: 65_536, max_positions: 128 };
 
     pub fn id(&self) -> Result<Hash64, ProfileError> {
-        if *self != Self::RULES { return Err(ProfileError::Limits); }
+        if *self != Self::RULES {
+            return Err(ProfileError::Limits);
+        }
         Ok(commitment(b"MISAKA/testnet-12/GC2/calendar/v2", self)?)
     }
 }
@@ -105,7 +105,9 @@ impl BorshSerialize for PublicActivationV1 {
 impl BorshDeserialize for PublicActivationV1 {
     fn deserialize_reader<R: io::Read>(reader: &mut R) -> io::Result<Self> {
         let version = u16::deserialize_reader(reader)?;
-        if !matches!(version, VERSION | VERSION_V2) { return Err(invalid("unknown version")); }
+        if !matches!(version, VERSION | VERSION_V2) {
+            return Err(invalid("unknown version"));
+        }
         let manifest = IsolatedGc2Manifest::deserialize_reader(reader)?;
         let rules = PublicServiceRulesV1::deserialize_reader(reader)?;
         let adoption_v2 = if version == VERSION_V2 { Some(PublicAdoptionV2::deserialize_reader(reader)?) } else { None };
@@ -129,7 +131,10 @@ impl PublicActivationV1 {
         self.manifest.validate()?;
         let r = &self.rules;
         let s = &r.shared;
-        if !matches!(self.version, VERSION | VERSION_V2) || r.version != self.version || self.manifest.version != 2 || self.manifest.exec_annex.is_some()
+        if !matches!(self.version, VERSION | VERSION_V2)
+            || r.version != self.version
+            || self.manifest.version != 2
+            || self.manifest.exec_annex.is_some()
             || r.default_rules_version != crate::palw_tb1::split_contract::default_schedule::RULES_VERSION
         {
             return Err(ProfileError::Version);
@@ -143,9 +148,12 @@ impl PublicActivationV1 {
                 {
                     return Err(ProfileError::Limits);
                 }
-                if a.prior_params_id == kaspa_hashes::Hash::default() || anchor.block == Hash64::default()
-                    || anchor.palw_state == Hash64::default() || anchor.daa_score < self.manifest.bootstrap.daa_score
-                    || anchor.daa_score >= self.manifest.activation_daa || anchor.blue_score < self.manifest.bootstrap.blue_score
+                if a.prior_params_id == kaspa_hashes::Hash::default()
+                    || anchor.block == Hash64::default()
+                    || anchor.palw_state == Hash64::default()
+                    || anchor.daa_score < self.manifest.bootstrap.daa_score
+                    || anchor.daa_score >= self.manifest.activation_daa
+                    || anchor.blue_score < self.manifest.bootstrap.blue_score
                 {
                     return Err(ProfileError::Bootstrap);
                 }
@@ -153,13 +161,18 @@ impl PublicActivationV1 {
             _ => return Err(ProfileError::Version),
         }
         if self.manifest.genesis != PALW_T12_GENESIS.hash
-            || self.manifest.network != crate::palw_attempt_v2::palw_network_domain_v2_for(
-                NetworkId::with_suffix(NetworkType::Testnet, 12).to_string().as_bytes(), Some(PALW_T12_GENESIS.hash))
+            || self.manifest.network
+                != crate::palw_attempt_v2::palw_network_domain_v2_for(
+                    NetworkId::with_suffix(NetworkType::Testnet, 12).to_string().as_bytes(),
+                    Some(PALW_T12_GENESIS.hash),
+                )
         {
             return Err(ProfileError::Network);
         }
-        if r.first_assignment == Hash64::default() || r.predecessor_assignment == Hash64::default()
-            || r.first_assignment == r.predecessor_assignment || r.predecessor_generation == 0
+        if r.first_assignment == Hash64::default()
+            || r.predecessor_assignment == Hash64::default()
+            || r.first_assignment == r.predecessor_assignment
+            || r.predecessor_generation == 0
             || r.predecessor_generation == u64::MAX
         {
             return Err(ProfileError::Bootstrap);
@@ -184,11 +197,13 @@ impl PublicActivationV1 {
     /// Validate physical bounds for offline diagnostics. Admission also
     /// requires a valid matching Court policy and the selected liabilities.
     pub fn validate_shared_limits(s: &SharedSupply) -> Result<(), ProfileError> {
-        let minimum_positions: u32 = crate::palw_tb1::stage_capacity::gc2_dealer_carrier_minima()
-            .into_iter().map(|(units, _, _)| u32::from(units)).sum();
-        if s.positions == 0 || u32::from(s.positions) < minimum_positions
+        let minimum_positions: u32 =
+            crate::palw_tb1::stage_capacity::gc2_dealer_carrier_minima().into_iter().map(|(units, _, _)| u32::from(units)).sum();
+        if s.positions == 0
+            || u32::from(s.positions) < minimum_positions
             || s.positions > super::shared_court_schedule::UNIT_LIMIT
-            || s.total[0] != 1 || s.ordinary[0] != 0
+            || s.total[0] != 1
+            || s.ordinary[0] != 0
             || s.total.iter().any(|v| *v == 0 || *v == u64::MAX)
             || s.ordinary[1..].iter().any(|v| *v == 0 || *v == u64::MAX)
             || s.ordinary.iter().zip(s.total).any(|(ordinary, total)| *ordinary >= total)
@@ -204,13 +219,16 @@ impl PublicActivationV1 {
     /// Compare two independently validated descriptors. This relationship is
     /// identical in configured admission, native adoption and snapshot import.
     pub(crate) fn validate_court_stage(
-        &self, stage: &super::public_court_activation_v1::PublicCourtActivationV1,
+        &self,
+        stage: &super::public_court_activation_v1::PublicCourtActivationV1,
     ) -> Result<(), ProfileError> {
         let parent = self.adoption_v2.ok_or(ProfileError::Version)?.adoption_parent;
         let at = self.manifest.activation_daa;
-        if stage.profile.activation_daa != at || parent.daa_score < stage.activation_daa
+        if stage.profile.activation_daa != at
+            || parent.daa_score < stage.activation_daa
             || self.manifest.bootstrap.daa_score < stage.activation_daa
-            || self.rules.shared != stage.shared || self.rules.court != (CourtPolicy { from_daa: at, ..stage.court })
+            || self.rules.shared != stage.shared
+            || self.rules.court != (CourtPolicy { from_daa: at, ..stage.court })
         {
             return Err(ProfileError::LegacyRules);
         }
@@ -224,7 +242,8 @@ impl PublicActivationV1 {
     pub fn validate_against_base(&self, base: &Params) -> Result<(), ProfileError> {
         self.validate()?;
         if base.net != NetworkId::with_suffix(NetworkType::Testnet, 12)
-            || base.genesis.hash != self.manifest.genesis || base.is_paid_devnet()
+            || base.genesis.hash != self.manifest.genesis
+            || base.is_paid_devnet()
         {
             return Err(ProfileError::Network);
         }
@@ -243,7 +262,8 @@ impl PublicActivationV1 {
             let prior = base.public_court_predecessor().ok_or(ProfileError::LegacyRules)?;
             stage.validate_against_params(prior).map_err(|_| ProfileError::LegacyRules)?;
             self.validate_court_stage(&stage)?;
-            if base.palw_fast_final600.is_some() || base.palw_exec_schedule.is_some()
+            if base.palw_fast_final600.is_some()
+                || base.palw_exec_schedule.is_some()
                 || base.palw_winner_court_clock != prior.palw_winner_court_clock
             {
                 return Err(ProfileError::LegacyRules);
@@ -255,13 +275,20 @@ impl PublicActivationV1 {
         let new = self.rules.court;
         let extra = new.reexecution.checked_sub(old.reexecution).ok_or(ProfileError::Limits)?;
         let hard = old.hard.checked_add(extra).ok_or(ProfileError::Limits)?;
-        let expected = CourtPolicy { from_daa: at, hard, reexecution: new.reexecution,
-            replay_units_per_daa: new.replay_units_per_daa, network_stock_bytes: new.network_stock_bytes, ..old };
-        if !old.valid() || old.from_daa > self.manifest.bootstrap.daa_score || expected != new
+        let expected = CourtPolicy {
+            from_daa: at,
+            hard,
+            reexecution: new.reexecution,
+            replay_units_per_daa: new.replay_units_per_daa,
+            network_stock_bytes: new.network_stock_bytes,
+            ..old
+        };
+        if !old.valid()
+            || old.from_daa > self.manifest.bootstrap.daa_score
+            || expected != new
             || u128::from(new.reexecution) * u128::from(new.replay_units_per_daa)
                 < u128::from(old.reexecution) * u128::from(old.replay_units_per_daa)
-            || new.hard.checked_add(64).and_then(|n| n.checked_add(1))
-                .is_none_or(|n| n > old.material.min(old.liability))
+            || new.hard.checked_add(64).and_then(|n| n.checked_add(1)).is_none_or(|n| n > old.material.min(old.liability))
         {
             return Err(ProfileError::Limits);
         }
@@ -281,8 +308,9 @@ impl PublicActivationV1 {
         let at = self.manifest.activation_daa;
         let schedule_transition = match (base.palw_exec_schedule, current.palw_exec_schedule) {
             (old, new) if old == new => true,
-            (None, Some(next)) => next.activation_daa > self.manifest.bootstrap.daa_score
-                && current.palw_winner_schedule_policy() == Some(next),
+            (None, Some(next)) => {
+                next.activation_daa > self.manifest.bootstrap.daa_score && current.palw_winner_schedule_policy() == Some(next)
+            }
             _ => false,
         };
         // This clone is only an explicit allowlist comparison. The native
@@ -310,9 +338,12 @@ impl PublicActivationV1 {
         {
             return Err(ProfileError::LegacyRules);
         }
-        if current.net != base.net || current.genesis.hash != base.genesis.hash || current.is_paid_devnet()
+        if current.net != base.net
+            || current.genesis.hash != base.genesis.hash
+            || current.is_paid_devnet()
             || current.palw_winner_court_clock != base.palw_winner_court_clock
-            || !current.palw_tb1_common_roles_active_at(at) || !current.palw_common_recovery_active_at(at)
+            || !current.palw_tb1_common_roles_active_at(at)
+            || !current.palw_common_recovery_active_at(at)
             || current.palw_tb1_stage_capacity_policy().is_none()
             || current.mergeset_size_limit_history().upper_bound() != self.calendar().1
             || self.rules.shared.total[2..=4].iter().any(|value| *value > current.max_block_mass)
@@ -336,7 +367,9 @@ impl PublicActivationV1 {
         self.validate().map_err(invalid)?;
         let mut bytes = if self.version == VERSION_V2 { MAGIC_V2 } else { MAGIC }.to_vec();
         bytes.extend(borsh::to_vec(self)?);
-        if bytes.len() > MAX_BYTES { return Err(invalid("activation exceeds its wire bound")); }
+        if bytes.len() > MAX_BYTES {
+            return Err(invalid("activation exceeds its wire bound"));
+        }
         Ok(bytes)
     }
 
@@ -346,7 +379,9 @@ impl PublicActivationV1 {
         }
         let value: Self = borsh::from_slice(&bytes[MAGIC.len()..])?;
         value.validate().map_err(invalid)?;
-        if (value.version == VERSION_V2) != bytes.starts_with(MAGIC_V2) { return Err(invalid("framing and body version differ")); }
+        if (value.version == VERSION_V2) != bytes.starts_with(MAGIC_V2) {
+            return Err(invalid("framing and body version differ"));
+        }
         Ok(value)
     }
 
@@ -355,8 +390,9 @@ impl PublicActivationV1 {
     pub fn check_bootstrap_state(&self, state: &PalwChainStateV2) -> io::Result<()> {
         self.validate().map_err(invalid)?;
         let expected = self.manifest.bootstrap;
-        if state.last_point().is_none_or(|p|
-            (p.block, p.daa_score, p.blue_score) != (expected.block, expected.daa_score, expected.blue_score))
+        if state
+            .last_point()
+            .is_none_or(|p| (p.block, p.daa_score, p.blue_score) != (expected.block, expected.daa_score, expected.blue_score))
             || state.gc2_protocol_manifest()?.is_some()
         {
             return Err(invalid("bootstrap point or predecessor protocol differs"));
@@ -367,7 +403,8 @@ impl PublicActivationV1 {
     pub fn check_adoption_parent(&self, state: &PalwChainStateV2) -> io::Result<()> {
         let a = self.adoption_v2.ok_or_else(|| invalid("missing V2 adoption anchor"))?.adoption_parent;
         if state.last_point().map(|p| (p.block, p.daa_score, p.blue_score)) != Some((a.block, a.daa_score, a.blue_score))
-            || state.state_root() != a.palw_state || state.gc2_protocol_manifest()?.is_some()
+            || state.state_root() != a.palw_state
+            || state.gc2_protocol_manifest()?.is_some()
         {
             return Err(invalid("selected parent differs from public adoption anchor"));
         }
@@ -379,7 +416,9 @@ impl PublicActivationV1 {
             self.validate_court_stage(&stage).map_err(invalid)?;
         }
         let (assignment, generation, successor) = unsigned_successor(state)?;
-        if (assignment, generation, successor) != (self.rules.predecessor_assignment, self.rules.predecessor_generation, self.rules.first_assignment) {
+        if (assignment, generation, successor)
+            != (self.rules.predecessor_assignment, self.rules.predecessor_generation, self.rules.first_assignment)
+        {
             return Err(invalid("first public successor differs from the audited unsigned selection"));
         }
         Ok(())
@@ -421,8 +460,11 @@ pub(super) fn unsigned_successor(state: &PalwChainStateV2) -> io::Result<(Hash64
     let parent = state.tb1_common_handover(round)?.ok_or_else(|| invalid("missing predecessor opening"))?;
     let freeze = state.tb1_common_role_freeze(round)?.ok_or_else(|| invalid("missing selected ROLE freeze"))?;
     let selected = state.tb1_common_role_assignment(round)?.ok_or_else(|| invalid("missing selected ROLE result"))?;
-    if parent.round() != round || freeze.round != round || selected.round != round
-        || selected.freeze != freeze.id() || !state.tb1_successor_is_unsigned(selected.freeze)?
+    if parent.round() != round
+        || freeze.round != round
+        || selected.round != round
+        || selected.freeze != freeze.id()
+        || !state.tb1_successor_is_unsigned(selected.freeze)?
     {
         return Err(invalid("first public successor is not the audited unsigned selection"));
     }
@@ -475,9 +517,17 @@ fn fixture_with_public_clock(public_grid: bool) -> (Params, PublicActivationV1) 
         // Local and split terms reserve 2 acquisition, 4 filing, 2 decision
         // markers. Each window covers count * 720 + 179, whichever phase wins.
         duty.court_clock = CourtPolicy {
-            notice: 900, hard: 10_000, material: 10_100, liability: 10_101,
-            data: 1_619, reexecution: 721, filing: 3_059, adjudication: 1_619,
-            inclusion: 720, daa_per_service_unit: 721, ..duty.court_clock
+            notice: 900,
+            hard: 10_000,
+            material: 10_100,
+            liability: 10_101,
+            data: 1_619,
+            reexecution: 721,
+            filing: 3_059,
+            adjudication: 1_619,
+            inclusion: 720,
+            daa_per_service_unit: 721,
+            ..duty.court_clock
         };
         duty.post_final.as_mut().unwrap().notice_width_daa = 720;
     }
@@ -497,11 +547,20 @@ fn fixture_with_public_clock(public_grid: bool) -> (Params, PublicActivationV1) 
     manifest.dealer.enroll_until_daa = manifest.activation_daa + 10_000;
     let mut shared = super::shared_court_schedule::SHARED_SUPPLY;
     shared.retained_bytes = duty.court_clock.network_stock_bytes;
-    let activation = PublicActivationV1 { version: VERSION, manifest, adoption_v2: None,
-        rules: PublicServiceRulesV1 { version: VERSION, first_assignment: Hash64::from_u64_word(902),
-            predecessor_assignment: Hash64::from_u64_word(901), predecessor_generation: 2,
+    let activation = PublicActivationV1 {
+        version: VERSION,
+        manifest,
+        adoption_v2: None,
+        rules: PublicServiceRulesV1 {
+            version: VERSION,
+            first_assignment: Hash64::from_u64_word(902),
+            predecessor_assignment: Hash64::from_u64_word(901),
+            predecessor_generation: 2,
             default_rules_version: crate::palw_tb1::split_contract::default_schedule::RULES_VERSION,
-            court: CourtPolicy { from_daa: manifest.activation_daa, ..duty.court_clock }, shared } };
+            court: CourtPolicy { from_daa: manifest.activation_daa, ..duty.court_clock },
+            shared,
+        },
+    };
     activation.validate_against_base(&prior).unwrap();
     (prior, activation)
 }
@@ -516,9 +575,16 @@ pub(crate) fn fixture_v2() -> (Params, PublicActivationV1) {
         calendar: PublicCalendarV2::RULES,
         prior_params_id: prior.consensus_params_id(),
         adoption_parent: super::capacity_v1::CapacityAnchorV1 {
-            block: bootstrap.block, daa_score: bootstrap.daa_score, blue_score: bootstrap.blue_score, palw_state: Hash64::from_u64_word(904),
+            block: bootstrap.block,
+            daa_score: bootstrap.daa_score,
+            blue_score: bootstrap.blue_score,
+            palw_state: Hash64::from_u64_word(904),
         },
-        funding_calendar_id: PublicAdoptionV2::funding_calendar_id(PublicCalendarV2::RULES, activation.manifest.dealer.capacity_policy).unwrap(),
+        funding_calendar_id: PublicAdoptionV2::funding_calendar_id(
+            PublicCalendarV2::RULES,
+            activation.manifest.dealer.capacity_policy,
+        )
+        .unwrap(),
     });
     (prior, activation)
 }
@@ -533,16 +599,29 @@ mod tests {
         let bytes = activation.to_bytes().unwrap();
         assert_eq!(PublicActivationV1::from_bytes(&bytes).unwrap(), activation);
         assert_eq!(serde_json::from_slice::<PublicActivationV1>(&serde_json::to_vec(&activation).unwrap()).unwrap(), activation);
-        let mut tail = bytes.clone(); tail.push(0);
+        let mut tail = bytes.clone();
+        tail.push(0);
         assert!(PublicActivationV1::from_bytes(&tail).is_err());
         assert!(PublicActivationV1::from_bytes(&vec![0; MAX_BYTES + 1]).is_err());
         for changed in [
             PublicActivationV1 { version: VERSION + 1, ..activation },
-            PublicActivationV1 { manifest: IsolatedGc2Manifest { genesis: Hash64::from_u64_word(88), ..activation.manifest }, ..activation },
-            PublicActivationV1 { manifest: IsolatedGc2Manifest { activation_daa: activation.manifest.bootstrap.daa_score, ..activation.manifest }, ..activation },
-            PublicActivationV1 { rules: PublicServiceRulesV1 { first_assignment: Hash64::default(), ..activation.rules }, ..activation },
-        ] { assert!(changed.adopt(&prior).is_err()); }
-        let mut wrong = prior.clone(); wrong.genesis.hash = Hash64::from_u64_word(99);
+            PublicActivationV1 {
+                manifest: IsolatedGc2Manifest { genesis: Hash64::from_u64_word(88), ..activation.manifest },
+                ..activation
+            },
+            PublicActivationV1 {
+                manifest: IsolatedGc2Manifest { activation_daa: activation.manifest.bootstrap.daa_score, ..activation.manifest },
+                ..activation
+            },
+            PublicActivationV1 {
+                rules: PublicServiceRulesV1 { first_assignment: Hash64::default(), ..activation.rules },
+                ..activation
+            },
+        ] {
+            assert!(changed.adopt(&prior).is_err());
+        }
+        let mut wrong = prior.clone();
+        wrong.genesis.hash = Hash64::from_u64_word(99);
         assert!(activation.adopt(&wrong).is_err());
         let profile = activation.adopt(&prior).unwrap();
         assert_eq!(profile.public_activation(), Some(activation));
@@ -561,8 +640,10 @@ mod tests {
         assert_eq!(a.manifest().to_bytes().unwrap(), b.manifest().to_bytes().unwrap());
         assert_ne!(a.public_activation_id(), b.public_activation_id());
         assert_ne!(crate::palw_tb1::split_contract::family_for_profile(a), crate::palw_tb1::split_contract::family_for_profile(b));
-        assert_ne!(crate::palw_tb1::split_contract::default_schedule::rules_id_for_scope(Some(activation)).unwrap(),
-            crate::palw_tb1::split_contract::default_schedule::rules_id_for_scope(Some(other)).unwrap());
+        assert_ne!(
+            crate::palw_tb1::split_contract::default_schedule::rules_id_for_scope(Some(activation)).unwrap(),
+            crate::palw_tb1::split_contract::default_schedule::rules_id_for_scope(Some(other)).unwrap()
+        );
         assert!(activation.check_bootstrap_state(&PalwChainStateV2::genesis()).is_err());
     }
 
@@ -595,7 +676,9 @@ mod tests {
             CourtPolicy { filing: 3_058, ..clock },
             CourtPolicy { data: 1_618, ..clock },
             CourtPolicy { adjudication: 1_618, ..clock },
-        ] { assert!(validate(short).is_err()); }
+        ] {
+            assert!(validate(short).is_err());
+        }
 
         let (old, small) = fixture();
         activation.manifest = small.manifest;
@@ -608,8 +691,10 @@ mod tests {
     fn public_activation_v2_requires_the_bound_grid_and_original_policy() {
         let (prior, activation) = fixture_v2();
         // Independent vector: SHA3-512(domain || little-endian QQBIIH).
-        assert_eq!(faster_hex::hex_string(PublicCalendarV2::RULES.id().unwrap().as_byte_slice()),
-            "676ff8c0097d4aaf52a5393bcd7b53688ce321d2c1aefabae1c9f181e83f96d1d6841eff6dd5b0b340a879a310aa1eb3049c7beca93b85496fb282d37604a3ed");
+        assert_eq!(
+            faster_hex::hex_string(PublicCalendarV2::RULES.id().unwrap().as_byte_slice()),
+            "676ff8c0097d4aaf52a5393bcd7b53688ce321d2c1aefabae1c9f181e83f96d1d6841eff6dd5b0b340a879a310aa1eb3049c7beca93b85496fb282d37604a3ed"
+        );
         let bytes = activation.to_bytes().unwrap();
         assert!(bytes.starts_with(MAGIC_V2) && bytes.len() <= MAX_BYTES);
         assert_eq!(PublicActivationV1::from_bytes(&bytes).unwrap(), activation);
@@ -621,7 +706,7 @@ mod tests {
         let mut switched = bytes.clone();
         switched[..MAGIC.len()].copy_from_slice(MAGIC);
         assert!(PublicActivationV1::from_bytes(&switched).is_err());
-        assert!(PublicActivationV1::from_bytes(&bytes[..bytes.len()-1]).is_err());
+        assert!(PublicActivationV1::from_bytes(&bytes[..bytes.len() - 1]).is_err());
         let mut tail = bytes;
         tail.push(0);
         assert!(PublicActivationV1::from_bytes(&tail).is_err());
@@ -678,5 +763,4 @@ mod tests {
         common.palw_winner_difficulty = Some((Hash64::from_u64_word(987), target));
         assert_eq!(activation.validate_current(&common), Err(ProfileError::LegacyRules));
     }
-
 }

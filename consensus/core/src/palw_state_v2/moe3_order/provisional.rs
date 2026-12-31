@@ -104,7 +104,10 @@ impl Charge {
         Some(Self {
             model: order.model,
             accounts: [Some(signer), other, third],
-            cash: matches!(order.side, Side::Buy { .. } | Side::Sell { .. } | Side::Limit { .. } | Side::Replace { .. } | Side::Cancel { .. }),
+            cash: matches!(
+                order.side,
+                Side::Buy { .. } | Side::Sell { .. } | Side::Limit { .. } | Side::Replace { .. } | Side::Cancel { .. }
+            ),
         })
     }
 }

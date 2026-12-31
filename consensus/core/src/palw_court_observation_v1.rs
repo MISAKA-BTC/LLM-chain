@@ -96,15 +96,18 @@ impl CourtObservationGuardV1 {
             }
             next
         });
-        let previous =
-            CAPTURE.with(|c| c.replace(generation.map(|generation| Capture { generation, block, rows: Vec::new(), overflow: false, work })));
+        let previous = CAPTURE
+            .with(|c| c.replace(generation.map(|generation| Capture { generation, block, rows: Vec::new(), overflow: false, work })));
         Self { generation, active: true, previous, _thread: PhantomData }
     }
     /// Drain once, immediately after the synchronous candidate fold.
     pub fn take_work_refusals(&self) -> Vec<WorkClassRefusalV1> {
         CAPTURE.with(|c| {
-            c.borrow_mut().as_mut().filter(|v| Some(v.generation) == self.generation)
-                .and_then(|capture| capture.work.take()).unwrap_or_default()
+            c.borrow_mut()
+                .as_mut()
+                .filter(|v| Some(v.generation) == self.generation)
+                .and_then(|capture| capture.work.take())
+                .unwrap_or_default()
         })
     }
     pub fn finish(mut self) -> Option<Vec<CourtOutcomeV1>> {
@@ -223,9 +226,7 @@ mod tests {
     #[test]
     fn class_refusals_are_candidate_local_bounded_and_not_committed() {
         let outer = CourtObservationGuardV1::enter_candidate(h(1));
-        let row = WorkClassRefusalV1 {
-            source: h(2), class: h(3), status: "active", common_admission: true, protocol_cut: Some(10),
-        };
+        let row = WorkClassRefusalV1 { source: h(2), class: h(3), status: "active", common_admission: true, protocol_cut: Some(10) };
         record_work_refusal_v1(h(4), row);
         {
             let inner = CourtObservationGuardV1::enter_candidate(h(1));

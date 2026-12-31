@@ -2037,10 +2037,12 @@ impl PalwLifecycleKindFencesV1 {
             && tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE
             && tx.payload.starts_with(crate::palw_batch_court_v1::carriage::BATCH_PLAIN_OUTPUT_CARRIER_MAGIC_V2)
         {
-            return crate::palw_court_shared_material_intake_v1::material_batch_plain_output_carrier_fee_with_schedule_v3(tx, remaining, schedule)
-                .ok()
-                .flatten()
-                .map(|split| split.collectible_fee);
+            return crate::palw_court_shared_material_intake_v1::material_batch_plain_output_carrier_fee_with_schedule_v3(
+                tx, remaining, schedule,
+            )
+            .ok()
+            .flatten()
+            .map(|split| split.collectible_fee);
         }
         self.batch_court_collectible_fee_with_schedule_v3(tx, remaining, accepting_daa, schedule)
     }
@@ -2054,11 +2056,7 @@ impl PalwLifecycleKindFencesV1 {
 
     /// The Open cutoff never closes the transaction shape gate.
     pub fn tokenizer_registration_open_cutoff_daa_v1_at(&self, daa: u64) -> Option<u64> {
-        self.tokenizer_registration_v1
-            .as_ref()
-            .filter(|f| f.active_at(daa))
-            .and_then(|f| f.open_cutoff_v1())
-            .map(|f| f.daa_score())
+        self.tokenizer_registration_v1.as_ref().filter(|f| f.active_at(daa)).and_then(|f| f.open_cutoff_v1()).map(|f| f.daa_score())
     }
 
     fn validate_batch_court_shape_v1(&self, payload: &[u8], daa: u64) -> Result<bool, PalwLifecycleTxError> {
@@ -6197,8 +6195,10 @@ mod batch_lifecycle_gate_tests {
         for tag in [b"TB1LSE01", b"TB1RCV01"] {
             let payload = [tag.as_slice(), &[0; 16]].concat();
             assert!(validate_palw_lifecycle_tx_in_context_v1(&payload, &fences, 20).is_ok());
-            assert!(matches!(validate_palw_lifecycle_tx_in_context_v1(&payload, &fences, 21),
-                Err(PalwLifecycleTxError::ObjectMayNotRide("retired TB1 dedicated holder obligation"))));
+            assert!(matches!(
+                validate_palw_lifecycle_tx_in_context_v1(&payload, &fences, 21),
+                Err(PalwLifecycleTxError::ObjectMayNotRide("retired TB1 dedicated holder obligation"))
+            ));
             assert!(validate_palw_lifecycle_tx_in_context_v1(&payload, &Default::default(), 21).is_ok());
         }
         for tag in [b"TB1LEND1", b"TB1JRD01"] {

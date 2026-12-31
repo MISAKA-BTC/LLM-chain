@@ -84,20 +84,39 @@ fn part<'a>(route: &'a PalwKernelRouteStateV1, m: &Manifest, case: Hash64, index
     Ok((borsh::from_slice(meta).map_err(|_| "invalid split evidence payment")?, bytes))
 }
 
-fn refutation_notice(route: &PalwKernelRouteStateV1, claim: Hash64, refutation: &Qf1RefutationReceipt) -> Result<Option<u64>, PalwStateV2Error> {
+fn refutation_notice(
+    route: &PalwKernelRouteStateV1,
+    claim: Hash64,
+    refutation: &Qf1RefutationReceipt,
+) -> Result<Option<u64>, PalwStateV2Error> {
     let bad = || PalwStateV2Error::DeltaMismatch("P2 split refutation differs from its original paid opening");
     let prefix = public_key(CASE, claim);
     let mut eligible = None;
     for ((_, k), raw) in route.aux.range((TABLE, prefix.clone())..).take_while(|((t, k), _)| *t == TABLE && k.starts_with(&prefix)) {
         let h: Header = borsh::from_slice(raw).map_err(|_| bad())?;
-        if h.status != REFUTED || h.last != refutation.decision { continue; }
+        if h.status != REFUTED || h.last != refutation.decision {
+            continue;
+        }
         let case = h.manifest.case(&h.chain);
-        if k != &case_key(CASE, claim, case) || h.manifest.claim != claim || h.next != h.manifest.parts || h.next == 0
-            || h.opened_daa > h.last_daa || h.last_daa > h.manifest.hard_until { return Err(bad()); }
+        if k != &case_key(CASE, claim, case)
+            || h.manifest.claim != claim
+            || h.next != h.manifest.parts
+            || h.next == 0
+            || h.opened_daa > h.last_daa
+            || h.last_daa > h.manifest.hard_until
+        {
+            return Err(bad());
+        }
         let ((block, daa, paid, _), _) = part(route, &h.manifest, case, h.next - 1).map_err(|_| bad())?;
-        if block != refutation.decision || daa != h.last_daa || paid.transaction != refutation.filing.transaction
-            || paid.payer != h.manifest.payer || refutation.filing.funding != Some((paid.input, paid.payer))
-            || eligible.replace(h.opened_daa).is_some() { return Err(bad()); }
+        if block != refutation.decision
+            || daa != h.last_daa
+            || paid.transaction != refutation.filing.transaction
+            || paid.payer != h.manifest.payer
+            || refutation.filing.funding != Some((paid.input, paid.payer))
+            || eligible.replace(h.opened_daa).is_some()
+        {
+            return Err(bad());
+        }
     }
     Ok(eligible)
 }
@@ -106,7 +125,9 @@ impl PalwChainStateV2 {
     /// Recover the notice opening for the exact fully paid split witness whose last
     /// authenticated transaction caused this selected computational refutation.
     pub(in crate::palw_state_v2) fn qf1_split_refutation_notice(
-        &self, claim: Hash64, refutation: &Qf1RefutationReceipt,
+        &self,
+        claim: Hash64,
+        refutation: &Qf1RefutationReceipt,
     ) -> Result<Option<u64>, PalwStateV2Error> {
         self.kernel_route.as_ref().map(|r| refutation_notice(r, claim, refutation)).transpose().map(Option::flatten)
     }
@@ -166,7 +187,7 @@ pub(super) fn fold(
     let reference = u.reference_payment;
     let p = builder.state.qf1_split_filing_policy(m.claim).ok_or(bad("missing signed split filing contract"))?;
     let clock = builder.state.qf1_deadlines(m.claim).ok_or(bad("missing split filing clocks"))?;
-    if builder.state.fast_court_window(m.claim).map_err(|_|bad("invalid ms Court contract"))?.is_some_and(|w|!w.filing_open()){
+    if builder.state.fast_court_window(m.claim).map_err(|_| bad("invalid ms Court contract"))?.is_some_and(|w| !w.filing_open()) {
         return Err(bad("split filing after its signed ms stage"));
     }
     let (source, signer) = u.filing.funding.ok_or(bad("split filing has no authenticated payer"))?;
@@ -182,7 +203,7 @@ pub(super) fn fold(
         || !shape(m, p)
         || u.case != m.case(&u.chain)
         || m.hard_until != clock.hard_until
-        || !builder.state.qf1_case_window_open_at(m.claim,clock.hard_until.saturating_add(1),point.daa_score)
+        || !builder.state.qf1_case_window_open_at(m.claim, clock.hard_until.saturating_add(1), point.daa_score)
         || builder.state.qf1_original_receipt(m.claim).map(|r| r.0) != Some(m.original)
         || builder.state.qf1_court_status(m.claim).refuted
         || Qf1TerminalRelation::from_code(m.relation) != Some(Qf1TerminalRelation::TirLane)
@@ -203,7 +224,7 @@ pub(super) fn fold(
         }
         Some(_) => return Err(bad("split filing changed or ended")),
         None => {
-            if u.index != 0 || !builder.state.qf1_notice_open_at(m.claim,point.daa_score) || used >= p.cases_per_claim {
+            if u.index != 0 || !builder.state.qf1_notice_open_at(m.claim, point.daa_score) || used >= p.cases_per_claim {
                 return Err(bad("split case admission closed"));
             }
             used = used.checked_add(1).ok_or(bad("split case count overflow"))?;
@@ -532,9 +553,12 @@ mod tests {
         let mut last_chunk = borsh::to_vec(&(terminal.last, terminal.last_daa, last_paid, reference)).unwrap();
         last_chunk.extend([0; 20]);
         let mut receipt = Qf1RefutationReceipt {
-            case: terminal.last, decision: terminal.last, verdict_marker: [33; 64],
+            case: terminal.last,
+            decision: terminal.last,
+            verdict_marker: [33; 64],
             filing: crate::palw_tb1::qf1_terminal_carrier::Qf1FilingSource {
-                transaction: last_paid.transaction, funding: Some((last_paid.input, payer)),
+                transaction: last_paid.transaction,
+                funding: Some((last_paid.input, payer)),
             },
         };
         assert_eq!(refutation_notice(&route, claim, &receipt).unwrap(), None);

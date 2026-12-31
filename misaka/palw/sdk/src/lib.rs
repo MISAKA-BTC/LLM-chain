@@ -42,7 +42,6 @@
 
 #![cfg_attr(test, allow(warnings))]
 pub mod chain_registered;
-pub mod qf1_local;
 /// RFC-0002 Phase F (F10): `palw-class check-architecture` — IR and legacy verdicts for a config.
 pub mod check_architecture;
 pub mod class_manifest;
@@ -57,6 +56,7 @@ pub mod improve_eval;
 /// artifacts, licences, candidates, rollbacks — what `palw-class improve …` writes.
 pub mod improve_objects;
 pub mod lineage;
+pub mod qf1_local;
 pub mod lineages {
     pub mod dense;
     pub mod generative;

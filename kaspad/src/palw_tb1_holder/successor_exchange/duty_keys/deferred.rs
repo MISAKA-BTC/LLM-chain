@@ -72,10 +72,10 @@ impl Pending {
             return Err(invalid("additional successor requires its own directory and operator pin"));
         }
         let previous_pin = std::env::var_os(PIN).ok_or_else(|| invalid("additional successor requires the original operator pin"))?;
-        let previous_bytes = bounded_packet(&root.join(SCOPE), 1 << 20)?
-            .ok_or_else(|| invalid("additional successor requires the original scope"))?;
-        let next_bytes = bounded_packet(&journal.join(SCOPE), 1 << 20)?
-            .ok_or_else(|| invalid("additional successor scope is missing"))?;
+        let previous_bytes =
+            bounded_packet(&root.join(SCOPE), 1 << 20)?.ok_or_else(|| invalid("additional successor requires the original scope"))?;
+        let next_bytes =
+            bounded_packet(&journal.join(SCOPE), 1 << 20)?.ok_or_else(|| invalid("additional successor scope is missing"))?;
         let (previous, _) = checked_scope(&previous_bytes, &previous_pin)?;
         let pin = pin.ok_or_else(|| invalid("additional successor requires an operator pin"))?;
         let (next, _) = checked_scope(&next_bytes, &pin)?;
@@ -97,7 +97,9 @@ impl Pending {
     ) -> io::Result<Option<Self>> {
         let raw = bounded_packet(&activation_journal.join(SCOPE), 1 << 20)?;
         let (raw, pin) = match (raw, configured) {
-            (None, None) if !activation_journal.join(INTENT).try_exists()? && !activation_journal.join(SIGNED).try_exists()? => return Ok(None),
+            (None, None) if !activation_journal.join(INTENT).try_exists()? && !activation_journal.join(SIGNED).try_exists()? => {
+                return Ok(None);
+            }
             (Some(raw), Some(pin)) => (raw, pin),
             _ => return Err(invalid("deferred successor scope and its operator pin are required together")),
         };
@@ -139,7 +141,8 @@ impl Pending {
             terms: terms.clone(),
             id: terms.id()?,
             keys,
-            transition: None, activation: None,
+            transition: None,
+            activation: None,
             intents: Vec::new(),
             role_cursor: 0,
             role_references: BTreeMap::new(),
@@ -158,8 +161,8 @@ impl Pending {
         Ok(Some(me))
     }
     pub(in crate::palw_tb1_holder) fn has_initial_fee_entries(&self) -> io::Result<bool> {
-        let base: CommonFeePlanV1 = load(&self.activation_journal, "common-fees.json")?
-            .ok_or_else(|| invalid("missing initial fee plan"))?;
+        let base: CommonFeePlanV1 =
+            load(&self.activation_journal, "common-fees.json")?.ok_or_else(|| invalid("missing initial fee plan"))?;
         Ok(!base.entries.is_empty())
     }
 

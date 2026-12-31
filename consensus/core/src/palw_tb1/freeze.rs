@@ -43,8 +43,7 @@ impl Tb1MiningRound {
     }
 
     pub fn accepts_exec_close_at(&self, blue_score: u64, daa_score: u64) -> bool {
-        blue_score == self.close_blue_score && daa_score < self.release_from_daa
-            && self.release_from_daa < self.deadline_exclusive_daa
+        blue_score == self.close_blue_score && daa_score < self.release_from_daa && self.release_from_daa < self.deadline_exclusive_daa
     }
 
     pub fn id(&self) -> [u8; 64] {
@@ -103,9 +102,15 @@ mod tests {
     #[test]
     fn registration_closes_at_either_chain_boundary() {
         let round = Tb1MiningRound {
-            chain_id: [0; 64], roster_root: [0; 64], role_epoch: 1, logical_round: 1,
-            purpose: Tb1MiningPurpose::Exec, schedule_id: [0; 64],
-            close_blue_score: 90, release_from_daa: 12, deadline_exclusive_daa: 20,
+            chain_id: [0; 64],
+            roster_root: [0; 64],
+            role_epoch: 1,
+            logical_round: 1,
+            purpose: Tb1MiningPurpose::Exec,
+            schedule_id: [0; 64],
+            close_blue_score: 90,
+            release_from_daa: 12,
+            deadline_exclusive_daa: 20,
         };
         assert!(round.registration_open_at(89, 11));
         assert!(!round.accepts_exec_close_at(89, 11));

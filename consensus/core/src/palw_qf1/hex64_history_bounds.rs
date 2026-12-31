@@ -1,13 +1,19 @@
 //! Conservative per-output-lane bounds for the public history codec. Count
 //! both alternatives of value-dependent operations, stopping at committed
 //! operands, as the demand evaluator does. Saturation only increases a refusal.
-use std::collections::{BTreeMap, BTreeSet};
+use super::hex64_history::{LIMITS, MAX_COURT_BYTES, MAX_PIECES, MAX_TILES, PARAM_FRAGMENT_BYTES};
 use crate::palw_tir_artifact_v1::{PALW_TIR_ROW_PIECE_BYTES_V1, palw_tir_instance_leaves_v1, palw_tir_row_bytes_v1};
 use misaka_palw_tir::{Block, Dim, Node, Prim, Ref, TirProgramV1, demand::history_length_v1, validate::ProgramInfo};
-use super::hex64_history::{LIMITS, MAX_PIECES, MAX_TILES, PARAM_FRAGMENT_BYTES, MAX_COURT_BYTES};
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Default)]
-struct Cost { elements: u64, terms: u64, openings: u64, historical_openings: u64, pieces: u64 }
+struct Cost {
+    elements: u64,
+    terms: u64,
+    openings: u64,
+    historical_openings: u64,
+    pieces: u64,
+}
 
 impl Cost {
     fn add(&mut self, part: Self, times: u64) {
@@ -30,7 +36,9 @@ fn reachable_tiles(block: &Block, inputs: &[Ref], h: usize) -> Result<u64, &'sta
     let mut pending = inputs.to_vec();
     let mut tiles = 0u64;
     while let Some(input) = pending.pop() {
-        if !seen.insert(input) { continue; }
+        if !seen.insert(input) {
+            continue;
+        }
         let shape = match input {
             Ref::Node(j) => {
                 let source = &block.nodes[j as usize];
@@ -41,7 +49,10 @@ fn reachable_tiles(block: &Block, inputs: &[Ref], h: usize) -> Result<u64, &'sta
                 &source.out.shape
             }
             Ref::CarryIn(k) => &block.carry_in[k as usize].shape,
-            Ref::Input(0) => { tiles += 1; continue; }
+            Ref::Input(0) => {
+                tiles += 1;
+                continue;
+            }
             _ => continue,
         };
         let lanes = shape.iter().try_fold(1u64, |v, d| v.checked_mul(d.at(h) as u64)).ok_or("tile extent overflow")?;
@@ -60,18 +71,23 @@ fn operand_axes(node: &Node, operand: usize, shape: &[Dim], axes: FixedAxes) -> 
         let mapped = match &node.prim {
             Prim::Transpose { perm } => perm.iter().position(|&p| usize::from(p) == axis),
             Prim::MatMul if shape.len() == output.len() && axis + 2 < shape.len() => Some(axis),
-            Prim::ReduceSum { axis: reduced } | Prim::ReduceMax { axis: reduced }
-                if axis != usize::from(*reduced) => Some(axis),
-            Prim::Add | Prim::Sub | Prim::Mul | Prim::Div { .. } | Prim::Compare { .. } | Prim::Select =>
-                output.len().checked_sub(shape.len()).map(|offset| offset + axis),
-            Prim::Reshape | Prim::Cast | Prim::Clamp { .. } | Prim::IntExp | Prim::IntRsqrt | Prim::IntLn | Prim::Log2Floor =>
-                output.len().checked_sub(shape.len() - axis).filter(|&k| output[k..] == shape[axis..]),
+            Prim::ReduceSum { axis: reduced } | Prim::ReduceMax { axis: reduced } if axis != usize::from(*reduced) => Some(axis),
+            Prim::Add | Prim::Sub | Prim::Mul | Prim::Div { .. } | Prim::Compare { .. } | Prim::Select => {
+                output.len().checked_sub(shape.len()).map(|offset| offset + axis)
+            }
+            Prim::Reshape | Prim::Cast | Prim::Clamp { .. } | Prim::IntExp | Prim::IntRsqrt | Prim::IntLn | Prim::Log2Floor => {
+                output.len().checked_sub(shape.len() - axis).filter(|&k| output[k..] == shape[axis..])
+            }
             // With a one-dimensional lookup table, a non-batched axis-zero gather
             // takes its index directly at the output coordinate.
             Prim::Gather { axis: 0, batch_dims: 0 } if operand == 1 && shape == output.as_slice() => Some(axis),
             _ => None,
         };
-        if let Some(k) = mapped && output.get(k) == Some(dim) { result[axis] = axes[k]; }
+        if let Some(k) = mapped
+            && output.get(k) == Some(dim)
+        {
+            result[axis] = axes[k];
+        }
     }
     result
 }
@@ -79,11 +95,15 @@ fn operand_axes(node: &Node, operand: usize, shape: &[Dim], axes: FixedAxes) -> 
 /// A reshape preserves row-major order. For [H, groups, width] with one
 /// fixed group, aligned groups occupy exactly width / 64 writer tiles per row.
 fn historical_tiles(reader: &Node, writer: &Node, fixed: FixedAxes, height: u64, reads: u64) -> u64 {
-    if height <= 1 { return 0; }
-    if matches!(reader.prim, Prim::Reshape) && fixed[1].is_some()
+    if height <= 1 {
+        return 0;
+    }
+    if matches!(reader.prim, Prim::Reshape)
+        && fixed[1].is_some()
         && let [Dim::H, Dim::Fixed(groups), Dim::Fixed(width)] = reader.out.shape.as_slice()
         && let [Dim::H, Dim::Fixed(row)] = writer.out.shape.as_slice()
-        && groups.checked_mul(*width) == Some(*row) && *width % 64 == 0
+        && groups.checked_mul(*width) == Some(*row)
+        && *width % 64 == 0
     {
         return reads.min((height - 1).saturating_mul(u64::from(*width) / 64));
     }
@@ -108,17 +128,25 @@ fn memoised_work(block: &Block, geometry: &[(u64, u64)], height: u64) -> Option<
         let (extent, reduction) = geometry[j];
         let mut partition = extent;
         for (axis, dim) in n.out.shape.iter().enumerate() {
-            if let Dim::Fixed(width) = *dim && axes[j][axis].is_some() { partition /= u64::from(width); }
+            if let Dim::Fixed(width) = *dim
+                && axes[j][axis].is_some()
+            {
+                partition /= u64::from(width);
+            }
         }
         let count = requested[j].min(partition);
-        if count == 0 || (j != target && n.commit) { continue; }
+        if count == 0 || (j != target && n.commit) {
+            continue;
+        }
         elements = elements.saturating_add(count);
         terms = terms.saturating_add(count.saturating_mul(reduction));
         let reads = count.saturating_mul(reduction.max(1));
         let mut fixed = axes[j];
         if count == 1 {
             for (axis, dim) in n.out.shape.iter().enumerate() {
-                if matches!(dim, Dim::Fixed(width) if *width > 1) { fixed[axis].get_or_insert((j, axis)); }
+                if matches!(dim, Dim::Fixed(width) if *width > 1) {
+                    fixed[axis].get_or_insert((j, axis));
+                }
             }
         }
         for (operand, input) in n.inputs.iter().enumerate() {
@@ -133,7 +161,9 @@ fn memoised_work(block: &Block, geometry: &[(u64, u64)], height: u64) -> Option<
                         axes[k] = incoming;
                     } else {
                         for (prior, next) in axes[k].iter_mut().zip(incoming) {
-                            if *prior != next { *prior = None; }
+                            if *prior != next {
+                                *prior = None;
+                            }
                         }
                     }
                     requested[k] = requested[k].saturating_add(reads);
@@ -163,8 +193,12 @@ fn dimensions(p: &TirProgramV1, b: &Block, input: Ref, h: usize) -> Vec<usize> {
 fn scheduled_lanes(lanes_at_last: u128, shape: &[Dim], positions: u64, final_history: usize) -> Option<u128> {
     let positions = u128::from(positions);
     let h = final_history as u128;
-    if h == 0 || h > positions { return None; }
-    if !shape.contains(&Dim::H) { return lanes_at_last.checked_mul(positions); }
+    if h == 0 || h > positions {
+        return None;
+    }
+    if !shape.contains(&Dim::H) {
+        return lanes_at_last.checked_mul(positions);
+    }
     // For H^k, replacing k-1 axes by their final extent gives an upper bound.
     let summed_history = h.checked_mul(h + 1)?.checked_div(2)?.checked_add((positions - h).checked_mul(h)?)?;
     (lanes_at_last / h).checked_mul(summed_history)
@@ -178,8 +212,14 @@ pub(crate) struct WitnessBounds {
 
 /// Applies after structural validation. Returns the full scheduled replay cost
 /// across positions 0 through last; all indices and arities below are typed.
-pub(crate) fn check(p: &TirProgramV1, info: &ProgramInfo, last: u32, inventory: u32, headers: usize, operand_bytes: u64)
-    -> Result<WitnessBounds, &'static str> {
+pub(crate) fn check(
+    p: &TirProgramV1,
+    info: &ProgramInfo,
+    last: u32,
+    inventory: u32,
+    headers: usize,
+    operand_bytes: u64,
+) -> Result<WitnessBounds, &'static str> {
     let mut max_parameter_pieces = 0;
     let mut max_inline_bytes = 0;
     let mut work = Vec::with_capacity(p.blocks.len());
@@ -187,7 +227,8 @@ pub(crate) fn check(p: &TirProgramV1, info: &ProgramInfo, last: u32, inventory: 
     // Recurrent operands must be directly openable at the previous position.
     for b in &p.blocks {
         if b.carry_out.iter().any(|&id| !b.nodes[id as usize].commit)
-            || b.nodes.iter().any(|n| matches!(n.prim, Prim::StateWrite { .. }) && !n.commit) {
+            || b.nodes.iter().any(|n| matches!(n.prim, Prim::StateWrite { .. }) && !n.commit)
+        {
             return Err("Court cannot open a carry or fixed-state writer");
         }
     }
@@ -201,29 +242,36 @@ pub(crate) fn check(p: &TirProgramV1, info: &ProgramInfo, last: u32, inventory: 
         // operands use tile openings and do not recurse into another layer's parameters.
         let mut piece_sources: Vec<Option<BTreeMap<u16, u64>>> = Vec::with_capacity(block.nodes.len());
         for n in &block.nodes {
-            if matches!(n.prim, Prim::HistAppend { .. }) && !matches!(n.inputs.first(),
-                Some(Ref::Node(id)) if block.nodes[*id as usize].commit) && !matches!(n.inputs.first(), Some(Ref::CarryIn(_))) {
+            if matches!(n.prim, Prim::HistAppend { .. })
+                && !matches!(n.inputs.first(),
+                Some(Ref::Node(id)) if block.nodes[*id as usize].commit)
+                && !matches!(n.inputs.first(), Some(Ref::CarryIn(_)))
+            {
                 return Err("historical KV rows have no authenticated writer");
             }
             let shape = || dimensions(p, block, n.inputs[0], h);
             let terms = match &n.prim {
                 Prim::MatMul => *shape().last().ok_or("scalar matrix operand")? as u64,
-                Prim::ReduceSum { axis } | Prim::ReduceMax { axis } | Prim::TopK { axis, .. } =>
-                    *shape().get(*axis as usize).ok_or("invalid reduction axis")? as u64,
+                Prim::ReduceSum { axis } | Prim::ReduceMax { axis } | Prim::TopK { axis, .. } => {
+                    *shape().get(*axis as usize).ok_or("invalid reduction axis")? as u64
+                }
                 _ => 0,
             };
             let fan = terms.max(1);
-            let lanes = n.out.shape.iter().try_fold(1u128, |v, dim| v.checked_mul(dim.at(h) as u128))
-                .ok_or("replay extent overflow")?;
+            let lanes =
+                n.out.shape.iter().try_fold(1u128, |v, dim| v.checked_mul(dim.at(h) as u128)).ok_or("replay extent overflow")?;
             geometry.push((u64::try_from(lanes).map_err(|_| "node extent overflow")?, terms));
             // Charge the elements and all potential operand reads. TopK also orders its input.
             let order = if matches!(n.prim, Prim::TopK { .. }) { u64::from(u64::BITS - fan.leading_zeros()) + 1 } else { 1 };
             let per_lane = 1 + u128::from(fan) * (n.inputs.len() as u128 + 1) * u128::from(order);
             let all_lanes = scheduled_lanes(lanes, &n.out.shape, u64::from(last) + 1, h).ok_or("replay extent overflow")?;
-            block_work = block_work.checked_add(all_lanes.checked_mul(per_lane).ok_or("replay cost overflow")?)
+            block_work = block_work
+                .checked_add(all_lanes.checked_mul(per_lane).ok_or("replay cost overflow")?)
                 .ok_or("replay cost overflow")?;
             let mut cost = Cost { elements: 1, terms, ..Cost::default() };
-            if matches!(n.prim, Prim::HistAppend { .. }) { cost.add(historical_leaf, 1); }
+            if matches!(n.prim, Prim::HistAppend { .. }) {
+                cost.add(historical_leaf, 1);
+            }
             let mut sources = Some(BTreeMap::<u16, u64>::new());
             for (input, &r) in n.inputs.iter().enumerate() {
                 let operand = match r {
@@ -241,7 +289,9 @@ pub(crate) fn check(p: &TirProgramV1, info: &ProgramInfo, last: u32, inventory: 
                             // The right matrix can span many rows, even with the same logical shape.
                             let reads = if input == 0 && matches!(n.prim, Prim::MatMul) && p.params[j as usize].shape.len() == 2 {
                                 fan.min(palw_tir_row_bytes_v1(p, j).div_ceil(PALW_TIR_ROW_PIECE_BYTES_V1))
-                            } else { fan };
+                            } else {
+                                fan
+                            };
                             let count = counts.entry(j).or_default();
                             *count = count.saturating_add(reads).min(palw_tir_instance_leaves_v1(p, j));
                         }
@@ -249,7 +299,8 @@ pub(crate) fn check(p: &TirProgramV1, info: &ProgramInfo, last: u32, inventory: 
                             Some(prior) => {
                                 for (&param, &reads) in prior {
                                     let count = counts.entry(param).or_default();
-                                    *count = count.saturating_add(reads.saturating_mul(fan)).min(palw_tir_instance_leaves_v1(p, param));
+                                    *count =
+                                        count.saturating_add(reads.saturating_mul(fan)).min(palw_tir_instance_leaves_v1(p, param));
                                 }
                             }
                             None => sources = None,
@@ -258,14 +309,17 @@ pub(crate) fn check(p: &TirProgramV1, info: &ProgramInfo, last: u32, inventory: 
                     }
                 }
                 // Fall back to the scalar upper bound for wide cones.
-                if sources.as_ref().is_some_and(|counts| counts.len() > MAX_PIECES) { sources = None; }
+                if sources.as_ref().is_some_and(|counts| counts.len() > MAX_PIECES) {
+                    sources = None;
+                }
             }
             if let Some(counts) = &sources {
                 cost.pieces = cost.pieces.min(counts.values().copied().fold(0, u64::saturating_add));
             }
             if n.commit {
                 if (cost.elements > LIMITS.max_elements || cost.terms > LIMITS.max_terms || cost.historical_openings > 0)
-                    && let Some((elements, terms, history)) = memoised_work(block, &geometry, h as u64) {
+                    && let Some((elements, terms, history)) = memoised_work(block, &geometry, h as u64)
+                {
                     cost.elements = cost.elements.min(elements);
                     cost.terms = cost.terms.min(terms);
                     cost.historical_openings = cost.historical_openings.min(history);
@@ -276,9 +330,13 @@ pub(crate) fn check(p: &TirProgramV1, info: &ProgramInfo, last: u32, inventory: 
                 if openings > MAX_TILES as u64 && cost.historical_openings <= MAX_TILES as u64 {
                     openings = opening_count(cost, reachable_tiles(block, &n.inputs, h)?);
                 }
-                if !n.out.dtype.committable() || pieces > MAX_PIECES as u64 || openings > MAX_TILES as u64
-                    || cost.terms > LIMITS.max_terms || cost.elements > LIMITS.max_elements
-                    || (headers as u64).saturating_add(pieces.saturating_mul(PARAM_FRAGMENT_BYTES as u64)) > MAX_COURT_BYTES as u64 {
+                if !n.out.dtype.committable()
+                    || pieces > MAX_PIECES as u64
+                    || openings > MAX_TILES as u64
+                    || cost.terms > LIMITS.max_terms
+                    || cost.elements > LIMITS.max_elements
+                    || (headers as u64).saturating_add(pieces.saturating_mul(PARAM_FRAGMENT_BYTES as u64)) > MAX_COURT_BYTES as u64
+                {
                     return Err("maximum local TIR relation exceeds the admitted Court codec");
                 }
                 // PALWHCW1 header + parameter field, then one length-prefixed
@@ -287,15 +345,20 @@ pub(crate) fn check(p: &TirProgramV1, info: &ProgramInfo, last: u32, inventory: 
                 max_inline_bytes = max_inline_bytes.max(24 + params + (openings + 1) * (4 + operand_bytes));
                 piece_sources.push(Some(BTreeMap::new()));
                 costs.push(leaf);
-            } else { piece_sources.push(sources); costs.push(cost); }
+            } else {
+                piece_sources.push(sources);
+                costs.push(cost);
+            }
         }
         work.push(block_work);
     }
-    let full_replay = std::iter::once(&p.schedule.pre).chain(&p.schedule.layers).chain(std::iter::once(&p.schedule.post))
-        .try_fold(0u128, |n, id| n.checked_add(work[*id as usize])).ok_or("scheduled replay cost overflow")?;
+    let full_replay = std::iter::once(&p.schedule.pre)
+        .chain(&p.schedule.layers)
+        .chain(std::iter::once(&p.schedule.post))
+        .try_fold(0u128, |n, id| n.checked_add(work[*id as usize]))
+        .ok_or("scheduled replay cost overflow")?;
     Ok(WitnessBounds { full_replay, max_parameter_pieces, max_inline_bytes })
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -319,10 +382,18 @@ mod tests {
     #[test]
     fn historical_rows_use_group_bound_only_for_matching_aligned_layouts() {
         use misaka_palw_tir::{DType, TensorType};
-        let mut reader = Node { prim: Prim::Reshape, inputs: vec![Ref::Node(0)],
-            out: TensorType::new(DType::I32, vec![Dim::H, Dim::Fixed(32), Dim::Fixed(64)]), commit: false };
-        let writer = Node { prim: Prim::HistAppend { state: 0 }, inputs: vec![],
-            out: TensorType::new(DType::I32, vec![Dim::H, Dim::Fixed(2048)]), commit: false };
+        let mut reader = Node {
+            prim: Prim::Reshape,
+            inputs: vec![Ref::Node(0)],
+            out: TensorType::new(DType::I32, vec![Dim::H, Dim::Fixed(32), Dim::Fixed(64)]),
+            commit: false,
+        };
+        let writer = Node {
+            prim: Prim::HistAppend { state: 0 },
+            inputs: vec![],
+            out: TensorType::new(DType::I32, vec![Dim::H, Dim::Fixed(2048)]),
+            commit: false,
+        };
         let fixed = [None, Some((3, 0)), None, None];
         assert_eq!(historical_tiles(&reader, &writer, fixed, 98, 6272), 97);
         assert_eq!(historical_tiles(&reader, &writer, FixedAxes::default(), 98, 6272), 6272);
@@ -334,8 +405,7 @@ mod tests {
     #[test]
     fn matmul_preserves_batch_coordinate_and_transpose_moves_it() {
         use misaka_palw_tir::{DType, TensorType};
-        let mut node = Node { prim: Prim::MatMul, inputs: vec![],
-            out: TensorType::fixed(DType::I32, &[32, 1, 98]), commit: false };
+        let mut node = Node { prim: Prim::MatMul, inputs: vec![], out: TensorType::fixed(DType::I32, &[32, 1, 98]), commit: false };
         let fixed = [Some((19, 0)), None, Some((19, 2)), None];
         let operand = TensorType::fixed(DType::I32, &[32, 64, 98]);
         assert_eq!(operand_axes(&node, 1, &operand.shape, fixed), [fixed[0], None, None, None]);
@@ -348,8 +418,12 @@ mod tests {
     fn memoised_work_bounds_shared_inputs_and_preserves_state_fallback() {
         use misaka_palw_tir::{DType, Node, TensorType};
         let node = |inputs| Node { prim: Prim::Add, inputs, out: TensorType::scalar(DType::I32), commit: false };
-        let mut block = Block { name: String::new(), carry_in: vec![], carry_out: vec![],
-            nodes: vec![node(vec![Ref::Input(0), Ref::Input(0)]), node(vec![Ref::Node(0), Ref::Node(0)])] };
+        let mut block = Block {
+            name: String::new(),
+            carry_in: vec![],
+            carry_out: vec![],
+            nodes: vec![node(vec![Ref::Input(0), Ref::Input(0)]), node(vec![Ref::Node(0), Ref::Node(0)])],
+        };
         assert_eq!(memoised_work(&block, &[(1, 0), (1, 0)], 1), Some((2, 0, 0)));
         block.nodes[0].inputs[0] = Ref::State(0);
         assert_eq!(memoised_work(&block, &[(1, 0), (1, 0)], 1), None);
@@ -361,7 +435,8 @@ mod tests {
         let vector = TensorType::fixed(DType::I32, &[65]);
         let node = |inputs, commit| Node { prim: Prim::Add, inputs, out: vector.clone(), commit };
         let block = Block {
-            name: String::new(), carry_in: vec![vector.clone()],
+            name: String::new(),
+            carry_in: vec![vector.clone()],
             nodes: vec![node(vec![Ref::Input(0)], true), node(vec![Ref::Node(0), Ref::CarryIn(0)], false)],
             carry_out: vec![],
         };

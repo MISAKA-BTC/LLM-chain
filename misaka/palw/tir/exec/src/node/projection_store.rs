@@ -87,7 +87,8 @@ impl ProjectionStore {
             let bytes = t.instance_bytes.checked_mul(t.instances.len() as u64).ok_or("projection extent overflow")?;
             a.projection_bytes = a.projection_bytes.checked_add(bytes).ok_or("projection total overflow")?;
             if p.params[j as usize].per_layer {
-                a.layered_projection_bytes = a.layered_projection_bytes.checked_add(bytes).ok_or("layer projection extent overflow")?;
+                a.layered_projection_bytes =
+                    a.layered_projection_bytes.checked_add(bytes).ok_or("layer projection extent overflow")?;
             }
             a.pinned_bytes = a.pinned_bytes.checked_sub(bytes).ok_or("invalid projection placement")?;
             a.pinned_instances -= t.instances.len() as u32;
@@ -112,15 +113,20 @@ impl ProjectionStore {
         let parent_floor = if adapter == 0 {
             a.floor_bytes
         } else {
-            let routed_floor = a.pinned_bytes.checked_add(a.in_flight_bytes)
-                .and_then(|n| n.checked_add(a.routed_bytes)).ok_or("composite parent floor overflow")?;
+            let routed_floor = a
+                .pinned_bytes
+                .checked_add(a.in_flight_bytes)
+                .and_then(|n| n.checked_add(a.routed_bytes))
+                .ok_or("composite parent floor overflow")?;
             a.floor_bytes.max(routed_floor)
         };
         let floor = parent_floor.checked_add(adapter).ok_or("composite weight floor overflow")?;
         let minimum = floor.checked_add(min_tile).ok_or("projection floor overflow")?;
         if budget < minimum {
             if adapter > 0 {
-                return Err(format!("composite weights require at least {minimum} bytes including {adapter} adapter bytes and {min_tile} staging bytes; provided {budget}"));
+                return Err(format!(
+                    "composite weights require at least {minimum} bytes including {adapter} adapter bytes and {min_tile} staging bytes; provided {budget}"
+                ));
             }
             return Err(format!(
                 "streamed weights require at least {minimum} bytes including {min_tile} staging bytes; provided {budget}"
@@ -170,7 +176,9 @@ impl ProjectionStore {
                         prefixes.insert((j, layer), usize::try_from(bytes).map_err(|_| "projection cache exceeds address space")?);
                         remaining -= bytes;
                         a.projection_cache_bytes += bytes;
-                        if layered { a.layered_projection_prefix_bytes += bytes; }
+                        if layered {
+                            a.layered_projection_prefix_bytes += bytes;
+                        }
                     }
                 }
             }
@@ -263,11 +271,20 @@ mod tests {
         let mut cache = LayerCache { data: ProjectionTile::new(17).unwrap(), layer: None, used: 0, entries: BTreeMap::new() };
         // A consumer can fail after an earlier tile has already filled the slab.
         let interrupted = cache.visit(
-            9, Some(1), 4, 3, 6,
-            |at, bytes| { bytes.fill(at as u8); Ok(()) },
+            9,
+            Some(1),
+            4,
+            3,
+            6,
+            |at, bytes| {
+                bytes.fill(at as u8);
+                Ok(())
+            },
             |bytes, hit| {
                 assert!(!hit);
-                if bytes[0] == 6 { return Err(TirError::new(TirErrorKind::Operand, "stop")); }
+                if bytes[0] == 6 {
+                    return Err(TirError::new(TirErrorKind::Operand, "stop"));
+                }
                 Ok(())
             },
         );
@@ -277,15 +294,23 @@ mod tests {
             [(1, 9, 3, 4, false), (1, 9, 3, 4, true), (1, 7, 4, 1, false), (1, 7, 4, 1, true), (2, 7, 4, 4, false)]
         {
             let count = cache
-                .visit(param, Some(layer), 4, width, width * 2, |_, bytes| {
-                    assert!(!hit);
-                    bytes.fill((layer + param) as u8);
-                    Ok(())
-                }, |bytes, found| {
-                    assert_eq!(found, hit);
-                    assert!(bytes.iter().all(|&x| x == (layer + param) as u8));
-                    Ok(())
-                })
+                .visit(
+                    param,
+                    Some(layer),
+                    4,
+                    width,
+                    width * 2,
+                    |_, bytes| {
+                        assert!(!hit);
+                        bytes.fill((layer + param) as u8);
+                        Ok(())
+                    },
+                    |bytes, found| {
+                        assert_eq!(found, hit);
+                        assert!(bytes.iter().all(|&x| x == (layer + param) as u8));
+                        Ok(())
+                    },
+                )
                 .unwrap();
             assert_eq!(count, rows);
         }

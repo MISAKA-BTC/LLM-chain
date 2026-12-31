@@ -378,7 +378,6 @@ impl DbUtxoSetByScriptPublicKeyStore {
 
         Ok(())
     }
-
 }
 
 impl UtxoSetByScriptPublicKeyStore for DbUtxoSetByScriptPublicKeyStore {

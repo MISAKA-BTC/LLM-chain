@@ -66,14 +66,23 @@ pub fn candidate_payload(object: &PalwConsensusObjectV2) -> std::io::Result<Vec<
 pub const HEX64_TAG: &[u8; 8] = b"MAD2HX01";
 
 pub fn hex64_registration_ref(model: Hash64, inventory: Hash64, container: Hash64, wire: &[u8]) -> Hash64 {
-    Hash64::from_bytes(Sha3_512::new().chain_update(b"MISAKA/MAD2/registered-hex64/v1")
-        .chain_update(model.as_bytes()).chain_update(inventory.as_bytes()).chain_update(container.as_bytes())
-        .chain_update(wire).finalize().into())
+    Hash64::from_bytes(
+        Sha3_512::new()
+            .chain_update(b"MISAKA/MAD2/registered-hex64/v1")
+            .chain_update(model.as_bytes())
+            .chain_update(inventory.as_bytes())
+            .chain_update(container.as_bytes())
+            .chain_update(wire)
+            .finalize()
+            .into(),
+    )
 }
 
 /// Encode the opening shared by the registered model decision and the EXEC close.
 pub fn hex64_program_disclosure(layout: &[u8], base: &[u8], frame: &[u8]) -> Result<Vec<u8>, &'static str> {
-    let size = [layout.len(), base.len(), frame.len()].into_iter().try_fold(8usize, usize::checked_add)
+    let size = [layout.len(), base.len(), frame.len()]
+        .into_iter()
+        .try_fold(8usize, usize::checked_add)
         .filter(|size| *size <= crate::palw_qf1::readout_court::MAX_PROGRAM_DISCLOSURE_BYTES)
         .ok_or("oversize HEX64 program disclosure")?;
     let mut wire = Vec::with_capacity(size);
@@ -94,7 +103,9 @@ pub(crate) fn split_hex64_program(wire: &[u8]) -> Option<(&[u8], &[u8], &[u8])> 
 }
 
 fn hex64_disclosure_active(params: &Params, daa: u64) -> bool {
-    params.public_model_profile_at(daa).map_or_else(|| params.palw_t12_initial_recovery_active_at(daa), |profile| profile.registered_hex64)
+    params
+        .public_model_profile_at(daa)
+        .map_or_else(|| params.palw_t12_initial_recovery_active_at(daa), |profile| profile.registered_hex64)
 }
 
 /// Registered HEX64 proposals use both the disclosure rollout and the current admission fold.
@@ -103,36 +114,60 @@ pub fn registered_hex64_active(params: &Params, daa: u64) -> bool {
 }
 
 pub fn open_registered_hex64(
-    proposal: &AdmissionProposal, state: &crate::palw_state_v2::PalwChainStateV2, wire: &[u8], params: &Params, daa: u64,
+    proposal: &AdmissionProposal,
+    state: &crate::palw_state_v2::PalwChainStateV2,
+    wire: &[u8],
+    params: &Params,
+    daa: u64,
 ) -> Option<crate::palw_qf1::decoder_spec::RegisteredDecoder> {
     use crate::palw_native_resource_v1::{NativeWireReaderV1, NativeWireScanV1};
-    use crate::palw_tir_class_v1::{PalwTirClassV1, PalwTirLayoutV1, PALW_TIR_CLASS_VERSION_V1};
+    use crate::palw_tir_class_v1::{PALW_TIR_CLASS_VERSION_V1, PalwTirClassV1, PalwTirLayoutV1};
     if !hex64_disclosure_active(params, daa)
         || active_kernel(params, daa)? != proposal.kernel_contract
         || wire.len() > crate::palw_qf1::readout_court::MAX_PROGRAM_DISCLOSURE_BYTES
         || state.class(&proposal.model)?.artifact_root != proposal.artifact_root
-    { return None; }
+    {
+        return None;
+    }
     let bound = crate::palw_tir_container_v1::palw_tir_bound_container_v1(state, proposal.model)?;
     let container = bound.container_root;
-    if state.canonical_base_registration_ref(proposal).ok()? != hex64_registration_ref(proposal.model, proposal.artifact_root, container, wire)
-        || proposal.readout.manifest != container || proposal.readout.final_norm != u16::MAX
+    if state.canonical_base_registration_ref(proposal).ok()?
+        != hex64_registration_ref(proposal.model, proposal.artifact_root, container, wire)
+        || proposal.readout.manifest != container
+        || proposal.readout.final_norm != u16::MAX
         || proposal.readout.scales.iter().any(|scale| *scale != Hash64::default())
-    { return None; }
+    {
+        return None;
+    }
     let (layout, base, frame) = split_hex64_program(wire)?;
     let mut reader = NativeWireReaderV1::new(layout, layout.len() as u64);
     let shape = PalwTirLayoutV1::scan_native_wire_v1(&mut reader).ok()?;
-    if reader.remaining() != 0 || shape.heap > params.max_block_mass { return None; }
+    if reader.remaining() != 0 || shape.heap > params.max_block_mass {
+        return None;
+    }
     let record = state.tir_class_v1(&proposal.model)?;
     let fence = params.palw_tir_v1_fence().filter(|f| f.activation.is_active(daa))?;
-    if record.prim_set_id != fence.prim_set_id || record.check_program_v1().is_err() { return None; }
+    if record.prim_set_id != fence.prim_set_id || record.check_program_v1().is_err() {
+        return None;
+    }
     let class = PalwTirClassV1 {
-        version: PALW_TIR_CLASS_VERSION_V1, program: record.program.as_ref().clone(),
-        layout: borsh::from_slice(layout).ok()?, tokenizer_id: record.tokenizer_id,
+        version: PALW_TIR_CLASS_VERSION_V1,
+        program: record.program.as_ref().clone(),
+        layout: borsh::from_slice(layout).ok()?,
+        tokenizer_id: record.tokenizer_id,
     };
-    if class.layout_digest() != record.layout_digest { return None; }
+    if class.layout_digest() != record.layout_digest {
+        return None;
+    }
     let decoded = crate::palw_qf1::decoder_spec::DecoderSpec::open_registered(
-        &proposal.descriptor.as_bytes(), base, frame, proposal.model, proposal.artifact_root, &class,
-    ).ok()?;
+        &proposal.descriptor.as_bytes(),
+        base,
+        frame,
+        proposal.model,
+        proposal.artifact_root,
+        &class,
+    )
+    .ok()?;
     (bound.bound_daa <= daa && bound.inner_leaf_count == u64::from(decoded.spec.inventory_leaves)).then_some(decoded)
 }
 
@@ -153,14 +188,21 @@ impl RegistrationOpening {
 }
 
 pub(crate) fn compatible(
-    proposal: &AdmissionProposal, transactions: &[crate::tx::Transaction],
-    params: &Params, state: &crate::palw_state_v2::PalwChainStateV2, daa: u64,
+    proposal: &AdmissionProposal,
+    transactions: &[crate::tx::Transaction],
+    params: &Params,
+    state: &crate::palw_state_v2::PalwChainStateV2,
+    daa: u64,
     signed: impl FnOnce(&crate::palw_state_v2::PalwChainStateV2, &PalwConsensusObjectV2) -> bool,
 ) -> Option<RegistrationOpening> {
     use crate::palw_canonical_ccu_v1::admission::{ModelWorkAdmissionV1, verify_opening};
     let body = ModelWorkAdmissionV1::from_transactions(transactions).ok()?;
-    let Some(body) = body else { return compatible_base(proposal, transactions, params, state, daa, signed); };
-    if proposal.registration_ref != body.registration_ref() { return None; }
+    let Some(body) = body else {
+        return compatible_base(proposal, transactions, params, state, daa, signed);
+    };
+    if proposal.registration_ref != body.registration_ref() {
+        return None;
+    }
     let mut base = *proposal;
     base.registration_ref = body.base_registration;
     let opening = compatible_base(&base, transactions, params, state, daa, signed)?;
@@ -184,13 +226,20 @@ fn compatible_base(
         return None;
     }
     if hex64_disclosure_active(params, daa)
-        && transactions.iter().any(|tx| tx.subnetwork_id == crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.starts_with(HEX64_TAG))
+        && transactions
+            .iter()
+            .any(|tx| tx.subnetwork_id == crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.starts_with(HEX64_TAG))
     {
-        if transactions.iter().any(|tx| tx.subnetwork_id == crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.starts_with(CANDIDATE_TAG)) {
+        if transactions
+            .iter()
+            .any(|tx| tx.subnetwork_id == crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.starts_with(CANDIDATE_TAG))
+        {
             return None;
         }
         let wire = super::carrier(transactions, HEX64_TAG)?;
-        if !registered_hex64_active(params, daa) { return None; }
+        if !registered_hex64_active(params, daa) {
+            return None;
+        }
         return open_registered_hex64(proposal, state, wire, params, daa).map(|_| RegistrationOpening::RegisteredHex64);
     }
     let bytes = super::carrier(transactions, CANDIDATE_TAG)?;

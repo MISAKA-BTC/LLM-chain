@@ -49,10 +49,10 @@ use crate::palw_tb1::stage_capacity::ORIGINAL_WINDOW_POLICY as SHORT_COURT_STAGE
 // The saved rehearsal already accepted its first G14 Final at DAA 258 and is held at 260.
 // Start accounting for subsequent Finals at the next DAA, even when replaying old blocks.
 const G14_ANCHOR_REHEARSAL_GENESIS: Hash64 = Hash64::from_bytes([
-    0x72, 0x89, 0x20, 0xa9, 0xd6, 0x47, 0x94, 0x33, 0x5e, 0xb9, 0x95, 0x52, 0xac, 0x6d, 0x36, 0x3e,
-    0xfe, 0x22, 0x60, 0x96, 0x5d, 0xc0, 0x36, 0x27, 0xb8, 0x99, 0x0e, 0x66, 0x1f, 0x6e, 0xd9, 0xd6,
-    0x74, 0xf6, 0x14, 0xdc, 0x6e, 0x1a, 0x8c, 0x1d, 0xd7, 0xb6, 0x2c, 0xcd, 0xf2, 0xe1, 0xdc, 0x5b,
-    0x53, 0x53, 0xed, 0x77, 0x0b, 0xbb, 0x88, 0x6c, 0x89, 0x8d, 0xda, 0x32, 0x5e, 0x05, 0x6e, 0xf2,
+    0x72, 0x89, 0x20, 0xa9, 0xd6, 0x47, 0x94, 0x33, 0x5e, 0xb9, 0x95, 0x52, 0xac, 0x6d, 0x36, 0x3e, 0xfe, 0x22, 0x60, 0x96, 0x5d,
+    0xc0, 0x36, 0x27, 0xb8, 0x99, 0x0e, 0x66, 0x1f, 0x6e, 0xd9, 0xd6, 0x74, 0xf6, 0x14, 0xdc, 0x6e, 0x1a, 0x8c, 0x1d, 0xd7, 0xb6,
+    0x2c, 0xcd, 0xf2, 0xe1, 0xdc, 0x5b, 0x53, 0x53, 0xed, 0x77, 0x0b, 0xbb, 0x88, 0x6c, 0x89, 0x8d, 0xda, 0x32, 0x5e, 0x05, 0x6e,
+    0xf2,
 ]);
 const G14_ANCHOR_REHEARSAL_DAA: u64 = 261;
 
@@ -93,7 +93,9 @@ pub struct GenesisManifest {
 /// The v3 manifest reuses the release economics and scales only the
 /// isolated service calendar needed for two overlapping Court reservations.
 fn configure_deferred_award_duty(
-    params: &super::params::Params, duty: &mut super::params::CommonDutySettings, from_daa: u64,
+    params: &super::params::Params,
+    duty: &mut super::params::CommonDutySettings,
+    from_daa: u64,
 ) -> Result<(), String> {
     use crate::palw_tb1::exec_registration::DeferredAwardPolicy;
     let deferred_award = DeferredAwardPolicy { from_daa, economic_depth: 30, court_marker_period: 2 };
@@ -108,8 +110,8 @@ fn configure_deferred_award_duty(
     if original.daa_per_service_unit == 0 || cycle == 0 || original.notice < cycle {
         return Err("Devnet v5 cannot cover Court notice with its marker cycle".into());
     }
-    let scale_turns = |duration: u64| duration.div_ceil(original.daa_per_service_unit)
-        .checked_mul(clock.daa_per_service_unit).ok_or(overflow);
+    let scale_turns =
+        |duration: u64| duration.div_ceil(original.daa_per_service_unit).checked_mul(clock.daa_per_service_unit).ok_or(overflow);
     clock.data = scale_turns(original.data)?;
     clock.filing = scale_turns(original.filing)?;
     clock.adjudication = scale_turns(original.adjudication)?;
@@ -119,11 +121,15 @@ fn configure_deferred_award_duty(
     clock.replay_units_per_daa = original.replay_units_per_daa.div_ceil(3);
     clock.reexecution = original.reexecution.checked_mul(3).ok_or(overflow)?;
     clock.hard = [clock.notice, clock.data, clock.reexecution, clock.filing, clock.adjudication, clock.inclusion, slack]
-        .into_iter().try_fold(0u64, u64::checked_add).ok_or(overflow)?;
+        .into_iter()
+        .try_fold(0u64, u64::checked_add)
+        .ok_or(overflow)?;
     clock.material = clock.hard.checked_add(original.material.checked_sub(original.hard).ok_or(overflow)?).ok_or(overflow)?;
     clock.liability = clock.hard.checked_add(original.liability.checked_sub(original.hard).ok_or(overflow)?).ok_or(overflow)?;
     clock.network_stock_bytes = original.network_stock_bytes.checked_mul(2).ok_or(overflow)?;
-    if !clock.valid() { return Err("v5 Devnet Court clocks do not cover their service stages".into()); }
+    if !clock.valid() {
+        return Err("v5 Devnet Court clocks do not cover their service stages".into());
+    }
 
     let cap = duty.service_capacity.as_mut().ok_or("missing Devnet Court service capacity")?;
     let partition = TESTNET12_INITIAL_POLICY.partition.0;
@@ -137,7 +143,9 @@ fn configure_deferred_award_duty(
 /// Keep the release evidence envelopes and replay work. The isolated DAG admits
 /// a smaller maximum DAA step, so each reserved phase can recur more often.
 fn configure_short_court(
-    params: &super::params::Params, duty: &mut super::params::CommonDutySettings, from_daa: u64,
+    params: &super::params::Params,
+    duty: &mut super::params::CommonDutySettings,
+    from_daa: u64,
 ) -> Result<(), String> {
     use crate::palw_tb1::exec_registration::DeferredAwardPolicy;
     const PERIOD: u8 = 4;
@@ -158,8 +166,7 @@ fn configure_short_court(
     let counts = crate::palw_tb1::winner_capacity::PeriodicCourtStages::marker_counts(local, split)?;
     // Allow a complete phase after a colliding TB1 close as well as the
     // request/reply service delay. Each next segment starts at its own anchor.
-    let span = |turns: u64| turns.checked_mul(clock.daa_per_service_unit)
-        .and_then(|n| n.checked_add(cycle + width)).ok_or(overflow);
+    let span = |turns: u64| turns.checked_mul(clock.daa_per_service_unit).and_then(|n| n.checked_add(cycle + width)).ok_or(overflow);
     [clock.data, clock.filing, clock.adjudication] = [span(counts[0])?, span(counts[1])?, span(counts[2])?];
     clock.inclusion = cycle;
     clock.replay_units_per_daa = original.replay_units_per_daa.div_ceil(REPLAY_SCALE);
@@ -169,14 +176,21 @@ fn configure_short_court(
     clock.notice = FINAL_WINDOW + post.notice_width_daa;
     let slack = original.unallocated_service_daa().ok_or("invalid release Court clocks")?;
     clock.hard = [clock.notice, clock.data, clock.reexecution, clock.filing, clock.adjudication, clock.inclusion, slack]
-        .into_iter().try_fold(0u64, u64::checked_add).ok_or(overflow)?;
+        .into_iter()
+        .try_fold(0u64, u64::checked_add)
+        .ok_or(overflow)?;
     clock.material = clock.hard.checked_add(original.material.checked_sub(original.hard).ok_or(overflow)?).ok_or(overflow)?;
     clock.liability = clock.hard.checked_add(original.liability.checked_sub(original.hard).ok_or(overflow)?).ok_or(overflow)?;
     clock.network_stock_bytes = original.network_stock_bytes.checked_mul(u64::from(PERIOD)).ok_or(overflow)?;
     post.deferred_award = Some(DeferredAwardPolicy { from_daa, economic_depth: 30, court_marker_period: PERIOD });
     let cap = duty.service_capacity.as_mut().ok_or("missing Devnet Court service capacity")?;
-    let room = |axis| params.max_block_mass.checked_sub(SHORT_COURT_STAGE_POLICY.partition.0[axis])
-        .and_then(|mass| mass.checked_sub(1)).ok_or(overflow);
+    let room = |axis| {
+        params
+            .max_block_mass
+            .checked_sub(SHORT_COURT_STAGE_POLICY.partition.0[axis])
+            .and_then(|mass| mass.checked_sub(1))
+            .ok_or(overflow)
+    };
     cap.compute_mass = room(0)?;
     cap.transient_mass = room(1)?;
     Ok(())
@@ -205,13 +219,17 @@ impl GenesisManifest {
         use crate::palw_state_v2::{PalwConsensusObjectV2, palw_genesis_registrant_bond_v1};
         let Some((inventory, class)) = self.model.as_ref() else { return false };
         let mut rows = bundle.genesis_objects.iter().filter_map(|object| match object {
-            PalwConsensusObjectV2::ClassRegisteredTirV1 { class_id, artifact_root, admission, .. } =>
-                Some((class_id, artifact_root, admission)),
+            PalwConsensusObjectV2::ClassRegisteredTirV1 { class_id, artifact_root, admission, .. } => {
+                Some((class_id, artifact_root, admission))
+            }
             _ => None,
         });
         rows.next().is_some_and(|(id, root, admission)| {
-            root == inventory && *id == class.class_id(inventory) && admission.class == *class
-                && admission.registrant_bond == palw_genesis_registrant_bond_v1() && admission.signature.is_empty()
+            root == inventory
+                && *id == class.class_id(inventory)
+                && admission.class == *class
+                && admission.registrant_bond == palw_genesis_registrant_bond_v1()
+                && admission.signature.is_empty()
         }) && rows.next().is_none()
     }
 
@@ -260,7 +278,10 @@ impl GenesisManifest {
             PALW_T12_INT11_RHO250_FENCES_V1,
             PALW_T12_INT11_RHO1000_FENCES_V1,
             PALW_T12_INT13_FENCES_V1,
-        ].into_iter().enumerate() {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             palw_t12_arm_fence_list_at_v1(params, fences, before_full(14 - i as u64));
         }
         palw_t12_arm_after_int13_at_v1(params, PALW_T12_G14_17000_FENCES_V1, Some(self.g14_activation_daa()));
@@ -282,7 +303,8 @@ impl GenesisManifest {
     }
 
     pub(super) fn short_court(&self) -> bool {
-        [SHORT_COURT_MAGIC, MULTI_CLAIM_SHORT_COURT_MAGIC, GC2_ISOLATED_MAGIC, ROLLING_COURT_MAGIC, GC2_ROLLING_COURT_MAGIC].contains(&self.magic)
+        [SHORT_COURT_MAGIC, MULTI_CLAIM_SHORT_COURT_MAGIC, GC2_ISOLATED_MAGIC, ROLLING_COURT_MAGIC, GC2_ROLLING_COURT_MAGIC]
+            .contains(&self.magic)
     }
 
     pub(super) fn is_rolling_court_v7(&self) -> bool {
@@ -356,7 +378,13 @@ impl GenesisManifest {
         let mut candidates: [(_, u64); 3] =
             std::array::from_fn(|i| (actor_id(&MLDSA87VerificationKey::new(self.bonds[i + 1].operator)), 1));
         candidates.sort();
-        let max_originals = if [MULTI_CLAIM_SHORT_COURT_MAGIC, GC2_ISOLATED_MAGIC, ROLLING_COURT_MAGIC, GC2_ROLLING_COURT_MAGIC].contains(&self.magic) { 4 } else { 1 };
+        let max_originals = if [MULTI_CLAIM_SHORT_COURT_MAGIC, GC2_ISOLATED_MAGIC, ROLLING_COURT_MAGIC, GC2_ROLLING_COURT_MAGIC]
+            .contains(&self.magic)
+        {
+            4
+        } else {
+            1
+        };
         Tb1PanelPolicy { candidates, seats: 1, material_provider: self.bonds[0].operator, max_originals }
     }
 
@@ -375,8 +403,9 @@ impl GenesisManifest {
         let mut manifest: Self = borsh::from_slice(terms)?;
         match &manifest.magic {
             b"MSKPDV01" if opening.is_empty() => {}
-            b"MSKPDV02" | b"MSKPDV09" | b"MSKPDV03" | b"MSKPDV04" | b"MSKPDV05" if opening.len() == MODEL_OPENING_SIZE
-                && faster_hex::hex_string(&Sha256::digest(opening)) == MODEL_OPENING_SHA256 => {
+            b"MSKPDV02" | b"MSKPDV09" | b"MSKPDV03" | b"MSKPDV04" | b"MSKPDV05"
+                if opening.len() == MODEL_OPENING_SIZE && faster_hex::hex_string(&Sha256::digest(opening)) == MODEL_OPENING_SHA256 =>
+            {
                 manifest.model = Some(borsh::from_slice(opening)?);
             }
             b"MSKPDV06" | b"MSKPDV07" | b"MSKPDV08" => {

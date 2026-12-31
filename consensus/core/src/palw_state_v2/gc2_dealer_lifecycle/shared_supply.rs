@@ -85,15 +85,19 @@ impl DealerCalendar {
             }
             // A conditional PLAN6 owns paid stock and limited units, but has
             // no reserved future marker. Actual sources compete at dispatch.
-            if row.version()==selected_calendar::CLAIM_VERSION { continue; }
+            if row.version() == selected_calendar::CLAIM_VERSION {
+                continue;
+            }
             if let Some(remaining) = super::selected_slots::remaining_at_parent(route, id)? {
-                for group in remaining.chunk_by(|a,b| a.0 == b.0) {
-                    let stage = row.stages().get(usize::from(group[0].0))
+                for group in remaining.chunk_by(|a, b| a.0 == b.0) {
+                    let stage = row
+                        .stages()
+                        .get(usize::from(group[0].0))
                         .ok_or_else(|| invalid("selected dealer row names an unknown stage"))?;
                     if group.len() > usize::from(stage.units) {
                         return Err(invalid("selected dealer row exceeds its signed unit count"));
                     }
-                    let edges = group.iter().map(|(_,edge)| *edge).collect();
+                    let edges = group.iter().map(|(_, edge)| *edge).collect();
                     push(stage.earliest, stage.deadline, stage_load(stage), false, Some(edges))?;
                 }
                 continue;
@@ -237,8 +241,7 @@ impl PalwChainStateV2 {
         if add(add(current, peak[2])?, supply.ordinary[5])? > supply.total[5] {
             return Ok(true);
         }
-        let total =
-            PhaseLoad { resources: supply.total, io: supply.io_available, transport: supply.transport_available };
+        let total = PhaseLoad { resources: supply.total, io: supply.io_available, transport: supply.transport_available };
         let ordinary = PhaseLoad { resources: supply.ordinary, ..PhaseLoad::default() };
         for w in &dealers.held {
             if w.last < now {
@@ -289,20 +292,29 @@ fn stage_load(s: &ConditionalStage) -> PhaseLoad {
 /// Planning an existing signed policy uses its original phase codec. Actual
 /// candidate dispatch below uses the active grid and all immutable Court rows.
 fn calendar_for_policy(state: &PalwChainStateV2, policy: &FundingPolicy) -> io::Result<(u8, u64)> {
-    use crate::palw_gc2::shared_court_schedule::{policy_id, PERIOD};
+    use crate::palw_gc2::shared_court_schedule::{PERIOD, policy_id};
     if let Some(public) = state.gc2_public_activation()? {
         return Ok(public.calendar());
     }
-    if policy.id()? == policy_id() { return Ok((PERIOD, UNIT_WIDTH)); }
+    if policy.id()? == policy_id() {
+        return Ok((PERIOD, UNIT_WIDTH));
+    }
     calendar_for_state(state)
 }
 
-fn check_shared_policy(state: &PalwChainStateV2, policy: &FundingPolicy,
-    supply: crate::palw_state_v2::gc2_shared_calendar::SharedSupply) -> io::Result<()> {
-    use crate::palw_gc2::shared_court_schedule::{policy_id, SHARED_SUPPLY};
+fn check_shared_policy(
+    state: &PalwChainStateV2,
+    policy: &FundingPolicy,
+    supply: crate::palw_state_v2::gc2_shared_calendar::SharedSupply,
+) -> io::Result<()> {
+    use crate::palw_gc2::shared_court_schedule::{SHARED_SUPPLY, policy_id};
     let id = policy.id()?;
-    if !is_shared_id_for_state(state, id)? { return Err(invalid("invalid shared dealer funding policy")); }
-    if policy.shared == supply { return Ok(()); }
+    if !is_shared_id_for_state(state, id)? {
+        return Err(invalid("invalid shared dealer funding policy"));
+    }
+    if policy.shared == supply {
+        return Ok(());
+    }
     let historical = state.gc2_capacity()?.is_some() && id == policy_id() && policy.shared == SHARED_SUPPLY;
     let mut original = SHARED_SUPPLY;
     original.retained_bytes = supply.retained_bytes;
@@ -347,14 +359,19 @@ impl PalwChainStateV2 {
         let (held, assigned) = self.winner_work_material_totals(daa).map_err(invalid)?;
         // Keep the immutable ceiling separate from transient occupancy.
         // Releasing old stock later must not permanently shrink the book.
-        Ok((edge_supply(supply, params.max_block_mass, 0, 0, 0)?,
-            edge_supply(supply, params.max_block_mass, held, assigned, dealers.retained)?))
+        Ok((
+            edge_supply(supply, params.max_block_mass, 0, 0, 0)?,
+            edge_supply(supply, params.max_block_mass, held, assigned, dealers.retained)?,
+        ))
     }
 }
 
 fn edge_supply(
     supply: crate::palw_state_v2::gc2_shared_calendar::SharedSupply,
-    mass_limit: u64, held: u128, assigned: u128, dealer: u64,
+    mass_limit: u64,
+    held: u128,
+    assigned: u128,
+    dealer: u64,
 ) -> io::Result<[u64; 9]> {
     let mut room = [0; 9];
     if supply.positions == 0 || supply.total[0] != 1 || supply.total[2..=4].iter().any(|&v| v > mass_limit) {
@@ -365,8 +382,10 @@ fn edge_supply(
     }
     room[6] = supply.io_available;
     room[7] = supply.transport_available;
-    let stock = u128::from(supply.retained_bytes).checked_sub(held)
-        .and_then(|v| v.checked_sub(assigned)).and_then(|v| v.checked_sub(u128::from(dealer)))
+    let stock = u128::from(supply.retained_bytes)
+        .checked_sub(held)
+        .and_then(|v| v.checked_sub(assigned))
+        .and_then(|v| v.checked_sub(u128::from(dealer)))
         .ok_or_else(|| invalid("prior obligations exceed retained stock"))?;
     room[8] = u64::try_from(stock).map_err(io::Error::other)?;
     Ok(room)
@@ -375,8 +394,12 @@ fn edge_supply(
 #[test]
 fn handover_ceiling_deducts_ordinary_and_held_material_once() {
     let mut supply = crate::palw_state_v2::gc2_shared_calendar::SharedSupply {
-        positions: 8, total: [1, 11, 12, 13, 14, 15], ordinary: [0, 1, 2, 3, 4, 5],
-        retained_bytes: 20, io_available: 17, transport_available: 18,
+        positions: 8,
+        total: [1, 11, 12, 13, 14, 15],
+        ordinary: [0, 1, 2, 3, 4, 5],
+        retained_bytes: 20,
+        io_available: 17,
+        transport_available: 18,
     };
     let room = edge_supply(supply, 14, 3, 4, 5).unwrap();
     assert_eq!(room, [1, 10, 10, 10, 10, 10, 17, 18, 8]);
@@ -406,7 +429,9 @@ fn check_stock(state: &PalwChainStateV2, now: u64, old: u64, new: u64, tb1: u64,
         return Err(selected_calendar::no_capacity("this reservation alone exceeds the shared retention ceiling"));
     }
     if used > u128::from(ceiling) {
-        return Err(selected_calendar::no_capacity("shared retained stock is occupied by active reservations on this parent; review again after a selected state change"));
+        return Err(selected_calendar::no_capacity(
+            "shared retained stock is occupied by active reservations on this parent; review again after a selected state change",
+        ));
     }
     Ok(())
 }
@@ -435,7 +460,9 @@ pub(super) fn plan_with_court(
     let (period, width) = calendar_for_policy(state, policy)?;
     check_shared_policy(state, policy, supply)?;
     if state.gc2_public_activation()?.is_some_and(|a| a.adoption_v2.is_some()) {
-        return Err(selected_calendar::no_capacity("public PLAN6 uses conditional service on actual selected candidates; fixed DAA units are unavailable"));
+        return Err(selected_calendar::no_capacity(
+            "public PLAN6 uses conditional service on actual selected candidates; fixed DAA units are unavailable",
+        ));
     }
     let mut court = CourtPhaseCalendar::from_state(state)?;
     let additional = if let Some((first, last, turn, rate, stock)) = projected {
@@ -454,8 +481,7 @@ pub(super) fn plan_with_court(
         .checked_add(policy.retention_after_certificate_daa)
         .ok_or_else(|| invalid("shared Court horizon overflows"))?;
     let free = court.candidate_mask(accepted, horizon, period, width)?;
-    let (eligible, _) =
-        keep_future_court_phase(period, width, free, accepted, horizon, other.held.iter().map(|w| (w.first, w.last)))?;
+    let (eligible, _) = keep_future_court_phase(period, width, free, accepted, horizon, other.held.iter().map(|w| (w.first, w.last)))?;
     let specs = stages.map(|s| PhaseStage {
         earliest: s.earliest,
         deadline: s.deadline,
@@ -465,8 +491,7 @@ pub(super) fn plan_with_court(
     });
     let point = state.last_point().ok_or_else(|| invalid("missing actual shared dealer parent"))?;
     let specs = funded_vss_source_stages(accepted, point.blue_score, exchange_until_blue, width, &specs)?;
-    let total =
-        PhaseLoad { resources: supply.total, io: supply.io_available, transport: supply.transport_available };
+    let total = PhaseLoad { resources: supply.total, io: supply.io_available, transport: supply.transport_available };
     let ordinary = PhaseLoad { resources: supply.ordinary, ..PhaseLoad::default() };
     let (_, windows) =
         plan_units_in_protected_phases(accepted, width, supply.positions, &specs, period, eligible, |low, high, own| {
@@ -502,8 +527,7 @@ pub(super) fn agreed_windows(
     let mut other = DealerCalendar::load(state, exclude)?;
     let mut tb1 = SelectedRangeReader::new(state)?;
     check_stock(state, accepted, other.retained, retained, tb1.upper(accepted, u64::MAX)?[5], other.stock_cap)?;
-    let total =
-        PhaseLoad { resources: supply.total, io: supply.io_available, transport: supply.transport_available };
+    let total = PhaseLoad { resources: supply.total, io: supply.io_available, transport: supply.transport_available };
     let ordinary = PhaseLoad { resources: supply.ordinary, ..PhaseLoad::default() };
     let mut windows = prior.windows();
     for stage in stages {
@@ -530,9 +554,7 @@ pub(super) fn agreed_windows(
 pub(super) fn native_width(params: &Params, daa: u64) -> io::Result<()> {
     let supply = supply_for_params(params);
     let (_, width) = crate::palw_gc2::shared_court_schedule::calendar_for_params_at(params, daa);
-    if params.mergeset_size_limit_history().upper_bound() != width
-        || supply.total[2..=4].iter().any(|&x| x > params.max_block_mass)
-    {
+    if params.mergeset_size_limit_history().upper_bound() != width || supply.total[2..=4].iter().any(|&x| x > params.max_block_mass) {
         return Err(invalid("shared funding ceiling differs from native marker or Mass bounds"));
     }
     Ok(())
@@ -562,18 +584,19 @@ struct SuccessorProtection {
 }
 
 impl SuccessorProtection {
-    fn read(state: &PalwChainStateV2, epoch: &crate::palw_tb1::vss_public::successor_ready::CommonVssEpoch)
-        -> io::Result<Self>
-    {
+    fn read(state: &PalwChainStateV2, epoch: &crate::palw_tb1::vss_public::successor_ready::CommonVssEpoch) -> io::Result<Self> {
         use crate::palw_tb1::{rebootstrap::RecoveryPurpose, split_windows::Service};
         let round = epoch.round_ref(RecoveryPurpose::Role);
         let role = &epoch.plan.rounds[2];
-        let booking = state.tb1_stage_reservation(epoch.assignment)?
-            .ok_or_else(|| invalid("current ROLE has no selected reservation"))?;
+        let booking =
+            state.tb1_stage_reservation(epoch.assignment)?.ok_or_else(|| invalid("current ROLE has no selected reservation"))?;
         let split = booking.split_windows()?;
         let first_selection = match split {
-            Some(s) => s.window(RecoveryPurpose::Role, Service::Certificate)
-                .ok_or_else(|| invalid("signed ROLE publication window is missing"))?.start,
+            Some(s) => {
+                s.window(RecoveryPurpose::Role, Service::Certificate)
+                    .ok_or_else(|| invalid("signed ROLE publication window is missing"))?
+                    .start
+            }
             None => role.release_from_daa,
         };
         let freeze = state.tb1_common_role_freeze(round)?;
@@ -604,19 +627,20 @@ impl SuccessorProtection {
             if current.assignment != epoch.assignment || current.round() != round {
                 return Err(invalid("retained ROLE opening belongs to another generation"));
             }
-            let previous = state.tb1_common_role_freeze(current.source_round)?
+            let previous = state
+                .tb1_common_role_freeze(current.source_round)?
                 .ok_or_else(|| invalid("rolling successor lost its predecessor freeze"))?;
-            let (opening, derived) = current.opening.successor(&previous.terms)
-                .ok_or_else(|| invalid("invalid precommitted rolling successor"))?;
-            if derived.policy_root() != role.freeze_policy
-                || terms.as_ref().is_some_and(|t| t.policy_root() != derived.policy_root()) {
+            let (opening, derived) =
+                current.opening.successor(&previous.terms).ok_or_else(|| invalid("invalid precommitted rolling successor"))?;
+            if derived.policy_root() != role.freeze_policy || terms.as_ref().is_some_and(|t| t.policy_root() != derived.policy_root())
+            {
                 return Err(invalid("rolling successor differs from the signed ROLE policy"));
             }
             terms = Some(derived);
             next = Some(opening);
         }
-        let old_end = epoch.plan.rounds.iter().map(|r| r.deadline_exclusive_daa).max()
-            .ok_or_else(|| invalid("missing predecessor windows"))?;
+        let old_end =
+            epoch.plan.rounds.iter().map(|r| r.deadline_exclusive_daa).max().ok_or_else(|| invalid("missing predecessor windows"))?;
         let from = terms.as_ref().map_or(old_end, |t| old_end.max(t.service_from_daa));
         let until = terms.as_ref().map_or(u64::MAX, |t| t.service_until_exclusive);
         let mut end = until;
@@ -625,20 +649,22 @@ impl SuccessorProtection {
         if let Some(opening) = next {
             for r in &opening.rounds {
                 end = end.min(r.release_from_daa);
-                last_blue = last_blue.min(r.vss_and_freeze_blue[0].checked_sub(2)
-                    .ok_or_else(|| invalid("successor VSS cut leaves no handover margin"))?);
+                last_blue = last_blue.min(
+                    r.vss_and_freeze_blue[0].checked_sub(2).ok_or_else(|| invalid("successor VSS cut leaves no handover margin"))?,
+                );
             }
         }
         Ok(Self {
             opening_known,
-            keys: pending_keys.then_some(first_selection..until), handover: from..end, last_handover_blue: last_blue,
+            keys: pending_keys.then_some(first_selection..until),
+            handover: from..end,
+            last_handover_blue: last_blue,
         })
     }
 
     fn occupies(&self, at: crate::palw_tb1::stage_capacity::SelectedPositionBounds) -> bool {
         let overlap = |r: &std::ops::Range<u64>| r.start < r.end && r.start <= at.daa_max && at.daa_min < r.end;
-        self.keys.as_ref().is_some_and(overlap)
-            || (at.blue_min <= self.last_handover_blue && overlap(&self.handover))
+        self.keys.as_ref().is_some_and(overlap) || (at.blue_min <= self.last_handover_blue && overlap(&self.handover))
     }
 }
 
@@ -650,10 +676,12 @@ fn check_original_capacity(state: &PalwChainStateV2, grant: &DealerGrant, scan_l
     let manifest = state.gc2_protocol_manifest()?.ok_or_else(|| invalid("missing selected GC2 manifest"))?;
     let route = state.kernel_route().ok_or_else(|| invalid("missing selected Original/G14 registry"))?;
     let prefix = crate::palw_state_v2::gc2_original_receipt::PREFIX;
-    for (i, ((_, key), _)) in route.aux.range((TABLE, prefix.to_vec())..)
-        .take_while(|((table, k), _)| *table == TABLE && k.starts_with(prefix)).enumerate()
+    for (i, ((_, key), _)) in
+        route.aux.range((TABLE, prefix.to_vec())..).take_while(|((table, k), _)| *table == TABLE && k.starts_with(prefix)).enumerate()
     {
-        if i >= scan_limit as usize { return Err(invalid("bounded selected Original/G14 search exhausted")); }
+        if i >= scan_limit as usize {
+            return Err(invalid("bounded selected Original/G14 search exhausted"));
+        }
         let claim = Hash64::from_bytes(key[prefix.len()..].try_into().map_err(|_| invalid("invalid selected Original key"))?);
         let source = state.gc2_original_source(claim)?.ok_or_else(|| invalid("selected G14 lost its original source"))?;
         if source.work.registration_slot_key != grant.round.slot || source.deadline < grant.round.deadline_exclusive_daa {
@@ -661,25 +689,32 @@ fn check_original_capacity(state: &PalwChainStateV2, grant: &DealerGrant, scan_l
         }
         source.check_manifest(&manifest)?;
         let receipt = state.gc2_selected_original_receipt(claim)?.ok_or_else(|| invalid("selected Original lost its G14 receipt"))?;
-        if receipt.original_block != source.original_block || source.subject.original_id != claim
+        if receipt.original_block != source.original_block
+            || source.subject.original_id != claim
             || receipt.subject != source.subject.subject_id().map_err(|_| invalid("invalid Original subject"))?
-            || receipt.g14_block == source.original_block {
+            || receipt.g14_block == source.original_block
+        {
             return Err(invalid("selected Original/G14 prerequisite changes its native claim or source"));
         }
         // The actual Close chooses and verifies its Claim under the native rule.
         return Ok(());
     }
-    Err(selected_calendar::no_capacity("Original/G14 require separate branch-qualified source reservations or an existing matching selected receipt"))
+    Err(selected_calendar::no_capacity(
+        "Original/G14 require separate branch-qualified source reservations or an existing matching selected receipt",
+    ))
 }
 
 pub(in crate::palw_state_v2) fn selected_edge_limits(params: &Params, daa: u64) -> io::Result<(u32, Option<u64>)> {
-    let profile = params.isolated_gc2_profile_at(daa)
+    let profile = params
+        .isolated_gc2_profile_at(daa)
         .filter(|_| crate::palw_gc2::shared_court_schedule::selected(params, daa))
         .ok_or_else(|| invalid("selected marker scheduling requires the active isolated profile"))?;
     native_width(params, daa)?;
     let reads = profile.manifest().history.max_parent_reads;
     let edges = reads.min(profile.manifest().history.max_parent_edges).min(selected_calendar::MAX_SELECTED_EDGES as u32);
-    if edges == 0 { return Err(invalid("selected marker ancestry budget is empty")); }
+    if edges == 0 {
+        return Err(invalid("selected marker ancestry budget is empty"));
+    }
     // Only one permitted raw parent implies the SecurityParent and the
     // GHOSTDAG selected parent necessarily coincide and the mergeset is empty
     // except for the parent. A quiet network does not imply this property.
@@ -689,61 +724,152 @@ pub(in crate::palw_state_v2) fn selected_edge_limits(params: &Params, daa: u64) 
 impl PalwChainStateV2 {
     #[allow(clippy::too_many_arguments)]
     pub fn quote_selected_dealer_calendar(
-        &self, params: &Params, origin: PalwBlockContextV2, parent_edge: u64,
-        accepted_daa: u64, grant: &DealerGrant, policy: &FundingPolicy,
-        windows: &[StageWindow; 7], exclude: Option<Hash64>, version: u16,
+        &self,
+        params: &Params,
+        origin: PalwBlockContextV2,
+        parent_edge: u64,
+        accepted_daa: u64,
+        grant: &DealerGrant,
+        policy: &FundingPolicy,
+        windows: &[StageWindow; 7],
+        exclude: Option<Hash64>,
+        version: u16,
     ) -> io::Result<SelectedAllocation> {
         let (max_edges, edge_step) = selected_edge_limits(params, accepted_daa)?;
         let profile = params.isolated_gc2_profile_at(accepted_daa).ok_or_else(|| invalid("missing isolated dealer contract"))?;
-        if grant.round.network != profile.manifest().network || grant.round.genesis != profile.manifest().genesis
-            || grant.round.profile != profile.dealer_id() || !profile.active_at(origin.daa_score)
+        if grant.round.network != profile.manifest().network
+            || grant.round.genesis != profile.manifest().genesis
+            || grant.round.profile != profile.dealer_id()
+            || !profile.active_at(origin.daa_score)
         {
             return Err(invalid("selected calendar grant does not match its isolated profile"));
         }
         let (stages, old_retained) = Self::prospective_dealer_stages_for_version(params, policy, windows, accepted_daa, version)?;
         let retained = conditional::selected_retention(policy, old_retained, version)?;
-        plan_selected_stages(self, origin, parent_edge, accepted_daa, grant, policy,
-            &stages, retained, max_edges, edge_step, params.max_block_mass, exclude, version)
+        plan_selected_stages(
+            self,
+            origin,
+            parent_edge,
+            accepted_daa,
+            grant,
+            policy,
+            &stages,
+            retained,
+            max_edges,
+            edge_step,
+            params.max_block_mass,
+            exclude,
+            version,
+        )
     }
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(in crate::palw_state_v2) fn plan_selected_stages(
-    state: &PalwChainStateV2, origin: PalwBlockContextV2, parent_edge: u64, accepted_daa: u64,
-    grant: &DealerGrant, policy: &FundingPolicy, stages: &[ConditionalStage; 7], retained: u64,
-    max_edges: u32, edge_step: Option<u64>, native_mass_limit: u64, exclude: Option<Hash64>, version: u16,
+    state: &PalwChainStateV2,
+    origin: PalwBlockContextV2,
+    parent_edge: u64,
+    accepted_daa: u64,
+    grant: &DealerGrant,
+    policy: &FundingPolicy,
+    stages: &[ConditionalStage; 7],
+    retained: u64,
+    max_edges: u32,
+    edge_step: Option<u64>,
+    native_mass_limit: u64,
+    exclude: Option<Hash64>,
+    version: u16,
 ) -> io::Result<SelectedAllocation> {
-    selected_stages(state, origin, parent_edge, accepted_daa, grant, policy, stages, retained, max_edges,
-        edge_step, native_mass_limit, exclude, version)
+    selected_stages(
+        state,
+        origin,
+        parent_edge,
+        accepted_daa,
+        grant,
+        policy,
+        stages,
+        retained,
+        max_edges,
+        edge_step,
+        native_mass_limit,
+        exclude,
+        version,
+    )
 }
 
 /// Funding arrives after PLAN admission. Reopen the original edge identifiers,
 /// charging current selected obligations without shifting even a single unit.
 #[allow(clippy::too_many_arguments)]
 pub(in crate::palw_state_v2) fn check_remaining_selected(
-    state: &PalwChainStateV2, origin: PalwBlockContextV2, parent_edge: u64, accepted_daa: u64,
-    grant: &DealerGrant, policy: &FundingPolicy, stages: &[ConditionalStage; 7], retained: u64,
-    max_edges: u32, edge_step: Option<u64>, native_mass_limit: u64, exclude: Hash64, booked: &SelectedAllocation,
+    state: &PalwChainStateV2,
+    origin: PalwBlockContextV2,
+    parent_edge: u64,
+    accepted_daa: u64,
+    grant: &DealerGrant,
+    policy: &FundingPolicy,
+    stages: &[ConditionalStage; 7],
+    retained: u64,
+    max_edges: u32,
+    edge_step: Option<u64>,
+    native_mass_limit: u64,
+    exclude: Hash64,
+    booked: &SelectedAllocation,
 ) -> io::Result<()> {
-    let route=state.kernel_route().ok_or_else(||invalid("missing conditional funding owner"))?;
-    if conditional::read(route,exclude)?.is_none_or(|row|row.version()!=selected_calendar::CLAIM_VERSION) {
+    let route = state.kernel_route().ok_or_else(|| invalid("missing conditional funding owner"))?;
+    if conditional::read(route, exclude)?.is_none_or(|row| row.version() != selected_calendar::CLAIM_VERSION) {
         return Err(invalid("GC2 funding has no original conditional reservation"));
     }
-    check_selected_layout(state, origin, parent_edge, accepted_daa, grant, policy, stages,
-        retained, max_edges, edge_step, native_mass_limit, Some(exclude), booked)
+    check_selected_layout(
+        state,
+        origin,
+        parent_edge,
+        accepted_daa,
+        grant,
+        policy,
+        stages,
+        retained,
+        max_edges,
+        edge_step,
+        native_mass_limit,
+        Some(exclude),
+        booked,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(in crate::palw_state_v2) fn check_selected_layout(
-    state: &PalwChainStateV2, origin: PalwBlockContextV2, parent_edge: u64, accepted_daa: u64,
-    grant: &DealerGrant, policy: &FundingPolicy, stages: &[ConditionalStage; 7], retained: u64,
-    max_edges: u32, edge_step: Option<u64>, native_mass_limit: u64, exclude: Option<Hash64>, booked: &SelectedAllocation,
+    state: &PalwChainStateV2,
+    origin: PalwBlockContextV2,
+    parent_edge: u64,
+    accepted_daa: u64,
+    grant: &DealerGrant,
+    policy: &FundingPolicy,
+    stages: &[ConditionalStage; 7],
+    retained: u64,
+    max_edges: u32,
+    edge_step: Option<u64>,
+    native_mass_limit: u64,
+    exclude: Option<Hash64>,
+    booked: &SelectedAllocation,
 ) -> io::Result<()> {
     if booked.origin != origin.block || booked.version != selected_calendar::CLAIM_VERSION {
         return Err(invalid("GC2 acceptance changed the selected origin or contract version"));
     }
-    let current = selected_stages(state, origin, parent_edge, accepted_daa, grant, policy, stages, retained,
-        max_edges, edge_step, native_mass_limit, exclude, booked.version)?;
+    let current = selected_stages(
+        state,
+        origin,
+        parent_edge,
+        accepted_daa,
+        grant,
+        policy,
+        stages,
+        retained,
+        max_edges,
+        edge_step,
+        native_mass_limit,
+        exclude,
+        booked.version,
+    )?;
     if &current != booked || current.commitment()? != booked.commitment()? {
         return Err(invalid("GC2 funding changes the original selected service or its authority"));
     }
@@ -752,9 +878,19 @@ pub(in crate::palw_state_v2) fn check_selected_layout(
 
 #[allow(clippy::too_many_arguments)]
 fn selected_stages(
-    state: &PalwChainStateV2, origin: PalwBlockContextV2, parent_edge: u64, accepted_daa: u64,
-    grant: &DealerGrant, policy: &FundingPolicy, stages: &[ConditionalStage; 7], retained: u64,
-    max_edges: u32, edge_step: Option<u64>, native_mass_limit: u64, exclude: Option<Hash64>, version: u16,
+    state: &PalwChainStateV2,
+    origin: PalwBlockContextV2,
+    parent_edge: u64,
+    accepted_daa: u64,
+    grant: &DealerGrant,
+    policy: &FundingPolicy,
+    stages: &[ConditionalStage; 7],
+    retained: u64,
+    max_edges: u32,
+    edge_step: Option<u64>,
+    native_mass_limit: u64,
+    exclude: Option<Hash64>,
+    version: u16,
 ) -> io::Result<SelectedAllocation> {
     use sha3::{Digest, Sha3_512};
     let point = state.last_point().ok_or_else(|| invalid("selected calendar parent is missing"))?;
@@ -766,8 +902,10 @@ fn selected_stages(
         selected_calendar::CLAIM_VERSION => true,
         _ => return Err(invalid("unknown selected GC2 calendar version")),
     };
-    if origin.block == Hash64::default() || (parent_edge == 0) != (origin.block == point.block)
-        || parent_edge > u64::from(max_edges) || u64::from(max_edges) > selected_calendar::MAX_SELECTED_EDGES
+    if origin.block == Hash64::default()
+        || (parent_edge == 0) != (origin.block == point.block)
+        || parent_edge > u64::from(max_edges)
+        || u64::from(max_edges) > selected_calendar::MAX_SELECTED_EDGES
         || !matches!(edge_step, None | Some(1))
     {
         return Err(invalid("selected dealer calendar scope, origin or native edge bound differs"));
@@ -784,8 +922,10 @@ fn selected_stages(
     {
         return Err(invalid("selected parent coordinates do not fit the authenticated origin"));
     }
-    if grant.round.slot == Hash64::default() || grant.exchange_from_blue <= point.blue_score
-        || grant.exchange_from_blue >= grant.exchange_until_blue || grant.exchange_until_blue >= grant.round.close_blue_score
+    if grant.round.slot == Hash64::default()
+        || grant.exchange_from_blue <= point.blue_score
+        || grant.exchange_from_blue >= grant.exchange_until_blue
+        || grant.exchange_until_blue >= grant.round.close_blue_score
         || grant.round.release_from_daa >= grant.round.deadline_exclusive_daa
         || stages.iter().enumerate().any(|(i, s)| {
             let bad_start = if prospective_claim {
@@ -793,7 +933,8 @@ fn selected_stages(
             } else {
                 s.earliest <= accepted_daa || i >= 5 && s.earliest < grant.round.release_from_daa
             };
-            bad_start || if i < 5 { s.deadline >= grant.round.release_from_daa } else { s.deadline >= grant.round.deadline_exclusive_daa }
+            bad_start
+                || if i < 5 { s.deadline >= grant.round.release_from_daa } else { s.deadline >= grant.round.deadline_exclusive_daa }
         })
     {
         return Err(invalid("selected dealer stages exceed the original exchange or publication contract"));
@@ -801,10 +942,13 @@ fn selected_stages(
     let Some(RoleSource::Common(epoch)) = RoleSource::selected(state)? else {
         return Err(invalid("selected dealer calendar lacks the current common ROLE generation"));
     };
-    let duty = state.tb1_common_service_duty(epoch.assignment).map_err(io::Error::other)?
+    let duty = state
+        .tb1_common_service_duty(epoch.assignment)
+        .map_err(io::Error::other)?
         .ok_or_else(|| invalid("missing selected common service duty"))?;
     let authority = epoch.authority_id.ok_or_else(|| invalid("missing authenticated ROLE successor authority"))?;
-    if grant.holder_keys != epoch.keys || grant.authority_anchor != epoch.activated_at
+    if grant.holder_keys != epoch.keys
+        || grant.authority_anchor != epoch.activated_at
         || grant.round.deadline_exclusive_daa > duty.service_until_exclusive
         || !state.tb1_open_stage_assignments()?.contains(&epoch.assignment)
     {
@@ -828,7 +972,8 @@ fn selected_stages(
             }
             _ => {}
         }
-        let reservation = state.tb1_stage_reservation(epoch.assignment)?.ok_or_else(|| invalid("conditional TB1 capacity is missing"))?;
+        let reservation =
+            state.tb1_stage_reservation(epoch.assignment)?.ok_or_else(|| invalid("conditional TB1 capacity is missing"))?;
         let panel_close = epoch.plan.rounds[1].vss_and_freeze_blue[5];
         // G14 can only follow the native PANEL short-freeze, release and
         // certificate. These are lower bounds, never allocated positions.
@@ -840,8 +985,7 @@ fn selected_stages(
         let other = DealerCalendar::load(state, exclude)?;
         let tb1_stock = SelectedRangeReader::new(state)?.upper(accepted_daa, u64::MAX)?[5];
         check_stock(state, accepted_daa, other.retained, retained, tb1_stock, other.stock_cap)?;
-        let total =
-            PhaseLoad { resources: supply.total, io: supply.io_available, transport: supply.transport_available };
+        let total = PhaseLoad { resources: supply.total, io: supply.io_available, transport: supply.transport_available };
         let ordinary = PhaseLoad { resources: supply.ordinary, ..PhaseLoad::default() };
         for stage in stages {
             if !fits(total, ordinary, PhaseLoad::default(), stage_load(stage))? {
@@ -894,32 +1038,47 @@ fn selected_stages(
         return Ok(allocation);
     }
     let successor = SuccessorProtection::read(state, &epoch)?;
-    let horizon = stages[6].deadline.checked_add(policy.retention_after_certificate_daa)
+    let horizon = stages[6]
+        .deadline
+        .checked_add(policy.retention_after_certificate_daa)
         .ok_or_else(|| invalid("selected dealer retention horizon overflows"))?;
     let mut court = CourtPhaseCalendar::from_state(state)?;
     let mut other = DealerCalendar::load(state, exclude)?;
     let mut tb1 = SelectedRangeReader::new(state)?;
     let total = PhaseLoad { resources: supply.total, io: supply.io_available, transport: supply.transport_available };
     let ordinary = PhaseLoad { resources: supply.ordinary, ..PhaseLoad::default() };
-    let (role_booking, role_positions) = role_projection::reserve(state, &epoch, &successor, point, parent_edge, single, max_edges, stages[6].deadline,
+    let (role_booking, role_positions) = role_projection::reserve(
+        state,
+        &epoch,
+        &successor,
+        point,
+        parent_edge,
+        single,
+        max_edges,
+        stages[6].deadline,
         |carrier, edge, at| {
             other.charge()?;
             let delta = edge.checked_sub(parent_edge).ok_or_else(|| invalid("ROLE edge before selected parent"))?;
             if other.held.iter().any(|w| match &w.edges {
                 Some(edges) => edges.binary_search(&delta).is_ok(),
                 None => w.first <= at.daa_max && at.daa_min <= w.last,
-            }) || !tb1.role_marker_free(epoch.assignment, carrier.priced_phase(), at)? {
+            }) || !tb1.role_marker_free(epoch.assignment, carrier.priced_phase(), at)?
+            {
                 return Ok(false);
             }
             let prior = court.load_in_range(at.daa_min, at.daa_max)?;
-            if prior.blocked_through.is_some() { return Ok(false); }
+            if prior.blocked_through.is_some() {
+                return Ok(false);
+            }
             let t = tb1.upper_at(at)?;
             // An existing ROLE slice prices this carrier. Preserve the rest of
             // the original row, the ordinary lane and all Court verification.
             // No R13 per-marker vector is signed for a successor key or the
             // final activation packet. Transport bytes alone do not prove fit.
             if carrier.priced_phase().is_none() {
-                return Err(selected_calendar::no_capacity(format!("ROLE {carrier:?}: original contract has no independent per-marker resource vector")));
+                return Err(selected_calendar::no_capacity(format!(
+                    "ROLE {carrier:?}: original contract has no independent per-marker resource vector"
+                )));
             }
             // R13 checks a funded template's non-contextual Mass. It does
             // not enforce that template's contextual UTXO storage cap on the
@@ -927,61 +1086,85 @@ fn selected_stages(
             let bytes = t[1].div_ceil(crate::constants::TRANSIENT_BYTE_TO_MASS_FACTOR);
             let priced = PhaseLoad { resources: [1, bytes, t[0], t[1], native_mass_limit, t[2]], io: t[3], transport: t[4] };
             if native_mass_limit > total.resources[4].saturating_sub(ordinary.resources[4]) {
-                return Err(selected_calendar::no_capacity(
-                    format!("ROLE {carrier:?}: original carrier has no contextual storage Mass bound inside the ordinary reserve")));
+                return Err(selected_calendar::no_capacity(format!(
+                    "ROLE {carrier:?}: original carrier has no contextual storage Mass bound inside the ordinary reserve"
+                )));
             }
             fits(total, ordinary, prior.load, priced)
-        })?;
+        },
+    )?;
     selected_calendar::check_opening(point, stages[0].earliest, 0)?;
     let stock = tb1.upper(accepted_daa, u64::MAX)?[5];
     check_stock(state, accepted_daa, other.retained, retained, stock, other.stock_cap)?;
     let free = court.candidate_mask(accepted_daa, horizon, period, width)?;
-    let (eligible, _) = keep_future_court_phase(period, width, free, accepted_daa, horizon,
-        other.held.iter().map(|w| (w.first, w.last)))?;
+    let (eligible, _) =
+        keep_future_court_phase(period, width, free, accepted_daa, horizon, other.held.iter().map(|w| (w.first, w.last)))?;
     let mut available = |edge, range: crate::palw_tb1::stage_capacity::SelectedPositionBounds, load| {
-            if role_positions.binary_search_by_key(&edge, |p| p.edge).is_ok() || successor.occupies(range) {
+        if role_positions.binary_search_by_key(&edge, |p| p.edge).is_ok() || successor.occupies(range) {
+            return Ok(false);
+        }
+        let low = range.daa_min;
+        let high = range.daa_max;
+        for phase in 0..period {
+            if eligible & (1u16 << phase) == 0 && turn_conflict((period, phase, width), low, high, accepted_daa, horizon)?.is_some() {
                 return Ok(false);
             }
-            let low = range.daa_min;
-            let high = range.daa_max;
-            for phase in 0..period {
-                if eligible & (1u16 << phase) == 0
-                    && turn_conflict((period, phase, width), low, high, accepted_daa, horizon)?.is_some()
-                {
-                    return Ok(false);
-                }
-            }
-            other.charge()?;
-            if other.held.iter().any(|w| match &w.edges {
-                Some(reserved) => edge.checked_sub(parent_edge).is_some_and(|n| reserved.binary_search(&n).is_ok()),
-                None => w.first <= high && low <= w.last,
-            }) {
-                return Ok(false);
-            }
-            let prior = court.load_in_range(low, high)?;
-            if prior.blocked_through.is_some() { return Ok(false); }
-            let t = tb1.upper_at(range)?;
-            let combined = prior.load.checked_add(PhaseLoad {
-                resources: [u64::from(t[0] != 0 || t[1] != 0), 0, t[0], t[1], 0, t[2]],
-                io: t[3], transport: t[4],
-            })?;
-            fits(total, ordinary, combined, load)
-        };
-    let units=selected_calendar::place(point,parent_edge,single,max_edges,stages,grant.exchange_until_blue,grant.round.close_blue_score,
-        |edge,range,stage|available(edge,range,stage_load(stage)))?;
-    check_original_capacity(state,grant,max_edges)?;
+        }
+        other.charge()?;
+        if other.held.iter().any(|w| match &w.edges {
+            Some(reserved) => edge.checked_sub(parent_edge).is_some_and(|n| reserved.binary_search(&n).is_ok()),
+            None => w.first <= high && low <= w.last,
+        }) {
+            return Ok(false);
+        }
+        let prior = court.load_in_range(low, high)?;
+        if prior.blocked_through.is_some() {
+            return Ok(false);
+        }
+        let t = tb1.upper_at(range)?;
+        let combined = prior.load.checked_add(PhaseLoad {
+            resources: [u64::from(t[0] != 0 || t[1] != 0), 0, t[0], t[1], 0, t[2]],
+            io: t[3],
+            transport: t[4],
+        })?;
+        fits(total, ordinary, combined, load)
+    };
+    let units = selected_calendar::place(
+        point,
+        parent_edge,
+        single,
+        max_edges,
+        stages,
+        grant.exchange_until_blue,
+        grant.round.close_blue_score,
+        |edge, range, stage| available(edge, range, stage_load(stage)),
+    )?;
+    check_original_capacity(state, grant, max_edges)?;
     // Data derived from the signed allocation (grant authorization, payment
     // budget and reservation ID) is deliberately absent from this preimage.
     let round = &grant.round;
-    let terms = Hash64::from_bytes(Sha3_512::new()
-        .chain_update(b"MISAKA/PALW/GC2/selected-marker-terms/v4")
-        .chain_update(borsh::to_vec(&(
-            (origin.block, origin.blue_score, origin.daa_score), policy_id, stages, native_mass_limit,
-            (round.network, round.genesis, round.profile, round.slot, round.roster_root),
-            (grant.authority_anchor, epoch.epoch_number, epoch.assignment, authority, role_booking, &role_positions),
-            (grant.exchange_from_blue, grant.exchange_until_blue, round.close_blue_score, round.release_from_daa, round.deadline_exclusive_daa),
-        ))?).finalize().into());
-    let allocation = SelectedAllocation { version, origin: origin.block, terms, units, conditional:None };
+    let terms = Hash64::from_bytes(
+        Sha3_512::new()
+            .chain_update(b"MISAKA/PALW/GC2/selected-marker-terms/v4")
+            .chain_update(borsh::to_vec(&(
+                (origin.block, origin.blue_score, origin.daa_score),
+                policy_id,
+                stages,
+                native_mass_limit,
+                (round.network, round.genesis, round.profile, round.slot, round.roster_root),
+                (grant.authority_anchor, epoch.epoch_number, epoch.assignment, authority, role_booking, &role_positions),
+                (
+                    grant.exchange_from_blue,
+                    grant.exchange_until_blue,
+                    round.close_blue_score,
+                    round.release_from_daa,
+                    round.deadline_exclusive_daa,
+                ),
+            ))?)
+            .finalize()
+            .into(),
+    );
+    let allocation = SelectedAllocation { version, origin: origin.block, terms, units, conditional: None };
     allocation.commitment()?;
     Ok(allocation)
 }
@@ -1030,7 +1213,8 @@ fn actual_room(state: &PalwChainStateV2, blue: u64, daa: u64) -> io::Result<Opti
     if eligible & (1u16 << phase) == 0 {
         return Ok(None);
     }
-    let bounds = crate::palw_tb1::stage_capacity::SelectedPositionBounds { blue_min: blue, blue_max: blue, daa_min: daa, daa_max: daa };
+    let bounds =
+        crate::palw_tb1::stage_capacity::SelectedPositionBounds { blue_min: blue, blue_max: blue, daa_min: daa, daa_max: daa };
     let t = SelectedRangeReader::new(state)?.upper_at(bounds)?;
     if t[0] != 0 || t[1] != 0 {
         return Ok(None);
@@ -1063,7 +1247,14 @@ impl PalwChainStateV2 {
 
     /// Include the measured ordinary I/O and transport for this exact body.
     /// Outer native validation checks the corresponding ordinary Mass lanes.
-    pub fn gc2_stage_with_background_at(&self, id: Hash64, blue: u64, daa: u64, service: u8, background: [u64; 2]) -> io::Result<bool> {
+    pub fn gc2_stage_with_background_at(
+        &self,
+        id: Hash64,
+        blue: u64,
+        daa: u64,
+        service: u8,
+        background: [u64; 2],
+    ) -> io::Result<bool> {
         let Some(route) = self.kernel_route() else { return Ok(false) };
         let Some(book) = conditional::read(route, id)? else { return Ok(false) };
         if book.version() != selected_calendar::CLAIM_VERSION {
@@ -1100,7 +1291,8 @@ impl PalwChainStateV2 {
         }
         let pending = plan2::read_pending(r, id)?.ok_or_else(|| invalid("conditional claim grant disappeared"))?;
         let grant = &pending.grant;
-        if blue >= grant.round.close_blue_score || daa >= grant.round.deadline_exclusive_daa
+        if blue >= grant.round.close_blue_score
+            || daa >= grant.round.deadline_exclusive_daa
             || !super::selected_slots::conditional_claim_within_phase(r, id, daa)?
         {
             return Ok(None);
@@ -1109,9 +1301,16 @@ impl PalwChainStateV2 {
     }
 
     pub(crate) fn tb1_conditional_packet_room(
-        &self, blue: u64, daa: u64, demand: [u64; 6], io: u64, transport: u64, background: [u64; 2],
+        &self,
+        blue: u64,
+        daa: u64,
+        demand: [u64; 6],
+        io: u64,
+        transport: u64,
+        background: [u64; 2],
     ) -> io::Result<bool> {
-        Ok(actual_room(self, blue, daa)?.is_some_and(|room| fits_actual(room, PhaseLoad { resources: demand, io, transport }, background)))
+        Ok(actual_room(self, blue, daa)?
+            .is_some_and(|room| fits_actual(room, PhaseLoad { resources: demand, io, transport }, background)))
     }
 }
 
@@ -1138,9 +1337,7 @@ mod conditional_capacity_tests {
         assert_eq!(room.0[3], 400_000);
         assert!(actual_room(&state, 102, 35).unwrap().is_none());
         assert_eq!(actual_room(&state, 103, 40).unwrap().unwrap(), room);
-        let fits = |blue, daa, background| {
-            state.tb1_conditional_packet_room(blue, daa, room.0, room.1, room.2, background).unwrap()
-        };
+        let fits = |blue, daa, background| state.tb1_conditional_packet_room(blue, daa, room.0, room.1, room.2, background).unwrap();
         assert!(fits(101, 0, [0, 0]));
         assert!(!fits(102, 35, [0, 0]));
         assert!(fits(103, 40, [0, 0]));

@@ -287,10 +287,13 @@ pub fn convert_model(req: &ConvertRequest, log: &dyn Fn(String)) -> Result<Conve
     }
     let tokenizer_file = match &req.tokenizer {
         Some(path) => Some(path.clone()),
-        None => crate::artifact::tokenizer_path_in_checked(&req.model).map_err(|e| LowerError::Io(format!("{}: {e}", req.model.display())))?,
+        None => crate::artifact::tokenizer_path_in_checked(&req.model)
+            .map_err(|e| LowerError::Io(format!("{}: {e}", req.model.display())))?,
     };
     let tokenizer_id = match &tokenizer_file {
-        Some(path) => crate::artifact::tokenizer_file_id(path, None).map_err(|e| LowerError::Io(format!("tokenizer {}: {e}", path.display())))?,
+        Some(path) => {
+            crate::artifact::tokenizer_file_id(path, None).map_err(|e| LowerError::Io(format!("tokenizer {}: {e}", path.display())))?
+        }
         None => [0; 64],
     };
     let t0 = std::time::Instant::now();
@@ -449,8 +452,8 @@ pub fn convert_model(req: &ConvertRequest, log: &dyn Fn(String)) -> Result<Conve
             }
             log(format!("calibrating on {} sequences, {} positions", seqs.len(), seqs.iter().map(Vec::len).sum::<usize>()));
             crate::ram_account::stage("calibration");
-            let calibration_loader = Streamed::new(&prep.hl, &prep.binding, ck)
-                .with_lazy(req.calib_lazy_mib << 18, req.calib_lazy_cache_mib << 20);
+            let calibration_loader =
+                Streamed::new(&prep.hl, &prep.binding, ck).with_lazy(req.calib_lazy_mib << 18, req.calib_lazy_cache_mib << 20);
             let s = crate::fidelity::calibrate(&prep.hl, &calibration_loader, &seqs, &progress("calibration"))?;
             (s, c.source.clone())
         }
@@ -579,11 +582,7 @@ pub fn convert_model(req: &ConvertRequest, log: &dyn Fn(String)) -> Result<Conve
         }
         None => {
             let output_error = |e: std::io::Error| LowerError::Io(format!("{}: {e}", req.out.display()));
-            let destination = if req.out.is_symlink() {
-                req.out.canonicalize().map_err(output_error)?
-            } else {
-                req.out.clone()
-            };
+            let destination = if req.out.is_symlink() { req.out.canonicalize().map_err(output_error)? } else { req.out.clone() };
             let parent = destination.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
             std::fs::create_dir_all(parent).map_err(output_error)?;
             let previous_permissions = match std::fs::metadata(&destination) {
@@ -611,9 +610,9 @@ pub fn convert_model(req: &ConvertRequest, log: &dyn Fn(String)) -> Result<Conve
             }
             std::fs::rename(&staged, &destination).map_err(output_error)?;
             #[cfg(unix)]
-            std::fs::File::open(parent).and_then(|f| f.sync_all()).map_err(|e| {
-                LowerError::Io(format!("{}: model published but directory sync failed: {e}", destination.display()))
-            })?;
+            std::fs::File::open(parent)
+                .and_then(|f| f.sync_all())
+                .map_err(|e| LowerError::Io(format!("{}: model published but directory sync failed: {e}", destination.display())))?;
             log(format!(
                 "{}: {} tensors, {:.1} MiB in the tensors, {:.1} MiB file; {} chunks ({} distinct); file digest {}",
                 req.out.display(),
@@ -627,7 +626,9 @@ pub fn convert_model(req: &ConvertRequest, log: &dyn Fn(String)) -> Result<Conve
             (report, None)
         }
     };
-    if palwart.is_some() && let Some(pin) = &req.full_court_source_pin {
+    if palwart.is_some()
+        && let Some(pin) = &req.full_court_source_pin
+    {
         pin.verify_files(&req.model)?;
     }
     Ok(ConvertOutcome {

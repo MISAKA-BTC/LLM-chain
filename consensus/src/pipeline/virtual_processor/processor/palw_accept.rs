@@ -1157,7 +1157,12 @@ impl VirtualStateProcessor {
         // valid work ticket can otherwise be merged and refused by the accepting fold.
         if facts.class_admission_refusal.is_none() {
             if let Err(refusal) = kaspa_consensus_core::palw_producer_v2::palw_lead_model_opportunity_v1(
-                &state, state_params, &class_id, &facts.artifact_root, extras.artifact_root_ownership_active, candidate_daa,
+                &state,
+                state_params,
+                &class_id,
+                &facts.artifact_root,
+                extras.artifact_root_ownership_active,
+                candidate_daa,
             ) {
                 if refusal == kaspa_consensus_core::palw_bond_budget_v1::PalwBudgetRefusalV1::ModelBlockOpportunity {
                     facts.class_hold = Some(PalwProducerClassHoldV1::ModelBlockOpportunity);
@@ -2608,10 +2613,7 @@ impl VirtualStateProcessor {
                             uncertified_weightless: self.palw_uncertified_weightless_at(point.daa_score),
                             da_court: self.palw_da_court_at(point.daa_score),
                         },
-                        kaspa_consensus_core::palw_state_v2::PalwOrderedReplayLimitsV1 {
-                            passes: 1,
-                            candidate_visits: visits,
-                        },
+                        kaspa_consensus_core::palw_state_v2::PalwOrderedReplayLimitsV1 { passes: 1, candidate_visits: visits },
                     )
                     .and_then(|mut budget| {
                         kaspa_consensus_core::palw_state_v2::palw_v2_replay_accepted_prefix_v1(
@@ -4241,11 +4243,13 @@ impl VirtualStateProcessor {
         }
         #[cfg(feature = "private-integration-config")]
         if self.native_redemption_params_v33.is_paid_devnet() {
-            self.native_redemption_params_v33.check_paid_falcon_restore(state)
+            self.native_redemption_params_v33
+                .check_paid_falcon_restore(state)
                 .map_err(|why| NativeCoverageV1::unsupported::<Self>("restored paid Falcon registry", why))?;
         }
         if let Ok(Some(fence)) = &self.t12_pq_fence {
-            fence.check_restored_registry(state)
+            fence
+                .check_restored_registry(state)
                 .map_err(|why| NativeCoverageV1::unsupported::<Self>("restored T12 PQ registry", why))?;
         }
         Ok(())
@@ -4268,8 +4272,11 @@ impl VirtualStateProcessor {
         if header.daa_score.checked_add(1).is_none_or(|daa| fence.requires_adoption(daa)) {
             self.ghostdag_store.get_data(header.hash).map_err(|_| unavailable("missing pruning target DAG state"))?;
             let ghostdag = self.ghostdag_manager.ghostdag(&[header.hash]);
-            let daa = self.window_manager.block_daa_window(&ghostdag)
-                .map_err(|_| unavailable("missing pruning target virtual DAA window"))?.daa_score;
+            let daa = self
+                .window_manager
+                .block_daa_window(&ghostdag)
+                .map_err(|_| unavailable("missing pruning target virtual DAA window"))?
+                .daa_score;
             if fence.requires_adoption(daa) {
                 return Err(unavailable(origin_missing).into());
             }
@@ -4291,7 +4298,9 @@ impl VirtualStateProcessor {
         state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
         point: kaspa_consensus_core::palw_state_v2::PalwBlockContextV2,
     ) -> Result<Option<kaspa_consensus_core::config::params::pq_fence::CheckedStep>, PalwLocalTransitionFaultV1> {
-        use kaspa_consensus_core::{palw_native_resource_v1::NativeCoverageV1, palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1};
+        use kaspa_consensus_core::{
+            palw_native_resource_v1::NativeCoverageV1, palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1,
+        };
         let unavailable = |why: &str| NativeCoverageV1::unsupported::<Self>("T12 PQ fence", why);
         let Some(fence) = self.t12_pq_fence.as_ref().map_err(|why| unavailable(why))? else {
             return Ok(None);
@@ -4305,12 +4314,15 @@ impl VirtualStateProcessor {
         {
             return Ok(None);
         }
-        let header = self.headers_store.get_header(selected_parent)
+        let header = self
+            .headers_store
+            .get_header(selected_parent)
             .map_err(|_| PalwLocalTransitionFaultV1::Context(PalwSourceBootstrapContextFaultV1::HistoryUnavailable))?;
         if header.hash != selected_parent {
             return Err(unavailable("selected-parent header has the wrong identity").into());
         }
-        fence.prepare_candidate_step(&header, state, point, || self.read_t12_pq_crossing_inventory(fence, &header, state))
+        fence
+            .prepare_candidate_step(&header, state, point, || self.read_t12_pq_crossing_inventory(fence, &header, state))
             .map_err(|why| unavailable(why).into())
     }
 
@@ -4331,12 +4343,12 @@ impl VirtualStateProcessor {
             return Ok(());
         }
         let (selected_parent, state) = parent.ok_or_else(|| unavailable("missing authenticated selected parent"))?;
-        let header = self.headers_store.get_header(selected_parent)
-            .map_err(|_| unavailable("missing selected-parent header"))?;
+        let header = self.headers_store.get_header(selected_parent).map_err(|_| unavailable("missing selected-parent header"))?;
         if header.hash != selected_parent {
             return Err(unavailable("selected-parent header has the wrong identity").into());
         }
-        fence.check_candidate_parent(&header, state, daa, || self.read_t12_pq_crossing_inventory(fence, &header, state))
+        fence
+            .check_candidate_parent(&header, state, daa, || self.read_t12_pq_crossing_inventory(fence, &header, state))
             .map(|_| ())
             .map_err(|why| unavailable(why).into())
     }
@@ -4350,18 +4362,33 @@ impl VirtualStateProcessor {
         // Read the executed commitments at the authenticated parent. Copying
         // the commitments from the header would compare the header to itself.
         let selected_parent = header.hash;
-        let utxo = self.utxo_multisets_store.get(selected_parent)
-            .map_err(|_| "T12 PQ selected-parent UTXO multiset is unavailable")?.finalize();
-        let evm = self.evm_header_store.get(selected_parent)
-            .map_err(|_| "T12 PQ selected-parent EVM execution is unavailable")?.commitment_root();
+        let utxo = self
+            .utxo_multisets_store
+            .get(selected_parent)
+            .map_err(|_| "T12 PQ selected-parent UTXO multiset is unavailable")?
+            .finalize();
+        let evm = self
+            .evm_header_store
+            .get(selected_parent)
+            .map_err(|_| "T12 PQ selected-parent EVM execution is unavailable")?
+            .commitment_root();
         fence.check_crossing_commitments(header, utxo, evm)?;
         let anchor = kaspa_consensus_core::palw_gc2::capacity_v1::CapacityAnchorV1 {
-            block: selected_parent, daa_score: header.daa_score, blue_score: header.blue_score, palw_state: state.state_root(),
+            block: selected_parent,
+            daa_score: header.daa_score,
+            blue_score: header.blue_score,
+            palw_state: state.state_root(),
         };
-        let close = self.t12_pq_market_close.read().as_ref().and_then(|audit| audit.for_parent(anchor))
+        let close = self
+            .t12_pq_market_close
+            .read()
+            .as_ref()
+            .and_then(|audit| audit.for_parent(anchor))
             .ok_or("missing archival reconciliation of accepted T12 orders and payments at the selected parent")?;
         fence.check_archived_market(state, close)?;
-        Err("missing authenticated T12 prior policy and generations, migration and freezing of rights, outstanding contracts, audited code, and independent recovery enrollment and emergency plan at the selected parent")
+        Err(
+            "missing authenticated T12 prior policy and generations, migration and freezing of rights, outstanding contracts, audited code, and independent recovery enrollment and emergency plan at the selected parent",
+        )
     }
 
     /// The extras every production fold and every acceptance rehearsal carry (ADR-0088 D11,
@@ -4403,7 +4430,8 @@ impl VirtualStateProcessor {
             testnet_winner_contracts: testnet_common_tb1
                 && self.native_redemption_params_v33.palw_ticket_qualified_panel_active_at(daa_score),
             private_common_admission: common_admission && point.block != self.genesis.hash,
-            common_role_release_v2: testnet_common_tb1 && point.block != self.genesis.hash
+            common_role_release_v2: testnet_common_tb1
+                && point.block != self.genesis.hash
                 && self.native_redemption_params_v33.palw_common_role_release_v2_active_at(daa_score),
             current_protocol_cut: self.native_redemption_params_v33.palw_current_protocol_cut(),
             moe3_burn_only: self.native_redemption_params_v33.moe3_burn_only_at(daa_score),
@@ -4413,7 +4441,9 @@ impl VirtualStateProcessor {
             // applies this exclusive overlap refusal solely to a close that
             // does not carry a shared marker calendar.
             winner_exclusive_marker: self.native_redemption_params_v33.palw_split_filing_policy_at(daa_score).is_some(),
-            winner_material_stock: self.native_redemption_params_v33.palw_winner_court_clock
+            winner_material_stock: self
+                .native_redemption_params_v33
+                .palw_winner_court_clock
                 .filter(|policy| daa_score >= policy.from_daa)
                 .and_then(|_| self.native_redemption_params_v33.palw_winner_material_stock_at(daa_score)),
             bmr1_policy: self.native_redemption_params_v33.palw_bmr1_policy.filter(|p| daa_score >= p.from_daa),
@@ -4429,16 +4459,30 @@ impl VirtualStateProcessor {
             autonomous_genesis_models: if common_admission { self.autonomous_genesis_models.clone() } else { None },
             model_review_limit_daa: governance.map(|p| p.max_retirement_review_daa),
             model_evidence_window_daa: governance.map(|p| p.evidence_window_daa),
-            common_admission_kernel: common_admission.then(|| kaspa_consensus_core::palw_tb1::mad2_admission::registration::active_kernel(&self.native_redemption_params_v33, daa_score)).flatten(),
+            common_admission_kernel: common_admission
+                .then(|| {
+                    kaspa_consensus_core::palw_tb1::mad2_admission::registration::active_kernel(
+                        &self.native_redemption_params_v33,
+                        daa_score,
+                    )
+                })
+                .flatten(),
             private_moe2_registration: self.private_moe2_registration_from.is_some_and(|from| daa_score >= from),
             paid_devnet_rules: self.native_redemption_params_v33.paid_devnet_transition_rules_at(daa_score),
             gc2_dealer_activation: None,
             gc2_dealer_funding: None,
             tb1_booking: None,
             gc2_dealer_plan: None,
-            gc2_dealer_stage: None, gc2_dealer_stage_transfer: None, gc2_idle_source: None, gc2_claim_quota: None,
-            gc2_dealer_stage_debits: Vec::new(), gc2_panel_enrollments: Vec::new(), gc2_selected_frames: Vec::new(),
-            fast_job_original_proposal:None, fast_job_original_debits:Vec::new(), minimal_review_fee_debits:Vec::new(),
+            gc2_dealer_stage: None,
+            gc2_dealer_stage_transfer: None,
+            gc2_idle_source: None,
+            gc2_claim_quota: None,
+            gc2_dealer_stage_debits: Vec::new(),
+            gc2_panel_enrollments: Vec::new(),
+            gc2_selected_frames: Vec::new(),
+            fast_job_original_proposal: None,
+            fast_job_original_debits: Vec::new(),
+            minimal_review_fee_debits: Vec::new(),
             mad2_first_activation: self.native_redemption_params_v33.palw_mad2_first,
             public_court_activation: self.native_redemption_params_v33.palw_public_court,
             gc2_protocol_profile: self.native_redemption_params_v33.isolated_gc2_profile_at(daa_score),
@@ -4446,7 +4490,10 @@ impl VirtualStateProcessor {
             private_moe2_exec_close: None,
             // Attached only by the candidate owner after selected-parent authentication.
             pq_t12_step: None,
-            pq_authority_profile: self.native_redemption_params_v33.native_pq_launch().filter(|profile| daa_score >= profile.activation_daa),
+            pq_authority_profile: self
+                .native_redemption_params_v33
+                .native_pq_launch()
+                .filter(|profile| daa_score >= profile.activation_daa),
             pq_authority_carriers: Vec::new(),
             pq_vacant_addresses: Default::default(),
             external_locks: Vec::new(),
@@ -4455,8 +4502,10 @@ impl VirtualStateProcessor {
             batch_auction: None,
             private_moe3_orders: Vec::new(),
             private_model_burns: Vec::new(),
-            protected_planning_v3: self.palw_protected_planning_v3
-                .filter(|fence| fence.active_at(daa_score)).map(|fence| fence.declaration),
+            protected_planning_v3: self
+                .palw_protected_planning_v3
+                .filter(|fence| fence.active_at(daa_score))
+                .map(|fence| fence.declaration),
             // Base rule extras: transaction-local metadata is attached after accepted extraction.
             prefix_dependencies_v1: Default::default(),
             native_court_rules_v1: self.palw_court_params_v2.map(|court| {

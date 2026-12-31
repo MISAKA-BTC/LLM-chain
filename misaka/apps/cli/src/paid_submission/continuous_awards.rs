@@ -1,5 +1,7 @@
 //! Read-only isolated proof of two awards at a shared tip and at the later award's state.
-use super::{SignedStage, check_paid_profile, contains_signed_group, error, qf1_source_body, selected_carriage as read_selected_carriage};
+use super::{
+    SignedStage, check_paid_profile, contains_signed_group, error, qf1_source_body, selected_carriage as read_selected_carriage,
+};
 use crate::{CliError, CliResult, node::Ctx, wallet};
 use kaspa_consensus_core::{Hash64, palw_model_market_v1::moe2::award_reference::Moe2AwardReference, palw_state_v2::PalwChainStateV2};
 use kaspa_rpc_core::api::rpc::RpcApi;
@@ -9,16 +11,15 @@ use std::{collections::HashSet, net::SocketAddr, path::Path};
 /// The branch RPC exposes a GHOSTDAG-selected predecessor. Its edge can support
 /// this observation only when the hashed GC2 header names the same SecurityParent.
 fn check_review_parent(header: &kaspa_rpc_core::RpcHeader, parent: Hash64) -> Result<(), CliError> {
-    if header.version == kaspa_consensus_core::header::GC2_HEADER_VERSION
-        && header.gc2_extension.security_parent != parent
-    {
+    if header.version == kaspa_consensus_core::header::GC2_HEADER_VERSION && header.gc2_extension.security_parent != parent {
         return Err(error("award review requires a selected GC2 SecurityParent witness for this divergent edge"));
     }
     Ok(())
 }
 
 async fn selected_carriage(
-    node: &wallet::NodeView, pinned: Hash64,
+    node: &wallet::NodeView,
+    pinned: Hash64,
 ) -> Result<(kaspa_consensus_core::palw_state_carriage_rpc_v1::PalwStateCarriageVerifiedV1, kaspa_rpc_core::RpcHeader), CliError> {
     let (view, header) = read_selected_carriage(node, pinned).await?;
     check_review_parent(&header, view.parent)?;
@@ -51,21 +52,37 @@ struct ObservedPacket {
 }
 
 impl ObservedPacket {
-    fn load(path: &Path, params: &kaspa_consensus_core::config::params::Params, claims: [Hash64; 2], is_original: bool) -> Result<Self, CliError> {
+    fn load(
+        path: &Path,
+        params: &kaspa_consensus_core::config::params::Params,
+        claims: [Hash64; 2],
+        is_original: bool,
+    ) -> Result<Self, CliError> {
         use kaspa_consensus_core::{palw_attempt_v2::palw_network_domain_v2_for, palw_tb1::qf1_original_carrier::winner_packet_terms};
         use sha2::{Digest, Sha256};
         let bytes = std::fs::read(path).map_err(error)?;
         let stage: SignedStage = serde_json::from_slice(&bytes).map_err(error)?;
-        if stage.genesis != params.genesis.hash { return Err(error("observed packet belongs to another genesis")); }
-        let transactions = stage.transactions.into_iter().map(kaspa_consensus_core::tx::Transaction::try_from)
-            .collect::<Result<Vec<_>, _>>().map_err(error)?;
+        if stage.genesis != params.genesis.hash {
+            return Err(error("observed packet belongs to another genesis"));
+        }
+        let transactions = stage
+            .transactions
+            .into_iter()
+            .map(kaspa_consensus_core::tx::Transaction::try_from)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(error)?;
         let job = Moe2AwardReference::from_transactions(&transactions).map_err(|why| error(why.reason()))?;
-        if !claims.contains(&job.claim) { return Err(error("observed packet does not identify a reviewed award")); }
+        if !claims.contains(&job.claim) {
+            return Err(error("observed packet does not identify a reviewed award"));
+        }
         if is_original {
             let chain = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(stage.genesis));
             let (claim, _) = winner_packet_terms(&chain.as_bytes(), &transactions).map_err(error)?;
-            if job.claim != claim { return Err(error("recovered Original differs from its job reference")); }
-        } else if transactions.len() != 3 || transactions[0].payload.as_slice() != kaspa_consensus_core::palw_state_v2::moe3_award::TAG {
+            if job.claim != claim {
+                return Err(error("recovered Original differs from its job reference"));
+            }
+        } else if transactions.len() != 3 || transactions[0].payload.as_slice() != kaspa_consensus_core::palw_state_v2::moe3_award::TAG
+        {
             return Err(error("expected the builder's signed award group"));
         }
         Ok(Self { job, transactions, sha256: faster_hex::hex_string(&Sha256::digest(&bytes)) })
@@ -81,8 +98,12 @@ enum AwardAttempt {
 // Keep the paid_hex64 worker's actor IDs separate from the producer bond
 // outpoint (miner) and the EXEC carrier transaction hash (registrationTx).
 fn append_slot_identity(
-    report: &mut Value, registration: [u8; 64], inventory: Hash64, descriptor: Hash64,
-    owner: &[u8; kaspa_consensus_core::mldsa87_primitives::MLDSA87_PUBKEY_LEN], producer: &[u8],
+    report: &mut Value,
+    registration: [u8; 64],
+    inventory: Hash64,
+    descriptor: Hash64,
+    owner: &[u8; kaspa_consensus_core::mldsa87_primitives::MLDSA87_PUBKEY_LEN],
+    producer: &[u8],
 ) -> Result<(), CliError> {
     use kaspa_consensus_core::palw_tb1::panel_reply_carrier::actor_id;
     use libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey;
@@ -111,7 +132,13 @@ struct Award {
     report: Value,
 }
 
-async fn award(node: &wallet::NodeView, state: &PalwChainStateV2, claim: Hash64, recovered: Option<&ObservedPacket>, builder: Option<&ObservedPacket>) -> Result<Award, CliError> {
+async fn award(
+    node: &wallet::NodeView,
+    state: &PalwChainStateV2,
+    claim: Hash64,
+    recovered: Option<&ObservedPacket>,
+    builder: Option<&ObservedPacket>,
+) -> Result<Award, CliError> {
     let receipt = state.moe3_award_receipt(claim).ok_or_else(|| error("missing selected MOE3 award"))?;
     receipt.check_conservation().map_err(error)?;
     let (original, _) = state.qf1_original_receipt(claim).ok_or_else(|| error("missing Original receipt"))?;
@@ -176,13 +203,16 @@ async fn award(node: &wallet::NodeView, state: &PalwChainStateV2, claim: Hash64,
     let (before_original, _) = selected_carriage(node, original).await?;
     let close_body = qf1_source_body(node, state, job.close).await?;
     let registration_tx = kaspa_consensus_core::palw_tb1::exec_close_carrier::carrier_transaction(&close_body.transactions)
-        .map(kaspa_consensus_core::hashing::tx::hash).map_err(|why| error(format!("invalid EXEC close carrier: {why:?}")))?;
+        .map(kaspa_consensus_core::hashing::tx::hash)
+        .map_err(|why| error(format!("invalid EXEC close carrier: {why:?}")))?;
     let (before_approval, _) = selected_carriage(node, final_row.approval).await?;
     let approval_body = qf1_source_body(node, state, final_row.approval).await?;
-    let consent = kaspa_consensus_core::palw_bmr1_consent::verify(&before_approval.state, &draw, &approval_body.transactions)
-        .map_err(error)?;
+    let consent =
+        kaspa_consensus_core::palw_bmr1_consent::verify(&before_approval.state, &draw, &approval_body.transactions).map_err(error)?;
     let is_gc2 = kaspa_consensus_core::palw_tb1::qf1_original_carrier::Qf1OriginalCarrier::from_block(&body)
-        .map_err(|_| error("selected Original carrier is malformed"))?.gc2.is_some();
+        .map_err(|_| error("selected Original carrier is malformed"))?
+        .gc2
+        .is_some();
     let mut original_witness = None;
     let (lots, attempt) = if is_gc2 {
         let child = selected_witness(node, original).await?;
@@ -214,18 +244,24 @@ async fn award(node: &wallet::NodeView, state: &PalwChainStateV2, claim: Hash64,
         ))
     })?;
     let recovered_digest = if let Some(packet) = recovered.filter(|packet| packet.job.claim == claim) {
-        if packet.job != job || packet.transactions.len() != 3 + usize::from(lots.get("supplier").is_some())
-            || !contains_signed_group(&body.transactions, &packet.transactions) {
+        if packet.job != job
+            || packet.transactions.len() != 3 + usize::from(lots.get("supplier").is_some())
+            || !contains_signed_group(&body.transactions, &packet.transactions)
+        {
             return Err(error("recovered miner packet differs from the Original included on this peer"));
         }
         Some(&packet.sha256)
-    } else { None };
+    } else {
+        None
+    };
     let builder_digest = if let Some(packet) = builder.filter(|packet| packet.job.claim == claim) {
         if packet.job != job || !contains_signed_group(&award_body.transactions, &packet.transactions) {
             return Err(error("builder's signed group differs from the award included on this peer"));
         }
         Some(&packet.sha256)
-    } else { None };
+    } else {
+        None
+    };
     let liability_end_exclusive = clock.liability_until.checked_add(1).ok_or_else(|| error("invalid responsibility horizon"))?;
     let custody = state.moe3_deferred_award_status(claim).map_err(error)?;
     let calendar = state.qf1_periodic_court_stages(claim).map_err(error)?;
@@ -245,14 +281,24 @@ async fn award(node: &wallet::NodeView, state: &PalwChainStateV2, claim: Hash64,
     // close, slot, reservation, attempt and producer against the Final row.
     // This covers neither other slots in the close nor local mining attempts.
     let (_, registration, _) = before_original.state.execution_registration(&close_body, job.slot).map_err(error)?;
-    if let kaspa_consensus_core::palw_tb1::exec_registration::ExecRegistrationProfile::RegisteredPaidHex64 { descriptor, .. } = registration.profile {
+    if let kaspa_consensus_core::palw_tb1::exec_registration::ExecRegistrationProfile::RegisteredPaidHex64 { descriptor, .. } =
+        registration.profile
+    {
         let bond = before_original.state.bond(&receipt.miner).ok_or_else(|| error("missing Original producer bond"))?;
         if registration.class_id != receipt.model
-            || kaspa_consensus_core::palw_tb1::exec_registration::bonded_beneficiary(&receipt.miner, bond.payout_payload) != registration.beneficiary
+            || kaspa_consensus_core::palw_tb1::exec_registration::bonded_beneficiary(&receipt.miner, bond.payout_payload)
+                != registration.beneficiary
         {
             return Err(error("selected registration differs from award model or producer"));
         }
-        append_slot_identity(&mut report, registration.key, registration.model_root, descriptor, registration.owner, bond.pubkey.as_slice())?;
+        append_slot_identity(
+            &mut report,
+            registration.key,
+            registration.model_root,
+            descriptor,
+            registration.owner,
+            bond.pubkey.as_slice(),
+        )?;
     }
     match attempt {
         AwardAttempt::Legacy(id) => report["attempt"] = json!(faster_hex::hex_string(&id)),
@@ -303,9 +349,20 @@ async fn selected_witness(node: &wallet::NodeView, parent: Hash64) -> Result<Has
     witness.ok_or_else(|| CliError::new(crate::exit::TIMEOUT_PENDING, "missing selected child committing the parent state"))
 }
 
-async fn capture(node: &wallet::NodeView, tip: Hash64, first: Hash64, second: Hash64, shared_exec: bool, recovered: Option<&ObservedPacket>, builder: Option<&ObservedPacket>) -> Result<Value, CliError> {
+async fn capture(
+    node: &wallet::NodeView,
+    tip: Hash64,
+    first: Hash64,
+    second: Hash64,
+    shared_exec: bool,
+    recovered: Option<&ObservedPacket>,
+    builder: Option<&ObservedPacket>,
+) -> Result<Value, CliError> {
     let (current, _) = selected_carriage(node, tip).await?;
-    let later = current.state.moe3_award_receipt(second).ok_or_else(|| CliError::new(crate::exit::TIMEOUT_PENDING, "second award not committed at common tip"))?;
+    let later = current
+        .state
+        .moe3_award_receipt(second)
+        .ok_or_else(|| CliError::new(crate::exit::TIMEOUT_PENDING, "second award not committed at common tip"))?;
     let witness = selected_witness(node, later.block).await?;
     let (overlap, _) = selected_carriage(node, witness).await?;
     if overlap.parent != later.block {
@@ -323,17 +380,23 @@ async fn capture(node: &wallet::NodeView, tip: Hash64, first: Hash64, second: Ha
         }
         let child = selected_witness(node, b.job.close).await?;
         let (after_close, _) = selected_carriage(node, child).await?;
-        if after_close.parent != b.job.close { return Err(error("shared EXEC witness commits a different parent")); }
+        if after_close.parent != b.job.close {
+            return Err(error("shared EXEC witness commits a different parent"));
+        }
         let mut stock = Vec::new();
         for candidate in [&a, &b] {
             let reservation = candidate.job.reservation;
             if registration.state.winner_work_material_bytes(reservation).is_some() {
                 return Err(error("shared EXEC reservation predates its close"));
             }
-            let bytes = after_close.state.winner_work_material_bytes(reservation)
-                .filter(|bytes| *bytes > 0).ok_or_else(|| error("shared EXEC close did not reserve work material for both slots"))?;
+            let bytes = after_close
+                .state
+                .winner_work_material_bytes(reservation)
+                .filter(|bytes| *bytes > 0)
+                .ok_or_else(|| error("shared EXEC close did not reserve work material for both slots"))?;
             if overlap.state.winner_work_material_bytes(reservation) != Some(bytes)
-                || overlap.state.qf1_periodic_court_stages(candidate.job.claim).map_err(error)?.is_none() {
+                || overlap.state.qf1_periodic_court_stages(candidate.job.claim).map_err(error)?.is_none()
+            {
                 return Err(error("shared EXEC material or periodic Court reservation missing at second award"));
             }
             stock.push(json!({"slot":candidate.job.slot,"reservation":reservation,"materialBytes":bytes}));
@@ -352,7 +415,9 @@ async fn capture(node: &wallet::NodeView, tip: Hash64, first: Hash64, second: Ha
         if !within_liability(selected_header(node, b.job.close).await?.0.daa_score, first_miner_end) {
             return Err(error("second registration came after the first miner's liability"));
         }
-        if a.registration_blue >= b.registration_blue { return Err(error("registrations are not ordered")); }
+        if a.registration_blue >= b.registration_blue {
+            return Err(error("registrations are not ordered"));
+        }
         evidence["firstLotsAtSecondRegistration"] = first_at_registration;
     }
     if a.attempt == b.attempt
@@ -378,7 +443,15 @@ async fn capture(node: &wallet::NodeView, tip: Hash64, first: Hash64, second: Ha
     Ok(evidence)
 }
 
-pub(crate) async fn review(ctx: &Ctx, peers: Vec<SocketAddr>, first: Hash64, second: Hash64, shared_exec: bool, recovered_original: Option<&Path>, observed_award: Option<&Path>) -> CliResult {
+pub(crate) async fn review(
+    ctx: &Ctx,
+    peers: Vec<SocketAddr>,
+    first: Hash64,
+    second: Hash64,
+    shared_exec: bool,
+    recovered_original: Option<&Path>,
+    observed_award: Option<&Path>,
+) -> CliResult {
     let local: SocketAddr = ctx.rpc.as_ref().ok_or_else(|| error("missing primary loopback RPC"))?.parse().map_err(error)?;
     let addresses: Vec<_> = std::iter::once(local).chain(peers).collect();
     if !ctx.paid_devnet.as_ref().is_some_and(|p| p.is_paid_devnet())
@@ -448,7 +521,8 @@ mod tests {
         use libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey;
         let owner = [4; MLDSA87_PUBKEY_LEN];
         let producer = [5; MLDSA87_PUBKEY_LEN];
-        let mut report = json!({"slot":7,"miner":{"index":3},"registrationTx":"carrier","containerAttempt":"label","canonicalAttempt":"full"});
+        let mut report =
+            json!({"slot":7,"miner":{"index":3},"registrationTx":"carrier","containerAttempt":"label","canonicalAttempt":"full"});
         let original = report.clone();
         let inventory = Hash64::from_bytes([2; 64]);
         let descriptor = Hash64::from_bytes([3; 64]);

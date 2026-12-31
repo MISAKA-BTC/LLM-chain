@@ -130,13 +130,11 @@ fn preflight_history(
             return Ok(checked);
         }
         let parent = parent_of(id).map_err(|e| format!("read selected parent at {id} DAA {daa}: {e}"))?;
-        let (parent_daa, parent_blue) =
-            scores(parent).map_err(|e| format!("read parent header {parent} of {id} DAA {daa}: {e}"))?;
+        let (parent_daa, parent_blue) = scores(parent).map_err(|e| format!("read parent header {parent} of {id} DAA {daa}: {e}"))?;
         if parent_blue >= blue || parent_daa > daa {
-            return Err(format!(
-                "parent {parent} DAA {parent_daa} Blue {parent_blue} is out of order at {id} DAA {daa} Blue {blue}"
-            )
-            .into());
+            return Err(
+                format!("parent {parent} DAA {parent_daa} Blue {parent_blue} is out of order at {id} DAA {daa} Blue {blue}").into()
+            );
         }
         checked += 1;
         (id, daa, blue) = (parent, parent_daa, parent_blue);
@@ -302,11 +300,11 @@ fn main() -> Result<()> {
         return Err("archive changed during history preflight".into());
     }
     audit_log(format_args!("T12 market archive found required rows for {checked} blocks and genesis; starting full history walk"));
-    let result = consensus.t12_pq_market_close_with_progress_v1(
-        anchor,
-        |checked, block, daa| audit_log(format_args!("T12 market archive checked {checked} blocks; cursor {block} DAA {daa}")),
-    )
-    .map_err(|e| format!("T12 market archive history walk: {e}"))?;
+    let result = consensus
+        .t12_pq_market_close_with_progress_v1(anchor, |checked, block, daa| {
+            audit_log(format_args!("T12 market archive checked {checked} blocks; cursor {block} DAA {daa}"))
+        })
+        .map_err(|e| format!("T12 market archive history walk: {e}"))?;
     if management.active_consensus_dir_name()?.as_ref() != Some(&directory) || consensus.get_checked_sink_v1()? != pin.block {
         return Err("archive changed during audit".into());
     }
@@ -337,7 +335,15 @@ mod tests {
         let checked = preflight_history(
             anchor,
             genesis,
-            |id| Ok(if id == tip { (5, 2) } else if id == parent { (5, 1) } else { (0, 0) }),
+            |id| {
+                Ok(if id == tip {
+                    (5, 2)
+                } else if id == parent {
+                    (5, 1)
+                } else {
+                    (0, 0)
+                })
+            },
             |id| {
                 if id == tip {
                     Ok(parent)

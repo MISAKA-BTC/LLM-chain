@@ -2,10 +2,10 @@
 //! vote. The registration transition separately checks execution and stop state.
 pub mod control;
 pub mod metadata;
-pub mod review;
-pub mod retirement;
-pub mod service;
 pub mod registration;
+pub mod retirement;
+pub mod review;
+pub mod service;
 use super::mad2_authority::AdmissionAuthorityReceipt;
 use super::mad2_quorum::Witness;
 use crate::{Hash64, subnets::SUBNETWORK_ID_PALW_LIFECYCLE, tx::Transaction};
@@ -15,9 +15,16 @@ use std::io;
 
 pub const SETTLED_TAG: &[u8; 8] = b"MAD2ES01";
 pub fn member_judgement_id(enrollment: Hash64, slot: u32, anchor: Hash64, evidence: Hash64) -> Hash64 {
-    Hash64::from_bytes(Sha3_512::new().chain_update(b"MISAKA/MAD2/seat-judgement/v1")
-        .chain_update(enrollment.as_byte_slice()).chain_update(slot.to_be_bytes())
-        .chain_update(anchor.as_byte_slice()).chain_update(evidence.as_byte_slice()).finalize().into())
+    Hash64::from_bytes(
+        Sha3_512::new()
+            .chain_update(b"MISAKA/MAD2/seat-judgement/v1")
+            .chain_update(enrollment.as_byte_slice())
+            .chain_update(slot.to_be_bytes())
+            .chain_update(anchor.as_byte_slice())
+            .chain_update(evidence.as_byte_slice())
+            .finalize()
+            .into(),
+    )
 }
 
 pub fn settlement_payload(anchor: Hash64, slot: u32) -> Vec<u8> {
@@ -29,8 +36,14 @@ pub const COMMIT_TAG: &[u8; 8] = b"MAD2EC01";
 pub const EVIDENCE_TAG: &[u8; 8] = b"MAD2EV01";
 
 pub fn evidence_digest(anchor: Hash64, proof: &[u8]) -> Hash64 {
-    Hash64::from_bytes(Sha3_512::new().chain_update(b"MISAKA/MAD2/timely-signatures/v1")
-        .chain_update(anchor.as_byte_slice()).chain_update(proof).finalize().into())
+    Hash64::from_bytes(
+        Sha3_512::new()
+            .chain_update(b"MISAKA/MAD2/timely-signatures/v1")
+            .chain_update(anchor.as_byte_slice())
+            .chain_update(proof)
+            .finalize()
+            .into(),
+    )
 }
 
 pub fn evidence_commitment_payload(anchor: Hash64, witness: &[u8]) -> Vec<u8> {
@@ -86,8 +99,13 @@ impl AdmissionProposal {
     /// The on-disk signing reservation and the evidence reader must agree on
     /// which proposal replacements use the same signing opportunity.
     pub fn vote_key(&self, authority: AdmissionAuthorityReceipt) -> [u8; 64] {
-        Sha3_512::new().chain_update(b"MISAKA/private/MAD2/vote-key/v2").chain_update(authority.marker)
-            .chain_update(self.model.as_bytes()).chain_update(self.generation.to_be_bytes()).finalize().into()
+        Sha3_512::new()
+            .chain_update(b"MISAKA/private/MAD2/vote-key/v2")
+            .chain_update(authority.marker)
+            .chain_update(self.model.as_bytes())
+            .chain_update(self.generation.to_be_bytes())
+            .finalize()
+            .into()
     }
 
     fn current(&self, authority: AdmissionAuthorityReceipt, daa: u64) -> bool {
@@ -132,10 +150,16 @@ pub fn verify(
     daa: u64,
     txs: &[Transaction],
 ) -> Option<AdmissionDecision> {
-    verify_scoped(|anchor| {
-        let proposal = pending(anchor)?;
-        Some((proposal, authority))
-    }, network, daa, txs).map(|verified| verified.decision)
+    verify_scoped(
+        |anchor| {
+            let proposal = pending(anchor)?;
+            Some((proposal, authority))
+        },
+        network,
+        daa,
+        txs,
+    )
+    .map(|verified| verified.decision)
 }
 
 /// Constructed only after verifying a quorum against its selected-branch opening.
@@ -147,16 +171,22 @@ pub struct VerifiedAdmission {
 
 impl std::ops::Deref for VerifiedAdmission {
     type Target = AdmissionDecision;
-    fn deref(&self) -> &Self::Target { &self.decision }
+    fn deref(&self) -> &Self::Target {
+        &self.decision
+    }
 }
 
 impl VerifiedAdmission {
-    pub(crate) fn witness(&self) -> &[u8] { &self.witness }
+    pub(crate) fn witness(&self) -> &[u8] {
+        &self.witness
+    }
 }
 
 pub(crate) fn verify_scoped(
     opening: impl FnOnce(Hash64) -> Option<(AdmissionProposal, AdmissionAuthorityReceipt)>,
-    network: [u8; 64], daa: u64, txs: &[Transaction],
+    network: [u8; 64],
+    daa: u64,
+    txs: &[Transaction],
 ) -> Option<VerifiedAdmission> {
     let bytes = carrier(txs, QUORUM_TAG)?;
     let witness = Witness::decode(bytes)?;
@@ -178,11 +208,22 @@ mod tests;
 
 /// Verify an archived member vote or quorum against an authenticated historical
 /// opening. This result cannot be submitted through the new approval interface.
-pub(crate) fn evidence_signers(bytes: &[u8], network: [u8; 64], authority: AdmissionAuthorityReceipt,
-    proposal: &AdmissionProposal, anchor: Hash64, yes: bool) -> Option<(Vec<u32>, Option<[u8; 64]>)> {
+pub(crate) fn evidence_signers(
+    bytes: &[u8],
+    network: [u8; 64],
+    authority: AdmissionAuthorityReceipt,
+    proposal: &AdmissionProposal,
+    anchor: Hash64,
+    yes: bool,
+) -> Option<(Vec<u32>, Option<[u8; 64]>)> {
     let witness = Witness::decode(bytes)?;
-    if witness.quorum.get(..64)? != anchor.as_byte_slice() || *witness.quorum.get(64)? != u8::from(yes)
-        || proposal.policy != authority.policy || proposal.policy_version != authority.version { return None; }
+    if witness.quorum.get(..64)? != anchor.as_byte_slice()
+        || *witness.quorum.get(64)? != u8::from(yes)
+        || proposal.policy != authority.policy
+        || proposal.policy_version != authority.version
+    {
+        return None;
+    }
     let message = ballot(proposal.commitment(authority), anchor, yes);
     if let Some(slot) = witness.authenticated_member_ballot(network, authority, message, SIGN_DOMAIN) {
         return Some((vec![slot], None));

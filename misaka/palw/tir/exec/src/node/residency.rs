@@ -85,7 +85,9 @@ impl TirResidencyPolicyV1 {
         let fifth = weight_bytes.div_ceil(TIR_RESIDENT_FRACTION_DENOMINATOR_V1);
         match self {
             Self::PageCache => None,
-            Self::CompositeBytes { budget_bytes, .. } | Self::HybridBytes { budget_bytes, .. } | Self::LayerCachedBytes { budget_bytes, .. } => Some(budget_bytes),
+            Self::CompositeBytes { budget_bytes, .. }
+            | Self::HybridBytes { budget_bytes, .. }
+            | Self::LayerCachedBytes { budget_bytes, .. } => Some(budget_bytes),
             Self::Bytes(b) | Self::StreamedBytes(b) => Some(b),
             Self::FifthOfTheWeights => Some(fifth),
             Self::FifthWithin(spare) => Some(fifth.min(spare)),
@@ -95,7 +97,9 @@ impl TirResidencyPolicyV1 {
     pub(super) fn projection_cache_limit(self) -> Option<u64> {
         match self {
             Self::StreamedBytes(_) => Some(0),
-            Self::CompositeBytes { cache_bytes, .. } | Self::HybridBytes { cache_bytes, .. } | Self::LayerCachedBytes { cache_bytes, .. } => Some(cache_bytes),
+            Self::CompositeBytes { cache_bytes, .. }
+            | Self::HybridBytes { cache_bytes, .. }
+            | Self::LayerCachedBytes { cache_bytes, .. } => Some(cache_bytes),
             _ => None,
         }
     }
@@ -263,9 +267,10 @@ impl TirWeightFileV1 {
         if buf.len() <= PARALLEL_READ_BYTES {
             return self.read_at(offset, buf);
         }
-        buf.par_chunks_mut(PARALLEL_READ_BYTES)
-            .enumerate()
-            .try_for_each(|(i, chunk)| { check()?; self.read_at(offset + (i * PARALLEL_READ_BYTES) as u64, chunk) })
+        buf.par_chunks_mut(PARALLEL_READ_BYTES).enumerate().try_for_each(|(i, chunk)| {
+            check()?;
+            self.read_at(offset + (i * PARALLEL_READ_BYTES) as u64, chunk)
+        })
     }
 }
 
@@ -665,7 +670,8 @@ impl TirWeightStoreV1 {
         // The inventory's own refusals first (an instance past 4 GiB, a leaf count past u32): the pass
         // below hashes byte offsets as the consensus leaf does, and must never root what it refuses.
         let leaf_count = palw_tir_inventory_leaf_count_v1(program).map_err(|e| e.to_string())?;
-        let file = TirWeightFileV1::from_tensor_file(&container.path, container.tensor_file()).map_err(|e| format!("{}: {e}", container.path.display()))?;
+        let file = TirWeightFileV1::from_tensor_file(&container.path, container.tensor_file())
+            .map_err(|e| format!("{}: {e}", container.path.display()))?;
         let instances: Vec<(u16, Option<u16>)> = crate::tiers::tir_param_instances_v1(program)
             .into_iter()
             .enumerate()
@@ -763,9 +769,9 @@ impl TirWeightStoreV1 {
             gathered_rows: AtomicU64::new(0),
             gathered_bytes: AtomicU64::new(0),
             whole_reads: AtomicU64::new(0),
-            composite_pool: policy.projection_cache_limit().map(|_| {
-                super::memory::ProcessMemoryBudget::local(a.spare_weight_bytes(budget))
-            }),
+            composite_pool: policy
+                .projection_cache_limit()
+                .map(|_| super::memory::ProcessMemoryBudget::local(a.spare_weight_bytes(budget))),
             _placement: placement,
         });
         TIR_WEIGHT_STORES_V1.lock().unwrap_or_else(|p| p.into_inner()).insert(root, Arc::downgrade(&store));
@@ -976,7 +982,11 @@ impl TirRowSourceV1 for TirWeightStoreV1 {
         let cached_rows = if let Some(cache) = &self.projections.layer_cache {
             let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
             cache.visit(
-                j, layer, rows as usize, k as usize, batch * k as usize,
+                j,
+                layer,
+                rows as usize,
+                k as usize,
+                batch * k as usize,
                 |offset, chunk| read(offset as u64, chunk),
                 |chunk, hit| {
                     if hit {
@@ -1054,11 +1064,15 @@ impl TirRowSourceV1 for TirWeightStoreV1 {
             return Err(format!("param {j} (layer {layer:?}) is not served by rows"));
         }
         let (row_count, _) = self.row_shape(j, layer).ok_or("missing row extent")?;
-        if rows.iter().any(|r| *r >= row_count) { return Err("gather outside parameter rows".into()); }
+        if rows.iter().any(|r| *r >= row_count) {
+            return Err("gather outside parameter rows".into());
+        }
         let dtype = self.program.params[j as usize].dtype;
         let routed = self.tiers.params[j as usize].tier == TirTierV1::Routed;
         let gathered = self.composite_pool.as_ref().filter(|_| self.tiers.params[j as usize].tier == TirTierV1::Gathered);
-        if gathered.is_some() { self.check_unmodified()?; }
+        if gathered.is_some() {
+            self.check_unmodified()?;
+        }
         let mut found: BTreeMap<u32, Arc<TirHeldBytesV1>> = BTreeMap::new();
         if routed {
             let mut cache = self.cache.lock().expect("the row cache is never poisoned");
@@ -1072,7 +1086,10 @@ impl TirRowSourceV1 for TirWeightStoreV1 {
             let mut cache = self.gathered_cache.lock().unwrap();
             for &r in rows {
                 if let std::collections::btree_map::Entry::Vacant(v) = found.entry(r)
-                    && let Some(row) = cache.get((j, layer, r)) { v.insert(row); }
+                    && let Some(row) = cache.get((j, layer, r))
+                {
+                    v.insert(row);
+                }
             }
         }
         let missing: Vec<u32> = rows.iter().copied().filter(|r| !found.contains_key(r)).collect::<BTreeSet<_>>().into_iter().collect();
@@ -1092,7 +1109,9 @@ impl TirRowSourceV1 for TirWeightStoreV1 {
                     self.check_unmodified()?;
                     let mut cache = self.gathered_cache.lock().unwrap();
                     let capacity = self.gathered_capacity(pool);
-                    for (r, row) in &read { cache.insert((j, layer, *r), row, capacity); }
+                    for (r, row) in &read {
+                        cache.insert((j, layer, *r), row, capacity);
+                    }
                 }
                 self.gathered_rows.fetch_add(read.len() as u64, Ordering::Relaxed);
                 self.gathered_bytes.fetch_add(read.iter().map(|(_, b)| b.len() as u64).sum(), Ordering::Relaxed);

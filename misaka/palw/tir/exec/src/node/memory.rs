@@ -244,7 +244,13 @@ pub fn qf1_streamed_executor_storage_need(
 ) -> Result<u64, String> {
     let job = space.job_shape(ctx).map_err(|e| e.to_string())?;
     let kv = super::qf1::kv_spill_capacity(plan, job.positions).map_err(|e| e.to_string())?;
-    executor_storage_need(plan, job.positions, space.layout.h_tile, Some(kv.host_payload_bytes), Some(streamed_operand_bound(placement)))
+    executor_storage_need(
+        plan,
+        job.positions,
+        space.layout.h_tile,
+        Some(kv.host_payload_bytes),
+        Some(streamed_operand_bound(placement)),
+    )
 }
 
 /// Row-served weights with the ordinary in-memory history and window materializations.
@@ -371,7 +377,9 @@ fn executor_storage_need(
         let gqa_enabled = crate::fused::metal::metal_scores_enabled();
         let tiled_kernel = plan.blocks.iter().flat_map(|block| &block.nodes).any(|n| {
             use misaka_palw_tir::{DType, Prim};
-            if gqa_enabled && n.prim == Prim::IntExp { return true; }
+            if gqa_enabled && n.prim == Prim::IntExp {
+                return true;
+            }
             let [lhs, rhs] = n.in_types.as_slice() else { return false };
             n.prim == Prim::MatMul
                 && rhs.dtype == DType::I16

@@ -74,7 +74,11 @@ fn lock_directory(path: &Path, nonblocking: bool) -> io::Result<File> {
 }
 
 fn save_inner<const N: usize>(
-    record: &Delivery, storage: &[u8; 32], body: &[u8], expected: [Tb1Field; N], mode: SaveMode<'_>,
+    record: &Delivery,
+    storage: &[u8; 32],
+    body: &[u8],
+    expected: [Tb1Field; N],
+    mode: SaveMode<'_>,
 ) -> io::Result<()> {
     let directory = lock_directory(record.path.parent().expect("custody directory"), !matches!(mode, SaveMode::Other))?;
     let inbound_view = match mode {
@@ -310,9 +314,12 @@ pub fn check_ready_custody(
 /// Reopen all qualified columns without publishing any value. Only an absent
 /// derived share can be rebuilt; authentication failures must surface.
 pub fn restore_joint_custody(
-    native: &dyn kaspa_consensus_core::api::ConsensusApi, root: &Path, receipt: &RecoveryReceipt,
+    native: &dyn kaspa_consensus_core::api::ConsensusApi,
+    root: &Path,
+    receipt: &RecoveryReceipt,
     joint: &kaspa_consensus_core::palw_tb1::vss_public::successor_ready::JointReadyReceipt,
-    holder: usize, storage: &[u8; 32],
+    holder: usize,
+    storage: &[u8; 32],
 ) -> io::Result<()> {
     use kaspa_consensus_core::palw_tb1::vss_public::successor_ready::restore_ready_share;
     if !joint.matches_recovery(receipt) {
@@ -330,26 +337,36 @@ pub fn restore_joint_custody(
             let value = restore_ready_share(native, receipt, purpose, dealer, holder, end, &row, &column, &incoming)?;
             let bytes = Zeroizing::new(value.to_bytes());
             save(&record, storage, &bytes[..], [value])?;
-            if record.read::<1>(storage)? != [value] { return Err(invalid("restored Ready share differs")); }
+            if record.read::<1>(storage)? != [value] {
+                return Err(invalid("restored Ready share differs"));
+            }
         }
     }
     Ok(())
 }
 
 fn reserve_and_sign_with<K>(
-    native: &dyn kaspa_consensus_core::api::ConsensusApi, tip: kaspa_consensus_core::Hash64, epoch: u64, freeze: crate::tb1_exposure::Tb1HolderFreeze,
-    mut packet: Vec<u8>, journal: &mut crate::tb1_exposure::HolderJournal<K>,
+    native: &dyn kaspa_consensus_core::api::ConsensusApi,
+    tip: kaspa_consensus_core::Hash64,
+    epoch: u64,
+    freeze: crate::tb1_exposure::Tb1HolderFreeze,
+    mut packet: Vec<u8>,
+    journal: &mut crate::tb1_exposure::HolderJournal<K>,
     sign: impl FnOnce(&[u8], &K) -> io::Result<Vec<u8>>,
 ) -> io::Result<Vec<u8>> {
     use crate::tb1_exposure::stable_import_epoch;
     let previous = journal.read_record()?;
-    if let Some(body) = &previous { freeze.check_window(journal.check_exposed(native, body, epoch)?)?; }
+    if let Some(body) = &previous {
+        freeze.check_window(journal.check_exposed(native, body, epoch)?)?;
+    }
     journal.reserve_message(native, freeze, &packet, epoch, previous)?;
     let sig = sign(&packet, &journal.key)?;
     let saved = journal.read_record()?.ok_or_else(|| invalid("missing successor exposure reservation"))?;
     freeze.check_window(journal.check_exposed(native, &saved, epoch)?)?;
     journal.certified_window(native, freeze, epoch)?;
-    if stable_import_epoch(native)? != epoch || native.get_sink() != tip { return Err(invalid("selected successor view changed")); }
+    if stable_import_epoch(native)? != epoch || native.get_sink() != tip {
+        return Err(invalid("selected successor view changed"));
+    }
     journal.check_journal_path()?;
     packet.extend(sig.as_slice());
     Ok(packet)

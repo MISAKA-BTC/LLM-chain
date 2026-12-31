@@ -76,21 +76,30 @@ pub fn selected_epoch(state: &PalwChainStateV2, preparation: Hash64) -> std::io:
 }
 
 pub async fn review(
-    client: &kaspa_wrpc_client::KaspaRpcClient, state: &PalwChainStateV2, tip: &kaspa_rpc_core::RpcHeader,
-    close: Hash64, slot: u64, clock: Option<(u64, u64)>,
+    client: &kaspa_wrpc_client::KaspaRpcClient,
+    state: &PalwChainStateV2,
+    tip: &kaspa_rpc_core::RpcHeader,
+    close: Hash64,
+    slot: u64,
+    clock: Option<(u64, u64)>,
 ) -> Result<Review, Box<dyn std::error::Error>> {
     use kaspa_rpc_core::api::rpc::RpcApi;
-    let result = super::read_with_transport_retry(|| client.get_palw_fence_schedule(
-        kaspa_rpc_core::GetPalwFenceScheduleRequest {
-            view: "tb1-original-clock".into(), key: format!("{}/{close}/{slot}", tip.hash),
-        },
-    )).await?;
+    let result = super::read_with_transport_retry(|| {
+        client.get_palw_fence_schedule(kaspa_rpc_core::GetPalwFenceScheduleRequest {
+            view: "tb1-original-clock".into(),
+            key: format!("{}/{close}/{slot}", tip.hash),
+        })
+    })
+    .await?;
     if !result.available || !result.found || result.now_daa != tip.daa_score || result.view_json.len() > 4096 {
         return Err("Original reservation review unavailable".into());
     }
     let review: Review = serde_json::from_str(&result.view_json)?;
-    if review.tip_daa != tip.daa_score || review.blue <= tip.blue_score || review.daa < tip.daa_score
-        || clock.is_some_and(|expected| expected != (review.blue, review.daa)) {
+    if review.tip_daa != tip.daa_score
+        || review.blue <= tip.blue_score
+        || review.daa < tip.daa_score
+        || clock.is_some_and(|expected| expected != (review.blue, review.daa))
+    {
         return Err(super::CandidateTipChanged.into());
     }
     review.verify_hint(state, tip.hash, close, slot, review.blue, review.daa)?;
@@ -99,7 +108,9 @@ pub async fn review(
 
 impl IntakeEnd {
     pub fn for_contract(selected: bool, blue: u64, daa: u64, panel: u64, last_final: Option<u64>) -> Option<Self> {
-        if !selected { return Self::selected(blue, daa, panel, last_final); }
+        if !selected {
+            return Self::selected(blue, daa, panel, last_final);
+        }
         last_final.filter(|last| daa > *last).and_then(|last| last.checked_add(1)).map(Self::PostFinal)
     }
 }
@@ -124,13 +135,17 @@ pub async fn require_follow(
     use kaspa_consensus_core::palw_tb1::common_role::handover::generation::edge_contract::anchor::paid_close::FollowClock;
     use kaspa_rpc_core::api::rpc::RpcApi;
     let Some(row) = state.tb1_exec_close_receipt(job.close) else { return Ok(false) };
-    if !selected_epoch(state, row.preparation)? { return Ok(false); }
+    if !selected_epoch(state, row.preparation)? {
+        return Ok(false);
+    }
     let (client, tip) = online.ok_or("selected paid follow-up requires live history")?;
     let stage = if final_stage { "final" } else { "g14" };
     let key = format!("{}/{}/{}/{}/{stage}", tip.hash, job.close, job.slot, job.claim);
-    let result = super::read_with_transport_retry(|| client.get_palw_fence_schedule(
-        kaspa_rpc_core::GetPalwFenceScheduleRequest { view: "tb1-follow-clock".into(), key: key.clone() },
-    )).await;
+    let result = super::read_with_transport_retry(|| {
+        client
+            .get_palw_fence_schedule(kaspa_rpc_core::GetPalwFenceScheduleRequest { view: "tb1-follow-clock".into(), key: key.clone() })
+    })
+    .await;
     if super::read_with_transport_retry(|| client.get_block_dag_info()).await?.sink != tip.hash {
         return Err(super::CandidateTipChanged.into());
     }
@@ -139,12 +154,17 @@ pub async fn require_follow(
         return Err("unavailable paid follow-up reservation".into());
     }
     let hint: FollowClock = serde_json::from_str(&result.view_json)?;
-    if hint.tip_daa != tip.daa_score || blue <= tip.blue_score || daa < tip.daa_score
-        || !hint.matches(state, tip.hash, job, blue, daa, final_stage) {
+    if hint.tip_daa != tip.daa_score
+        || blue <= tip.blue_score
+        || daa < tip.daa_score
+        || !hint.matches(state, tip.hash, job, blue, daa, final_stage)
+    {
         return Err(super::CandidateTipChanged.into());
     }
     if hint.edge.is_none() {
-        if final_stage { return Err(super::FinalNotReady.into()); }
+        if final_stage {
+            return Err(super::FinalNotReady.into());
+        }
         return Err(super::ApprovalClockWait.into());
     }
     Ok(true)

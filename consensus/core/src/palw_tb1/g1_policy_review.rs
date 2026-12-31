@@ -127,15 +127,9 @@ fn derive(c: Context) -> io::Result<Pair> {
         || expected["scope"] != SCOPE
         || expected["predecessor"] != predecessor
         || doc["historicalContext"] != context
-        || [
-            "policyAdopted",
-            "activationAllowed",
-            "signingAuthorized",
-            "submissionAuthorized",
-            "nativeAdmissionConfirmed",
-        ]
-        .iter()
-        .any(|k| expected[*k].as_bool() != Some(false))
+        || ["policyAdopted", "activationAllowed", "signingAuthorized", "submissionAuthorized", "nativeAdmissionConfirmed"]
+            .iter()
+            .any(|k| expected[*k].as_bool() != Some(false))
     {
         return Err(invalid());
     }
@@ -291,10 +285,7 @@ mod tests {
         assert!(compare_rc3(&palw_t12_shipped_params()).is_err());
         let c = historical();
         for other in [
-            Context {
-                genesis: Hash64::default(),
-                ..c
-            },
+            Context { genesis: Hash64::default(), ..c },
             Context { params: c.schedule, ..c },
             Context { schedule: c.params, ..c },
             Context { recovery: c.params, ..c },
@@ -315,13 +306,7 @@ mod tests {
         assert!(p.compare_frames(&p.exec, &p.suite).is_err());
         assert!(p.compare_frames(&p.suite, &p.suite).is_err());
         assert!(p.compare_frames(&p.suite[..p.suite.len() - 1], &p.exec).is_err());
-        for offset in [
-            0,
-            SUITE_DOMAIN.len() - 1,
-            SUITE_DOMAIN.len(),
-            SUITE_DOMAIN.len() + 2,
-            p.suite.len() - 1,
-        ] {
+        for offset in [0, SUITE_DOMAIN.len() - 1, SUITE_DOMAIN.len(), SUITE_DOMAIN.len() + 2, p.suite.len() - 1] {
             let mut changed = p.suite.clone();
             changed[offset] ^= 1;
             assert!(p.compare_frames(&changed, &p.exec).is_err());
@@ -355,11 +340,7 @@ mod tests {
         let plan = RecoveryPlan {
             suite: role.next_suite,
             roster: Hash64::from_u64_word(7),
-            rounds: [
-                round(8, 10, id(&pair.exec)),
-                round(10, 12, replay_policy_id(1)),
-                round(12, 14, role.policy_root()),
-            ],
+            rounds: [round(8, 10, id(&pair.exec)), round(10, 12, replay_policy_id(1)), round(12, 14, role.policy_root())],
         };
         assert_eq!(pair.compare_plan(&plan, &role).unwrap(), Comparison::UnadoptedMatch);
         for i in 0..3 {

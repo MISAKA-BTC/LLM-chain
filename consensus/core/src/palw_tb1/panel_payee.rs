@@ -8,9 +8,7 @@ use crate::{
     tx::Transaction,
 };
 use borsh::BorshDeserialize;
-use libcrux_ml_dsa::{
-    ml_dsa_87::{self, MLDSA87Signature, MLDSA87VerificationKey},
-};
+use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87Signature, MLDSA87VerificationKey};
 use sha3::{Digest, Sha3_512};
 
 pub const TAG: &[u8; 8] = b"TB1PAY01";
@@ -72,7 +70,9 @@ pub fn read_close(
     close_daa: u64,
     transactions: &[Transaction],
 ) -> Result<Vec<Payee>, &'static str> {
-    let payloads = transactions.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.starts_with(TAG))
+    let payloads = transactions
+        .iter()
+        .filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.starts_with(TAG))
         .map(|tx| tx.payload.as_slice());
     verify_payloads(state, chain, freeze, close_daa, payloads)
 }
@@ -110,7 +110,8 @@ pub fn verify_payloads<'a>(
         let signed = message(chain, freeze, actor, bond, record.payout_payload);
         ml_dsa_87::portable::verify(&actor_key, &signed, DOMAIN, &MLDSA87Signature::new(*actor_sig))
             .map_err(|_| "invalid PANEL actor consent")?;
-        ml_dsa_87::portable::verify(&bond_key, &signed, DOMAIN, &MLDSA87Signature::new(bond_sig)).map_err(|_| "invalid PANEL bond consent")?;
+        ml_dsa_87::portable::verify(&bond_key, &signed, DOMAIN, &MLDSA87Signature::new(bond_sig))
+            .map_err(|_| "invalid PANEL bond consent")?;
         rows.push((actor, bond, record.payout_payload));
     }
     Ok(rows)
@@ -160,7 +161,12 @@ pub(crate) fn payments(bonds: Vec<PalwBondKeyV2>, panel_now: u64) -> Result<Vec<
 /// Resolve the MOE3 Panel service leg from the parent's approved draw and the
 /// archived EXEC close. Uses the same signed destinations as award acceptance.
 pub fn moe3_service_outputs(
-    state: &PalwChainStateV2, claim: Hash64, miner: PalwBondKeyV2, close_id: Hash64, close: &crate::block::Block, amount: u64,
+    state: &PalwChainStateV2,
+    claim: Hash64,
+    miner: PalwBondKeyV2,
+    close_id: Hash64,
+    close: &crate::block::Block,
+    amount: u64,
 ) -> Result<Vec<(Hash64, u64)>, crate::palw_native_resource_v1::NativeDecodeErrorV1<PayeeError>> {
     use crate::palw_native_resource_v1::NativeDecodeErrorV1::Decode;
     let draw = state.qf1_panel_draw(claim).ok_or(Decode(PayeeError::History))?;

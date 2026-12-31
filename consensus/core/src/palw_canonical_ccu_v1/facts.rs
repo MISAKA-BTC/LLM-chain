@@ -148,24 +148,29 @@ impl CanonicalExecutionFactsV1 {
             let h = meter.history_at(o, fact.position).ok_or_else(|| invalid("routing history overflow"))?;
             // Route validation borrows registered dimensions; it never
             // allocates one shape vector for each signed route fact.
-            let dim = |d:&Dim| match d {Dim::Fixed(v)=>*v,Dim::H=>h};
-            let axis=usize::from(axis);
-            let extent=match node.inputs[0] {
-                Ref::Node(n)=>block.nodes[n as usize].out.shape.get(axis).map(dim),
-                Ref::CarryIn(n)=>block.carry_in[n as usize].shape.get(axis).map(dim),
-                Ref::Param(n)=>p.params[n as usize].shape.get(axis).copied(),
-                Ref::Const(n)=>p.consts[n as usize].shape.get(axis).copied(),
-                Ref::State(n)=>p.states[n as usize].shape.get(axis).copied(),
-                Ref::Input(_)=>None,
-            }.ok_or_else(||invalid("routing axis absent"))?;
-            let output=&node.out.shape;
-            let product=|a:&[Dim]|a.iter().try_fold(1usize,|n,d|n.checked_mul(dim(d) as usize))
-                .ok_or_else(||invalid("routing shape overflows"));
-            if output.get(axis).map(dim)!=Some(k) || fact.indices.len()!=product(output)? {
+            let dim = |d: &Dim| match d {
+                Dim::Fixed(v) => *v,
+                Dim::H => h,
+            };
+            let axis = usize::from(axis);
+            let extent = match node.inputs[0] {
+                Ref::Node(n) => block.nodes[n as usize].out.shape.get(axis).map(dim),
+                Ref::CarryIn(n) => block.carry_in[n as usize].shape.get(axis).map(dim),
+                Ref::Param(n) => p.params[n as usize].shape.get(axis).copied(),
+                Ref::Const(n) => p.consts[n as usize].shape.get(axis).copied(),
+                Ref::State(n) => p.states[n as usize].shape.get(axis).copied(),
+                Ref::Input(_) => None,
+            }
+            .ok_or_else(|| invalid("routing axis absent"))?;
+            let output = &node.out.shape;
+            let product = |a: &[Dim]| {
+                a.iter().try_fold(1usize, |n, d| n.checked_mul(dim(d) as usize)).ok_or_else(|| invalid("routing shape overflows"))
+            };
+            if output.get(axis).map(dim) != Some(k) || fact.indices.len() != product(output)? {
                 return Err(invalid("active expert shape or count differs"));
             }
-            let inner=product(&output[axis+1..])?;
-            let outer=product(&output[..axis])?;
+            let inner = product(&output[axis + 1..])?;
+            let outer = product(&output[..axis])?;
             for a in 0..outer {
                 for i in 0..inner {
                     let mut prior = None;

@@ -24,11 +24,7 @@ impl LazyFreeSample {
             Some(t) if t >= expiry => "expired",
             Some(_) => "fresh",
         };
-        Reading {
-            status,
-            age_ms: age.map(|t| u64::try_from(t.as_millis()).unwrap_or(u64::MAX)),
-            credit: self.credit(now, expiry),
-        }
+        Reading { status, age_ms: age.map(|t| u64::try_from(t.as_millis()).unwrap_or(u64::MAX)), credit: self.credit(now, expiry) }
     }
 
     pub(super) fn complete(&mut self, started_at: Instant, result: Option<u64>) {

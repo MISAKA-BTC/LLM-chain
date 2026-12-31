@@ -155,7 +155,9 @@ impl Header {
     #[wasm_bindgen(getter = gc2Extension)]
     pub fn get_gc2_extension(&self) -> std::result::Result<JsValue, JsError> {
         self.inner().check_gc2_extension_shape().map_err(|why| JsError::new(&why.to_string()))?;
-        if self.inner().version != native::GC2_HEADER_VERSION { return Ok(JsValue::UNDEFINED); }
+        if self.inner().version != native::GC2_HEADER_VERSION {
+            return Ok(JsValue::UNDEFINED);
+        }
         serde_wasm_bindgen::to_value(&self.inner().gc2_extension).map_err(|why| JsError::new(&why.to_string()))
     }
 
@@ -313,8 +315,11 @@ impl Header {
 }
 
 fn optional_header_hash(object: &Object, field: &'static str) -> Result<Hash64, Error> {
-    object.try_get_value(field)?.map(|value| value.try_into_owned()
-        .map_err(|why| Error::convert(field, why))).transpose().map(|value| value.unwrap_or_default())
+    object
+        .try_get_value(field)?
+        .map(|value| value.try_into_owned().map_err(|why| Error::convert(field, why)))
+        .transpose()
+        .map(|value| value.unwrap_or_default())
 }
 
 impl TryCastFromJs for Header {
@@ -340,9 +345,11 @@ impl TryCastFromJs for Header {
                 let parents_by_level = parents_by_level_vec.try_into()?;
 
                 let version = object.get_u16("version")?;
-                let gc2_extension: native::Gc2HeaderExtension = object.try_get_value("gc2Extension")?
+                let gc2_extension: native::Gc2HeaderExtension = object
+                    .try_get_value("gc2Extension")?
                     .map(|value| serde_wasm_bindgen::from_value(value).map_err(Error::from))
-                    .transpose()?.unwrap_or_default();
+                    .transpose()?
+                    .unwrap_or_default();
                 gc2_extension.check_for_version(version).map_err(|why| Error::convert("gc2Extension", why))?;
                 let mut header = native::Header {
                     hash: object.get_value("hash")?.try_into_owned().unwrap_or_default(),
@@ -365,7 +372,10 @@ impl TryCastFromJs for Header {
                     // PR-9.5d: optional `powAlgoId` JS field; defaults to the
                     // Phase 1 kHeavyHash algo id when absent. The WASM Header
                     // getter/setter for this field is a Phase-2 follow-on.
-                    pow_algo_id: object.try_get_value("powAlgoId")?.map(|value| value.try_as_u8()).transpose()?
+                    pow_algo_id: object
+                        .try_get_value("powAlgoId")?
+                        .map(|value| value.try_as_u8())
+                        .transpose()?
                         .unwrap_or(kaspa_consensus_core::pow_layer0::POW_ALGO_ID_KHEAVYHASH),
                     daa_score: object.get_u64("daaScore")?,
                     bits: object.get_u32("bits")?,
@@ -381,8 +391,11 @@ impl TryCastFromJs for Header {
                     evm_commitment_root: optional_header_hash(&object, "evmCommitmentRoot")?,
                     overlay_commitment_root: optional_header_hash(&object, "overlayCommitmentRoot")?,
                     palw_state_root: optional_header_hash(&object, "palwStateRoot")?,
-                    palw_commitment: object.try_get_value("palwCommitment")?
-                        .map(|value| value.try_as_vec_u8()).transpose()?.unwrap_or_default(),
+                    palw_commitment: object
+                        .try_get_value("palwCommitment")?
+                        .map(|value| value.try_as_vec_u8())
+                        .transpose()?
+                        .unwrap_or_default(),
                     gc2_extension,
                 };
 

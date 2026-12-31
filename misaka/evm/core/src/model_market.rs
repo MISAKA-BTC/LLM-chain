@@ -37,9 +37,9 @@
 use kaspa_consensus_core::evm::model_market::{
     MAX_MARKET_ACTIONS_PER_EVM_BLOCK, MAX_MARKET_ACTIONS_PER_EVM_BLOCK_PER_ACCOUNT, MISAKA_MODEL_AMM_PRECOMPILE,
     MISAKA_MODEL_POSITION_PRECOMPILE, MISAKA_MODEL_REGISTRY_PRECOMPILE, MISAKA_MODEL_WRITER, PALW_EVM_ACTION_BUY,
-    PALW_EVM_ACTION_SEED, PALW_EVM_ACTION_SELL, PALW_EVM_ACTION_CLAIM_LEGACY_POSITION, PALW_EVM_MARKET_ACTION_ENCODING_V1, PALW_EVM_WRITER_GAS_V1, PalwEvmMarketActionKindV1,
-    PalwEvmMarketActionV1, PalwEvmMarketFencesV1, PalwEvmSettlementOutcomeV1, PalwEvmSettlementV1, PalwEvmViewV1, evm_holder_v1,
-    facade_address_v1,
+    PALW_EVM_ACTION_CLAIM_LEGACY_POSITION, PALW_EVM_ACTION_SEED, PALW_EVM_ACTION_SELL, PALW_EVM_MARKET_ACTION_ENCODING_V1,
+    PALW_EVM_WRITER_GAS_V1, PalwEvmMarketActionKindV1, PalwEvmMarketActionV1, PalwEvmMarketFencesV1, PalwEvmSettlementOutcomeV1,
+    PalwEvmSettlementV1, PalwEvmViewV1, evm_holder_v1, facade_address_v1,
 };
 use kaspa_consensus_core::evm::{EVM_NATIVE_SCALE, EvmAddress, EvmLog};
 use kaspa_consensus_core::palw_model_market_v1::{
@@ -543,7 +543,9 @@ enum Action {
     },
     /// ADR-0090: the seed — the call's value is the whole of it.
     Seed,
-    ClaimLegacyPosition { recipient: Hash64 },
+    ClaimLegacyPosition {
+        recipient: Hash64,
+    },
 }
 
 /// What a facade call turned out to be.
@@ -1260,7 +1262,11 @@ pub fn decode_action_log(log: &Log, seq: u32) -> Option<PalwEvmMarketActionV1> {
     if id == u64::from(PALW_EVM_ACTION_CLAIM_LEGACY_POSITION) {
         let recipient = hash_from_words(&record[68..100], &record[100..132]);
         return (recipient != Hash64::default()).then_some(PalwEvmMarketActionV1 {
-            seq, account, line_id, kind: PalwEvmMarketActionKindV1::ClaimLegacyPosition { recipient }, gross_sompi: 0,
+            seq,
+            account,
+            line_id,
+            kind: PalwEvmMarketActionKindV1::ClaimLegacyPosition { recipient },
+            gross_sompi: 0,
         });
     }
     let w3 = field(68)?;

@@ -79,8 +79,15 @@ impl CommonVssEpoch {
             if receipt.round() != round {
                 return Err(io::Error::other("selected TB1 handover round mismatch"));
             }
-            let epoch =
-                Self::load(state, receipt.epoch_number, receipt.assignment, receipt.plan.clone(), &receipt.seats, Some(&receipt), None)?;
+            let epoch = Self::load(
+                state,
+                receipt.epoch_number,
+                receipt.assignment,
+                receipt.plan.clone(),
+                &receipt.seats,
+                Some(&receipt),
+                None,
+            )?;
             return epoch.map(Some).ok_or_else(|| io::Error::other("selected TB1 handover lost its bound custody"));
         }
         if let Some(epoch) = crate::palw_state_v2::t12_expired::selected_epoch(state, None)? {
@@ -94,7 +101,15 @@ impl CommonVssEpoch {
             if receipt.round() != round {
                 return Err(io::Error::other("common handover index mismatch"));
             }
-            return Self::load(state, receipt.epoch_number, receipt.assignment, receipt.plan.clone(), &receipt.seats, Some(&receipt), None);
+            return Self::load(
+                state,
+                receipt.epoch_number,
+                receipt.assignment,
+                receipt.plan.clone(),
+                &receipt.seats,
+                Some(&receipt),
+                None,
+            );
         }
         if let Some(epoch) = crate::palw_state_v2::t12_expired::selected_epoch(state, Some(round))? {
             return Ok(Some(epoch));
@@ -185,15 +200,19 @@ impl CommonVssEpoch {
             authority_block,
             activated_at: review.map_or_else(|| opening.map_or(activated_at, |h| h.block), |s| s.block()),
         };
-        if opening.is_some() && let Some(ready) = state.tb1_common_joint_ready(assignment)?
-            && !ready.matches_common(&epoch) {
+        if opening.is_some()
+            && let Some(ready) = state.tb1_common_joint_ready(assignment)?
+            && !ready.matches_common(&epoch)
+        {
             if state.tb1_generation_decision(assignment)?.is_none() {
                 return Err(io::Error::new(io::ErrorKind::InvalidData, "missing Joint generation"));
             }
             epoch.bind_paid_cuts(&ready)?;
-            let pair = crate::palw_tb1::qualification::QualifiedExecPanel::from_common_ready(state,&epoch,&ready)?;
-            if state.common_prepared_row(ready.block)? != Some([assignment, epoch.round_ref(RecoveryPurpose::Role), Hash64::from_bytes(pair.commitment())]) {
-                return Err(io::Error::new(io::ErrorKind::InvalidData,"unbound retained edge Joint"));
+            let pair = crate::palw_tb1::qualification::QualifiedExecPanel::from_common_ready(state, &epoch, &ready)?;
+            if state.common_prepared_row(ready.block)?
+                != Some([assignment, epoch.round_ref(RecoveryPurpose::Role), Hash64::from_bytes(pair.commitment())])
+            {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "unbound retained edge Joint"));
             }
         }
         Ok(Some(epoch))
@@ -201,14 +220,16 @@ impl CommonVssEpoch {
 
     // VSS keys are bound to the acceptance child. Exposure, release and
     // handover journals keep their original assignment-wide identities.
-    pub(in crate::palw_tb1) fn bind_paid_cuts(&mut self,ready:&JointReadyReceipt)->io::Result<()> {
-        let rounds=ready.rounds.each_ref().map(|r|r.round);
-        if self.paid_cuts.is_some() || rounds[0]==rounds[1] || rounds.iter().any(|id|
-            *id==Hash64::default() || RecoveryPurpose::ORDERED.iter().any(|p|*id==self.round_ref(*p)))
-            || !ready.matches_rounds(self.assignment,|p|rounds[p.ordinal() as usize]) {
-            return Err(io::Error::new(io::ErrorKind::InvalidData,"invalid edge VSS bindings"));
+    pub(in crate::palw_tb1) fn bind_paid_cuts(&mut self, ready: &JointReadyReceipt) -> io::Result<()> {
+        let rounds = ready.rounds.each_ref().map(|r| r.round);
+        if self.paid_cuts.is_some()
+            || rounds[0] == rounds[1]
+            || rounds.iter().any(|id| *id == Hash64::default() || RecoveryPurpose::ORDERED.iter().any(|p| *id == self.round_ref(*p)))
+            || !ready.matches_rounds(self.assignment, |p| rounds[p.ordinal() as usize])
+        {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid edge VSS bindings"));
         }
-        self.paid_cuts=Some(rounds);
+        self.paid_cuts = Some(rounds);
         Ok(())
     }
 
@@ -218,8 +239,8 @@ impl CommonVssEpoch {
         self.paid_cuts.is_some()
     }
 
-    pub fn paid_round(&self,purpose:RecoveryPurpose)->Hash64 {
-        self.paid_cuts.and_then(|ids| ids.get(purpose.ordinal() as usize).copied()).unwrap_or_else(||self.round_ref(purpose))
+    pub fn paid_round(&self, purpose: RecoveryPurpose) -> Hash64 {
+        self.paid_cuts.and_then(|ids| ids.get(purpose.ordinal() as usize).copied()).unwrap_or_else(|| self.round_ref(purpose))
     }
 
     fn verify_authority(
@@ -465,7 +486,12 @@ fn read_epoch_cut(
 }
 
 fn apply_public(
-    transcripts: &mut [PublicTranscript; 4], roster: PublicRoster<'_>, round: Hash64, phase: usize, cut: Hash64, payload: &[u8],
+    transcripts: &mut [PublicTranscript; 4],
+    roster: PublicRoster<'_>,
+    round: Hash64,
+    phase: usize,
+    cut: Hash64,
+    payload: &[u8],
 ) {
     for (dealer, transcript) in transcripts.iter_mut().enumerate() {
         if phase != 0 && !transcript.has_complaints() {
@@ -481,8 +507,14 @@ fn apply_public(
 // Keep the signed transcripts and dealer/holder quorum check common.
 // Only the derivation of the five observed phase boundaries differs.
 fn verify_phase_history(
-    native: &dyn ConsensusApi, purpose: RecoveryPurpose, roster: PublicRoster<'_>, round: Hash64, cut: Hash64,
-    cuts: [Hash64; 4], scores: [u64; 5], blocks: Vec<(Hash64, u64)>,
+    native: &dyn ConsensusApi,
+    purpose: RecoveryPurpose,
+    roster: PublicRoster<'_>,
+    round: Hash64,
+    cut: Hash64,
+    cuts: [Hash64; 4],
+    scores: [u64; 5],
+    blocks: Vec<(Hash64, u64)>,
 ) -> io::Result<SuccessorReadyCut> {
     let mut transcripts: [PublicTranscript; 4] = Default::default();
     let mut result = SuccessorReadyCut { round, cut, ends: [None; 4], holders: Default::default() };
@@ -532,47 +564,79 @@ fn verify_phase_history(
 /// Read only. Never produces a legacy Joint receipt or uses the historical
 /// round domain. Verify every selected edge back to the recorded exchange.
 pub(crate) fn review_edge_ready(
-    native: &dyn ConsensusApi, epoch: &CommonVssEpoch, purpose: RecoveryPurpose, round: Hash64,
-    phases: [crate::palw_tb1::common_role::handover::generation::selected_edges::Header; 5], span: u64,
+    native: &dyn ConsensusApi,
+    epoch: &CommonVssEpoch,
+    purpose: RecoveryPurpose,
+    round: Hash64,
+    phases: [crate::palw_tb1::common_role::handover::generation::selected_edges::Header; 5],
+    span: u64,
 ) -> io::Result<SuccessorReadyCut> {
     let blocks = edge_history(native, epoch, purpose, round, &phases, span)?;
     let [start, complaint, reveal, consistent, ready] = phases.map(|h| Hash64::from_bytes(h.block));
-    verify_phase_history(native, purpose, PublicRoster::Common(epoch), round, ready,
-        [start, complaint, reveal, consistent], phases.map(|h| h.blue), blocks)
+    verify_phase_history(
+        native,
+        purpose,
+        PublicRoster::Common(epoch),
+        round,
+        ready,
+        [start, complaint, reveal, consistent],
+        phases.map(|h| h.blue),
+        blocks,
+    )
 }
 
 // Use the same selected-parent and original authorization checks when
 // signing a partial phase as when reconstructing the complete Ready set.
 fn edge_history(
-    native: &dyn ConsensusApi, epoch: &CommonVssEpoch, purpose: RecoveryPurpose, round: Hash64,
-    phases: &[crate::palw_tb1::common_role::handover::generation::selected_edges::Header], span: u64,
+    native: &dyn ConsensusApi,
+    epoch: &CommonVssEpoch,
+    purpose: RecoveryPurpose,
+    round: Hash64,
+    phases: &[crate::palw_tb1::common_role::handover::generation::selected_edges::Header],
+    span: u64,
 ) -> io::Result<Vec<(Hash64, u64)>> {
     let invalid = || io::Error::new(io::ErrorKind::InvalidData, "inconsistent selected-edge Ready history");
-    if phases.is_empty() || phases.len() > 5 || span > 1_000_000 || span < (phases.len() - 1) as u64 || phases.windows(2).any(|p| p[0].blue >= p[1].blue || p[0].daa > p[1].daa)
-        || round == epoch.round_ref(purpose) || round == Hash64::default() {
+    if phases.is_empty()
+        || phases.len() > 5
+        || span > 1_000_000
+        || span < (phases.len() - 1) as u64
+        || phases.windows(2).any(|p| p[0].blue >= p[1].blue || p[0].daa > p[1].daa)
+        || round == epoch.round_ref(purpose)
+        || round == Hash64::default()
+    {
         return Err(invalid());
     }
     let start = Hash64::from_bytes(phases[0].block);
-    if !epoch.authenticated_at(native, start)? { return Err(invalid()); }
+    if !epoch.authenticated_at(native, start)? {
+        return Err(invalid());
+    }
     let mut blocks = Vec::new();
-    let mut current = Hash64::from_bytes(phases[phases.len()-1].block);
+    let mut current = Hash64::from_bytes(phases[phases.len() - 1].block);
     let mut next = phases.len();
     let mut newer: Option<(u64, u64)> = None;
     for edge in 0..=span {
         let header = native.get_header(current).map_err(io::Error::other)?;
         let parent = native.get_selected_parent_hash(current).map_err(io::Error::other)?;
-        if header.hash != current || crate::hashing::header::hash(&header) != current || !header.direct_parents().contains(&parent)
-            || newer.is_some_and(|(blue, daa)| blue <= header.blue_score || daa < header.daa_score) {
+        if header.hash != current
+            || crate::hashing::header::hash(&header) != current
+            || !header.direct_parents().contains(&parent)
+            || newer.is_some_and(|(blue, daa)| blue <= header.blue_score || daa < header.daa_score)
+        {
             return Err(invalid());
         }
         let expected = phases[next.checked_sub(1).ok_or_else(invalid)?];
         if header.blue_score <= expected.blue {
             if (current.as_bytes(), parent.as_bytes(), header.blue_score, header.daa_score)
-                != (expected.block, expected.parent, expected.blue, expected.daa) { return Err(invalid()); }
+                != (expected.block, expected.parent, expected.blue, expected.daa)
+            {
+                return Err(invalid());
+            }
             next -= 1;
         }
         if edge == span {
-            if next != 0 || current != start { return Err(invalid()); }
+            if next != 0 || current != start {
+                return Err(invalid());
+            }
             break;
         }
         blocks.try_reserve(1).map_err(io::Error::other)?;

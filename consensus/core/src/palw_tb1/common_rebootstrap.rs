@@ -4,8 +4,10 @@ mod g1;
 /// Calendar validation only. Does not restore the one-use recovery right.
 pub(crate) fn review_edge_calendar(terms: &CommonRecovery, params: &Params, blue: u64) -> Result<(), &'static str> {
     let rules = params.palw_tb1_generation.ok_or("missing T12 clock rules")?;
-    if !rules.public_edge_contract(params) || terms.valid_from_daa < rules.activation_daa ||
-        terms.valid_from_daa.checked_add(776).is_none() {
+    if !rules.public_edge_contract(params)
+        || terms.valid_from_daa < rules.activation_daa
+        || terms.valid_from_daa.checked_add(776).is_none()
+    {
         return Err("unsupported T12 calendar");
     }
     g1::check(terms, params, blue)
@@ -17,12 +19,7 @@ use super::{
     rebootstrap::RecoveryPlan,
     signatures,
 };
-use crate::{
-    Hash, Hash64,
-    config::params::Params,
-    palw_state_v2::PalwChainStateV2,
-    tx::TransactionOutpoint,
-};
+use crate::{Hash, Hash64, config::params::Params, palw_state_v2::PalwChainStateV2, tx::TransactionOutpoint};
 use borsh::{BorshDeserialize, BorshSerialize};
 use libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey;
 use sha3::{Digest, Sha3_256, Sha3_512};
@@ -48,9 +45,16 @@ pub fn authorized_ruleset(params: &Params) -> Option<Hash> {
 }
 
 fn recovery_ruleset(base: Hash, recovery: u64, common: u64, policy: Hash64) -> Hash {
-    Hash::from_bytes(Sha3_256::new().chain_update(b"MISAKA/TB1/testnet12/common-recovery-ruleset/v2")
-        .chain_update(base.as_bytes()).chain_update(recovery.to_le_bytes())
-        .chain_update(common.to_le_bytes()).chain_update(policy.as_byte_slice()).finalize().into())
+    Hash::from_bytes(
+        Sha3_256::new()
+            .chain_update(b"MISAKA/TB1/testnet12/common-recovery-ruleset/v2")
+            .chain_update(base.as_bytes())
+            .chain_update(recovery.to_le_bytes())
+            .chain_update(common.to_le_bytes())
+            .chain_update(policy.as_byte_slice())
+            .finalize()
+            .into(),
+    )
 }
 
 #[derive(Clone, BorshSerialize, BorshDeserialize)]
@@ -105,7 +109,8 @@ impl CommonRecovery {
         let ruleset = authorized_ruleset(params).ok_or("missing authorized common recovery schedule or capacity policy")?;
         self.plan.commitments()?;
         if params.net.network_type() == crate::network::NetworkType::Mainnet {
-            let chain = crate::palw_attempt_v2::palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
+            let chain =
+                crate::palw_attempt_v2::palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
             original.rounds(chain.as_bytes()).map_err(|_| "invalid committed predecessor plan or roster")?;
         }
         if !params.palw_common_recovery_active_at(self.valid_from_daa)
@@ -156,7 +161,11 @@ pub struct KeyBoundRecovery {
 }
 
 pub fn verify_key_bound_certificate(
-    payload: &[u8], params: &Params, state: &PalwChainStateV2, daa: u64, blue: u64,
+    payload: &[u8],
+    params: &Params,
+    state: &PalwChainStateV2,
+    daa: u64,
+    blue: u64,
     unspent: impl FnMut(&TransactionOutpoint) -> Option<u64>,
 ) -> Result<(CommonRecovery, KeyBoundRecovery), &'static str> {
     let (terms, auth) = read_key_bound(payload, params, daa, blue)?;
@@ -167,25 +176,39 @@ pub fn verify_key_bound_certificate(
 pub fn review_body(packet: &[u8], params: &Params) -> Result<(&'static [u8], usize), &'static str> {
     let profile = params.palw_tb1_stage_capacity_policy().ok_or("missing recovery profile")?;
     let (domain, size) = if profile.authenticated_handover {
-        if !profile.short_freeze { return Err("invalid handover profile"); }
+        if !profile.short_freeze {
+            return Err("invalid handover profile");
+        }
         (KEY_BOUND_DOMAIN, KEY_BOUND_BODY_LEN)
-    } else { (DOMAIN, BODY_LEN) };
-    if packet.len() != size + 10520 { return Err("wrong recovery preview width"); }
+    } else {
+        (DOMAIN, BODY_LEN)
+    };
+    if packet.len() != size + 10520 {
+        return Err("wrong recovery preview width");
+    }
     if size == KEY_BOUND_BODY_LEN {
         let keys: [Hash64; 4] = borsh::from_slice(&packet[BODY_LEN..size]).map_err(|_| "invalid seat commitments")?;
-        if keys.contains(&Hash64::default()) { return Err("empty successor key commitment"); }
+        if keys.contains(&Hash64::default()) {
+            return Err("empty successor key commitment");
+        }
     }
     Ok((domain, size))
 }
 
-pub fn approval_id(domain: &[u8], body: &[u8]) -> Hash64 { digest(domain, body) }
+pub fn approval_id(domain: &[u8], body: &[u8]) -> Hash64 {
+    digest(domain, body)
+}
 
 fn read_key_bound(payload: &[u8], params: &Params, daa: u64, blue: u64) -> Result<(CommonRecovery, KeyBoundRecovery), &'static str> {
     if !params.palw_tb1_stage_capacity_policy().is_some_and(|p| p.short_freeze && p.authenticated_handover)
-        || !params.palw_common_recovery_active_at(daa) || !params.palw_tb1_common_roles_active_at(daa) {
+        || !params.palw_common_recovery_active_at(daa)
+        || !params.palw_tb1_common_roles_active_at(daa)
+    {
         return Err("key-bound recovery inactive");
     }
-    let (packet, rest) = payload.strip_prefix(KEY_BOUND_TAG).and_then(|p| p.split_at_checked(KEY_BOUND_BODY_LEN + 10520))
+    let (packet, rest) = payload
+        .strip_prefix(KEY_BOUND_TAG)
+        .and_then(|p| p.split_at_checked(KEY_BOUND_BODY_LEN + 10520))
         .ok_or("short key-bound recovery")?;
     let (domain, size) = review_body(packet, params)?;
     let (body, manifest) = packet.split_at(size);
@@ -193,7 +216,9 @@ fn read_key_bound(payload: &[u8], params: &Params, daa: u64, blue: u64) -> Resul
     let terms: CommonRecovery = borsh::from_slice(terms_bytes).map_err(|_| "invalid key-bound terms")?;
     let keys = borsh::from_slice(key_bytes).map_err(|_| "invalid successor key commitments")?;
     let (&count, votes) = rest.split_first().ok_or("missing predecessor quorum")?;
-    if !(3..=4).contains(&count) || votes.len() != usize::from(count) * 4628 { return Err("invalid predecessor quorum"); }
+    if !(3..=4).contains(&count) || votes.len() != usize::from(count) * 4628 {
+        return Err("invalid predecessor quorum");
+    }
     let original: Tb1BootstrapPlan = borsh::from_slice(manifest).map_err(|_| "invalid predecessor manifest")?;
     terms.check_terms(&original, params, daa, blue)?;
     check_fresh_custody(blue, terms.plan.rounds.each_ref().map(|r| r.vss_and_freeze_blue[0]))?;
@@ -222,9 +247,7 @@ pub fn preview_request(
 ) -> Result<(CommonRecovery, Hash64), &'static str> {
     let point = state.last_point().ok_or("missing selected parent")?;
     let (daa, blue) = (point.daa_score, point.blue_score);
-    if packet.len() > MAX_PREVIEW_BYTES
-        || !params.palw_tb1_common_roles_active_at(daa)
-        || !params.palw_common_recovery_active_at(daa)
+    if packet.len() > MAX_PREVIEW_BYTES || !params.palw_tb1_common_roles_active_at(daa) || !params.palw_common_recovery_active_at(daa)
     {
         return Err("common-duty recovery preview unavailable");
     }
@@ -255,8 +278,18 @@ pub fn preview_request(
     }
     terms.check_terms(&original, params, inclusion_daa, inclusion_blue)?;
     terms.check_cohort(params, state, unspent)?;
-    if super::stage_capacity::Allocation::check(params, state, terms.assignment(), &terms.plan, inclusion_blue,
-        inclusion_daa, terms.terms.evidence_until_exclusive).map_err(|_| "invalid TB1 capacity ledger")?.is_none() {
+    if super::stage_capacity::Allocation::check(
+        params,
+        state,
+        terms.assignment(),
+        &terms.plan,
+        inclusion_blue,
+        inclusion_daa,
+        terms.terms.evidence_until_exclusive,
+    )
+    .map_err(|_| "invalid TB1 capacity ledger")?
+    .is_none()
+    {
         return Err("common TB1 staged capacity unavailable");
     }
     Ok((terms, approval_id(domain, body)))
@@ -280,7 +313,9 @@ pub fn verify_certificate(
 
 /// Check the exact signed statement, original authority manifest, quorum and inclusion window.
 fn read_signed(payload: &[u8], params: &Params, daa: u64, blue: u64) -> Result<CommonRecovery, &'static str> {
-    if params.palw_tb1_stage_capacity_policy().is_some_and(|p| p.authenticated_handover) { return Err("new profile requires key-bound recovery"); }
+    if params.palw_tb1_stage_capacity_policy().is_some_and(|p| p.authenticated_handover) {
+        return Err("new profile requires key-bound recovery");
+    }
     let (body, rest) = payload.strip_prefix(TAG).and_then(|p| p.split_first_chunk::<BODY_LEN>()).ok_or("short common recovery")?;
     let (manifest, rest) = rest.split_first_chunk::<10520>().ok_or("missing original plan")?;
     let (&count, rest) = rest.split_first().ok_or("missing recovery quorum")?;
@@ -288,7 +323,9 @@ fn read_signed(payload: &[u8], params: &Params, daa: u64, blue: u64) -> Result<C
         return Err("invalid common recovery quorum");
     }
     let (votes, witness) = rest.split_at_checked(usize::from(count) * 4628).ok_or("short recovery quorum")?;
-    if !witness.is_empty() { return Err("unexpected trailing all-bond recovery bytes"); }
+    if !witness.is_empty() {
+        return Err("unexpected trailing all-bond recovery bytes");
+    }
     let original: Tb1BootstrapPlan = borsh::from_slice(manifest).map_err(|_| "invalid original plan")?;
     let terms: CommonRecovery = borsh::from_slice(body).map_err(|_| "invalid common recovery")?;
     terms.check_terms(&original, params, daa, blue)?;
@@ -299,7 +336,12 @@ fn read_signed(payload: &[u8], params: &Params, daa: u64, blue: u64) -> Result<C
 pub const MAX_FUNDING_CARRIER_BYTES: usize = MAX_PREVIEW_BYTES + 8 + 1 + 4 * 4628;
 
 /// Verify the original seats' signatures and return exactly the reviewed v3 packet.
-pub fn key_bound_signed_preview<'a>(payload: &'a [u8], params: &Params, daa: u64, blue: u64) -> Result<(Hash64, &'a [u8]), &'static str> {
+pub fn key_bound_signed_preview<'a>(
+    payload: &'a [u8],
+    params: &Params,
+    daa: u64,
+    blue: u64,
+) -> Result<(Hash64, &'a [u8]), &'static str> {
     let (_, auth) = read_key_bound(payload, params, daa, blue)?;
     Ok((auth.authority, &payload[KEY_BOUND_TAG.len()..KEY_BOUND_TAG.len() + KEY_BOUND_BODY_LEN + 10520]))
 }
@@ -311,7 +353,9 @@ pub fn signed_preview(payload: &[u8], params: &Params, daa: u64, blue: u64, expe
     }
     if payload.starts_with(KEY_BOUND_TAG) {
         let (authority, packet) = key_bound_signed_preview(payload, params, daa, blue)?;
-        if authority != expected { return Err("carrier differs from key-bound recovery approval"); }
+        if authority != expected {
+            return Err("carrier differs from key-bound recovery approval");
+        }
         return Ok(packet.to_vec());
     }
     let terms = read_signed(payload, params, daa, blue)?;
@@ -360,7 +404,10 @@ mod tests {
     fn recovery_schedule_binds_both_cuts_and_policy() {
         let base = Hash::from_bytes([0xcc; 32]);
         let policy = Hash64::from_bytes([0xab; 64]);
-        assert_eq!(recovery_ruleset(base, 150, 150, policy).to_string(), "65da830e0f47c860424dedd11534222c257cb82418141e087e49e271dd302b53");
+        assert_eq!(
+            recovery_ruleset(base, 150, 150, policy).to_string(),
+            "65da830e0f47c860424dedd11534222c257cb82418141e087e49e271dd302b53"
+        );
         let digest = recovery_ruleset(base, 150, 123, policy);
         assert_eq!(digest.to_string(), "bec8fb0a4474dac9c9e3fdf707f39c5129fc2ec318e4f74224cf0f75ec72981d");
         assert_ne!(digest, base);

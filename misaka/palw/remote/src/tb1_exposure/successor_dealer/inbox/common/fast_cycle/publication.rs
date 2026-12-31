@@ -171,7 +171,9 @@ impl DealerCustody<'_> {
 // Original-custody publication continues after Ready through the native
 // short-freeze, share-release, and certificate phases.
 fn publication_limits(
-    snapshot: &FastCycleSnapshotV1, cycle: &CycleSnapshotV1, round: &RoundSnapshotV1,
+    snapshot: &FastCycleSnapshotV1,
+    cycle: &CycleSnapshotV1,
+    round: &RoundSnapshotV1,
 ) -> io::Result<Option<(u64, u64, u64, u64, u64)>> {
     let Some(freeze) = round.freeze else { return Ok(None) };
     if let Some(scope) = cycle.review {
@@ -182,25 +184,33 @@ fn publication_limits(
     let (from, until) = if freeze.purpose == 0 {
         (start, start.checked_add(kaspa_consensus_core::palw_fast_final600::EXEC_RELEASE_END_MS))
     } else {
-        (start.checked_add(kaspa_consensus_core::palw_fast_final600::ORIGINAL_WINDOW_MS[1])
-            .ok_or_else(|| invalid("PANEL release clock overflow"))?,
-         start.checked_add(kaspa_consensus_core::palw_fast_final600::PANEL_READY_END_MS))
+        (
+            start
+                .checked_add(kaspa_consensus_core::palw_fast_final600::ORIGINAL_WINDOW_MS[1])
+                .ok_or_else(|| invalid("PANEL release clock overflow"))?,
+            start.checked_add(kaspa_consensus_core::palw_fast_final600::PANEL_READY_END_MS),
+        )
     };
     let until = until.ok_or_else(|| invalid("cycle publication clock overflow"))?;
     Ok(Some((until, from, until, from, until)))
 }
 impl DealerCustody<'_> {
     fn native_publication(
-        &self, native: &dyn ConsensusApi, snapshot: &FastCycleSnapshotV1,
-        cycle: &CycleSnapshotV1, round: &RoundSnapshotV1,
+        &self,
+        native: &dyn ConsensusApi,
+        snapshot: &FastCycleSnapshotV1,
+        cycle: &CycleSnapshotV1,
+        round: &RoundSnapshotV1,
     ) -> io::Result<()> {
         view::current(native, snapshot.tip, snapshot.import_epoch)?;
         let mut called = false;
         native.palw_tb1_read_schedule_state(snapshot.tip, snapshot.tip, &mut |state| {
-            if called { return Err(invalid("publication repeated native state callback")); }
+            if called {
+                return Err(invalid("publication repeated native state callback"));
+            }
             called = true;
-            let (actual, purpose) = state.fast_vss_round(self.round)?
-                .ok_or_else(|| invalid("publication has no actual native round"))?;
+            let (actual, purpose) =
+                state.fast_vss_round(self.round)?.ok_or_else(|| invalid("publication has no actual native round"))?;
             if cycle.accepted.as_ref() != Some(&actual)
                 || actual.round_refs(state)?[purpose as usize] != round.round
                 || state.fast_vss_freeze(self.round)? != round.freeze
@@ -210,10 +220,14 @@ impl DealerCustody<'_> {
                 || kaspa_consensus_core::palw_state_v2::fast_vss::role_keys(state, actual.plan.lease)? != snapshot.holder_keys
                 || round.round.id() != self.round
                 || actual.reclaimed_at.is_some()
-            { return Err(invalid("publication differs from exact native freeze, scope, or custody")); }
+            {
+                return Err(invalid("publication differs from exact native freeze, scope, or custody"));
+            }
             Ok(())
         })?;
-        if !called { return Err(io::ErrorKind::WouldBlock.into()) }
+        if !called {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
         view::current(native, snapshot.tip, snapshot.import_epoch)
     }
 
@@ -221,14 +235,20 @@ impl DealerCustody<'_> {
     /// A fixed name and Original-scoped custody slot forbid a second freeze
     /// after a branch change. Missing signed bytes resume only the same intent.
     pub fn short_vote(
-        &self, native: &dyn ConsensusApi, snapshot: &FastCycleSnapshotV1,
-        cycle: &CycleSnapshotV1, round: &RoundSnapshotV1,
-        key: &MLDSA87KeyPair, storage: &[u8; 32],
+        &self,
+        native: &dyn ConsensusApi,
+        snapshot: &FastCycleSnapshotV1,
+        cycle: &CycleSnapshotV1,
+        round: &RoundSnapshotV1,
+        key: &MLDSA87KeyPair,
+        storage: &[u8; 32],
         authorize: &mut dyn FnMut(&str, &[u8]) -> io::Result<()>,
     ) -> io::Result<Option<Vec<u8>>> {
         use kaspa_consensus_core::palw_tb1::fast_cycle_release as wire;
         let Some((through, _, _, _, _)) = publication_limits(snapshot, cycle, round)? else { return Ok(None) };
-        if snapshot.clock.0 > through || round.short_freeze.is_some() || round.certificate.is_some() { return Ok(None) }
+        if snapshot.clock.0 > through || round.short_freeze.is_some() || round.certificate.is_some() {
+            return Ok(None);
+        }
         self.native_publication(native, snapshot, cycle, round)?;
         let freeze = round.freeze.ok_or_else(|| invalid("short-freeze lost native receipt"))?;
         let mut journal = self.resume_release_journal(storage)?;
@@ -243,9 +263,13 @@ impl DealerCustody<'_> {
     /// accepted three-holder ShortFreeze. Certificate bytes are reconstructed
     /// from the accepted share rows; no local seed or quorum is asserted.
     pub fn release_packets(
-        &self, native: &dyn ConsensusApi, snapshot: &FastCycleSnapshotV1,
-        cycle: &CycleSnapshotV1, round: &RoundSnapshotV1,
-        key: &MLDSA87KeyPair, storage: &[u8; 32],
+        &self,
+        native: &dyn ConsensusApi,
+        snapshot: &FastCycleSnapshotV1,
+        cycle: &CycleSnapshotV1,
+        round: &RoundSnapshotV1,
+        key: &MLDSA87KeyPair,
+        storage: &[u8; 32],
         authorize: &mut dyn FnMut(&str, &[u8]) -> io::Result<()>,
     ) -> io::Result<Vec<(String, Vec<u8>)>> {
         use kaspa_consensus_core::palw_tb1::fast_cycle_release as wire;
@@ -267,7 +291,10 @@ impl DealerCustody<'_> {
         {
             let mut shares = Vec::new();
             for dealer in (0..4).filter(|d| qualified.dealer_mask & (1 << d) != 0) {
-                let end = round.ends.as_ref().and_then(|e| e[dealer])
+                let end = round
+                    .ends
+                    .as_ref()
+                    .and_then(|e| e[dealer])
                     .ok_or_else(|| invalid("release lost accepted qualified dealer end"))?;
                 let share = self.with_ready_share(dealer, end.end, storage, Ok)?;
                 shares.push((dealer, share));

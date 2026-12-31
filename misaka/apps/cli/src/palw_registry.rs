@@ -115,7 +115,9 @@ pub(crate) fn render(r: &GetPalwModelRegistryResponse) -> String {
         &r.blocking
     };
     if !blocking.is_empty() || !r.seating.is_empty() {
-        out.push_str("Legacy registry diagnostics. For a new claim, inspect its Panel profile and the bond-specific producer verdict.\n");
+        out.push_str(
+            "Legacy registry diagnostics. For a new claim, inspect its Panel profile and the bond-specific producer verdict.\n",
+        );
     }
     for b in blocking {
         out.push_str(&format!(

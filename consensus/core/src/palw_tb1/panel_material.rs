@@ -69,33 +69,60 @@ pub struct PublicMaterialTerms {
     retained: bool,
     pub original: Hash64,
     pub original_block: Hash64,
-    chain: [u8;64],
+    chain: [u8; 64],
     deadline: u64,
-    duty: [u8;64],
-    fast:Option<crate::palw_state_v2::court6h::FastCourtWindowV1>,
-    startup:Vec<PublicOpening>,
+    duty: [u8; 64],
+    fast: Option<crate::palw_state_v2::court6h::FastCourtWindowV1>,
+    startup: Vec<PublicOpening>,
 }
 
 impl PublicMaterialTerms {
-    fn hard_open(&self,daa:u64)->bool{!self.startup.is_empty() || self.fast.map_or(daa<self.deadline,|w|w.hard_open())}
-    fn batch_fits(&self,daa:u64,count:usize)->bool{self.fast.map_or_else(||batch_fits_before_deadline(daa,count,self.deadline),|w|count>0&&w.filing_open()&&w.material_fits(count))}
-    pub fn selected(state: &crate::palw_state_v2::PalwChainStateV2, chain: [u8;64], original: Hash64) -> Option<Self> {
+    fn hard_open(&self, daa: u64) -> bool {
+        !self.startup.is_empty() || self.fast.map_or(daa < self.deadline, |w| w.hard_open())
+    }
+    fn batch_fits(&self, daa: u64, count: usize) -> bool {
+        self.fast.map_or_else(
+            || batch_fits_before_deadline(daa, count, self.deadline),
+            |w| count > 0 && w.filing_open() && w.material_fits(count),
+        )
+    }
+    pub fn selected(state: &crate::palw_state_v2::PalwChainStateV2, chain: [u8; 64], original: Hash64) -> Option<Self> {
         let (original_block, _) = state.qf1_original_receipt(original)?;
         let (deadline, duty) = if state.qf1_deadlines(original).is_some() {
-            let duty = Sha3_512::new().chain_update(b"MISAKA/PALW/G14/public-original/v1")
-                .chain_update(chain).chain_update(original.as_bytes()).chain_update(original_block.as_bytes()).finalize().into();
+            let duty = Sha3_512::new()
+                .chain_update(b"MISAKA/PALW/G14/public-original/v1")
+                .chain_update(chain)
+                .chain_update(original.as_bytes())
+                .chain_update(original_block.as_bytes())
+                .finalize()
+                .into();
             (state.qf1_hard_end(original)?, duty)
         } else {
             let draw = state.qf1_panel_draw(original)?;
-            if draw.original_block != original_block || draw.chain != chain || draw.original != original { return None; }
+            if draw.original_block != original_block || draw.chain != chain || draw.original != original {
+                return None;
+            }
             (draw.deadline, draw.duty)
         };
-        Some(Self { startup:state.minimal_supply_probe_coordinates(original).ok()?, fast:state.fast_court_window(original).ok()?, descriptor: state.qf1_winner_trace_descriptor(original), original, original_block, chain, deadline, duty, retained: state.qf1_deadlines(original).is_some() })
+        Some(Self {
+            startup: state.minimal_supply_probe_coordinates(original).ok()?,
+            fast: state.fast_court_window(original).ok()?,
+            descriptor: state.qf1_winner_trace_descriptor(original),
+            original,
+            original_block,
+            chain,
+            deadline,
+            duty,
+            retained: state.qf1_deadlines(original).is_some(),
+        })
     }
 }
 
 impl OriginalMaterial {
-    pub fn from_accepted(original: &Block, expected: Hash64) -> Result<Option<Self>, crate::palw_native_resource_v1::NativeDecodeErrorV1<()>> {
+    pub fn from_accepted(
+        original: &Block,
+        expected: Hash64,
+    ) -> Result<Option<Self>, crate::palw_native_resource_v1::NativeDecodeErrorV1<()>> {
         super::verify_accepted_body(original, expected)?;
         Ok(Self::decode(original))
     }
@@ -104,9 +131,17 @@ impl OriginalMaterial {
         (self.block == block && self.reference.claim == claim).then_some((self.reference, self.counts[3]))
     }
 
-    pub fn quote_openings(&self, state: &crate::palw_state_v2::PalwChainStateV2, duty: &PublicMaterialTerms,
-        tip: Hash64, candidate_daa: u64, openings: &[PublicOpening]) -> Option<[Vec<u8>; 2]> {
-        if candidate_daa < state.last_point()?.daa_score || !state.qf1_filing_open_at(duty.original,candidate_daa) { return None; }
+    pub fn quote_openings(
+        &self,
+        state: &crate::palw_state_v2::PalwChainStateV2,
+        duty: &PublicMaterialTerms,
+        tip: Hash64,
+        candidate_daa: u64,
+        openings: &[PublicOpening],
+    ) -> Option<[Vec<u8>; 2]> {
+        if candidate_daa < state.last_point()?.daa_score || !state.qf1_filing_open_at(duty.original, candidate_daa) {
+            return None;
+        }
         PublicOpening::encode_batch(duty.original, openings)?;
         let mut missing = Vec::with_capacity(openings.len());
         for &position in openings {
@@ -114,19 +149,25 @@ impl OriginalMaterial {
                 && state.qf1_opened_position(duty.original, u32::try_from(position.index).ok()?).is_none()
             {
                 PublicOpening { tile: None, ..position }
-            } else { position };
-            if !state.qf1_material_request_exists(duty.original, needed.key(duty.original)) { missing.push(needed); }
+            } else {
+                position
+            };
+            if !state.qf1_material_request_exists(duty.original, needed.key(duty.original)) {
+                missing.push(needed);
+            }
         }
         missing.sort_unstable_by_key(|item| (item.wire_tree(), item.wire_index()));
         missing.dedup();
         // Bind every requested coordinate before quoting a prefix. A malformed
         // coordinate is never silently converted into a partial paid request.
         let request = VerifiedMaterialRequest::opening_batch(duty, tip, tip, missing.clone(), true)?;
-        let mut case = request.bind_state_material(*self, self.reference, |position| state.qf1_opened_position(duty.original, position))?;
+        let mut case =
+            request.bind_state_material(*self, self.reference, |position| state.qf1_opened_position(duty.original, position))?;
         loop {
             if duty.batch_fits(candidate_daa, missing.len())
                 && state.qf1_material_service_fits(duty.original, candidate_daa, missing.len())
-                && state.public_opening_charge_after(&case, candidate_daa).is_some() {
+                && state.public_opening_charge_after(&case, candidate_daa).is_some()
+            {
                 // A free prefix can be requested now, leaving the contended
                 // suffix for a fresh quote. When even the first start collides,
                 // keep the ordinary non-attributable public request available.
@@ -149,20 +190,29 @@ impl OriginalMaterial {
     /// The caller selects the active profile and view; ordinary transaction validation
     /// authenticates both inputs. This check creates no receipt or reservation.
     pub fn supplied_opening_pair_eligible(
-        &self, state: &crate::palw_state_v2::PalwChainStateV2, terms: &PublicMaterialTerms,
-        candidate_daa: u64, pair: &[crate::tx::Transaction; 2],
+        &self,
+        state: &crate::palw_state_v2::PalwChainStateV2,
+        terms: &PublicMaterialTerms,
+        candidate_daa: u64,
+        pair: &[crate::tx::Transaction; 2],
     ) -> bool {
         let [deposit, reference_tx] = pair;
         let Some(parent) = state.last_point() else { return false };
-        if candidate_daa < parent.daa_score || (terms.startup.is_empty() && !state.qf1_filing_open_at(terms.original,candidate_daa))
+        if candidate_daa < parent.daa_score
+            || (terms.startup.is_empty() && !state.qf1_filing_open_at(terms.original, candidate_daa))
             || state.qf1_court_outcome(terms.original) == Some(crate::palw_state_v2::Qf1CourtOutcome::Refuted)
             || deposit.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE
-            || (terms.startup.is_empty() && !state.qf1_service_tail_fits(terms.original, candidate_daa, 0)) { return false; }
+            || (terms.startup.is_empty() && !state.qf1_service_tail_fits(terms.original, candidate_daa, 0))
+        {
+            return false;
+        }
         let Some(bytes) = deposit.payload.strip_prefix(PUBLIC_END_REQUEST_TAG) else { return false };
         let Ok(reference) = Moe2AwardReference::from_transactions(std::iter::once(reference_tx)) else { return false };
-        let Some(request) = VerifiedMaterialRequest::supplied_request(terms, parent.block, parent.block, candidate_daa, bytes)
-            else { return false };
-        request.bind_state_material(*self, reference, |pos| state.qf1_opened_position(terms.original, pos))
+        let Some(request) = VerifiedMaterialRequest::supplied_request(terms, parent.block, parent.block, candidate_daa, bytes) else {
+            return false;
+        };
+        request
+            .bind_state_material(*self, reference, |pos| state.qf1_opened_position(terms.original, pos))
             .is_some_and(|case| state.public_opening_charge_after(&case, candidate_daa).is_some())
     }
 
@@ -208,21 +258,29 @@ pub struct PendingOpeningPage {
 }
 
 impl PublicOpening {
-    fn wire_tree(self) -> u8 { if self.tile.is_some() { 5 } else { self.tree as u8 } }
+    fn wire_tree(self) -> u8 {
+        if self.tile.is_some() { 5 } else { self.tree as u8 }
+    }
 
     pub fn wire_index(self) -> Option<u64> {
         match self.tile {
             None => Some(self.index),
-            Some(tile) if self.tree == TreeKind::Trace && self.index <= u64::from(u32::MAX) =>
-                Some((self.index << 32) | u64::from(tile)),
+            Some(tile) if self.tree == TreeKind::Trace && self.index <= u64::from(u32::MAX) => {
+                Some((self.index << 32) | u64::from(tile))
+            }
             _ => None,
         }
     }
 
     pub fn key(self, original: Hash64) -> Hash64 {
-        let mut hash = Sha3_512::new().chain_update(b"MISAKA/PALW/QF1/public-opening/v1")
-            .chain_update(original.as_bytes()).chain_update([self.wire_tree()]).chain_update(self.index.to_be_bytes());
-        if let Some(tile) = self.tile { hash.update(tile.to_be_bytes()); }
+        let mut hash = Sha3_512::new()
+            .chain_update(b"MISAKA/PALW/QF1/public-opening/v1")
+            .chain_update(original.as_bytes())
+            .chain_update([self.wire_tree()])
+            .chain_update(self.index.to_be_bytes());
+        if let Some(tile) = self.tile {
+            hash.update(tile.to_be_bytes());
+        }
         Hash64::from_bytes(hash.finalize().into())
     }
 
@@ -231,8 +289,10 @@ impl PublicOpening {
     }
 
     pub fn encode_batch(original: Hash64, openings: &[Self]) -> Option<Vec<u8>> {
-        if openings.is_empty() || openings.len() > crate::palw_carriage::PALW_CARRIAGE_MAX_OPENINGS_PER_CALL
-            || openings.windows(2).any(|p| (p[0].wire_tree(), p[0].wire_index()) >= (p[1].wire_tree(), p[1].wire_index())) {
+        if openings.is_empty()
+            || openings.len() > crate::palw_carriage::PALW_CARRIAGE_MAX_OPENINGS_PER_CALL
+            || openings.windows(2).any(|p| (p[0].wire_tree(), p[0].wire_index()) >= (p[1].wire_tree(), p[1].wire_index()))
+        {
             return None;
         }
         let mut wire = [PUBLIC_END_REQUEST_TAG.as_slice(), original.as_byte_slice(), &[0x80, openings.len() as u8]].concat();
@@ -248,13 +308,15 @@ impl PublicOpening {
     pub fn retained_batch(original: Hash64, openings: &[Self]) -> Option<Vec<u8>> {
         let mut packet = Self::encode_batch(original, openings)?;
         let first = openings[0];
-        let consecutive = openings.len() > 1 && openings.iter().enumerate().all(|(offset, item)| {
-            item.tree == first.tree && match (first.tile, item.tile) {
-                (None, None) => first.index.checked_add(offset as u64) == Some(item.index),
-                (Some(start), Some(tile)) => item.index == first.index && start.checked_add(offset as u32) == Some(tile),
-                _ => false,
-            }
-        });
+        let consecutive = openings.len() > 1
+            && openings.iter().enumerate().all(|(offset, item)| {
+                item.tree == first.tree
+                    && match (first.tile, item.tile) {
+                        (None, None) => first.index.checked_add(offset as u64) == Some(item.index),
+                        (Some(start), Some(tile)) => item.index == first.index && start.checked_add(offset as u32) == Some(tile),
+                        _ => false,
+                    }
+            });
         let mode = PUBLIC_END_REQUEST_TAG.len() + 64;
         if consecutive {
             packet[mode] = 0x84;
@@ -272,14 +334,20 @@ impl PublicOpening {
             return None;
         }
         let start = Self::read_batch(original, &[&[1u8][..], first].concat())?[0];
-        (0..count).map(|offset| Some(match start.tile {
-            Some(tile) => Self { tile: Some(tile.checked_add(offset as u32)?), ..start },
-            None => Self { index: start.index.checked_add(offset as u64)?, ..start },
-        })).collect()
+        (0..count)
+            .map(|offset| {
+                Some(match start.tile {
+                    Some(tile) => Self { tile: Some(tile.checked_add(offset as u32)?), ..start },
+                    None => Self { index: start.index.checked_add(offset as u64)?, ..start },
+                })
+            })
+            .collect()
     }
 
     pub fn supplied_packet(self, claim: Hash64, bytes: &[u8]) -> Option<Vec<u8>> {
-        if bytes.len() > 2 + MAX_TRACE_RECORD_BYTES + 64 * MAX_TRACE_PATH_DEPTH { return None; }
+        if bytes.len() > 2 + MAX_TRACE_RECORD_BYTES + 64 * MAX_TRACE_PATH_DEPTH {
+            return None;
+        }
         let mut packet = Self::encode_batch(claim, &[self])?;
         packet[PUBLIC_END_REQUEST_TAG.len() + 64] = 0x83;
         packet.extend_from_slice(bytes);
@@ -288,14 +356,25 @@ impl PublicOpening {
 
     fn read_batch(original: Hash64, data: &[u8]) -> Option<Vec<Self>> {
         let (&count, fields) = data.split_first()?;
-        if count == 0 || usize::from(count) > crate::palw_carriage::PALW_CARRIAGE_MAX_OPENINGS_PER_CALL
-            || fields.len() != usize::from(count) * 9 { return None; }
+        if count == 0
+            || usize::from(count) > crate::palw_carriage::PALW_CARRIAGE_MAX_OPENINGS_PER_CALL
+            || fields.len() != usize::from(count) * 9
+        {
+            return None;
+        }
         let mut items = Vec::with_capacity(usize::from(count));
         for row in fields.chunks_exact(9) {
             let index = u64::from_be_bytes(row[1..].try_into().ok()?);
-            if row[0] == 5 { items.push(Self::nested(index)); continue; }
+            if row[0] == 5 {
+                items.push(Self::nested(index));
+                continue;
+            }
             let tree = match row[0] {
-                1 => TreeKind::Input, 2 => TreeKind::Answer, 3 => TreeKind::Readout, 4 => TreeKind::Trace, _ => return None,
+                1 => TreeKind::Input,
+                2 => TreeKind::Answer,
+                3 => TreeKind::Readout,
+                4 => TreeKind::Trace,
+                _ => return None,
             };
             items.push(Self { tree, index, tile: None });
         }
@@ -307,7 +386,10 @@ impl PublicOpening {
 /// Two shared positions per Original. Requesters pay their own transaction fee;
 /// a second requester can consume the published response for the same position.
 #[derive(Clone, Copy)]
-pub enum PublicEndRecord { End = 1, LastChunk = 2 }
+pub enum PublicEndRecord {
+    End = 1,
+    LastChunk = 2,
+}
 
 impl PublicEndRecord {
     pub fn encode(self, original: Hash64, index: u64) -> Vec<u8> {
@@ -315,14 +397,19 @@ impl PublicEndRecord {
     }
 
     pub fn request_key(self, original: Hash64) -> Hash64 {
-        Hash64::from_bytes(Sha3_512::new().chain_update(b"MISAKA/private/QF1/public-end-position/v1")
-            .chain_update(original.as_bytes()).chain_update([self as u8]).finalize().into())
+        Hash64::from_bytes(
+            Sha3_512::new()
+                .chain_update(b"MISAKA/private/QF1/public-end-position/v1")
+                .chain_update(original.as_bytes())
+                .chain_update([self as u8])
+                .finalize()
+                .into(),
+        )
     }
 }
 
 fn batch_fits_before_deadline(candidate_daa: u64, count: usize, exclusive_end: u64) -> bool {
-    count > 0 && u64::try_from(count).ok().and_then(|count| candidate_daa.checked_add(count))
-        .is_some_and(|last| last < exclusive_end)
+    count > 0 && u64::try_from(count).ok().and_then(|count| candidate_daa.checked_add(count)).is_some_and(|last| last < exclusive_end)
 }
 
 impl VerifiedMaterialRequest {
@@ -330,10 +417,18 @@ impl VerifiedMaterialRequest {
         let (original, fields) = bytes.split_first_chunk::<64>()?;
         let index = fields.strip_prefix(&[0x83])?;
         let (coordinates, opening) = index.split_at_checked(10)?;
-        if !duty.retained || original != duty.original.as_byte_slice() || coordinates[0] != 1
-            || opening.len() > 2 + MAX_TRACE_RECORD_BYTES + 64 * MAX_TRACE_PATH_DEPTH || !duty.hard_open(daa) { return None; }
-        let positions=PublicOpening::read_batch(duty.original, coordinates)?;
-        if !duty.startup.is_empty() && positions.iter().any(|p|!duty.startup.contains(p)){return None;}
+        if !duty.retained
+            || original != duty.original.as_byte_slice()
+            || coordinates[0] != 1
+            || opening.len() > 2 + MAX_TRACE_RECORD_BYTES + 64 * MAX_TRACE_PATH_DEPTH
+            || !duty.hard_open(daa)
+        {
+            return None;
+        }
+        let positions = PublicOpening::read_batch(duty.original, coordinates)?;
+        if !duty.startup.is_empty() && positions.iter().any(|p| !duty.startup.contains(p)) {
+            return None;
+        }
         let mut request = Self::opening_batch(duty, parent, block, positions, true)?;
         request.supplied = Some((duty.descriptor?, opening.to_vec()));
         Some(request)
@@ -344,43 +439,111 @@ impl VerifiedMaterialRequest {
         let (original, fields) = bytes.split_first_chunk::<64>()?;
         let (&offset, index) = fields.split_first()?;
         if offset == 0x83 {
-            if !candidate.header.direct_parents().contains(&parent) { return None; }
+            if !candidate.header.direct_parents().contains(&parent) {
+                return None;
+            }
             let request = Self::supplied_request(duty, parent, candidate.hash(), candidate.header.daa_score, bytes)?;
-            let marker = Sha3_512::new().chain_update(b"MISAKA/PALW/QF1/public-supplied-opening/v1")
-                .chain_update(duty.chain).chain_update(duty.duty).chain_update(duty.original_block.as_bytes())
-                .chain_update(duty.deadline.to_be_bytes()).chain_update(bytes).finalize().into();
+            let marker = Sha3_512::new()
+                .chain_update(b"MISAKA/PALW/QF1/public-supplied-opening/v1")
+                .chain_update(duty.chain)
+                .chain_update(duty.duty)
+                .chain_update(duty.original_block.as_bytes())
+                .chain_update(duty.deadline.to_be_bytes())
+                .chain_update(bytes)
+                .finalize()
+                .into();
             return Some((request, marker));
         }
-        if (duty.retained && !matches!(offset, 0x82 | 0x84)) || (offset == 0x84 && !duty.retained) { return None; }
+        if (duty.retained && !matches!(offset, 0x82 | 0x84)) || (offset == 0x84 && !duty.retained) {
+            return None;
+        }
         if matches!(offset, 0x80 | 0x82 | 0x84) {
-            if duty.original.as_bytes() != *original || !duty.hard_open(candidate.header.daa_score.checked_add(1)?)
-                || !candidate.header.direct_parents().contains(&parent) { return None; }
-            let openings = if offset == 0x84 { PublicOpening::read_range(duty.original, index)? }
-                else { PublicOpening::read_batch(duty.original, index)? };
-            if !duty.batch_fits(candidate.header.daa_score, openings.len()) { return None; }
-            let marker = Sha3_512::new().chain_update(b"MISAKA/PALW/QF1/public-opening-request/v1")
-                .chain_update(duty.chain).chain_update(duty.duty).chain_update(duty.original_block.as_bytes())
-                .chain_update(duty.deadline.to_be_bytes()).chain_update(bytes).finalize().into();
+            if duty.original.as_bytes() != *original
+                || !duty.hard_open(candidate.header.daa_score.checked_add(1)?)
+                || !candidate.header.direct_parents().contains(&parent)
+            {
+                return None;
+            }
+            let openings = if offset == 0x84 {
+                PublicOpening::read_range(duty.original, index)?
+            } else {
+                PublicOpening::read_batch(duty.original, index)?
+            };
+            if !duty.batch_fits(candidate.header.daa_score, openings.len()) {
+                return None;
+            }
+            let marker = Sha3_512::new()
+                .chain_update(b"MISAKA/PALW/QF1/public-opening-request/v1")
+                .chain_update(duty.chain)
+                .chain_update(duty.duty)
+                .chain_update(duty.original_block.as_bytes())
+                .chain_update(duty.deadline.to_be_bytes())
+                .chain_update(bytes)
+                .finalize()
+                .into();
             return Some((Self::opening_batch(duty, parent, candidate.hash(), openings, matches!(offset, 0x82 | 0x84))?, marker));
         }
-        let record = match offset { 1 => PublicEndRecord::End, 2 => PublicEndRecord::LastChunk, _ => return None };
+        let record = match offset {
+            1 => PublicEndRecord::End,
+            2 => PublicEndRecord::LastChunk,
+            _ => return None,
+        };
         let index = u64::from_be_bytes(index.try_into().ok()?);
-        if duty.original.as_bytes() != *original || !duty.hard_open(candidate.header.daa_score.checked_add(1)?)
-            || !candidate.header.direct_parents().contains(&parent) {
+        if duty.original.as_bytes() != *original
+            || !duty.hard_open(candidate.header.daa_score.checked_add(1)?)
+            || !candidate.header.direct_parents().contains(&parent)
+        {
             return None;
         }
         let actor = record.request_key(duty.original);
-        let marker = Sha3_512::new().chain_update(b"MISAKA/private/QF1/public-end-request/v1")
-            .chain_update(duty.chain).chain_update(duty.duty).chain_update(duty.original_block.as_bytes())
-            .chain_update(duty.deadline.to_be_bytes()).chain_update(bytes).finalize().into();
-        Some((Self { supplied: None, block: candidate.hash(), parent, original: duty.original, original_block: duty.original_block,
-            actor, index, deadline: duty.deadline, end_offset: Some(offset), openings: Vec::new(), retain: false }, marker))
+        let marker = Sha3_512::new()
+            .chain_update(b"MISAKA/private/QF1/public-end-request/v1")
+            .chain_update(duty.chain)
+            .chain_update(duty.duty)
+            .chain_update(duty.original_block.as_bytes())
+            .chain_update(duty.deadline.to_be_bytes())
+            .chain_update(bytes)
+            .finalize()
+            .into();
+        Some((
+            Self {
+                supplied: None,
+                block: candidate.hash(),
+                parent,
+                original: duty.original,
+                original_block: duty.original_block,
+                actor,
+                index,
+                deadline: duty.deadline,
+                end_offset: Some(offset),
+                openings: Vec::new(),
+                retain: false,
+            },
+            marker,
+        ))
     }
 
-    fn opening_batch(duty: &PublicMaterialTerms, parent: Hash64, block: Hash64, openings: Vec<PublicOpening>, retain: bool) -> Option<Self> {
+    fn opening_batch(
+        duty: &PublicMaterialTerms,
+        parent: Hash64,
+        block: Hash64,
+        openings: Vec<PublicOpening>,
+        retain: bool,
+    ) -> Option<Self> {
         let first = *openings.first()?;
-        Some(Self { supplied: None, block, parent, original: duty.original, original_block: duty.original_block,
-            actor: first.key(duty.original), index: first.index, deadline: duty.deadline, end_offset: None, openings, retain })
+        Some(Self {
+            supplied: None,
+            block,
+            parent,
+            original: duty.original,
+            original_block: duty.original_block,
+            actor: first.key(duty.original),
+            index: first.index,
+            deadline: duty.deadline,
+            end_offset: None,
+            openings,
+            retain,
+        })
     }
 
     pub fn verify(duty: &PanelReplayDuty, parent: Hash64, candidate: &Block) -> Option<Self> {
@@ -404,19 +567,27 @@ impl VerifiedMaterialRequest {
         if !signatures::verify(&key, signature, &message, MATERIAL_REQUEST_DOMAIN) {
             return None;
         }
-        Some((Self {
-            supplied: None, block: candidate.hash(),
-            parent,
-            original: duty.original,
-            original_block: duty.original_block,
-            actor,
-            index,
-            deadline: duty.deadline,
-            end_offset: None, openings: Vec::new(), retain: false,
-        }, message))
+        Some((
+            Self {
+                supplied: None,
+                block: candidate.hash(),
+                parent,
+                original: duty.original,
+                original_block: duty.original_block,
+                actor,
+                index,
+                deadline: duty.deadline,
+                end_offset: None,
+                openings: Vec::new(),
+                retain: false,
+            },
+            message,
+        ))
     }
 
-    pub fn includes_opening(&self) -> bool { self.supplied.is_some() }
+    pub fn includes_opening(&self) -> bool {
+        self.supplied.is_some()
+    }
 
     pub fn actor(&self) -> Hash64 {
         self.actor
@@ -431,8 +602,12 @@ impl VerifiedMaterialRequest {
         self.bind_state_material(material, reference, |_| None)
     }
 
-    pub fn bind_state_material(self, material: OriginalMaterial, reference: Moe2AwardReference,
-        opened_position: impl Fn(u32) -> Option<(u32, Hash64)>) -> Option<MaterialCaseOpened> {
+    pub fn bind_state_material(
+        self,
+        material: OriginalMaterial,
+        reference: Moe2AwardReference,
+        opened_position: impl Fn(u32) -> Option<(u32, Hash64)>,
+    ) -> Option<MaterialCaseOpened> {
         if material.block != self.original_block || reference.claim != self.original || material.reference != reference {
             return None;
         }
@@ -441,18 +616,36 @@ impl VerifiedMaterialRequest {
             if let Some(tile) = position.tile {
                 let at = u32::try_from(position.index).ok()?;
                 let (count, root) = opened_position(at)?;
-                if tile >= count || position.index >= material.counts[3].checked_sub(1)? { return None; }
-                return Some(PanelMaterialCase { request: self.block, deadline: self.deadline, attempt: reference.attempt,
-                    root, count: u64::from(count), index: position.wire_index()?, pending: true });
+                if tile >= count || position.index >= material.counts[3].checked_sub(1)? {
+                    return None;
+                }
+                return Some(PanelMaterialCase {
+                    request: self.block,
+                    deadline: self.deadline,
+                    attempt: reference.attempt,
+                    root,
+                    count: u64::from(count),
+                    index: position.wire_index()?,
+                    pending: true,
+                });
             }
-            (position.index < material.counts[slot] && material.counts[slot].checked_next_power_of_two().is_some()).then_some(PanelMaterialCase {
-                request: self.block, deadline: self.deadline, attempt: reference.attempt, root: material.roots[slot],
-                count: material.counts[slot], index: position.index, pending: true,
-            })
+            (position.index < material.counts[slot] && material.counts[slot].checked_next_power_of_two().is_some()).then_some(
+                PanelMaterialCase {
+                    request: self.block,
+                    deadline: self.deadline,
+                    attempt: reference.attempt,
+                    root: material.roots[slot],
+                    count: material.counts[slot],
+                    index: position.index,
+                    pending: true,
+                },
+            )
         };
         let first = self.openings.first().copied().unwrap_or(PublicOpening { tree: TreeKind::Trace, index: self.index, tile: None });
         let case = make_case(first)?;
-        if self.end_offset.is_some_and(|offset| case.count.checked_sub(u64::from(offset)) != Some(case.index)) { return None; }
+        if self.end_offset.is_some_and(|offset| case.count.checked_sub(u64::from(offset)) != Some(case.index)) {
+            return None;
+        }
         let mut additional = Vec::new();
         for &opening in self.openings.iter().skip(1) {
             additional.push((opening.key(self.original), make_case(opening)?));
@@ -463,9 +656,22 @@ impl VerifiedMaterialRequest {
             case.check_reply_bytes(Some(first), actor, Some(descriptor), &wire)?;
             let (_, record, _) = material_opening(&wire)?;
             Some((bytes, opened_tile_root(first, case.count, record)))
-        } else { None };
-        Some(MaterialCaseOpened { supplied, parent: self.parent, original: self.original, actor: self.actor, case, additional,
-            payment: None, reference_payment: None, retain: self.retain, reservation: reference.reservation, indexed: !self.openings.is_empty() })
+        } else {
+            None
+        };
+        Some(MaterialCaseOpened {
+            supplied,
+            parent: self.parent,
+            original: self.original,
+            actor: self.actor,
+            case,
+            additional,
+            payment: None,
+            reference_payment: None,
+            retain: self.retain,
+            reservation: reference.reservation,
+            indexed: !self.openings.is_empty(),
+        })
     }
 }
 
@@ -520,19 +726,26 @@ impl PanelMaterialCase {
         self.check_reply_bytes(self.public_position(original, actor), actor, descriptor, payload.strip_prefix(REPLY_TAG)?)
     }
 
-    fn check_reply_bytes(&self, position: Option<PublicOpening>, actor: Hash64, descriptor: Option<Hash64>, bytes: &[u8]) -> Option<()> {
+    fn check_reply_bytes(
+        &self,
+        position: Option<PublicOpening>,
+        actor: Hash64,
+        descriptor: Option<Hash64>,
+        bytes: &[u8],
+    ) -> Option<()> {
         let (who, record, path) = material_opening(bytes)?;
         if who != actor || (record.is_empty() && (position.is_none() || descriptor.is_none())) {
             return None;
         }
         if let Some(PublicOpening { index, tile: Some(tile), .. }) = position {
             use crate::palw_artifact::{PalwArtifactMultiproofV1, PalwArtifactOperandV1};
-            use crate::palw_qf1::hex64_tiles::{authenticate_tile, TILE_DOMAIN};
+            use crate::palw_qf1::hex64_tiles::{TILE_DOMAIN, authenticate_tile};
             let proof = PalwArtifactMultiproofV1 {
                 leaf_count: u32::try_from(self.count).ok()?,
-                opened: vec![(tile, PalwArtifactOperandV1 {
-                    tensor_name: TILE_DOMAIN.into(), layer: None, row_start: 0, bytes: record.to_vec(),
-                })],
+                opened: vec![(
+                    tile,
+                    PalwArtifactOperandV1 { tensor_name: TILE_DOMAIN.into(), layer: None, row_start: 0, bytes: record.to_vec() },
+                )],
                 siblings: path.chunks_exact(64).map(|s| Hash64::from_bytes(s.try_into().expect("sibling width"))).collect(),
             };
             return authenticate_tile(&descriptor?.as_bytes(), u32::try_from(index).ok()?, tile, self.root, &proof).ok().map(|_| ());
@@ -541,21 +754,39 @@ impl PanelMaterialCase {
         if let Some(spec) = descriptor {
             let mut remaining = path;
             crate::palw_qf1::hex64_terminal::verify_work_leaf(
-                &spec.as_bytes(), &self.attempt, tree as u8, self.count, self.index, record, self.root, &mut remaining,
-            ).ok()?;
-            if !remaining.is_empty() { return None; }
+                &spec.as_bytes(),
+                &self.attempt,
+                tree as u8,
+                self.count,
+                self.index,
+                record,
+                self.root,
+                &mut remaining,
+            )
+            .ok()?;
+            if !remaining.is_empty() {
+                return None;
+            }
         } else {
             let root = TreeRoot::from_claimed_digest(self.attempt, tree, self.count, self.root.as_bytes()).ok()?;
             let depth = self.count.next_power_of_two().ilog2() as usize;
-            if path.len() != depth * 64 { return None; }
+            if path.len() != depth * 64 {
+                return None;
+            }
             let siblings: Vec<[u8; 64]> = path.chunks_exact(64).map(|hash| hash.try_into().unwrap()).collect();
-            if !root.verify_opening(self.index, record, &siblings) { return None; }
+            if !root.verify_opening(self.index, record, &siblings) {
+                return None;
+            }
         }
         Some(())
     }
 
-    pub fn trace_commitment(&self) -> (Hash64, u64) { (self.root, self.count) }
-    pub fn deadline(&self) -> u64 { self.deadline }
+    pub fn trace_commitment(&self) -> (Hash64, u64) {
+        (self.root, self.count)
+    }
+    pub fn deadline(&self) -> u64 {
+        self.deadline
+    }
     pub(crate) fn reserved_reply_bytes(&self) -> u64 {
         let depth = u64::BITS - (self.count - 1).leading_zeros();
         material_reply_max_bytes(depth as usize) as u64
@@ -563,9 +794,13 @@ impl PanelMaterialCase {
 
     pub fn public_position(&self, original: Hash64, actor: Hash64) -> Option<PublicOpening> {
         let nested = PublicOpening::nested(self.index);
-        if nested.key(original) == actor { return Some(nested); }
-        [TreeKind::Input, TreeKind::Answer, TreeKind::Readout, TreeKind::Trace].into_iter()
-            .map(|tree| PublicOpening { tree, index: self.index, tile: None }).find(|position| position.key(original) == actor)
+        if nested.key(original) == actor {
+            return Some(nested);
+        }
+        [TreeKind::Input, TreeKind::Answer, TreeKind::Readout, TreeKind::Trace]
+            .into_iter()
+            .map(|tree| PublicOpening { tree, index: self.index, tile: None })
+            .find(|position| position.key(original) == actor)
     }
 
     pub fn opening_tree(&self, original: Hash64, actor: Hash64) -> TreeKind {
@@ -576,9 +811,15 @@ impl PanelMaterialCase {
         TreeRoot::from_claimed_digest(self.attempt, TreeKind::Trace, self.count, self.root.as_bytes())
     }
 
-    pub fn trace_index(&self) -> u64 { self.index }
-    pub fn request_block(&self) -> Hash64 { self.request }
-    pub fn attempt(&self) -> [u8; 32] { self.attempt }
+    pub fn trace_index(&self) -> u64 {
+        self.index
+    }
+    pub fn request_block(&self) -> Hash64 {
+        self.request
+    }
+    pub fn attempt(&self) -> [u8; 32] {
+        self.attempt
+    }
 }
 
 #[derive(Clone)]
@@ -603,22 +844,36 @@ impl MaterialCaseOpened {
             && request.transaction != reference.transaction)
     }
 
-    pub fn coordinates(&self) -> usize { self.additional.len() + 1 }
+    pub fn coordinates(&self) -> usize {
+        self.additional.len() + 1
+    }
 
     pub fn unanswered_coordinates(&self) -> usize {
         if self.supplied.is_some() { 0 } else { self.coordinates() }
     }
 
-    pub fn funding_valid(&self, candidate: &Block, lookup: impl FnOnce(&crate::tx::TransactionOutpoint) -> Option<crate::tx::UtxoEntry>) -> bool {
-        if !self.indexed { return true; }
-        candidate.transactions.iter().find(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE
-            && tx.payload.starts_with(PUBLIC_END_REQUEST_TAG))
+    pub fn funding_valid(
+        &self,
+        candidate: &Block,
+        lookup: impl FnOnce(&crate::tx::TransactionOutpoint) -> Option<crate::tx::UtxoEntry>,
+    ) -> bool {
+        if !self.indexed {
+            return true;
+        }
+        candidate
+            .transactions
+            .iter()
+            .find(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.starts_with(PUBLIC_END_REQUEST_TAG))
             .is_some_and(|tx| super::qf1_terminal_carrier::Qf1FilingSource::from_transaction(tx, lookup).funding.is_some())
     }
 
     pub fn request_charge(&self) -> Option<(Hash64, u64)> {
-        if !self.indexed { return None; }
-        if let Some((bytes, _)) = &self.supplied { return Some((self.reservation, bytes.len() as u64)); }
+        if !self.indexed {
+            return None;
+        }
+        if let Some((bytes, _)) = &self.supplied {
+            return Some((self.reservation, bytes.len() as u64));
+        }
         let additional = self.additional.iter().map(|(_, case)| case.reserved_reply_bytes()).sum::<u64>();
         Some((self.reservation, self.case.reserved_reply_bytes() + additional))
     }
@@ -670,12 +925,21 @@ pub struct VerifiedMaterialPayment {
 
 /// The native UTXO signature covers the material payload. Derive the debit
 /// from that same input and change output before the source body can be pruned.
-pub fn material_payment(params: &crate::config::params::Params, state: &crate::palw_state_v2::PalwChainStateV2, block: &Block, tag: &[u8; 8],
-    mut lookup: impl FnMut(&crate::tx::TransactionOutpoint) -> Option<crate::tx::UtxoEntry>) -> Option<VerifiedMaterialPayment> {
-    let mut carriers = block.transactions.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE
-        && [REQUEST_TAG, PUBLIC_END_REQUEST_TAG, REPLY_TAG].iter().any(|tag| tx.payload.starts_with(tag.as_slice())));
+pub fn material_payment(
+    params: &crate::config::params::Params,
+    state: &crate::palw_state_v2::PalwChainStateV2,
+    block: &Block,
+    tag: &[u8; 8],
+    mut lookup: impl FnMut(&crate::tx::TransactionOutpoint) -> Option<crate::tx::UtxoEntry>,
+) -> Option<VerifiedMaterialPayment> {
+    let mut carriers = block.transactions.iter().filter(|tx| {
+        tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE
+            && [REQUEST_TAG, PUBLIC_END_REQUEST_TAG, REPLY_TAG].iter().any(|tag| tx.payload.starts_with(tag.as_slice()))
+    });
     let tx = carriers.next()?;
-    if carriers.next().is_some() || !tx.payload.starts_with(tag) { return None; }
+    if carriers.next().is_some() || !tx.payload.starts_with(tag) {
+        return None;
+    }
     let mut payment = |tx: &crate::tx::Transaction| {
         let ([input], [change]) = (tx.inputs.as_slice(), tx.outputs.as_slice()) else { return None };
         let entry = lookup(&input.previous_outpoint)?;
@@ -686,7 +950,14 @@ pub fn material_payment(params: &crate::config::params::Params, state: &crate::p
     };
     let receipt = payment(tx)?;
     let (source, reference_tx) = Moe2AwardSource::from_transactions_with_carrier(block.transactions.iter()).ok()?;
-    super::qf1_terminal_carrier::Qf1TerminalCarrier::check_signed_filing_capacity(params, state, source.reference.claim, tx, reference_tx).ok()?;
+    super::qf1_terminal_carrier::Qf1TerminalCarrier::check_signed_filing_capacity(
+        params,
+        state,
+        source.reference.claim,
+        tx,
+        reference_tx,
+    )
+    .ok()?;
     let reference = payment(reference_tx);
     Some(VerifiedMaterialPayment { block: block.hash(), tag: *tag, receipt, reference })
 }
@@ -694,7 +965,9 @@ pub fn material_payment(params: &crate::config::params::Params, state: &crate::p
 impl MaterialCaseOpened {
     pub fn with_payment(mut self, payment: VerifiedMaterialPayment) -> Option<Self> {
         let tag = if self.indexed { PUBLIC_END_REQUEST_TAG } else { REQUEST_TAG };
-        if payment.block != self.case.request || payment.tag != *tag { return None; }
+        if payment.block != self.case.request || payment.tag != *tag {
+            return None;
+        }
         self.payment = Some(payment.receipt);
         self.reference_payment = payment.reference;
         Some(self)
@@ -703,15 +976,22 @@ impl MaterialCaseOpened {
 
 impl MaterialCaseAnswered {
     pub fn with_payment(mut self, payment: VerifiedMaterialPayment) -> Option<Self> {
-        if payment.block != self.block || payment.tag != *REPLY_TAG { return None; }
+        if payment.block != self.block || payment.tag != *REPLY_TAG {
+            return None;
+        }
         self.payment = Some(payment.receipt);
         self.reference_payment = payment.reference;
         Some(self)
     }
 }
 
-pub fn paid_material_carrier(params: &crate::config::params::Params, state: &crate::palw_state_v2::PalwChainStateV2, block: &Block, tag: &[u8; 8],
-    lookup: impl FnMut(&crate::tx::TransactionOutpoint) -> Option<crate::tx::UtxoEntry>) -> bool {
+pub fn paid_material_carrier(
+    params: &crate::config::params::Params,
+    state: &crate::palw_state_v2::PalwChainStateV2,
+    block: &Block,
+    tag: &[u8; 8],
+    lookup: impl FnMut(&crate::tx::TransactionOutpoint) -> Option<crate::tx::UtxoEntry>,
+) -> bool {
     material_payment(params, state, block, tag, lookup).is_some()
 }
 
@@ -726,21 +1006,26 @@ pub struct ScheduledSupplierPair {
 
 impl ScheduledSupplierPair {
     pub fn conflicts(&self, tx: &crate::tx::Transaction, primary: bool) -> bool {
-        if tx.id() == self.reply || tx.id() == self.reference { return false; }
-        primary || Moe2AwardReference::is_carrier(tx)
-            || tx.inputs.iter().any(|input| self.inputs.contains(&input.previous_outpoint))
+        if tx.id() == self.reply || tx.id() == self.reference {
+            return false;
+        }
+        primary || Moe2AwardReference::is_carrier(tx) || tx.inputs.iter().any(|input| self.inputs.contains(&input.previous_outpoint))
     }
 }
 
 /// Choose among already native-validated transactions in the local selection.
 pub fn scheduled_supplier_reply<'a>(
-    params: &crate::config::params::Params, state: &crate::palw_state_v2::PalwChainStateV2,
-    daa: u64, transactions: impl Iterator<Item = &'a crate::tx::Transaction> + Clone,
+    params: &crate::config::params::Params,
+    state: &crate::palw_state_v2::PalwChainStateV2,
+    daa: u64,
+    transactions: impl Iterator<Item = &'a crate::tx::Transaction> + Clone,
     mut lookup: impl FnMut(&crate::tx::TransactionOutpoint) -> Option<crate::tx::UtxoEntry>,
 ) -> Option<ScheduledSupplierPair> {
     let (claim, actor) = state.qf1_reserved_material_turn_at(daa)?;
     let reservation = state.staged_claim_reservation(claim)?;
-    if !state.qf1_marker_turn_at(claim, daa) || state.court_marker_held_by_other(claim, daa) { return None; }
+    if !state.qf1_marker_turn_at(claim, daa) || state.court_marker_held_by_other(claim, daa) {
+        return None;
+    }
     let case = state.qf1_pending_material_case_at(claim, actor, daa).ok()??;
     let (original, _) = state.qf1_original_receipt(claim)?;
     let funding = state.qf1_current_supplier_reply_funding(claim)?;
@@ -749,7 +1034,9 @@ pub fn scheduled_supplier_reply<'a>(
     let calc = crate::mass::MassCalculator::new_with_consensus_params(params);
     let mut funded_mass = |tx: &crate::tx::Transaction, i: usize| {
         let ([input], [change]) = (tx.inputs.as_slice(), tx.outputs.as_slice()) else { return None };
-        if input.previous_outpoint != funding.inputs[i] || amounts[i].checked_sub(change.value)? != funding.fees[i] { return None; }
+        if input.previous_outpoint != funding.inputs[i] || amounts[i].checked_sub(change.value)? != funding.fees[i] {
+            return None;
+        }
         let entry = lookup(&input.previous_outpoint)?;
         super::qf1_terminal_carrier::Qf1FilingSource::from_transaction(tx, |_| Some(entry.clone())).funding?;
         let storage = calc.calc_contextual_masses(&crate::tx::PopulatedTransaction::new(tx, vec![entry]))?.storage_mass;
@@ -759,17 +1046,31 @@ pub fn scheduled_supplier_reply<'a>(
     };
     let (reference, reference_mass) = transactions.clone().find_map(|tx| {
         let r = Moe2AwardReference::from_transactions([tx]).ok()?;
-        if r.claim != claim || r.attempt != case.attempt()
-            || r.reservation != reservation || !state.qf1_panel_intake_slot_matches(r.close, r.slot, claim, original) { return None; }
+        if r.claim != claim
+            || r.attempt != case.attempt()
+            || r.reservation != reservation
+            || !state.qf1_panel_intake_slot_matches(r.close, r.slot, claim, original)
+        {
+            return None;
+        }
         Some((tx, funded_mass(tx, 1)?))
     })?;
-    transactions.filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE
-        && tx.payload.strip_prefix(REPLY_TAG.as_slice()).is_some_and(|bytes| bytes.starts_with(actor.as_byte_slice())))
+    transactions
+        .filter(|tx| {
+            tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE
+                && tx.payload.strip_prefix(REPLY_TAG.as_slice()).is_some_and(|bytes| bytes.starts_with(actor.as_byte_slice()))
+        })
         .find_map(|reply| {
-            if funded_mass(reply, 0)?.checked_add(reference_mass)? > funding.attribution.protected_pair_mass { return None; }
-            super::qf1_terminal_carrier::Qf1TerminalCarrier::check_signed_filing_capacity(params, state, claim, reply, reference).ok()?;
-            state.qf1_check_material_reply_payload(claim, actor, daa, &reply.payload).ok()?.then_some(
-                ScheduledSupplierPair { reply: reply.id(), reference: reference.id(), inputs: funding.inputs })
+            if funded_mass(reply, 0)?.checked_add(reference_mass)? > funding.attribution.protected_pair_mass {
+                return None;
+            }
+            super::qf1_terminal_carrier::Qf1TerminalCarrier::check_signed_filing_capacity(params, state, claim, reply, reference)
+                .ok()?;
+            state.qf1_check_material_reply_payload(claim, actor, daa, &reply.payload).ok()?.then_some(ScheduledSupplierPair {
+                reply: reply.id(),
+                reference: reference.id(),
+                inputs: funding.inputs,
+            })
         })
 }
 
@@ -795,14 +1096,20 @@ pub(crate) fn verify_material_reply(
     descriptor: Option<Hash64>,
     parent: Hash64,
     candidate: &Block,
-    deadline_open:bool,
+    deadline_open: bool,
 ) -> Option<MaterialCaseAnswered> {
-    let (answer, marker) = checked_material_reply(original, actor, case, descriptor, parent, candidate,deadline_open)?;
+    let (answer, marker) = checked_material_reply(original, actor, case, descriptor, parent, candidate, deadline_open)?;
     (qf1_marker(candidate) == Some(marker)).then_some(answer)
 }
 
 pub(crate) fn checked_material_reply(
-    original: Hash64, actor: Hash64, case: &PanelMaterialCase, descriptor: Option<Hash64>, parent: Hash64, candidate: &Block, deadline_open:bool,
+    original: Hash64,
+    actor: Hash64,
+    case: &PanelMaterialCase,
+    descriptor: Option<Hash64>,
+    parent: Hash64,
+    candidate: &Block,
+    deadline_open: bool,
 ) -> Option<(MaterialCaseAnswered, [u8; 64])> {
     if !case.pending || !deadline_open || !candidate.header.direct_parents().contains(&parent) {
         return None;
@@ -815,43 +1122,84 @@ pub(crate) fn checked_material_reply(
         let (_, record, _) = material_opening(bytes)?;
         opened_tile_root(opening, case.count, record)
     });
-    Some((MaterialCaseAnswered { payment: None, reference_payment: None, opening_bytes: bytes[64..].to_vec(), position, block: candidate.hash(), parent, original, actor, request: case.request }, marker))
+    Some((
+        MaterialCaseAnswered {
+            payment: None,
+            reference_payment: None,
+            opening_bytes: bytes[64..].to_vec(),
+            position,
+            block: candidate.hash(),
+            parent,
+            original,
+            actor,
+            request: case.request,
+        },
+        marker,
+    ))
 }
 
 pub(super) fn opened_tile_root(opening: PublicOpening, count: u64, record: &[u8]) -> Option<(u32, u32, Hash64)> {
-    if opening.tree != TreeKind::Trace || opening.tile.is_some()
-        || opening.index >= count.checked_sub(1)? { return None; }
+    if opening.tree != TreeKind::Trace || opening.tile.is_some() || opening.index >= count.checked_sub(1)? {
+        return None;
+    }
     let at = u32::try_from(opening.index).ok()?;
-    if !matches!(record.len(), 78 | 86) || record[0] != 1 || record[1..5] != at.to_le_bytes()
-        || record[77] != u8::from(record.len() == 86) { return None; }
+    if !matches!(record.len(), 78 | 86)
+        || record[0] != 1
+        || record[1..5] != at.to_le_bytes()
+        || record[77] != u8::from(record.len() == 86)
+    {
+        return None;
+    }
     let count = u32::try_from(u64::from_le_bytes(record[5..13].try_into().ok()?)).ok()?;
     (count != 0).then_some((at, count, Hash64::from_bytes(record[13..77].try_into().ok()?)))
 }
 
 /// Authenticate directly acquired bytes against the selected Original. A tile
 /// needs the already authenticated Trace position record as its parent.
-pub fn authenticate_direct_opening(work: &super::qf1_terminal_carrier::HistoryWork, query: PublicOpening,
-    parent_record: Option<&[u8]>, payload: &[u8]) -> Option<(Vec<u8>, Vec<[u8; 64]>)> {
-    if payload.len() > material_reply_max_bytes(MAX_TRACE_PATH_DEPTH) { return None; }
+pub fn authenticate_direct_opening(
+    work: &super::qf1_terminal_carrier::HistoryWork,
+    query: PublicOpening,
+    parent_record: Option<&[u8]>,
+    payload: &[u8],
+) -> Option<(Vec<u8>, Vec<[u8; 64]>)> {
+    if payload.len() > material_reply_max_bytes(MAX_TRACE_PATH_DEPTH) {
+        return None;
+    }
     let (length, rest) = payload.split_first_chunk::<2>()?;
     let (record, path) = rest.split_at_checked(usize::from(u16::from_be_bytes(*length)))?;
-    if record.len() > MAX_TRACE_RECORD_BYTES || path.len() % 64 != 0 || path.len() > MAX_TRACE_PATH_DEPTH * 64 { return None; }
+    if record.len() > MAX_TRACE_RECORD_BYTES || path.len() % 64 != 0 || path.len() > MAX_TRACE_PATH_DEPTH * 64 {
+        return None;
+    }
     let tree = query.tree as usize - 1;
     if let Some(tile) = query.tile {
         let (position, count, root) = opened_tile_root(PublicOpening { tile: None, ..query }, work.counts[tree], parent_record?)?;
         use crate::palw_artifact::{PalwArtifactMultiproofV1, PalwArtifactOperandV1};
-        use crate::palw_qf1::hex64_tiles::{authenticate_tile, TILE_DOMAIN};
+        use crate::palw_qf1::hex64_tiles::{TILE_DOMAIN, authenticate_tile};
         let proof = PalwArtifactMultiproofV1 {
             leaf_count: count,
-            opened: vec![(tile, PalwArtifactOperandV1 { tensor_name: TILE_DOMAIN.into(), layer: None, row_start: 0, bytes: record.to_vec() })],
+            opened: vec![(
+                tile,
+                PalwArtifactOperandV1 { tensor_name: TILE_DOMAIN.into(), layer: None, row_start: 0, bytes: record.to_vec() },
+            )],
             siblings: path.chunks_exact(64).map(|s| Hash64::from_bytes(s.try_into().expect("hash width"))).collect(),
         };
         authenticate_tile(&work.descriptor.as_bytes(), position, tile, root, &proof).ok()?;
     } else {
         let mut remaining = path;
-        crate::palw_qf1::hex64_terminal::verify_work_leaf(&work.descriptor.as_bytes(), &work.attempt,
-            query.tree as u8, work.counts[tree], query.index, record, work.roots[tree], &mut remaining).ok()?;
-        if !remaining.is_empty() { return None; }
+        crate::palw_qf1::hex64_terminal::verify_work_leaf(
+            &work.descriptor.as_bytes(),
+            &work.attempt,
+            query.tree as u8,
+            work.counts[tree],
+            query.index,
+            record,
+            work.roots[tree],
+            &mut remaining,
+        )
+        .ok()?;
+        if !remaining.is_empty() {
+            return None;
+        }
     }
     Some((record.to_vec(), path.chunks_exact(64).map(|s| s.try_into().expect("hash width")).collect()))
 }
@@ -873,9 +1221,13 @@ fn material_opening(bytes: &[u8]) -> Option<(Hash64, &[u8], &[u8])> {
 /// Read the marked reply for this resolved request. The signer also checks the
 /// position and both paths against the selected Original before using them.
 pub(crate) fn answered_opening<'a>(
-    block: &'a Block, original: Hash64, actor: Hash64, case: &PanelMaterialCase, descriptor: Option<Hash64>,
+    block: &'a Block,
+    original: Hash64,
+    actor: Hash64,
+    case: &PanelMaterialCase,
+    descriptor: Option<Hash64>,
     index: u64,
-    accepted_in_window:bool,
+    accepted_in_window: bool,
 ) -> Option<(&'a [u8], &'a [u8])> {
     if Moe2AwardReference::from_transactions(block.transactions.iter()).ok()?.claim != original {
         return None;
@@ -894,11 +1246,10 @@ pub(crate) fn answered_opening<'a>(
 }
 
 /// All references authenticated by the original reply survive material-case compaction.
-pub(crate) fn answered_record(
-    block: &Block, original: Hash64, request: Hash64, deadline: u64,
-) -> Option<(&[u8], &[u8])> {
-    if Moe2AwardReference::from_transactions(block.transactions.iter()).ok()?.claim != original
-        || block.header.daa_score >= deadline { return None; }
+pub(crate) fn answered_record(block: &Block, original: Hash64, request: Hash64, deadline: u64) -> Option<(&[u8], &[u8])> {
+    if Moe2AwardReference::from_transactions(block.transactions.iter()).ok()?.claim != original || block.header.daa_score >= deadline {
+        return None;
+    }
     let bytes = payload(block, REPLY_TAG)?;
     let (_, record, path) = material_opening(bytes)?;
     let marker = material_reply_marker(original, request, &[REPLY_TAG.as_slice(), bytes].concat());
@@ -908,7 +1259,6 @@ pub(crate) fn answered_record(
     Some((record, path))
 }
 
-
 #[cfg(test)]
 mod winner_reply_capacity_tests {
     use super::*;
@@ -917,9 +1267,16 @@ mod winner_reply_capacity_tests {
     #[test]
     fn supplied_deposit_parser_binds_one_coordinate_claim_and_exclusive_deadline() {
         let id = Hash64::from_u64_word;
-        let terms = PublicMaterialTerms { startup:Vec::new(), fast:None,
-            descriptor: Some(id(1)), retained: true, original: id(2), original_block: id(3),
-            chain: [4; 64], deadline: 12, duty: [5; 64],
+        let terms = PublicMaterialTerms {
+            startup: Vec::new(),
+            fast: None,
+            descriptor: Some(id(1)),
+            retained: true,
+            original: id(2),
+            original_block: id(3),
+            chain: [4; 64],
+            deadline: 12,
+            duty: [5; 64],
         };
         let opening = PublicOpening { tree: TreeKind::Trace, index: 1, tile: None };
         let packet = opening.supplied_packet(terms.original, &[0, 1, 9]).unwrap();
@@ -953,8 +1310,10 @@ mod winner_reply_capacity_tests {
         for len in [MAX_TRACE_RECORD_BYTES, MAX_TRACE_RECORD_BYTES + 1] {
             let record = vec![4; len];
             let leaf = hash(b"MISAKA/PALW/TIR/hex64-work/leaf/v1", &[&[4], &0u64.to_le_bytes(), &record]);
-            let root = hash(b"MISAKA/PALW/TIR/hex64-work/root/v1",
-                &[spec.as_byte_slice(), &attempt, &[4], &1u64.to_le_bytes(), leaf.as_byte_slice()]);
+            let root = hash(
+                b"MISAKA/PALW/TIR/hex64-work/root/v1",
+                &[spec.as_byte_slice(), &attempt, &[4], &1u64.to_le_bytes(), leaf.as_byte_slice()],
+            );
             let case = PanelMaterialCase { request: actor, deadline: 10, attempt, root, count: 1, index: 0, pending: true };
             let payload = [REPLY_TAG.as_slice(), actor.as_byte_slice(), &(len as u16).to_be_bytes(), &record].concat();
             assert_eq!(case.check_winner_reply(actor, spec, &payload).is_some(), len == MAX_TRACE_RECORD_BYTES);

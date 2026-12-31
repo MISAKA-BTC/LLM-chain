@@ -244,16 +244,23 @@ pub fn derive_draw<'a>(
     prepare_draw(selection, policy, candidates)?.resolve(release)
 }
 
-pub(crate) fn native_draw_requests(population:u64,positions:u64,seats:u64)->Result<u64,crate::palw_native_resource_v1::NativeCoverageV1>{
-    use crate::palw_native_resource_v1::{TirNativeRequestsV1,btree_node_envelope_bytes_v1};
-    let mut q=TirNativeRequestsV1::new();
+pub(crate) fn native_draw_requests(
+    population: u64,
+    positions: u64,
+    seats: u64,
+) -> Result<u64, crate::palw_native_resource_v1::NativeCoverageV1> {
+    use crate::palw_native_resource_v1::{TirNativeRequestsV1, btree_node_envelope_bytes_v1};
+    let mut q = TirNativeRequestsV1::new();
     q.exact_v1::<&SharedPanelCandidate<'_>>(population)?;
-    q.add_v1((population.saturating_mul(2).saturating_add(positions.saturating_mul(2))).saturating_mul(btree_node_envelope_bytes_v1::<Hash64,()>() as u64))?;
-    q.add_v1(population.saturating_mul(btree_node_envelope_bytes_v1::<Hash64,&SharedPanelCandidate<'_>>() as u64))?;
-    q.add_v1(population.saturating_mul(btree_node_envelope_bytes_v1::<Hash64,usize>() as u64))?;
-    q.vec_v1::<([u8;64],u64)>(population)?;
+    q.add_v1(
+        (population.saturating_mul(2).saturating_add(positions.saturating_mul(2)))
+            .saturating_mul(btree_node_envelope_bytes_v1::<Hash64, ()>() as u64),
+    )?;
+    q.add_v1(population.saturating_mul(btree_node_envelope_bytes_v1::<Hash64, &SharedPanelCandidate<'_>>() as u64))?;
+    q.add_v1(population.saturating_mul(btree_node_envelope_bytes_v1::<Hash64, usize>() as u64))?;
+    q.vec_v1::<([u8; 64], u64)>(population)?;
     q.vec_v1::<AssignedPosition<'_>>(seats)?;
-    q.vec_v1::<[u8;64]>(seats)?;
+    q.vec_v1::<[u8; 64]>(seats)?;
     q.vec_v1::<u8>(population.saturating_mul(4096).saturating_add(positions.saturating_mul(136)).saturating_add(8192))?;
     Ok(q.bytes_v1())
 }

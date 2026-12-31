@@ -24,8 +24,7 @@ mod transition;
 mod validation;
 pub use release::{
     FastCertificateReceiptV1, FastPublicationPacketV1, FastRoundFreezeReceiptV1, VerifiedFastFreezeV1, VerifiedPublicationV1,
-    freeze_commitment, verify_freeze_scope, verify_publication,
-    certificate_from_route,
+    certificate_from_route, freeze_commitment, verify_freeze_scope, verify_publication,
 };
 pub(super) use release::{bind_publication, bind_round_freeze};
 pub(super) use transition::{advance, bind_packet, independent_stock_floor, prepared_stock};
@@ -122,10 +121,17 @@ impl CycleVssStateV1 {
     }
     fn expiry_ms(&self, state: &PalwChainStateV2) -> io::Result<u64> {
         if self.plan.version == 2 {
-            return Ok(state.fast_cycle_lease(self.plan.lease)?.ok_or_else(|| invalid("review lost original retention lease"))?.lease.coverage_until_ms);
+            return Ok(state
+                .fast_cycle_lease(self.plan.lease)?
+                .ok_or_else(|| invalid("review lost original retention lease"))?
+                .lease
+                .coverage_until_ms);
         }
-        self.profile.cycle_start(self.plan.cycle_sequence).map_err(invalid)?
-            .checked_add(crate::palw_fast_final600::PAYLOAD_EXPIRE_MS).ok_or_else(|| invalid("cycle expiry overflow"))
+        self.profile
+            .cycle_start(self.plan.cycle_sequence)
+            .map_err(invalid)?
+            .checked_add(crate::palw_fast_final600::PAYLOAD_EXPIRE_MS)
+            .ok_or_else(|| invalid("cycle expiry overflow"))
     }
     pub fn ready(&self) -> Option<CycleReadyReceiptV1> {
         match self.outcome {
@@ -209,8 +215,7 @@ impl PalwChainStateV2 {
     /// Available before private BGW starts: it derives from the actual native
     /// queue (legacy) or admitted independent preparation. No local round IDs.
     pub fn fast_vss_plan(&self, lease: Hash64, sequence: u64) -> io::Result<Option<(CyclePlanV1, [ExecutionRoundRefV2; 2])>> {
-        if self.fast_cycle_queue(lease, sequence)?.is_none()
-            && self.fast_vss_cycle(cycle_id(lease, sequence))?.is_none() {
+        if self.fast_cycle_queue(lease, sequence)?.is_none() && self.fast_vss_cycle(cycle_id(lease, sequence))?.is_none() {
             return Ok(None);
         }
         let (plan, profile) = derive_plan(self, lease, sequence)?;

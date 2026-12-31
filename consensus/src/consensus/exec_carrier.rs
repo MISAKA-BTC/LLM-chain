@@ -82,7 +82,8 @@ impl NativeHistory<'_> {
         let h = &body.header;
         if if h.version >= kaspa_consensus_core::constants::EVM_HEADER_VERSION
             && (!c.config.params.isolated_gc2_profile_at(h.daa_score).is_some_and(|p| p.exec_annex_at(h.daa_score))
-                || h.daa_score >= c.config.params.evm_activation_daa_score) {
+                || h.daa_score >= c.config.params.evm_activation_daa_score)
+        {
             h.evm_payload_hash != kaspa_consensus_core::evm::payload_hash_of_bytes(&body.evm_payload.payload_bytes())
         } else {
             !body.evm_payload.is_empty() || h.evm_payload_hash != Hash64::default() || h.evm_commitment_root != Hash64::default()
@@ -287,7 +288,9 @@ impl CarrierHistory for NativeHistory<'_> {
             return Ok(None);
         }
         let state = Self::state(&c, anchor)?;
-        if !state.has_schedule_anchor(policy.plan_anchor) { return Ok(None); }
+        if !state.has_schedule_anchor(policy.plan_anchor) {
+            return Ok(None);
+        }
         let plans = c
             .virtual_processor
             .with_carrier_history(&state, |view| SchedulePlan::read_all(view, policy, anchor))

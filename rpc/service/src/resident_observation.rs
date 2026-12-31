@@ -2,16 +2,21 @@
 //! These views do not construct an issuer, authorize a packet, or infer acceptance
 //! from a worker journal. A moving selected point is a retryable unobserved read.
 use kaspa_consensus_core::{
-    api::ConsensusApi, blockstatus::BlockStatus, config::params::Params,
-    hashing::header::hash, palw_minimal_review_v1::{MinimalRandomnessV1, ReviewRoleV1},
-    palw_state_v2::{PalwBlockContextV2, PalwChainStateV2,
-        moe3_order::batch::venue::LISTING_VIEW,
+    Hash64,
+    api::ConsensusApi,
+    blockstatus::BlockStatus,
+    config::params::Params,
+    hashing::header::hash,
+    palw_minimal_review_v1::{MinimalRandomnessV1, ReviewRoleV1},
+    palw_state_v2::{
+        PalwBlockContextV2, PalwChainStateV2,
         fast_cycle::FastCycleLeaseReceipt,
         fast_jobs::{AcceptedJobOfferV1, JobPhaseV1},
-        fast_vss::{PhaseCutV1, cycle_id}},
+        fast_vss::{PhaseCutV1, cycle_id},
+        moe3_order::batch::venue::LISTING_VIEW,
+    },
     palw_tb1::vss_public::successor_ready::CommonVssEpoch,
     palw_unified_carrier_and_eligibility_v1::schedule::NativeRateClockPolicy,
-    Hash64,
 };
 use serde_json::{Value, json};
 use std::io;
@@ -34,8 +39,11 @@ impl Query {
     pub(crate) fn tip(self) -> Hash64 {
         match self {
             Self::Payout(q) => q.tip,
-            Self::Listing { tip, .. } | Self::Stop { tip, .. } | Self::State { tip }
-            | Self::Cycle { tip, .. } | Self::Claim { tip, .. } => tip,
+            Self::Listing { tip, .. }
+            | Self::Stop { tip, .. }
+            | Self::State { tip }
+            | Self::Cycle { tip, .. }
+            | Self::Claim { tip, .. } => tip,
         }
     }
     fn kind(self) -> &'static str {
@@ -49,39 +57,67 @@ impl Query {
         }
     }
 }
-fn bad(why: &'static str) -> io::Error { io::Error::new(io::ErrorKind::InvalidData, why) }
-fn input() -> io::Error { io::Error::new(io::ErrorKind::InvalidInput,
-    "expected exact TIP, TIP/MODEL, TIP/LEASE/SEQUENCE, or TIP/CLAIM for the selected resident view") }
-fn pending(why: &'static str) -> io::Error { io::Error::new(io::ErrorKind::WouldBlock, why) }
-fn other(error: impl std::fmt::Display) -> io::Error { io::Error::other(error.to_string()) }
+fn bad(why: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, why)
+}
+fn input() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidInput,
+        "expected exact TIP, TIP/MODEL, TIP/LEASE/SEQUENCE, or TIP/CLAIM for the selected resident view",
+    )
+}
+fn pending(why: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::WouldBlock, why)
+}
+fn other(error: impl std::fmt::Display) -> io::Error {
+    io::Error::other(error.to_string())
+}
 fn id(text: &str) -> io::Result<Hash64> {
-    if text.len() != 128 || !text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) { return Err(input()); }
+    if text.len() != 128 || !text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        return Err(input());
+    }
     let value: Hash64 = text.parse().map_err(|_| input())?;
-    if value == Hash64::default() { return Err(input()); }
+    if value == Hash64::default() {
+        return Err(input());
+    }
     Ok(value)
 }
 pub(crate) fn parse(view: &str, key: &str) -> io::Result<Query> {
-    if view == kaspa_rpc_core::market_payout::VIEW { return kaspa_rpc_core::market_payout::Query::decode(key).map(Query::Payout); }
+    if view == kaspa_rpc_core::market_payout::VIEW {
+        return kaspa_rpc_core::market_payout::Query::decode(key).map(Query::Payout);
+    }
     if view == "mad2-model-stop-v1" {
         let malformed = || io::Error::new(io::ErrorKind::InvalidInput, "invalid stop review key");
-        if key.len() > 4 * 128 + 5 + 20 + 10 { return Err(malformed()); }
+        if key.len() > 4 * 128 + 5 + 20 + 10 {
+            return Err(malformed());
+        }
         let mut parts = key.split('/');
         let tip = id(parts.next().ok_or_else(malformed)?)?;
         let model = id(parts.next().ok_or_else(malformed)?)?;
         let cause = id(parts.next().ok_or_else(malformed)?)?;
         let raw = parts.next().ok_or_else(malformed)?;
         let deadline: u64 = raw.parse().map_err(|_| malformed())?;
-        if deadline == 0 || deadline.to_string() != raw { return Err(malformed()); }
+        if deadline == 0 || deadline.to_string() != raw {
+            return Err(malformed());
+        }
         let fee = if let Some(tx) = parts.next() {
             let raw = parts.next().ok_or_else(malformed)?;
             let index: u32 = raw.parse().map_err(|_| malformed())?;
-            if raw != index.to_string() { return Err(malformed()); }
+            if raw != index.to_string() {
+                return Err(malformed());
+            }
             Some(kaspa_consensus_core::tx::TransactionOutpoint::new(id(tx)?, index))
-        } else { None };
-        if parts.next().is_some() { return Err(malformed()); }
+        } else {
+            None
+        };
+        if parts.next().is_some() {
+            return Err(malformed());
+        }
         return Ok(Query::Stop { tip, model, cause, deadline, fee });
     }
-    if key.len() > 128 + 1 + 128 + 1 + 20 { return Err(input()); }
+    if key.len() > 128 + 1 + 128 + 1 + 20 {
+        return Err(input());
+    }
     let mut p = key.split('/');
     let tip = id(p.next().ok_or_else(input)?)?;
     let query = match view {
@@ -90,15 +126,22 @@ pub(crate) fn parse(view: &str, key: &str) -> io::Result<Query> {
         "minimal-resident-cycle-v1" => {
             let lease = id(p.next().ok_or_else(input)?)?;
             let text = p.next().ok_or_else(input)?;
-            if text.is_empty() || text.len() > 20 || !text.bytes().all(|b| b.is_ascii_digit())
-                || text.len() > 1 && text.starts_with('0') { return Err(input()); }
+            if text.is_empty()
+                || text.len() > 20
+                || !text.bytes().all(|b| b.is_ascii_digit())
+                || text.len() > 1 && text.starts_with('0')
+            {
+                return Err(input());
+            }
             let sequence = text.parse().map_err(|_| input())?;
             Query::Cycle { tip, lease, sequence }
         }
         "minimal-resident-claim-v1" => Query::Claim { tip, claim: id(p.next().ok_or_else(input)?)? },
         _ => return Err(input()),
     };
-    if p.next().is_some() { return Err(input()); }
+    if p.next().is_some() {
+        return Err(input());
+    }
     Ok(query)
 }
 fn bounded(count: usize, why: &'static str) -> io::Result<()> {
@@ -108,7 +151,9 @@ fn check_sequence(lease: &FastCycleLeaseReceipt, sequence: u64) -> io::Result<()
     if sequence < lease.lease.first_sequence || sequence >= lease.lease.end_sequence_exclusive {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "sequence is outside the exact native lease"));
     }
-    if lease.profile.max_jobs_per_cycle > MAX_ROWS as u64 { return Err(bad("native cycle exceeds observation offer bound")); }
+    if lease.profile.max_jobs_per_cycle > MAX_ROWS as u64 {
+        return Err(bad("native cycle exceeds observation offer bound"));
+    }
     Ok(())
 }
 fn point(p: &PalwBlockContextV2) -> Value {
@@ -138,7 +183,9 @@ fn offer_view(state: &PalwChainStateV2, r: &AcceptedJobOfferV1) -> io::Result<Va
     let signing_message_sha256 = kaspa_consensus_core::config::gc2_input::sha256_reader(message.as_slice())?;
     let phase = match &r.phase {
         JobPhaseV1::Queued => json!({"kind":"queued"}),
-        JobPhaseV1::ExecBound { close, slot, reservation } => json!({"kind":"exec-bound","close":close,"slot":slot.to_string(),"reservation":reservation}),
+        JobPhaseV1::ExecBound { close, slot, reservation } => {
+            json!({"kind":"exec-bound","close":close,"slot":slot.to_string(),"reservation":reservation})
+        }
         JobPhaseV1::Unexecuted { block, clock_ms } => json!({"kind":"unexecuted","block":block,"clockMs":clock_ms.to_string()}),
     };
     Ok(json!({"id":r.id(),"version":r.offer.version,"lease":r.offer.lease,"sequence":r.offer.cycle_sequence.to_string(),
@@ -151,7 +198,7 @@ fn offer_view(state: &PalwChainStateV2, r: &AcceptedJobOfferV1) -> io::Result<Va
         "feePayer":r.fee_payer,"originalFeePaid":r.original_fee_paid,"originalFeeReleased":r.original_fee_released,"phase":phase}))
 }
 fn epoch_view(e: &CommonVssEpoch) -> Value {
-    let keys: Vec<_> = e.keys.iter().map(|key|kaspa_consensus_core::mldsa87_primitives::mldsa87_key_id(key)).collect();
+    let keys: Vec<_> = e.keys.iter().map(|key| kaspa_consensus_core::mldsa87_primitives::mldsa87_key_id(key)).collect();
     let commitments: Vec<_> = e.keys.iter().map(kaspa_consensus_core::palw_fast_final600::permit::owner_key_commitment).collect();
     json!({"epoch":e.epoch_number.to_string(),"assignment":e.assignment,"authority":e.authority_id,
         "capacityPolicy":e.capacity_policy,"activatedAt":e.activated_at,"keyAcceptanceBlocks":e.key_blocks,
@@ -162,11 +209,13 @@ fn resident_state(state: &PalwChainStateV2) -> io::Result<Value> {
     let handover = match state.tb1_current_common_handover()? {
         None => None,
         Some(round) => {
-            let h = state.tb1_common_handover(round)?.ok_or_else(||bad("selected ROLE handover is missing"))?;
-            if h.round() != round { return Err(bad("selected ROLE round differs")); }
+            let h = state.tb1_common_handover(round)?.ok_or_else(|| bad("selected ROLE handover is missing"))?;
+            if h.round() != round {
+                return Err(bad("selected ROLE round differs"));
+            }
             let predecessor = CommonVssEpoch::for_role_round(state, h.source_round)?
-                .ok_or_else(||bad("selected ROLE handover lost its predecessor"))?;
-            let edge = predecessor.authority_id.map(|a|state.tb1_cohort_successor(a)).transpose()?.flatten();
+                .ok_or_else(|| bad("selected ROLE handover lost its predecessor"))?;
+            let edge = predecessor.authority_id.map(|a| state.tb1_cohort_successor(a)).transpose()?.flatten();
             Some(json!({"round":round,"block":h.block,"parent":h.parent,"sourceRound":h.source_round,
                 "assignment":h.assignment,"epoch":h.epoch_number.to_string(),"predecessor":epoch_view(&predecessor),
                 "nativeSuccessorEdge":edge}))
@@ -180,9 +229,7 @@ fn resident_state(state: &PalwChainStateV2) -> io::Result<Value> {
         "activeLeases":leases.iter().map(lease_view).collect::<Vec<_>>(),
         "activeLeasesComplete":true,"historicalLeasesEnumerated":false,"rowLimit":MAX_ROWS}))
 }
-fn global_offers(
-    lease: Hash64, local: impl Iterator<Item = Hash64>, members: &[(Hash64, Hash64)],
-) -> io::Result<Value> {
+fn global_offers(lease: Hash64, local: impl Iterator<Item = Hash64>, members: &[(Hash64, Hash64)]) -> io::Result<Value> {
     bounded(members.len(), "global offers exceed observation bound")?;
     if !local.eq(members.iter().filter_map(|&(id, owner)| (owner == lease).then_some(id))) {
         return Err(bad("global and lease offer indexes disagree"));
@@ -191,7 +238,9 @@ fn global_offers(
 }
 
 fn cycle(state: &PalwChainStateV2, lease_id: Hash64, sequence: u64) -> io::Result<Option<Value>> {
-    let Some(lease) = state.fast_cycle_lease(lease_id)? else { return Ok(None); };
+    let Some(lease) = state.fast_cycle_lease(lease_id)? else {
+        return Ok(None);
+    };
     check_sequence(&lease, sequence)?;
     let offers = state.fast_cycle_collected_offers(lease_id, sequence)?;
     bounded(offers.len(), "collected offers exceed observation bound")?;
@@ -203,16 +252,22 @@ fn cycle(state: &PalwChainStateV2, lease_id: Hash64, sequence: u64) -> io::Resul
         None
     };
     let queue = state.fast_cycle_queue(lease_id, sequence)?;
-    if let Some(q) = &queue { bounded(q.inner_offer_ids.len(), "frozen offers exceed observation bound")?; }
+    if let Some(q) = &queue {
+        bounded(q.inner_offer_ids.len(), "frozen offers exceed observation bound")?;
+    }
     let cycle_id = cycle_id(lease_id, sequence);
     let preparation = state.fast_vss_cycle(cycle_id)?;
     let ready = state.fast_vss_ready(lease_id, sequence)?;
     let mut certificates = Vec::new();
     if let Some(row) = &preparation {
-        if row.plan.lease != lease_id || row.plan.cycle_sequence != sequence { return Err(bad("cycle preparation crosses query scope")); }
+        if row.plan.lease != lease_id || row.plan.cycle_sequence != sequence {
+            return Err(bad("cycle preparation crosses query scope"));
+        }
         for round in row.round_refs(state)? {
             if let Some(c) = state.fast_vss_certificate(round.id())? {
-                if c.cycle != cycle_id || c.round != round.id() { return Err(bad("cycle certificate crosses query scope")); }
+                if c.cycle != cycle_id || c.round != round.id() {
+                    return Err(bad("cycle certificate crosses query scope"));
+                }
                 certificates.push(json!({"round":c.round,"purposeIndex":c.purpose,"close":c.close,"freeze":c.freeze,
                     "accepted":phase(&c.accepted),"parent":c.parent,"releaseRoot":c.release_root}));
             }
@@ -221,31 +276,44 @@ fn cycle(state: &PalwChainStateV2, lease_id: Hash64, sequence: u64) -> io::Resul
     let exec = state.fast_exec_close_for_cycle(cycle_id)?;
     let mut originals = Vec::new();
     if let Some(close) = &exec {
-        if close.lease != lease_id || close.close.cycle != cycle_id { return Err(bad("EXEC close crosses query scope")); }
+        if close.lease != lease_id || close.close.cycle != cycle_id {
+            return Err(bad("EXEC close crosses query scope"));
+        }
         bounded(close.close.rows.len(), "EXEC slots exceed observation bound")?;
         for (slot, row) in close.close.rows.iter().enumerate() {
             let original = state.qf1_original_for_slot(close.accepted.block, slot as u64)?;
             let claim = if let Some((claim, _)) = original {
-                let offer = state.minimal_review_original_offer(claim)?.ok_or_else(||bad("minimal EXEC Original lost its accepted offer"))?;
+                let offer =
+                    state.minimal_review_original_offer(claim)?.ok_or_else(|| bad("minimal EXEC Original lost its accepted offer"))?;
                 if offer.id() != row.offer || offer.offer.lease != lease_id || offer.offer.cycle_sequence != sequence {
                     return Err(bad("EXEC Original crosses exact offer, lease or sequence"));
                 }
                 Some(claim)
-            } else { None };
+            } else {
+                None
+            };
             originals.push(json!({"slot":slot,"offer":row.offer,"claim":claim}));
         }
     }
-    let preparation = preparation.as_ref().map(|r|json!({"version":r.plan.version,"initialized":phase(&r.initialized),
-        "cuts":r.cuts.iter().map(|c|c.as_ref().map(phase)).collect::<Vec<_>>(),"reclaimedAt":r.reclaimed_at.as_ref().map(phase)}));
-    let ready = ready.as_ref().map(|r|json!({"id":r.id(),"accepted":phase(&r.accepted),
+    let preparation = preparation.as_ref().map(|r| {
+        json!({"version":r.plan.version,"initialized":phase(&r.initialized),
+        "cuts":r.cuts.iter().map(|c|c.as_ref().map(phase)).collect::<Vec<_>>(),"reclaimedAt":r.reclaimed_at.as_ref().map(phase)})
+    });
+    let ready = ready.as_ref().map(|r| {
+        json!({"id":r.id(),"accepted":phase(&r.accepted),
         "rounds":r.rounds.iter().map(|q|json!({"round":q.round,"readyCut":q.ready_cut,
-            "qualificationRoot":q.qual_root,"rosterRoot":q.roster_root,"dealerMask":q.dealer_mask})).collect::<Vec<_>>()}));
-    let queue = queue.as_ref().map(|q|json!({"acceptedBlock":q.accepted_block,"sourceAnchor":q.source_anchor,
+            "qualificationRoot":q.qual_root,"rosterRoot":q.roster_root,"dealerMask":q.dealer_mask})).collect::<Vec<_>>()})
+    });
+    let queue = queue.as_ref().map(|q| {
+        json!({"acceptedBlock":q.accepted_block,"sourceAnchor":q.source_anchor,
         "acceptedDaa":q.accepted_daa.to_string(),"acceptedBlue":q.accepted_blue.to_string(),
         "acceptedClockMs":q.accepted_clock_ms.to_string(),"registrationSet":q.registration_set,
-        "fundingReservation":q.funding_reservation,"resourceEnvelope":q.resource_envelope,"offers":q.inner_offer_ids}));
-    let exec = exec.as_ref().map(|e|json!({"accepted":point(&e.accepted),"round":e.close.round,"ready":e.ready,"freeze":e.freeze,
-        "parent":e.close.parent,"clockMs":e.clock_ms.to_string(),"slots":originals}));
+        "fundingReservation":q.funding_reservation,"resourceEnvelope":q.resource_envelope,"offers":q.inner_offer_ids})
+    });
+    let exec = exec.as_ref().map(|e| {
+        json!({"accepted":point(&e.accepted),"round":e.close.round,"ready":e.ready,"freeze":e.freeze,
+        "parent":e.close.parent,"clockMs":e.clock_ms.to_string(),"slots":originals})
+    });
     Ok(Some(json!({"lease":lease_view(&lease),"sequence":sequence.to_string(),"cycle":cycle_id,
         "cycleStartMs":lease.profile.cycle_start(sequence).map_err(other)?.to_string(),"queue":queue,
         "profileOffers":global,
@@ -255,15 +323,22 @@ fn cycle(state: &PalwChainStateV2, lease_id: Hash64, sequence: u64) -> io::Resul
 }
 
 fn claim(state: &PalwChainStateV2, claim: Hash64) -> io::Result<Option<Value>> {
-    let Some(offer) = state.minimal_review_original_offer(claim)? else { return Ok(None); };
-    if offer.offer.version != 2 || offer.offer.review.is_none() { return Ok(None); }
-    let lease = state.fast_cycle_lease(offer.offer.lease)?.ok_or_else(||bad("minimal Original lost its native lease"))?;
+    let Some(offer) = state.minimal_review_original_offer(claim)? else {
+        return Ok(None);
+    };
+    if offer.offer.version != 2 || offer.offer.review.is_none() {
+        return Ok(None);
+    }
+    let lease = state.fast_cycle_lease(offer.offer.lease)?.ok_or_else(|| bad("minimal Original lost its native lease"))?;
     check_sequence(&lease, offer.offer.cycle_sequence)?;
     let original = kaspa_consensus_core::palw_fast_worker_v1::minimal_review::original_observation(state, claim)?
-        .ok_or_else(||bad("minimal Original lost its actual native source"))?;
+        .ok_or_else(|| bad("minimal Original lost its actual native source"))?;
     let reservation_id = match &offer.phase {
-        JobPhaseV1::ExecBound { close,slot,reservation }
-            if *close == original.execution_anchor() && *slot == original.exec_slot() && *reservation == original.reservation() => *reservation,
+        JobPhaseV1::ExecBound { close, slot, reservation }
+            if *close == original.execution_anchor() && *slot == original.exec_slot() && *reservation == original.reservation() =>
+        {
+            *reservation
+        }
         _ => return Err(bad("minimal Original differs from its exact accepted EXEC slot reservation")),
     };
     let Some(set) = state.minimal_review_candidate_set(claim)? else {
@@ -278,8 +353,12 @@ fn claim(state: &PalwChainStateV2, claim: Hash64) -> io::Result<Option<Value>> {
             "expiredUnissuedRight":null,"reason":"native Original accepted; awaiting actual owner work-facts admission"})));
     };
     set.validate()?;
-    if set.source.claim != claim || set.source.original_block != original.original_block() || set.source.work_key != original.work_key()
-        || set.source.profile != offer.offer.profile || set.source.profile != lease.profile.id() {
+    if set.source.claim != claim
+        || set.source.original_block != original.original_block()
+        || set.source.work_key != original.work_key()
+        || set.source.profile != offer.offer.profile
+        || set.source.profile != lease.profile.id()
+    {
         return Err(bad("minimal Original crosses its fixed Claim/profile namespace"));
     }
     bounded(set.candidates.len(), "review candidate set exceeds observation bound")?;
@@ -288,15 +367,25 @@ fn claim(state: &PalwChainStateV2, claim: Hash64) -> io::Result<Option<Value>> {
         let allocation = state.minimal_review_allocation(claim, role)?;
         if let Some(a) = &allocation {
             bounded(a.ordered_candidates.len(), "review order exceeds observation bound")?;
-            if a.claim != claim || a.candidate_set != set.id() || a.role != role { return Err(bad("review allocation crosses fixed Claim scope")); }
+            if a.claim != claim || a.candidate_set != set.id() || a.role != role {
+                return Err(bad("review allocation crosses fixed Claim scope"));
+            }
             // Use the retained-allocation validator, not merely the current-row index.
-            if state.minimal_review_allocation_by_id(a.id())?.as_ref() != Some(a) { return Err(bad("review allocation lost its retained owner")); }
+            if state.minimal_review_allocation_by_id(a.id())?.as_ref() != Some(a) {
+                return Err(bad("review allocation lost its retained owner"));
+            }
         }
         let random = state.minimal_review_randomness(claim, role, set.id())?;
         let signed = state.minimal_review_signed_approval(claim, role)?.is_some();
-        let selected_candidate = allocation.as_ref().and_then(|a|a.selected());
-        let candidate = selected_candidate.map(|id|set.candidates.iter().find(|c|c.panel_id == id)
-            .ok_or_else(||bad("allocated reviewer is absent from fixed candidate set"))).transpose()?;
+        let selected_candidate = allocation.as_ref().and_then(|a| a.selected());
+        let candidate = selected_candidate
+            .map(|id| {
+                set.candidates
+                    .iter()
+                    .find(|c| c.panel_id == id)
+                    .ok_or_else(|| bad("allocated reviewer is absent from fixed candidate set"))
+            })
+            .transpose()?;
         reviews.push(json!({"role":role,"randomness":random.as_ref().map(randomness),
             "allocation":allocation.as_ref().map(|a|json!({"id":a.id(),"accepted":point(&a.accepted),
                 "candidateSet":a.candidate_set,"position":a.position,"selectedCandidate":a.selected(),
@@ -309,7 +398,7 @@ fn claim(state: &PalwChainStateV2, claim: Hash64) -> io::Result<Option<Value>> {
     }
     // Only this existing getter proves both accepted native replays and their exact owners.
     let approved = state.verified_minimal_approval(claim)?;
-    let approval = approved.as_ref().map(|a|a.receipt());
+    let approval = approved.as_ref().map(|a| a.receipt());
     let public = state.fast_public_window(claim)?;
     let finality = state.minimal_native_final_receipt(claim)?;
     let fees = state.minimal_review_fee_finalization(offer.id())?;
@@ -320,12 +409,16 @@ fn claim(state: &PalwChainStateV2, claim: Hash64) -> io::Result<Option<Value>> {
     };
     let award = state.moe3_minimal_review_award(claim)?;
     let confirmation = state.minimal_source_confirmation_observation(claim, MAX_CONFIRMATIONS)?;
-    if award.is_some() != confirmation.is_some() { return Err(bad("minimal issuance and retained confirmation disagree")); }
+    if award.is_some() != confirmation.is_some() {
+        return Err(bad("minimal issuance and retained confirmation disagree"));
+    }
     let expiry = state.qf1_expired_award(claim);
-    if expiry.is_some_and(|(r,_,_)|r != reservation_id) { return Err(bad("expired award changes Original reservation")); }
-    let reservation = state.bond_budget().and_then(|b|b.claim_row(&reservation_id));
+    if expiry.is_some_and(|(r, _, _)| r != reservation_id) {
+        return Err(bad("expired award changes Original reservation"));
+    }
+    let reservation = state.bond_budget().and_then(|b| b.claim_row(&reservation_id));
     let own = state.minimal_confirmed_credit(claim)?;
-    if own.as_ref().is_some_and(|r|r.receipt().original != claim || r.subject().work_key != set.source.work_key) {
+    if own.as_ref().is_some_and(|r| r.receipt().original != claim || r.subject().work_key != set.source.work_key) {
         return Err(bad("certified Work belongs to another Original"));
     }
     let source = &set.source;
@@ -366,14 +459,20 @@ fn claim(state: &PalwChainStateV2, claim: Hash64) -> io::Result<Option<Value>> {
 
 pub(crate) fn import_epoch(native: &dyn ConsensusApi) -> io::Result<u64> {
     let (status, stable) = native.pruning_import_status().map_err(other)?;
-    if !stable || status.active.is_some() || status.utxos_started || status.utxos_imported
-        || !native.is_pruning_point_anticone_fully_synced() {
+    if !stable
+        || status.active.is_some()
+        || status.utxos_started
+        || status.utxos_imported
+        || !native.is_pruning_point_anticone_fully_synced()
+    {
         return Err(pending("resident observation import owner is not stable"));
     }
     Ok(status.epoch)
 }
 pub(crate) fn check_point(expected: Hash64, actual: Hash64, before_epoch: u64, after_epoch: u64) -> io::Result<()> {
-    if actual != expected || before_epoch != after_epoch { return Err(pending("resident observation selected point or import epoch advanced")); }
+    if actual != expected || before_epoch != after_epoch {
+        return Err(pending("resident observation selected point or import epoch advanced"));
+    }
     Ok(())
 }
 pub(crate) fn inspect(native: &dyn ConsensusApi, params: &Params, query: Query) -> io::Result<(u64, bool, Value)> {
@@ -386,8 +485,12 @@ pub(crate) fn inspect(native: &dyn ConsensusApi, params: &Params, query: Query) 
     let epoch = import_epoch(native)?;
     check_point(tip, native.get_checked_sink_v1().map_err(other)?, epoch, epoch)?;
     let header = native.get_header(tip).map_err(other)?;
-    if header.hash != tip || hash(&header) != tip { return Err(bad("resident observation header differs from actual selected block")); }
-    if native.get_block_status(tip) != Some(BlockStatus::StatusUTXOValid) { return Err(pending("resident observation selected block is not natively accepted")); }
+    if header.hash != tip || hash(&header) != tip {
+        return Err(bad("resident observation header differs from actual selected block"));
+    }
+    if native.get_block_status(tip) != Some(BlockStatus::StatusUTXOValid) {
+        return Err(pending("resident observation selected block is not natively accepted"));
+    }
     if let Query::Payout(q) = query {
         let answer = payout::observe(native, params, header.daa_score, q)?;
         check_point(tip, native.get_checked_sink_v1().map_err(other)?, epoch, import_epoch(native)?)?;
@@ -453,7 +556,7 @@ pub(crate) fn inspect(native: &dyn ConsensusApi, params: &Params, query: Query) 
         Ok(())
     })?;
     check_point(tip, native.get_checked_sink_v1().map_err(other)?, epoch, import_epoch(native)?)?;
-    result.ok_or_else(||pending("resident observation native callback unavailable"))
+    result.ok_or_else(|| pending("resident observation native callback unavailable"))
 }
 
 #[cfg(test)]
@@ -471,7 +574,9 @@ mod tests {
         assert!(global_offers(h(30), std::iter::empty(), &[(h(1), h(10)); MAX_ROWS + 1]).is_err());
     }
 
-    fn h(n:u64)->Hash64 { Hash64::from_u64_word(n) }
+    fn h(n: u64) -> Hash64 {
+        Hash64::from_u64_word(n)
+    }
     #[test]
     fn listing_read_requires_only_tip_and_market() {
         let tip = h(1);
@@ -488,43 +593,51 @@ mod tests {
 
     #[test]
     fn stop_review_is_bounded_and_binds_optional_fee_outpoint() {
-        let key = format!("{}/{}/{}/42",h(1),h(2),h(3));
+        let key = format!("{}/{}/{}/42", h(1), h(2), h(3));
         let name = "mad2-model-stop-v1";
-        assert_eq!(parse(name,&key).unwrap(),Query::Stop{tip:h(1),model:h(2),cause:h(3),deadline:42,fee:None});
+        assert_eq!(parse(name, &key).unwrap(), Query::Stop { tip: h(1), model: h(2), cause: h(3), deadline: 42, fee: None });
         let tx = h(4);
-        assert!(matches!(parse(name,&format!("{key}/{tx}/0")),Ok(Query::Stop{fee:Some(_),..})));
+        assert!(matches!(parse(name, &format!("{key}/{tx}/0")), Ok(Query::Stop { fee: Some(_), .. })));
         for suffix in ["/", &format!("/{tx}"), &format!("/{tx}/00"), &format!("/{tx}/4294967296"), &format!("/{tx}/1/x")] {
-            assert!(parse(name,&format!("{key}{suffix}")).is_err());
+            assert!(parse(name, &format!("{key}{suffix}")).is_err());
         }
-        assert!(parse(name,&key.replace("/42","/042")).is_err());
+        assert!(parse(name, &key.replace("/42", "/042")).is_err());
     }
     #[test]
     fn resident_query_is_exact_bounded_and_namespace_specific() {
-        let tip=h(1);let lease=h(2);let claim=h(3);
-        assert_eq!(parse("minimal-resident-state-v1",&tip.to_string()).unwrap(),Query::State{tip});
-        assert_eq!(parse("minimal-resident-cycle-v1",&format!("{tip}/{lease}/0")).unwrap(),Query::Cycle{tip,lease,sequence:0});
-        assert_eq!(parse("minimal-resident-claim-v1",&format!("{tip}/{claim}")).unwrap(),Query::Claim{tip,claim});
-        for (view,key) in [
-            ("minimal-resident-state-v1",format!("{tip}/{lease}")),
-            ("minimal-resident-claim-v1",format!("{tip}/{claim}/0")),
-            ("minimal-resident-cycle-v1",format!("{tip}/{lease}/01")),
-            ("minimal-resident-cycle-v1",format!("{tip}/{lease}/18446744073709551616")),
-            ("minimal-resident-cycle-v1",format!("{tip}/{lease}/-1")),
-            ("minimal-resident-state-v1","0".repeat(128)),
-            ("minimal-resident-state-v1","f".repeat(1024)),
-            ("unknown",tip.to_string())] { assert!(parse(view,&key).is_err(),"{view}: {key}"); }
+        let tip = h(1);
+        let lease = h(2);
+        let claim = h(3);
+        assert_eq!(parse("minimal-resident-state-v1", &tip.to_string()).unwrap(), Query::State { tip });
+        assert_eq!(parse("minimal-resident-cycle-v1", &format!("{tip}/{lease}/0")).unwrap(), Query::Cycle { tip, lease, sequence: 0 });
+        assert_eq!(parse("minimal-resident-claim-v1", &format!("{tip}/{claim}")).unwrap(), Query::Claim { tip, claim });
+        for (view, key) in [
+            ("minimal-resident-state-v1", format!("{tip}/{lease}")),
+            ("minimal-resident-claim-v1", format!("{tip}/{claim}/0")),
+            ("minimal-resident-cycle-v1", format!("{tip}/{lease}/01")),
+            ("minimal-resident-cycle-v1", format!("{tip}/{lease}/18446744073709551616")),
+            ("minimal-resident-cycle-v1", format!("{tip}/{lease}/-1")),
+            ("minimal-resident-state-v1", "0".repeat(128)),
+            ("minimal-resident-state-v1", "f".repeat(1024)),
+            ("unknown", tip.to_string()),
+        ] {
+            assert!(parse(view, &key).is_err(), "{view}: {key}");
+        }
     }
     #[test]
     fn resident_progress_race_is_retryable_and_not_absent_success() {
-        assert!(check_point(h(1),h(1),7,7).is_ok());
-        for result in [check_point(h(1),h(2),7,7),check_point(h(1),h(1),7,8)] {
-            assert_eq!(result.unwrap_err().kind(),io::ErrorKind::WouldBlock);
+        assert!(check_point(h(1), h(1), 7, 7).is_ok());
+        for result in [check_point(h(1), h(2), 7, 7), check_point(h(1), h(1), 7, 8)] {
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::WouldBlock);
         }
     }
     #[test]
     fn resident_observation_refuses_extent_overflow_instead_of_truncating() {
-        assert!(bounded(MAX_ROWS,"too many").is_ok());
-        assert_eq!(bounded(MAX_ROWS+1,"too many").unwrap_err().kind(),io::ErrorKind::InvalidData);
-        assert_eq!(point(&PalwBlockContextV2{block:h(1),daa_score:u64::MAX,blue_score:u64::MAX,subsidy:0})["daa"],u64::MAX.to_string());
+        assert!(bounded(MAX_ROWS, "too many").is_ok());
+        assert_eq!(bounded(MAX_ROWS + 1, "too many").unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert_eq!(
+            point(&PalwBlockContextV2 { block: h(1), daa_score: u64::MAX, blue_score: u64::MAX, subsidy: 0 })["daa"],
+            u64::MAX.to_string()
+        );
     }
 }

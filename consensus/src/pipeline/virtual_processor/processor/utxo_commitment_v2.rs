@@ -9,16 +9,20 @@ use kaspa_muhash::MuHashScheme;
 /// Call from the existing consensus pool. Reuse one accumulator per fold
 /// rather than allocating another multiset for every row.
 pub(super) fn import_commitment<E: std::borrow::Borrow<UtxoEntry> + Sync>(
-    rows: &[(TransactionOutpoint, E)], scheme: MuHashScheme,
+    rows: &[(TransactionOutpoint, E)],
+    scheme: MuHashScheme,
 ) -> MuHash {
     let empty = || MuHash::new_with_scheme(scheme);
-    rows.par_iter().fold(empty, |mut sum, (point, entry)| {
-        sum.add_utxo(point, entry.borrow());
-        sum
-    }).reduce_with(|mut left, right| {
-        left.try_combine(&right).expect("one import mapping");
-        left
-    }).unwrap_or_else(empty)
+    rows.par_iter()
+        .fold(empty, |mut sum, (point, entry)| {
+            sum.add_utxo(point, entry.borrow());
+            sum
+        })
+        .reduce_with(|mut left, right| {
+            left.try_combine(&right).expect("one import mapping");
+            left
+        })
+        .unwrap_or_else(empty)
 }
 
 impl VirtualStateProcessor {

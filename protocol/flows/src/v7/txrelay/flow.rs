@@ -4,8 +4,8 @@ use crate::{
     flowcontext::transactions::MAX_INV_PER_TX_INV_MSG,
 };
 use kaspa_consensus_core::{
-    palw_tokenizer_registration_carriage_v1::TokenizerRegistrationLocalWorkV1,
     palw_batch_court_v1::plain_output_local_work::BatchPlainOutputLocalWorkV2,
+    palw_tokenizer_registration_carriage_v1::TokenizerRegistrationLocalWorkV1,
     tx::{Transaction, TransactionId},
 };
 use kaspa_consensusmanager::ConsensusProxy;
@@ -265,7 +265,10 @@ impl RelayTransactionsFlow {
             let previous = self.batch_plain_output_held_back;
             self.batch_plain_output_held_back = previous.saturating_add(plain_output_held);
             if previous == 0 || previous / 100 != self.batch_plain_output_held_back / 100 {
-                warn!("Peer {} has {} BCT2 carrier(s) withheld by the local relay work limit", self.router, self.batch_plain_output_held_back);
+                warn!(
+                    "Peer {} has {} BCT2 carrier(s) withheld by the local relay work limit",
+                    self.router, self.batch_plain_output_held_back
+                );
             }
         }
         if tokenizer_held != 0 {

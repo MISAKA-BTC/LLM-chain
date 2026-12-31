@@ -316,7 +316,10 @@ async fn a_node_that_ran_an_ibd_does_not_report_itself_synced() {
     assert_eq!(imported.sink, source.sink);
     assert_eq!(imported.pruning_point_hash, source.pruning_point_hash);
     assert_eq!(imported.virtual_daa_score, source.virtual_daa_score);
-    println!("Pruned IBD parity at DAA {}, sink {}, pruning point {}", imported.virtual_daa_score, imported.sink, imported.pruning_point_hash);
+    println!(
+        "Pruned IBD parity at DAA {}, sink {}, pruning point {}",
+        imported.virtual_daa_score, imported.sink, imported.pruning_point_hash
+    );
 
     // At the leader's DAA score, and still refusing to say it is synced. Being at the tip is not the
     // same as having established that the tip is the right one.

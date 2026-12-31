@@ -272,16 +272,22 @@ impl Monitor {
         let mut seals = 0;
         let mut rendering = 0;
         assert_ne!(bundle_id, reference.seed_id, "key-work is convicted on its activated tokenizer child");
-        let opened_children: std::collections::HashMap<_, _> = carriers.iter().filter_map(|carrier| match carrier {
-            PalwConsensusObjectV2::PublicCourtStreamOpenedV1 { seed }
-                if (seed.claim, seed.reserver, seed.reserved_daa) == (claim, owner, reserved_daa) =>
-            {
-                Some((Hash64::from_bytes(seed.signing_message().try_into().unwrap()), true))
-            }
-            PalwConsensusObjectV2::PublicCourtStreamOpenedNativeV1 { seed }
-                if (seed.claim, seed.reserver, seed.reserved_daa) == (claim, owner, reserved_daa) => Some((seed.seed_id_v1(), false)),
-            _ => None,
-        }).collect();
+        let opened_children: std::collections::HashMap<_, _> = carriers
+            .iter()
+            .filter_map(|carrier| match carrier {
+                PalwConsensusObjectV2::PublicCourtStreamOpenedV1 { seed }
+                    if (seed.claim, seed.reserver, seed.reserved_daa) == (claim, owner, reserved_daa) =>
+                {
+                    Some((Hash64::from_bytes(seed.signing_message().try_into().unwrap()), true))
+                }
+                PalwConsensusObjectV2::PublicCourtStreamOpenedNativeV1 { seed }
+                    if (seed.claim, seed.reserver, seed.reserved_daa) == (claim, owner, reserved_daa) =>
+                {
+                    Some((seed.seed_id_v1(), false))
+                }
+                _ => None,
+            })
+            .collect();
         let mut opened_bundle = false;
         let mut active_child = None;
         let mut bundle_controls = 0;

@@ -107,9 +107,9 @@ pub use hold::*;
 
 mod allocation_v3;
 pub use allocation_v3::*;
-pub mod preflight;
-pub mod first_lead;
 pub mod first_exec;
+pub mod first_lead;
+pub mod preflight;
 
 /// The user's rulings of 2026-10-15 on ADR-0176/0177 (C1–C5), dormant.
 mod decisions_1015;
@@ -282,20 +282,30 @@ pub enum PalwBudgetOriginV1 {
     } = 17,
     /// New signed pre-VSS job. Its exact reward and liability are reserved
     /// before the draw, then handed to one real EXEC slot without reopening.
-    FastJobOffer { expires_at: u64, offer: Hash64, source_anchor: Hash64 } = 18,
+    FastJobOffer {
+        expires_at: u64,
+        offer: Hash64,
+        source_anchor: Hash64,
+    } = 18,
     /// Rekey of that exact prior reservation. Acceptance, epoch and hold clocks
     /// remain at the signed offer; the close supplies only the eventual slot.
     FastExecBound {
-        expires_at: u64, close: Hash64, slot: u64, offer: Hash64,
-        offer_accepted_daa: u64, source_anchor: Hash64,
+        expires_at: u64,
+        close: Hash64,
+        slot: u64,
+        offer: Hash64,
+        offer_accepted_daa: u64,
+        source_anchor: Hash64,
     } = 19,
 }
 
 impl PalwBudgetOriginV1 {
     pub(crate) fn moe2_exec_expiry(self) -> Option<u64> {
         match self {
-            Self::Moe2Exec { expires_at } | Self::Moe2ExecBound { expires_at, .. }
-                | Self::FastJobOffer { expires_at, .. } | Self::FastExecBound { expires_at, .. } => Some(expires_at),
+            Self::Moe2Exec { expires_at }
+            | Self::Moe2ExecBound { expires_at, .. }
+            | Self::FastJobOffer { expires_at, .. }
+            | Self::FastExecBound { expires_at, .. } => Some(expires_at),
             _ => None,
         }
     }
@@ -1484,8 +1494,15 @@ pub struct PalwBudgetClaimRowV1 {
 
 impl PalwBudgetClaimRowV1 {
     pub(crate) fn after_exec_slot_reward(mut self, reward: u64) -> Result<Self, PalwBudgetRefusalV1> {
-        if !matches!(self.origin, PalwBudgetOriginV1::Attempt | PalwBudgetOriginV1::Moe2Exec { .. }
-            | PalwBudgetOriginV1::Moe2ExecBound { .. } | PalwBudgetOriginV1::FastExecBound { .. }) || !self.open || !self.live {
+        if !matches!(
+            self.origin,
+            PalwBudgetOriginV1::Attempt
+                | PalwBudgetOriginV1::Moe2Exec { .. }
+                | PalwBudgetOriginV1::Moe2ExecBound { .. }
+                | PalwBudgetOriginV1::FastExecBound { .. }
+        ) || !self.open
+            || !self.live
+        {
             return Err(PalwBudgetRefusalV1::NotOpen);
         }
         if self.consumed != PalwBudgetVectorV1::ZERO || self.reserved.claims != 1 {
@@ -1816,7 +1833,8 @@ impl PalwBondBudgetStateV1 {
             }
             match row.origin {
                 PalwBudgetOriginV1::Moe2ExecBound { close, slot, .. } | PalwBudgetOriginV1::FastExecBound { close, slot, .. }
-                    if closes.insert(close) => {
+                    if closes.insert(close) =>
+                {
                     let bound = anchor_blue_score(close, slot, *id)?.saturating_sub(1);
                     ceiling = Some(ceiling.map_or(bound, |old: u64| old.min(bound)));
                 }
@@ -2237,12 +2255,12 @@ impl PalwBondBudgetStateV1 {
     /// their original due entries, liability and reward. This changes neither
     /// the signed expiry nor the authority to consume a positive Award.
     /// An empty set preserves the old release order and journal exactly.
-    pub(crate) fn release_due_preserving(
-        &mut self, now: u64, preserved: &BTreeSet<Hash64>, j: &mut Vec<PalwBudgetWriteV1>,
-    ) {
+    pub(crate) fn release_due_preserving(&mut self, now: u64, preserved: &BTreeSet<Hash64>, j: &mut Vec<PalwBudgetWriteV1>) {
         let due: Vec<(u64, Hash64)> = self.releases.iter().take_while(|(at, _)| *at <= now).copied().collect();
         for (at, claim_id) in due {
-            if preserved.contains(&claim_id) { continue; }
+            if preserved.contains(&claim_id) {
+                continue;
+            }
             if let Some(claim) = self.claims.get(&claim_id).copied()
                 && claim.origin.moe2_exec_expiry() == Some(at)
                 && claim.live
@@ -3465,15 +3483,24 @@ impl PalwBondBudgetStateV1 {
     /// Close an unawarded EXEC right and return its unused reward exactly
     /// once. Service and responsibility reservations live in their own tables.
     pub(crate) fn expire_unawarded_exec_reward(
-        &mut self, key: &Hash64, j: &mut Vec<PalwBudgetWriteV1>,
+        &mut self,
+        key: &Hash64,
+        j: &mut Vec<PalwBudgetWriteV1>,
     ) -> Result<u64, PalwBudgetRefusalV1> {
         let Some(mut claim) = self.claims.get(key).copied() else { return Ok(0) };
-        if !matches!(claim.origin, PalwBudgetOriginV1::Moe2ExecBound { .. } | PalwBudgetOriginV1::FastJobOffer { .. } | PalwBudgetOriginV1::FastExecBound { .. })
-            || claim.consumed != PalwBudgetVectorV1::ZERO {
+        if !matches!(
+            claim.origin,
+            PalwBudgetOriginV1::Moe2ExecBound { .. }
+                | PalwBudgetOriginV1::FastJobOffer { .. }
+                | PalwBudgetOriginV1::FastExecBound { .. }
+        ) || claim.consumed != PalwBudgetVectorV1::ZERO
+        {
             return Err(PalwBudgetRefusalV1::BadShrink);
         }
         let released = claim.reserved.reward_sompi;
-        if !claim.live && released == 0 { return Ok(0); }
+        if !claim.live && released == 0 {
+            return Ok(0);
+        }
         let freed = PalwBudgetVectorV1 { reward_sompi: released, ..PalwBudgetVectorV1::ZERO };
         let mut bond = self.bonds.get(&claim.bond).copied().unwrap_or_default();
         if claim.in_window {
@@ -5201,15 +5228,16 @@ mod tests {
         assert_eq!(r.reward_sompi, 0, "past the bootstrap the S̄ = 0 model's reward is clipped to its (empty) share");
     }
 
-
     #[test]
     fn pinned_exec_preserves_nonzero_liability_and_reward_until_one_expiry_after_clear() {
         let p = policy(1, true);
         let allocation = PalwModelAllocationPolicyV1 {
             version: PALW_MODEL_ALLOCATION_POLICY_VERSION_V2,
-            epoch_daa: 10, seasoning_epochs: 1,
+            epoch_daa: 10,
+            seasoning_epochs: 1,
             curve: PalwAllocationCurveV1 { alpha_halves: 4 },
-            max_models_per_bond: 4, average: None,
+            max_models_per_bond: 4,
+            average: None,
         };
         let mut state = PalwBondBudgetStateV1::new(0, &p);
         let mut journal = Vec::new();
@@ -5221,17 +5249,44 @@ mod tests {
         state.accrue(50 * BILI, &mut journal);
         // The production quote uses ceil(reward * 1000 / export_rate).
         let reward = BILI;
-        let liability = (u128::from(reward) * 1000)
-            .div_ceil(u128::from(palw_bond_budget_export_cap_v1(&p, 1000)));
+        let liability = (u128::from(reward) * 1000).div_ceil(u128::from(palw_bond_budget_export_cap_v1(&p, 1000)));
         assert!(liability > 0);
         let ask = PalwBudgetAskV1 { block_units: 0, reward_sompi: reward, final_weight: 0, liability_sompi: liability };
         let kept = h(5);
         let legacy = h(6);
-        let pending = state.reserve_claim_v1(&p, capital, kept, owner, Some(model), 21, ask,
-            PalwBudgetOriginV1::FastExecBound { close: h(7), slot: 0, expires_at: 70,
-                offer: h(8), offer_accepted_daa: 21, source_anchor: h(9) }, &mut journal).unwrap();
-        state.reserve_claim_v1(&p, capital, legacy, owner, Some(model), 21, ask,
-            PalwBudgetOriginV1::Moe2ExecBound { close: h(7), slot: 1, expires_at: 70 }, &mut journal).unwrap();
+        let pending = state
+            .reserve_claim_v1(
+                &p,
+                capital,
+                kept,
+                owner,
+                Some(model),
+                21,
+                ask,
+                PalwBudgetOriginV1::FastExecBound {
+                    close: h(7),
+                    slot: 0,
+                    expires_at: 70,
+                    offer: h(8),
+                    offer_accepted_daa: 21,
+                    source_anchor: h(9),
+                },
+                &mut journal,
+            )
+            .unwrap();
+        state
+            .reserve_claim_v1(
+                &p,
+                capital,
+                legacy,
+                owner,
+                Some(model),
+                21,
+                ask,
+                PalwBudgetOriginV1::Moe2ExecBound { close: h(7), slot: 1, expires_at: 70 },
+                &mut journal,
+            )
+            .unwrap();
         let expected_kept = *state.claim_row(&kept).unwrap();
         let parent = state.clone();
         let now = expected_kept.reuse_not_before.max(70) + 1;
@@ -5264,8 +5319,7 @@ mod tests {
         assert_eq!(state.expire_unawarded_exec_reward(&kept, &mut journal), Ok(pending.reward_sompi));
         state.release_due_preserving(now, &BTreeSet::new(), &mut journal);
         assert!(state.claim_row(&kept).is_none());
-        assert_eq!(state.model_row(&model).unwrap().reserved_sompi,
-            model_before.reserved_sompi - pending.reward_sompi);
+        assert_eq!(state.model_row(&model).unwrap().reserved_sompi, model_before.reserved_sompi - pending.reward_sompi);
         assert!(state.bond_row(&owner).is_none_or(|row| row.open_claims == 0 && row.open_liability_sompi == 0));
         let writes = journal.len();
         assert_eq!(state.expire_unawarded_exec_reward(&kept, &mut journal), Ok(0));
@@ -5381,11 +5435,13 @@ mod tests {
         // FastJob copies a bounded set, not the proposal queue. Its available
         // amount and first-EXEC eligibility must agree with the complete book.
         for model in [h(1), h(9), h(100)] {
-            restored.preview_fast_job_reward(bond(1), model, h(77), |preview| {
-                assert_eq!(preview.model_available(&model), book.model_available(&model));
-                assert_eq!(first_exec::matches(preview, model, 5), first_exec::matches(&book, model, 5));
-                Ok(PalwBudgetVectorV1::ZERO)
-            }).unwrap();
+            restored
+                .preview_fast_job_reward(bond(1), model, h(77), |preview| {
+                    assert_eq!(preview.model_available(&model), book.model_available(&model));
+                    assert_eq!(first_exec::matches(preview, model, 5), first_exec::matches(&book, model, 5));
+                    Ok(PalwBudgetVectorV1::ZERO)
+                })
+                .unwrap();
         }
         let mut ordinary = parent;
         roll(&mut ordinary, 3);

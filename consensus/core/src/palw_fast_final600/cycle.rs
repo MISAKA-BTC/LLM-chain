@@ -99,7 +99,9 @@ pub struct CycleLeaseV1 {
 impl CycleLeaseV1 {
     pub const INDEPENDENT: u16 = 2;
 
-    pub fn independent(&self) -> bool { self.version == Self::INDEPENDENT }
+    pub fn independent(&self) -> bool {
+        self.version == Self::INDEPENDENT
+    }
 
     pub fn owner_domain(&self) -> &'static [u8] {
         if self.independent() { b"MISAKA/PALW/TB1/independent/owner/v2" } else { OWNER_DOMAIN }
@@ -112,8 +114,11 @@ impl CycleLeaseV1 {
     /// belongs to n+1, even when neither of its dealers has finished yet.
     pub fn intake_cut(&self, profile: &FastFinalProfileV1, n: u64) -> Result<u64, &'static str> {
         let start = profile.cycle_start(n)?;
-        if self.independent() { start.checked_sub(60_000).ok_or("independent intake underflow") }
-        else { Ok(self.phases.absolute(start)?[0]) }
+        if self.independent() {
+            start.checked_sub(60_000).ok_or("independent intake underflow")
+        } else {
+            Ok(self.phases.absolute(start)?[0])
+        }
     }
 
     pub fn intake_sequence(profile: &FastFinalProfileV1, clock: ConsensusTimeMs) -> Result<u64, &'static str> {
@@ -127,7 +132,8 @@ impl CycleLeaseV1 {
 
     pub fn conflicts(&self, other: &Self) -> bool {
         (self.independent() || other.independent() || self.role_assignment == other.role_assignment)
-            && self.first_sequence < other.end_sequence_exclusive && other.first_sequence < self.end_sequence_exclusive
+            && self.first_sequence < other.end_sequence_exclusive
+            && other.first_sequence < self.end_sequence_exclusive
     }
 
     pub const WIRE_BYTES: usize = 2 + 10 * 64 + 7 * 8 + 6 * 8 + 6 * 8;
@@ -255,13 +261,17 @@ pub(crate) fn check_selected_duty(
         return Err(invalid("cycle lease scope differs from selected original ROLE duties or preparation deadline"));
     }
     for seat in 0..4 {
-        let binding = state.tb1_common_duty_keys(lease.role_assignment, seat as u8)?
+        let binding = state
+            .tb1_common_duty_keys(lease.role_assignment, seat as u8)?
             .ok_or_else(|| invalid("missing original ROLE operational key"))?;
         let (operator, bond_key) = duty.seats[seat];
         let bond = state.bond(&bond_key).ok_or_else(|| invalid("cycle lease owner bond is missing"))?;
-        if binding.operator != operator || binding.bond != bond_key || bond.operator_id != operator
+        if binding.operator != operator
+            || binding.bond != bond_key
+            || bond.operator_id != operator
             || !matches!(bond.status, PalwBondStatusV2::Active)
-            || super::permit::owner_key_commitment(&binding.signing_key) != lease.operational_keys[seat] {
+            || super::permit::owner_key_commitment(&binding.signing_key) != lease.operational_keys[seat]
+        {
             return Err(invalid("cycle lease owner or operational key differs from selected ROLE"));
         }
     }
@@ -299,7 +309,9 @@ pub fn verify_consent(
     let lease: CycleLeaseV1 =
         borsh::from_slice(&message[LEASE_TAG.len()..]).map_err(|_| invalid("invalid repeated-cycle lease encoding"))?;
     check_source_unsigned(profile, state, clock, &lease)?;
-    let duty = state.tb1_common_service_duty(lease.role_assignment).map_err(io::Error::other)?
+    let duty = state
+        .tb1_common_service_duty(lease.role_assignment)
+        .map_err(io::Error::other)?
         .ok_or_else(|| invalid("cycle lease lacks funded ROLE duty"))?;
     let signature_bytes = crate::mldsa87_primitives::MLDSA87_SIGNATURE_LEN;
     for seat in 0..4 {
@@ -318,7 +330,9 @@ pub fn verify_consent(
         }
         let owner_key: [u8; crate::mldsa87_primitives::MLDSA87_PUBKEY_LEN] =
             bond.pubkey.as_slice().try_into().map_err(|_| invalid("invalid ML-DSA-87 owner key"))?;
-        for (key, domain, proof_index) in [(owner_key, lease.owner_domain(), seat * 2), (binding.signing_key, lease.worker_domain(), seat * 2 + 1)] {
+        for (key, domain, proof_index) in
+            [(owner_key, lease.owner_domain(), seat * 2), (binding.signing_key, lease.worker_domain(), seat * 2 + 1)]
+        {
             let raw: [u8; crate::mldsa87_primitives::MLDSA87_SIGNATURE_LEN] = proofs
                 [proof_index * signature_bytes..(proof_index + 1) * signature_bytes]
                 .try_into()
@@ -345,21 +359,39 @@ pub struct CyclePlanV1 {
 impl CyclePlanV1 {
     pub const INDEPENDENT: u16 = 3;
 
-    pub fn is_execution(&self) -> bool { matches!(self.version, 1 | Self::INDEPENDENT) }
+    pub fn is_execution(&self) -> bool {
+        matches!(self.version, 1 | Self::INDEPENDENT)
+    }
 
     /// This subprofile is signed by the lease version and its base profile.
     /// registration_set here commits the duty, never the later consumer set.
     pub fn independent(lease: &CycleLeaseV1, n: u64) -> Result<Self, &'static str> {
-        if !lease.independent() || !lease.admits_sequence(n) { return Err("outside independent duty"); }
+        if !lease.independent() || !lease.admits_sequence(n) {
+            return Err("outside independent duty");
+        }
         let id = lease.id();
-        let context = |purpose: &[u8]| Hash64::from_bytes(Sha3_512::new()
-            .chain_update(b"MISAKA/PALW/TB1/independent/profile/v2")
-            .chain_update(lease.profile.as_byte_slice()).chain_update(id.as_byte_slice())
-            .chain_update(n.to_le_bytes()).chain_update(purpose).finalize().into());
-        Ok(Self { version: Self::INDEPENDENT, lease: id, cycle_sequence: n, source_anchor: lease.source_anchor,
-            registration_set: context(b"duty"), exec_context: context(b"EXEC"), panel_context: context(b"PANEL") })
+        let context = |purpose: &[u8]| {
+            Hash64::from_bytes(
+                Sha3_512::new()
+                    .chain_update(b"MISAKA/PALW/TB1/independent/profile/v2")
+                    .chain_update(lease.profile.as_byte_slice())
+                    .chain_update(id.as_byte_slice())
+                    .chain_update(n.to_le_bytes())
+                    .chain_update(purpose)
+                    .finalize()
+                    .into(),
+            )
+        };
+        Ok(Self {
+            version: Self::INDEPENDENT,
+            lease: id,
+            cycle_sequence: n,
+            source_anchor: lease.source_anchor,
+            registration_set: context(b"duty"),
+            exec_context: context(b"EXEC"),
+            panel_context: context(b"PANEL"),
+        })
     }
-
 
     pub fn round_refs(&self, lease: &CycleLeaseV1, profile: &FastFinalProfileV1) -> Result<[ExecutionRoundRefV2; 2], &'static str> {
         lease.validate(profile)?;

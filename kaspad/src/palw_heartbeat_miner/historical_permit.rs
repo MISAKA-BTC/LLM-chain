@@ -2,10 +2,16 @@
 //! `sink`, so it cannot downgrade the new wire form even if it ignores unknown keys.
 
 use kaspa_consensus_core::{
-    BlockHash, TransactionHash, TransactionId, evm::EvmExecutionPayload, hashing::tx::hash,
+    BlockHash, TransactionHash, TransactionId,
     coinbase::{coinbase_payload_extra_data, palw_coinbase_marker},
-    palw_tb1::{common_keys, ready_carrier::{COMMON_READY_PACKET_BYTES, COMMON_READY_TAG}},
-    subnets::SUBNETWORK_ID_PALW_LIFECYCLE, tx::Transaction,
+    evm::EvmExecutionPayload,
+    hashing::tx::hash,
+    palw_tb1::{
+        common_keys,
+        ready_carrier::{COMMON_READY_PACKET_BYTES, COMMON_READY_TAG},
+    },
+    subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+    tx::Transaction,
 };
 
 // An untagged struct variant accepts named fields only, including inside the
@@ -67,8 +73,14 @@ impl TryFrom<PermitWire> for HistoricalHeartbeatPermit {
 
     fn try_from(value: PermitWire) -> Result<Self, Self::Error> {
         let empty = |sink, daa| Self {
-            sink, daa, transaction_id: None, require_local_paid_packet: false,
-            coinbase_only: false, revocable: false, role_keys: Vec::new(), ready_batch: Vec::new(),
+            sink,
+            daa,
+            transaction_id: None,
+            require_local_paid_packet: false,
+            coinbase_only: false,
+            revocable: false,
+            role_keys: Vec::new(),
+            ready_batch: Vec::new(),
         };
         Ok(match value {
             PermitWire::ReadyBatch { ready_batch_sink, daa, transaction_id, ready_batch } => {
@@ -91,15 +103,13 @@ impl TryFrom<PermitWire> for HistoricalHeartbeatPermit {
                 permit.role_keys = signed_rows(role_keys)?;
                 permit
             }
-            PermitWire::RevocableCoinbaseOnly { revocable_coinbase_only_sink, daa } => Self {
-                coinbase_only: true, revocable: true, ..empty(revocable_coinbase_only_sink, daa)
-            },
-            PermitWire::CoinbaseOnly { coinbase_only_sink, daa } => Self {
-                coinbase_only: true, ..empty(coinbase_only_sink, daa)
-            },
-            PermitWire::Ordinary { sink, daa, transaction_id, require_local_paid_packet } => Self {
-                transaction_id, require_local_paid_packet, ..empty(sink, daa)
-            },
+            PermitWire::RevocableCoinbaseOnly { revocable_coinbase_only_sink, daa } => {
+                Self { coinbase_only: true, revocable: true, ..empty(revocable_coinbase_only_sink, daa) }
+            }
+            PermitWire::CoinbaseOnly { coinbase_only_sink, daa } => Self { coinbase_only: true, ..empty(coinbase_only_sink, daa) },
+            PermitWire::Ordinary { sink, daa, transaction_id, require_local_paid_packet } => {
+                Self { transaction_id, require_local_paid_packet, ..empty(sink, daa) }
+            }
         })
     }
 }
@@ -107,9 +117,7 @@ impl TryFrom<PermitWire> for HistoricalHeartbeatPermit {
 fn signed_rows(rows: Vec<SignedRowWire>) -> Result<Vec<(TransactionId, TransactionHash)>, &'static str> {
     let mut exact = Vec::with_capacity(rows.len());
     for SignedRowWire::Exact { transaction_id, signed_hash } in rows {
-        if exact.last().is_some_and(|(id, _)| *id >= transaction_id)
-            || exact.iter().any(|(_, digest)| *digest == signed_hash)
-        {
+        if exact.last().is_some_and(|(id, _)| *id >= transaction_id) || exact.iter().any(|(_, digest)| *digest == signed_hash) {
             return Err("expected increasing transaction IDs and distinct signed hashes");
         }
         exact.push((transaction_id, signed_hash));
@@ -135,20 +143,22 @@ impl HistoricalHeartbeatPermit {
         let mut spent = std::collections::HashSet::new();
         rows.iter().all(|tx| {
             tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE
-                && tx.payload.len() == COMMON_READY_PACKET_BYTES && tx.payload.starts_with(COMMON_READY_TAG)
-                && tx.id_is_current() && seen.insert(tx.id()) && self.ready_batch.contains(&(tx.id(), hash(tx)))
-                && !tx.inputs.is_empty() && tx.inputs.iter().all(|input| {
-                    !input.signature_script.is_empty() && spent.insert(input.previous_outpoint)
-                })
-        }) && seen.contains(&anchor) && spent.iter().all(|input| !seen.contains(&input.transaction_id))
+                && tx.payload.len() == COMMON_READY_PACKET_BYTES
+                && tx.payload.starts_with(COMMON_READY_TAG)
+                && tx.id_is_current()
+                && seen.insert(tx.id())
+                && self.ready_batch.contains(&(tx.id(), hash(tx)))
+                && !tx.inputs.is_empty()
+                && tx.inputs.iter().all(|input| !input.signature_script.is_empty() && spent.insert(input.previous_outpoint))
+        }) && seen.contains(&anchor)
+            && spent.iter().all(|input| !seen.contains(&input.transaction_id))
     }
 
     /// Only before template construction. An unreviewed arrival may wait for
     /// the next permit. A changed witness of a reviewed ID fails the pass.
     fn select_ready(&self, rows: &[Transaction], displaced: Option<&Transaction>) -> Option<Vec<Transaction>> {
-        let selected: Vec<_> = rows.iter().chain(displaced)
-            .filter(|tx| self.ready_batch.iter().any(|(id, _)| *id == tx.id()))
-            .cloned().collect();
+        let selected: Vec<_> =
+            rows.iter().chain(displaced).filter(|tx| self.ready_batch.iter().any(|(id, _)| *id == tx.id())).cloned().collect();
         if !self.allows_ready_rows(&selected) {
             return None;
         }
@@ -162,9 +172,12 @@ impl HistoricalHeartbeatPermit {
 
     fn exact_key(&self, key: &Transaction) -> bool {
         key.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE
-            && key.payload.len() == common_keys::PAYLOAD_LEN && key.payload.starts_with(common_keys::TAG)
-            && key.id_is_current() && self.role_keys.contains(&(key.id(), hash(key)))
-            && !key.inputs.is_empty() && key.inputs.iter().all(|i| !i.signature_script.is_empty())
+            && key.payload.len() == common_keys::PAYLOAD_LEN
+            && key.payload.starts_with(common_keys::TAG)
+            && key.id_is_current()
+            && self.role_keys.contains(&(key.id(), hash(key)))
+            && !key.inputs.is_empty()
+            && key.inputs.iter().all(|i| !i.signature_script.is_empty())
     }
 
     // A late key can win the ordinary singleton slot on every retry. A
@@ -191,15 +204,25 @@ impl HistoricalHeartbeatPermit {
     }
 
     pub(super) fn allows_template(
-        &self, paid_devnet: bool, selected: BlockHash, daa: u64,
-        parents: &[BlockHash], transactions: &[Transaction], evm: &EvmExecutionPayload,
+        &self,
+        paid_devnet: bool,
+        selected: BlockHash,
+        daa: u64,
+        parents: &[BlockHash],
+        transactions: &[Transaction],
+        evm: &EvmExecutionPayload,
     ) -> bool {
         if !self.single_use() {
             return self.allows_body(parents, transactions, evm);
         }
         let Some((coinbase, rows)) = transactions.split_first() else { return false };
-        if !paid_devnet || selected != self.sink || daa != self.daa || parents != [self.sink]
-            || !coinbase.is_coinbase() || !coinbase.inputs.is_empty() || evm != &EvmExecutionPayload::default()
+        if !paid_devnet
+            || selected != self.sink
+            || daa != self.daa
+            || parents != [self.sink]
+            || !coinbase.is_coinbase()
+            || !coinbase.inputs.is_empty()
+            || evm != &EvmExecutionPayload::default()
         {
             return false;
         }
@@ -216,7 +239,10 @@ impl HistoricalHeartbeatPermit {
     /// pass already past the final permit read cannot race a later cancellation
     /// through to the submission journal. Retain partial records on failure.
     pub(super) fn claim_empty_child(&self, path: &std::path::Path, child: [u8; 64]) -> std::io::Result<bool> {
-        use std::{fs, io::{ErrorKind, Write}};
+        use std::{
+            fs,
+            io::{ErrorKind, Write},
+        };
         if !self.revocable {
             return Ok(true);
         }
@@ -263,10 +289,12 @@ impl super::PalwHeartbeatMinerService {
         use kaspa_mining::model::tx_query::TransactionQuery;
         let Some((coinbase, rows)) = ordinary.block.transactions.split_first() else { return Ok(None) };
         if !self.flow_context.config.params.is_paid_devnet()
-            || ordinary.selected_parent_hash != permit.sink || ordinary.block.header.daa_score != permit.daa
+            || ordinary.selected_parent_hash != permit.sink
+            || ordinary.block.header.daa_score != permit.daa
             || ordinary.block.header.direct_parents() != [permit.sink]
             || ordinary.block.evm_payload != EvmExecutionPayload::default()
-            || !coinbase.is_coinbase() || !coinbase.inputs.is_empty()
+            || !coinbase.is_coinbase()
+            || !coinbase.inputs.is_empty()
         {
             return Ok(None);
         }
@@ -276,9 +304,11 @@ impl super::PalwHeartbeatMinerService {
             }
             // This isolated trial has no ordinary traffic. Do not displace
             // any unrelated obligation, in particular a Court or Ready row.
-            if rows.iter().any(|tx| tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE
-                || tx.payload.len() != common_keys::PAYLOAD_LEN || !tx.payload.starts_with(common_keys::TAG))
-            {
+            if rows.iter().any(|tx| {
+                tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE
+                    || tx.payload.len() != common_keys::PAYLOAD_LEN
+                    || !tx.payload.starts_with(common_keys::TAG)
+            }) {
                 return Ok(None);
             }
             let mut displaced = Vec::with_capacity(permit.role_keys.len());
@@ -286,7 +316,9 @@ impl super::PalwHeartbeatMinerService {
                 if !rows.iter().any(|tx| tx.id() == id)
                     && let Some(row) = self.mining_manager.clone().get_transaction(id, TransactionQuery::TransactionsOnly).await
                 {
-                    if row.tx.id() != id { return Ok(None); }
+                    if row.tx.id() != id {
+                        return Ok(None);
+                    }
                     displaced.push(row.tx);
                 }
             }
@@ -301,10 +333,16 @@ impl super::PalwHeartbeatMinerService {
                 }
                 kaspa_core::debug!(
                     "[palw-heartbeat-miner] rebuilding isolated ROLE parent={} daa={} ordinary={:?} permitted={} pooled={} candidate={}",
-                    permit.sink, permit.daa, rows.iter().map(|tx| tx.id()).collect::<Vec<_>>(),
-                    permit.role_keys.len(), displaced.len(), key.id(),
+                    permit.sink,
+                    permit.daa,
+                    rows.iter().map(|tx| tx.id()).collect::<Vec<_>>(),
+                    permit.role_keys.len(),
+                    displaced.len(),
+                    key.id(),
                 );
-                if let Some(candidate) = self.checked_local_template(session, ordinary, miner_data.clone(), vec![key.clone()], None).await? {
+                if let Some(candidate) =
+                    self.checked_local_template(session, ordinary, miner_data.clone(), vec![key.clone()], None).await?
+                {
                     return Ok(Some(candidate));
                 }
             }
@@ -400,9 +438,13 @@ mod tests {
             }
         }
         let row = &wire["readyBatch"][0];
-        for bad_row in [json!({}), json!([row["transactionId"], row["signedHash"]]), json!({
-            "transactionId":row["transactionId"], "signedHash":row["signedHash"], "extra":true
-        })] {
+        for bad_row in [
+            json!({}),
+            json!([row["transactionId"], row["signedHash"]]),
+            json!({
+                "transactionId":row["transactionId"], "signedHash":row["signedHash"], "extra":true
+            }),
+        ] {
             let mut bad = wire.clone();
             bad["readyBatch"][0] = bad_row;
             assert!(parse(bad).is_err());
@@ -548,9 +590,13 @@ mod tests {
             }
         }
         let entry = &wire["roleKeys"][0];
-        for bad_entry in [json!({}), json!([entry["transactionId"],entry["signedHash"]]), json!({
-            "transactionId": entry["transactionId"], "signedHash": entry["signedHash"], "extra": false
-        })] {
+        for bad_entry in [
+            json!({}),
+            json!([entry["transactionId"], entry["signedHash"]]),
+            json!({
+                "transactionId": entry["transactionId"], "signedHash": entry["signedHash"], "extra": false
+            }),
+        ] {
             let mut bad = wire.clone();
             bad["roleKeys"][0] = bad_entry;
             assert!(parse(bad).is_err());
@@ -626,10 +672,15 @@ mod tests {
         for payload in [
             EvmExecutionPayload { transactions: vec![vec![1]], ..evm.clone() },
             EvmExecutionPayload { extra_data: vec![1], ..evm.clone() },
-            EvmExecutionPayload { system_ops: vec![EvmSystemOp::DepositClaim(DepositClaim {
-                deposit_outpoint: TransactionOutpoint::new(TransactionId::default(), 0),
-                evm_address: Default::default(), amount_sompi: 1, claim_tip_sompi: 0,
-            })], ..evm.clone() },
+            EvmExecutionPayload {
+                system_ops: vec![EvmSystemOp::DepositClaim(DepositClaim {
+                    deposit_outpoint: TransactionOutpoint::new(TransactionId::default(), 0),
+                    evm_address: Default::default(),
+                    amount_sompi: 1,
+                    claim_tip_sompi: 0,
+                })],
+                ..evm.clone()
+            },
         ] {
             assert!(!permit.allows_template(true, sink, 17, &[sink], &body, &payload));
         }

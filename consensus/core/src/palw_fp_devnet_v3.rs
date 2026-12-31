@@ -237,12 +237,8 @@ pub const PALW_DEVNET_WINDOWS_V1: PalwLatticeWindowsV1 = PalwLatticeWindowsV1 {
 /// Private paid chains count each closed epoch's Finals before retiring claim records
 /// (ADR-0107). Their armed ADR-0152 held court needs two 120-DAA compute turns,
 /// 26 four-DAA response turns, the 128-DAA assembly reserve and a final carrier.
-pub const PRIVATE_PAID_FAST_WINDOWS: PalwLatticeWindowsV1 = PalwLatticeWindowsV1 {
-    claim_retirement: EPOCH_LENGTH + 1,
-    window_court: 480,
-    withdrawal_delay: 800,
-    ..PALW_DEVNET_WINDOWS_V1
-};
+pub const PRIVATE_PAID_FAST_WINDOWS: PalwLatticeWindowsV1 =
+    PalwLatticeWindowsV1 { claim_retirement: EPOCH_LENGTH + 1, window_court: 480, withdrawal_delay: 800, ..PALW_DEVNET_WINDOWS_V1 };
 
 /// Fixed-scale Qwen3-8B admission on the replacement fast genesis. The native
 /// gate derives this maximum over the signed class's entire commit-point set.
@@ -256,10 +252,8 @@ pub const PRIVATE_PAID_QF1_COURT_WINDOWS: PalwLatticeWindowsV1 = PalwLatticeWind
 
 /// The registered QF1 class needs 524 DAA including the assembly reserve.
 /// The replacement private genesis leaves one additional four-DAA response turn.
-pub const PRIVATE_PAID_QF1_FULL_ROW_WINDOWS: PalwLatticeWindowsV1 = PalwLatticeWindowsV1 {
-    window_court: 528,
-    ..PRIVATE_PAID_QF1_COURT_WINDOWS
-};
+pub const PRIVATE_PAID_QF1_FULL_ROW_WINDOWS: PalwLatticeWindowsV1 =
+    PalwLatticeWindowsV1 { window_court: 528, ..PRIVATE_PAID_QF1_COURT_WINDOWS };
 
 /// **The devnet court's close ceiling: one carrier** (ADR-0080).
 ///

@@ -193,9 +193,7 @@ fn role_release_closed_replay_requires_the_same_retained_body() {
     };
     let current = crate::Hash::from_bytes([22; 32]);
     let accepts = |s: &PalwChainStateV2, active, writer, row: &compact::PalwClosedClaimSourceV1, deny| {
-        let extras = PalwTransitionExtrasV1 {
-            common_role_release_v2: active, native_fact_ruleset: writer, ..Default::default()
-        };
+        let extras = PalwTransitionExtrasV1 { common_role_release_v2: active, native_fact_ruleset: writer, ..Default::default() };
         let b = TransitionBuilder::new(s, &params, false, false, false, false, &extras);
         authenticate_closed_writer_v5(&b, row, deny).unwrap()
     };

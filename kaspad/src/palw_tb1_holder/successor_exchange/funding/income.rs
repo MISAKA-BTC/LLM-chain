@@ -89,8 +89,13 @@ impl Policy {
     }
 
     pub(super) fn select_income_matching(
-        &mut self, root: &Path, native: &dyn ConsensusApi, config: &Config, tip: Hash64,
-        action: Hash64, spent: &impl Fn(TransactionOutpoint) -> bool,
+        &mut self,
+        root: &Path,
+        native: &dyn ConsensusApi,
+        config: &Config,
+        tip: Hash64,
+        action: Hash64,
+        spent: &impl Fn(TransactionOutpoint) -> bool,
         mut affordable: impl FnMut(TransactionOutpoint) -> io::Result<bool>,
     ) -> io::Result<Option<TransactionOutpoint>> {
         self.terms.check_params(&config.params)?;

@@ -572,11 +572,15 @@ fn decoder_readout_matches_the_reference_final_layer_carry() {
         let carry = program.blocks[usize::from(block)].carry_out[0];
         for token in [3, 1, 4] {
             let output = reference.step(&params, &mut state, token).unwrap();
-            let record = output.commits.iter().find(|c| c.layer == Some(final_layer as u16) && c.block == block && c.node == carry).unwrap();
+            let record =
+                output.commits.iter().find(|c| c.layer == Some(final_layer as u16) && c.block == block && c.node == carry).unwrap();
             let mut trace = Collect(Vec::new());
             binding.step_with_trace(&mut exec, token, &mut bytes, &mut trace).unwrap();
-            let expected: Vec<Commit> = output.commits.iter()
-                .map(|c| (u64::from(c.slot), c.block, c.layer.map(u32::from), c.node, c.value.data.clone())).collect();
+            let expected: Vec<Commit> = output
+                .commits
+                .iter()
+                .map(|c| (u64::from(c.slot), c.block, c.layer.map(u32::from), c.node, c.value.data.clone()))
+                .collect();
             assert_eq!(trace.0, expected);
             assert_eq!(record.slot, binding.slot);
             assert_eq!(bytes, record.value.to_le_bytes());

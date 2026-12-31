@@ -157,8 +157,14 @@ pub(super) fn read_record<const N: usize>(path: &Path) -> io::Result<Option<[u8;
     Ok(Some(data))
 }
 
-fn send(w: &mut impl Write, statement: &Statement, from: usize, to: usize, vote: &[u8],
-        check: impl Fn() -> io::Result<()>) -> io::Result<()> {
+fn send(
+    w: &mut impl Write,
+    statement: &Statement,
+    from: usize,
+    to: usize,
+    vote: &[u8],
+    check: impl Fn() -> io::Result<()>,
+) -> io::Result<()> {
     super::write_checked_frame(w, [TAG, &[from as u8, to as u8], statement.id().as_byte_slice(), vote], check)
 }
 

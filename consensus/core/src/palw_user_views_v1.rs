@@ -479,12 +479,14 @@ fn winner_court_contract_json(state: &PalwChainStateV2, claim: Hash64, next_daa:
         Ok(rate) => (rate, None),
         Err(reason) => (None, Some(reason)),
     };
-    let applied = state.qf1_deadlines(claim).map(|clock| json!({
-        "acceptedDaa": clock.accepted, "noticeUntilInclusive": clock.notice_until,
-        "hardUntilInclusive": clock.hard_until, "materialUntilInclusive": clock.material_until,
-        "liabilityUntilInclusive": clock.liability_until, "reservedEvidenceBytes": clock.evidence_bytes,
-        "sourceBodyBytes": clock.source_body_bytes, "maxPositionTiles": clock.max_position_tiles,
-    }));
+    let applied = state.qf1_deadlines(claim).map(|clock| {
+        json!({
+            "acceptedDaa": clock.accepted, "noticeUntilInclusive": clock.notice_until,
+            "hardUntilInclusive": clock.hard_until, "materialUntilInclusive": clock.material_until,
+            "liabilityUntilInclusive": clock.liability_until, "reservedEvidenceBytes": clock.evidence_bytes,
+            "sourceBodyBytes": clock.source_body_bytes, "maxPositionTiles": clock.max_position_tiles,
+        })
+    });
     let local = state.qf1_local_evidence_policy(claim);
     let mut contract = json!({
         "version": 1, "originalBlock": original, "originalDeadlineExclusive": end,
@@ -502,16 +504,18 @@ fn winner_court_contract_json(state: &PalwChainStateV2, claim: Hash64, next_daa:
         let mut can_start = false;
         if split.is_some() {
             contract["paidSplitFilingUsage"] = match state.qf1_split_usage(claim) {
-                Ok((used,open,remaining,bytes)) => {
-                    can_start = remaining > 0 && rate.is_some() && state.qf1_deadlines(claim).is_some_and(|clock| next_daa <= clock.notice_until)
+                Ok((used, open, remaining, bytes)) => {
+                    can_start = remaining > 0
+                        && rate.is_some()
+                        && state.qf1_deadlines(claim).is_some_and(|clock| next_daa <= clock.notice_until)
                         && state.qf1_court_outcome(claim) == Some(crate::palw_state_v2::Qf1CourtOutcome::Pending);
                     json!({
                     "evaluatedAtDaa": next_daa, "canStartNewPaidCase": can_start,
                     "lifetimeSlotsUsed":used, "openSlots":open, "remainingSlots":remaining,
                     "contractReservedBytes":bytes
                     })
-                },
-                Err(reason) => json!({"readError":reason})
+                }
+                Err(reason) => json!({"readError":reason}),
             };
         }
         contract["publicationReadiness"] = local_evidence_publication_readiness(split.is_some(), can_start);
@@ -549,7 +553,8 @@ pub fn palw_court_state_json_with_planning_v3(
         PalwCourtTargetV1::BatchResponse { claim, ordinal, target } => {
             return batch_response_json_v1(state, claim, ordinal, target, now, schedule);
         }
-        PalwCourtTargetV1::ArchiveRelease { .. } | PalwCourtTargetV1::BatchStop { .. }
+        PalwCourtTargetV1::ArchiveRelease { .. }
+        | PalwCourtTargetV1::BatchStop { .. }
         | PalwCourtTargetV1::BatchVerifyNumerical { .. }
         | PalwCourtTargetV1::BatchVerifyPlainOutputV2 { .. }
         | PalwCourtTargetV1::BatchTerminalPlainOutputV2 { .. }

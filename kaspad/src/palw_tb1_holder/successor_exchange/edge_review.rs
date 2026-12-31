@@ -59,16 +59,17 @@ pub(super) fn successor_binding(
     let selected = projection.receipt().selected;
     projection.check_view(native)?;
     handover_votes::current(native, tip, import)?;
-    if selected.state_block != tip || selected.rules_id != rules || selected.assignment != parent
-        || selected.authority != authority || native.is_consensus_in_transitional_ibd_state()
+    if selected.state_block != tip
+        || selected.rules_id != rules
+        || selected.assignment != parent
+        || selected.authority != authority
+        || native.is_consensus_in_transitional_ibd_state()
     {
         return Err(invalid());
     }
     let mut snapshot = None;
     native.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
-        if snapshot.is_some() || state.last_point().is_none_or(|p| p.block != tip)
-            || state.state_root() != selected.state_root
-        {
+        if snapshot.is_some() || state.last_point().is_none_or(|p| p.block != tip) || state.state_root() != selected.state_root {
             return Err(invalid());
         }
         state.tb1_reopen_edge_booking(&projection)?;
@@ -82,7 +83,8 @@ pub(super) fn successor_binding(
     })?;
     // Do not walk ancestry or open historic Ready data under a state read guard.
     let (epoch, freeze, result) = snapshot.ok_or_else(invalid)?;
-    if result == freeze.block || !native.is_chain_ancestor_of(freeze.block, result).map_err(io::Error::other)?
+    if result == freeze.block
+        || !native.is_chain_ancestor_of(freeze.block, result).map_err(io::Error::other)?
         || (result != tip && !native.is_chain_ancestor_of(result, tip).map_err(io::Error::other)?)
     {
         return Err(invalid());
@@ -95,10 +97,19 @@ pub(super) fn successor_binding(
 }
 
 fn check_result(
-    round: Hash64, assignment: Hash64, frozen_round: Hash64, freeze_id: Hash64, result_round: Hash64, elected: Hash64,
+    round: Hash64,
+    assignment: Hash64,
+    frozen_round: Hash64,
+    freeze_id: Hash64,
+    result_round: Hash64,
+    elected: Hash64,
 ) -> io::Result<()> {
-    if round == Hash64::default() || assignment == Hash64::default() || frozen_round != round
-        || result_round != round || freeze_id != assignment || elected != assignment
+    if round == Hash64::default()
+        || assignment == Hash64::default()
+        || frozen_round != round
+        || result_round != round
+        || freeze_id != assignment
+        || elected != assignment
     {
         return Err(invalid());
     }
@@ -183,10 +194,8 @@ mod tests {
         let h = Hash64::from_u64_word;
         assert!(legacy(&Read, h(31), h(4)).unwrap());
         assert!(successor_binding(&Read, h(31), 0, h(4), h(7), h(8), None).unwrap());
-        assert_eq!(successor_binding(&Read, h(31), 0, h(4), h(7), h(8), Some(h(9))).unwrap_err().kind(),
-                   io::ErrorKind::WouldBlock);
-        assert_eq!(successor_binding(&Read, h(31), 0, h(5), h(7), h(8), Some(h(9))).unwrap_err().kind(),
-                   io::ErrorKind::WouldBlock);
+        assert_eq!(successor_binding(&Read, h(31), 0, h(4), h(7), h(8), Some(h(9))).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(successor_binding(&Read, h(31), 0, h(5), h(7), h(8), Some(h(9))).unwrap_err().kind(), io::ErrorKind::WouldBlock);
         assert_eq!(legacy(&Read, h(31), h(5)).unwrap_err().kind(), io::ErrorKind::WouldBlock);
         assert_eq!(legacy(&Read, h(32), h(4)).unwrap_err().kind(), io::ErrorKind::WouldBlock);
     }

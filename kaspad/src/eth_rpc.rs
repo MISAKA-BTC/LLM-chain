@@ -252,9 +252,9 @@ impl EthProvider for NodeEthProvider {
             let pq = simulation_authority(state.as_ref())?;
             kaspa_evm::sim::simulate_call_with_authority(&snapshot, &env, &call, pq.as_ref())
         })
-            .await
-            .map_err(|e| EthRpcError::server(format!("eth_call task: {e}")))?
-            .map_err(|e| EthRpcError::server(format!("eth_call: {e}")))?;
+        .await
+        .map_err(|e| EthRpcError::server(format!("eth_call task: {e}")))?
+        .map_err(|e| EthRpcError::server(format!("eth_call: {e}")))?;
         if outcome.success {
             Ok(outcome.output)
         } else {
@@ -270,9 +270,9 @@ impl EthProvider for NodeEthProvider {
             let pq = simulation_authority(state.as_ref())?;
             kaspa_evm::sim::estimate_gas_with_authority(&snapshot, &env, &call, pq.as_ref())
         })
-            .await
-            .map_err(|e| EthRpcError::server(format!("estimate_gas task: {e}")))?
-            .map_err(|e| EthRpcError::server(format!("estimate_gas: {e}")))
+        .await
+        .map_err(|e| EthRpcError::server(format!("estimate_gas task: {e}")))?
+        .map_err(|e| EthRpcError::server(format!("estimate_gas: {e}")))
     }
 
     async fn send_raw_transaction(&self, raw: Vec<u8>) -> EthResult<[u8; 32]> {
@@ -418,8 +418,15 @@ impl EthProvider for NodeEthProvider {
             .spawn_blocking(move |_c| {
                 let _permit = permit;
                 let pq = simulation_authority(state.as_ref()).map_err(|e| EthRpcError::server(e.to_string()))?;
-                let ct = kaspa_evm::trace::trace_candidate_with_authority(&snapshot, &env, &raw, kaspa_evm::trace::TraceLimits::default(), pq.as_ref(), daa)
-                    .map_err(|e| EthRpcError::server(format!("{e}")))?;
+                let ct = kaspa_evm::trace::trace_candidate_with_authority(
+                    &snapshot,
+                    &env,
+                    &raw,
+                    kaspa_evm::trace::TraceLimits::default(),
+                    pq.as_ref(),
+                    daa,
+                )
+                .map_err(|e| EthRpcError::server(format!("{e}")))?;
                 Ok(Some(EthCandidateTrace {
                     executed: ct.executed,
                     succeeded: ct.succeeded,
@@ -732,7 +739,8 @@ impl NodeEthProvider {
                     // network Params, not assumed inert (testnet runs a finite gas-pool-v2 fence).
                     let (gas_pool_v2, f002_withdraw_cap, bridge_ledger, f003_mldsa_verify) = c.evm_activation_fences();
                     let traced = with_replay_market_owned_v2(c, accepting, &body, |market| {
-                        let state = c.pq_evm_simulation_state(body.selected_parent, body.env.daa_score)
+                        let state = c
+                            .pq_evm_simulation_state(body.selected_parent, body.env.daa_score)
                             .map_err(|e| EthRpcError::server(format!("PQ trace authority: {e}")))?;
                         let pq = simulation_authority(state.as_ref()).map_err(|e| EthRpcError::server(e.to_string()))?;
                         kaspa_evm::trace::trace_accepted_tx_with_authority(
@@ -766,10 +774,7 @@ impl NodeEthProvider {
     /// id), and supplies its state — the hot snapshot (prefix 206) if still in the
     /// reorg window, else the §12 checkpoint/diff reconstruction. Fails CLOSED: a
     /// historical call never silently runs against head or empty state.
-    async fn snapshot_and_env_at(
-        &self,
-        block: BlockId,
-    ) -> EthResult<SimulationInputs> {
+    async fn snapshot_and_env_at(&self, block: BlockId) -> EthResult<SimulationInputs> {
         let session = self.consensus_manager.consensus().session().await;
         session
             .spawn_blocking(move |c| {
@@ -817,7 +822,8 @@ impl NodeEthProvider {
                                 market_fences: market.as_ref().map(|(_, fences)| *fences).unwrap_or_default(),
                                 chain_id_for_holders: EVM_CHAIN_ID,
                             };
-                            let state = c.pq_evm_simulation_state(l1, target_daa)
+                            let state = c
+                                .pq_evm_simulation_state(l1, target_daa)
                                 .map_err(|e| EthRpcError::server(format!("PQ simulation authority: {e}")))?;
                             Ok((snapshot, env, state, target_daa))
                         })
@@ -831,11 +837,16 @@ impl NodeEthProvider {
 fn simulation_authority(
     state: Option<&kaspa_consensus_core::pq_accounts::SimulationState>,
 ) -> Result<Option<kaspa_evm::executor::PqExecutionAuthority<'_>>, kaspa_evm::EvmExecError> {
-    state.map(|owned| {
-        let registry = owned.state.kernel_route().ok_or_else(|| kaspa_evm::EvmExecError::InvariantViolation("missing PQ simulation registry".into()))?;
-        kaspa_evm::executor::PqExecutionAuthority::from_profile(registry, &owned.rules, owned.genesis)
-            .ok_or_else(|| kaspa_evm::EvmExecError::InvariantViolation("invalid PQ contract manifest".into()))
-    }).transpose()
+    state
+        .map(|owned| {
+            let registry = owned
+                .state
+                .kernel_route()
+                .ok_or_else(|| kaspa_evm::EvmExecError::InvariantViolation("missing PQ simulation registry".into()))?;
+            kaspa_evm::executor::PqExecutionAuthority::from_profile(registry, &owned.rules, owned.genesis)
+                .ok_or_else(|| kaspa_evm::EvmExecError::InvariantViolation("invalid PQ contract manifest".into()))
+        })
+        .transpose()
 }
 
 /// Convert an executor [`kaspa_evm::trace::CallFrame`] into the adapter's primitive
@@ -1025,9 +1036,7 @@ type SimulationInputs = (
 
 /// Build one coherent latest/pending environment from the canonical executed
 /// head identity. The selected PALW tip may be newer than this prefix head.
-fn canonical_head_snapshot_and_env_v2(
-    c: &(impl kaspa_consensus_core::api::ConsensusApi + ?Sized),
-) -> EthResult<SimulationInputs> {
+fn canonical_head_snapshot_and_env_v2(c: &(impl kaspa_consensus_core::api::ConsensusApi + ?Sized)) -> EthResult<SimulationInputs> {
     let heads = c
         .get_evm_canonical_heads()
         .map_err(|e| EthRpcError::server(format!("canonical EVM heads: {e}")))?
@@ -1056,8 +1065,8 @@ fn canonical_head_snapshot_and_env_v2(
                 market_fences: market.as_ref().map(|(_, fences)| *fences).unwrap_or_default(),
                 chain_id_for_holders: EVM_CHAIN_ID,
             };
-            let state = c.pq_evm_simulation_state(head, head_daa)
-                .map_err(|e| EthRpcError::server(format!("PQ simulation authority: {e}")))?;
+            let state =
+                c.pq_evm_simulation_state(head, head_daa).map_err(|e| EthRpcError::server(format!("PQ simulation authority: {e}")))?;
             Ok((snapshot, env, state, head_daa))
         })
     })
@@ -1137,7 +1146,9 @@ fn read_account_at(
                 BlockId::Tag(tag) if tag == "earliest" => 0,
                 // The local hash index cannot distinguish a pruned mapping from
                 // an unknown hash. Neither establishes an empty account.
-                BlockId::Hash { .. } => return Err(EthRpcError::server("requested EVM block hash is unknown or its history is unavailable")),
+                BlockId::Hash { .. } => {
+                    return Err(EthRpcError::server("requested EVM block hash is unknown or its history is unavailable"));
+                }
                 BlockId::Tag(_) => return Err(EthRpcError::server("requested executed EVM head unavailable")),
             };
             let head = c

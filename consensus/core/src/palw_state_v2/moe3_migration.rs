@@ -54,7 +54,8 @@ impl PalwChainStateV2 {
         if let Some(class) = self.class(&model)
             && class.registrant_bond.is_some()
             && (self.model_market(&model).is_some() || self.moe3_legacy_market_pending(model))
-            && !self.moe3_legacy_market_migrated(model) {
+            && !self.moe3_legacy_market_migrated(model)
+        {
             return Ok(());
         }
         self.check_unused_whole_market(model)
@@ -79,8 +80,12 @@ impl PalwChainStateV2 {
     /// First outstanding claim the migration worker will reach in its next bounded claim page.
     pub fn moe3_migration_waiting_claim(&self, model: Hash64) -> Option<Hash64> {
         let progress = self.migration_progress(model)?;
-        if !progress.holders_done { return None; }
-        self.claims.range((progress.after.map(Excluded).unwrap_or(Unbounded), Unbounded)).take(PAGE)
+        if !progress.holders_done {
+            return None;
+        }
+        self.claims
+            .range((progress.after.map(Excluded).unwrap_or(Unbounded), Unbounded))
+            .take(PAGE)
             .find_map(|(id, claim)| claim.can_change_legacy_reserve(model).then_some(*id))
     }
 
@@ -109,10 +114,15 @@ pub(super) fn begin_genesis_market(
 }
 
 pub(super) fn begin_whole_market(
-    builder: &mut TransitionBuilder<'_>, point: &PalwBlockContextV2, model: Hash64, artifact: Hash64,
+    builder: &mut TransitionBuilder<'_>,
+    point: &PalwBlockContextV2,
+    model: Hash64,
+    artifact: Hash64,
 ) -> Result<(), PalwStateV2Error> {
-    if builder.state.moe3_legacy_market_pending(model) || builder.state.moe3_legacy_market_migrated(model)
-        || builder.state.moe3_market(model).is_some() {
+    if builder.state.moe3_legacy_market_pending(model)
+        || builder.state.moe3_legacy_market_migrated(model)
+        || builder.state.moe3_market(model).is_some()
+    {
         return Err(PalwStateV2Error::DeltaMismatch("duplicate MOE3 migration"));
     }
     let progress = Progress { started_block: point.block, artifact, holders_done: false, after: None, holder_units: 0 };
@@ -230,7 +240,9 @@ pub(super) fn advance(builder: &mut TransitionBuilder<'_>, point: &PalwBlockCont
     super::common_admission::note_opening(builder, point, model)?;
     builder.write_kernel_row_encoded_v1(TABLE, &key(b'n', &model.as_bytes()), Some(&amounts))?;
     let class = builder.state.class(&model).ok_or(PalwStateV2Error::DeltaMismatch("migration class disappeared"))?;
-    if class.artifact_root != p.artifact { return Err(PalwStateV2Error::DeltaMismatch("migration artifact changed")); }
+    if class.artifact_root != p.artifact {
+        return Err(PalwStateV2Error::DeltaMismatch("migration artifact changed"));
+    }
     if class.registrant_bond.is_none() {
         builder.write_kernel_row_encoded_v1(TABLE, &key(b'z', &model.as_bytes()), Some(&p.artifact))?;
     }
@@ -260,9 +272,7 @@ pub(super) fn claim_legacy_position(
     let atoms = u128::from(whole) * POSITION_ATOMS_PER_WHOLE;
     let account = super::moe3_order::wallet_position(line, recipient);
     let balance: u128 = builder.state.position_value(&account)?;
-    let credited = balance
-        .checked_add(atoms)
-        .ok_or(PalwStateV2Error::DeltaMismatch("legacy POSITION redemption overflow"))?;
+    let credited = balance.checked_add(atoms).ok_or(PalwStateV2Error::DeltaMismatch("legacy POSITION redemption overflow"))?;
     builder.write_model_position((line, owner), 0)?;
     // Zero closes the legacy tenure; the terminal zero branch does not use the DAA argument.
     builder.touch_model_position_tenure((line, owner), whole, 0, 0)?;
@@ -328,9 +338,8 @@ mod tests {
         let base: Hash64 = "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8".parse().unwrap();
         let owner: Hash64 = "6967a71212a1c4e68fde1628b9206a18b2ca7ce88e207b72f37e3ac88b0bb7974b55cf21f34551c386e84c21aa2f53fa3b2893f67612c5449e6933aa74333079".parse().unwrap();
         assert_eq!((state.model_position(&qwen, &owner), state.model_position(&base, &owner)), (10_000, 198));
-        let clock = crate::palw_user_views_v1::PalwUserViewClockV1 {
-            next_daa: last.daa_score + 1, raw_depth: None, objective_offence: false,
-        };
+        let clock =
+            crate::palw_user_views_v1::PalwUserViewClockV1 { next_daa: last.daa_score + 1, raw_depth: None, objective_offence: false };
         for (model, expected) in [(base, 21), (qwen, 0)] {
             let mut after = None;
             let mut ids = std::collections::BTreeSet::new();
@@ -344,7 +353,9 @@ mod tests {
                     assert!(state.claims[&id].can_change_legacy_reserve(model));
                 }
                 let next: Option<Hash64> = serde_json::from_value(page["nextAfter"].clone()).unwrap();
-                if next.is_none() { break; }
+                if next.is_none() {
+                    break;
+                }
                 assert!(next > after);
                 after = next;
             }

@@ -26,7 +26,9 @@ const MAX_ACTIVE_SCAN: usize = 256;
 mod job_capacity;
 #[path = "court6h_material.rs"]
 mod material;
-pub(super) use job_capacity::{release_job_capacity, reserve_job_capacity, job_capacity_row_growth, check_job_capacity, job_capacity_hold};
+pub(super) use job_capacity::{
+    check_job_capacity, job_capacity_hold, job_capacity_row_growth, release_job_capacity, reserve_job_capacity,
+};
 pub(super) use material::{accept_material_reply, reserve_material_batch, startup_material_receipt_matches};
 
 fn invalid() -> io::Error {
@@ -67,12 +69,17 @@ pub(super) fn new_original_terms(delta: &PalwStateDeltaV2) -> io::Result<Vec<(Ha
     for entry in &delta.entries {
         let PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key: k, old, new } = entry else { continue };
         let Some(raw_claim) = k.strip_prefix(CONTRACT) else { continue };
-        if old.is_some() { return Err(invalid()); }
+        if old.is_some() {
+            return Err(invalid());
+        }
         let claim = Hash64::from_bytes(raw_claim.try_into().map_err(|_| invalid())?);
         let row: Contract = borsh::from_slice(new.as_ref().ok_or_else(invalid)?)?;
         row.terms.validate().map_err(|_| invalid())?;
-        if row.version != 1 || row.claim != claim || row.original_block != delta.point.block
-            || originals.iter().any(|(seen, _)| *seen == claim) {
+        if row.version != 1
+            || row.claim != claim
+            || row.original_block != delta.point.block
+            || originals.iter().any(|(seen, _)| *seen == claim)
+        {
             return Err(invalid());
         }
         originals.push((claim, row.terms));
@@ -206,18 +213,30 @@ pub struct VerifiedMinimalFinalV1 {
     finality: Final,
 }
 impl VerifiedMinimalFinalV1 {
-    pub fn block(&self) -> Hash64 { self.finality.block }
-    pub fn subject(&self) -> Hash64 { self.finality.subject }
-    pub fn claim(&self) -> Hash64 { self.claim }
-    pub fn work(&self) -> Hash64 { self.work }
-    pub fn accepted_ms(&self) -> u64 { self.finality.accepted_ms }
+    pub fn block(&self) -> Hash64 {
+        self.finality.block
+    }
+    pub fn subject(&self) -> Hash64 {
+        self.finality.subject
+    }
+    pub fn claim(&self) -> Hash64 {
+        self.claim
+    }
+    pub fn work(&self) -> Hash64 {
+        self.work
+    }
+    pub fn accepted_ms(&self) -> u64 {
+        self.finality.accepted_ms
+    }
     pub fn id(&self) -> Hash64 {
-        crate::palw_minimal_review_v1::digest(b"MISAKA/PALW/MinimalGC2/native-final-origin/v1",
-            &(self.claim,self.profile,self.original,self.registration,self.approval,self.work,self.attempt,self.finality))
+        crate::palw_minimal_review_v1::digest(
+            b"MISAKA/PALW/MinimalGC2/native-final-origin/v1",
+            &(self.claim, self.profile, self.original, self.registration, self.approval, self.work, self.attempt, self.finality),
+        )
     }
 }
 impl crate::palw_native_resource_v1::NativeHeapV1 for VerifiedMinimalFinalV1 {
-    fn native_heap_v1(&self,_:&str)->crate::palw_native_resource_v1::NativeCoverageV1 {
+    fn native_heap_v1(&self, _: &str) -> crate::palw_native_resource_v1::NativeCoverageV1 {
         crate::palw_native_resource_v1::NativeCoverageV1::zero()
     }
 }
@@ -504,8 +523,8 @@ fn authenticated_public_window(route: &PalwKernelRouteStateV1, claim: Hash64) ->
     if approval.id() != w.approval || approval.profile != w.profile || approval.original_block != w.original_block {
         return Err(invalid());
     }
-    let supply=super::minimal_review::authenticated_supply_from_route(route,claim)?.ok_or_else(invalid)?;
-    if supply.id()!=w.supply || supply.approval!=w.approval || supply.opened!=w.opened || supply.opened_ms!=w.opened_ms {
+    let supply = super::minimal_review::authenticated_supply_from_route(route, claim)?.ok_or_else(invalid)?;
+    if supply.id() != w.supply || supply.approval != w.approval || supply.opened != w.opened || supply.opened_ms != w.opened_ms {
         return Err(invalid());
     }
     Ok(Some(w))
@@ -513,33 +532,58 @@ fn authenticated_public_window(route: &PalwKernelRouteStateV1, claim: Hash64) ->
 
 /// The ordinary material fold calls this only after the last required paid
 /// opening and its native service receipt have been persisted in the same delta.
-pub(super) fn open_native_supply_window(b:&mut TransitionBuilder<'_>,point:&PalwBlockContextV2,supply:&super::minimal_review::NativeSupplyStartV1)
-    ->Result<(),PalwStateV2Error>{
-    let route=b.state.kernel_route.as_ref().ok_or_else(||bad("missing supply route"))?;
-    let c=checked_contract(route,supply.claim).map_err(bad)?.ok_or_else(||bad("supply has no original Court contract"))?;
-    if read::<PublicWindowReceiptV1>(route,PUBLIC_WINDOW,supply.claim).map_err(bad)?.is_some()
-        || super::minimal_review::authenticated_supply_from_route(route,supply.claim).map_err(bad)?.as_ref()!=Some(supply)
-        || supply.opened!=*point || supply.opened_ms!=accepting_clock(b,point,&c)? {return Err(bad("duplicate or non-native supply start"));}
-    let set=b.state.minimal_review_candidate_set(supply.claim).map_err(bad)?.ok_or_else(||bad("supply lost original review"))?;
-    let window=PublicWindowReceiptV1 {version:1,profile:c.terms.profile,claim:supply.claim,original_block:c.original_block,
-        approval:supply.approval,supply:supply.id(),clock_policy:set.policy.clock_policy,opened:*point,
-        opened_ms:supply.opened_ms,closed_ms:supply.opened_ms.checked_add(crate::palw_fast_final600::PUBLIC_REFUTATION_WINDOW_MS)
-            .ok_or_else(||bad("public six-hour window overflow"))?};
-    if !window.valid(){return Err(bad("invalid exact six-hour window"));}
-    b.write_kernel_row_encoded_v1(TABLE,&key(PUBLIC_WINDOW,supply.claim),Some(&window))
+pub(super) fn open_native_supply_window(
+    b: &mut TransitionBuilder<'_>,
+    point: &PalwBlockContextV2,
+    supply: &super::minimal_review::NativeSupplyStartV1,
+) -> Result<(), PalwStateV2Error> {
+    let route = b.state.kernel_route.as_ref().ok_or_else(|| bad("missing supply route"))?;
+    let c = checked_contract(route, supply.claim).map_err(bad)?.ok_or_else(|| bad("supply has no original Court contract"))?;
+    if read::<PublicWindowReceiptV1>(route, PUBLIC_WINDOW, supply.claim).map_err(bad)?.is_some()
+        || super::minimal_review::authenticated_supply_from_route(route, supply.claim).map_err(bad)?.as_ref() != Some(supply)
+        || supply.opened != *point
+        || supply.opened_ms != accepting_clock(b, point, &c)?
+    {
+        return Err(bad("duplicate or non-native supply start"));
+    }
+    let set = b.state.minimal_review_candidate_set(supply.claim).map_err(bad)?.ok_or_else(|| bad("supply lost original review"))?;
+    let window = PublicWindowReceiptV1 {
+        version: 1,
+        profile: c.terms.profile,
+        claim: supply.claim,
+        original_block: c.original_block,
+        approval: supply.approval,
+        supply: supply.id(),
+        clock_policy: set.policy.clock_policy,
+        opened: *point,
+        opened_ms: supply.opened_ms,
+        closed_ms: supply
+            .opened_ms
+            .checked_add(crate::palw_fast_final600::PUBLIC_REFUTATION_WINDOW_MS)
+            .ok_or_else(|| bad("public six-hour window overflow"))?,
+    };
+    if !window.valid() {
+        return Err(bad("invalid exact six-hour window"));
+    }
+    b.write_kernel_row_encoded_v1(TABLE, &key(PUBLIC_WINDOW, supply.claim), Some(&window))
 }
 
 /// Historical proof components only; a live credit issuer additionally checks
 /// current pins, native dual approval, payment and refutation state.
 pub(super) fn confirmed_pair_from_route(
-    route: &PalwKernelRouteStateV1, claim: Hash64,
+    route: &PalwKernelRouteStateV1,
+    claim: Hash64,
 ) -> io::Result<Option<(CourtTerminalReceiptV1, PublicWindowReceiptV1)>> {
     let Some(contract) = checked_contract(route, claim)? else { return Ok(None) };
     let Some(terminal) = read::<CourtTerminalReceiptV1>(route, TERMINAL, claim)? else { return Ok(None) };
     let window = authenticated_public_window(route, claim)?.ok_or_else(invalid)?;
-    if terminal.version != 2 || terminal.claim != claim || terminal.profile != contract.terms.profile
-        || terminal.block == Hash64::default() || terminal.closed_ms < window.closed_ms
-        || terminal.kind == CourtTerminalKindV1::ClosedUnresolved {
+    if terminal.version != 2
+        || terminal.claim != claim
+        || terminal.profile != contract.terms.profile
+        || terminal.block == Hash64::default()
+        || terminal.closed_ms < window.closed_ms
+        || terminal.kind == CourtTerminalKindV1::ClosedUnresolved
+    {
         return Err(invalid());
     }
     Ok((terminal.kind == CourtTerminalKindV1::ClosedVerified).then_some((terminal, window)))
@@ -580,7 +624,7 @@ impl PalwChainStateV2 {
         if !self.fast_final_contract_exists(claim)? {
             return Ok(None);
         }
-        Ok(Some(self.fast_final_payload_release(claim)?.is_none()&&self.minimal_failed_review(claim)?.is_none()))
+        Ok(Some(self.fast_final_payload_release(claim)?.is_none() && self.minimal_failed_review(claim)?.is_none()))
     }
     pub fn fast_public_window(&self, claim: Hash64) -> io::Result<Option<PublicWindowReceiptV1>> {
         let Some(route) = self.kernel_route.as_ref() else { return Ok(None) };
@@ -618,7 +662,7 @@ impl PalwChainStateV2 {
             filing_end_ms: stages.map(|s| s.filing_end_ms),
             service_target_ms: stages.map(|s| s.inclusion_end_ms),
             service_interval_ms: c.court.claim_service_interval_ms().map_err(|_| invalid())?,
-            terminal: self.fast_final_court_terminal(claim)?.is_some()||self.minimal_failed_review(claim)?.is_some(),
+            terminal: self.fast_final_court_terminal(claim)?.is_some() || self.minimal_failed_review(claim)?.is_some(),
             noticed: read::<(Hash64, u64)>(route, NOTICE, claim)?.is_some(),
             unresolved: self.qf1_unresolved_post_final_duty(claim),
         }))
@@ -669,26 +713,38 @@ impl PalwChainStateV2 {
 
     /// Historical origin for source-before-issuance confirmation. The caller
     /// must separately require its current Court closure and confirmed Work.
-    pub fn minimal_native_final_receipt(&self,claim:Hash64)->io::Result<Option<VerifiedMinimalFinalV1>> {
-        let Some(route)=self.kernel_route.as_ref() else{return Ok(None)};
-        let Some(c)=checked_contract(route,claim)? else{return Ok(None)};
-        let Some(finality)=read::<Final>(route,FINAL,claim)? else{return Ok(None)};
-        validate_claim_snapshot(route,claim)?;
-        let source=self.gc2_original_source(claim)?.ok_or_else(invalid)?;
-        let approval=self.verified_minimal_approval(claim)?.ok_or_else(invalid)?;
-        let public=self.fow1_public_final_receipt(&finality.subject.as_bytes()).ok_or_else(invalid)?;
-        if approval.receipt().claim!=claim || approval.receipt().profile!=c.terms.profile
-            ||approval.receipt().original_block!=c.original_block ||source.original_block!=c.original_block
-            ||approval.receipt().work_key!=source.subject.work_key ||approval.receipt().registration_id!=c.registration
-            ||self.qf1_post_final_subject(claim)!=Some(finality.subject)
-            ||self.gc2_final_attempt_owner(source.subject.attempt)?!=Some(finality.subject)
-            ||public.claim!=claim ||public.approval!=approval.receipt().accepted.block
-            ||self.last_point().is_none_or(|p|public.final_daa>p.daa_score) {
-            return Err(invalid())
+    pub fn minimal_native_final_receipt(&self, claim: Hash64) -> io::Result<Option<VerifiedMinimalFinalV1>> {
+        let Some(route) = self.kernel_route.as_ref() else { return Ok(None) };
+        let Some(c) = checked_contract(route, claim)? else { return Ok(None) };
+        let Some(finality) = read::<Final>(route, FINAL, claim)? else { return Ok(None) };
+        validate_claim_snapshot(route, claim)?;
+        let source = self.gc2_original_source(claim)?.ok_or_else(invalid)?;
+        let approval = self.verified_minimal_approval(claim)?.ok_or_else(invalid)?;
+        let public = self.fow1_public_final_receipt(&finality.subject.as_bytes()).ok_or_else(invalid)?;
+        if approval.receipt().claim != claim
+            || approval.receipt().profile != c.terms.profile
+            || approval.receipt().original_block != c.original_block
+            || source.original_block != c.original_block
+            || approval.receipt().work_key != source.subject.work_key
+            || approval.receipt().registration_id != c.registration
+            || self.qf1_post_final_subject(claim) != Some(finality.subject)
+            || self.gc2_final_attempt_owner(source.subject.attempt)? != Some(finality.subject)
+            || public.claim != claim
+            || public.approval != approval.receipt().accepted.block
+            || self.last_point().is_none_or(|p| public.final_daa > p.daa_score)
+        {
+            return Err(invalid());
         }
-        Ok(Some(VerifiedMinimalFinalV1{claim,profile:c.terms.profile,original:c.original_block,
-            registration:c.registration,approval:approval.receipt().id(),work:source.subject.work_key,
-            attempt:source.subject.attempt,finality}))
+        Ok(Some(VerifiedMinimalFinalV1 {
+            claim,
+            profile: c.terms.profile,
+            original: c.original_block,
+            registration: c.registration,
+            approval: approval.receipt().id(),
+            work: source.subject.work_key,
+            attempt: source.subject.attempt,
+            finality,
+        }))
     }
 
     pub fn fast_final_court_terminal(&self, claim: Hash64) -> io::Result<Option<CourtTerminalReceiptV1>> {
@@ -759,8 +815,7 @@ impl PalwChainStateV2 {
         Ok(self.fast_final_original_paid(claim)?
             && self.verified_minimal_approval(claim)?.is_some()
             && !self.qf1_has_valid_refutation(claim)
-            && !self.fast_final_court_terminal(claim)?
-                .is_some_and(|terminal| terminal.kind != CourtTerminalKindV1::ClosedVerified))
+            && !self.fast_final_court_terminal(claim)?.is_some_and(|terminal| terminal.kind != CourtTerminalKindV1::ClosedVerified))
     }
 
     /// Monetary consumers also enforce their own signed Work/depth maturity
@@ -777,8 +832,7 @@ impl PalwChainStateV2 {
             return Ok(true);
         }
         Ok(self.fast_final_provisional_award_allowed(claim)?
-            && self.fast_final_court_terminal(claim)?
-                .is_some_and(|terminal| terminal.kind == CourtTerminalKindV1::ClosedVerified)
+            && self.fast_final_court_terminal(claim)?.is_some_and(|terminal| terminal.kind == CourtTerminalKindV1::ClosedVerified)
             && self.fast_payload_pins(claim)?.is_some_and(|pins| !pins.required())
             && self.fast_final_verified_evidence(claim))
     }
@@ -889,8 +943,10 @@ pub(super) fn supplier_assessment_open(
 
 pub(super) fn check_replayed_certification(state: &PalwChainStateV2, claim: Hash64) -> io::Result<()> {
     if !state.fast_final_confirmation_allowed(claim)? {
-        return Err(io::Error::new(io::ErrorKind::PermissionDenied,
-            "minimal review credit requires its closed six-hour window and resolved timely duties"));
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "minimal review credit requires its closed six-hour window and resolved timely duties",
+        ));
     }
     Ok(())
 }
@@ -925,10 +981,10 @@ pub(super) fn sweep(b: &mut TransitionBuilder<'_>, point: &PalwBlockContextV2) -
         let c = checked_contract(route, claim).map_err(bad)?.ok_or_else(|| bad("orphan active obligation"))?;
         let now = accepting_clock(b, point, &c)?;
         let Some(window) = b.state.fast_public_window(claim).map_err(bad)? else {
-            if super::minimal_review::close_failed(b,point,claim,now)? {
-                b.write_kernel_row(TABLE,key(ACTIVE_SERVICE,claim),None)?;
-                b.write_kernel_row(TABLE,key(ACTIVE_STOCK,claim),None)?;
-                super::qf1_terminal_court::release_fast_winner_material(b,claim,point)?;
+            if super::minimal_review::close_failed(b, point, claim, now)? {
+                b.write_kernel_row(TABLE, key(ACTIVE_SERVICE, claim), None)?;
+                b.write_kernel_row(TABLE, key(ACTIVE_STOCK, claim), None)?;
+                super::qf1_terminal_court::release_fast_winner_material(b, claim, point)?;
             }
             continue;
         };
@@ -958,8 +1014,7 @@ pub(super) fn sweep(b: &mut TransitionBuilder<'_>, point: &PalwBlockContextV2) -
             b.write_kernel_row(TABLE, key(ACTIVE_SERVICE, claim), None)?;
             t
         };
-        if terminal.kind == CourtTerminalKindV1::ClosedVerified
-            && !super::gc2_certification::retain_minimal_closed(b, point, claim)? {
+        if terminal.kind == CourtTerminalKindV1::ClosedVerified && !super::gc2_certification::retain_minimal_closed(b, point, claim)? {
             continue;
         }
         let source = b.state.gc2_original_source(claim).map_err(bad)?.ok_or_else(|| bad("release lost original source"))?;
@@ -971,8 +1026,13 @@ pub(super) fn sweep(b: &mut TransitionBuilder<'_>, point: &PalwBlockContextV2) -
                 award.check_conservation().map_err(bad)?;
                 if award.reservation != source.reservation
                     || award.work != source.subject.work_key
-                    || funding.output_value < super::moe3_award::minimal_review::issued(
-                        b.state.kernel_route.as_ref().ok_or_else(||bad("release lost issuance route"))?,claim,award).map_err(bad)?
+                    || funding.output_value
+                        < super::moe3_award::minimal_review::issued(
+                            b.state.kernel_route.as_ref().ok_or_else(|| bad("release lost issuance route"))?,
+                            claim,
+                            award,
+                        )
+                        .map_err(bad)?
                 {
                     return Err(bad("release custody differs from original source"));
                 }
@@ -1003,7 +1063,7 @@ pub(super) fn sweep(b: &mut TransitionBuilder<'_>, point: &PalwBlockContextV2) -
             original_issued_sompi,
         };
         b.write_kernel_row_encoded_v1(TABLE, &key(RELEASE, claim), Some(&release))?;
-        super::minimal_review::release_role_lots(b,claim)?;
+        super::minimal_review::release_role_lots(b, claim)?;
         b.write_kernel_row(TABLE, key(ACTIVE_STOCK, claim), None)?;
         super::qf1_terminal_court::release_fast_winner_material(b, claim, point)?;
     }
@@ -1017,10 +1077,12 @@ pub(super) fn validate_completed_state(state: &PalwChainStateV2) -> io::Result<(
     state.fast_court_reserved_service()?;
     state.fast_court_reserved_stock()?;
     let Some(route) = state.kernel_route.as_ref() else { return Ok(()) };
-    for ((table,k),_) in route.aux.range((TABLE,PUBLIC_WINDOW.to_vec())..) {
-        if *table!=TABLE || !k.starts_with(PUBLIC_WINDOW){break;}
-        let claim=Hash64::from_bytes(k[PUBLIC_WINDOW.len()..].try_into().map_err(|_|invalid())?);
-        authenticated_public_window(route,claim)?.ok_or_else(invalid)?;
+    for ((table, k), _) in route.aux.range((TABLE, PUBLIC_WINDOW.to_vec())..) {
+        if *table != TABLE || !k.starts_with(PUBLIC_WINDOW) {
+            break;
+        }
+        let claim = Hash64::from_bytes(k[PUBLIC_WINDOW.len()..].try_into().map_err(|_| invalid())?);
+        authenticated_public_window(route, claim)?.ok_or_else(invalid)?;
     }
     if let Some(raw) = route.aux.get(&(TABLE, CLOCK.to_vec())) {
         let clock: Clock = borsh::from_slice(raw)?;
@@ -1145,10 +1207,12 @@ fn validate_claim_snapshot(route: &PalwKernelRouteStateV1, claim: Hash64) -> io:
         }
     }
     let release = read::<PayloadReleaseReceiptV1>(route, RELEASE, claim)?;
-    let failed=super::minimal_review::failure_from_route(route,claim)?;
-    if failed.is_some()&&(window.is_some()||terminal.is_some()||release.is_some()) {return Err(invalid())}
-    if read::<bool>(route, ACTIVE_SERVICE, claim)? != (terminal.is_none()&&failed.is_none()).then_some(true)
-        || read::<bool>(route, ACTIVE_STOCK, claim)? != (release.is_none()&&failed.is_none()).then_some(true)
+    let failed = super::minimal_review::failure_from_route(route, claim)?;
+    if failed.is_some() && (window.is_some() || terminal.is_some() || release.is_some()) {
+        return Err(invalid());
+    }
+    if read::<bool>(route, ACTIVE_SERVICE, claim)? != (terminal.is_none() && failed.is_none()).then_some(true)
+        || read::<bool>(route, ACTIVE_STOCK, claim)? != (release.is_none() && failed.is_none()).then_some(true)
     {
         return Err(invalid());
     }

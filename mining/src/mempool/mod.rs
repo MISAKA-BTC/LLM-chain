@@ -68,7 +68,15 @@ impl Mempool {
         // TKR1 source partitions. These are uncalibrated node-local limits.
         let tokenizer_registration_work = Mutex::new(TokenizerRegistrationLocalWorkV1::new(512, 64));
         let batch_plain_output_work = Mutex::new(BatchPlainOutputLocalWorkV2::new(512, 64));
-        Self { config, transaction_pool, orphan_pool, accepted_transactions, counters, tokenizer_registration_work, batch_plain_output_work }
+        Self {
+            config,
+            transaction_pool,
+            orphan_pool,
+            accepted_transactions,
+            counters,
+            tokenizer_registration_work,
+            batch_plain_output_work,
+        }
     }
 
     pub(crate) fn get_transaction(&self, transaction_id: &TransactionId, query: TransactionQuery) -> Option<MutableTransaction> {
@@ -211,7 +219,6 @@ impl Mempool {
     ) -> Option<Box<dyn TemplateTransactionSelector>> {
         self.transaction_pool.build_selector_with_funded_original(latest_ready_epoch, native, packet)
     }
-
 
     pub(crate) fn paid_exec_candidates(&self) -> Vec<Arc<kaspa_consensus_core::tx::Transaction>> {
         self.transaction_pool.paid_exec_candidates()

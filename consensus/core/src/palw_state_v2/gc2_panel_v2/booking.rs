@@ -183,64 +183,137 @@ fn minimum_independent_replays(seats: u16, maximum_members: u32, maximum_positio
     for members in 2..=maximum_members.min(u32::from(seats) + 1) {
         // Balanced independent operators minimize the largest excluded group.
         // S - ceil(S/m) >= seats iff S >= ceil(seats*m/(m-1)).
-        let positions = u64::from(seats).checked_mul(u64::from(members))
+        let positions = u64::from(seats)
+            .checked_mul(u64::from(members))
             .ok_or_else(|| invalid("P2 minimum population overflow"))?
-            .div_ceil(u64::from(members - 1)).max(u64::from(members));
-        if positions.div_ceil(u64::from(members)) > u64::from(maximum_positions) { continue; }
-        let total = positions.checked_add(u64::from(members))
-            .and_then(|n| u32::try_from(n).ok()).ok_or_else(|| invalid("P2 minimum replay count overflow"))?;
+            .div_ceil(u64::from(members - 1))
+            .max(u64::from(members));
+        if positions.div_ceil(u64::from(members)) > u64::from(maximum_positions) {
+            continue;
+        }
+        let total = positions
+            .checked_add(u64::from(members))
+            .and_then(|n| u32::try_from(n).ok())
+            .ok_or_else(|| invalid("P2 minimum replay count overflow"))?;
         best = Some(best.map_or(total, |old: u32| old.min(total)));
     }
     best.ok_or_else(|| invalid("P2 profile cannot reserve independent Gate C positions"))
 }
 
 pub fn minimum_exec_reservation_v2(
-    profile: Gc2Profile, clock: crate::palw_tb1::winner_clock::Policy,
+    profile: Gc2Profile,
+    clock: crate::palw_tb1::winner_clock::Policy,
     split: Option<crate::palw_tb1::winner_capacity::SplitFilingPolicy>,
 ) -> io::Result<MinimumPanelExecDemandV2> {
     if profile.manifest().version != 2 || !clock.valid() {
         return Err(invalid("P2 minimum demand requires its exact valid original policy"));
     }
     let rules = profile.manifest().certification;
-    let full_replays = minimum_independent_replays(profile.threshold().seats(), rules.max_population,
-        rules.max_reservations_per_panel.min(rules.max_positions))?;
+    let full_replays = minimum_independent_replays(
+        profile.threshold().seats(),
+        rules.max_population,
+        rules.max_reservations_per_panel.min(rules.max_positions),
+    )?;
     let split_bytes = split.map(|p| p.reserved_bytes()).transpose().map_err(invalid)?.unwrap_or(0);
-    let fixed = clock.source_body_bytes.checked_mul(2).and_then(|n| n.checked_add(clock.evidence_bytes))
-        .and_then(|n| n.checked_add(split_bytes)).ok_or_else(|| invalid("P2 minimum material overflow"))?;
-    Ok(MinimumPanelExecDemandV2 { full_replays,
+    let fixed = clock
+        .source_body_bytes
+        .checked_mul(2)
+        .and_then(|n| n.checked_add(clock.evidence_bytes))
+        .and_then(|n| n.checked_add(split_bytes))
+        .ok_or_else(|| invalid("P2 minimum material overflow"))?;
+    Ok(MinimumPanelExecDemandV2 {
+        full_replays,
         material_bytes: fixed.checked_mul(u64::from(full_replays)).ok_or_else(|| invalid("P2 minimum stock overflow"))?,
-        verification_units: clock.replay_units_per_daa.checked_mul(u64::from(full_replays))
-            .ok_or_else(|| invalid("P2 minimum verification overflow"))? })
+        verification_units: clock
+            .replay_units_per_daa
+            .checked_mul(u64::from(full_replays))
+            .ok_or_else(|| invalid("P2 minimum verification overflow"))?,
+    })
 }
 
 /// Uses the ordinary booking validator with an unobservable scratch namespace.
 /// The returned projection cannot be installed as a reservation. Missing or
 /// incomplete accepted enrollments are pending, never a one-replay success.
 pub fn preview_exec_reservation_v2(
-    params: &Params, state: &PalwChainStateV2, candidate_blue: u64, candidate_daa: u64,
-    slot: u64, registration: &ExecRegistration<'_>, actual_program: &[u8], round: &Tb1MiningRound,
-    base_material: u64, base_service: ServiceVector, first_hard: u64, last_hard: u64,
+    params: &Params,
+    state: &PalwChainStateV2,
+    candidate_blue: u64,
+    candidate_daa: u64,
+    slot: u64,
+    registration: &ExecRegistration<'_>,
+    actual_program: &[u8],
+    round: &Tb1MiningRound,
+    base_material: u64,
+    base_service: ServiceVector,
+    first_hard: u64,
+    last_hard: u64,
 ) -> io::Result<Option<PanelExecDemandPreviewV2>> {
-    let point = PalwBlockContextV2 { block: Hash64::default(), blue_score: candidate_blue,
-        daa_score: candidate_daa, subsidy: 0 };
-    let slot = Moe2ExecSlot { registration: registration.key, slot, close: point.block,
-        close_daa: candidate_daa, quote: registration.quote.ok_or_else(|| invalid("P2 original quote missing"))? };
-    prepare_exec_reservation_inner_v2(params, state, &point, &slot, registration, actual_program,
-        round, base_material, base_service, first_hard, last_hard, true).map(|booking| booking.map(|plan| {
+    let point = PalwBlockContextV2 { block: Hash64::default(), blue_score: candidate_blue, daa_score: candidate_daa, subsidy: 0 };
+    let slot = Moe2ExecSlot {
+        registration: registration.key,
+        slot,
+        close: point.block,
+        close_daa: candidate_daa,
+        quote: registration.quote.ok_or_else(|| invalid("P2 original quote missing"))?,
+    };
+    prepare_exec_reservation_inner_v2(
+        params,
+        state,
+        &point,
+        &slot,
+        registration,
+        actual_program,
+        round,
+        base_material,
+        base_service,
+        first_hard,
+        last_hard,
+        true,
+    )
+    .map(|booking| {
+        booking.map(|plan| {
             let b = plan.booking;
-            PanelExecDemandPreviewV2 { member_count: b.member_count, full_replays: b.full_replays,
-                material_bytes: b.material_bytes, metadata_bytes: b.metadata_bytes, service: b.service,
-                first_hard: b.first_hard, last_hard: b.last_hard, retention_until: b.retention_until }
-        }))
+            PanelExecDemandPreviewV2 {
+                member_count: b.member_count,
+                full_replays: b.full_replays,
+                material_bytes: b.material_bytes,
+                metadata_bytes: b.metadata_bytes,
+                service: b.service,
+                first_hard: b.first_hard,
+                last_hard: b.last_hard,
+                retention_until: b.retention_until,
+            }
+        })
+    })
 }
 
 pub(crate) fn prepare_exec_reservation_v2(
-    params: &Params, state: &PalwChainStateV2, point: &PalwBlockContextV2, slot: &Moe2ExecSlot,
-    registration: &ExecRegistration<'_>, actual_program: &[u8], round: &Tb1MiningRound,
-    base_material: u64, base_service: ServiceVector, first_hard: u64, last_hard: u64,
+    params: &Params,
+    state: &PalwChainStateV2,
+    point: &PalwBlockContextV2,
+    slot: &Moe2ExecSlot,
+    registration: &ExecRegistration<'_>,
+    actual_program: &[u8],
+    round: &Tb1MiningRound,
+    base_material: u64,
+    base_service: ServiceVector,
+    first_hard: u64,
+    last_hard: u64,
 ) -> io::Result<Option<PanelExecReservationV2>> {
-    prepare_exec_reservation_inner_v2(params, state, point, slot, registration, actual_program,
-        round, base_material, base_service, first_hard, last_hard, false)
+    prepare_exec_reservation_inner_v2(
+        params,
+        state,
+        point,
+        slot,
+        registration,
+        actual_program,
+        round,
+        base_material,
+        base_service,
+        first_hard,
+        last_hard,
+        false,
+    )
 }
 
 fn prepare_exec_reservation_inner_v2(
@@ -274,13 +347,14 @@ fn prepare_exec_reservation_inner_v2(
     {
         return Err(invalid("P2 EXEC already booked or original quote changed"));
     }
-    let count=super::count(state,scope)?;
-    let mut operator_slots=Vec::new();
-    let workspace_bytes=(u64::from(count)).checked_mul(std::mem::size_of::<(Hash64,u16)>() as u64)
-        .ok_or_else(||invalid("P2 pre-EXEC population workspace overflow"))?;
-    let _operators=reserve_native_pending_requests_v1(workspace_bytes).map_err(pending)?;
+    let count = super::count(state, scope)?;
+    let mut operator_slots = Vec::new();
+    let workspace_bytes = (u64::from(count))
+        .checked_mul(std::mem::size_of::<(Hash64, u16)>() as u64)
+        .ok_or_else(|| invalid("P2 pre-EXEC population workspace overflow"))?;
+    let _operators = reserve_native_pending_requests_v1(workspace_bytes).map_err(pending)?;
     operator_slots.try_reserve_exact(count as usize).map_err(pending)?;
-    let executor=crate::palw_tb1::panel_reply_carrier::actor_id(&MLDSA87VerificationKey::new(*registration.owner));
+    let executor = crate::palw_tb1::panel_reply_carrier::actor_id(&MLDSA87VerificationKey::new(*registration.owner));
     let mut full_replays = 0u32;
     let mut metadata = (1
         + COUNT.len()
@@ -318,9 +392,9 @@ fn prepare_exec_reservation_inner_v2(
             if committed.checked_add(u128::from(total)).is_none_or(|n| n > u128::from(bond.collateral)) {
                 return Err(invalid("P2 original combined collateral is no longer available at EXEC"));
             }
-            let actor=crate::palw_tb1::panel_reply_carrier::actor_id(&MLDSA87VerificationKey::new(terms.worker_key));
-            if actor!=executor && bond.pubkey.as_slice()!=registration.owner.as_slice(){
-                operator_slots.push((bond.operator_id,terms.gate_c_positions));
+            let actor = crate::palw_tb1::panel_reply_carrier::actor_id(&MLDSA87VerificationKey::new(terms.worker_key));
+            if actor != executor && bond.pubkey.as_slice() != registration.owner.as_slice() {
+                operator_slots.push((bond.operator_id, terms.gate_c_positions));
             }
             full_replays = full_replays.checked_add(terms.full_replay_units()?).ok_or_else(|| invalid("P2 replay count overflow"))?;
             let extra = rows::member_retained_bytes(terms)?;
@@ -331,15 +405,18 @@ fn prepare_exec_reservation_inner_v2(
             let _ = id;
             Ok(())
         })?;
-    operator_slots.sort_unstable_by_key(|r|r.0);
-    let mut all=0u64;
-    let mut largest=0u64;
-    for group in operator_slots.chunk_by(|a,b|a.0==b.0) {
-        let capacity=group.iter().try_fold(0u64,|n,x|n.checked_add(u64::from(x.1))).ok_or_else(||invalid("P2 operator capacity overflow"))?;
-        all=all.checked_add(capacity).ok_or_else(||invalid("P2 pool capacity overflow"))?;
-        largest=largest.max(capacity);
+    operator_slots.sort_unstable_by_key(|r| r.0);
+    let mut all = 0u64;
+    let mut largest = 0u64;
+    for group in operator_slots.chunk_by(|a, b| a.0 == b.0) {
+        let capacity = group
+            .iter()
+            .try_fold(0u64, |n, x| n.checked_add(u64::from(x.1)))
+            .ok_or_else(|| invalid("P2 operator capacity overflow"))?;
+        all = all.checked_add(capacity).ok_or_else(|| invalid("P2 pool capacity overflow"))?;
+        largest = largest.max(capacity);
     }
-    if all.saturating_sub(largest)<u64::from(profile.threshold().seats()){
+    if all.saturating_sub(largest) < u64::from(profile.threshold().seats()) {
         let reason = "P2 pre-EXEC reservation lacks independent Gate C capacity after the original G14 exclusion";
         return Err(if preview_only { pending(reason) } else { invalid(reason) });
     }
@@ -512,7 +589,8 @@ impl PalwChainStateV2 {
             return Ok(None);
         };
         let manifest = self.gc2_protocol_manifest()?.ok_or_else(|| invalid("GC2 Original lacks a retained profile"))?;
-        let profile = Gc2Profile::from_retained_original(manifest, &source.work, self.gc2_public_activation()?).map_err(|_| invalid("Original profile mismatch"))?;
+        let profile = Gc2Profile::from_retained_original(manifest, &source.work, self.gc2_public_activation()?)
+            .map_err(|_| invalid("Original profile mismatch"))?;
         if manifest.version != 2 {
             return Ok(None);
         }
@@ -570,12 +648,17 @@ impl PalwChainStateV2 {
         original_bytes: u64,
     ) -> Result<bool, &'static str> {
         if let Some(terms) = registration.fast_final {
-            let offer=self.fast_cycle_offer_for_terms(&terms).map_err(|_|"invalid native minimal Job")?
+            let offer = self
+                .fast_cycle_offer_for_terms(&terms)
+                .map_err(|_| "invalid native minimal Job")?
                 .ok_or("missing native minimal Job")?;
-            let lease=self.fast_cycle_lease(offer.offer.lease).map_err(|_|"invalid original minimal lease")?
+            let lease = self
+                .fast_cycle_lease(offer.offer.lease)
+                .map_err(|_| "invalid original minimal lease")?
                 .ok_or("missing original minimal lease")?;
-            return self.fast_court_native_demand_fits(&terms,original_bytes,lease.profile.court.per_turn)
-                .map_err(|_|"invalid prior minimal material reservation");
+            return self
+                .fast_court_native_demand_fits(&terms, original_bytes, lease.profile.court.per_turn)
+                .map_err(|_| "invalid prior minimal material reservation");
         }
         let manifest = self.gc2_protocol_manifest().map_err(|_| "invalid GC2 stock profile")?;
         if !manifest.is_some_and(|manifest| manifest.version == 2) {
@@ -657,26 +740,30 @@ mod tests {
 
     #[test]
     fn minimum_population_matches_exhaustive_independent_operator_allocations() {
-        fn enumerate(seats:u16, left:u32, positions:u16, values:&mut Vec<u16>, best:&mut Option<u32>) {
-            if left==0 {
-                let total:u32=values.iter().map(|n|u32::from(*n)).sum();
-                let largest=u32::from(*values.iter().max().unwrap());
-                if total-largest>=u32::from(seats) {
-                    let cost=total+values.len() as u32;
-                    *best=Some(best.map_or(cost,|old|old.min(cost)));
+        fn enumerate(seats: u16, left: u32, positions: u16, values: &mut Vec<u16>, best: &mut Option<u32>) {
+            if left == 0 {
+                let total: u32 = values.iter().map(|n| u32::from(*n)).sum();
+                let largest = u32::from(*values.iter().max().unwrap());
+                if total - largest >= u32::from(seats) {
+                    let cost = total + values.len() as u32;
+                    *best = Some(best.map_or(cost, |old| old.min(cost)));
                 }
                 return;
             }
             for count in 1..=positions {
-                values.push(count); enumerate(seats,left-1,positions,values,best); values.pop();
+                values.push(count);
+                enumerate(seats, left - 1, positions, values, best);
+                values.pop();
             }
         }
         for seats in 1..=6 {
             for members in 2..=5 {
                 for positions in 1..=3 {
-                    let mut expected=None;
-                    for count in 2..=members { enumerate(seats,count,positions,&mut Vec::new(),&mut expected); }
-                    assert_eq!(minimum_independent_replays(seats,members,positions).ok(),expected);
+                    let mut expected = None;
+                    for count in 2..=members {
+                        enumerate(seats, count, positions, &mut Vec::new(), &mut expected);
+                    }
+                    assert_eq!(minimum_independent_replays(seats, members, positions).ok(), expected);
                 }
             }
         }

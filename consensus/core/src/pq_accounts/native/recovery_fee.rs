@@ -21,9 +21,9 @@ pub mod acceptance;
 #[cfg(any(test, feature = "private-integration-config"))]
 pub mod ledger;
 #[cfg(any(test, feature = "private-integration-config"))]
-pub mod transport_capacity;
-#[cfg(any(test, feature = "private-integration-config"))]
 pub mod transport;
+#[cfg(any(test, feature = "private-integration-config"))]
+pub mod transport_capacity;
 #[cfg(any(test, feature = "private-integration-config"))]
 pub mod transport_v2;
 

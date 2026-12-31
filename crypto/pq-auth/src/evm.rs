@@ -63,13 +63,7 @@ pub struct EvmRequest<'a> {
 /// Validate the self-contained envelope at body admission. This proves
 /// possession of the presented keys only. Execution also requires the branch
 /// registry to bind those keys to this owner, generation and sender.
-pub fn verify_payload<'a>(
-    raw: &'a [u8],
-    genesis: Hash64,
-    chain_id: u64,
-    daa: u64,
-    payload_limit: usize,
-) -> Option<EvmRequest<'a>> {
+pub fn verify_payload<'a>(raw: &'a [u8], genesis: Hash64, chain_id: u64, daa: u64, payload_limit: usize) -> Option<EvmRequest<'a>> {
     check(raw, genesis, chain_id, daa, payload_limit, None, false)
 }
 
@@ -99,11 +93,7 @@ pub fn verify_at<'a>(
     verify_payload(raw, genesis, chain_id, daa, payload_limit)
 }
 
-pub fn authorize<'a>(
-    raw: &'a [u8],
-    ctx: &SpendContext,
-    payload_limit: usize,
-) -> Option<EvmRequest<'a>> {
+pub fn authorize<'a>(raw: &'a [u8], ctx: &SpendContext, payload_limit: usize) -> Option<EvmRequest<'a>> {
     if !ctx.normal_active {
         return None;
     }
@@ -118,15 +108,7 @@ pub fn authorize<'a>(
             return falcon512::parse(raw, s, ctx.chain_id, ctx.daa, Some(ctx));
         }
     }
-    check(
-        raw,
-        ctx.genesis,
-        ctx.chain_id,
-        ctx.daa,
-        payload_limit,
-        Some(ctx),
-        false,
-    )
+    check(raw, ctx.genesis, ctx.chain_id, ctx.daa, payload_limit, Some(ctx), false)
 }
 
 fn check<'a>(
@@ -142,10 +124,7 @@ fn check<'a>(
         return None;
     }
     let mut bytes = raw;
-    if take(&mut bytes)? != MAGIC
-        || take(&mut bytes)? != &genesis.as_bytes()
-        || u64::from_be_bytes(*take(&mut bytes)?) != chain_id
-    {
+    if take(&mut bytes)? != MAGIC || take(&mut bytes)? != &genesis.as_bytes() || u64::from_be_bytes(*take(&mut bytes)?) != chain_id {
         return None;
     }
     let owner = Hash64::from_bytes(*take(&mut bytes)?);
@@ -174,26 +153,19 @@ fn check<'a>(
         n if n == 4627 + 29792 => true,
         _ => return None,
     };
-    let policy = AccountPolicy {
-        owner,
-        generation,
-        key_commitment: crate::account::commitment(keys)?,
-        require_both_for_spend,
-    };
+    let policy = AccountPolicy { owner, generation, key_commitment: crate::account::commitment(keys)?, require_both_for_spend };
     if authority.is_some_and(|ctx| ctx.sender != sender || ctx.policy != policy) {
         return None;
     }
-    policy
-        .authorizes_spend(keys, signature, digest, DOMAIN, true)
-        .then_some(EvmRequest {
-            nonce,
-            destination,
-            value,
-            gas_limit,
-            max_fee,
-            priority_fee,
-            data,
-        })
+    policy.authorizes_spend(keys, signature, digest, DOMAIN, true).then_some(EvmRequest {
+        nonce,
+        destination,
+        value,
+        gas_limit,
+        max_fee,
+        priority_fee,
+        data,
+    })
 }
 
 #[cfg(test)]
@@ -245,9 +217,7 @@ mod tests {
         assert!(verify_payload(&raw, genesis, ctx.chain_id, ctx.daa, limit).is_some());
         // Re-evaluate the same unexpired V1 bytes across the cut and
         // rollback. No registered key means no ordinary fallback after it.
-        let schedule = falcon512::Schedule {
-            genesis, generation: 4, suite: 42, register_from: 118, spend_from: 120,
-        };
+        let schedule = falcon512::Schedule { genesis, generation: 4, suite: 42, register_from: 118, spend_from: 120 };
         ctx.falcon = Some(schedule);
         for daa in [119, 120, 119] {
             ctx.daa = daa;
@@ -266,10 +236,7 @@ mod tests {
         assert!(authorize(&raw, &ctx, limit).is_none());
         ctx.normal_active = true;
         let request = authorize(&raw, &ctx, limit).unwrap();
-        assert_eq!(
-            (request.nonce, request.destination, request.data),
-            (7, Some([8; 20]), b"abc".as_slice())
-        );
+        assert_eq!((request.nonce, request.destination, request.data), (7, Some([8; 20]), b"abc".as_slice()));
         assert!(authorize(&raw, &ctx, limit - 1).is_none());
         ctx.daa += 1;
         assert!(authorize(&raw, &ctx, limit).is_none());

@@ -44,7 +44,11 @@ pub fn holder_panel_policy_at(params: &crate::config::params::Params, daa: u64) 
 }
 
 pub fn holder_public_material_at(params: &crate::config::params::Params, daa: u64) -> bool {
-    if uses_activated_holder_terms(params) { params.palw_qf1_public_material_active_at(daa) } else { params.private_qf1_public_material() }
+    if uses_activated_holder_terms(params) {
+        params.palw_qf1_public_material_active_at(daa)
+    } else {
+        params.private_qf1_public_material()
+    }
 }
 
 /// A new shared End request must also be admissible to the block validator
@@ -55,8 +59,10 @@ pub fn holder_public_end_request_at(params: &crate::config::params::Params, daa:
 
 fn uses_activated_holder_terms(params: &crate::config::params::Params) -> bool {
     use crate::network::{NetworkId, NetworkType};
-    params.is_paid_devnet() || params.net.network_type() == NetworkType::Mainnet
-        || (params.net == NetworkId::with_suffix(NetworkType::Testnet, 12) && params.genesis.hash == crate::config::genesis::PALW_T12_GENESIS.hash)
+    params.is_paid_devnet()
+        || params.net.network_type() == NetworkType::Mainnet
+        || (params.net == NetworkId::with_suffix(NetworkType::Testnet, 12)
+            && params.genesis.hash == crate::config::genesis::PALW_T12_GENESIS.hash)
 }
 
 impl Tb1BootstrapPlan {

@@ -9,7 +9,8 @@ use kaspa_consensus_core::{
     palw_native_resource_v1::NativeDecodeErrorV1,
     palw_state_v2::{PalwChainStateV2, Qf1TerminalUpdate, moe3_award},
     palw_tb1::{
-        candidate_carriage::is_court_transport_tag, panel_reply_carrier, qf1_original_carrier,
+        candidate_carriage::is_court_transport_tag,
+        panel_reply_carrier, qf1_original_carrier,
         qf1_work_carrier::{self, FINAL_TAG, TAG, work_disclosure},
     },
     subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
@@ -66,7 +67,8 @@ pub(super) fn retain_complete(
     // A source and disclosure are independently funded. When both stages
     // are in flight, the award is tied to this one subsidy parent. Prefer
     // it only if exactly one authenticated pairing exists for its marker.
-    if request.is_some() && !legacy_award
+    if request.is_some()
+        && !legacy_award
         && (txs.iter().filter(|tx| kind(tx).is_some()).count() > 1
             || txs.iter().filter(|tx| Moe2AwardReference::is_carrier(tx)).count() > 1
             || txs.iter().filter(|tx| disclosure(tx)).count() > 1)
@@ -74,20 +76,24 @@ pub(super) fn retain_complete(
     {
         super::defer_packet_rows(txs, fees, |tx| {
             (kind(tx).is_some() || disclosure(tx) || Moe2AwardReference::is_carrier(tx)) && !ids.contains(&tx.id())
-                || super::g14_packet::reply(tx) || super::g14_packet::consent(tx)
+                || super::g14_packet::reply(tx)
+                || super::g14_packet::consent(tx)
         });
         return Ok(());
     }
 
     // A reference with no work marker can belong to an Original, a
     // pending G14 group, or Court. These never consume TB1QFW01.
-    let shared = txs.iter().filter_map(primary).any(|tag| {
-        is_court_transport_tag(&tag) || tag == *qf1_original_carrier::TAG || tag == *panel_reply_carrier::TAG
-    });
+    let shared = txs
+        .iter()
+        .filter_map(primary)
+        .any(|tag| is_court_transport_tag(&tag) || tag == *qf1_original_carrier::TAG || tag == *panel_reply_carrier::TAG);
     let had_request = request.is_some();
     super::defer_packet_rows(txs, fees, |tx| {
-        kind(tx).is_some() || disclosure(tx)
-            || (!shared && Moe2AwardReference::is_carrier(tx)
+        kind(tx).is_some()
+            || disclosure(tx)
+            || (!shared
+                && Moe2AwardReference::is_carrier(tx)
                 && (had_request || Moe2AwardReference::from_transactions([tx]).is_ok_and(|r| paid_claim(r.claim))))
     });
     Ok(())
@@ -103,11 +109,15 @@ fn select_competing(
     let mut checks = 32usize;
     let sources = txs.iter().filter_map(|tx| Moe2AwardSource::from_transactions([tx]).ok().map(|s| (tx, s)));
     let mut counts = std::collections::HashMap::new();
-    for (_, source) in sources.clone() { *counts.entry(source.reference.claim).or_insert(0usize) += 1; }
+    for (_, source) in sources.clone() {
+        *counts.entry(source.reference.claim).or_insert(0usize) += 1;
+    }
     for stage in [Kind::Award, Kind::Final] {
         let mut markers = txs.iter().filter(|tx| kind(tx) == Some(stage));
         let Some(marker) = markers.next() else { continue };
-        if markers.next().is_some() || marker.payload.len() != 8 { continue; }
+        if markers.next().is_some() || marker.payload.len() != 8 {
+            continue;
+        }
         let mut winner = None;
         for (carrier, source) in sources.clone() {
             if counts[&source.reference.claim] != 1 {
@@ -115,14 +125,18 @@ fn select_competing(
             }
             for row in txs.iter().filter(|tx| disclosure(tx)) {
                 let Ok(wire) = work_disclosure(std::slice::from_ref(row)) else { continue };
-                if checks == 0 { return Ok(None); }
+                if checks == 0 {
+                    return Ok(None);
+                }
                 checks -= 1;
                 if eligible(stage, source, wire)? && winner.replace([marker.id(), carrier.id(), row.id()]).is_some() {
                     return Ok(None);
                 }
             }
         }
-        if winner.is_some() { return Ok(winner); }
+        if winner.is_some() {
+            return Ok(winner);
+        }
     }
     Ok(None)
 }
@@ -159,25 +173,33 @@ impl VirtualStateProcessor {
                 }
             }
             Kind::Award => {
-                if !self.palw_common_admission_active_at(daa)
-                    || state.moe3_template_original(job, daa, cut).ok() != Some(original)
-                {
+                if !self.palw_common_admission_active_at(daa) || state.moe3_template_original(job, daa, cut).ok() != Some(original) {
                     return Ok(false);
                 }
                 let Ok(body) = self.qf1_source_transactions(parent) else { return Ok(false) };
                 let Some(tx) = body.first().filter(|tx| tx.is_coinbase()) else { return Ok(false) };
                 let Ok(source) = self.coinbase_manager.deserialize_coinbase_payload(&tx.payload) else { return Ok(false) };
-                if source.subsidy == 0 || source.miner_data.script_public_key
-                    != state.moe3_source_script(self.genesis.hash, job, params.moe3_market_burn_active(point.daa_score))
+                if source.subsidy == 0
+                    || source.miner_data.script_public_key
+                        != state.moe3_source_script(self.genesis.hash, job, params.moe3_market_burn_active(point.daa_score))
                 {
                     return Ok(false);
                 }
             }
         }
         let Ok(close) = self.qf1_source_block_at(state, job.close) else { return Ok(false) };
-        if stage == Kind::Final && !self.paid_follow_due(state, job, blue, daa,
-            kaspa_consensus_core::palw_tb1::common_role::handover::generation::edge_contract::follow::Stage::Final, Some(&close))
-            .map_err(|_| super::template_parent_fault_v1(super::PalwWeighFaultV2::NoOpinion))? {
+        if stage == Kind::Final
+            && !self
+                .paid_follow_due(
+                    state,
+                    job,
+                    blue,
+                    daa,
+                    kaspa_consensus_core::palw_tb1::common_role::handover::generation::edge_contract::follow::Stage::Final,
+                    Some(&close),
+                )
+                .map_err(|_| super::template_parent_fault_v1(super::PalwWeighFaultV2::NoOpinion))?
+        {
             return Ok(false);
         }
         let Ok(original) = self.qf1_source_block_at(state, original) else { return Ok(false) };
@@ -226,7 +248,8 @@ mod tests {
                 assert_eq!(wire, [7]);
                 Ok(Some(stage) == expected && source.reference == reference())
             },
-        ).unwrap();
+        )
+        .unwrap();
         assert_eq!(fees, txs.iter().map(|tx| tx.lock_time + 10).collect::<Vec<_>>());
         fees
     }
@@ -247,7 +270,10 @@ mod tests {
                     }
                 }
                 batch.insert(2, row(b"background", 5));
-                assert_eq!(select(&batch, Some(stage), false), [14, 11 + order[0] as u64, 15, 11 + order[1] as u64, 11 + order[2] as u64]);
+                assert_eq!(
+                    select(&batch, Some(stage), false),
+                    [14, 11 + order[0] as u64, 15, 11 + order[1] as u64, 11 + order[2] as u64]
+                );
                 assert_eq!(select(&batch, None, false), [14, 15]);
                 for duplicate in &packet {
                     let mut invalid = batch.clone();
@@ -263,24 +289,36 @@ mod tests {
         let a = reference();
         let b = Moe2AwardReference { claim: Hash64::from_u64_word(9), ..a };
         let batch = [
-            row(FINAL_TAG, 1), row(b"TB1QFW01\x08", 6), row(&a.encode(), 2), row(b"other", 7),
-            row(moe3_award::TAG, 4), row(b"TB1QFW01\x07", 3), row(&b.encode_with_registration(&[1]).unwrap(), 5),
+            row(FINAL_TAG, 1),
+            row(b"TB1QFW01\x08", 6),
+            row(&a.encode(), 2),
+            row(b"other", 7),
+            row(moe3_award::TAG, 4),
+            row(b"TB1QFW01\x07", 3),
+            row(&b.encode_with_registration(&[1]).unwrap(), 5),
         ];
         for reverse in [false, true] {
             for missing in 0..=6 {
                 let mut txs: Vec<_> = batch.iter().filter(|tx| tx.lock_time != missing).cloned().collect();
-                if reverse { txs.reverse(); }
+                if reverse {
+                    txs.reverse();
+                }
                 let mut fees: Vec<_> = txs.iter().map(|tx| tx.lock_time).collect();
                 let before = fees.clone();
                 retain_complete(
-                    &mut txs, &mut fees,
+                    &mut txs,
+                    &mut fees,
                     |tx| transaction_primary_tag(tx, true, true, true, true, true).copied(),
-                    false, |_| true,
-                    |kind, source, wire| Ok(match kind {
-                        Kind::Final => source.reference == a && wire == [7],
-                        Kind::Award => source.reference == b && wire == [8],
-                    }),
-                ).unwrap();
+                    false,
+                    |_| true,
+                    |kind, source, wire| {
+                        Ok(match kind {
+                            Kind::Final => source.reference == a && wire == [7],
+                            Kind::Award => source.reference == b && wire == [8],
+                        })
+                    },
+                )
+                .unwrap();
                 let expected: Vec<_> = before.into_iter().filter(|&n| n == 7 || ((n <= 3) == (missing > 3))).collect();
                 assert_eq!(fees, expected);
                 assert_eq!(fees, txs.iter().map(|tx| tx.lock_time).collect::<Vec<_>>());
@@ -309,15 +347,26 @@ mod tests {
         let primary = |tx: &Transaction| transaction_primary_tag(tx, true, true, true, true, true).copied();
         for work_ready in [true, false] {
             let [reply, source, lot] = super::super::g14_packet::tests::routed(other, 1, 1, false);
-            let mut txs = vec![
-                reply, row(FINAL_TAG, 4), source,
-                row(b"TB1QFW01\x07", 6), lot, row(&reference().encode(), 5),
-            ];
+            let mut txs = vec![reply, row(FINAL_TAG, 4), source, row(b"TB1QFW01\x07", 6), lot, row(&reference().encode(), 5)];
             let mut fees: Vec<_> = txs.iter().map(|tx| tx.lock_time).collect();
-            retain_complete(&mut txs, &mut fees, primary, false, |_| true,
-                |_, source, _| Ok(work_ready && source.reference == reference())).unwrap();
-            super::super::g14_packet::retain_complete(&mut txs, &mut fees, primary, |_| true, |_| true,
-                |job, _, body| Ok(job == other && body.len() == 3)).unwrap();
+            retain_complete(
+                &mut txs,
+                &mut fees,
+                primary,
+                false,
+                |_| true,
+                |_, source, _| Ok(work_ready && source.reference == reference()),
+            )
+            .unwrap();
+            super::super::g14_packet::retain_complete(
+                &mut txs,
+                &mut fees,
+                primary,
+                |_| true,
+                |_| true,
+                |job, _, body| Ok(job == other && body.len() == 3),
+            )
+            .unwrap();
             assert_eq!(fees, if work_ready { [4, 6, 5] } else { [1, 2, 3] });
             assert_eq!(fees, txs.iter().map(|tx| tx.lock_time).collect::<Vec<_>>());
         }

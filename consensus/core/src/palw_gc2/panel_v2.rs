@@ -254,10 +254,14 @@ pub fn check_registered_descriptor(
     let ExecRegistrationProfile::RegisteredPaidHex64 { accepted, descriptor, .. } = row.profile else {
         return Err(invalid("P2 requires the original registered HEX64 program"));
     };
-    let (block, decision) = state.effective_admission_receipt_at_cut(row.class_id, daa, params.palw_current_protocol_cut())
+    let (block, decision) = state
+        .effective_admission_receipt_at_cut(row.class_id, daa, params.palw_current_protocol_cut())
         .ok_or_else(|| invalid("P2 admitted model is absent at the selected point"))?;
-    if !decision.yes || block != accepted || decision.proposal.descriptor != descriptor
-        || open_registered_hex64(&decision.proposal, state, disclosure, params, daa).is_none() {
+    if !decision.yes
+        || block != accepted
+        || decision.proposal.descriptor != descriptor
+        || open_registered_hex64(&decision.proposal, state, disclosure, params, daa).is_none()
+    {
         return Err(invalid("P2 disclosure differs from the signed registration and selected model"));
     }
     Ok(())

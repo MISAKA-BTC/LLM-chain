@@ -74,7 +74,11 @@ fn occupied(b: &Book) -> usize {
         .iter()
         .filter(|(k, r)| {
             r.reserved_sompi == PLAN
-                || (**k != pk && listing_record(r) && r.capital != QUEUED && r.capital < LAPSED && (!funded(r) || r.epoch == WAIT_READY))
+                || (**k != pk
+                    && listing_record(r)
+                    && r.capital != QUEUED
+                    && r.capital < LAPSED
+                    && (!funded(r) || r.epoch == WAIT_READY))
         })
         .take(LIMIT as usize + 1)
         .count()
@@ -222,7 +226,8 @@ pub(super) fn valid(b: &Book, epoch: u64, now: u64) -> bool {
     let Ok(plans) = records(b) else { return false };
     let refund = b.models.get(&returns());
     let total = b.models.values().filter(|r| auxiliary(r)).count();
-    if occupied(b) > LIMIT as usize || total != plans.len() * 2 + usize::from(refund.is_some())
+    if occupied(b) > LIMIT as usize
+        || total != plans.len() * 2 + usize::from(refund.is_some())
         || refund.is_some_and(|r| {
             r.reserved_sompi != RETURNS || r.epoch > epoch || r.capital > u128::from(u64::MAX) || model(r) != Hash64::default()
         })

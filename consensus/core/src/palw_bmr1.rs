@@ -103,8 +103,7 @@ pub struct RetirementDebit {
 impl RetirementDebit {
     /// Called on the first projected debit for a funding outpoint.
     pub(crate) fn funding_covers_balance(&self, amount: Option<u64>) -> bool {
-        self.remaining_bond_collateral.checked_add(self.lot.remaining)
-            .zip(amount).is_some_and(|(required, actual)| actual >= required)
+        self.remaining_bond_collateral.checked_add(self.lot.remaining).zip(amount).is_some_and(|(required, actual)| actual >= required)
     }
 }
 
@@ -118,9 +117,9 @@ pub struct PoolRetirement {
 }
 
 impl PoolRetirement {
-    pub fn from_live_market(market: crate::palw_model_market_v1::moe3::MarketAmounts)
-        -> Result<Self, crate::palw_model_market_v1::moe3::Refusal>
-    {
+    pub fn from_live_market(
+        market: crate::palw_model_market_v1::moe3::MarketAmounts,
+    ) -> Result<Self, crate::palw_model_market_v1::moe3::Refusal> {
         market.effective_reserve()?;
         Ok(Self { burn_sompi: market.real_cash, frozen_inventory_atoms: market.inventory, holder_atoms: market.holders })
     }
@@ -369,15 +368,28 @@ pub struct RecoveryPlan {
 impl RecoveryPlan {
     #[cfg(test)]
     fn open(
-        judgement: Hash64, distribution: Hash64, claim: Hash64, model: Hash64, defendant: Hash64, purpose: Purpose,
-        ceiling: u64, liabilities: impl IntoIterator<Item = (Lot, u64)>,
+        judgement: Hash64,
+        distribution: Hash64,
+        claim: Hash64,
+        model: Hash64,
+        defendant: Hash64,
+        purpose: Purpose,
+        ceiling: u64,
+        liabilities: impl IntoIterator<Item = (Lot, u64)>,
     ) -> Result<(Self, Offence), Refusal> {
         Self::open_for_contract(CourtSplit::Legacy49, judgement, distribution, claim, model, defendant, purpose, ceiling, liabilities)
     }
 
     pub(crate) fn open_for_contract(
-        split: CourtSplit, judgement: Hash64, distribution: Hash64, claim: Hash64, model: Hash64, defendant: Hash64, purpose: Purpose,
-        ceiling: u64, liabilities: impl IntoIterator<Item = (Lot, u64)>,
+        split: CourtSplit,
+        judgement: Hash64,
+        distribution: Hash64,
+        claim: Hash64,
+        model: Hash64,
+        defendant: Hash64,
+        purpose: Purpose,
+        ceiling: u64,
+        liabilities: impl IntoIterator<Item = (Lot, u64)>,
     ) -> Result<(Self, Offence), Refusal> {
         use sha3::{Digest, Sha3_512};
         let mut limits = std::collections::BTreeMap::new();
@@ -385,18 +397,23 @@ impl RecoveryPlan {
             if lot.owner != defendant || lot.model != model || lot.purpose != purpose || lot.index == 0 {
                 return Err(Refusal::WrongSource);
             }
-            if authorized == 0 || authorized > lot.remaining { return Err(Refusal::InsufficientCollateral); }
+            if authorized == 0 || authorized > lot.remaining {
+                return Err(Refusal::InsufficientCollateral);
+            }
             let bounds = (lot.remaining, lot.remaining - authorized);
-            if limits.insert((lot.funding, lot.index), bounds).is_some() { return Err(Refusal::WrongSource); }
+            if limits.insert((lot.funding, lot.index), bounds).is_some() {
+                return Err(Refusal::WrongSource);
+            }
         }
-        if ceiling == 0 || limits.is_empty() { return Err(Refusal::InsufficientCollateral); }
+        if ceiling == 0 || limits.is_empty() {
+            return Err(Refusal::InsufficientCollateral);
+        }
         let terms = (judgement, distribution, claim, model, defendant, purpose, ceiling);
         let domain = match split {
             CourtSplit::Legacy49 => b"MISAKA/private/BMR1/court-recovery-sources/v1",
             CourtSplit::Finder40 => b"MISAKA/private/BMR1/court-recovery-sources/v2",
         };
-        let mut hash = Sha3_512::new().chain_update(domain)
-            .chain_update(borsh::to_vec(&terms).expect("fixed Court recovery terms"));
+        let mut hash = Sha3_512::new().chain_update(domain).chain_update(borsh::to_vec(&terms).expect("fixed Court recovery terms"));
         for (key, bounds) in &limits {
             hash.update(borsh::to_vec(&(key, bounds)).expect("fixed Court recovery source"));
         }
@@ -407,8 +424,19 @@ impl RecoveryPlan {
 }
 
 impl Offence {
-    pub fn collect(self, plan: &RecoveryPlan, source: Source, lot: Lot, expected: u64, amount: u64) -> Result<(Self, Source, Lot, Collection), Refusal> {
-        if (Offence { collected: 0, ..self }) != plan.offence || lot.model != self.model || lot.owner != self.defendant || lot.purpose != self.purpose {
+    pub fn collect(
+        self,
+        plan: &RecoveryPlan,
+        source: Source,
+        lot: Lot,
+        expected: u64,
+        amount: u64,
+    ) -> Result<(Self, Source, Lot, Collection), Refusal> {
+        if (Offence { collected: 0, ..self }) != plan.offence
+            || lot.model != self.model
+            || lot.owner != self.defendant
+            || lot.purpose != self.purpose
+        {
             return Err(Refusal::WrongSource);
         }
         let &(opening, protected) = plan.limits.get(&(lot.funding, lot.index)).ok_or(Refusal::WrongSource)?;
@@ -453,11 +481,18 @@ mod tests {
         let registered = MarketAmounts::at_registration();
         assert_eq!(PoolRetirement::from_live_market(registered).unwrap().burn_sompi, 0);
         let market = MarketAmounts {
-            virtual_cash: 20_000, real_cash: 107, seed_floor: 100,
-            inventory: 70, holders: 25, retired: 5, issued: 100,
+            virtual_cash: 20_000,
+            real_cash: 107,
+            seed_floor: 100,
+            inventory: 70,
+            holders: 25,
+            retired: 5,
+            issued: 100,
         };
-        assert_eq!(PoolRetirement::from_live_market(market).unwrap(),
-            PoolRetirement { burn_sompi: 107, frozen_inventory_atoms: 70, holder_atoms: 25 });
+        assert_eq!(
+            PoolRetirement::from_live_market(market).unwrap(),
+            PoolRetirement { burn_sompi: 107, frozen_inventory_atoms: 70, holder_atoms: 25 }
+        );
         assert_eq!(PoolRetirement::from_live_market(MarketAmounts { real_cash: 99, ..market }), Err(Refusal::InvalidMarket));
         assert_eq!(PoolRetirement::from_live_market(MarketAmounts { holders: 26, ..market }), Err(Refusal::InvalidMarket));
     }
@@ -472,7 +507,8 @@ mod tests {
         assert_eq!(source.release(mining, 101, true, 0), Err(Refusal::Held));
         assert_eq!(source.retire(panel, model, 0), Err(Refusal::WrongSource));
         assert_eq!(source.retire(mining, id(4), 0), Err(Refusal::WrongSource));
-        let (plan, offence) = RecoveryPlan::open(id(4), id(5), id(6), model, mining.owner, Purpose::Mining, 100, [(mining, 100)]).unwrap();
+        let (plan, offence) =
+            RecoveryPlan::open(id(4), id(5), id(6), model, mining.owner, Purpose::Mining, 100, [(mining, 100)]).unwrap();
         let (offence, source, mining, first) = offence.collect(&plan, source, mining, 0, 1).unwrap();
         assert_eq!(first, Collection { finder_reserve: 0, burn: 1 });
         assert_eq!(offence.collect(&plan, source, mining, 0, 99), Err(Refusal::StaleSequence));
@@ -490,17 +526,27 @@ mod tests {
     #[test]
     fn finder40_split_two_then_three_binds_one_offence_after_replay() {
         let (source, lot) = funded().reserve(5, id(7), Purpose::Mining, 5, Some(20)).unwrap();
-        let (plan, initial) = RecoveryPlan::open_for_contract(CourtSplit::Finder40, id(1), id(2), id(3),
-            lot.model, lot.owner, lot.purpose, 5, [(lot,5)]).unwrap();
+        let (plan, initial) = RecoveryPlan::open_for_contract(
+            CourtSplit::Finder40,
+            id(1),
+            id(2),
+            id(3),
+            lot.model,
+            lot.owner,
+            lot.purpose,
+            5,
+            [(lot, 5)],
+        )
+        .unwrap();
         let (partial, source, lot, a) = initial.collect(&plan, source, lot, 0, 2).unwrap();
         assert_eq!((a.finder_reserve, a.burn), (0, 2));
         let raw = borsh::to_vec(&(partial, source, lot)).unwrap();
-        let (partial, source, lot): (Offence,Source,Lot) = borsh::from_slice(&raw).unwrap();
+        let (partial, source, lot): (Offence, Source, Lot) = borsh::from_slice(&raw).unwrap();
         assert!(partial.collect(&plan, source, lot, 0, 2).is_err());
         let (done, source, lot, b) = partial.collect(&plan, source, lot, 1, 3).unwrap();
-        assert_eq!((done.collected, b.finder_reserve, a.burn+b.burn), (5, 2, 3));
+        assert_eq!((done.collected, b.finder_reserve, a.burn + b.burn), (5, 2, 3));
         assert!(done.collect(&plan, source, lot, 2, 1).is_err());
-        assert_eq!(CourtSplit::Finder40.individual_share(2,3), 1);
+        assert_eq!(CourtSplit::Finder40.individual_share(2, 3), 1);
         assert_eq!(CourtSplit::Legacy49.reserve(100), 49);
         assert_eq!(CourtSplit::Finder40.reserve(100), 40);
     }
@@ -513,12 +559,13 @@ mod tests {
         let (source, unrelated) = source.reserve(200, model, purpose, 100, Some(100)).unwrap();
         let other = Source { funding: PalwBondKeyV2(TransactionOutpoint::new(id(9), 1)), ..funded() };
         let (other, second) = other.reserve(100, model, purpose, 100, Some(100)).unwrap();
-        let open = |judgement, distribution, lots| RecoveryPlan::open(judgement, distribution, id(6), model, first.owner, purpose, 100, lots);
+        let open =
+            |judgement, distribution, lots| RecoveryPlan::open(judgement, distribution, id(6), model, first.owner, purpose, 100, lots);
         let lots = [(first, 1), (second, 99)];
         let (plan, offence) = open(id(2), id(3), lots).unwrap();
-        let (current, accepted) = RecoveryPlan::open_for_contract(
-            CourtSplit::Finder40, id(2), id(3), id(6), model, first.owner, purpose, 100, lots,
-        ).unwrap();
+        let (current, accepted) =
+            RecoveryPlan::open_for_contract(CourtSplit::Finder40, id(2), id(3), id(6), model, first.owner, purpose, 100, lots)
+                .unwrap();
         assert_ne!(offence.plan, accepted.plan);
         assert_eq!(offence.collect(&current, source, first, 0, 1), Err(Refusal::WrongSource));
         let (partial, _, _, left) = accepted.collect(&current, source, first, 0, 1).unwrap();
@@ -529,8 +576,11 @@ mod tests {
         assert_eq!(plan.offence, reordered.offence);
         assert_eq!(Offence { ceiling: 101, ..offence }.collect(&plan, source, first, 0, 1), Err(Refusal::WrongSource));
         assert!(matches!(open(id(2), id(3), [(first, 1), (first, 2)]), Err(Refusal::WrongSource)));
-        for (different, _) in [open(id(4), id(3), lots).unwrap(), open(id(2), id(4), lots).unwrap(),
-            open(id(2), id(3), [(first, 2), (second, 98)]).unwrap()] {
+        for (different, _) in [
+            open(id(4), id(3), lots).unwrap(),
+            open(id(2), id(4), lots).unwrap(),
+            open(id(2), id(3), [(first, 2), (second, 98)]).unwrap(),
+        ] {
             assert_eq!(offence.collect(&different, source, first, 0, 1), Err(Refusal::WrongSource));
         }
         assert_eq!(offence.collect(&plan, source, unrelated, 0, 1), Err(Refusal::WrongSource));
@@ -545,7 +595,8 @@ mod tests {
     #[test]
     fn verification_can_only_be_collected_for_its_own_offence() {
         let (source, lot) = funded().reserve(u64::MAX, id(9), Purpose::GateC, u64::MAX, Some(900)).unwrap();
-        let (plan, offence) = RecoveryPlan::open(id(4), id(10), id(6), lot.model, lot.owner, Purpose::GateC, u64::MAX, [(lot, u64::MAX)]).unwrap();
+        let (plan, offence) =
+            RecoveryPlan::open(id(4), id(10), id(6), lot.model, lot.owner, Purpose::GateC, u64::MAX, [(lot, u64::MAX)]).unwrap();
         assert!(source.retire(lot, lot.model, 0).is_err());
         assert!(Offence { purpose: Purpose::Mining, ..offence }.collect(&plan, source, lot, 0, 1).is_err());
         let (offence, source, lot, outcome) = offence.collect(&plan, source, lot, 0, u64::MAX).unwrap();

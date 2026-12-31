@@ -30,12 +30,24 @@ pub struct MarketBurn {
     pub source_daa: u64,
 }
 
-pub(super) fn remainder(domain: &[u8], source: TransactionOutpoint, claim: Hash64, input: u64, debit: u64) -> Option<(TransactionOutpoint, u64)> {
+pub(super) fn remainder(
+    domain: &[u8],
+    source: TransactionOutpoint,
+    claim: Hash64,
+    input: u64,
+    debit: u64,
+) -> Option<(TransactionOutpoint, u64)> {
     use sha3::{Digest, Sha3_512};
     let amount = input.checked_sub(debit)?;
-    if amount == 0 { return None; }
-    let id = Sha3_512::new().chain_update(domain).chain_update(source.transaction_id.as_byte_slice())
-        .chain_update(source.index.to_be_bytes()).chain_update(claim.as_byte_slice()).finalize();
+    if amount == 0 {
+        return None;
+    }
+    let id = Sha3_512::new()
+        .chain_update(domain)
+        .chain_update(source.transaction_id.as_byte_slice())
+        .chain_update(source.index.to_be_bytes())
+        .chain_update(claim.as_byte_slice())
+        .finalize();
     Some((TransactionOutpoint::new(Hash64::from_bytes(id.into()), 0), amount))
 }
 
@@ -58,32 +70,59 @@ impl ServiceDebit {
     pub(crate) fn from_award(claim: Hash64, receipt: &AwardReceipt, funding: &IssuedFunding) -> Result<Self, &'static str> {
         let (close, slot) = funding.expiry_close_slot.ok_or("legacy source has no service debit authority")?;
         receipt.check_conservation()?;
-        if funding.output_value < receipt.coinbase { return Err("service source below award amount"); }
-        let service_sompi = receipt.panel.checked_add(if receipt.bft_paid { receipt.bft } else { 0 })
-            .ok_or("MOE3 service total overflow")?;
+        if funding.output_value < receipt.coinbase {
+            return Err("service source below award amount");
+        }
+        let service_sompi =
+            receipt.panel.checked_add(if receipt.bft_paid { receipt.bft } else { 0 }).ok_or("MOE3 service total overflow")?;
         let reference = Moe2AwardReference { claim, close, slot, attempt: funding.attempt, reservation: receipt.reservation };
-        Ok(Self { reference, outpoint: funding.outpoint, input_sompi: funding.output_value, source_daa: funding.source_daa, service_sompi })
+        Ok(Self {
+            reference,
+            outpoint: funding.outpoint,
+            input_sompi: funding.output_value,
+            source_daa: funding.source_daa,
+            service_sompi,
+        })
     }
 
     /// New minimal contracts keep nominal allocation in AwardReceipt and
     /// authenticate the actual issued amount and payer reimbursement separately.
-    pub(crate) fn from_native_award(route:&crate::palw_kernel_route_v1::PalwKernelRouteStateV1,
-        claim:Hash64,receipt:&AwardReceipt,funding:&IssuedFunding)->Result<Self,&'static str>{
-        let Some(bound)=super::minimal_review::checked(route,claim,receipt)? else{
-            return Self::from_award(claim,receipt,funding)
+    pub(crate) fn from_native_award(
+        route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1,
+        claim: Hash64,
+        receipt: &AwardReceipt,
+        funding: &IssuedFunding,
+    ) -> Result<Self, &'static str> {
+        let Some(bound) = super::minimal_review::checked(route, claim, receipt)? else {
+            return Self::from_award(claim, receipt, funding);
         };
-        let (close,slot)=funding.expiry_close_slot.ok_or("minimal reward lacks versioned source debit authority")?;
+        let (close, slot) = funding.expiry_close_slot.ok_or("minimal reward lacks versioned source debit authority")?;
         receipt.check_conservation()?;
-        if funding.output_value<bound.quote.issued_sompi{return Err("source below actual minimal issuance")}
-        let service_sompi=bound.quote.reimbursement_sompi.checked_add(if receipt.bft_paid{receipt.bft}else{0})
+        if funding.output_value < bound.quote.issued_sompi {
+            return Err("source below actual minimal issuance");
+        }
+        let service_sompi = bound
+            .quote
+            .reimbursement_sompi
+            .checked_add(if receipt.bft_paid { receipt.bft } else { 0 })
             .ok_or("minimal service sum overflows")?;
-        if service_sompi>funding.output_value{return Err("minimal service debit exceeds actual issued source")}
-        let reference=Moe2AwardReference{claim,close,slot,attempt:funding.attempt,reservation:receipt.reservation};
-        Ok(Self{reference,outpoint:funding.outpoint,input_sompi:funding.output_value,source_daa:funding.source_daa,service_sompi})
+        if service_sompi > funding.output_value {
+            return Err("minimal service debit exceeds actual issued source");
+        }
+        let reference = Moe2AwardReference { claim, close, slot, attempt: funding.attempt, reservation: receipt.reservation };
+        Ok(Self {
+            reference,
+            outpoint: funding.outpoint,
+            input_sompi: funding.output_value,
+            source_daa: funding.source_daa,
+            service_sompi,
+        })
     }
 
     pub fn market_input(&self) -> Option<(TransactionOutpoint, u64)> {
-        if self.service_sompi == 0 { return Some((self.outpoint, self.input_sompi)); }
+        if self.service_sompi == 0 {
+            return Some((self.outpoint, self.input_sompi));
+        }
         remainder(b"MISAKA/MOE3/service-remainder/v2", self.outpoint, self.reference.claim, self.input_sompi, self.service_sompi)
     }
 }
@@ -105,7 +144,9 @@ impl ReserveDebit {
         }
         let (outpoint, input_sompi) = service.market_input().ok_or("missing market funding")?;
         let reserve_sompi = receipt.purchase.checked_add(receipt.lp_cash).ok_or("market purchase overflow")?;
-        if reserve_sompi == 0 || reserve_sompi > input_sompi { return Err("invalid market purchase amount"); }
+        if reserve_sompi == 0 || reserve_sompi > input_sompi {
+            return Err("invalid market purchase amount");
+        }
         Ok(Self { reference: service.reference, source_daa: service.source_daa, outpoint, input_sompi, reserve_sompi })
     }
 
@@ -125,10 +166,11 @@ impl PalwChainStateV2 {
             let funding = self.moe3_issued_funding(claim).ok_or("missing market funding")?;
             if receipt.market_terminal != self.last_point().map(|p| p.block)
                 || (key == AWARD_RESERVE) != (receipt.market_terminal == Some(receipt.block))
-                || route.aux_row::<Hash64>(TABLE, &funding_owner_key(funding.outpoint)) != Some(claim) {
+                || route.aux_row::<Hash64>(TABLE, &funding_owner_key(funding.outpoint)) != Some(claim)
+            {
                 return Err("reserve debit does not belong to selected market fill");
             }
-            debits.push(ReserveDebit::from_award(ServiceDebit::from_native_award(route,claim, &receipt, &funding)?, &receipt)?);
+            debits.push(ReserveDebit::from_award(ServiceDebit::from_native_award(route, claim, &receipt, &funding)?, &receipt)?);
         }
         Ok(debits)
     }
@@ -140,11 +182,14 @@ impl PalwChainStateV2 {
         let receipt = self.moe3_award_receipt(claim).ok_or("missing MOE3 service award")?;
         let funding = self.moe3_issued_funding(claim).ok_or("missing MOE3 service funding")?;
         if self.last_point().map(|p| p.block) != Some(receipt.block)
-            || route.aux_row::<Hash64>(TABLE, &funding_owner_key(funding.outpoint)) != Some(claim) {
+            || route.aux_row::<Hash64>(TABLE, &funding_owner_key(funding.outpoint)) != Some(claim)
+        {
             return Err("service debit does not belong to selected award");
         }
-        let debit = ServiceDebit::from_native_award(route,claim, &receipt, &funding)?;
-        if debit.service_sompi == 0 { return Err("empty MOE3 service debit"); }
+        let debit = ServiceDebit::from_native_award(route, claim, &receipt, &funding)?;
+        if debit.service_sompi == 0 {
+            return Err("empty MOE3 service debit");
+        }
         Ok(Some(debit))
     }
 
@@ -159,28 +204,50 @@ impl PalwChainStateV2 {
     /// Both the UTXO transition and the award journal select from the same parent before any current-block action.
     pub fn moe3_due_market_burn(&self, daa: u64) -> Result<Option<MarketBurn>, &'static str> {
         let Some(route) = &self.kernel_route else { return Ok(None) };
-        let Some(((_, k), value)) = route.aux.range((TABLE, DEADLINE.to_vec())..)
-            .next().filter(|((table, k), _)| *table == TABLE && k.starts_with(DEADLINE)) else { return Ok(None) };
+        let Some(((_, k), value)) =
+            route.aux.range((TABLE, DEADLINE.to_vec())..).next().filter(|((table, k), _)| *table == TABLE && k.starts_with(DEADLINE))
+        else {
+            return Ok(None);
+        };
         let suffix = &k[DEADLINE.len()..];
-        if suffix.len() != 72 || !value.is_empty() { return Err("invalid MOE3 expiry index"); }
+        if suffix.len() != 72 || !value.is_empty() {
+            return Err("invalid MOE3 expiry index");
+        }
         let deadline = u64::from_be_bytes(suffix[..8].try_into().expect("checked expiry key"));
-        if daa <= deadline { return Ok(None); }
+        if daa <= deadline {
+            return Ok(None);
+        }
         let claim = Hash64::from_bytes(suffix[8..].try_into().expect("checked expiry claim"));
-        let (_, pending): (u64, PendingMarket) = route.aux_row(TABLE, &index(PENDING, claim)).ok_or("missing MOE3 expiry reservation")?;
+        let (_, pending): (u64, PendingMarket) =
+            route.aux_row(TABLE, &index(PENDING, claim)).ok_or("missing MOE3 expiry reservation")?;
         let receipt = self.moe3_award_receipt(claim).ok_or("missing MOE3 expiry award")?;
         let funding = self.moe3_issued_funding(claim).ok_or("missing MOE3 issued funding")?;
-        if pending.claim != claim || receipt.deadline != deadline || route.aux.contains_key(&(TABLE, index(BURN, claim)))
-            || route.aux_row::<Hash64>(TABLE, &funding_owner_key(funding.outpoint)) != Some(claim) {
+        if pending.claim != claim
+            || receipt.deadline != deadline
+            || route.aux.contains_key(&(TABLE, index(BURN, claim)))
+            || route.aux_row::<Hash64>(TABLE, &funding_owner_key(funding.outpoint)) != Some(claim)
+        {
             return Err("MOE3 expiry ownership mismatch");
         }
         pending.checked_source(&receipt)?;
         let burned_sompi = receipt.purchase.checked_add(receipt.lp_cash).ok_or("MOE3 expiry overflow")?;
-        if burned_sompi == 0 || burned_sompi > funding.output_value { return Err("invalid MOE3 burn amount"); }
-        let debit = ServiceDebit::from_native_award(route,claim, &receipt, &funding)?;
+        if burned_sompi == 0 || burned_sompi > funding.output_value {
+            return Err("invalid MOE3 burn amount");
+        }
+        let debit = ServiceDebit::from_native_award(route, claim, &receipt, &funding)?;
         let (outpoint, input_sompi) = debit.market_input().ok_or("no MOE3 market remainder")?;
-        if burned_sompi > input_sompi { return Err("MOE3 burn exceeds market remainder"); }
-        Ok(Some(MarketBurn { claim, deadline, source_daa: funding.source_daa, burned_sompi, outpoint, input_sompi,
-            reference: debit.reference }))
+        if burned_sompi > input_sompi {
+            return Err("MOE3 burn exceeds market remainder");
+        }
+        Ok(Some(MarketBurn {
+            claim,
+            deadline,
+            source_daa: funding.source_daa,
+            burned_sompi,
+            outpoint,
+            input_sompi,
+            reference: debit.reference,
+        }))
     }
 }
 
@@ -194,8 +261,11 @@ fn close(builder: &mut TransitionBuilder<'_>, claim: Hash64, deadline: u64) -> R
     builder.write_kernel_row(TABLE, deadline_key(deadline, claim), None)
 }
 
-pub(in crate::palw_state_v2) fn advance(builder: &mut TransitionBuilder<'_>, parent: &PalwChainStateV2,
-    point: &PalwBlockContextV2) -> Result<(), PalwStateV2Error> {
+pub(in crate::palw_state_v2) fn advance(
+    builder: &mut TransitionBuilder<'_>,
+    parent: &PalwChainStateV2,
+    point: &PalwBlockContextV2,
+) -> Result<(), PalwStateV2Error> {
     let bad = PalwStateV2Error::DeltaMismatch;
     for key in [AWARD_RESERVE, RETRY_RESERVE] {
         if parent.kernel_route.as_ref().is_some_and(|route| route.aux.contains_key(&(TABLE, key.to_vec()))) {
@@ -210,7 +280,10 @@ pub(in crate::palw_state_v2) fn advance(builder: &mut TransitionBuilder<'_>, par
         receipt.market_terminal = Some(point.block);
         receipt.unallocated_cash = effect.burned_sompi;
         receipt.check_conservation().map_err(bad)?;
-        let total = builder.state.moe3_total_market_burn()?.checked_add(u128::from(effect.burned_sompi))
+        let total = builder
+            .state
+            .moe3_total_market_burn()?
+            .checked_add(u128::from(effect.burned_sompi))
             .ok_or(bad("MOE3 cumulative burn overflow"))?;
         builder.write_kernel_row_encoded_v1(TABLE, TOTAL, Some(&total))?;
         builder.write_kernel_row_encoded_v1(TABLE, &index(BURN, effect.claim), Some(&(point.block, effect)))?;
@@ -218,24 +291,35 @@ pub(in crate::palw_state_v2) fn advance(builder: &mut TransitionBuilder<'_>, par
         close(builder, effect.claim, effect.deadline)?;
     }
     let Some(route) = &builder.state.kernel_route else { return Ok(()) };
-    let cursor = route.aux.get(&(TABLE, CURSOR.to_vec())).map(|b| borsh::from_slice::<Hash64>(b)).transpose()
+    let cursor = route
+        .aux
+        .get(&(TABLE, CURSOR.to_vec()))
+        .map(|b| borsh::from_slice::<Hash64>(b))
+        .transpose()
         .map_err(|_| bad("invalid MOE3 market retry cursor"))?;
     let within = |((t, k), _): &(&(u8, Vec<u8>), &Vec<u8>)| *t == TABLE && k.starts_with(PENDING);
     let first = || route.aux.range((TABLE, PENDING.to_vec())..).next().filter(within);
-    let next = cursor.and_then(|c| route.aux.range((Excluded((TABLE, index(PENDING, c))), Unbounded)).next().filter(within)).or_else(first);
+    let next =
+        cursor.and_then(|c| route.aux.range((Excluded((TABLE, index(PENDING, c))), Unbounded)).next().filter(within)).or_else(first);
     let Some(((_, key), raw)) = next else {
-        if cursor.is_some() { builder.write_kernel_row(TABLE, CURSOR.to_vec(), None)?; }
+        if cursor.is_some() {
+            builder.write_kernel_row(TABLE, CURSOR.to_vec(), None)?;
+        }
         return Ok(());
     };
     let (last_attempt, pending): (u64, PendingMarket) = borsh::from_slice(raw).map_err(|_| bad("corrupt MOE3 retry order"))?;
     let claim = pending.claim;
-    if *key != index(PENDING, claim) { return Err(bad("invalid MOE3 retry owner")); }
+    if *key != index(PENDING, claim) {
+        return Err(bad("invalid MOE3 retry owner"));
+    }
     let mut receipt = builder.state.moe3_award_receipt(claim).ok_or(bad("missing MOE3 retry receipt"))?;
     let book = pending.checked_source(&receipt).map_err(bad)?;
     builder.write_kernel_row_encoded_v1(TABLE, CURSOR, Some(&claim))?;
-    if point.daa_score <= last_attempt || !(pending.offer.valid_from..=receipt.deadline).contains(&point.daa_score)
+    if point.daa_score <= last_attempt
+        || !(pending.offer.valid_from..=receipt.deadline).contains(&point.daa_score)
         || !builder.state.market_retry_authorized(claim, &receipt, point.daa_score, builder.extras.current_protocol_cut)?
-        || !builder.state.qf1_award_court_ready(claim, point.daa_score) {
+        || !builder.state.qf1_award_court_ready(claim, point.daa_score)
+    {
         return Ok(());
     }
     let live = builder.state.read_moe3_market(receipt.model)?.ok_or(bad("missing MOE3 retry market"))?;

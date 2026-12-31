@@ -41,8 +41,9 @@ pub fn palw_lead_model_opportunity_v1(
     if crate::palw_bond_budget_v1::first_lead::selected_plan(params, state, budget, candidate_daa, model)
         .map_err(|_| crate::palw_bond_budget_v1::PalwBudgetRefusalV1::ModelBlockOpportunity)?
         .is_some_and(|p| {
-        p.model == model && p.usable(budget, candidate_daa) && mirror.allocation_epoch_at(candidate_daa) == Some(p.owner_epoch)
-    }) {
+            p.model == model && p.usable(budget, candidate_daa) && mirror.allocation_epoch_at(candidate_daa) == Some(p.owner_epoch)
+        })
+    {
         return Ok(());
     }
     budget.check_model_block_room_v1(mirror, &model, candidate_daa, crate::palw_bond_budget_v1::PALW_BUDGET_BLOCK_UNIT_V1)
@@ -64,7 +65,9 @@ impl PalwProducerClassHoldV1 {
         match self {
             Self::Frozen => crate::palw_state_v2::PalwStateV2Error::FrozenClass(class).to_string(),
             Self::MiningStopped => format!("class {class} mining is stopped under the common model policy"),
-            Self::MiningAuthorityNotEnrolled => format!("class {class} has no common model mining authorization: MAD2 authority is not enrolled at the selected parent"),
+            Self::MiningAuthorityNotEnrolled => format!(
+                "class {class} has no common model mining authorization: MAD2 authority is not enrolled at the selected parent"
+            ),
             Self::MiningNotAuthorized => format!("class {class} has no common model mining authorization at the selected parent"),
             Self::ModelBlockOpportunity => crate::palw_bond_budget_v1::PalwBudgetRefusalV1::ModelBlockOpportunity.to_string(),
         }

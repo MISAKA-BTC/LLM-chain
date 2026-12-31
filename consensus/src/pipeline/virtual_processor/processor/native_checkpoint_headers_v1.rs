@@ -11,11 +11,15 @@ use kaspa_consensus_core::{
 impl VirtualStateProcessor {
     /// The witness child may be the first block above the fence. Its parent
     /// snapshot still belongs to the old rules, even on that import.
-    pub(in crate::pipeline::virtual_processor::processor) fn validate_first_exec_checkpoint_v4(&self, state: &PalwChainStateV2) -> Result<(), PalwStateV2Error> {
+    pub(in crate::pipeline::virtual_processor::processor) fn validate_first_exec_checkpoint_v4(
+        &self,
+        state: &PalwChainStateV2,
+    ) -> Result<(), PalwStateV2Error> {
         let Some(fence) = self.native_redemption_params_v33.palw_first_lead_t12.filter(|f| f.exec_history.is_some()) else {
             return Ok(());
         };
-        let point = state.last_point().ok_or_else(|| PalwStateV2Error::CarriageInconsistent("missing first EXEC state point".into()))?;
+        let point =
+            state.last_point().ok_or_else(|| PalwStateV2Error::CarriageInconsistent("missing first EXEC state point".into()))?;
         let daa = self.headers_store.get_daa_score(point.block).map_err(|error| {
             PalwStateV2Error::NativeResource(NativeCoverageV1::unsupported::<PalwChainStateV2>(
                 "first EXEC checkpoint header",
@@ -56,14 +60,13 @@ impl VirtualStateProcessor {
         self.validate_minimal_gc2_activation_history_v1(state)?;
         self.validate_first_exec_checkpoint_v4(state)?;
         self.check_maturity_checkpoint_profile_v1(state)?;
-        state.check_moe3_funding_headers(&self.native_redemption_params_v33, |block| {
-            match self.headers_store.get_header(block) {
-                Ok(header) => Ok(Some(header.daa_score)),
-                Err(kaspa_database::prelude::StoreError::KeyNotFound(_)) => Ok(None),
-                Err(error) => Err(PalwStateV2Error::NativeResource(
-                    NativeCoverageV1::unsupported::<PalwChainStateV2>("MOE3 funding header", &error.to_string()),
-                )),
-            }
+        state.check_moe3_funding_headers(&self.native_redemption_params_v33, |block| match self.headers_store.get_header(block) {
+            Ok(header) => Ok(Some(header.daa_score)),
+            Err(kaspa_database::prelude::StoreError::KeyNotFound(_)) => Ok(None),
+            Err(error) => Err(PalwStateV2Error::NativeResource(NativeCoverageV1::unsupported::<PalwChainStateV2>(
+                "MOE3 funding header",
+                &error.to_string(),
+            ))),
         })?;
         kaspa_consensus_core::palw_state_v2::validate_fact_archives_context_v1(state, &self.native_redemption_params_v33)?;
         let Some(row) = read_native39_settlement_checkpoint_v1(state)? else { return Ok(()) };

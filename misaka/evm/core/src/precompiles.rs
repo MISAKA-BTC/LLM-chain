@@ -38,7 +38,10 @@ pub fn register_all_misaka_precompiles<EXT, DB: Database>(
 }
 
 pub(crate) fn register_for_profile<EXT, DB: Database>(
-    handler: &mut EvmHandler<'_, EXT, DB>, f003_active: bool, market: Option<MarketHandlers>, slh_gas: Option<std::num::NonZeroU64>,
+    handler: &mut EvmHandler<'_, EXT, DB>,
+    f003_active: bool,
+    market: Option<MarketHandlers>,
+    slh_gas: Option<std::num::NonZeroU64>,
 ) {
     crate::withdraw::register_f002_withdraw(handler);
     if f003_active || slh_gas.is_some() {

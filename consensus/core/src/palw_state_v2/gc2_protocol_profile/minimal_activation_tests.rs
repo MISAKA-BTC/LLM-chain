@@ -10,10 +10,16 @@ fn fixture() -> (PalwStateParamsV2, PalwChainStateV2, Gc2Profile, IsolatedMinima
     let h = Hash64::from_u64_word;
     let (base, mut value) = crate::palw_gc2::minimal_activation_v1::fixture();
     let mut parent = PalwChainStateV2::genesis();
-    parent.last_point = Some(PalwBlockContextV2 { block: value.adoption_anchor.block,
-        daa_score: value.adoption_anchor.daa_score, blue_score: value.adoption_anchor.blue_score, subsidy: 0 });
+    parent.last_point = Some(PalwBlockContextV2 {
+        block: value.adoption_anchor.block,
+        daa_score: value.adoption_anchor.daa_score,
+        blue_score: value.adoption_anchor.blue_score,
+        subsidy: 0,
+    });
     let mut route = PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(h(41), h(42)), None, Default::default());
-    route.aux.insert((TABLE, PROFILE_KEY.to_vec()), borsh::to_vec(&ProtocolProfileRow { version: 1, manifest: *base.manifest() }).unwrap());
+    route
+        .aux
+        .insert((TABLE, PROFILE_KEY.to_vec()), borsh::to_vec(&ProtocolProfileRow { version: 1, manifest: *base.manifest() }).unwrap());
     parent.kernel_route = Some(route);
     value.adoption_anchor.palw_state = parent.state_root();
     let point = PalwBlockContextV2 { block: h(60), daa_score: value.activation_daa, blue_score: 101, subsidy: 0 };
@@ -65,7 +71,8 @@ fn checkpoint_cannot_promote_preboundary_unconfigured_or_substituted_activation(
     checkpoint.check_gc2_protocol_profile(Some(profile)).unwrap();
     assert!(checkpoint.check_gc2_protocol_profile(None).is_err());
     assert!(checkpoint.check_gc2_protocol_profile(Some(base)).is_err());
-    let mut other = value; other.profile.max_jobs_per_cycle += 1;
+    let mut other = value;
+    other.profile.max_jobs_per_cycle += 1;
     checkpoint.kernel_route.as_mut().unwrap().aux.insert((TABLE, MINIMAL_ACTIVATION_KEY.to_vec()), borsh::to_vec(&other).unwrap());
     assert!(checkpoint.check_gc2_protocol_profile(Some(profile)).is_err());
 }
@@ -79,14 +86,17 @@ fn wrong_parent_block_root_or_missing_native_p2_cannot_activate() {
         match case {
             0 => wrong.last_point.as_mut().unwrap().block = Hash64::from_u64_word(900),
             1 => wrong.last_point.as_mut().unwrap().blue_score += 1,
-            _ => { wrong.kernel_route.as_mut().unwrap().aux.remove(&(TABLE, PROFILE_KEY.to_vec())); },
+            _ => {
+                wrong.kernel_route.as_mut().unwrap().aux.remove(&(TABLE, PROFILE_KEY.to_vec()));
+            }
         }
         let profile = base.with_minimal_activation(value).unwrap();
         let mut b = TransitionBuilder::new(&wrong, &params, false, false, false, false, &extras);
         assert!(fold_capacity(&mut b, &wrong, &point, Some(profile)).is_err());
         assert!(b.entries.is_empty());
     }
-    let mut wrong = value; wrong.adoption_anchor.palw_state = Hash64::from_u64_word(901);
+    let mut wrong = value;
+    wrong.adoption_anchor.palw_state = Hash64::from_u64_word(901);
     let profile = base.with_minimal_activation(wrong).unwrap();
     let mut b = TransitionBuilder::new(&parent, &params, false, false, false, false, &extras);
     assert!(fold_capacity(&mut b, &parent, &point, Some(profile)).is_err());
@@ -94,8 +104,11 @@ fn wrong_parent_block_root_or_missing_native_p2_cannot_activate() {
 }
 
 fn recorded_activation(
-    params: &PalwStateParamsV2, parent: &PalwChainStateV2, base: Gc2Profile,
-    value: IsolatedMinimalActivationV1, point: PalwBlockContextV2,
+    params: &PalwStateParamsV2,
+    parent: &PalwChainStateV2,
+    base: Gc2Profile,
+    value: IsolatedMinimalActivationV1,
+    point: PalwBlockContextV2,
 ) -> PalwStateDeltaV2 {
     let extras = PalwTransitionExtrasV1::default();
     let mut builder = TransitionBuilder::new(parent, params, false, false, false, false, &extras);
@@ -114,7 +127,9 @@ fn minimal_activation_replay_authenticates_the_whole_parent_and_undo_root() {
         match case {
             0 => wrong.last_point.as_mut().unwrap().block = Hash64::from_u64_word(700),
             1 => wrong.last_point.as_mut().unwrap().blue_score += 1,
-            _ => { wrong.kernel_route.as_mut().unwrap().aux.insert((TABLE, b"unrelated-native-row".to_vec()), vec![1]); },
+            _ => {
+                wrong.kernel_route.as_mut().unwrap().aux.insert((TABLE, b"unrelated-native-row".to_vec()), vec![1]);
+            }
         }
         assert!(check_minimal_activation_replay_boundary(&wrong, &delta, false).is_err());
         assert!(apply_delta_v2(&wrong, &delta, &params).is_err());
@@ -144,13 +159,19 @@ fn minimal_activation_journal_rejects_wrong_point_duplicates_and_replacements() 
         match case {
             0 => changed.point.daa_score = value.activation_daa - 1,
             1 => changed.point.block = Hash64::from_u64_word(701),
-            2 => { changed.entries.insert(1, changed.entries[0].clone()); },
-            3 => { changed.entries.push(changed.entries.last().unwrap().clone()); },
-            4 => { changed.entries.pop(); },
+            2 => {
+                changed.entries.insert(1, changed.entries[0].clone());
+            }
+            3 => {
+                changed.entries.push(changed.entries.last().unwrap().clone());
+            }
+            4 => {
+                changed.entries.pop();
+            }
             _ => {
                 let PalwDeltaEntryV2::KernelRouteRow { old, new, .. } = &mut changed.entries[0] else { panic!("missing activation") };
                 *old = new.clone();
-            },
+            }
         }
         assert!(check_minimal_activation_replay_boundary(&parent, &changed, false).is_err());
         assert!(apply_delta_v2(&parent, &changed, &params).is_err());
@@ -163,10 +184,12 @@ fn public_crossing_fixture() -> (PalwStateParamsV2, PalwChainStateV2, Gc2Profile
     let (public, mut value) = crate::palw_gc2::public_minimal_activation_v1::fixture();
     let base = Gc2Profile::from_public_activation(public).unwrap();
     let anchor = value.adoption_anchor;
-    parent.last_point = Some(PalwBlockContextV2 { block: anchor.block, daa_score: anchor.daa_score,
-        blue_score: anchor.blue_score, subsidy: 0 });
+    parent.last_point =
+        Some(PalwBlockContextV2 { block: anchor.block, daa_score: anchor.daa_score, blue_score: anchor.blue_score, subsidy: 0 });
     let route = parent.kernel_route.as_mut().unwrap();
-    route.aux.insert((TABLE, PROFILE_KEY.to_vec()), borsh::to_vec(&ProtocolProfileRow { version: 1, manifest: public.manifest }).unwrap());
+    route
+        .aux
+        .insert((TABLE, PROFILE_KEY.to_vec()), borsh::to_vec(&ProtocolProfileRow { version: 1, manifest: public.manifest }).unwrap());
     route.aux.insert((TABLE, PUBLIC_ACTIVATION_KEY.to_vec()), borsh::to_vec(&public).unwrap());
     let cursor = crate::palw_state_v2::exec_carrier::CURSOR;
     route.aux.insert((TABLE, cursor.to_vec()), borsh::to_vec(&(2u8, anchor.block, 0u64, 7u64, false)).unwrap());
@@ -177,7 +200,9 @@ fn public_crossing_fixture() -> (PalwStateParamsV2, PalwChainStateV2, Gc2Profile
 #[test]
 fn public_minimal_crossing_replays_original_parent_without_rewriting_prior_obligations() {
     use crate::palw_state_v2::{
-        PalwBondKeyV2, exec_carrier::{self, ConsumedCredit, CreditHold}, moe3_award::{AwardReceipt, row},
+        PalwBondKeyV2,
+        exec_carrier::{self, ConsumedCredit, CreditHold},
+        moe3_award::{AwardReceipt, row},
     };
     use crate::palw_unified_carrier_and_eligibility_v1::schedule::{ExecPurpose, ScheduleFreeze, ScheduledSpend};
     let (params, mut parent, base, mut value) = public_crossing_fixture();
@@ -192,9 +217,25 @@ fn public_minimal_crossing_replays_original_parent_without_rewriting_prior_oblig
         let claim = id(310 + round);
         let miner = PalwBondKeyV2(crate::tx::TransactionOutpoint::new(id(320 + round), 0));
         let award = AwardReceipt {
-            source: id(330 + round), block: id(340 + round), work, model: id(8), reservation: id(350 + round),
-            miner, coinbase: 100, purchase: 70, lp_cash: 20, panel: 5, bft: 5, bft_authority: id(10),
-            bft_paid: false, deadline: value.adoption_anchor.daa_score - 3, market_terminal: None, unallocated_cash: 0, gross_atoms: 0, lp_atoms: 0, miner_atoms: 0,
+            source: id(330 + round),
+            block: id(340 + round),
+            work,
+            model: id(8),
+            reservation: id(350 + round),
+            miner,
+            coinbase: 100,
+            purchase: 70,
+            lp_cash: 20,
+            panel: 5,
+            bft: 5,
+            bft_authority: id(10),
+            bft_paid: false,
+            deadline: value.adoption_anchor.daa_score - 3,
+            market_terminal: None,
+            unallocated_cash: 0,
+            gross_atoms: 0,
+            lp_atoms: 0,
+            miner_atoms: 0,
         };
         route.aux.insert((TABLE, row(b'r', claim.as_byte_slice())), borsh::to_vec(&award).unwrap());
         route.aux.insert((TABLE, row(b's', award.source.as_byte_slice())), borsh::to_vec(&claim).unwrap());
@@ -203,11 +244,18 @@ fn public_minimal_crossing_replays_original_parent_without_rewriting_prior_oblig
         let purpose = ExecPurpose::Slice;
         let generation = value.schedule.generation;
         let freeze = ScheduleFreeze {
-            network: Hash64::from_bytes(route.header.policy.network_domain), carrier_network: value.schedule.carrier_network,
-            policy_generation: generation, generation, round, roster: id(12), purpose_domain: value.schedule.purpose_domain,
+            network: Hash64::from_bytes(route.header.policy.network_domain),
+            carrier_network: value.schedule.carrier_network,
+            policy_generation: generation,
+            generation,
+            round,
+            roster: id(12),
+            purpose_domain: value.schedule.purpose_domain,
             credit_set: exec_carrier::credit_set_root(&std::collections::BTreeMap::from([(work, purpose)])),
-            reservation: id(360 + round), allocation_policy: value.schedule.allocation_policy,
-            first_slot: if consumed { 7 } else { 13 }, end_slot_exclusive: if consumed { 9 } else { 15 },
+            reservation: id(360 + round),
+            allocation_policy: value.schedule.allocation_policy,
+            first_slot: if consumed { 7 } else { 13 },
+            end_slot_exclusive: if consumed { 9 } else { 15 },
         };
         let block = id(370 + round);
         let hold = CreditHold { freeze: freeze.clone(), freeze_block: block, purpose };
@@ -218,10 +266,25 @@ fn public_minimal_crossing_replays_original_parent_without_rewriting_prior_oblig
             let seed = [31u8; 32];
             let allocation = id(32);
             route.aux.insert((TABLE, seal), borsh::to_vec(&(block, &freeze, 3u8, seed, allocation)).unwrap());
-            let spend = ScheduledSpend { work, producer: miner, slot: 8, schedule_id: freeze.schedule_id(block, &seed, allocation),
-                signed_anchor: id(23), signed_round: 3, permit_index: 0, header: [0; 32], purpose };
-            let spent = ConsumedCredit { accepting: id(18), carrier: id(19), certificate_block: id(20),
-                certificate_id: id(21), reservation: hold, spend };
+            let spend = ScheduledSpend {
+                work,
+                producer: miner,
+                slot: 8,
+                schedule_id: freeze.schedule_id(block, &seed, allocation),
+                signed_anchor: id(23),
+                signed_round: 3,
+                permit_index: 0,
+                header: [0; 32],
+                purpose,
+            };
+            let spent = ConsumedCredit {
+                accepting: id(18),
+                carrier: id(19),
+                certificate_block: id(20),
+                certificate_id: id(21),
+                reservation: hold,
+                spend,
+            };
             route.aux.insert((TABLE, [exec_carrier::USED, work.as_byte_slice()].concat()), borsh::to_vec(&spent).unwrap());
         } else {
             route.aux.insert((TABLE, seal), borsh::to_vec(&(block, &freeze, 2u8)).unwrap());
@@ -232,8 +295,12 @@ fn public_minimal_crossing_replays_original_parent_without_rewriting_prior_oblig
     value.common.adoption_anchor.palw_state = parent.state_root();
     let anchor = value.adoption_anchor;
     let profile = base.with_public_minimal_activation(value).unwrap();
-    let point = PalwBlockContextV2 { block: Hash64::from_u64_word(901), daa_score: value.activation_daa,
-        blue_score: anchor.blue_score + 1, subsidy: 0 };
+    let point = PalwBlockContextV2 {
+        block: Hash64::from_u64_word(901),
+        daa_score: value.activation_daa,
+        blue_score: anchor.blue_score + 1,
+        subsidy: 0,
+    };
     let extras = PalwTransitionExtrasV1::default();
     for name in ["parent block", "parent DAA", "parent blue", "parent root"] {
         let mut wrong = value;
@@ -300,13 +367,19 @@ fn public_minimal_crossing_replays_original_parent_without_rewriting_prior_oblig
             corrupt.entries.insert(1, corrupt.entries[0].clone());
         } else {
             let PalwDeltaEntryV2::KernelRouteRow { old, new, .. } = &mut corrupt.entries[0] else { panic!("missing public row") };
-            if name == "replacement" { *old = new.clone(); } else { new.as_mut().unwrap().push(0); }
+            if name == "replacement" {
+                *old = new.clone();
+            } else {
+                new.as_mut().unwrap().push(0);
+            }
         }
         assert!(apply_delta_v2(&parent, &corrupt, &params).is_err(), "{name}");
         assert!(revert_delta_v2(&child, &corrupt, &params).is_err(), "{name}");
     }
     let mut replaced = delta.clone();
-    if let PalwDeltaEntryV2::KernelRouteRow { key, .. } = &mut replaced.entries[0] { *key = MINIMAL_ACTIVATION_KEY.to_vec(); }
+    if let PalwDeltaEntryV2::KernelRouteRow { key, .. } = &mut replaced.entries[0] {
+        *key = MINIMAL_ACTIVATION_KEY.to_vec();
+    }
     assert!(apply_delta_v2(&parent, &replaced, &params).is_err());
 }
 
@@ -317,7 +390,13 @@ fn public_minimal_funded_original_survives_checkpoint_rollback_and_redo() {
     let (params, mut parent, base, mut value) = public_crossing_fixture();
     let h = Hash64::from_u64_word;
     let claim = install_funded_fault_source(
-        parent.kernel_route.as_mut().unwrap(), base.manifest(), h(700), 0, h(701), h(702), h(703),
+        parent.kernel_route.as_mut().unwrap(),
+        base.manifest(),
+        h(700),
+        0,
+        h(701),
+        h(702),
+        h(703),
         base.manifest().activation_daa,
     );
     value.common.adoption_anchor.palw_state = parent.state_root();
@@ -325,12 +404,10 @@ fn public_minimal_funded_original_survives_checkpoint_rollback_and_redo() {
     let original = parent.gc2_original_source(claim).unwrap().unwrap();
     assert!(original.open_daa < value.activation_daa && original.deadline > value.activation_daa);
     let anchor = value.adoption_anchor;
-    let child_point = PalwBlockContextV2 {
-        block: h(901), daa_score: value.activation_daa, blue_score: anchor.blue_score + 1, subsidy: 0,
-    };
-    let tip_point = PalwBlockContextV2 {
-        block: h(902), daa_score: child_point.daa_score + 1, blue_score: child_point.blue_score + 1, subsidy: 0,
-    };
+    let child_point =
+        PalwBlockContextV2 { block: h(901), daa_score: value.activation_daa, blue_score: anchor.blue_score + 1, subsidy: 0 };
+    let tip_point =
+        PalwBlockContextV2 { block: h(902), daa_score: child_point.daa_score + 1, blue_score: child_point.blue_score + 1, subsidy: 0 };
 
     // Compare the profile fold's reference state against replay of persisted deltas.
     let fold_block = |before: &PalwChainStateV2, point: PalwBlockContextV2, crossing: bool| {
@@ -338,14 +415,21 @@ fn public_minimal_funded_original_survives_checkpoint_rollback_and_redo() {
         let mut builder = TransitionBuilder::new(before, &params, false, false, false, false, &extras);
         fold_capacity(&mut builder, before, &point, Some(profile)).unwrap();
         if crossing {
-            assert!(matches!(builder.entries.as_slice(), [PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key, old: None, new: Some(_) }]
-                if key.as_slice() == PUBLIC_MINIMAL_KEY));
+            assert!(
+                matches!(builder.entries.as_slice(), [PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key, old: None, new: Some(_) }]
+                if key.as_slice() == PUBLIC_MINIMAL_KEY)
+            );
         } else {
             assert!(builder.entries.is_empty());
         }
         let elapsed = before.selected_rate_clock_ms().unwrap().unwrap() + 1;
-        builder.write_kernel_row_encoded_v1(TABLE, crate::palw_state_v2::exec_carrier::CURSOR,
-            Some(&(2u8, point.block, 0u64, elapsed, false))).unwrap();
+        builder
+            .write_kernel_row_encoded_v1(
+                TABLE,
+                crate::palw_state_v2::exec_carrier::CURSOR,
+                Some(&(2u8, point.block, 0u64, elapsed, false)),
+            )
+            .unwrap();
         builder.entries.push(PalwDeltaEntryV2::LastPoint { old: before.last_point().copied(), new: Some(point) });
         builder.state.last_point = Some(point);
         let delta = PalwStateDeltaV2 { point, entries: builder.entries };

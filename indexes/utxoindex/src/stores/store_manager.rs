@@ -92,8 +92,13 @@ impl Store {
     }
 
     /// Publish the selected virtual UTXOs, exact circulating sum and tips as one generation.
-    pub fn commit_virtual_diff(&mut self, added: &UtxoSetByScriptPublicKey, removed: &UtxoSetByScriptPublicKey,
-        delta: crate::model::CirculatingSupplyDiff, tips: BlockHashSet) -> StoreResult<()> {
+    pub fn commit_virtual_diff(
+        &mut self,
+        added: &UtxoSetByScriptPublicKey,
+        removed: &UtxoSetByScriptPublicKey,
+        delta: crate::model::CirculatingSupplyDiff,
+        tips: BlockHashSet,
+    ) -> StoreResult<()> {
         use kaspa_database::prelude::BatchDbWriter;
         let supply = super::supply::apply_delta(self.get_circulating_supply()?, delta)?;
         let mut batch = rocksdb::WriteBatch::default();
@@ -138,7 +143,11 @@ impl Store {
         self.circulating_supply_store.get()
     }
 
-    pub fn update_circulating_supply(&mut self, circulating_supply_diff: crate::model::CirculatingSupplyDiff, try_reset_on_err: bool) -> StoreResult<u64> {
+    pub fn update_circulating_supply(
+        &mut self,
+        circulating_supply_diff: crate::model::CirculatingSupplyDiff,
+        try_reset_on_err: bool,
+    ) -> StoreResult<u64> {
         let res = self.circulating_supply_store.update_circulating_supply(circulating_supply_diff);
         if try_reset_on_err && res.is_err() {
             self.delete_all()?;

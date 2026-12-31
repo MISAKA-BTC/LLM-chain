@@ -278,7 +278,8 @@ impl ConsensusConverter {
             hash: if verbosity.include_hash.unwrap_or(false) { Some(header.hash) } else { Default::default() },
             version: if verbosity.include_version.unwrap_or(false) { Some(header.version) } else { Default::default() },
             gc2_extension: (verbosity.include_version.unwrap_or(false)
-                && header.version == kaspa_consensus_core::header::GC2_HEADER_VERSION).then_some(header.gc2_extension),
+                && header.version == kaspa_consensus_core::header::GC2_HEADER_VERSION)
+                .then_some(header.gc2_extension),
             parents_by_level: if verbosity.include_parents_by_level.unwrap_or(false) {
                 header.parents_by_level.to_owned().into()
             } else {

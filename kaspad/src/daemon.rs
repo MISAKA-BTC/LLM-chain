@@ -552,7 +552,8 @@ pub(crate) fn create_core_with_runtime_inner(
     };
 
     // Configure RocksDB parameters
-    let (rocksdb_preset, cache_budget, wal_dir) = configure_rocksdb(args, private_config.as_ref().is_some_and(|config| config.palw_drill_genesis_salt.is_some()));
+    let (rocksdb_preset, cache_budget, wal_dir) =
+        configure_rocksdb(args, private_config.as_ref().is_some_and(|config| config.palw_drill_genesis_salt.is_some()));
 
     // Make sure args forms a valid set of properties
     if let Err(err) = validate_args(args) {
@@ -710,7 +711,9 @@ pub(crate) fn create_core_with_runtime_inner(
             // Available only to the library's feature-gated private constructor.
             // Args validation above remains the production validation. A private
             // profile has already validated its complete Params before opening DB.
-            if args.override_params_file.is_some() { config.params = params; }
+            if args.override_params_file.is_some() {
+                config.params = params;
+            }
             args.apply_to_config(&mut config);
             config
         }
@@ -722,12 +725,14 @@ pub(crate) fn create_core_with_runtime_inner(
 
     // Complete the original four-state/journal/material audit in this actual
     // process before any local holder or writable consensus DB is opened.
-    match crate::gc2_bootstrap::audit_startup(&config.params,
+    match crate::gc2_bootstrap::audit_startup(
+        &config.params,
         args.palw_gc2_bootstrap_inputs.as_deref(),
         args.palw_gc2_bootstrap_inputs_sha256.as_deref(),
-        args.palw_gc2_bootstrap_audit_only) {
+        args.palw_gc2_bootstrap_audit_only,
+    ) {
         Ok(true) => exit(0),
-        Ok(false) => {},
+        Ok(false) => {}
         Err(error) => {
             eprintln!("Public GC2 bootstrap refused: {error}");
             exit(1);
@@ -744,7 +749,8 @@ pub(crate) fn create_core_with_runtime_inner(
     });
     let tb1_standby = args.palw_tb1_standby_dir.as_deref().map(|dir| {
         let primary = tb1_holder.as_ref().expect("standby requires a primary T12 holder");
-        primary.open_t12_standby(&config.params, std::path::Path::new(dir))
+        primary
+            .open_t12_standby(&config.params, std::path::Path::new(dir))
             .unwrap_or_else(|error| panic!("could not start T12 standby: {error}"))
     });
     let app_dir = get_app_dir_from_args(args);
@@ -1290,9 +1296,9 @@ Do you confirm? (y/n)";
     // has started. A private clock and an adoption marker share this one owner.
     #[cfg(feature = "private-integration-config")]
     if private_native_startup {
-        if let Err(why) = crate::private_integration::native_startup_v1::finish_private_native_startup_v1(
-            args, &config, &consensus_manager,
-        ) {
+        if let Err(why) =
+            crate::private_integration::native_startup_v1::finish_private_native_startup_v1(args, &config, &consensus_manager)
+        {
             kaspa_core::error!("private native startup refused before workers: {why}");
             exit(1);
         }
@@ -1484,8 +1490,14 @@ Do you confirm? (y/n)";
         hub.clone(),
         mining_rule_engine.clone(),
     ));
-    info!("PALW storage runtime: peer={} genesis={} params={} archival={} storage_cap_bytes={:?}",
-        flow_context.node_id, config.params.genesis.hash, config.params.consensus_params_id(), config.is_archival, args.storage_cap_bytes);
+    info!(
+        "PALW storage runtime: peer={} genesis={} params={} archival={} storage_cap_bytes={:?}",
+        flow_context.node_id,
+        config.params.genesis.hash,
+        config.params.consensus_params_id(),
+        config.is_archival,
+        args.storage_cap_bytes
+    );
     if let Some(aside) = resync_aside {
         flow_context.begin_verified_resync(crate::palw_verified_resync::confirmed_reporter(resync_report_path.clone(), aside));
     }
@@ -1827,7 +1839,8 @@ Do you confirm? (y/n)";
                     flow_context.clone(),
                     config.clone(),
                 );
-                if config.params.is_paid_devnet() && args.palw_heartbeat_miner_address.is_some()
+                if config.params.is_paid_devnet()
+                    && args.palw_heartbeat_miner_address.is_some()
                     && config.params.palw_heartbeat_lane_fence().is_some()
                 {
                     producer.local_publish = Some(Default::default());
@@ -1882,7 +1895,9 @@ Do you confirm? (y/n)";
                 mining_manager.clone(),
                 flow_context.clone(),
             );
-            heartbeat.local_publish = palw_producer_service.as_ref().and_then(|producer| producer.local_publish.clone())
+            heartbeat.local_publish = palw_producer_service
+                .as_ref()
+                .and_then(|producer| producer.local_publish.clone())
                 .or_else(|| config.params.palw_tx_profile.map(|_| Default::default()));
             Some(Arc::new(heartbeat))
         }
@@ -1941,7 +1956,7 @@ Do you confirm? (y/n)";
                     genesis_hash: config.params.genesis.hash,
                     genesis_timestamp_ms: config.params.genesis.timestamp,
                     schedule_configured: config.params.palw_winner_schedule_policy().is_some(),
-                    last_signed_round_path: palw_panel_state_dir(&app_dir,network).join("palw-round-last-signed"),
+                    last_signed_round_path: palw_panel_state_dir(&app_dir, network).join("palw-round-last-signed"),
                     exec_v2_fence,
                     intents_dir: palw_panel_state_dir(&app_dir, network).join("exec-slices"),
                 },

@@ -57,7 +57,12 @@ pub trait TirCellStepperV1 {
 
 // Fixed and history lanes use the same four-byte encoding in both cell protocols.
 pub(crate) fn append_fixed_lanes(
-    exec: &TirExecutor<'_>, state: u16, layer: Option<u16>, first: usize, n: usize, out: &mut Vec<u8>,
+    exec: &TirExecutor<'_>,
+    state: u16,
+    layer: Option<u16>,
+    first: usize,
+    n: usize,
+    out: &mut Vec<u8>,
 ) -> Result<(), String> {
     let data = exec.fixed_value(state, layer).ok_or("no Fixed instance")?;
     if first.checked_add(n).is_none_or(|end| end > data.len()) {
@@ -68,7 +73,13 @@ pub(crate) fn append_fixed_lanes(
 }
 
 pub(crate) fn append_history_lanes(
-    exec: &TirExecutor<'_>, state: u16, layer: Option<u16>, h: usize, first: usize, n: usize, out: &mut Vec<u8>,
+    exec: &TirExecutor<'_>,
+    state: u16,
+    layer: Option<u16>,
+    h: usize,
+    first: usize,
+    n: usize,
+    out: &mut Vec<u8>,
 ) -> Result<(), String> {
     let (tail, width) = exec.hist_tail_with_width(state, layer).ok_or("no history instance")?;
     let start = tail.len().checked_sub(h).ok_or("too few retained history rows")?;
@@ -124,7 +135,8 @@ impl TirCellStepperV1 for CpuCellStepperV1<'_> {
         keep: &dyn Fn(u16, Option<u16>) -> bool,
         tails: &[(u16, Option<u16>, Vec<Vec<i32>>)],
     ) -> Result<(), String> {
-        self.0.import_cell_checkpoint(st, keep, tails.iter().map(|(j, layer, rows)| (*j, *layer, rows.as_slice())))
+        self.0
+            .import_cell_checkpoint(st, keep, tails.iter().map(|(j, layer, rows)| (*j, *layer, rows.as_slice())))
             .map_err(|e| e.to_string())
     }
 }

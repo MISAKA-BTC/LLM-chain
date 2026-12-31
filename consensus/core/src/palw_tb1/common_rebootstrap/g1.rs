@@ -46,13 +46,22 @@ pub(super) fn check(c: &CommonRecovery, params: &Params, inclusion_blue: u64) ->
     }
     let policy = params.palw_tb1_stage_capacity_policy().ok_or("missing G1 capacity policy")?;
     let (initial, limit) = if edge { (EDGE_INITIAL, 3246) } else { (INITIAL, MAX_CANDIDATES) };
-    if r.genesis != c.genesis || !policy.reserves_generation_with_restart(limit, true, edge) || !policy.fits_generation_vss(params, &initial) {
+    if r.genesis != c.genesis
+        || !policy.reserves_generation_with_restart(limit, true, edge)
+        || !policy.fits_generation_vss(params, &initial)
+    {
         return Err("wrong G1 chain or insufficient initial capacity");
     }
     check_calendar(c, r.id(), inclusion_blue, initial, limit)
 }
 
-fn check_calendar(c: &CommonRecovery, rule_id: Hash64, inclusion_blue: u64, initial: [[u64; 6]; 3], limit: u32) -> Result<(), &'static str> {
+fn check_calendar(
+    c: &CommonRecovery,
+    rule_id: Hash64,
+    inclusion_blue: u64,
+    initial: [[u64; 6]; 3],
+    limit: u32,
+) -> Result<(), &'static str> {
     let a = c.valid_from_daa;
     let t = &c.terms;
     let plan = &c.plan;
@@ -105,7 +114,10 @@ mod tests {
         let prior = base.clone().override_params(overlay.clone()).unwrap();
         assert!(!edge.valid(&prior));
         edge.activation_daa = 40_000;
-        assert_eq!(edge.id().to_string(), "cc921c23887bb1c6cac43e71e49ebb875a6ade1858ba6c699ee2f9109cc46e7d4494c098962a3e4c20353e5532f17557cb88d439a6bbe67305ba321d40b2eb94");
+        assert_eq!(
+            edge.id().to_string(),
+            "cc921c23887bb1c6cac43e71e49ebb875a6ade1858ba6c699ee2f9109cc46e7d4494c098962a3e4c20353e5532f17557cb88d439a6bbe67305ba321d40b2eb94"
+        );
         assert!(edge.valid(&prior));
         assert!(!adopted(&edge));
         assert!(!Rules { restart: None, ..edge }.valid(&prior));

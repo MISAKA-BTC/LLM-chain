@@ -153,7 +153,9 @@ pub(super) fn reserve(
             // a block can have exactly one raw parent. The freeze is strictly
             // pre-release, so a parent at release guarantees one DAA of depth.
             if !single {
-                return Err(selected_calendar::no_capacity("ROLE ShortFreeze depth is not implied by the authenticated semantic parent edges"));
+                return Err(selected_calendar::no_capacity(
+                    "ROLE ShortFreeze depth is not implied by the authenticated semantic parent edges",
+                ));
             }
             let min_blue = close_blue.checked_add(4).ok_or_else(|| invalid("ROLE short depth overflows"))?;
             search.take(Carrier::ShortFreeze, window(Service::ShortFreeze)?, min_blue, u64::MAX, 1, true)?;

@@ -53,11 +53,7 @@ fn check(
             return Err("paid close repeats a quoted input".into());
         }
         let mass = |key: &str| fee[key].as_u64().ok_or("missing unsigned native Mass");
-        add(
-            &mut total,
-            [mass("computeMass")?, mass("transientMass")?, mass("storageMass")?],
-            limit,
-        )?;
+        add(&mut total, [mass("computeMass")?, mass("transientMass")?, mass("storageMass")?], limit)?;
     }
     let calculator = MassCalculator::new_with_consensus_params(params);
     let mut charge = |tx: &Transaction| -> Result<(), Occupied> {
@@ -88,13 +84,7 @@ pub fn registration(params: &Params, block: &Block, report: &Value, extra: &[Val
     {
         return Err("paid quote and current template clock differ".into());
     }
-    check(
-        params,
-        block,
-        report["feeQuotes"].as_array().ok_or("missing paid carrier quotes")?,
-        extra,
-        &[],
-    )
+    check(params, block, report["feeQuotes"].as_array().ok_or("missing paid carrier quotes")?, extra, &[])
 }
 
 pub fn carrier(
@@ -146,11 +136,7 @@ mod tests {
         payment.set_mass(100);
         let m = MassCalculator::new_with_consensus_params(&p).calc_non_contextual_masses(&payment);
         let block = template(payment);
-        for (name, used) in [
-            ("computeMass", m.compute_mass),
-            ("transientMass", m.transient_mass),
-            ("storageMass", 100),
-        ] {
+        for (name, used) in [("computeMass", m.compute_mass), ("transientMass", m.transient_mass), ("storageMass", 100)] {
             let mut row = quote(1);
             row[name] = json!(p.max_block_mass - used - 1);
             assert!(check(&p, &block, &[row.clone()], &[quote(2)], &[]).is_ok());

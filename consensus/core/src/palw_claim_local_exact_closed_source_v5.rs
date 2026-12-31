@@ -159,15 +159,13 @@ pub(super) fn publish_closed_source_v5(b: &mut TransitionBuilder<'_>, r: &Closed
 /// outlive that ruleset. Only an exact S1/A5 replay or an existing conviction
 /// flipping its permission may carry the older bytes. DB/IBD admission checks
 /// both catalogues against the exact ruleset at their original closed_at.
-pub(super) fn authenticate_closed_writer_v5(
-    b: &TransitionBuilder<'_>, r: &Closed, deny: bool,
-) -> Result<bool, PalwStateV2Error> {
+pub(super) fn authenticate_closed_writer_v5(b: &TransitionBuilder<'_>, r: &Closed, deny: bool) -> Result<bool, PalwStateV2Error> {
     let Some(current) = b.extras.native_fact_ruleset else { return Ok(false) };
     if current == r.ruleset {
         return Ok(true);
     }
-    if !b.extras.common_role_release_v2 || b.state.last_point().is_none_or(|p|
-        r.closed_at.daa_score > p.daa_score || r.closed_at.blue_score > p.blue_score)
+    if !b.extras.common_role_release_v2
+        || b.state.last_point().is_none_or(|p| r.closed_at.daa_score > p.daa_score || r.closed_at.blue_score > p.blue_score)
     {
         return Ok(false);
     }

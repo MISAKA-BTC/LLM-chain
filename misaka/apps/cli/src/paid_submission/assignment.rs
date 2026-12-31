@@ -64,7 +64,9 @@ fn pin(path: &Path, expected: &Binding) -> CliResult {
         Some(binding) => binding,
         None => {
             if let Err(e) = write_new_json(path, expected) {
-                if !path.try_exists().map_err(error)? { return Err(e); }
+                if !path.try_exists().map_err(error)? {
+                    return Err(e);
+                }
                 let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
                 File::open(parent).and_then(|dir| dir.sync_all()).map_err(error)?;
             }
@@ -137,7 +139,8 @@ mod tests {
         let id = Hash64::from_u64_word;
         let selector = Assignment::Successor { successor_of: id(2) };
         assert_eq!(selector.recorded_successor(id(1), &output).unwrap(), None);
-        pin(&binding_path(&output).unwrap(), &Binding { genesis: id(1), predecessor: id(2), assignment: id(3), authority: id(4) }).unwrap();
+        pin(&binding_path(&output).unwrap(), &Binding { genesis: id(1), predecessor: id(2), assignment: id(3), authority: id(4) })
+            .unwrap();
         assert_eq!(selector.recorded_successor(id(1), &output).unwrap(), Some(id(3)));
         assert!(selector.recorded_successor(id(5), &output).is_err());
         assert!((Assignment::Successor { successor_of: id(5) }).recorded_successor(id(1), &output).is_err());

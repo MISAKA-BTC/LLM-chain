@@ -48,11 +48,13 @@ pub(super) async fn measure(archive: &WireNode, peer: &WireNode, root: &Path, cf
     let targets: [std::path::PathBuf; 2] = serde_json::from_slice(&std::fs::read(inputs).unwrap()).unwrap();
     let model = bundle.base_class_id;
     let artifact = state.class(&model).unwrap().artifact_root;
-    let new_backend = || misaka_palw_base0::backend::Base0Backend::new(
-        misaka_palw_base0::classes::resolve_class_v1(&bundle.court, model, artifact, &[]).unwrap(),
-    )
-    .with_step_ladder_cap(bundle.court.max_step_leaf_count())
-    .with_prompt_ids_form(cfg.params.palw_prompt_ids_form_v1());
+    let new_backend = || {
+        misaka_palw_base0::backend::Base0Backend::new(
+            misaka_palw_base0::classes::resolve_class_v1(&bundle.court, model, artifact, &[]).unwrap(),
+        )
+        .with_step_ladder_cap(bundle.court.max_step_leaf_count())
+        .with_prompt_ids_form(cfg.params.palw_prompt_ids_form_v1())
+    };
     let backend = new_backend();
     let network = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
         cfg.params.net.to_string().as_bytes(),

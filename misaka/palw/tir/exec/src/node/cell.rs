@@ -539,7 +539,8 @@ fn restore_state(
                     let pre = req.inputs.leaf_preimage(leaf.index).ok_or(TirCellVerdictV1::Unavailable { leaf: leaf.index })?;
                     let first = first_lane as usize;
                     let lanes = row_lanes as usize;
-                    if lanes == 0 || first.checked_add(lanes).is_none_or(|end| end > row_elems)
+                    if lanes == 0
+                        || first.checked_add(lanes).is_none_or(|end| end > row_elems)
                         || tile_height.checked_mul(lanes).and_then(|n| n.checked_mul(4)) != Some(pre.values_le.len())
                     {
                         return Err(TirCellVerdictV1::Refused(format!("history tile dimensions at leaf {}", leaf.index)));

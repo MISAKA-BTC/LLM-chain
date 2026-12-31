@@ -39,10 +39,18 @@ mod plain_output_local_tests {
             std::sync::Arc::new(crate::MiningCounters::default()),
         );
         *pool.batch_plain_output_work.lock() = BatchPlainOutputLocalWorkV2::new(0, 0);
-        let tx = Transaction::new(0, vec![], vec![], 0, kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE, 0,
-            b"BCT2\xff".to_vec());
+        let tx = Transaction::new(
+            0,
+            vec![],
+            vec![],
+            0,
+            kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+            0,
+            b"BCT2\xff".to_vec(),
+        );
         for _ in 0..2 {
-            let result = pool.pre_validate_and_populate_transaction(&ChargeOnly, MutableTransaction::from_tx(tx.clone()), RbfPolicy::Forbidden);
+            let result =
+                pool.pre_validate_and_populate_transaction(&ChargeOnly, MutableTransaction::from_tx(tx.clone()), RbfPolicy::Forbidden);
             assert!(matches!(result, Err(RuleError::LocalBatchPlainOutputWorkThrottled)));
         }
         assert!(RuleError::LocalBatchPlainOutputWorkThrottled.is_local_native_retry_v1());

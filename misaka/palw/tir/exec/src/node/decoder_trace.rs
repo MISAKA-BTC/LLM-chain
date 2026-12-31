@@ -52,7 +52,13 @@ pub fn verify_readout_tile(
         return Err(invalid("incorrect decoder Readout fragment length"));
     }
     let frame = verify_tile(key, pos, index, expected_root, opening)?;
-    if readout_fragment(frame, pos, &ReadoutCoordinates { block: source.block, layer: source.layer, node: source.node, slot: source.slot, width: source.width }, first_lane)? != expected {
+    if readout_fragment(
+        frame,
+        pos,
+        &ReadoutCoordinates { block: source.block, layer: source.layer, node: source.node, slot: source.slot, width: source.width },
+        first_lane,
+    )? != expected
+    {
         return Err(invalid("decoder Readout fragment differs from authenticated producer tile"));
     }
     Ok(())
@@ -203,7 +209,9 @@ impl StepSink for DecoderPositionTrace {
                 v.dtype.encode_le(n, b);
             }
             if let Some((maximum, bytes)) = &mut self.archive {
-                if self.tree.leaf_count() >= u64::from(*maximum) { return Err(invalid("position exceeds signed tile limit")); }
+                if self.tree.leaf_count() >= u64::from(*maximum) {
+                    return Err(invalid("position exceeds signed tile limit"));
+                }
                 let size = u16::try_from(b.len()).map_err(|_| invalid("oversized archive record"))?;
                 bytes.extend(size.to_be_bytes());
                 bytes.extend_from_slice(b);
@@ -233,8 +241,16 @@ mod tests {
     #[test]
     fn archived_tiles_match_commitment_and_obey_position_limit() {
         let data = vec![3i32; 130];
-        let value = NodeValue { block: 1, layer: Some(0), node: 3, slot: 4, commit: true,
-            dtype: DType::I32, shape: &[130], data: Slice::I32(&data) };
+        let value = NodeValue {
+            block: 1,
+            layer: Some(0),
+            node: 3,
+            slot: 4,
+            commit: true,
+            dtype: DType::I32,
+            shape: &[130],
+            data: Slice::I32(&data),
+        };
         let mut trace = DecoderPositionTrace::new(7);
         trace.retain_position(3);
         trace.try_node(&value).unwrap();

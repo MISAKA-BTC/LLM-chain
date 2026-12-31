@@ -16,7 +16,8 @@ impl Pending {
             || !self.name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
             || self.payload.is_empty()
             || self.payload.len() > MAX_OUTBOX_PACKET
-            || !(self.payload.starts_with(crypto::PUBLIC_TAG) || self.payload.starts_with(crypto::READY_TAG)
+            || !(self.payload.starts_with(crypto::PUBLIC_TAG)
+                || self.payload.starts_with(crypto::READY_TAG)
                 || self.payload.starts_with(kaspa_consensus_core::palw_tb1::fast_cycle_release::SHORT_TAG)
                 || self.payload.starts_with(kaspa_consensus_core::palw_tb1::fast_cycle_release::RELEASE_TAG)
                 || self.payload.starts_with(kaspa_consensus_core::palw_tb1::fast_cycle_release::CERTIFICATE_TAG))
@@ -112,8 +113,7 @@ impl ActiveWorker {
     pub(super) fn reconcile_selection(&mut self, native: &dyn ConsensusApi, tip: Hash64, epoch: u64) -> io::Result<()> {
         view::current(native, tip, epoch)?;
         if let Some((previous, previous_epoch)) = self.last_selection {
-            let extends = previous_epoch == epoch
-                && native.is_chain_ancestor_of(previous, tip).map_err(io::Error::other)?;
+            let extends = previous_epoch == epoch && native.is_chain_ancestor_of(previous, tip).map_err(io::Error::other)?;
             if !extends {
                 self.restore_outbox()?;
             }
@@ -225,7 +225,12 @@ mod tests {
     fn packet(sequence: u64) -> Pending {
         let h = Hash64::from_u64_word;
         let mut row = Pending {
-            lease: h(1), sequence, round: h(2), action: h(3), name: "consistent-0".into(), payload: crypto::PUBLIC_TAG.to_vec(),
+            lease: h(1),
+            sequence,
+            round: h(2),
+            action: h(3),
+            name: "consistent-0".into(),
+            payload: crypto::PUBLIC_TAG.to_vec(),
         };
         row.action = digest(&borsh::to_vec(&(row.lease, row.sequence, row.round, &row.name)).unwrap());
         row
@@ -266,5 +271,4 @@ mod tests {
         std::fs::remove_file(root.path().join("fast-cycle-outbox-0")).unwrap();
         assert!(load_outbox(root.path(), 2, 1024, 4..6).is_err());
     }
-
 }

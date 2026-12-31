@@ -44,7 +44,9 @@ impl PaidAction {
                 let Some(authority) = parent.tb1_cohort_authority(source.plan_id())? else { return Ok(false) };
                 let Some(next) = parent.tb1_common_role_assignment(source.round())? else { return Ok(false) };
                 if let Some(decision) = parent.tb1_generation_decision(next.freeze)? {
-                    if decision.opening()?.commitment() != opening { return Ok(false); }
+                    if decision.opening()?.commitment() != opening {
+                        return Ok(false);
+                    }
                 }
                 parent.tb1_cohort_successor(authority)?.is_none() && parent.tb1_cohort_authority(next.freeze)?.is_none()
             }
@@ -81,16 +83,20 @@ impl FreezeWindow {
     // Called before locking the virtual store. No branch-local result is
     // reused after the candidate generation changes.
     pub(super) fn selected(
-        params: &kaspa_consensus_core::config::params::Params, state: &PalwChainStateV2, tip: Hash64, blue: u64, daa: u64,
+        params: &kaspa_consensus_core::config::params::Params,
+        state: &PalwChainStateV2,
+        tip: Hash64,
+        blue: u64,
+        daa: u64,
         history: &dyn kaspa_consensus_core::api::ConsensusApi,
     ) -> Option<Self> {
         use kaspa_consensus_core::palw_tb1::common_role::RoleSource;
         let source = RoleSource::selected(state).ok()??;
         let schedule = source.schedule();
         use kaspa_consensus_core::palw_tb1::common_role::handover::generation::edge_contract::anchor::role_lock;
-        if role_lock::applies(params,state,&source).ok()? {
-            let cut = role_lock::template_cut(params,state,history,tip,blue,daa).ok()?;
-            return Some(Self {cut,policy:schedule.freeze_policy});
+        if role_lock::applies(params, state, &source).ok()? {
+            let cut = role_lock::template_cut(params, state, history, tip, blue, daa).ok()?;
+            return Some(Self { cut, policy: schedule.freeze_policy });
         }
         if !schedule.accepts_role_freeze_at(blue, daa)
             || state.tb1_common_role_freeze(source.round()).ok()?.is_some()
@@ -101,24 +107,31 @@ impl FreezeWindow {
         let scores = schedule.vss_and_freeze_blue;
         let mut cut = tip;
         let mut score = history.get_header_blue_score(tip).ok()?;
-        if score >= blue { return None; }
+        if score >= blue {
+            return None;
+        }
         while score > scores[4] {
             cut = history.get_selected_parent_hash(cut).ok()?;
             let prior = history.get_header_blue_score(cut).ok()?;
-            if prior >= score { return None; }
+            if prior >= score {
+                return None;
+            }
             score = prior;
         }
-        if score != scores[4] { return None; }
+        if score != scores[4] {
+            return None;
+        }
         let ready = source.read_ready(history, tip, cut, scores[4].checked_sub(scores[0])?).ok()?;
-        if ready.round != source.round() || ready.qualified_dealers().count() < 3 { return None; }
+        if ready.round != source.round() || ready.qualified_dealers().count() < 3 {
+            return None;
+        }
         Some(Self { cut, policy: schedule.freeze_policy })
     }
 
     fn matches(self, body: &[u8]) -> bool {
         use kaspa_consensus_core::palw_tb1::common_role::CommonRoleTerms;
-        body.strip_prefix(self.cut.as_byte_slice()).is_some_and(|terms| {
-            borsh::from_slice::<CommonRoleTerms>(terms).is_ok_and(|t| t.policy_root() == self.policy)
-        })
+        body.strip_prefix(self.cut.as_byte_slice())
+            .is_some_and(|terms| borsh::from_slice::<CommonRoleTerms>(terms).is_ok_and(|t| t.policy_root() == self.policy))
     }
 }
 
@@ -141,8 +154,8 @@ impl RoleSelection {
         self.exclusive
     }
 
-    pub(super) fn with_selected_joint(mut self, digest:Option<Hash64>) -> Self {
-        self.selected_joint=digest;
+    pub(super) fn with_selected_joint(mut self, digest: Option<Hash64>) -> Self {
+        self.selected_joint = digest;
         self
     }
 
@@ -159,21 +172,37 @@ impl RoleSelection {
     // The registration checks include check_local_relay. For Joint the warm
     // check also established two qualified cuts and an unused receipt.
     pub(super) fn prefer_control<E>(
-        &self, rows: &mut [Transaction], results: &mut [Result<u64, E>], parent: &PalwChainStateV2,
-        qualified: Option<Hash64>, routine: impl Fn(&Transaction) -> bool,
+        &self,
+        rows: &mut [Transaction],
+        results: &mut [Result<u64, E>],
+        parent: &PalwChainStateV2,
+        qualified: Option<Hash64>,
+        routine: impl Fn(&Transaction) -> bool,
     ) {
         let Some(rule) = self.enrollment.as_ref() else { return };
-        if !self.active || self.has_lifecycle || self.exclusive { return; }
-        super::t12_priority::prefer(rows, results, |tx| {
-            tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE
-                && (rule.recognizes(tx) || qualified.is_some_and(|id| tx.payload.strip_prefix(COMMON_JOINT_TAG) == Some(id.as_byte_slice())))
-                && !self.deferred_at(tx, Some(parent), qualified)
-        }, routine);
+        if !self.active || self.has_lifecycle || self.exclusive {
+            return;
+        }
+        super::t12_priority::prefer(
+            rows,
+            results,
+            |tx| {
+                tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE
+                    && (rule.recognizes(tx)
+                        || qualified.is_some_and(|id| tx.payload.strip_prefix(COMMON_JOINT_TAG) == Some(id.as_byte_slice())))
+                    && !self.deferred_at(tx, Some(parent), qualified)
+            },
+            routine,
+        );
     }
 
     fn requires_singleton(&self, tx: &Transaction) -> bool {
-        if self.enrollment.as_ref().is_some_and(|rule| rule.recognizes(tx)) { return true; }
-        if self.booking_parent.is_some() && tx.payload.starts_with(booking::TAG) { return true; }
+        if self.enrollment.as_ref().is_some_and(|rule| rule.recognizes(tx)) {
+            return true;
+        }
+        if self.booking_parent.is_some() && tx.payload.starts_with(booking::TAG) {
+            return true;
+        }
         common_keys::is_binding(&tx.payload)
             || [
                 common_rebootstrap::TAG,
@@ -204,14 +233,17 @@ impl RoleSelection {
     /// Apply on the first selection and every refill. A missing or
     /// unreadable parent defers the control without evicting it on reorg.
     pub(super) fn deferred_at(&self, tx: &Transaction, parent: Option<&PalwChainStateV2>, unpaid_joint: Option<Hash64>) -> bool {
-        if let Some(rule) = self.enrollment.as_ref() && rule.recognizes(tx) {
+        if let Some(rule) = self.enrollment.as_ref()
+            && rule.recognizes(tx)
+        {
             return !self.active || !rule.selectable(tx, parent);
         }
         if let Some(tip) = self.booking_parent
             && tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE
             && let Some(body) = tx.payload.strip_prefix(booking::TAG)
         {
-            return !self.active || !body.starts_with(tip.as_byte_slice())
+            return !self.active
+                || !body.starts_with(tip.as_byte_slice())
                 || parent.and_then(|p| p.last_point()).map(|p| p.block) != Some(tip);
         }
         if self.active && tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && super::role_release::defer(tx, parent, self.release) {
@@ -228,20 +260,26 @@ impl RoleSelection {
         }
         let payload = tx.payload.as_slice();
         if let Some(body) = payload.strip_prefix(handover::authorization::TAG) {
-            if payload.len() != handover::authorization::CERTIFICATE_BYTES { return true; }
-            let Ok(opening) = borsh::from_slice::<handover::ScheduleOpening>(&body[..handover::authorization::OPENING_BYTES])
-                else { return true };
+            if payload.len() != handover::authorization::CERTIFICATE_BYTES {
+                return true;
+            }
+            let Ok(opening) = borsh::from_slice::<handover::ScheduleOpening>(&body[..handover::authorization::OPENING_BYTES]) else {
+                return true;
+            };
             return !unused(PaidAction::Authorize(opening.commitment()));
         }
         if let Some(body) = payload.strip_prefix(handover::TAG) {
             let Some((round, opening)) = body.split_first_chunk::<64>() else { return true };
-            return opening.len() != handover::authorization::OPENING_BYTES || !unused(PaidAction::Activate(Hash64::from_bytes(*round)));
+            return opening.len() != handover::authorization::OPENING_BYTES
+                || !unused(PaidAction::Activate(Hash64::from_bytes(*round)));
         }
         if let Some(body) = payload.strip_prefix(FREEZE_TAG) {
             return !self.freeze.is_some_and(|window| window.matches(body));
         }
-        if let Some(id) = payload.strip_prefix(kaspa_consensus_core::palw_tb1::common_role::handover::generation::edge_contract::anchor::observed_joint::TAG) {
-            return !self.selected_joint.is_some_and(|digest|id==digest.as_byte_slice());
+        if let Some(id) = payload.strip_prefix(
+            kaspa_consensus_core::palw_tb1::common_role::handover::generation::edge_contract::anchor::observed_joint::TAG,
+        ) {
+            return !self.selected_joint.is_some_and(|digest| id == digest.as_byte_slice());
         }
         if let Some(id) = payload.strip_prefix(COMMON_JOINT_TAG) {
             let Ok(id) = id.try_into() else { return true };
@@ -316,8 +354,13 @@ mod tests {
         use kaspa_consensus_core::palw_tb1::common_role::CommonRoleTerms;
         let cut = Hash64::from_bytes([3; 64]);
         let terms = CommonRoleTerms {
-            next_suite: cut, next_schedule: cut, service_from_daa: 500, service_until_exclusive: 600,
-            evidence_until_exclusive: 700, exposure_sompi: 1, max_candidates: 24,
+            next_suite: cut,
+            next_schedule: cut,
+            service_from_daa: 500,
+            service_until_exclusive: 600,
+            evidence_until_exclusive: 700,
+            exposure_sompi: 1,
+            max_candidates: 24,
         };
         let window = FreezeWindow { cut, policy: terms.policy_root() };
         let payload = [FREEZE_TAG.as_slice(), cut.as_byte_slice(), &borsh::to_vec(&terms).unwrap()].concat();
@@ -327,7 +370,9 @@ mod tests {
             assert!(RoleSelection::new(true).deferred_at(&tx, None, None));
             assert!(!selection.deferred_at(&tx, None, None));
             assert_eq!(selection.conflicts(&tx, false), nonce != 0);
-            if nonce == 0 { selection.kept(&tx); }
+            if nonce == 0 {
+                selection.kept(&tx);
+            }
         }
         let next = RoleSelection::new(true).with_freeze(Some(window));
         for offset in [8, 72] {
@@ -426,7 +471,7 @@ mod tests {
 
     #[test]
     fn quorum_variants_and_alternate_payers_share_one_branch_receipt() {
-        use handover::authorization::{TAG, CERTIFICATE_BYTES, OPENING_BYTES};
+        use handover::authorization::{CERTIFICATE_BYTES, OPENING_BYTES, TAG};
         let selection = RoleSelection::new(true);
         let mut packet = vec![0; CERTIFICATE_BYTES];
         packet[..TAG.len()].copy_from_slice(TAG);

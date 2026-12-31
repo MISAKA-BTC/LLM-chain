@@ -184,44 +184,55 @@ impl Params {
         match (self.palw_public_gc2, self.public_gc2_predecessor()) {
             (None, None) => {}
             (Some(profile), Some(predecessor)) => {
-                if predecessor.palw_public_gc2.is_some() || predecessor.palw_public_gc2_predecessor.is_some()
-                    || predecessor.is_paid_devnet() || self.is_paid_devnet() {
-                    return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid(
-                        "public GC2 has a nested or isolated predecessor",
-                    ));
+                if predecessor.palw_public_gc2.is_some()
+                    || predecessor.palw_public_gc2_predecessor.is_some()
+                    || predecessor.is_paid_devnet()
+                    || self.is_paid_devnet()
+                {
+                    return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("public GC2 has a nested or isolated predecessor"));
                 }
                 #[cfg(feature = "private-integration-config")]
                 if self.isolated_gc2.is_some() || predecessor.isolated_gc2.is_some() {
-                    return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid(
-                        "public and isolated GC2 profiles cannot coexist",
-                    ));
+                    return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("public and isolated GC2 profiles cannot coexist"));
                 }
                 predecessor.validate_palw_v2()?;
-                let activation = profile.public_activation().ok_or(crate::palw_mode_v2::PalwModeV2Error::Invalid(
-                    "public GC2 capability lacks its explicit activation",
-                ))?;
-                if activation.adopt(predecessor) != Ok(profile.without_public_minimal_activation()) || activation.validate_current(self).is_err() {
+                let activation = profile
+                    .public_activation()
+                    .ok_or(crate::palw_mode_v2::PalwModeV2Error::Invalid("public GC2 capability lacks its explicit activation"))?;
+                if activation.adopt(predecessor) != Ok(profile.without_public_minimal_activation())
+                    || activation.validate_current(self).is_err()
+                {
                     return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid(
                         "public GC2 no longer matches its exact predecessor or prospective rules",
                     ));
                 }
             }
-            _ => return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid(
-                "public GC2 requires both the installed profile and exact predecessor",
-            )),
+            _ => {
+                return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid(
+                    "public GC2 requires both the installed profile and exact predecessor",
+                ));
+            }
         }
         if let Some(minimal) = self.palw_public_gc2.and_then(|p| p.public_minimal_activation()) {
-            let prior = self.public_minimal_predecessor().ok_or(crate::palw_mode_v2::PalwModeV2Error::Invalid("missing public Minimal predecessor"))?;
-            minimal.validate_against_params(&prior).map_err(|_| crate::palw_mode_v2::PalwModeV2Error::Invalid(
-                "public Minimal differs from its public P2 V2, original cycle, I17 or exact parent configuration",
-            ))?;
+            let prior = self
+                .public_minimal_predecessor()
+                .ok_or(crate::palw_mode_v2::PalwModeV2Error::Invalid("missing public Minimal predecessor"))?;
+            minimal.validate_against_params(&prior).map_err(|_| {
+                crate::palw_mode_v2::PalwModeV2Error::Invalid(
+                    "public Minimal differs from its public P2 V2, original cycle, I17 or exact parent configuration",
+                )
+            })?;
         }
-        self.validate_isolated_minimal_activation().map_err(|_| crate::palw_mode_v2::PalwModeV2Error::Invalid(
-            "isolated MinimalGC2 differs from its exact predecessor or explicitly adopted native policies",
-        ))?;
-        self.validate_gc2_capacity().map_err(|_| crate::palw_mode_v2::PalwModeV2Error::Invalid(
-            "isolated capacity differs from its exact predecessor or protected resource rules",
-        ))?;
+        self.validate_isolated_minimal_activation().map_err(|_| {
+            crate::palw_mode_v2::PalwModeV2Error::Invalid(
+                "isolated MinimalGC2 differs from its exact predecessor or explicitly adopted native policies",
+            )
+        })?;
+        self.validate_gc2_capacity().map_err(|_| {
+            crate::palw_mode_v2::PalwModeV2Error::Invalid(
+                "isolated capacity differs from its exact predecessor or protected resource rules",
+            )
+        })?;
         #[cfg(feature = "private-integration-config")]
         if let Some(profile) = self.isolated_gc2 {
             let base = profile.without_minimal_activation().without_capacity();
@@ -314,9 +325,7 @@ impl Params {
             use crate::palw_mode_v2::PalwModeV2Error::Invalid;
             use crate::palw_unified_carrier_and_eligibility_v1::schedule::NativeRateClockPolicy;
             profile.validate_native_activation().map_err(Invalid)?;
-            let network = crate::palw_attempt_v2::palw_network_domain_v2_for(
-                self.net.to_string().as_bytes(), Some(self.genesis.hash),
-            );
+            let network = crate::palw_attempt_v2::palw_network_domain_v2_for(self.net.to_string().as_bytes(), Some(self.genesis.hash));
             if profile.network != network {
                 return Err(Invalid("FastFinal600 profile differs from network and genesis"));
             }
@@ -324,36 +333,51 @@ impl Params {
             let NativeRateClockPolicy::SelectedPrefixMonotonicV2 { origin_ms } = schedule.rate_clock else {
                 return Err(Invalid("FastFinal600 requires the selected-prefix monotonic V2 clock"));
             };
-            if origin_ms != profile.origin_ms || profile.carrier_policy != Self::fast_final600_schedule_id(&schedule)
+            if origin_ms != profile.origin_ms
+                || profile.carrier_policy != Self::fast_final600_schedule_id(&schedule)
                 || schedule.activation_daa > profile.activation_daa
             {
                 return Err(Invalid("FastFinal600 and carrier clocks, network or activation disagree"));
             }
-            let gc2 = self.isolated_gc2_profile_at(profile.activation_daa)
+            let gc2 = self
+                .isolated_gc2_profile_at(profile.activation_daa)
                 .ok_or(Invalid("MinimalGC2 requires an independently adopted V2 GC2 header contract"))?;
             crate::palw_state_v2::moe3_award::gc2_confirmation::validate_minimal_source_activation_v1(
-                gc2.manifest(), profile.activation_daa,
-            ).map_err(|_| Invalid("MinimalGC2 requires active bounded source confirmation with sufficient original Work/depth capacity"))?;
+                gc2.manifest(),
+                profile.activation_daa,
+            )
+            .map_err(|_| {
+                Invalid("MinimalGC2 requires active bounded source confirmation with sufficient original Work/depth capacity")
+            })?;
             profile.court.check_native_supply(self, profile.activation_daa).map_err(Invalid)?;
         }
-        if let Some(profile)=self.palw_batch_auction {
+        if let Some(profile) = self.palw_batch_auction {
             use crate::palw_unified_carrier_and_eligibility_v1::schedule::NativeRateClockPolicy;
-            if profile.listing.is_some() && !self.is_paid_devnet() { return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("listing trial requires isolated paid Devnet")); }
-            if profile.mdc.is_some() && (self.net.network_type() != NetworkType::Devnet
-                || self.isolated_gc2_profile_at(profile.activation_daa).is_none()
-                || self.palw_tx_profile_at(profile.activation_daa).is_none())
-            {
-                return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("MDC trial requires isolated devnet with selected work protection"));
+            if profile.listing.is_some() && !self.is_paid_devnet() {
+                return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("listing trial requires isolated paid Devnet"));
             }
-            let network = crate::palw_attempt_v2::palw_network_domain_v2_for(
-                self.net.to_string().as_bytes(), Some(self.genesis.hash),
-            );
-            if !profile.valid() || !self.palw_tx_profile_at(profile.activation_daa).is_some_and(|t| profile.fits_selected(network, t.market))
+            if profile.mdc.is_some()
+                && (self.net.network_type() != NetworkType::Devnet
+                    || self.isolated_gc2_profile_at(profile.activation_daa).is_none()
+                    || self.palw_tx_profile_at(profile.activation_daa).is_none())
+            {
+                return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid(
+                    "MDC trial requires isolated devnet with selected work protection",
+                ));
+            }
+            let network = crate::palw_attempt_v2::palw_network_domain_v2_for(self.net.to_string().as_bytes(), Some(self.genesis.hash));
+            if !profile.valid()
+                || !self.palw_tx_profile_at(profile.activation_daa).is_some_and(|t| profile.fits_selected(network, t.market))
                 || !self.moe3_market_burn_active(profile.activation_daa)
                 || !self.palw_current_protocol_active_at(profile.activation_daa)
-                || !self.palw_exec_schedule.is_some_and(|s| s.activation_daa<=profile.activation_daa
-                    && matches!(s.rate_clock,NativeRateClockPolicy::SelectedPrefixMonotonicV2{..})) {
-                return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("batch market requires funded deposits, bounded limits and a monotonic EXEC clock"));
+                || !self.palw_exec_schedule.is_some_and(|s| {
+                    s.activation_daa <= profile.activation_daa
+                        && matches!(s.rate_clock, NativeRateClockPolicy::SelectedPrefixMonotonicV2 { .. })
+                })
+            {
+                return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid(
+                    "batch market requires funded deposits, bounded limits and a monotonic EXEC clock",
+                ));
             }
         }
         if self.t12_pq_rules.is_some() && (!self.is_palw_testnet12_genesis() || self.evm_pq_launch.is_none()) {
@@ -373,9 +397,12 @@ impl Params {
                 return Err(Invalid("T12 PQ selected-parent inventory source is unavailable"));
             }
             let certificate_bytes = pq_fence::quorum_cost(profile.recovery_roster.len(), self.mass_per_tx_byte)
-                .ok_or(Invalid("PQ certificate byte mass overflow"))?.freeze_carrier_bytes;
+                .ok_or(Invalid("PQ certificate byte mass overflow"))?
+                .freeze_carrier_bytes;
             if certificate_bytes.checked_mul(self.mass_per_tx_byte).is_none_or(|mass| mass >= self.max_block_mass) {
-                return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("PQ emergency certificate exceeds the per-block byte mass budget"));
+                return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid(
+                    "PQ emergency certificate exceeds the per-block byte mass budget",
+                ));
             }
         }
         // The overlay's bond collateral has one gate left: the acceptance-time skip, in force from

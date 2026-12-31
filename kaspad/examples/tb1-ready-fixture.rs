@@ -7,7 +7,8 @@ use kaspa_consensus_core::{
     palw_tb1::{bootstrap::Tb1BootstrapPlan, panel_policy::Tb1PanelPolicy, panel_reply_carrier::actor_id},
 };
 use kaspad_lib::private_integration::{
-    enroll_private_tb1_holder, private_fow1_public_final_params, private_tb1_native_params, private_tb1_params, private_tb1_short_params,
+    enroll_private_tb1_holder, private_fow1_public_final_params, private_tb1_native_params, private_tb1_params,
+    private_tb1_short_params,
 };
 use std::{
     fs,
@@ -27,10 +28,10 @@ mod recovery_signing;
 mod moe2_archive;
 #[path = "tb1-ready-fixture/moe3_award.rs"]
 mod moe3_award;
-#[path = "tb1-ready-fixture/paid_qf1.rs"]
-mod paid_qf1;
 #[path = "tb1-ready-fixture/paid_bootstrap.rs"]
 mod paid_bootstrap;
+#[path = "tb1-ready-fixture/paid_qf1.rs"]
+mod paid_qf1;
 
 fn fixture_params(
     salt: &PalwDrillSaltV1,
@@ -57,13 +58,43 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
     };
     let mut rest = rest;
     let mut profile_sha256 = None;
-    let params = if matches!(command, "--read-t12-handover" | "--t12-common-role-control" | "--t12-fund-short-freeze" | "--t12-fund-common-ready" | "--t12-fund-common-vss" | "--t12-fund-common-recovery" | "--t12-fund-recovery" | "--t12-fund-release-batch" | "--t12-bind-common-role-keys" | "--t12-role-lease-inventory" | "--t12-record-joint-ready" | "--read-t12-market" | "--read-t12-service" | "--read-t12-queue" | "--read-t12-sell-payout" | "--read-t12-position" | "--read-t12-hex64-final" | "--execute-t12-hex64" | "--build-t12-hex64-close" | "--t12-vote-hex64" | "--t12-propose-hex64" | "--t12-enroll-mad2" | "--t12-review-mad2-enrollment" | "--t12-assign-model-capital" | "--t12-common-release-request" | "--t12-successor-custody") {
+    let params = if matches!(
+        command,
+        "--read-t12-handover"
+            | "--t12-common-role-control"
+            | "--t12-fund-short-freeze"
+            | "--t12-fund-common-ready"
+            | "--t12-fund-common-vss"
+            | "--t12-fund-common-recovery"
+            | "--t12-fund-recovery"
+            | "--t12-fund-release-batch"
+            | "--t12-bind-common-role-keys"
+            | "--t12-role-lease-inventory"
+            | "--t12-record-joint-ready"
+            | "--read-t12-market"
+            | "--read-t12-service"
+            | "--read-t12-queue"
+            | "--read-t12-sell-payout"
+            | "--read-t12-position"
+            | "--read-t12-hex64-final"
+            | "--execute-t12-hex64"
+            | "--build-t12-hex64-close"
+            | "--t12-vote-hex64"
+            | "--t12-propose-hex64"
+            | "--t12-enroll-mad2"
+            | "--t12-review-mad2-enrollment"
+            | "--t12-assign-model-capital"
+            | "--t12-common-release-request"
+            | "--t12-successor-custody"
+    ) {
         if profile == "devnet-1" {
             let [manifest, digest, economics, remaining @ ..] = rest else {
                 return Err("expected MANIFEST SHA256 RELEASE_PROFILE before command-specific arguments".into());
             };
             rest = remaining;
-            let mut private = kaspa_consensus_core::config::paid_devnet::GenesisManifest::load_pinned(profile, manifest.as_ref(), digest)?.assemble(economics.as_ref())?;
+            let mut private =
+                kaspa_consensus_core::config::paid_devnet::GenesisManifest::load_pinned(profile, manifest.as_ref(), digest)?
+                    .assemble(economics.as_ref())?;
             if command == "--read-t12-hex64-final" {
                 if let [flag, rules, pin, tail @ ..] = rest {
                     if flag == "--tb1-generation-rules" {
@@ -74,7 +105,9 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
             }
             private
         } else {
-            if profile != "testnet-12" { return Err("expected testnet-12 for registered HEX64 execution".into()); }
+            if profile != "testnet-12" {
+                return Err("expected testnet-12 for registered HEX64 execution".into());
+            }
             let (params, digest) = public_profile::resolve(command, config.as_ref())?;
             profile_sha256 = digest;
             params
@@ -106,15 +139,21 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
         .ok_or("missing state commitment opening")?
         .committed_root();
     if command == "--t12-assign-model-capital" {
-        let [header, request, fee] = rest else { return Err("expected HEADER_COMMITMENT ASSIGNMENT_JSON FUNDING_JSON".into()); };
-        if header.parse::<Hash64>()? != committed { return Err("assignment selected header commitment differs".into()); }
+        let [header, request, fee] = rest else {
+            return Err("expected HEADER_COMMITMENT ASSIGNMENT_JSON FUNDING_JSON".into());
+        };
+        if header.parse::<Hash64>()? != committed {
+            return Err("assignment selected header commitment differs".into());
+        }
         return paid_qf1::model_capital::assign(&params, &state, request.as_ref(), fee.as_ref());
     }
     if command == "--t12-vote-hex64" {
         let [header_root, manifest, request] = rest else {
             return Err("expected HEADER_COMMITMENT PUBLIC_COMMITTEE_JSON VOTE_REQUEST_JSON".into());
         };
-        if header_root.parse::<Hash64>()? != committed { return Err("vote header commitment differs".into()); }
+        if header_root.parse::<Hash64>()? != committed {
+            return Err("vote header commitment differs".into());
+        }
         println!("{}", misaka_cli::mad2_vote::prepare(&params, &state, manifest.as_ref(), request.as_ref())?);
         return Ok(());
     }
@@ -133,7 +172,9 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
             [header, manifest, class] => (header, manifest, Some(class.parse::<Hash64>()?)),
             _ => return Err("expected HEADER_COMMITMENT PUBLIC_COMMITTEE_JSON [CLASS_ID]".into()),
         };
-        if header_root.parse::<Hash64>()? != committed { return Err("review header commitment differs".into()); }
+        if header_root.parse::<Hash64>()? != committed {
+            return Err("review header commitment differs".into());
+        }
         return paid_qf1::enroll_mad2(&params, &state, manifest.as_ref(), None, class);
     }
     if command == "--t12-enroll-mad2" {
@@ -174,16 +215,23 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
     }
     if command == "--read-t12-handover" {
         use kaspa_consensus_core::palw_tb1::common_role::handover::authorization::Statement;
-        let [header, successor_round] = rest else { return Err("expected HEADER_COMMITMENT SUCCESSOR_ROLE_ROUND".into()); };
-        if header.parse::<Hash64>()? != committed { return Err("handover header commitment differs".into()); }
+        let [header, successor_round] = rest else {
+            return Err("expected HEADER_COMMITMENT SUCCESSOR_ROLE_ROUND".into());
+        };
+        if header.parse::<Hash64>()? != committed {
+            return Err("handover header commitment differs".into());
+        }
         let (statement, seats) = Statement::audit_handover(&params, &state, successor_round.parse()?)?;
-        println!("{}", serde_json::json!({
-            "block": point.block.to_string(), "header_commitment": committed.to_string(), "successor_role_round": successor_round,
-            "generation": statement.generation, "parent_authority": statement.parent_authority.to_string(),
-            "source_role_round": statement.role_round.to_string(), "role_result": statement.role_result.to_string(),
-            "assignment": statement.freeze.to_string(), "authority": statement.id().to_string(),
-            "successor_key_commitments": statement.key_commitments.map(|id| id.to_string()), "predecessor_signer_seats": seats
-        }));
+        println!(
+            "{}",
+            serde_json::json!({
+                "block": point.block.to_string(), "header_commitment": committed.to_string(), "successor_role_round": successor_round,
+                "generation": statement.generation, "parent_authority": statement.parent_authority.to_string(),
+                "source_role_round": statement.role_round.to_string(), "role_result": statement.role_result.to_string(),
+                "assignment": statement.freeze.to_string(), "authority": statement.id().to_string(),
+                "successor_key_commitments": statement.key_commitments.map(|id| id.to_string()), "predecessor_signer_seats": seats
+            })
+        );
         return Ok(());
     }
     if command == "--t12-common-role-control" {
@@ -199,8 +247,10 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
         let [header, port, approved, signed, funding] = rest else {
             return Err("expected HEADER_COMMITMENT LOCAL_WRPC_JSON_PORT APPROVED_ASSIGNMENT SIGNED_CERTIFICATE FEE_JSON".into());
         };
-        if header.parse::<Hash64>()? != committed {return Err("common recovery funding header differs".into());}
-        return paid_qf1::fund_common_recovery(&params,&state,port.parse()?,approved.parse()?,signed.as_ref(),funding.as_ref());
+        if header.parse::<Hash64>()? != committed {
+            return Err("common recovery funding header differs".into());
+        }
+        return paid_qf1::fund_common_recovery(&params, &state, port.parse()?, approved.parse()?, signed.as_ref(), funding.as_ref());
     }
     if command == "--t12-fund-recovery" {
         let [header_root, signed_carrier, funding] = rest else {
@@ -224,8 +274,18 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
         let [header, assignment, slot, owner, custody, funding] = rest else {
             return Err("expected HEADER_COMMITMENT ASSIGNMENT SLOT OWNER_SEED CUSTODY FEE_JSON".into());
         };
-        if header.parse::<Hash64>()? != committed { return Err("selected header commitment differs".into()); }
-        return paid_qf1::common_role_keys(&params, &state, assignment.parse()?, slot.parse()?, owner.as_ref(), custody.as_ref(), funding.as_ref());
+        if header.parse::<Hash64>()? != committed {
+            return Err("selected header commitment differs".into());
+        }
+        return paid_qf1::common_role_keys(
+            &params,
+            &state,
+            assignment.parse()?,
+            slot.parse()?,
+            owner.as_ref(),
+            custody.as_ref(),
+            funding.as_ref(),
+        );
     }
     if command == "--t12-role-lease-inventory" {
         let [header_root, from, until] = rest else {
@@ -245,8 +305,11 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
                 "controlReservationIds":lease.control_reservations}));
             Ok(())
         })?;
-        println!("{}", serde_json::json!({"point":point.block, "headerCommitment":committed, "dutyFromDaa":from,
-            "dutyUntilExclusiveDaa":until, "ledgerBackedLeases":leases}));
+        println!(
+            "{}",
+            serde_json::json!({"point":point.block, "headerCommitment":committed, "dutyFromDaa":from,
+            "dutyUntilExclusiveDaa":until, "ledgerBackedLeases":leases})
+        );
         return Ok(());
     }
     if command == "--t12-record-joint-ready" {
@@ -257,7 +320,8 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
             return Err("expected active testnet-12 recovery at the supplied commitment".into());
         }
         use kaspa_consensus_core::palw_tb1::{
-            common_role::RoleSource, vss_public::successor_ready::{COMMON_JOINT_TAG, JOINT_READY_TAG},
+            common_role::RoleSource,
+            vss_public::successor_ready::{COMMON_JOINT_TAG, JOINT_READY_TAG},
         };
         let source = RoleSource::selected(&state)?.ok_or("missing authorized successor keys")?;
         let plan = expected_plan.parse::<Hash64>()?;
@@ -266,7 +330,8 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
             RoleSource::Common(e) => (e.assignment, &e.plan, state.tb1_common_joint_ready(e.assignment)?, COMMON_JOINT_TAG),
         };
         let [exec, panel, _] = &schedule.rounds;
-        if plan != selected_id || prior.is_some()
+        if plan != selected_id
+            || prior.is_some()
             || point.blue_score < exec.vss_and_freeze_blue[4].max(panel.vss_and_freeze_blue[4])
             || exec.vss_and_freeze_blue[5].saturating_sub(point.blue_score) < 2
             || point.daa_score >= exec.release_from_daa
@@ -279,31 +344,52 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
         return Ok(());
     }
     if command == "--t12-common-release-request" {
-        use kaspa_consensus_core::palw_tb1::{common_role::RoleSource, qualification::QualifiedExecPanel, rebootstrap::RecoveryPurpose};
-        let [header, directory, purpose, close] = rest else { return Err("expected HEADER_COMMITMENT CUSTODY EXEC|PANEL CLOSE".into()) };
+        use kaspa_consensus_core::palw_tb1::{
+            common_role::RoleSource, qualification::QualifiedExecPanel, rebootstrap::RecoveryPurpose,
+        };
+        let [header, directory, purpose, close] = rest else {
+            return Err("expected HEADER_COMMITMENT CUSTODY EXEC|PANEL CLOSE".into());
+        };
         if header.parse::<Hash64>()? != committed || !params.palw_tb1_common_roles_active_at(point.daa_score) {
             return Err("expected active common duty at the selected header commitment".into());
         }
         let close = close.parse::<Hash64>()?;
         let (purpose, preparation) = match purpose.as_str() {
             "EXEC" => (RecoveryPurpose::Exec, state.tb1_exec_close_receipt(close).and_then(|r| r.preparation_for(close))),
-            "PANEL" => (RecoveryPurpose::Panel, state.tb1_panel_close(close).and_then(|r| r.exec_close_for(close))
-                .and_then(|exec| state.tb1_exec_close_receipt(exec).and_then(|r| r.preparation_for(exec)))),
+            "PANEL" => (
+                RecoveryPurpose::Panel,
+                state
+                    .tb1_panel_close(close)
+                    .and_then(|r| r.exec_close_for(close))
+                    .and_then(|exec| state.tb1_exec_close_receipt(exec).and_then(|r| r.preparation_for(exec))),
+            ),
             _ => return Err("expected EXEC or PANEL".into()),
         };
-        let assignment = state.tb1_common_preparation_assignment(preparation.ok_or("missing selected close")?)
+        let assignment = state
+            .tb1_common_preparation_assignment(preparation.ok_or("missing selected close")?)
             .ok_or("close has no common preparation")?;
-        let Some(RoleSource::Common(epoch)) = RoleSource::for_schedule(&state, assignment)? else { return Err("missing original common duty".into()) };
-        if assignment != epoch.assignment { return Err("close belongs to another common duty".into()); }
+        let Some(RoleSource::Common(epoch)) = RoleSource::for_schedule(&state, assignment)? else {
+            return Err("missing original common duty".into());
+        };
+        if assignment != epoch.assignment {
+            return Err("close belongs to another common duty".into());
+        }
         let pair = QualifiedExecPanel::from_common_state(&state, &epoch)?;
         let round = if matches!(purpose, RecoveryPurpose::Exec) { pair.exec() } else { pair.panel() };
-        if point.daa_score >= round.deadline_exclusive_daa { return Err("common release deadline passed".into()); }
+        if point.daa_score >= round.deadline_exclusive_daa {
+            return Err("common release deadline passed".into());
+        }
         kaspad_lib::request_common_release(directory.as_ref(), &epoch, purpose, close)?;
-        println!("{}", serde_json::json!({"selectedParent":point.block,"assignment":assignment,"round":epoch.round_ref(purpose),"requestedClose":close}));
+        println!(
+            "{}",
+            serde_json::json!({"selectedParent":point.block,"assignment":assignment,"round":epoch.round_ref(purpose),"requestedClose":close})
+        );
         return Ok(());
     }
     if command == "--t12-successor-custody" {
-        let [header_root, action, directory, extra @ ..] = rest else { return Err("expected HEADER_COMMITMENT check|check-joint|complaints HOLDER_DIRECTORY".into()) };
+        let [header_root, action, directory, extra @ ..] = rest else {
+            return Err("expected HEADER_COMMITMENT check|check-joint|complaints HOLDER_DIRECTORY".into());
+        };
         if header_root.parse::<Hash64>()? != committed || !params.palw_t12_initial_recovery_active_at(point.daa_score) {
             return Err("expected an active recovery state at the selected header commitment".into());
         }
@@ -311,37 +397,52 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
         if action == "complaints" {
             use kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose;
             let [purpose, dealer, rpc_block] = extra else { return Err("expected PURPOSE DEALER EXCHANGE_CUT_RPC_BLOCK".into()) };
-            let purpose = RecoveryPurpose::ORDERED.into_iter().find(|p| p.name()==purpose.as_str()).ok_or("unknown VSS purpose")?;
+            let purpose = RecoveryPurpose::ORDERED.into_iter().find(|p| p.name() == purpose.as_str()).ok_or("unknown VSS purpose")?;
             let rpc: kaspa_rpc_core::RpcBlock = serde_json::from_reader(fs::File::open(rpc_block)?.take(4 << 20))?;
             let block: kaspa_consensus_core::block::Block = rpc.try_into()?;
             let h = &block.header;
-            if h.hash != point.block || kaspa_consensus_core::hashing::header::hash(h) != point.block ||
-                h.blue_score != receipt.plan.rounds[purpose.ordinal() as usize].vss_and_freeze_blue[0] {
+            if h.hash != point.block
+                || kaspa_consensus_core::hashing::header::hash(h) != point.block
+                || h.blue_score != receipt.plan.rounds[purpose.ordinal() as usize].vss_and_freeze_blue[0]
+            {
                 return Err("expected the state and header at the authorized exchange cut".into());
             }
             let messages = kaspad_lib::successor_complaints(directory.as_ref(), &receipt, purpose, dealer.parse()?, point.block)?;
-            println!("{}", serde_json::json!({"exchangeEnd":point.block,"purpose":purpose.name(),
-                "unsignedComplaints":messages.iter().map(|m| faster_hex::hex_string(m)).collect::<Vec<_>>()}));
+            println!(
+                "{}",
+                serde_json::json!({"exchangeEnd":point.block,"purpose":purpose.name(),
+                "unsignedComplaints":messages.iter().map(|m| faster_hex::hex_string(m)).collect::<Vec<_>>()})
+            );
             return Ok(());
         }
-        if !extra.is_empty() { return Err("unexpected successor custody arguments".into()); }
+        if !extra.is_empty() {
+            return Err("unexpected successor custody arguments".into());
+        }
         if action == "check-joint" {
             let joint = state.tb1_successor_joint_ready()?.ok_or("missing joint Ready in selected state")?;
-            let qualification = kaspa_consensus_core::palw_tb1::qualification::SuccessorExecPanelQualification::from_ready(
-                &state, &receipt, &joint,
-            )?;
+            let qualification =
+                kaspa_consensus_core::palw_tb1::qualification::SuccessorExecPanelQualification::from_ready(&state, &receipt, &joint)?;
             let (holder, [exec, panel]) = kaspad_lib::check_successor_joint_custody(directory.as_ref(), &receipt, &joint)?;
-            println!("{}", serde_json::json!({"plan":joint.plan, "jointReadyBlock":joint.block, "selectedState":point.block,
+            println!(
+                "{}",
+                serde_json::json!({"plan":joint.plan, "jointReadyBlock":joint.block, "selectedState":point.block,
                 "execQualificationRoot":Hash64::from_bytes(qualification.exec.root()), "panelQualificationRoot":Hash64::from_bytes(qualification.panel.root()),
                 "qualificationPairCommitment":Hash64::from_bytes(qualification.rounds().commitment()),
-                "holder":holder, "verifiedExecDealers":exec, "verifiedPanelDealers":panel}));
+                "holder":holder, "verifiedExecDealers":exec, "verifiedPanelDealers":panel})
+            );
             return Ok(());
         }
-        if action != "check" { return Err("unknown successor custody action".into()); }
-        let (slot, [exec, panel, role], [exec_checks, panel_checks, role_checks]) = kaspad_lib::successor_dealer_custody(directory.as_ref(), &receipt)?;
-        println!("{}", serde_json::json!({"successor":receipt.statement.successor, "stateBlock":point.block, "seat":slot, "dealerCustody":"verified",
+        if action != "check" {
+            return Err("unknown successor custody action".into());
+        }
+        let (slot, [exec, panel, role], [exec_checks, panel_checks, role_checks]) =
+            kaspad_lib::successor_dealer_custody(directory.as_ref(), &receipt)?;
+        println!(
+            "{}",
+            serde_json::json!({"successor":receipt.statement.successor, "stateBlock":point.block, "seat":slot, "dealerCustody":"verified",
             "crossChecks":{"EXEC":exec_checks,"PANEL":panel_checks,"ROLE":role_checks},
-            "availableDealerInputs":{"EXEC":exec, "PANEL":panel, "ROLE":role}}));
+            "availableDealerInputs":{"EXEC":exec, "PANEL":panel, "ROLE":role}})
+        );
         return Ok(());
     }
     if command == "--read-legacy-market" && rest.is_empty() {
@@ -356,7 +457,16 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
     if command == "--read-moe2-worker-outputs" {
         return moe2_archive::observe(&state, &params, committed, rest);
     }
-    if matches!(command, "--paid-service" | "--paid-service-ready" | "--paid-enroll" | "--paid-propose" | "--paid-vote" | "--paid-register" | "--paid-ready") {
+    if matches!(
+        command,
+        "--paid-service"
+            | "--paid-service-ready"
+            | "--paid-enroll"
+            | "--paid-propose"
+            | "--paid-vote"
+            | "--paid-register"
+            | "--paid-ready"
+    ) {
         return paid_bootstrap::phase(&params, &state, committed, config.as_ref(), command, rest);
     }
     if command == "--read-paid-before-original" {
@@ -364,7 +474,9 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
     }
     if command == "--read-paid-end" {
         let [header_root, args @ ..] = rest else { return Err("missing paid End header commitment".into()) };
-        if header_root.parse::<Hash64>()? != committed { return Err("paid End selected header commitment differs".into()); }
+        if header_root.parse::<Hash64>()? != committed {
+            return Err("paid End selected header commitment differs".into());
+        }
         return paid_qf1::inspect_end(&params, &state, args);
     }
     if command == "--read-paid-qf1" {
@@ -375,7 +487,9 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
     }
     if command == "--execute-t12-hex64" {
         let [selected_root, request] = rest else { return Err("expected selected header commitment and execution request".into()) };
-        if selected_root.parse::<Hash64>()? != committed { return Err("testnet-12 header commitment differs".into()); }
+        if selected_root.parse::<Hash64>()? != committed {
+            return Err("testnet-12 header commitment differs".into());
+        }
         println!("{}", paid_qf1::hex64::prepare(&params, &state, request.as_ref())?);
         return Ok(());
     }
@@ -438,11 +552,16 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
     if command == "--read-certificate-pair" {
         let [close] = rest else { return Err("expected original EXEC close block".into()) };
         let close = close.parse::<Hash64>()?;
-        let pair = state.tb1_certificate_pair(close).map(|(exec, panel_close, panel)| serde_json::json!({
-            "execCertificate":exec.to_string(), "panelClose":panel_close.to_string(), "panelCertificate":panel.to_string(),
-        }));
-        println!("{}", serde_json::json!({"point":point.block.to_string(), "committedRoot":committed.to_string(),
-            "execClose":close.to_string(), "certificates":pair}));
+        let pair = state.tb1_certificate_pair(close).map(|(exec, panel_close, panel)| {
+            serde_json::json!({
+                "execCertificate":exec.to_string(), "panelClose":panel_close.to_string(), "panelCertificate":panel.to_string(),
+            })
+        });
+        println!(
+            "{}",
+            serde_json::json!({"point":point.block.to_string(), "committedRoot":committed.to_string(),
+            "execClose":close.to_string(), "certificates":pair})
+        );
         return Ok(());
     }
     if command == "--read-verifier-cut" {
@@ -475,10 +594,16 @@ fn read_state(command: &str, args: &[String]) -> Result<(), Box<dyn std::error::
         return Ok(());
     }
     let (preparation, build_args) = if command == "--build-t12-hex64-close" {
-        let [selected_root, preparation, request] = rest else { return Err("expected header commitment, preparation and request".into()) };
-        if selected_root.parse::<Hash64>()? != committed { return Err("testnet-12 header commitment differs".into()); }
+        let [selected_root, preparation, request] = rest else {
+            return Err("expected header commitment, preparation and request".into());
+        };
+        if selected_root.parse::<Hash64>()? != committed {
+            return Err("testnet-12 header commitment differs".into());
+        }
         (preparation.parse()?, std::slice::from_ref(request))
-    } else { (point.block, rest) };
+    } else {
+        (point.block, rest)
+    };
     if command == "--build-t12-hex64-close" {
         let rounds = state.tb1_prepared_mining_pair(preparation, point.block)?.ok_or("no selected TB1 PREPARED")?;
         return paid_qf1::build(&params, &state, preparation, &rounds, build_args);
@@ -611,11 +736,9 @@ fn describe(
     };
     let minimum = kaspa_consensus_core::palw_producer_v2::palw_min_trace_retention_daa_at_v2(&bundle.state, plan.rounds[1][1]);
     let gate_c = kaspa_consensus_core::palw_rfc0018_v1::palw_gate_c_retention_extension_daa_v1(&bundle.state, plan.rounds[1][1]);
-    Ok(
-        serde_json::json!({"minimumTraceSpanDaa":minimum, "gateCRetentionExtensionDaa":gate_c,
+    Ok(serde_json::json!({"minimumTraceSpanDaa":minimum, "gateCRetentionExtensionDaa":gate_c,
         "heartbeatWorkLog2":params.heartbeat_work_log2_for_genesis(), "genesis":params.genesis.hash.to_string(), "genesisMs":params.genesis.timestamp,"pruningDepth":params.pruning_depth(),"finalityDepth":params.finality_depth(),"registrationFromDaa":params.private_moe2_registration_from(),"windows":plan.rounds, "rounds":rounds,
-        "consensusParamsId": params.consensus_params_id().to_string(), "pay":heartbeat.address(kaspa_addresses::Prefix::Testnet).to_string()}),
-    )
+        "consensusParamsId": params.consensus_params_id().to_string(), "pay":heartbeat.address(kaspa_addresses::Prefix::Testnet).to_string()}))
 }
 
 /// Replay a previously accepted native floor attempt using only its selected header
@@ -634,8 +757,10 @@ fn replay_attempt(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let rpc: kaspa_rpc_core::RpcBlock = serde_json::from_reader(fs::File::open(block_path)?.take(4 << 20))?;
     let block: kaspa_consensus_core::block::Block = rpc.try_into()?;
     let header = &block.header;
-    if header.hash != block_id.parse()? || kaspa_consensus_core::hashing::header::hash(header) != header.hash
-        || header.pow_algo_id != kaspa_consensus_core::pow_layer0::POW_ALGO_ID_PALW_COMMITTED_V2 {
+    if header.hash != block_id.parse()?
+        || kaspa_consensus_core::hashing::header::hash(header) != header.hash
+        || header.pow_algo_id != kaspa_consensus_core::pow_layer0::POW_ALGO_ID_PALW_COMMITTED_V2
+    {
         return Err("unexpected accepted header".into());
     }
     let env = kaspa_consensus_core::palw_attempt_material_v3::native_attempt_base_v3(&header.palw_commitment)?;
@@ -647,12 +772,23 @@ fn replay_attempt(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     }
     let class = misaka_palw_base0::classes::resolve_class_v1(&bundle.court, a.class_id, a.artifact_root, &[])?;
     let backend = misaka_palw_base0::backend::Base0Backend::new(class)
-        .with_step_ladder_cap(bundle.court.max_step_leaf_count()).with_prompt_ids_form(params.palw_prompt_ids_form_v1());
+        .with_step_ladder_cap(bundle.court.max_step_leaf_count())
+        .with_prompt_ids_form(params.palw_prompt_ids_form_v1());
     let pre_pow = kaspa_consensus_core::hashing::header::pre_pow_hash_64(header);
-    if a.challenge != kaspa_consensus_core::palw_attempt_v2::challenge_v2(domain, pre_pow, header.timestamp, header.nonce, a.class_id, &a.executor_bond) {
+    if a.challenge
+        != kaspa_consensus_core::palw_attempt_v2::challenge_v2(
+            domain,
+            pre_pow,
+            header.timestamp,
+            header.nonce,
+            a.class_id,
+            &a.executor_bond,
+        )
+    {
         return Err("attempt challenge differs from accepted header".into());
     }
-    let anchor = backend.job_anchor_v1(domain, pre_pow, a.class_id, &a.executor_bond, palw_nonce_bucket_v1(header.nonce))
+    let anchor = backend
+        .job_anchor_v1(domain, pre_pow, a.class_id, &a.executor_bond, palw_nonce_bucket_v1(header.nonce))
         .ok_or("missing job anchor")?;
     let (job, prompt) = backend.job_for_anchor(anchor)?;
     let job = palw_attempt_job_v1(job, params.palw_prefill_draw_active_at(header.daa_score));
@@ -664,7 +800,8 @@ fn replay_attempt(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             if bytes.len() > 1 << 20 {
                 return Err("oversize fixture answer".into());
             }
-            let answer = kaspa_consensus_core::palw_attempt_v2::palw_attempt_answer_decode_v1(&bytes).ok_or("invalid answer envelope")?;
+            let answer =
+                kaspa_consensus_core::palw_attempt_v2::palw_attempt_answer_decode_v1(&bytes).ok_or("invalid answer envelope")?;
             if answer.anchor != anchor || !answer.prompt_token_ids.iter().map(|&id| id as usize).eq(prompt.iter().copied()) {
                 return Err("answer names another job".into());
             }
@@ -677,7 +814,8 @@ fn replay_attempt(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     };
     let run = backend.execute(&job, &prompt)?;
     if (run.trace_root, run.output_root, run.execution_root, run.trace_manifest_root, run.trace_chunk_count)
-        != (a.trace_root, a.output_root, a.execution_root, a.trace_manifest_root, a.trace_chunk_count) {
+        != (a.trace_root, a.output_root, a.execution_root, a.trace_manifest_root, a.trace_chunk_count)
+    {
         return Err("replayed roots or chunk count differ from signed attempt".into());
     }
     let mut stored = Vec::new();
@@ -685,9 +823,12 @@ fn replay_attempt(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     if stored != run.material {
         return Err("replayed material differs from retained capture".into());
     }
-    println!("{}", serde_json::json!({"claim":claim_id,"block":block_id,"acceptedDaa":header.daa_score,"anchor":anchor.to_string(),
+    println!(
+        "{}",
+        serde_json::json!({"claim":claim_id,"block":block_id,"acceptedDaa":header.daa_score,"anchor":anchor.to_string(),
         "traceRoot":a.trace_root.to_string(),"outputRoot":a.output_root.to_string(),"executionRoot":a.execution_root.to_string(),
-        "manifestRoot":a.trace_manifest_root.to_string(),"chunks":a.trace_chunk_count,"matchedBytes":stored.len(),"matchedAnswerBytes":answer_bytes}));
+        "manifestRoot":a.trace_manifest_root.to_string(),"chunks":a.trace_chunk_count,"matchedBytes":stored.len(),"matchedAnswerBytes":answer_bytes})
+    );
     Ok(())
 }
 
@@ -728,7 +869,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let policy: Tb1PanelPolicy = borsh::from_slice(&fs::read(config.join("panel.borsh"))?)?;
         let seed = [5; 32]; // First candidate in the fixture's key schedule.
         let actor = actor_id(&libcrux_ml_dsa::ml_dsa_87::generate_key_pair(seed).verification_key);
-        if Some(policy.id()) != params.private_tb1_panel_policy() || !policy.candidates.iter().any(|&(id, weight)| id == actor && weight > 0) {
+        if Some(policy.id()) != params.private_tb1_panel_policy()
+            || !policy.candidates.iter().any(|&(id, weight)| id == actor && weight > 0)
+        {
             return Err("material seat is absent from the pinned PANEL policy".into());
         }
         let payer = PalwDrillKeyV1::derive(&salt, PalwDrillKeyRoleV1::Bond, slot);
@@ -736,13 +879,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let dir = Path::new(directory);
         use std::os::unix::fs::DirBuilderExt;
         fs::DirBuilder::new().mode(0o700).create(dir)?;
-        let write = |name, bytes: &[u8]| fs::OpenOptions::new().create_new(true).write(true).mode(0o600).open(dir.join(name))?.write_all(bytes);
+        let write = |name, bytes: &[u8]| {
+            fs::OpenOptions::new().create_new(true).write(true).mode(0o600).open(dir.join(name))?.write_all(bytes)
+        };
         write("ready-fee.seed", &payer.seed)?;
         if slot == 0 {
             write("panel-material.seed", &seed)?;
         }
-        println!("{}", serde_json::json!({"actor":actor,"genesisHash":params.genesis.hash,"consensusParamsId":params.consensus_params_id().to_string(),
-            "scriptPublicKey":script}));
+        println!(
+            "{}",
+            serde_json::json!({"actor":actor,"genesisHash":params.genesis.hash,"consensusParamsId":params.consensus_params_id().to_string(),
+            "scriptPublicKey":script})
+        );
         return Ok(());
     }
     if std::env::args().nth(1).as_deref() == Some("--replay-attempt") {
@@ -772,7 +920,61 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     if let Some(command) = std::env::args().nth(1).filter(|c| {
-        matches!(c.as_str(), "--read-legacy-market" | "--read-legacy-retirement" | "--read-legacy-duty" | "--read-moe2-worker-outputs" | "--read-moe3-queue" | "--read-moe3-service" | "--read-moe3-market" | "--read-moe3-award" | "--read-preparation" | "--build-paid-qf1-close" | "--execute-paid-qf1" | "--read-t12-handover" | "--t12-common-role-control" | "--t12-fund-short-freeze" | "--t12-fund-common-ready" | "--t12-fund-common-vss" | "--t12-fund-common-recovery" | "--t12-fund-recovery" | "--t12-fund-release-batch" | "--t12-bind-common-role-keys" | "--t12-role-lease-inventory" | "--t12-record-joint-ready" | "--read-t12-market" | "--read-t12-service" | "--read-t12-queue" | "--read-t12-sell-payout" | "--read-t12-position" | "--read-t12-hex64-final" | "--execute-t12-hex64" | "--build-t12-hex64-close" | "--t12-vote-hex64" | "--t12-propose-hex64" | "--t12-enroll-mad2" | "--t12-review-mad2-enrollment" | "--t12-assign-model-capital" | "--t12-common-release-request" | "--t12-successor-custody" | "--read-paid-end" | "--read-paid-qf1" | "--read-paid-before-original" | "--paid-service" | "--paid-service-ready" | "--paid-enroll" | "--paid-propose" | "--paid-vote" | "--paid-register" | "--paid-ready" | "--build-close" | "--read-close" | "--read-verifier-cut" | "--read-certificate-pair" | "--prepare-producer")
+        matches!(
+            c.as_str(),
+            "--read-legacy-market"
+                | "--read-legacy-retirement"
+                | "--read-legacy-duty"
+                | "--read-moe2-worker-outputs"
+                | "--read-moe3-queue"
+                | "--read-moe3-service"
+                | "--read-moe3-market"
+                | "--read-moe3-award"
+                | "--read-preparation"
+                | "--build-paid-qf1-close"
+                | "--execute-paid-qf1"
+                | "--read-t12-handover"
+                | "--t12-common-role-control"
+                | "--t12-fund-short-freeze"
+                | "--t12-fund-common-ready"
+                | "--t12-fund-common-vss"
+                | "--t12-fund-common-recovery"
+                | "--t12-fund-recovery"
+                | "--t12-fund-release-batch"
+                | "--t12-bind-common-role-keys"
+                | "--t12-role-lease-inventory"
+                | "--t12-record-joint-ready"
+                | "--read-t12-market"
+                | "--read-t12-service"
+                | "--read-t12-queue"
+                | "--read-t12-sell-payout"
+                | "--read-t12-position"
+                | "--read-t12-hex64-final"
+                | "--execute-t12-hex64"
+                | "--build-t12-hex64-close"
+                | "--t12-vote-hex64"
+                | "--t12-propose-hex64"
+                | "--t12-enroll-mad2"
+                | "--t12-review-mad2-enrollment"
+                | "--t12-assign-model-capital"
+                | "--t12-common-release-request"
+                | "--t12-successor-custody"
+                | "--read-paid-end"
+                | "--read-paid-qf1"
+                | "--read-paid-before-original"
+                | "--paid-service"
+                | "--paid-service-ready"
+                | "--paid-enroll"
+                | "--paid-propose"
+                | "--paid-vote"
+                | "--paid-register"
+                | "--paid-ready"
+                | "--build-close"
+                | "--read-close"
+                | "--read-verifier-cut"
+                | "--read-certificate-pair"
+                | "--prepare-producer"
+        )
     }) {
         return read_state(&command, &std::env::args().skip(2).collect::<Vec<_>>());
     }
@@ -803,7 +1005,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // from the TB1 holders, provider and the G14 replay candidates.
     use kaspa_consensus_core::palw_tb1::{mad2_admission::control, mad2_authority};
     let admission_terms = if public_final {
-        let keys = |first: u8| (first..first + 4).map(|i| libcrux_ml_dsa::ml_dsa_87::generate_key_pair([i; 32]).verification_key).collect::<Vec<_>>();
+        let keys = |first: u8| {
+            (first..first + 4).map(|i| libcrux_ml_dsa::ml_dsa_87::generate_key_pair([i; 32]).verification_key).collect::<Vec<_>>()
+        };
         let safety = keys(191);
         let assignment = control::assignment(1, 1, safety.iter().map(|key| key.as_slice())).ok_or("invalid fixture safety roster")?;
         Some(mad2_authority::assignment_terms(assignment, 1, 1, 1, &keys(170))?)
@@ -821,12 +1025,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         reveal_blue: prefix + 4,
         consistent_blue: prefix + 6,
         ready_blue: prefix + 13,
-        rounds: if fast { kaspad_lib::private_integration::PRIVATE_PAID_FAST_ROUNDS } else { windows.map(|round| round.map(|height| height + prefix)) },
+        rounds: if fast {
+            kaspad_lib::private_integration::PRIVATE_PAID_FAST_ROUNDS
+        } else {
+            windows.map(|round| round.map(|height| height + prefix))
+        },
     };
     // Validate the committed fast profile before producing any holder files.
-    let fast_params = if fast { Some(kaspad_lib::private_integration::private_paid_qf1_fast_plan_params(&salt, &plan, &panel)?) } else { None };
+    let fast_params =
+        if fast { Some(kaspad_lib::private_integration::private_paid_qf1_fast_plan_params(&salt, &plan, &panel)?) } else { None };
     if path == Path::new("--describe-paid-plan") {
-        if !paid || !quorum { return Err("expected --describe-paid-plan PAID_PROFILE --quorum".into()); }
+        if !paid || !quorum {
+            return Err("expected --describe-paid-plan PAID_PROFILE --quorum".into());
+        }
         let params = if let Some(params) = fast_params {
             params
         } else {
@@ -842,7 +1053,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(terms) = admission_terms {
         fs::write(path.join("admission-enrollment.payload"), mad2_authority::enrollment_payload(&plan, &terms)?)?;
     }
-    let params = match fast_params { Some(params) => params, None => fixture_params(&salt, path, &profile)? };
+    let params = match fast_params {
+        Some(params) => params,
+        None => fixture_params(&salt, path, &profile)?,
+    };
     let genesis_utxos = palw_t12_drill_genesis_utxos_v1(&salt);
     let mut splits = Vec::new();
     let mut verifier_fees = Vec::new();
@@ -876,7 +1090,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 p,
                 &genesis_utxos[&p],
                 1_000_000,
-                assigned.len() + if i == 0 { 6 } else { 0 } + usize::from(params.private_paid_qf1())
+                assigned.len()
+                    + if i == 0 { 6 } else { 0 }
+                    + usize::from(params.private_paid_qf1())
                     + if fast { [4, 2, 2, 0][i as usize] } else { 0 },
                 params.storage_mass_parameter,
             )?;
@@ -907,7 +1123,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         panel_answers.push(serde_json::json!({"actor":actor,"discover_original":true,"outpoints":pair(offset)}));
                     }
                 } else if i == 1 || i == 2 {
-                    panel_material = Some(serde_json::json!({"public_request":true,"end_record":i == 2,"after_public_last_chunk":i == 2,"outpoints":pair(0)}));
+                    panel_material = Some(
+                        serde_json::json!({"public_request":true,"end_record":i == 2,"after_public_last_chunk":i == 2,"outpoints":pair(0)}),
+                    );
                 }
             }
             for (index, (_, point)) in assigned.into_iter().enumerate() {
@@ -917,37 +1135,37 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             points[(i % 2) as usize][i as usize] = Some(format!("{}:{}", p.transaction_id, p.index));
         }
-        fs::write(
-            holder.join("ready-fees.json"),
-            {
-                let mut fees = serde_json::json!({"outpoints":points,"maximum_fee_sompi":1_000_000,"preparation":preparation,"publication":publication,"panel_close":panel_close});
-                if fast {
-                    fees["panel_material"] = serde_json::json!(panel_material);
-                    fees["panel_answers"] = serde_json::json!(panel_answers);
-                }
-                serde_json::to_vec(&fees)?
-            },
-        )?;
+        fs::write(holder.join("ready-fees.json"), {
+            let mut fees = serde_json::json!({"outpoints":points,"maximum_fee_sompi":1_000_000,"preparation":preparation,"publication":publication,"panel_close":panel_close});
+            if fast {
+                fees["panel_material"] = serde_json::json!(panel_material);
+                fees["panel_answers"] = serde_json::json!(panel_answers);
+            }
+            serde_json::to_vec(&fees)?
+        })?;
         enroll_private_tb1_holder(&params, &holder)?;
     }
     let mut meta = describe(&salt, &params, &plan)?;
     if params.private_paid_qf1() {
-        let split=paid_bootstrap::fees(&params,&salt)?;
-        let dir=path.join("paid");fs::create_dir(&dir)?;
-        fs::write(dir.join("split.json"),serde_json::to_vec(&split)?)?;
-        let card=kaspa_consensus_core::config::drill::palw_t12_drill_cards_v1(&salt);
-        let mut panel=serde_json::Map::new();
-        let write_seed=|name:&str, seed:[u8;32]| -> std::io::Result<()> {
-            let mut file=fs::OpenOptions::new().create_new(true).write(true).mode(0o600).open(dir.join(name))?;
-            file.write_all(&seed)?;file.sync_all()
+        let split = paid_bootstrap::fees(&params, &salt)?;
+        let dir = path.join("paid");
+        fs::create_dir(&dir)?;
+        fs::write(dir.join("split.json"), serde_json::to_vec(&split)?)?;
+        let card = kaspa_consensus_core::config::drill::palw_t12_drill_cards_v1(&salt);
+        let mut panel = serde_json::Map::new();
+        let write_seed = |name: &str, seed: [u8; 32]| -> std::io::Result<()> {
+            let mut file = fs::OpenOptions::new().create_new(true).write(true).mode(0o600).open(dir.join(name))?;
+            file.write_all(&seed)?;
+            file.sync_all()
         };
-        write_seed("funding.seed",card[4].bond.seed)?;
-        write_seed("producer.seed",card[5].bond.seed)?;
-        write_seed("owner.seed",[82;32])?;
+        write_seed("funding.seed", card[4].bond.seed)?;
+        write_seed("producer.seed", card[5].bond.seed)?;
+        write_seed("owner.seed", [82; 32])?;
         for i in 5..=7u8 {
-            let actor=actor_id(&libcrux_ml_dsa::ml_dsa_87::generate_key_pair([i;32]).verification_key);
-            let name=format!("panel-{i}.seed");write_seed(&name,[i;32])?;
-            panel.insert(actor.to_string(),serde_json::json!(dir.join(name).canonicalize()?));
+            let actor = actor_id(&libcrux_ml_dsa::ml_dsa_87::generate_key_pair([i; 32]).verification_key);
+            let name = format!("panel-{i}.seed");
+            write_seed(&name, [i; 32])?;
+            panel.insert(actor.to_string(), serde_json::json!(dir.join(name).canonicalize()?));
         }
         let mut floor_seats = Vec::new();
         if verifier_fees.len() != 4 {
@@ -959,16 +1177,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&key_path)?;
             file.write_all(faster_hex::hex_string(&card[i].bond.seed).as_bytes())?;
             file.sync_all()?;
-            let bond = kaspa_consensus_core::config::drill::palw_t12_drill_premine_outpoint_v1(&salt,card[i].premine_index);
+            let bond = kaspa_consensus_core::config::drill::palw_t12_drill_premine_outpoint_v1(&salt, card[i].premine_index);
             let fee = verifier_fees.get(i).cloned().unwrap_or_else(|| {
                 let point = palw_t12_drill_fee_float_outpoint_v1(&salt, i as u32);
                 format!("{}:{}", point.transaction_id, point.index)
             });
-            floor_seats.push(serde_json::json!({"bond":format!("{}:{}",bond.transaction_id,bond.index),"key":key_path.canonicalize()?,
+            floor_seats
+                .push(serde_json::json!({"bond":format!("{}:{}",bond.transaction_id,bond.index),"key":key_path.canonicalize()?,
                 "fee":fee,"address":card[i].bond.address(params.prefix()).to_string()}));
         }
-        let outpoint=|i:usize| kaspa_consensus_core::config::drill::palw_t12_drill_premine_outpoint_v1(&salt,card[i].premine_index);
-        meta["paid"]=serde_json::json!({"fundingBond":outpoint(4),"producerBond":outpoint(5),"panelKeys":panel,"floorSeats":floor_seats,"prefix":prefix,"split":split});
+        let outpoint =
+            |i: usize| kaspa_consensus_core::config::drill::palw_t12_drill_premine_outpoint_v1(&salt, card[i].premine_index);
+        meta["paid"] = serde_json::json!({"fundingBond":outpoint(4),"producerBond":outpoint(5),"panelKeys":panel,"floorSeats":floor_seats,"prefix":prefix,"split":split});
     }
     meta["splits"] = serde_json::json!(splits);
     println!("{meta}");

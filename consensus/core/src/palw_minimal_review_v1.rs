@@ -1,12 +1,12 @@
 //! Independently assigned full G14 and Gate C replays for minimal-GC2 work.
 //! Signed results carry responsibility; they grant neither Final nor credit.
+use crate::palw_native_resource_v1::{NativeCoverageV1, NativeHeapV1};
 use crate::{
     Hash64,
-    palw_canonical_ccu_v1::{CanonicalJobSourceV1, WorkAccountingBindingV1, VerifiedCanonicalJobWorkV1},
+    palw_canonical_ccu_v1::{CanonicalJobSourceV1, VerifiedCanonicalJobWorkV1, WorkAccountingBindingV1},
     palw_state_v2::{PalwBlockContextV2, PalwBondKeyV2},
 };
 use borsh::{BorshDeserialize, BorshSerialize};
-use crate::palw_native_resource_v1::{NativeHeapV1, NativeCoverageV1};
 use sha3::{Digest, Sha3_512};
 use std::io;
 pub const VERSION: u16 = 2;
@@ -122,9 +122,15 @@ pub struct SelectedMinimalWorkV1 {
 impl SelectedMinimalWorkV1 {
     pub fn accounting_source(&self) -> CanonicalJobSourceV1 {
         CanonicalJobSourceV1 {
-            network: self.network, profile: self.profile, registration_id: self.registration_id,
-            claim: self.claim, work_key: self.work_key, original_block: self.original_block,
-            execution_contract: self.execution_contract, model: self.model, four_roots: self.four_roots,
+            network: self.network,
+            profile: self.profile,
+            registration_id: self.registration_id,
+            claim: self.claim,
+            work_key: self.work_key,
+            original_block: self.original_block,
+            execution_contract: self.execution_contract,
+            model: self.model,
+            four_roots: self.four_roots,
         }
     }
     pub fn validate(&self) -> io::Result<()> {
@@ -148,7 +154,8 @@ impl SelectedMinimalWorkV1 {
             .contains(&Hash64::default())
             || self.four_roots.contains(&Hash64::default())
             || [self.work.model_version, self.work.meter, self.work.work_profile, self.work.facts].contains(&Hash64::default())
-            || self.work.ccu == 0 || self.work.ccu > self.work.job_max
+            || self.work.ccu == 0
+            || self.work.ccu > self.work.job_max
         {
             return Err(invalid("minimal review lacks native Original/work-accounting identity"));
         }
@@ -178,8 +185,16 @@ impl MinimalCandidateV1 {
         digest(b"MISAKA/PALW/MinimalGC2/candidate/v1", self)
     }
     pub fn validate(&self) -> io::Result<()> {
-        if [self.panel_id, self.operator_id, self.control_group, self.payout_payload, self.model, self.execution_contract, self.ability_commitment]
-            .contains(&Hash64::default())
+        if [
+            self.panel_id,
+            self.operator_id,
+            self.control_group,
+            self.payout_payload,
+            self.model,
+            self.execution_contract,
+            self.ability_commitment,
+        ]
+        .contains(&Hash64::default())
             || self.signing_key == [0; 2592]
             || self.role_mask == 0
             || self.role_mask > 3
@@ -534,8 +549,7 @@ pub fn calculate_provisional_approval(
             || a.role != role
             || a.randomness.role != role
             || a.candidate_set != set.id()
-            || a.ordered_candidates
-                != candidate_order(set, &a.randomness, (role == ReviewRoleV1::GateC).then_some(controls[1]))?
+            || a.ordered_candidates != candidate_order(set, &a.randomness, (role == ReviewRoleV1::GateC).then_some(controls[1]))?
             || a.position > set.policy.max_replacements
             || a.original_deadline_ms != set.original_deadline_ms
             || a.original_deadline_daa != set.original_deadline_daa
@@ -546,7 +560,8 @@ pub fn calculate_provisional_approval(
             || accepted.blue_score <= a.accepted.blue_score
             || accepted.daa_score < a.accepted.daa_score
             || c.liability_sompi[i] < set.policy.role_liability_sompi[i]
-            || c.fee_cap_sompi[i] < if a.position==0 {set.policy.role_fee_cap_sompi[i]} else {set.policy.replacement_fee_cap_sompi[i]}
+            || c.fee_cap_sompi[i]
+                < if a.position == 0 { set.policy.role_fee_cap_sompi[i] } else { set.policy.replacement_fee_cap_sompi[i] }
         {
             return Err(invalid("replay assignment changed its source, role, order, funds or deadline"));
         }
@@ -631,17 +646,18 @@ pub fn check_replacement_scope(
     }
     Ok(())
 }
-pub mod supply;
+pub mod fees;
 pub mod job;
 pub mod operator;
-pub mod fees;
+pub mod supply;
 pub use job::{MinimalCandidateSnapshotV1, MinimalReviewJobTermsV1};
-pub mod miner;
 pub mod court;
+pub mod miner;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
-pub(crate) fn test_candidate_fixture(keys: [[u8; 2592]; 2])
-    -> (MinimalCandidateSetV1, [MinimalAllocationV1; 2], VerifiedCanonicalJobWorkV1) {
+pub(crate) fn test_candidate_fixture(
+    keys: [[u8; 2592]; 2],
+) -> (MinimalCandidateSetV1, [MinimalAllocationV1; 2], VerifiedCanonicalJobWorkV1) {
     tests::fixture(keys)
 }

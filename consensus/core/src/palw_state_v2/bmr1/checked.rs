@@ -30,8 +30,12 @@ impl PalwChainStateV2 {
         let invalid = PalwStateV2Error::DeltaMismatch;
         let lot: Lot = borsh::from_slice(raw).map_err(|_| invalid("invalid BMR1 liability lot bytes"))?;
         let source = self.bmr1_source_checked_v1(bond)?.ok_or(invalid("BMR1 liability lot has no funding source"))?;
-        if index == 0 || lot.funding != bond || lot.index != index || lot.owner != source.owner
-            || lot.index > source.sequence || lot.remaining > source.reserved
+        if index == 0
+            || lot.funding != bond
+            || lot.index != index
+            || lot.owner != source.owner
+            || lot.index > source.sequence
+            || lot.remaining > source.reserved
         {
             return Err(invalid("BMR1 liability lot identity or reserved balance differs"));
         }
@@ -41,15 +45,17 @@ impl PalwChainStateV2 {
     /// Resolve a real native duty pointer, its unique owner index, source and
     /// lot together. This is the old GateCAttestor duty, not an automatic GC2
     /// Panel enrollment or a substitute for the new shared-role plan.
-    pub fn bmr1_gate_c_lot_checked_v1(
-        &self, claim: Hash64, verifier: PalwBondKeyV2,
-    ) -> Result<Option<Lot>, PalwStateV2Error> {
+    pub fn bmr1_gate_c_lot_checked_v1(&self, claim: Hash64, verifier: PalwBondKeyV2) -> Result<Option<Lot>, PalwStateV2Error> {
         let pointer = Duty::GateCAttestor.key(claim, verifier);
-        let Some(route) = self.kernel_route.as_ref() else { return Ok(None); };
-        let Some(raw) = route.aux.get(&(TABLE, pointer.clone())) else { return Ok(None); };
+        let Some(route) = self.kernel_route.as_ref() else {
+            return Ok(None);
+        };
+        let Some(raw) = route.aux.get(&(TABLE, pointer.clone())) else {
+            return Ok(None);
+        };
         let invalid = PalwStateV2Error::DeltaMismatch;
-        let ((bond, index), owner) = crate::palw_bmr1::duty_pointer(&pointer, raw)
-            .map_err(|_| invalid("invalid BMR1 Gate C duty pointer"))?;
+        let ((bond, index), owner) =
+            crate::palw_bmr1::duty_pointer(&pointer, raw).map_err(|_| invalid("invalid BMR1 Gate C duty pointer"))?;
         if bond != verifier || route.duty_lot_owners.get(&(bond, index)) != Some(&owner) {
             return Err(invalid("BMR1 Gate C lot belongs to another duty"));
         }
@@ -65,17 +71,26 @@ impl PalwChainStateV2 {
 mod tests {
     use super::*;
     use crate::palw_kernel_route_v1::{PalwKernelRouteStateV1, palw_kernel_route_policy_v1};
-    fn id(n: u64) -> Hash64 { Hash64::from_u64_word(n) }
+    fn id(n: u64) -> Hash64 {
+        Hash64::from_u64_word(n)
+    }
     fn state() -> (PalwChainStateV2, PalwBondKeyV2) {
         let bond = PalwBondKeyV2(crate::tx::TransactionOutpoint::new(id(1), 0));
         let mut state = PalwChainStateV2::genesis();
-        state.bonds.insert(bond, PalwBondStateV2 {
-            pubkey: vec![], operator_id: id(2), collateral: 100, slashed: 0,
-            status: PalwBondStatusV2::Active, registered_daa: 0, payout_payload: id(2),
-            capable_classes: Default::default(),
-        });
-        state.kernel_route = Some(PalwKernelRouteStateV1::new(
-            palw_kernel_route_policy_v1(id(3), id(4)), None, Default::default()));
+        state.bonds.insert(
+            bond,
+            PalwBondStateV2 {
+                pubkey: vec![],
+                operator_id: id(2),
+                collateral: 100,
+                slashed: 0,
+                status: PalwBondStatusV2::Active,
+                registered_daa: 0,
+                payout_payload: id(2),
+                capable_classes: Default::default(),
+            },
+        );
+        state.kernel_route = Some(PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(id(3), id(4)), None, Default::default()));
         (state, bond)
     }
     fn source(bond: PalwBondKeyV2) -> Source {
@@ -132,17 +147,25 @@ mod tests {
             let mut trial = TransitionBuilder::new(&both, &params, false, false, false, false, &extras);
             let rows = &mut trial.state.kernel_route.as_mut().unwrap().aux;
             let key = (TABLE, source_key(bond));
-            if let Some(bytes) = source_bytes { rows.insert(key, bytes); } else { rows.remove(&key); }
+            if let Some(bytes) = source_bytes {
+                rows.insert(key, bytes);
+            } else {
+                rows.remove(&key);
+            }
             let damaged = trial.state.clone();
             assert!(formula::claim_change(&mut trial, bond, id(12), id(8), None, Some(5)).is_err());
             assert!(duty_exposure(&mut trial, Duty::PanelSeat, id(13), id(8), bond, 5, true).is_err());
             assert!(trial.entries.is_empty());
             assert_eq!(trial.state, damaged);
         }
-        for entry in b.entries.iter().rev() { apply_delta_entry(&mut b.state, entry, true).unwrap(); }
+        for entry in b.entries.iter().rev() {
+            apply_delta_entry(&mut b.state, entry, true).unwrap();
+        }
         assert_eq!(b.state.kernel_route, initial.kernel_route);
         assert_eq!(b.state.state_root(), initial.state_root());
-        for entry in &b.entries { apply_delta_entry(&mut b.state, entry, false).unwrap(); }
+        for entry in &b.entries {
+            apply_delta_entry(&mut b.state, entry, false).unwrap();
+        }
         assert_eq!(b.state.kernel_route, both.kernel_route);
         assert_eq!(b.state.state_root(), both.state_root());
     }
@@ -158,8 +181,17 @@ mod tests {
         route.update_bmr1_indexes(&pointer, Some(&raw)).unwrap();
         route.aux.insert(pointer, raw);
         assert!(state.bmr1_gate_c_lot_checked_v1(claim, bond).is_err());
-        let lot = Lot { funding: bond, owner: id(2), index: 1, model: id(6), purpose: Purpose::GateC,
-            remaining: 30, liability_until: Some(20), held: true, sequence: 0 };
+        let lot = Lot {
+            funding: bond,
+            owner: id(2),
+            index: 1,
+            model: id(6),
+            purpose: Purpose::GateC,
+            remaining: 30,
+            liability_until: Some(20),
+            held: true,
+            sequence: 0,
+        };
         state.kernel_route.as_mut().unwrap().aux.insert((TABLE, lot_key(bond, 1)), borsh::to_vec(&lot).unwrap());
         assert_eq!(state.bmr1_gate_c_lot_checked_v1(claim, bond).unwrap(), Some(lot));
         state.kernel_route.as_mut().unwrap().duty_lot_owners.remove(&(bond, 1));
