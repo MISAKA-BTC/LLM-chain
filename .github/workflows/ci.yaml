@@ -172,6 +172,12 @@ jobs:
   check-windows:
     name: Check (x86_64-pc-windows-msvc)
     runs-on: windows-latest
+    # Keep the debug checks and assertions while avoiding duplicate incremental
+    # objects and large PDBs when linking both operator binaries on the runner.
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
     steps:
       # Before checkout: CRLF-converted sources are not what rustfmt, or a byte-exact fixture,
       # was written against.

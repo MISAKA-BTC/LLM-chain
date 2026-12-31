@@ -113,16 +113,19 @@ pub(crate) fn open_selected(path: &Path, network: Hash64, class: Hash64, root: H
     Ok(artifact)
 }
 
+// RLIM_INFINITY is not u64::MAX on every supported Unix platform.
+fn finite_byte_limit(bytes: u64) -> bool {
+    (1..libc::RLIM_INFINITY).contains(&bytes)
+}
+
 impl Policy {
     fn fetch(&self, network: Hash64, class: Hash64, root: Hash64, stage_kind: FetchStage) -> Result<(TirArtifactV1, bool)> {
         if !self.helper.is_absolute()
             || !self.cache_dir.is_absolute()
             || self.providers.trim().is_empty()
-            || self.max_file_bytes == 0
-            || self.max_memory_bytes == 0
+            || !finite_byte_limit(self.max_file_bytes)
+            || !finite_byte_limit(self.max_memory_bytes)
             || self.timeout_seconds == 0
-            || self.max_file_bytes >= libc::RLIM_INFINITY
-            || self.max_memory_bytes >= libc::RLIM_INFINITY
         {
             return Err("invalid operator policy for registered model acquisition".into());
         }
@@ -248,6 +251,15 @@ impl Policy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn byte_limits_must_be_positive_and_strictly_below_infinity() {
+        assert!(!finite_byte_limit(0));
+        assert!(finite_byte_limit(1));
+        assert!(finite_byte_limit(libc::RLIM_INFINITY - 1));
+        assert!(!finite_byte_limit(libc::RLIM_INFINITY));
+        assert!(!finite_byte_limit(u64::MAX));
+    }
 
     #[test]
     fn malformed_local_model_and_dangling_link_cannot_trigger_a_replacement() {

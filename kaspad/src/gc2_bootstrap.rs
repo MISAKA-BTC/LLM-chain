@@ -9,6 +9,7 @@ use kaspa_consensus_core::{
     },
     palw_gc2::profile::Gc2Profile,
 };
+#[cfg(unix)]
 use misaka_palw_remote::tb1_exposure::exec_input::opening_journal::provider_archive::ProviderArchiveV1;
 use serde::Deserialize;
 use std::{cell::RefCell, io::Write};
@@ -252,17 +253,25 @@ pub fn audit(configured: &Params, profile: Gc2Profile, path: &Path, pin: &str, a
             if dir.canonicalize()? != dir {
                 return Err(bad("provider archive is not at the specified canonical location"));
             }
-            let archive = ProviderArchiveV1::from_local(dir, genesis, close, slot, claim, work)?;
-            archive.validate(dir, chain, work)?;
-            record(
-                "qf1VerifiedArchiveFiles",
-                "verified",
-                serde_json::json!({"directory":dir,"close":close,"slot":slot}),
-                serde_json::json!({
+            #[cfg(unix)]
+            {
+                let archive = ProviderArchiveV1::from_local(dir, genesis, close, slot, claim, work)?;
+                archive.validate(dir, chain, work)?;
+                record(
+                    "qf1VerifiedArchiveFiles",
+                    "verified",
+                    serde_json::json!({"directory":dir,"close":close,"slot":slot}),
+                    serde_json::json!({
                 "journalBytes":archive.journal.bytes,"journalDigest":archive.journal.digest,
                 "tileBytes":archive.tiles.as_ref().map(|r|r.bytes),"tileDigest":archive.tiles.as_ref().map(|r|r.digest)}),
-            )?;
-            Ok(archive.commitment())
+                )?;
+                Ok(archive.commitment())
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = (chain, genesis);
+                Err(io::Error::new(io::ErrorKind::Unsupported, "verifying provider custody requires Unix"))
+            }
         },
         &mut crate::palw_panel::gc2_predecessor_capture::OriginalCaptureReader,
         |event| output.borrow_mut().emit(&event),

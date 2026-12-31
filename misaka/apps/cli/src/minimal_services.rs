@@ -19,10 +19,14 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
 };
+#[cfg(unix)]
 mod authority;
+#[cfg(unix)]
 mod job;
 mod operator;
+#[cfg(unix)]
 pub(crate) use authority::{AuthorityArgs, run as resident_authority};
+#[cfg(unix)]
 pub(crate) use job::{JobArgs, run as sign_job};
 pub(crate) use operator::{OperatorArgs, run as register_operator};
 

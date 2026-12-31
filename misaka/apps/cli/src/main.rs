@@ -2386,8 +2386,10 @@ enum PalwCmd {
     /// Sign an explicit native common Panel enrollment and save its ordinary carrier. Submit only with --submit.
     MinimalOperator(minimal_services::OperatorArgs),
     /// Prepare, sign and inspect finite resident worker and payer authority.
+    #[cfg(unix)]
     ResidentAuthority(minimal_services::AuthorityArgs),
     /// Sign the prepared v2 Job with owner, native reward owner and payer consents; save its ordinary carrier.
+    #[cfg(unix)]
     SignReviewJob(minimal_services::JobArgs),
     /// Inspect one earned fixed service-payment instruction at a pinned parent. Read-only.
     ReviewFee(minimal_services::QuoteArgs),
@@ -3868,13 +3870,12 @@ enum BondCmd {
         request: std::path::PathBuf,
     },
     /// Sign a bond's first model-capital assignment for a separate lifecycle carrier submission.
+    #[cfg(unix)]
     AssignCapital {
         /// Require the owner's separately reviewed block for the sequence-one declaration.
-        #[cfg(unix)]
         #[arg(long, conflicts_with = "pinned_block_file")]
         pinned_block: Option<kaspa_consensus_core::Hash64>,
         /// Read that reviewed block after connecting to the node.
-        #[cfg(unix)]
         #[arg(long)]
         pinned_block_file: Option<std::path::PathBuf>,
         #[command(flatten)]
@@ -5844,7 +5845,9 @@ async fn run_cli() -> std::process::ExitCode {
             Box::pin(async move { minimal_review_job::prepare(ctx, pinned_block, &offer, &out, json).await })
         }
         Command::Palw(PalwCmd::MinimalOperator(args)) => Box::pin(minimal_services::register_operator(ctx, args)),
+        #[cfg(unix)]
         Command::Palw(PalwCmd::ResidentAuthority(args)) => Box::pin(minimal_services::resident_authority(ctx, args)),
+        #[cfg(unix)]
         Command::Palw(PalwCmd::SignReviewJob(args)) => Box::pin(minimal_services::sign_job(ctx, args)),
         Command::Palw(PalwCmd::ReviewFee(args)) => Box::pin(minimal_services::quote(ctx, args)),
         Command::Palw(PalwCmd::PendingReviewFees(args)) => Box::pin(minimal_services::pending(ctx, args)),
@@ -6377,6 +6380,7 @@ async fn run_cli() -> std::process::ExitCode {
             })
         }
         Command::Bond(BondCmd::CapitalPreflight { request }) => Box::pin(async move { bond::preview_capital(ctx, &request).await }),
+        #[cfg(unix)]
         Command::Bond(BondCmd::AssignCapital {
             key,
             bond,
@@ -6384,26 +6388,12 @@ async fn run_cli() -> std::process::ExitCode {
             amount_sompi,
             continuity,
             out,
-            #[cfg(unix)]
             pinned_block,
-            #[cfg(unix)]
             pinned_block_file,
         }) => Box::pin(async move {
-            #[cfg(unix)]
             let review = (pinned_block.is_some() || pinned_block_file.is_some())
                 .then_some(paid_submission::ReviewedBlock { pinned_block, pinned_block_file });
-            bond::assign_capital(
-                ctx,
-                &key.source(),
-                &bond,
-                &class_id,
-                amount_sompi,
-                continuity.as_deref(),
-                &out,
-                #[cfg(unix)]
-                review,
-            )
-            .await
+            bond::assign_capital(ctx, &key.source(), &bond, &class_id, amount_sompi, continuity.as_deref(), &out, review).await
         }),
         Command::Bond(BondCmd::Capability { key, bond, class_id, declare, dry_run, yes }) => Box::pin(async move {
             bond::capability(ctx, &key.source(), bond.as_deref(), class_id.as_deref(), &declare, dry_run, yes).await

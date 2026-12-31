@@ -9,7 +9,7 @@ use kaspa_consensus_core::{
     palw_g14_gates_v1::palw_private_moe2_tb1_panel_genesis,
     palw_tb1::{bootstrap::Tb1BootstrapPlan, panel_policy::Tb1PanelPolicy, panel_reply_carrier::actor_id},
 };
-use std::{fs::OpenOptions, io::Read, os::unix::fs::OpenOptionsExt, path::Path};
+use std::{io::Read, path::Path};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Tb1Profile {
@@ -133,8 +133,7 @@ pub(super) fn params_for_ids(salt: &PalwDrillSaltV1, plan: Hash64, panel: Hash64
 }
 
 fn read<T: borsh::BorshDeserialize>(path: &Path) -> Result<T, String> {
-    let file =
-        OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path).map_err(|e| e.to_string())?;
+    let file = crate::open_regular_input(path).map_err(|e| e.to_string())?;
     if !file.metadata().map_err(|e| e.to_string())?.is_file() {
         return Err("expected a regular TB1 configuration file".into());
     }
@@ -404,73 +403,82 @@ mod tests {
         assert_eq!(native.private_tb1_panel_policy(), Some(policy.id()));
         assert_eq!(p.private_tb1_bootstrap_plan(), Some(plan.id()));
         assert_eq!(p.private_tb1_panel_policy(), Some(policy.id()));
-        let enroll = |dir: &Path, seed, storage| {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::write(dir.join("plan.borsh"), borsh::to_vec(&plan).unwrap()).unwrap();
-            for (name, secret) in [("signing.seed", [seed; 32]), ("storage.key", [storage; 32])] {
-                let file = dir.join(name);
-                std::fs::write(&file, secret).unwrap();
-                std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
-            }
-            std::fs::create_dir(dir.join("outbox")).unwrap();
-            super::super::enroll_private_tb1_holder(&p, dir).unwrap();
-        };
-        enroll(path, 1, 56);
-        let other = tempfile::tempdir().unwrap();
-        enroll(other.path(), 2, 57);
-        use misaka_palw_remote::tb1_exposure::{
-            Tb1ExposureJournal,
-            vss_link::{BootstrapVssLink, Phase},
-        };
-        let custody = path.join("custody");
-        let domain = palw_network_domain_v2_for(p.net.to_string().as_bytes(), Some(p.genesis.hash));
-        let key = generate_key_pair([1; 32]);
-        let recipient_key = generate_key_pair([2; 32]);
-        assert_eq!(std::fs::read_dir(&custody).unwrap().count(), 4);
-        for round in plan.rounds(domain.as_bytes()).unwrap() {
-            let dealer = |recipient| BootstrapVssLink::new(&p, &plan, round.purpose, 0, 0, recipient, Phase::Dealer).unwrap();
-            let reopen = || Tb1ExposureJournal::resume(&custody, &round.id(), &key.verification_key, 0).unwrap();
-            let local = dealer(1).local_dealer_pair(&reopen(), &key, &[56; 32]).unwrap();
-            assert_eq!(dealer(2).local_dealer_pair(&reopen(), &key, &[56; 32]).unwrap(), local);
-            assert!(dealer(1).local_dealer_pair(&reopen(), &key, &[57; 32]).is_err());
-            use std::{os::unix::net::UnixStream, time::Duration};
-            let (mut sender, mut receiver) = UnixStream::pair().unwrap();
-            for socket in [&sender, &receiver] {
-                socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-                socket.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
-            }
-            let peer_dir = other.path().join("custody");
-            let peer_journal = || Tb1ExposureJournal::resume(&peer_dir, &round.id(), &recipient_key.verification_key, 1).unwrap();
-            let link = dealer(1);
-            let received = std::thread::scope(|s| {
-                let send = s.spawn(|| link.send_stored_dealer_pair(&mut sender, &mut reopen(), &key, &[56; 32]));
-                let received = link.receive_dealer_pair(&mut receiver, &mut peer_journal(), &recipient_key, &[57; 32]).unwrap();
-                send.join().unwrap().unwrap();
-                received
-            });
-            assert_eq!(link.reopen_dealer_pair(&peer_journal(), &recipient_key, &[57; 32]).unwrap(), received);
+        #[cfg(not(unix))]
+        {
+            let err = super::super::enroll_private_tb1_holder(&p, path).unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::Unsupported);
+            assert!(!path.join("custody").exists());
         }
-        assert_eq!(super::super::enroll_private_tb1_holder(&p, path).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
-        // Re-enrollment after a lost polynomial must never give an existing
-        // round a second dealer secret. The surviving round is still readable.
-        let polynomial = std::fs::read_dir(&custody)
-            .unwrap()
-            .map(|e| e.unwrap().path())
-            .find(|p| p.extension().is_some_and(|e| e == "tb1-polynomial"))
-            .unwrap();
-        std::fs::remove_file(&polynomial).unwrap();
-        assert_eq!(super::super::enroll_private_tb1_holder(&p, path).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
-        let mut missing = 0;
-        for round in plan.rounds(domain.as_bytes()).unwrap() {
-            let link = BootstrapVssLink::new(&p, &plan, round.purpose, 0, 0, 1, Phase::Dealer).unwrap();
-            let journal = Tb1ExposureJournal::resume(&custody, &round.id(), &key.verification_key, 0).unwrap();
-            if let Err(error) = link.local_dealer_pair(&journal, &key, &[56; 32]) {
-                assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
-                missing += 1;
+        #[cfg(unix)]
+        {
+            let enroll = |dir: &Path, seed, storage| {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::write(dir.join("plan.borsh"), borsh::to_vec(&plan).unwrap()).unwrap();
+                for (name, secret) in [("signing.seed", [seed; 32]), ("storage.key", [storage; 32])] {
+                    let file = dir.join(name);
+                    std::fs::write(&file, secret).unwrap();
+                    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+                }
+                std::fs::create_dir(dir.join("outbox")).unwrap();
+                super::super::enroll_private_tb1_holder(&p, dir).unwrap();
+            };
+            enroll(path, 1, 56);
+            let other = tempfile::tempdir().unwrap();
+            enroll(other.path(), 2, 57);
+            use misaka_palw_remote::tb1_exposure::{
+                Tb1ExposureJournal,
+                vss_link::{BootstrapVssLink, Phase},
+            };
+            let custody = path.join("custody");
+            let domain = palw_network_domain_v2_for(p.net.to_string().as_bytes(), Some(p.genesis.hash));
+            let key = generate_key_pair([1; 32]);
+            let recipient_key = generate_key_pair([2; 32]);
+            assert_eq!(std::fs::read_dir(&custody).unwrap().count(), 4);
+            for round in plan.rounds(domain.as_bytes()).unwrap() {
+                let dealer = |recipient| BootstrapVssLink::new(&p, &plan, round.purpose, 0, 0, recipient, Phase::Dealer).unwrap();
+                let reopen = || Tb1ExposureJournal::resume(&custody, &round.id(), &key.verification_key, 0).unwrap();
+                let local = dealer(1).local_dealer_pair(&reopen(), &key, &[56; 32]).unwrap();
+                assert_eq!(dealer(2).local_dealer_pair(&reopen(), &key, &[56; 32]).unwrap(), local);
+                assert!(dealer(1).local_dealer_pair(&reopen(), &key, &[57; 32]).is_err());
+                use std::{os::unix::net::UnixStream, time::Duration};
+                let (mut sender, mut receiver) = UnixStream::pair().unwrap();
+                for socket in [&sender, &receiver] {
+                    socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                    socket.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
+                }
+                let peer_dir = other.path().join("custody");
+                let peer_journal = || Tb1ExposureJournal::resume(&peer_dir, &round.id(), &recipient_key.verification_key, 1).unwrap();
+                let link = dealer(1);
+                let received = std::thread::scope(|s| {
+                    let send = s.spawn(|| link.send_stored_dealer_pair(&mut sender, &mut reopen(), &key, &[56; 32]));
+                    let received = link.receive_dealer_pair(&mut receiver, &mut peer_journal(), &recipient_key, &[57; 32]).unwrap();
+                    send.join().unwrap().unwrap();
+                    received
+                });
+                assert_eq!(link.reopen_dealer_pair(&peer_journal(), &recipient_key, &[57; 32]).unwrap(), received);
             }
+            assert_eq!(super::super::enroll_private_tb1_holder(&p, path).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+            // Re-enrollment after a lost polynomial must never give an existing
+            // round a second dealer secret. The surviving round is still readable.
+            let polynomial = std::fs::read_dir(&custody)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .find(|p| p.extension().is_some_and(|e| e == "tb1-polynomial"))
+                .unwrap();
+            std::fs::remove_file(&polynomial).unwrap();
+            assert_eq!(super::super::enroll_private_tb1_holder(&p, path).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+            let mut missing = 0;
+            for round in plan.rounds(domain.as_bytes()).unwrap() {
+                let link = BootstrapVssLink::new(&p, &plan, round.purpose, 0, 0, 1, Phase::Dealer).unwrap();
+                let journal = Tb1ExposureJournal::resume(&custody, &round.id(), &key.verification_key, 0).unwrap();
+                if let Err(error) = link.local_dealer_pair(&journal, &key, &[56; 32]) {
+                    assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+                    missing += 1;
+                }
+            }
+            assert_eq!(missing, 1);
+            assert!(!polynomial.exists());
         }
-        assert_eq!(missing, 1);
-        assert!(!polynomial.exists());
         policy.max_originals = 2;
         std::fs::write(&panel_file, borsh::to_vec(&policy).unwrap()).unwrap();
         assert_ne!(private_tb1_params(&salt, path).unwrap().genesis.hash, p.genesis.hash);

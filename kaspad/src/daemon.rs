@@ -113,6 +113,22 @@ pub fn palw_rcore_build_can_run_v1(
 }
 
 pub fn validate_args(args: &Args) -> ConfigResult<()> {
+    // Reject configured duties before opening stores. Never silently start without the owner's signer.
+    #[cfg(not(unix))]
+    {
+        if args.palw_tb1_holder_dir.is_some()
+            || args.palw_tb1_enroll_dir.is_some()
+            || args.palw_tb1_standby_dir.is_some()
+            || args.palw_court_worker_dir.is_some()
+        {
+            return Err(ConfigError::UnixCustodyRequired);
+        }
+        #[cfg(feature = "private-integration-config")]
+        if args.private_extra_tb1_holder_dir.is_some() {
+            return Err(ConfigError::UnixCustodyRequired);
+        }
+    }
+
     #[cfg(feature = "devnet-prealloc")]
     {
         if args.num_prealloc_utxos.is_some() && !(args.devnet || args.simnet) {
@@ -739,14 +755,17 @@ pub(crate) fn create_core_with_runtime_inner(
         }
     }
 
+    #[cfg(unix)]
     let court_worker = args.palw_court_worker_dir.as_ref().map(|dir| {
         crate::palw_tb1_holder::ConfiguredHolder::open_public(&config.params, std::path::Path::new(dir))
             .unwrap_or_else(|error| panic!("could not start configured public Court worker: {error}"))
     });
+    #[cfg(unix)]
     let tb1_holder = args.palw_tb1_holder_dir.as_ref().map(|dir| {
         crate::palw_tb1_holder::ConfiguredHolder::open(&config.params, std::path::Path::new(dir))
             .unwrap_or_else(|error| panic!("could not start configured TB1 holder: {error}"))
     });
+    #[cfg(unix)]
     let tb1_standby = args.palw_tb1_standby_dir.as_deref().map(|dir| {
         let primary = tb1_holder.as_ref().expect("standby requires a primary T12 holder");
         primary
@@ -2099,19 +2118,22 @@ Do you confirm? (y/n)";
 
     // Create an async runtime and register the top-level async services
     let async_runtime = Arc::new(AsyncRuntime::new(args.async_threads));
-    #[cfg(feature = "private-integration-config")]
+    #[cfg(all(unix, feature = "private-integration-config"))]
     if let Some(extra) = &args.private_extra_tb1_holder_dir {
         assert!(config.params.private_paid_qf1(), "extra TB1 holder requires isolated paid rehearsal");
         let holder = crate::palw_tb1_holder::ConfiguredHolder::open(&config.params, std::path::Path::new(extra))
             .unwrap_or_else(|error| panic!("could not start second independent TB1 holder: {error}"));
         async_runtime.register(Arc::new(holder.service(consensus_manager.clone(), config.clone(), flow_context.clone())));
     }
+    #[cfg(unix)]
     if let Some(worker) = court_worker {
         async_runtime.register(Arc::new(worker.service(consensus_manager.clone(), config.clone(), flow_context.clone())));
     }
+    #[cfg(unix)]
     if let Some(holder) = tb1_holder {
         async_runtime.register(Arc::new(holder.service(consensus_manager.clone(), config.clone(), flow_context.clone())));
     }
+    #[cfg(unix)]
     if let Some(holder) = tb1_standby {
         async_runtime.register(Arc::new(holder.service(consensus_manager.clone(), config.clone(), flow_context.clone())));
     }
@@ -2917,6 +2939,24 @@ mod tests {
         let mut argv = vec!["kaspad"];
         argv.extend_from_slice(extra);
         Args::parse(argv).expect("args parse")
+    }
+
+    #[cfg(not(unix))]
+    #[test]
+    fn unsupported_custody_is_refused_before_opening_stores() {
+        let mut args = parse(&[]);
+        assert!(validate_args(&args).is_ok());
+        for index in 0..4 {
+            let field = match index {
+                0 => &mut args.palw_tb1_holder_dir,
+                1 => &mut args.palw_tb1_standby_dir,
+                2 => &mut args.palw_court_worker_dir,
+                _ => &mut args.palw_tb1_enroll_dir,
+            };
+            *field = Some("unopened".into());
+            assert!(matches!(validate_args(&args), Err(ConfigError::UnixCustodyRequired)));
+            args = parse(&[]);
+        }
     }
 
     #[test]

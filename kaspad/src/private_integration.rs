@@ -32,7 +32,7 @@ mod bootstrap;
 #[cfg(feature = "private-integration-clock")]
 pub(crate) mod paid_model_retirement;
 mod tb1_bootstrap;
-pub use crate::palw_tb1_holder::enroll_tb1_holder as enroll_private_tb1_holder;
+pub use crate::enroll_tb1_holder as enroll_private_tb1_holder;
 pub use tb1_bootstrap::{
     PRIVATE_PAID_FAST_ROUNDS, private_fow1_public_final_params, private_paid_qf1_config_params, private_paid_qf1_fast_params,
     private_paid_qf1_fast_plan_params, private_paid_qf1_params, private_paid_qf1_plan_params, private_tb1_native_params,
@@ -46,8 +46,16 @@ pub fn private_holder_service(
     config: std::sync::Arc<kaspa_consensus_core::config::Config>,
     flow: std::sync::Arc<kaspa_p2p_flows::flow_context::FlowContext>,
 ) -> std::io::Result<std::sync::Arc<dyn kaspa_core::task::service::AsyncService>> {
-    let holder = crate::palw_tb1_holder::ConfiguredHolder::open(&config.params, root)?;
-    Ok(std::sync::Arc::new(holder.service(manager, config, flow)))
+    #[cfg(unix)]
+    {
+        let holder = crate::palw_tb1_holder::ConfiguredHolder::open(&config.params, root)?;
+        Ok(std::sync::Arc::new(holder.service(manager, config, flow)))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (root, manager, config, flow);
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "TB1 custody requires Unix"))
+    }
 }
 /// The G14 collusion drill's private rulesets (`g14-v1`).
 pub mod g14_drill_factory;

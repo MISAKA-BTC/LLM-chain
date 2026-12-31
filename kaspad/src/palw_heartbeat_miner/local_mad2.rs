@@ -361,10 +361,7 @@ impl ResidentPacketV2 {
                 {
                     return Err(io::Error::other("resident objective acquisition changes its Original reference"));
                 }
-                misaka_palw_remote::tb1_exposure::exec_input::registered_audit::minimal_facts::requested_coordinate(
-                    &transactions[0].payload,
-                    claim,
-                )?;
+                misaka_palw_remote::opening_request::requested_coordinate(&transactions[0].payload, claim)?;
                 (Hash64::default(), true)
             }
             ResidentStageV2::Original { offer } => {
@@ -542,11 +539,7 @@ impl LocalMad2 {
         }
         let mut bytes = Vec::new();
         {
-            use std::os::unix::fs::OpenOptionsExt;
-            let file = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
-            if !file.metadata()?.is_file() {
-                return Err(io::Error::other("local mining packet must be a regular file"));
-            }
+            let file = crate::open_regular_input(path)?;
             file.take(max_bytes + 1).read_to_end(&mut bytes)?;
         }
         if bytes.len() as u64 > max_bytes {
@@ -890,6 +883,7 @@ impl super::PalwHeartbeatMinerService {
         if !packet.matches(&candidate) {
             return Err("signed carriers, parent, deadline or native coinbase admission marker mismatch".into());
         }
+        #[cfg(unix)]
         let _ = misaka_palw_remote::tb1_exposure::runtime_events::original_carriage(
             None,
             packet.parent,
@@ -1059,6 +1053,21 @@ mod tests {
         assert!(same_mailbox(&packet, &root.join("sub/../worker.json")));
         assert!(same_mailbox(&packet, &root.join("worker.submitted-child")));
         assert!(!same_mailbox(&packet, &root.join("model.json")));
+    }
+
+    #[test]
+    fn local_packets_must_be_regular_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("packet.json");
+        fs::write(&path, b"packet").unwrap();
+        assert!(crate::open_regular_input(&path).is_ok());
+        assert!(crate::open_regular_input(dir.path()).is_err());
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("link.json");
+            std::os::unix::fs::symlink(&path, &link).unwrap();
+            assert!(crate::open_regular_input(&link).is_err());
+        }
     }
 
     #[tokio::test]

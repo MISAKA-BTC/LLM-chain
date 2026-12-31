@@ -6,6 +6,43 @@ pub mod daemon;
 #[cfg(feature = "evm")]
 pub mod eth_rpc;
 pub mod gc2_bootstrap;
+
+/// Open an existing local packet or configuration without following the final link.
+/// Verify the opened handle as the directory entry may change during the open.
+fn open_regular_input(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    use std::io::{Error, ErrorKind};
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    if !cfg!(any(unix, windows)) {
+        return Err(Error::new(ErrorKind::Unsupported, "safe local input unavailable"));
+    }
+    let file = opts.open(path)?;
+    let metadata = file.metadata()?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(Error::new(ErrorKind::InvalidData, "local input is a reparse point"));
+        }
+    }
+    if !metadata.is_file() {
+        return Err(Error::new(ErrorKind::InvalidData, "local input must be a regular file"));
+    }
+    Ok(file)
+}
+
 pub mod palw_agent;
 /// int-10.2 A1: the class artifacts a replay reads in place, pinned in RAM and counted once — the
 /// 2026-10-01 replay-memory note (node policy).
@@ -39,13 +76,21 @@ pub mod palw_heartbeat_miner;
 pub mod palw_host_ledger;
 pub mod palw_improve_watch;
 pub mod palw_lane_watch;
+#[cfg(unix)]
 mod palw_tb1_holder;
 pub mod revision;
+
+#[cfg(not(unix))]
+pub fn enroll_tb1_holder(_params: &kaspa_consensus_core::config::params::Params, _root: &std::path::Path) -> std::io::Result<()> {
+    Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "TB1 custody requires Unix"))
+}
+
+#[cfg(unix)]
 pub use palw_tb1_holder::{
     SuccessorCrossChecks, check_successor_joint_custody, enroll_tb1_holder, request_common_release, sign_testnet_model_vote,
     successor_complaints, successor_dealer_custody,
 };
-#[cfg(feature = "private-integration-config")]
+#[cfg(all(unix, feature = "private-integration-config"))]
 pub use palw_tb1_holder::{prepare_common_role_keys, review_common_recovery_funding, sign_common_recovery, sign_common_role_keys};
 /// LG14-B (RFC-0014 §4–§5 on the legacy V2 route): the public localizer and the producer's responder for the legacy held DA units.
 pub mod palw_legacy_held_v2;
