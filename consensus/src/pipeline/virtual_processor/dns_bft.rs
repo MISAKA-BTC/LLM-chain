@@ -13,6 +13,8 @@
 //! chain, verifies signatures, and hands the verified inputs over.
 
 use super::VirtualStateProcessor;
+#[cfg(test)]
+use crate::model::stores::stake_bonds::StakeBondsStoreReader;
 use crate::model::{
     services::reachability::ReachabilityService,
     stores::{
@@ -36,6 +38,8 @@ use kaspa_consensus_core::{
     },
     tx::{TransactionId, TransactionOutpoint},
 };
+#[cfg(test)]
+use kaspa_consensus_core::{dns_bft_v1::dns_bft_precommit_duty_v1, dns_finality::PrecommitDuty};
 use kaspa_core::{debug, info, warn};
 use kaspa_txscript::verify_mldsa87_with_context;
 use parking_lot::Mutex;

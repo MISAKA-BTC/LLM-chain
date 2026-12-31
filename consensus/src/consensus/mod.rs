@@ -18,6 +18,10 @@ mod utxo_set_override;
 
 use crate::pipeline::virtual_processor::PalwWeighFaultV2;
 use kaspa_consensus_core::Hash64;
+#[cfg(test)]
+use kaspa_consensus_core::dns_finality::{
+    CanonicalLaggedEpochAnchor, ValidatorAttestationTarget, ready_epoch_from_tip_blue_score, stake_attestation_message,
+};
 
 use crate::{
     config::Config,
