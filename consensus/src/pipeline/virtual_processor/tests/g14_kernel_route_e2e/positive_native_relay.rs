@@ -36,11 +36,11 @@ const RELAY_ACTIVATION_DAA: u64 = 8;
 #[test]
 fn positive_initial_relay_burns_once_through_the_native_node() {
     let name = format!("{}::native_relay_worker", module_path!().split_once("::").unwrap().1);
-    let status = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", &name, "--nocapture", "--test-threads=1"])
-        .env(RELAY_CHILD, "1")
-        .status()
-        .unwrap();
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    if let Some(dir) = std::env::var_os("MISAKA_RELAY_TEST_TMPDIR") {
+        command.env("TMPDIR", dir);
+    }
+    let status = command.args(["--exact", &name, "--nocapture", "--test-threads=1"]).env(RELAY_CHILD, "1").status().unwrap();
     assert!(status.success(), "the private native relay fixture failed: {status}");
 }
 

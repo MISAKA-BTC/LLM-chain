@@ -880,8 +880,10 @@ fn market_journal_usage(native: &crate::consensus::Consensus) -> serde_json::Val
     })
 }
 
+#[cfg(unix)]
 #[path = "launch_economy_pruned_wire.rs"]
 mod launch_economy;
+#[cfg(unix)]
 pub(in crate::pipeline::virtual_processor::tests) use launch_economy::compare_launch_transition;
 
 /// Synchronize physical samples with the operation under measurement. The
@@ -1493,6 +1495,7 @@ pub(in crate::pipeline::virtual_processor::tests) async fn receive_holder_pair<c
 
 /// Relay a funded material pair before either carrier has entered a block.
 /// Each peer opens its own checkpoint, pool, consensus manager and TCP adaptor.
+#[cfg(unix)]
 pub(in crate::pipeline::virtual_processor::tests) async fn relay_material_pair(
     prefix: &TestConsensus,
     cfg: &Config,

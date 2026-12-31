@@ -198,7 +198,17 @@ fn hits_and_bodies() -> (Vec<Hit>, BTreeMap<String, String>) {
 }
 
 fn is_gated(inventory: &BTreeMap<&'static str, Why>, bodies: &BTreeMap<String, String>, f: &str) -> bool {
-    matches!(inventory.get(f), Some(Why::Gated)) && bodies.get(f).is_some_and(|b| b.contains("dns_retired_at("))
+    // Current protocol voting also retires on the original DNS fence. Check that
+    // dependency in the wrapper itself before accepting a delegated check.
+    let voting_retires_dns = bodies.get("dns_voting_retired_at").is_some_and(|body| {
+        body.lines().any(|line| line.trim() == "self.dns_retired_at(daa) || self.palw_current_protocol_active_at(daa)")
+    });
+    matches!(inventory.get(f), Some(Why::Gated))
+        && bodies.get(f).is_some_and(|body| {
+            body.lines()
+                .filter(|line| !line.trim_start().starts_with("//"))
+                .any(|line| line.contains("dns_retired_at(") || (voting_retires_dns && line.contains("self.dns_voting_retired_at(")))
+        })
 }
 
 #[test]

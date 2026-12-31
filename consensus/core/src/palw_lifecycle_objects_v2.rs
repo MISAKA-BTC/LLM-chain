@@ -2849,6 +2849,7 @@ pub const PALW_A2_KIND_FENCE_TABLE_V1: &[PalwA2RowV1] = &[
     a2_row(PalwA2SlotV1::ObjectTags { lo: 247, hi: 247 }, "palw_memory_routing_court_v2", "RFC06 routed material retrieval V2", true),
     a2_row(PalwA2SlotV1::ObjectTags { lo: 248, hi: 248 }, "palw_memory_routing_court_v2", "RFC06 reader/router declaration", true),
     a2_row(PalwA2SlotV1::ObjectTags { lo: 249, hi: 249 }, "palw_memory_routing_court_v2", "RFC06 routing-court accusation", true),
+    a2_row(PalwA2SlotV1::ObjectTags { lo: 250, hi: 250 }, "palw_court_family_supplier_v1", "Court family material supply", true),
     a2_row(
         PalwA2SlotV1::StateEncoding {
             what: "kernel route aux148 fixed epoch/roster, source-work and canonical-input index; selected-slot approvals and historical source settlement",
@@ -3596,6 +3597,7 @@ pub const PALW_A2_TAG_ALLOCATIONS_V1: &[(u8, u8, &str, &[&str])] = &[
     (247, 247, "RFC06 explicit routed material response", &["palw_memory_routing_court_v2"]),
     (248, 248, "RFC06 reader/router declaration", &["palw_memory_routing_court_v2"]),
     (249, 249, "RFC06 routing-court accusation", &["palw_memory_routing_court_v2"]),
+    (250, 250, "Court family material supply", &["palw_court_family_supplier_v1"]),
     // Lead approval 2026-10-27 (coordinator, lane GC-DUTY): two kinds the base landed without an allocation.
     (245, 245, "ADR-0191 designated-custodian event (PALW_TIR_DESIGNATED_EVENT_TAG_V1)", &["palw_tir_designated_answers_v1"]),
     (255, 255, "staged TIR shared material intake (PALW_KERNEL_PARAMETER_STAGE_V4)", &["palw_staged_tir_route_v1"]),
@@ -5927,6 +5929,7 @@ pub(crate) mod tests {
             (232, 0xc982f0b31e567ae7),
             // lane GC-DUTY 2026-10-27: tag 255 landed in the base without a pin (Lead-approved allocation pass).
             (255, 0x2576d779d6c968e8),
+            (250, 0xaf23ffa1151ebd7c),
             // Lane g14-fam-panelda (ADR-0206): the PanelDa disclosure (233), under `palw_panel_da_disclosure_v1`.
             (233, 0x9efb3eb370a1ed2e),
             // RFC-0024 §4/§5 (tags 201-204, lane r5-p2-terminal), owned by `palw_tir_bounded_door_v1`. Derived without a build by

@@ -205,12 +205,14 @@ mod tests {
             assert_match!(body_processor.validate_body_in_context(&block.to_immutable()), Err(RuleError::MissingParents(_)));
         }
 
-        let valid_block = consensus.build_block_with_parents_and_transactions(3.into(), vec![config.genesis.hash], vec![]);
-        consensus.validate_and_insert_block(valid_block.to_immutable()).virtual_state_task.await.unwrap();
+        // The virtual processor authenticates the serialized header when looking up its history.
+        // Always use the actual accepted parent hash when building descendants.
+        let valid_hash = consensus.add_finalized_empty_block(config.genesis.hash, 3).await.unwrap();
         {
-            let mut block = consensus.build_block_with_parents_and_transactions(2.into(), vec![3.into()], vec![]);
+            let mut block = consensus.build_block_with_parents_and_transactions(2.into(), vec![valid_hash], vec![]);
             block.transactions[0].payload[8..16].copy_from_slice(&(5_u64).to_le_bytes());
             block.header.hash_merkle_root = calc_hash_merkle_root(block.transactions.iter());
+            block.header.finalize();
 
             // kaspa-pq: pre-deflationary subsidy == year-1 per-block subsidy at 10 BPS (table[0].div_ceil(10)).
             assert_match!(
@@ -224,9 +226,10 @@ mod tests {
         }
 
         {
-            let mut block = consensus.build_block_with_parents_and_transactions(4.into(), vec![3.into()], vec![]);
+            let mut block = consensus.build_block_with_parents_and_transactions(4.into(), vec![valid_hash], vec![]);
             block.transactions[0].payload[0..8].copy_from_slice(&(100_u64).to_le_bytes());
             block.header.hash_merkle_root = calc_hash_merkle_root(block.transactions.iter());
+            block.header.finalize();
 
             assert_match!(
                 consensus.validate_and_insert_block(block.to_immutable()).virtual_state_task.await,
@@ -235,9 +238,10 @@ mod tests {
         }
 
         {
-            let mut block = consensus.build_block_with_parents_and_transactions(5.into(), vec![3.into()], vec![]);
+            let mut block = consensus.build_block_with_parents_and_transactions(5.into(), vec![valid_hash], vec![]);
             block.transactions[0].payload = vec![];
             block.header.hash_merkle_root = calc_hash_merkle_root(block.transactions.iter());
+            block.header.finalize();
 
             assert_match!(
                 consensus.validate_and_insert_block(block.to_immutable()).virtual_state_task.await,
@@ -245,49 +249,39 @@ mod tests {
             );
         }
 
-        let valid_block_child = consensus.build_block_with_parents_and_transactions(6.into(), vec![3.into()], vec![]);
-        consensus.validate_and_insert_block(valid_block_child.clone().to_immutable()).virtual_state_task.await.unwrap();
+        let child_hash = consensus.add_finalized_empty_block(valid_hash, 6).await.unwrap();
+        let child_daa = consensus.get_header(child_hash).unwrap().daa_score;
         {
             // The block DAA score is 2 (>= deflationary_phase_daa_score), so the subsidy comes from
             // the decay table: month 0 => table[0].div_ceil(10) = 370_468_345 sompi.
-            let mut block = consensus.build_block_with_parents_and_transactions(7.into(), vec![6.into()], vec![]);
+            let mut block = consensus.build_block_with_parents_and_transactions(7.into(), vec![child_hash], vec![]);
             block.transactions[0].payload[8..16].copy_from_slice(&(5_u64).to_le_bytes());
             block.header.hash_merkle_root = calc_hash_merkle_root(block.transactions.iter());
+            block.header.finalize();
             assert_match!(consensus.validate_and_insert_block(block.to_immutable()).virtual_state_task.await, Err(RuleError::WrongSubsidy(expected,_)) if expected == 370468345);
         }
 
         {
             // Check that the same daa score as the block's daa score or higher fails, but lower passes.
-            let tip_daa_score = valid_block_child.header.daa_score + 1;
-            check_for_lock_time_and_sequence(&consensus, valid_block_child.header.hash, 8.into(), tip_daa_score + 1, 0, false).await;
-            check_for_lock_time_and_sequence(&consensus, valid_block_child.header.hash, 9.into(), tip_daa_score, 0, false).await;
-            check_for_lock_time_and_sequence(&consensus, valid_block_child.header.hash, 10.into(), tip_daa_score - 1, 0, true).await;
+            let tip_daa_score = child_daa + 1;
+            check_for_lock_time_and_sequence(&consensus, child_hash, 8.into(), tip_daa_score + 1, 0, false).await;
+            check_for_lock_time_and_sequence(&consensus, child_hash, 9.into(), tip_daa_score, 0, false).await;
+            check_for_lock_time_and_sequence(&consensus, child_hash, 10.into(), tip_daa_score - 1, 0, true).await;
 
-            let valid_block_child_gd = consensus.ghostdag_store().get_data(valid_block_child.header.hash).unwrap();
+            let valid_block_child_gd = consensus.ghostdag_store().get_data(child_hash).unwrap();
             let (valid_block_child_gd_pmt, _) = consensus.window_manager().calc_past_median_time(&valid_block_child_gd).unwrap();
             let past_median_time = valid_block_child_gd_pmt + 1;
 
             // Check that the same past median time as the block's or higher fails, but lower passes.
-            let tip_daa_score = valid_block_child.header.daa_score + 1;
-            check_for_lock_time_and_sequence(&consensus, valid_block_child.header.hash, 11.into(), past_median_time + 1, 0, false)
-                .await;
-            check_for_lock_time_and_sequence(&consensus, valid_block_child.header.hash, 12.into(), past_median_time, 0, false).await;
-            check_for_lock_time_and_sequence(&consensus, valid_block_child.header.hash, 13.into(), past_median_time - 1, 0, true)
-                .await;
+            let tip_daa_score = child_daa + 1;
+            check_for_lock_time_and_sequence(&consensus, child_hash, 11.into(), past_median_time + 1, 0, false).await;
+            check_for_lock_time_and_sequence(&consensus, child_hash, 12.into(), past_median_time, 0, false).await;
+            check_for_lock_time_and_sequence(&consensus, child_hash, 13.into(), past_median_time - 1, 0, true).await;
 
             // We check that if the transaction is marked as finalized it'll pass for any lock time.
-            check_for_lock_time_and_sequence(
-                &consensus,
-                valid_block_child.header.hash,
-                14.into(),
-                past_median_time + 1,
-                u64::MAX,
-                true,
-            )
-            .await;
+            check_for_lock_time_and_sequence(&consensus, child_hash, 14.into(), past_median_time + 1, u64::MAX, true).await;
 
-            check_for_lock_time_and_sequence(&consensus, valid_block_child.header.hash, 15.into(), tip_daa_score + 1, u64::MAX, true)
-                .await;
+            check_for_lock_time_and_sequence(&consensus, child_hash, 15.into(), tip_daa_score + 1, u64::MAX, true).await;
         }
 
         consensus.shutdown(wait_handles);
@@ -338,7 +332,7 @@ mod tests {
         should_pass: bool,
     ) {
         // The block DAA score is 2, so the subsidy should be calculated according to the deflationary stage.
-        let block = consensus.build_block_with_parents_and_transactions(
+        let mut block = consensus.build_block_with_parents_and_transactions(
             block_hash,
             vec![parent],
             vec![Transaction::new(
@@ -352,6 +346,7 @@ mod tests {
             )],
         );
 
+        block.header.finalize();
         if should_pass {
             consensus.validate_and_insert_block(block.to_immutable()).virtual_state_task.await.unwrap();
         } else {

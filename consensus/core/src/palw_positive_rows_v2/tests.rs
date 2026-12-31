@@ -623,7 +623,8 @@ fn fixed_enum_memory_is_charged_per_short_row_and_exact_limits_are_enforced() {
     let workspace =
         (MAX_NATIVE_ROW_BYTES + MAX_NATIVE_KEY_BYTES + 8 * size_of::<NativeRowValue>() + 2 * size_of::<NativeRowKey>()) as u64;
     let attempt_index = size_of::<crate::palw_native_resource_v1::typed::BTreeNodeEnvelopeV1<([u8; 64], u32), ()>>() as u64;
-    let expected = retained + workspace + attempt_index;
+    let nonce_index = size_of::<crate::palw_native_resource_v1::typed::BTreeNodeEnvelopeV1<([u8; 68], u64), ()>>() as u64;
+    let expected = retained + workspace + attempt_index + nonce_index;
     assert!((bytes.len() as u64) < retained, "a small ClaimIndex cannot price a large native enum by encoded length");
     for row in &rows {
         assert_eq!(row.native_heap_v1("aux151 fixed DTO").bytes(), Some(0));

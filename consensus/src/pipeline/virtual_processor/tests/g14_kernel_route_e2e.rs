@@ -3686,6 +3686,7 @@ mod source_verifier_economics_v2;
 // RFC08: signed material generations and exact finalized GC intent binding.
 mod material_gc_v4;
 mod material_typed_ingress_v4;
+#[cfg(unix)]
 pub(super) use material_typed_ingress_v4::source_manifest::pruned_import::wire::{
     compare_launch_transition, receive_holder_pair, relay_material_pair, send_holder_pair,
 };

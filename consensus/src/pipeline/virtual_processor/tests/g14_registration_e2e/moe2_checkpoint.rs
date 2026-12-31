@@ -421,10 +421,7 @@ pub(super) async fn check_exec_settlement_rewind(
             Err("private MOE2 reservation names a different EXEC close or slot")
         );
     }
-    assert_eq!(
-        reference.check_parent_reservation(&reserved, slot.quote.deadline + 1),
-        Err("private MOE2 reservation is no longer available at this DAA")
-    );
+    assert_eq!(reference.check_parent_reservation(&reserved, slot.quote.deadline + 1), Err("private MOE2 reservation expired"));
     let funded_carrier_from = |payload, payer: usize, funding: &(TransactionOutpoint, UtxoEntry)| {
         let mut tx = Transaction::new(
             crate::constants::TX_VERSION,
@@ -1170,7 +1167,7 @@ pub(super) async fn check_exec_settlement_rewind(
     assert_eq!(another_claim.check_parent_unspent(&retained_child), Err("private MOE2 attempt has already settled on this branch"));
     assert_eq!(
         reference.check_parent_reservation(&retained_child, position.point.daa_score),
-        Err("private MOE2 reservation is no longer available at this DAA")
+        Err("private MOE2 reservation already consumed")
     );
     let mut expected_delta = award_delta.clone();
     let last = expected_delta.entries.last_mut().unwrap();

@@ -1430,10 +1430,12 @@ async fn g14_refused_registrations_cost_a_fee_and_write_nothing() {
 #[tokio::test]
 async fn g14_gate_and_chain_agree_across_the_shipped_fence_schedule() {
     use super::t12_round_lane_e2e::t12_with_harness_cards_over;
-    let over = t12_with_harness_cards_over(kaspa_consensus_core::config::params::palw_t12_shipped_params(), false);
+    let over = t12_with_harness_cards_over(kaspa_consensus_core::config::params::palw_t12_pre_model_panel_one_params_v1(), false);
     let env = Env::over(over);
     let (block, state) = env.chain.tip_state();
-    let schedule = env.config.params.fence_schedule_v1();
+    // Keep the full public boundary set even though the harness signs legacy
+    // registrations with its own genesis, before the ModelOne migration.
+    let schedule = kaspa_consensus_core::config::params::palw_t12_shipped_params().fence_schedule_v1();
     let mut heights: Vec<u64> = vec![0, 1];
     for h in &schedule {
         heights.extend([h.saturating_sub(1), *h, h + 1]);
@@ -1865,9 +1867,12 @@ async fn g14_real_checkpoint_class_at_its_widest_context_across_the_shipped_sche
         eprintln!("[g14] no shipped-ruleset fixtures present");
         return;
     }
-    let env = Env::over(t12_with_harness_cards_over(kaspa_consensus_core::config::params::palw_t12_shipped_params(), false));
+    let env =
+        Env::over(t12_with_harness_cards_over(kaspa_consensus_core::config::params::palw_t12_pre_model_panel_one_params_v1(), false));
     let (block, state) = env.chain.tip_state();
-    let schedule = env.config.params.fence_schedule_v1();
+    // Keep the full public boundary set even though the harness signs legacy
+    // registrations with its own genesis, before the ModelOne migration.
+    let schedule = kaspa_consensus_core::config::params::palw_t12_shipped_params().fence_schedule_v1();
     let mut heights: Vec<u64> = vec![0];
     for h in &schedule {
         heights.extend([h.saturating_sub(1), *h, h + 1]);

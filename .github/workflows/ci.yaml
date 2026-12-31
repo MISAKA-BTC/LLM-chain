@@ -272,6 +272,10 @@ jobs:
     # profile shrinks every artifact; symbols stay, so a failing test still names its frames.
     # Release, heap and the other jobs are untouched.
     env:
+      # Do not run four large LLVM and RocksDB test links at the same time.
+      # Keep the test partition and debug assertions unchanged.
+      CARGO_BUILD_JOBS: "2"
+      CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
       # **Test threads get 64 MiB of stack.** libtest/nextest run each test on a 2 MiB thread; the
@@ -325,7 +329,38 @@ jobs:
           # TODO: use the discussed whitelist feature when available
           large-packages: false
 
-          swap-storage: true
+          swap-storage: false
+
+      - name: Reserve swap for the native test binaries
+        run: |
+          if [ "$(awk '/SwapTotal/ {print $2}' /proc/meminfo)" -lt 8388608 ]; then
+            swap="$RUNNER_TEMP/native.swap"
+            sudo install -m 600 /dev/null "$swap"
+            sudo fallocate -l 12G "$swap"
+            sudo mkswap "$swap"
+            sudo swapon "$swap"
+          fi
+          free -h
+          df -h "$RUNNER_TEMP"
+
+      # The native relay exercises an actual hard database limit. Supply an
+      # isolated filesystem on this ephemeral runner. Cargo and all tests
+      # still run as the ordinary user.
+      - name: Prepare a bounded XFS project for the native relay
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xfsprogs
+          volume=$(mktemp -d "$RUNNER_TEMP/relay.XXXXXXXX")
+          image=$(mktemp "$RUNNER_TEMP/relay-image.XXXXXXXX")
+          truncate -s 8G "$image"
+          sudo mkfs.xfs -q "$image"
+          sudo mount -o loop,prjquota "$image" "$volume"
+          sudo mkdir "$volume/db"
+          sudo xfs_quota -x -c "project -s -p $volume/db 101" "$volume"
+          sudo xfs_quota -x -c "limit -p bhard=6g 101" "$volume"
+          sudo xfs_quota -x -c 'report -p -h' "$volume"
+          sudo chown "$(id -u):$(id -g)" "$volume/db"
+          echo "MISAKA_RELAY_TEST_TMPDIR=$volume/db" >> "$GITHUB_ENV"
 
       - name: Checkout sources
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4

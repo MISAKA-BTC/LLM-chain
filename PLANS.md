@@ -6,6 +6,8 @@
 - Security は既定 CLI から EVM 実行部を分離し、専用 runner に残す。derive のソース変更に伴う 9 個の旧 ID を従来の互換テストに保存し、新旧両方の manifest と corpus を検査する。Falcon の互換試験では独立検証器を交換し、切断した署名の拒否も確認する。依存監査の例外追加なし。
 - Test WASM32 は runner の終了通知と 143 を観測。原因の断定は保留し、同時リンク数とメモリ使用量を抑え、ツールチェーン導入失敗を隠さない。既存の 3 パッケージを実行する。
 - [検査 #52900904040](https://github.com/MISAKA-BTC/LLM-chain/actions/runs/52900904040) で Linux の型検査と Security が通過。Linux と macOS の RLIM_INFINITY の差を半開区間で扱い、境界を追加検査。Windows は Unix 専用の TB1 秘密保管を要求した場合に明示的に拒否する。公開要求のデコードは全 OS で共有し、ローカル入力はリンクを追わずに開いて検査する。署名・Court・受理規則と期限を維持する。
+- [検査 #52904110930](https://github.com/MISAKA-BTC/LLM-chain/actions/runs/52904110930) で Clippy、WASM の実行・SDK、Linux リリースが通過。Windows は Unix の保管機能が必要な統合試験側にも参照が残る。Linux 分割試験は取得済み 3 ログでメモリ 15 GiB、swap なし、コンパイル中に runner の停止通知。原因の断定はせず、Cargo 同時実行数を 2 にし、swap を確保。実 DB 容量検査は隔離した XFS プロジェクトで実行する。
+- 手元の回帰では実ハッシュによる履歴認証、原期限の失効と消費済み予約、容量エラーの詳細、ネイティブ行の nonce 索引、N4 の共通入口などに追随。GC2 の履歴試験に必要な fixture-held5565 は元の公知 manifest の照合を必須とし、欠損を成功扱いしない。公開操作と外部 API 評価は未実施。
 - 手元で commit 埋め込みの Git fixture、Testnet12 配布 feature 検査、`scripts/ci-gates.sh --group fast` の 7 項目に合格。必須ジョブの最終判定は GitHub Actions 上の同一リビジョンの結果による。検査用ビルドと Testnet12 配備を区別する。
 
 **12月20日 文書の役割整理**　整理前の [main a5fb791](https://github.com/MISAKA-BTC/LLM-chain/tree/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f) を基準に旧手順・草案・引き継ぎを削除した。公開参加の入口をTestnet-12に統一し、互換試験の入力・生ログを維持した。[検査記録](docs/maintenance/full-docs-validation.json)。
