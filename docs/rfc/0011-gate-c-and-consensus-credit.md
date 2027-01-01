@@ -7,7 +7,7 @@
 
 ## 1. 安全性の前提
 
-新profileでは独立Gate Cを廃止する。G14の選出1席が指定された仕事を完全再実行し、元claimとassignmentに署名する。選出外を含む誰でも全FOW1 claimを発見し、同じモデル・入力・実行資料を取得して再実行し、公開Courtへ提出できる。Public Panelはこの経路を使う参加者の呼称で、登録資格・抽選・定足数を追加しない。
+旧G14単独profileでは独立Gate Cを廃止する。G14の選出1席が指定された仕事を完全再実行し、元claimとassignmentに署名する。選出外を含む誰でも全FOW1 claimを発見し、同じモデル・入力・実行資料を取得して再実行し、公開Courtへ提出できる。Public Panelはこの経路を使う参加者の呼称で、登録資格・抽選・定足数を追加しない。
 
 安全性には、不正claimごとに少なくとも一人の正直な監視者が実際に検査し、資料を取得するか供給違反を申し立て、元期限内に有効な要求・反証が包含されて裁定されることを仮定する。監視者の不在、取得不能、検閲、Court容量不足の下では不正を見逃し得る。署名や未告発の件数から監視の実施を推定しない。
 
@@ -429,6 +429,14 @@ GC2PLAN6のCloseは有償の準備、同じ登録slotのOriginal・G14の受理�
 後続確認Workとして数えるのは、その仕事自身の公開窓と適時義務を終了した正のnative creditである。その仕事の貨幣成熟は条件に含めない。新規の貨幣発行前確認では、元仕事の実Finalを不変起点とし、後続WorkのEXEC anchorが同じFinalを含む受理済みnative状態を参照したことを検証する。元GC2のaccepted selected ancestry、子headerの親状態commitment、元profileのWork閾値と深度を使い、自己Workを除外し、同じWorkとAttemptを一回だけ加算する。深度は正のWorkを持つ異なるanchorの数とする。金額sourceや架空のAwardReceiptを先に作って起点を代用しない。
 
 この確認の保存枠は、元の署名済みGC2成熟profileの最大progress/custodyから有界に導出し、Job受付時に全幅を確保する。実発行では選択親と状態root、元Final identity、自己certificate、確認Work列、正の合計と深度を同じ幅へ保存する。旧monetary Award起点と新Final起点は明示的に区別する。履歴探索のcursorは候補の手掛かりであり、別の親状態へ持ち越した場合も全Workとanchorを再検証する。元資料bulkを回収した後の復元でも、保存したnative元情報と一回性を照合する。
+
+<a id="trace-replay"></a>
+
+### 最小検証GC2の通常Finalと公開反証（2027-01-01 正式採択・未発効）
+
+[再生成契約](0010-materials-and-funded-delivery.md#trace-replay)でも、正規G14と独立Gate Cがそれぞれ完全再実行し、同一の元仕事に対する二承認receiptと既存の一回性等を確認すれば、通常Finalの記録に公開窓の満了や全Nodeの資料取得完了を要求しない。通常Nodeが一致させるのは同じ選択履歴に対する合意判定である。
+
+通常Finalだけでは公開窓は開始しない。両承認と元契約の実供給開始が選択枝で揃った起点から21,600秒が経過し、適時未決事件・未履行供給義務がなく、有効な反証等による失格がないことを確認して初めて合意weight・後続確認Workに算入できる。自然当選、経済成熟、ExecCredit、支払は各々の条件を維持する。再編で起点を失えば元の選択履歴に従い判定を戻す。
 
 ### 最小検証GC2のoperator本人登録と同一支配の履歴
 

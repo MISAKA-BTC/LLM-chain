@@ -1,5 +1,11 @@
 # MISAKA RFC — 実装設計
 
+**T13新規Genesisの最小GC2・6時間公開反証（2027-01-01 正式採択・未発効）**　[HFと供給](0010-materials-and-funded-delivery.md#gc2-cache)・[モデル停止](0007-bft-model-admission.md#gc2-cache)・[証拠の回収](0018-storage-pruning-and-ibd.md#gc2-cache)・[帯域](0014-exec-schedule-and-capacity.md#gc2-cache)・[原資](0012-bonds-budgets-and-slashing.md#gc2-cache)・[補填](0016-position-market-and-rewards.md#gc2-cache)・[停止後の義務](0017-model-stop-and-retirement.md#gc2-cache)・[受入条件](0020-devnet-release-and-migration.md#gc2-cache)
+
+[既存の6時間窓とWork確定条件](../rfc/0011-gate-c-and-consensus-credit.md#trace-replay)を維持し、下記の専用Hot・Cold保管は初回対象から除外する。[実装範囲](../maintenance/t13-gc2-6h-scope.md)
+
+全TRACEの常時保存を省く検証資料設計（2027-01-01 正式採択・未発効）　[必要原本](0010-materials-and-funded-delivery.md#trace-replay)・[規範実行](0002-tensor-ir-kernels-and-runtime.md#trace-replay)・[大規模モデル](0007-bft-model-admission.md#trace-replay)・[G14](0008-g14-panel-and-verification.md#trace-replay)・[局所反証](0009-court-and-claim-final.md#trace-replay)・[通常Final](0011-gate-c-and-consensus-credit.md#trace-replay)・[容量予約](0014-exec-schedule-and-capacity.md#trace-replay)・[復元・GC](0018-storage-pruning-and-ibd.md#trace-replay)・[受入条件](0020-devnet-release-and-migration.md#trace-replay)
+
 市場とTB1の共通予定表（2027-01-01 正式採択・未発効）　[制御枠の事前予約](0014-exec-schedule-and-capacity.md#reserved-control-slots)・[担当停止と原期限](0006-tb1-randomness-and-release.md#reserved-control-slots)・[市場併用試験](0020-devnet-release-and-migration.md#reserved-control-slots)
 
 少数参加での自律運転（2027-01-01 正式採択・未発効）　[縮退と再開](0014-exec-schedule-and-capacity.md#low-participation)・[常駐役務](0006-tb1-randomness-and-release.md#low-participation)・[供給](0010-materials-and-funded-delivery.md#low-participation)・[予備拠点](0018-storage-pruning-and-ibd.md#low-participation)・[無収入時の原資](0012-bonds-budgets-and-slashing.md#low-participation)・[BFT枠内の最大2%](0016-position-market-and-rewards.md#low-participation)・[配分計画](0017-model-stop-and-retirement.md#low-participation)・[受入条件](0020-devnet-release-and-migration.md#low-participation)

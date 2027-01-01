@@ -10,6 +10,14 @@ T13の暗号方式更新は[RFC-0001 §11](0001-principles-and-governance.md)の
 
 **Mainnet適用範囲。** [原則](../PRINCIPLES.md#palw-independence)によりモデル管理の新規決議は追加と停止に限る。genesisで認可済みのモデルは起動時から利用できる。§2の再認可、§7の専用解除、§10〜15の更新決議、§16の委員交代決議をMainnetの新規権限に含めない。新規追加で停止状態を上書きする経路も拒否する。
 
+<a id="gc2-cache"></a>
+
+## HF登録版の取得とモデル停止（2027-01-01 正式採択・未発効）
+
+[HFからの取得](0010-materials-and-funded-delivery.md#gc2-cache)ではHugging Face（HF）のリポジトリと不変revisionを登録済みartifact・inventory・tokenizer・変換条件に対応付ける。削除を確認した対象は正規BFTがモデルID・対象世代・直前の制御記録を固定して既存のMODEL_STOPで停止する。削除の根拠は決議の判断資料として残す。全Nodeが検証するのは決議、署名、定足数、順序と発効点である。
+
+単一の404、認証切れ、地域差、障害や同名別版だけで停止決議を合成しない。決議前・BFT不在時でも、必要な版の取得や供給を確保できないworkerは該当する新規引受けを保留する。既存の適格な別モデルを止めない。復旧・再掲載だけで発効済み停止を解除しない。[既受理分と資産の扱い](0017-model-stop-and-retirement.md#gc2-cache)に従う。
+
 ## 1. 採用経路
 
 **BFT追加予定と初回採掘（採択・未発効）。** 選択台帳が正式な新規モデル提案を受理すると、[RFC-0012 §3.5](0012-bonds-budgets-and-slashing.md#first-paid-exec) に従い初回有償EXEC予算を準備する。運営者の予定表、未確認取引、投票予想を合意入力にしない。予算不足でも投票と市場開設を妨げない。提案中の採掘・支出は禁止する。YES後に登録が必要な案件は元の登録期限まで保全する。NOや失効時の解放は台帳で処理する。個別のJobや報酬に追加決議を求めない。
@@ -51,6 +59,14 @@ genesisの初期manifestはチェーンの初期状態として固定する。�
 | useful computation | 試行IDのechoや採掘専用の無関係枝を正規の有用推論と扱わない |
 
 未知kernel、壊れたcodec、非決定的実行、認証root不一致、実行上界不明をYESで通さない。一方、未知の高速算法の有無、実用性score、G-COLLの定理の有無は採否判断の資料であり、数学的証明や一律の測定合格を必須にしない。
+
+<a id="trace-replay"></a>
+
+### 大規模モデルの採掘適格性（2027-01-01 正式採択・未発効）
+
+Kimi K3・GLM級の大規模モデルを設計対象に含める。モデル名や総パラメータ数だけで採否を決めない。対象revisionごとにBaseCompatible、[決定論的な全演算](0002-tensor-ir-kernels-and-runtime.md#trace-replay)、[独立した完全再実行](0008-g14-panel-and-verification.md#trace-replay)、分岐・停止を含む全関係の[有界な反証](0009-court-and-claim-final.md#trace-replay)、[実行・再生成・供給の有限上界](0014-exec-schedule-and-capacity.md#trace-replay)を既存の登録契約に照合する。対応外の演算や局所検査の欠落、上界不明を通常推論の成功で補わない。
+
+提案時の測定資料は従来どおり任意とする。モデル追加には既存のBFT_DECISIONと発効が必要で、実際の有償受付には役務と容量の確保を要する。条件不足のモデルだけを保留し、既存の適格モデルは継続できる。本決定で個別モデルの登録、係数変更、QF1のREVIEW_HOLD解除は行わない。
 
 ## 4. 提案と測定資料
 
