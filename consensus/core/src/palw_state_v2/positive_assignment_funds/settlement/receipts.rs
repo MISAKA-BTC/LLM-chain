@@ -49,6 +49,81 @@ pub(in crate::palw_state_v2) fn ordered(
 }
 
 impl AssignmentControlBoundaryV2 {
+    /// Compare a checkpoint with the selected worker's payout bond.
+    /// This is only a consistency check for observers. The native loader
+    /// still requires the executed prefix at Result, including its root.
+    pub fn check_retained_worker_bond_v2(
+        state: &PalwChainStateV2,
+        assignment: &AssignmentRow,
+        payment: &AssignmentSettlementRow,
+    ) -> Result<(), PalwStateV2Error> {
+        let recipient = crate::palw_state_v2::positive_assignment_certification::worker_recipient_at_result_v2(
+            state,
+            assignment.bundle.terms.worker,
+            &assignment.worker_key,
+        )?;
+        (payment.leg == Leg::WorkerPayment && payment.assignment == assignment.id() && payment.recipient == recipient)
+            .then_some(())
+            .ok_or_else(mismatch)
+    }
+
+    /// Check a nonterminal, consumed r1 A decision against the pre-debit
+    /// Case and P. The caller separately checks the literal op12, each
+    /// once marker, worker bond and actual outputs. No payment authority.
+    pub fn check_retained_poster_decision_v2(
+        parent: &PalwChainStateV2,
+        used: &misaka_palw_positive_contract::assignment::rows::AssignmentUseRow,
+        first: &AssignmentSettlementRow,
+    ) -> Result<(), PalwStateV2Error> {
+        let a = PositiveRowsV2::new(parent).assignment(first.assignment).map_err(|_| mismatch())?;
+        if a.use_row.as_ref() != Some(used)
+            || !matches!(a.assignment.status, AssignmentStatusV2::Consumed { .. })
+            || first.funding != AssignmentSettlementFundingV2::Poster
+            || !matches!(first.leg, Leg::WorkerPayment | Leg::Refund)
+        {
+            return Err(mismatch());
+        }
+        check_selected_payment_tail(&parent.kernel_route_state_v1().ok_or_else(mismatch)?.aux, first)
+    }
+
+    /// The two checkpoint images must differ by the one selected decision.
+    /// For a failed Case the worker and optional surplus have separate
+    /// obligations but one literal Finish, input and payer output.
+    pub fn check_retained_poster_posting_v2(
+        status: AssignmentStatusV2,
+        old: &AssignmentFundingRow,
+        rows: &[AssignmentSettlementRow],
+        posted: &AssignmentFundingRow,
+    ) -> Result<(), PalwStateV2Error> {
+        use crate::palw_positive_assignment_funds_v2::FailedPosterReturnV2;
+        let first = rows.first().ok_or_else(mismatch)?;
+        if !matches!(status, AssignmentStatusV2::Consumed { .. })
+            || first.assignment != old.assignment
+            || Some(first.debit) != old.current_outpoint
+            || first.funding != AssignmentSettlementFundingV2::Poster
+            || old.worker.remaining != old.worker.initial
+            || old.surplus.remaining != old.surplus.initial
+            || !AssignmentFundingProjectionV2::retained_poster_history_v2(old, posted)
+            || posted.last_settlement.is_none_or(|m| m.origin != first.origin)
+            || posted.current_outpoint != Some(NativeOutpoint { transaction: first.origin.carrier_transaction, index: 1 })
+        {
+            return Err(mismatch());
+        }
+        check_worker_reserves(status, old, posted)?;
+        match first.leg {
+            Leg::WorkerPayment if rows.len() == 1 && first.amount > 0 && posted.worker.paid == first.amount => Ok(()),
+            Leg::Refund if rows.len() <= 2 => {
+                let mut returned = FailedPosterReturnV2::default();
+                for row in rows {
+                    returned.observe(posted, row).map_err(|_| mismatch())?;
+                }
+                returned.complete(posted).map_err(|_| mismatch())?.ok_or_else(mismatch)?;
+                Ok(())
+            }
+            _ => Err(mismatch()),
+        }
+    }
+
     /// Compare the literal partial op12 with one selected debit. The
     /// Assignment may have been used *after* this payment. Never infer the
     /// payment's Case from the latest status alone. Terminal slots have

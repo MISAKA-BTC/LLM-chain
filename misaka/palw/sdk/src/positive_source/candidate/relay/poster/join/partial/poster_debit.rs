@@ -1,4 +1,4 @@
-//! Reopen the poster's own fixed service debits on the same publication
+//! Reopen the poster's fixed service and worker debits on the same publication
 //! as the Join. Do not charge a personal account for an intervening A
 //! payment, or infer a transfer from two block balances alone.
 use super::*;
@@ -7,8 +7,8 @@ use misaka_palw_positive_contract::assignment::rows::AssignmentFundingRow;
 use relay_history::{Pair, pair_for};
 
 #[inline(never)]
-fn cursor(f: &AssignmentFundingRow, paid: u64) -> io::Result<Cursor> {
-    if f.fee.paid != paid || f.authorization.refund_payload.0 != kaspa_hashes::blake2b_512_address_payload(&f.payer_key).as_bytes() {
+fn cursor(f: &AssignmentFundingRow) -> io::Result<Cursor> {
+    if f.authorization.refund_payload.0 != kaspa_hashes::blake2b_512_address_payload(&f.payer_key).as_bytes() {
         return Err(missing());
     }
     Ok(Cursor {
@@ -78,6 +78,36 @@ async fn successor(
     Ok(Some((auth, custody)))
 }
 
+// Check the selected Result carrier and both surrounding checkpoints.
+// An absent bond, changed payout or missing source is inconclusive. Never
+// derive the worker payout from the service recipient or a later tip.
+async fn worker_destination(
+    client: &(impl RpcApi + ?Sized),
+    params: &Params,
+    publication: &PositionPublication,
+    a: &PositiveAssignmentRowsV2,
+    payment: &AssignmentSettlementRow,
+) -> io::Result<()> {
+    let used = a.use_row.as_ref().ok_or_else(missing)?;
+    let (pin, slot) = position(publication, used.origin)?;
+    let (carrier, _, _, _) = Box::pin(locate(client, params, pin, &slot, None)).await?;
+    if carrier.as_bytes() != used.origin.carrier_block.0 {
+        return Err(missing());
+    }
+    let before = Box::pin(sponsor::required_parent(client, params, &slot)).await?;
+    AssignmentControlBoundaryV2::check_retained_worker_bond_v2(&before.state, &a.assignment, payment).map_err(|_| missing())?;
+    drop(before);
+    let after = Box::new(Box::pin(registration::after_settlement(client, params, slot.accepting_block, slot.accepted_daa)).await?);
+    let original = PositiveRowsV2::new(&after.state).assignment(payment.assignment).map_err(|_| missing())?;
+    if original.use_row.as_ref() != Some(used)
+        || original.assignment.worker_key != a.assignment.worker_key
+        || original.assignment.bundle.terms.worker != a.assignment.bundle.terms.worker
+    {
+        return Err(missing());
+    }
+    AssignmentControlBoundaryV2::check_retained_worker_bond_v2(&after.state, &a.assignment, payment).map_err(|_| missing())
+}
+
 pub(super) async fn check(
     client: &(impl RpcApi + ?Sized),
     params: &Params,
@@ -88,21 +118,30 @@ pub(super) async fn check(
     open: Option<open::Original>,
 ) -> io::Result<()> {
     let owner = Hash64::from_bytes(a.funding.authorization.refund_payload.0);
-    let mut paid = 0u64;
     let mut prior: Option<Box<AssignmentFundingRow>> = None;
     for group in lines.chunk_by(|left, right| left.origin == right.origin) {
+        let first = group.first().ok_or_else(missing)?;
+        if first.leg == AssignmentSettlementLegV2::WorkerPayment {
+            Box::pin(worker_destination(client, params, publication, a, first)).await?;
+        }
         let mut old = None;
         let (before, frame, next) = Box::pin(debit(client, params, publication, view, a, group, owner, |parent| {
             let row = continuity::read(parent, a.funding.assignment)?;
-            let input = cursor(&row, paid)?;
+            if first.leg != AssignmentSettlementLegV2::ServiceFee {
+                AssignmentControlBoundaryV2::check_retained_poster_decision_v2(
+                    &parent.state,
+                    a.use_row.as_ref().ok_or_else(missing)?,
+                    first,
+                )
+                .map_err(|_| missing())?;
+            }
+            continuity::adjacent(&a.funding, prior.as_deref(), &row)?;
+            let input = cursor(&row)?;
             old = Some(row);
             Ok(input)
         }))
         .await?;
         let old = old.ok_or_else(missing)?;
-        if let Some(previous) = prior.take() {
-            continuity::retained(&previous, previous.last_settlement.ok_or_else(missing)?.origin, &old)?;
-        }
         rotation::postings(&before, view, group, &frame, false)?;
         let pending = Box::pin(successor(client, params, publication, &before, &old, next, open)).await?;
         drop(before);
@@ -117,9 +156,13 @@ pub(super) async fn check(
         rotation::postings(after, view, group, &frame, true)?;
         let posted = continuity::read(after, old.assignment)?;
         let amount = group.iter().try_fold(0u64, |n, row| n.checked_add(row.amount)).ok_or_else(missing)?;
-        continuity::service(&old, &posted, frame.payload, next.debit, amount)?;
-        paid = paid.checked_add(amount).ok_or_else(missing)?;
-        if cursor(&posted, paid)? != next {
+        if first.leg == AssignmentSettlementLegV2::ServiceFee {
+            continuity::service(&old, &posted, frame.payload, next.debit, amount)?;
+        } else {
+            AssignmentControlBoundaryV2::check_retained_poster_posting_v2(a.assignment.status, &old, group, &posted)
+                .map_err(|_| missing())?;
+        }
+        if posted.last_settlement != Some(frame.payload) || cursor(&posted)? != next {
             return Err(missing());
         }
         if let Some((auth, mut pending)) = pending {
@@ -138,13 +181,11 @@ pub(super) async fn check(
         }
         prior = Some(posted);
     }
-    if let Some(posted) = prior {
+    if a.funding.current_outpoint.is_some() {
+        continuity::adjacent(&a.funding, prior.as_deref(), &a.funding)?;
+    } else if let Some(posted) = prior {
+        // A terminal Full has its own writer and receipts.
         continuity::retained(&posted, posted.last_settlement.ok_or_else(missing)?.origin, &a.funding)?;
-    }
-    // A terminal Full can contain additional services without a partial
-    // frame. Its writer owns that balance and its dedicated receipts.
-    if a.funding.current_outpoint.is_some() && paid != a.funding.fee.paid {
-        return Err(missing());
     }
     Ok(())
 }

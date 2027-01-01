@@ -66,6 +66,20 @@ pub(in crate::positive_source::candidate::relay) fn retained(
     Ok(())
 }
 
+// All A debits have been enumerated. Intervening J payments cannot
+// change any A leg, its last writer or its current continuation.
+pub(super) fn adjacent(
+    selected: &AssignmentFundingRow,
+    prior: Option<&AssignmentFundingRow>,
+    before: &AssignmentFundingRow,
+) -> io::Result<()> {
+    let previous = match prior {
+        Some(row) => Some((row.last_settlement.ok_or_else(unavailable)?, Projection::from(row))),
+        None => None,
+    };
+    Projection::matches_poster_history_v2(selected, before, previous).then_some(()).ok_or_else(unavailable)
+}
+
 // A single selected service op12 can reduce only the fee balance and
 // the amount earned but still unpaid. Later service, the worker decision
 // and the dedicated closing slot are distinct journal intervals.
@@ -154,6 +168,71 @@ mod tests {
             liability: mark(1),
             last_settlement: Some(at),
         }
+    }
+
+    #[test]
+    fn joined_poster_decision_keeps_capital_and_requires_both_return_sources() {
+        use kaspa_consensus_core::{palw_settlement_once_v1::PalwSettlementObligationV1, palw_state_v2::AssignmentControlBoundaryV2};
+        use misaka_palw_positive_contract::{
+            assignment::rows::{
+                AssignmentSettlementFundingV2, AssignmentSettlementLegV2, AssignmentSettlementRow, AssignmentStatusV2,
+            },
+            identity::{CaseId, ResultId},
+        };
+        let status = AssignmentStatusV2::Consumed { case: CaseId(Digest([11; 64])), result: ResultId(Digest([12; 64])) };
+        let mut returned = refund();
+        returned.initial_locked += 3;
+        returned.authorization.max_locked += 3;
+        returned.surplus.initial = 3;
+        returned.surplus.refunded = 3;
+        let mut old = returned.clone();
+        old.current_outpoint = Some(old.original_outpoint);
+        old.last_settlement = None;
+        old.worker.remaining = 7;
+        old.worker.refunded = 0;
+        old.worker_reserve = 7;
+        old.surplus.remaining = 3;
+        old.surplus.refunded = 0;
+        let party = old.authorization.payer;
+        let row = |source, ordinal, amount| {
+            let due = PalwSettlementObligationV1::assignment_return_v2(old.assignment, old.original_outpoint, source, party, 0);
+            AssignmentSettlementRow {
+                assignment: old.assignment,
+                funding: AssignmentSettlementFundingV2::Poster,
+                leg: AssignmentSettlementLegV2::Refund,
+                party,
+                ordinal,
+                debit: old.original_outpoint,
+                recipient: old.authorization.refund_payload,
+                amount,
+                receipt: mark(1),
+                origin: mark(2).origin,
+                once: AcceptedMaterial { origin: mark(2).origin, digest: Digest(due.id_v1()) },
+            }
+        };
+        let check = |rows: &[AssignmentSettlementRow], next: &AssignmentFundingRow| {
+            AssignmentControlBoundaryV2::check_retained_poster_posting_v2(status, &old, rows, next)
+        };
+        let (reward, extra) = (row(0, 255, 7), row(3, 256, 3));
+        check(&[reward, extra], &returned).unwrap();
+        assert!(check(&[reward], &returned).is_err());
+        assert!(check(&[reward, reward], &returned).is_err());
+        assert!(check(&[reward, AssignmentSettlementRow { receipt: mark(3), ..extra }], &returned).is_err());
+        let mut paid = returned.clone();
+        paid.worker.refunded = 0;
+        paid.worker.paid = 7;
+        paid.surplus = old.surplus;
+        paid.earned_service_due = 10;
+        let worker = AssignmentSettlementRow { leg: AssignmentSettlementLegV2::WorkerPayment, ordinal: 0, ..reward };
+        check(&[worker], &paid).unwrap();
+        adjacent(&paid, None, &old).unwrap();
+        adjacent(&paid, Some(&paid), &paid).unwrap();
+        assert!(adjacent(&paid, None, &paid).is_err());
+        assert!(adjacent(&paid, Some(&returned), &paid).is_err());
+        assert!(check(&[worker, worker], &paid).is_err());
+        assert!(check(&[reward, extra], &paid).is_err());
+        paid.liability_floor -= 1;
+        assert!(check(&[worker], &paid).is_err());
     }
 
     #[test]

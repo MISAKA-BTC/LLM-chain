@@ -1,5 +1,6 @@
 //! The observed J and its poster A have at most two fixed service
-//! outputs apiece. Allow other accounts to interleave ordinals.
+//! outputs apiece. A can also have one worker decision. Other accounts
+//! can interleave ordinals, and ordinals restart for a different leg.
 use super::*;
 mod poster_debit;
 mod rotation;
@@ -38,6 +39,7 @@ pub(super) fn lines(
     let party = principal(&a.assignment.worker_key);
     let recipient = Digest(kaspa_hashes::blake2b_512_address_payload(&a.assignment.worker_key).as_bytes());
     let mut charges = Charges::default();
+    let mut decision = Vec::new();
     let (mut personal, mut poster) = ([false; 2], [false; 2]);
     for ((table, key), bytes) in aux.range((KERNEL_AUX_TABLE, prefix.clone())..) {
         if *table != KERNEL_AUX_TABLE || !key.starts_with(&prefix) {
@@ -51,7 +53,18 @@ pub(super) fn lines(
             AssignmentSettlementFundingV2::Poster if s.leg == AssignmentSettlementLegV2::ServiceFee => {
                 (&mut charges.poster, &mut poster, a.assignment.admission_material)
             }
-            _ => continue,
+            AssignmentSettlementFundingV2::Poster
+                if matches!(s.leg, AssignmentSettlementLegV2::WorkerPayment | AssignmentSettlementLegV2::Refund) =>
+            {
+                if decision.len() == 2 || s.assignment != f.assignment || s.amount == 0 || a.use_row.is_none() {
+                    return Err(missing());
+                }
+                validate_assignment_once_reference_v2(aux, &s).map_err(|_| missing())?;
+                decision.push(s);
+                continue;
+            }
+            AssignmentSettlementFundingV2::Poster => return Err(missing()),
+            AssignmentSettlementFundingV2::Prover(_) => continue,
         };
         if selected.len() == 2
             || s.assignment != f.assignment
@@ -85,7 +98,30 @@ pub(super) fn lines(
     }
     charges.personal.sort_unstable_by_key(|s| s.ordinal);
     charges.poster.sort_unstable_by_key(|s| s.ordinal);
+    insert_decision(&mut charges.poster, decision)?;
     Ok(charges)
+}
+
+// A decision has a distinct ordinal space. It cannot split the two
+// service rows of a single debit or share either transaction with them.
+fn insert_decision(services: &mut Vec<AssignmentSettlementRow>, mut decision: Vec<AssignmentSettlementRow>) -> io::Result<()> {
+    decision.sort_unstable_by_key(|s| s.ordinal);
+    let Some(first) = decision.first() else { return Ok(()) };
+    match decision.as_slice() {
+        [row] if row.leg == AssignmentSettlementLegV2::WorkerPayment && row.ordinal == 0 => (),
+        [row] if row.leg == AssignmentSettlementLegV2::Refund => (),
+        [one, two] if one.leg == AssignmentSettlementLegV2::Refund && one.origin == two.origin && one.receipt == two.receipt => {
+            tail::check(one, two)?;
+        }
+        _ => return Err(missing()),
+    }
+    let at = first.origin;
+    let i = services.iter().take_while(|row| assignment_tx_precedes_v2(row.origin, at)).count();
+    if services[i..].iter().any(|row| !assignment_tx_precedes_v2(at, row.origin)) {
+        return Err(missing());
+    }
+    services.splice(i..i, decision);
+    Ok(())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -115,20 +151,32 @@ impl Cursor {
             return Err(missing());
         }
         let mut remaining = self.amount;
+        let refund = group[0].leg == AssignmentSettlementLegV2::Refund;
         for (i, line) in group.iter().enumerate() {
             let recipient = Hash64::from_bytes(line.recipient.0);
-            if line.origin != at || line.debit != self.debit || !output_matches(tx, point(tx, i as u32), recipient, line.amount) {
+            if line.origin != at
+                || line.debit != self.debit
+                || line.amount == 0
+                || line.leg != group[0].leg
+                || (refund && (line.funding != AssignmentSettlementFundingV2::Poster || recipient != owner))
+                || (!refund && !output_matches(tx, point(tx, i as u32), recipient, line.amount))
+            {
                 return Err(missing());
             }
             remaining = remaining.checked_sub(line.amount).ok_or_else(missing)?;
         }
-        let next = NativeOutpoint { transaction: at.carrier_transaction, index: group.len() as u32 };
+        // Two source-specific return markers still create one payer output.
+        if refund && !output_matches(tx, point(tx, 0), owner, self.amount - remaining) {
+            return Err(missing());
+        }
+        let outputs = if refund { 1 } else { group.len() };
+        let next = NativeOutpoint { transaction: at.carrier_transaction, index: outputs as u32 };
         if !output_matches(tx, next, owner, remaining) {
             return Err(missing());
         }
-        // The suffix can draw only on ordinary inputs, never on J capital.
+        // The suffix can draw only on ordinary inputs, never on A or J capital.
         let mut external = total.checked_sub(self.amount).ok_or_else(missing)?;
-        for out in &tx.outputs[group.len() + 1..] {
+        for out in &tx.outputs[outputs + 1..] {
             external = external.checked_sub(out.value).filter(|_| out.value != 0).ok_or_else(missing)?;
         }
         Ok(Self { debit: next, at, amount: remaining })
@@ -174,8 +222,7 @@ pub(super) async fn check(
     Box::pin(trace.finish(client, params, publication, view, a, f, open, Charges { personal: lines, poster })).await
 }
 
-// A and J have different account writers but the same ordered fixed
-// service outputs, one locked continuation and ordinary sponsor suffix.
+// Both account writers retain one locked continuation before any ordinary sponsor suffix.
 #[allow(clippy::too_many_arguments)]
 async fn debit(
     client: &(impl RpcApi + ?Sized),
@@ -281,4 +328,69 @@ fn joined_partial_keeps_the_first_coin_worker_outputs_and_external_change_separa
     entries[1].amount = 5;
     entries[0].block_daa_score = 4;
     assert!(advance(&lines, &entries).is_err());
+}
+
+#[test]
+fn joined_poster_refund_merges_two_sources_into_one_output_in_selected_order() {
+    let owner = Hash64::from_u64_word(17);
+    let spk = || p2pkh_mldsa87_spk(&owner.as_bytes());
+    let mark = |n: u8| AcceptedOrigin {
+        carrier_block: NativeHash64([n + 20; 64]),
+        accepting_block: NativeHash64([n; 64]),
+        carrier_transaction: NativeHash64([n + 10; 64]),
+        accepted_tx_ordinal: 1,
+        event_ordinal: 0,
+        accepted_daa: 5,
+        accepted_blue_score: u64::from(n),
+    };
+    let debit = NativeOutpoint { transaction: mark(2).carrier_transaction, index: 1 };
+    let current = Cursor { debit, at: mark(2), amount: 24 };
+    let transaction = |values: &[u64]| {
+        Transaction::new(
+            TX_VERSION,
+            vec![TransactionInput::new(native_assignment_outpoint_v2(debit), vec![], 0, 1)],
+            values.iter().map(|n| TransactionOutput::new(*n, spk())).collect(),
+            0,
+            SUBNETWORK_ID_PALW_LIFECYCLE,
+            0,
+            vec![1, 0, 176, 2, 0, 1, 0, 12],
+        )
+    };
+    let tx = transaction(&[10, 14]);
+    let at = AcceptedOrigin { carrier_transaction: NativeHash64(tx.id().as_bytes()), ..mark(3) };
+    let refund = |ordinal, amount, id| AssignmentSettlementRow {
+        assignment: AssignmentId(Digest([6; 64])),
+        funding: AssignmentSettlementFundingV2::Poster,
+        leg: AssignmentSettlementLegV2::Refund,
+        party: principal(&[9; PUBKEY_BYTES]),
+        ordinal,
+        debit,
+        recipient: Digest(owner.as_bytes()),
+        amount,
+        receipt: AcceptedMaterial { origin: mark(1), digest: Digest([19; 64]) },
+        once: AcceptedMaterial { origin: at, digest: Digest([id; 64]) },
+        origin: at,
+    };
+    let lines = [refund(255, 7, 10), refund(256, 3, 11)];
+    let entries = [UtxoEntry::new(24, spk(), 5, false)];
+    let next = current.advance(&lines, &tx, &entries, owner).unwrap();
+    assert_eq!(next.debit, point(&tx, 1));
+    assert_eq!(next.amount, 14);
+    assert!(current.advance(&lines[..1], &tx, &entries, owner).is_err());
+    let split = transaction(&[7, 3, 14]);
+    let mut wrong = lines;
+    for row in &mut wrong {
+        row.origin.carrier_transaction = NativeHash64(split.id().as_bytes());
+    }
+    assert!(current.advance(&wrong, &split, &entries, owner).is_err());
+    let service = |n| AssignmentSettlementRow { origin: mark(n), leg: AssignmentSettlementLegV2::ServiceFee, ..lines[0] };
+    let mut ordered = vec![service(2), service(4)];
+    insert_decision(&mut ordered, vec![lines[1], lines[0]]).unwrap();
+    assert_eq!(&ordered[1..3], &lines);
+    assert!(insert_decision(&mut ordered, lines.to_vec()).is_err());
+    let mut service_only = vec![service(2), service(4)];
+    let payment = AssignmentSettlementRow { leg: AssignmentSettlementLegV2::WorkerPayment, ordinal: 0, ..lines[0] };
+    insert_decision(&mut service_only, vec![payment]).unwrap();
+    assert_eq!(service_only[1], payment);
+    assert!(insert_decision(&mut Vec::new(), vec![payment, lines[0]]).is_err());
 }

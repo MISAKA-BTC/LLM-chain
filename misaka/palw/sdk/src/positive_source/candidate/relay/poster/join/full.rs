@@ -194,7 +194,10 @@ pub(super) async fn check(
     if selected.personal != prior || selected.poster != checked.poster {
         return Err(missing());
     }
-    for group in prior.chunk_by(|left, right| left.origin == right.origin) {
+    for group in prior
+        .chunk_by(|left, right| left.origin == right.origin)
+        .chain(checked.poster.chunk_by(|left, right| left.origin == right.origin))
+    {
         partial::tail::retained(&before, latest, group, true)?;
     }
     let lines = lines::collect(&before, latest, &established, &old, f, admission, &prior, event)?;
@@ -295,7 +298,10 @@ pub(super) async fn check(
         if installed.personal != prior || installed.poster != checked.poster {
             return Err(missing());
         }
-        for group in prior.chunk_by(|left, right| left.origin == right.origin) {
+        for group in prior
+            .chunk_by(|left, right| left.origin == right.origin)
+            .chain(checked.poster.chunk_by(|left, right| left.origin == right.origin))
+        {
             partial::tail::retained(&after, latest, group, true)?;
         }
         lines.confirm(&after, funding_point, at.accepted_daa)?;
