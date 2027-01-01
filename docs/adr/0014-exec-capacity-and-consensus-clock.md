@@ -97,6 +97,8 @@ Jobの署名時点には実Readyが存在しないため、元source anchorで�
 
 [対応するRFC-0014](../rfc/0014-exec-schedule-and-capacity.md#claim-material-storage) に従う。
 
+参加者の増減と利用可能な帯域は比例しない。接続数を境に全量を再配置すると、障害時に転送が集中する。元の予約を残し、欠けた範囲だけを回復する方が、同じ制御を小規模運転から継続して使える。
+
 大きな応答が送信待ちの先頭を占有すると、短い制御電文でも原期限を逃す。逆に制御だけを常に優先すると、検証者や第三者が期限内に必要な資料を得られない。[Ethereumのクライアント構成](https://ethereum.org/developers/docs/nodes-and-clients/node-architecture/)に見られる用途別の通信分離を参考にし、既存の有界キューと共通予約で実現する。別のネットワークや常駐プロセスを増設せず、同一回線を複数の保証枠に重ねて数えることも防ぐ。
 
 <a id="shared-capacity-resolution"></a>

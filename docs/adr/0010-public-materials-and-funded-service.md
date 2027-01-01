@@ -65,6 +65,8 @@
 
 [対応するRFC-0010](../rfc/0010-materials-and-funded-delivery.md#claim-material-storage) に従う。
 
+参加者数は観測地点によって異なる。人数で形式や取得権を切り替えると、同じ原本の扱いがノード間で食い違う。原本の供給条件を初回から共通化し、保管先の内部形式を知らない第三者にも通常の取得を保証できるか検査する。
+
 全員への常時配信では、検証しない参加者もClaimごとに全量を受信する。単独の提供者への依存では、その停止が第三者の反証機会を奪う。そこで合意に必要な情報を全員に配り、公開原本を独立した複数の供給元から要求できるようにする。検証者の独立性と原本の一致を別々に確認できる。
 
 [Filecoinの保管契約と担保](https://spec.filecoin.io/systems/filecoin_markets/onchain_storage_market/storage_market_actor/)からは期限付きの責任と原資拘束を、[IPFS Bitswap](https://specs.ipfs.tech/bitswap-protocol/)からは所在照会と取得後の重複要求取消を参考にした。LLMarketの供給契約、既存P2P、実開示、Court、条件付きUTXOを使い、外部チェーン、別の保管市場、専用トークン、IPFSデーモンを必須にしない。
