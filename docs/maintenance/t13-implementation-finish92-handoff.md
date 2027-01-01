@@ -3787,3 +3787,23 @@ R05は `recovery_resolves_both_reviewed_readers_before_opening_the_record_or_rec
 独立復旧は隔離専用。RFC-0001 §11.8.1の起点形式と独立記録を区別する。今回の原資検査は独立承認を代行しない。承認された配布物固有の読取器・最終支払commitment算出器と固定原本は未設定。全writerと通常クライアントの復帰は未確認。R19独立監査、R63実機資源測定、R66性能比較は①が別判定。
 
 第295回からRust 10ファイル +316/−54、追加回帰3件。[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、外部2。条件付き集計は85行中80行の静的確認。LLMarket `dd1427441d`、Studio `4ea180a` からの現存差分でRust 1208・30（式断片1件は関数内）、Python 118、TOML 8、lock 1、JSON 3、proto 1、TS 19、TSX 11の構文・差分検査成功。仮マージ先LLMarket `348a9547dc`、Studio `44faee8ea8` に競合なし。既存のAGENTS.md差分は保全。[合成入力4件](t13-recovery-closure-api.md)は予算不足でプレビュー照合まで。①が型検査、ビルド、対象回帰、[全46項目とTB1追加6群](t13-recovery-closure-drill.md#funds296)を実施。実マージ、署名、資金操作、配備、公開発効、pushなし。
+
+<a id="handoff297"></a>
+## 第297回　Court資料の再取得と独立復旧後の再接続
+
+第296回 `f61a8b98cc` から `codex/t13-implementation-finish92` で継続。LLMarket実装末尾 `15f28d838c`、Studio `867deaeae5` → `b5d33419d0`。[初回構成](#handoff284)で限定Assignment 8行・従来型GC2CRT03 6行を条件付き保留。発効予定・適用済み契約・継承債務があれば対象へ戻す。EVM占有原本、D07、QF1のREVIEW_HOLD、公開条件を維持。T12移行は対象外。
+
+### ①の対象回帰と期待結果
+
+- R30 `4fca7af470`。`rpc_only_gap_wakes_once_if_sources_return_before_the_first_inventory_page`、`court_inventory_wakes_virtual_once_after_the_last_verified_refill_page`、`same_import_reorg_and_inflight_read_never_discharge_a_new_gap`。RPCの資料ページでだけ欠落を検出し、IBDの最初の全件走査前に資料が戻ると、保留解除後の再評価通知を失っていた。`report_gap` も同じ取込世代・仮想状態の版・先端を保存する。`ColdOriginalRefill` → `sync_qf1_original_material` → `MaterialScan` で原本とEXECを再検査し、同じ観測の最終ページで `take_completed_refill` を一度だけ消費。ロック解放後に `request_gc2_resolution`。RPCは保留を解除せず、資金処理も呼ばない。
+- R05 `4fca7af470`。`staging_rechecks_after_a_detach_without_waiting_for_a_peer_or_reusing_a_cursor`、`receipt_rechecks_age_and_materials_before_one_ambiguous_journal_write`。独立復旧の取込先には通常のピアがいない。取込世代が同じでも途中で枝が外れれば、受領と同じ条件で `require_recovery_materials` が再走査する。異なる先端や版のカーソルを使用しない。
+- R05 `15f28d838c`。`protected_publication_requires_a_profile_result_and_hides_faulted_heads`、`comparison_preserves_anchor_conflicts_and_cannot_clear_a_fault`。信頼起点付き公開応答には明示的なprofileFaultを要求。障害中や検査保留時はsecureHead・confirmedHeadを両方nullとする。正しい停止診断は読める。信頼起点を持たない旧形式は維持。
+- Studio `b5d33419d0`。`a recovery review survives reconnects until a different newer origin is published`、`a published trust anchor needs an explicit profile result while an unarmed legacy view remains readable`。Gc2SyncPanel → parseGc2 → LedgerSession.finish。起動中の保留は同じ世代で解除可能。独立復旧の停止を観測した接続は画面再作成・再接続をまたいで停止世代を整数で保持し、より新しい別の起点が検査済みで公開されるまで表示を保留。アプリ内の観測に限定し、署名権限を付与しない。
+
+### 残件と統合
+
+[初回構成と適用根拠](t13-implementation-finish92-mainnet.md)。資料の再供給と、現用DBで消失した既実行UTXO差分の復元は別に検査する。後者は保持した採択起点・受理済み本文・認証済み履歴で復元できないとき保留し、支払を再実行しない。全ての保留からの復帰は未確認。Archivalの現用DBを別世代で上書きせず、任意の過去差分取得は追加していない。
+
+独立復旧は隔離専用。原本の長さ・SHA256・全停止原因と支払履歴を検査し、承認版の読取器・最終支払commitment算出器や原本の不足を保留する。RELEASES、APPROVED、INDEPENDENTは空。RFC-0001 §11.8.1の起点形式は独立記録の符号化を定めない。`finish_recovery_handoff` → `publish_verified_writer` → `Watch::for_writer`、SDKの `gc2_protection::read`、Walletの `Live::permit` で旧起点の権限と新しい観測を区別する。対象回帰は `fresh_and_recovered_writers_require_the_confirmed_issuer_and_same_selected_state_before_publication`、`a_committed_selection_veto_releases_the_recovered_companion_lease_and_never_reuses_it`。全writerと通常クライアントの復帰確認は残る。R19独立監査、R63実機資源測定、R66性能比較は①が別判定。
+
+第296回からRust 5ファイル +111/−24、追加回帰3件。StudioはTS 4ファイル +75/−9、追加回帰2件。[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、外部2。条件付き集計は85行中80行の静的確認。LLMarket `dd1427441d`、Studio `4ea180a` からの現存差分でRust 1209・30（式断片1件は関数内）、Python 118、TOML 8、lock 1、JSON 3、proto 1、TS 19、TSX 11の構文・差分検査成功。仮マージ先LLMarket `348a9547dc`、Studio `44faee8ea8` に競合なし。既存のAGENTS.md差分は保全。[合成入力4件](t13-recovery-closure-api.md)は予算不足でプレビュー照合まで。①が型検査、ビルド、対象回帰、[全46項目とTB1追加6群](t13-recovery-closure-drill.md#funds297)を実施。実マージ、署名、資金操作、配備、公開発効、pushなし。
