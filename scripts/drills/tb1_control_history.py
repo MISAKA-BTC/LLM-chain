@@ -14,7 +14,8 @@ NON_POSITION = (7, 10)
 ATTEMPT = (6, 9)
 CYCLE = ('vss', 'jointReady', 'execFreeze', 'execStable', 'execShares', 'execCertificate',
          'panelStable', 'panelShares', 'panelCertificate')
-PAID = ('job','claim')
+FOLLOW = ('minerFacts','g14','minimalSecond','supply','final')
+PAID = ('job','claim') + FOLLOW
 INITIAL = ('registration', 'start', 'lease')
 NEXT = ('handover', 'nextLease', 'recovery')
 
@@ -23,12 +24,12 @@ SIGNATURE_BYTES = 4627
 PROOF_BYTES = 8 + 3*(1+8+SIGNATURE_BYTES) + SIGNATURE_BYTES
 # CycleLeaseV1::PAYLOAD_BYTES includes four owner and four worker signatures.
 LEASE_PAYLOAD = 8 + 2 + 10*64 + (7+6+6)*8 + 8*SIGNATURE_BYTES
-EMBEDDED = {'job':3,'claim':5,'registration':7,'lease':8,'nextLease':8,'vss':1,'jointReady':1,
+EMBEDDED = {'operator':2,'minerFacts':1,'g14':1,'minimalSecond':1,'job':3,'claim':6,'registration':7,'lease':8,'nextLease':8,'vss':1,'jointReady':1,
             'execShares':1,'panelShares':1,'execStable':3,'panelStable':3}
 
 
 def members(purpose):
-    return {'claim':4, 'execFreeze':2}.get(purpose,1)
+    return {'claim':4, 'execFreeze':2, 'supply':2, 'final':3}.get(purpose,1)
 
 
 def minimum_signatures(purpose, count):
@@ -120,7 +121,7 @@ def _header(peer, block, parent, rule, *, original=None):
                 'missing ordinary W12 Original transaction')
     if algo == CONTROL:
         ids = v['transactionIds']
-        require(type(ids) is list and (len(ids) in (2, 3) or rule['version'] in PAID_VERSIONS and len(ids)==5)
+        require(type(ids) is list and (len(ids) in (2, 3) or rule['version'] in PAID_VERSIONS and len(ids) in (4,5))
                 and len(set(map(hash64, ids))) == len(ids),
                 'missing or duplicated paid control transactions')
         row.update(root=hash64(h['palwStateRoot']), transactions=ids[1:])
@@ -259,6 +260,7 @@ def verify(scope, body, head, finals, grant):
                 'different W12 Original debit carrier')
     ordinary = {f[k] for f in finals for k in ('jobBlock','finalBlock')}
     paid_anchors = {}
+    paid_subjects = {}
     if paid:
         for c in body['cycles']:
             for offer in c['offers']:
@@ -270,6 +272,11 @@ def verify(scope, body, head, finals, grant):
             require(block not in paid_anchors and paid_anchors.get(f['jobBlock'])==('job',f['execRound']),
                     'unbound paid cycle or overlapping Original')
             paid_anchors[block] = ('claim',f['execRound'])
+            subject = hash64(f['claim'])
+            require(subject not in paid_subjects, 'duplicated paid claim')
+            paid_subjects[subject] = f
+            require(f['finalBlock'] not in paid_anchors,'overlapping Final')
+            paid_anchors[f['finalBlock']] = ('final',f['panelRound'])
     cycle_actions = CYCLE + (PAID if paid else ())
     anchors = {}
     rounds = {}
@@ -298,8 +305,39 @@ def verify(scope, body, head, finals, grant):
     require(set(stamps)=={head['parent'],lease_block}, 'different selected activation blocks')
     lease_edge = path.index(lease_block)
     last = -1
+    observed_roles = set()
+    initial_actions = INITIAL + (('operator',) if paid else ())
+    operators = 0
     for row in trace['controls']:
         i, h, child, s = row['edge'], row['header'], row['child'], row['state']
+        purpose = s['purpose']
+        if purpose == 'operator':
+            operators += 1
+            require(paid and operators <= 3 and i < start_edge, 'late or excess initial enrollment')
+        if purpose in FOLLOW:
+            subject = hash64(s['nativeClaim'])
+            require(paid and subject in paid_subjects, 'unbound paid follow-up Claim')
+            f = paid_subjects[subject]
+            claim = body['claims'][subject]
+            dual = claim['dualApproval']
+            start, panel, reviewed, end = map(path.index, (claim['original']['block'], f['panelRelease'],
+                    dual['accepted']['block'], f['finalBlock']))
+            require(start < panel < reviewed < end and s['round'] == f['panelRound'],
+                    'wrong paid follow-up round or order')
+            if purpose in ('g14','minimalSecond'):
+                role = (subject,purpose)
+                require(panel < i <= reviewed and role not in observed_roles
+                        and hash64(s['replayApproval']) == dual['approvalIds'][int(purpose=='minimalSecond')],
+                        'wrong or duplicated selected replay approval')
+                observed_roles.add(role)
+            else:
+                require(s.get('replayApproval') is None and
+                        ((purpose=='minerFacts' and start < i < panel) or
+                         (purpose=='supply' and reviewed < i < end) or
+                         (purpose=='final' and i==end)), 'wrong paid native stage')
+            if purpose != 'final':
+                require(path[i] not in paid_anchors, 'overlapping paid carrier')
+                paid_anchors[path[i]] = (purpose,f['panelRound'])
         require(h['algo'] == CONTROL and child['algo'] == algorithms[i] and h['gc2'] is child['gc2'] is True
                 and s['rulesId'] == rule['rulesId'] and s['carrier'] == path[i] and (path[i] not in ordinary or path[i] in paid_anchors)
                 and s['accepting'] == path[i+1] and s['parent'] == path[i-1]
@@ -311,7 +349,7 @@ def verify(scope, body, head, finals, grant):
                 and unsigned(s['acceptingClockMs']) < s['deadlineMs'], 'different control header, parent or deadline')
         purpose = s['purpose']
         initial = hash64(s['term']) == head['assignment']
-        require(purpose in INITIAL+cycle_actions+NEXT and (purpose not in INITIAL or initial)
+        require(purpose in initial_actions+cycle_actions+NEXT and (purpose not in initial_actions or initial)
                 and (hash64(s['round']) if purpose in cycle_actions else s['round'] is None)
                 and len(s['transactions']) == members(purpose)
                 and (purpose != 'registration' or i < start_edge)
@@ -331,7 +369,7 @@ def verify(scope, body, head, finals, grant):
                     'control belongs to a different term or purpose')
         if path[i] in stamps:
             require(unsigned(stamps[path[i]])==h['stamp'], 'activation header timestamp differs')
-        if purpose in INITIAL:
+        if purpose in initial_actions:
             require(unsigned(s['activeMask'],4)==15 and unsigned(s['endSlot'])==rule['slotLimit'],
                     'incomplete initial committee or different calendar')
             if purpose == 'lease':

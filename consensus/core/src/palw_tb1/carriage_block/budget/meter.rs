@@ -14,12 +14,14 @@ fn add(left: u64, right: u64) -> io::Result<u64> {
 
 fn embedded(kind: Kind) -> u64 {
     match kind {
+        Kind::PaidOperator => 2,
         Kind::Register => crate::palw_tb1::direct::DOMAINS.len() as u64,
         Kind::InitialLease | Kind::NextLease => 2 * carriage::SEATS as u64,
-        Kind::Vss | Kind::Ready | Kind::Share => 1,
+        Kind::Vss | Kind::Ready | Kind::Share | Kind::PaidFacts | Kind::PaidG14 | Kind::MinimalSecond => 1,
+        Kind::PaidSupply | Kind::PaidFinal => 0,
         Kind::Short | Kind::Authorization | Kind::PaidJob => 3,
-        // Signed Original and two nested owner consents (native and Court).
-        Kind::PaidOriginal => 5,
+        // Original, GC2 binding and two nested owner consents (native and Court).
+        Kind::PaidOriginal => 6,
         Kind::Start | Kind::Handover | Kind::ExecFreeze | Kind::Certificate => 0,
     }
 }
@@ -43,7 +45,8 @@ fn group(
     mut lookup: impl FnMut(&TransactionOutpoint) -> Option<UtxoEntry>,
 ) -> io::Result<Charge> {
     let members = match kind {
-        Kind::ExecFreeze => 2,
+        Kind::ExecFreeze | Kind::PaidSupply => 2,
+        Kind::PaidFinal => 3,
         Kind::PaidOriginal => 4,
         _ => 1,
     };

@@ -219,7 +219,11 @@ fn paid_actions_require_a_w13_lease_an_unspent_slot_and_the_original_deadlines()
     for version in 1..=5 {
         let r = Rules { version, ..rules(1000) };
         let (parent, mut authority, mut original) = sample(&r);
-        for p in [Purpose::PaidJob, Purpose::PaidOriginal] {
+        assert_eq!(r.permits(Stage::Genesis, Purpose::PaidOperator), version >= 4);
+        for stage in [Stage::Start, Stage::Lease, Stage::Succession, Stage::Recovery] {
+            assert!(!r.permits(stage, Purpose::PaidOperator));
+        }
+        for p in [Purpose::PaidJob, Purpose::PaidOriginal, Purpose::PaidFacts, Purpose::PaidG14, Purpose::MinimalSecond, Purpose::PaidSupply, Purpose::PaidFinal] {
             for stage in [Stage::Genesis, Stage::Start, Stage::Succession, Stage::Recovery] {
                 assert!(!r.permits(stage, p));
             }

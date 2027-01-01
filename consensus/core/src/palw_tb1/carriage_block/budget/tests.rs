@@ -157,10 +157,32 @@ fn paid_original_charges_all_four_inputs_and_all_nested_consents() {
         meter::measure(&DEVNET_PARAMS, &row, &txs[..n], fees, |_| Some(entry(BALANCE)))
     };
     let charge = read(4, &fees).unwrap();
-    assert_eq!((charge.signatures, charge.fee_sompi, charge.packet().unwrap()[0]), (13, 4000, 1));
+    assert_eq!((charge.signatures, charge.fee_sompi, charge.packet().unwrap()[0]), (14, 4000, 1));
     assert!(read(3, &fees[..3]).is_err());
     assert!(read(4, &fees[..3]).is_err());
     let mut other = fees;
     other[3].1 += 1;
     assert!(read(4, &other).is_err());
+}
+
+#[test]
+fn paid_original_needs_both_the_winner_mass_and_the_live_lease_overhead() {
+    use crate::palw_tb1::winner_capacity::ServiceVector;
+    let charge = Charge { resources: Resources([104000, 245000, 14, 70000, 65000, 18543]), storage_mass: 120, signatures: 14, fee_sompi: 4000 };
+    let rate = ServiceVector { compute_mass: 104000, transient_mass: 245000, verification_units: 1 };
+    let lease = Resources([56019, 181236, 14, 70000, 65000, 18543]);
+    assert!(charge.within(lease).is_err());
+    assert!(charge.within(charge.original_limits(rate, lease).unwrap()).is_ok());
+    for axis in 2..6 {
+        let mut short = lease;
+        short.0[axis] -= 1;
+        assert!(charge.within(charge.original_limits(rate, short).unwrap()).is_err());
+    }
+    for short in [
+        ServiceVector { compute_mass: 103999, ..rate },
+        ServiceVector { transient_mass: 244999, ..rate },
+        ServiceVector { verification_units: 0, ..rate },
+    ] {
+        assert!(charge.original_limits(short, lease).is_err());
+    }
 }

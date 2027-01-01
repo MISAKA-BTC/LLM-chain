@@ -115,7 +115,7 @@ fn mass(params: &Params) -> MassCalculator {
         params.storage_mass_parameter,
     )
 }
-fn member(tx: &Transaction, g14: bool) -> bool {
+fn member(params: &Params, tx: &Transaction, g14: bool) -> bool {
     if tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE {
         return false;
     }
@@ -123,6 +123,9 @@ fn member(tx: &Transaction, g14: bool) -> bool {
         tx.payload.starts_with(crate::palw_tb1::panel_reply_carrier::TAG)
             || tx.payload.starts_with(b"G14LOT01")
             || crate::palw_model_market_v1::moe2::award_reference::Moe2AwardReference::is_carrier(tx)
+    } else if params.palw_tb1_carriage.is_some_and(|r| r.paid_transport()) {
+        // W13 still authenticates both nested consents in native admission.
+        crate::palw_tb1::qf1_original_carrier::template_packet::local_original_template_role(tx).is_some()
     } else {
         original_template_role(tx).is_some()
     }
@@ -218,7 +221,7 @@ impl PalwChainStateV2 {
         let mut ordinary = Group::default();
         let calc = mass(params);
         for tx in txs {
-            let target = if member(tx, true) {
+            let target = if member(params, tx, true) {
                 &mut group
             } else if tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE {
                 return Ok(false);
@@ -248,7 +251,7 @@ impl PalwChainStateV2 {
         let mut group = Group::default();
         let mut ordinary = Group::default();
         for tx in txs {
-            let owner = if member(tx, false) {
+            let owner = if member(params, tx, false) {
                 &mut group
             } else if tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE {
                 return Ok(false);
@@ -261,7 +264,7 @@ impl PalwChainStateV2 {
         }
         Ok(ordinary.fits_ordinary(params) && fits_group(&group, &ordinary, archive, rate, room))
     }
-    fn gc2_registered_claim_rate(
+    pub(crate) fn gc2_registered_claim_rate(
         &self,
         reference: crate::palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
         daa: u64,
@@ -331,7 +334,7 @@ impl PalwChainStateV2 {
         let mut ordinary = Group::default();
         let mut count = 0usize;
         for tx in candidate.transactions.iter().skip(1) {
-            if member(tx, g14) {
+            if member(params, tx, g14) {
                 group.charge(tx, &calc, &mut lookup)?;
                 count += 1;
             } else {

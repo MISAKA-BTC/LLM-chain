@@ -10099,3 +10099,9 @@ ROLEの排他と市場の実支払・移管は同じ候補で別に検査。初�
 ### 統合第39候補と新規Genesisの有限な有償搬送（2027-01-01）
 
 [統合記録](docs/maintenance/t12-devnet-succession-progress.md#w13-39)と[採択条件](docs/rfc/0014-exec-schedule-and-capacity.md#finite-paid-carriage)。新規Genesisに別の規則IDと有限の原本搬送を実装する。carriage_genesis → carriage_payload → carriage_block の選択親での資格・一括予約 → 通常の署名・GC2再投影 → 選択受理子と実UTXO → 履歴・再編・再起動・両IBD → 8台の読取を照合する。登録後の3辺、Blue 3とDAA 1を実測し、同じ任期で別の有償Jobを2件、各々のEXEC、Originalと支払、PANEL、非生成者G14一席の完全再実行、Finalの順に確認する。既存の全46行、追加6群、予算・運転枠、全20対の初回公開条件は維持。署名済みの旧版を再解釈しない。
+
+### 第40候補の有限搬送と検証範囲（2027-01-01）
+
+W13の規則（2904bec087）とJob・Original（89ba0f658f）の型検査は check40a で終了0。次は初代登録後に通常のPanel候補登録を最大3件まで選択親と原Bondから再検査する。direct_fleet → direct_operators の既存署名台帳をStart前後で共有する。DAA差1は通常経路で別に必要。初代の予約済み原資に含まれない場合は送信しない。
+
+有償経路はHolderの候補抽出、carriage_payload と prepare_tb1_carrier、通常の支払・承認、GC2受理子、tb1-control-acceptance-v1 の順に照合する。署名済みMiner資料がOriginal直後の場合は同一親の実引落しと受理後の領収が必須。Minimal GC2版2に限る二つの再実行承認、資料原本、Finalと開示を同じClaim・期限・Leaseで検査する。標準G14、自然受賞、再編・再起動・IBDの実証は別判定。W13の一括予約、通常のDAA進行、ROLE分割と市場原本の容量が未判定の間は起動しない。check40b はこの差分の型検査で、回帰実行や配布版作成を含まない。

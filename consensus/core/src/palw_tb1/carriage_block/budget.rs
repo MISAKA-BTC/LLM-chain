@@ -42,6 +42,18 @@ fn insufficient(reason: &'static str) -> io::Error {
 }
 
 impl Charge {
+    /// The live winning slot already owns the indivisible Original packet.
+    /// Keep all signature, bandwidth, I/O and proof-stock checks on the
+    /// transport lease. The complete invoice still enters shared_room.
+    fn original_limits(&self, rate: crate::palw_tb1::winner_capacity::ServiceVector, lease: Resources) -> io::Result<Resources> {
+        let [compute, transient, ..] = self.resources.0;
+        if rate.verification_units == 0 || !rate.includes_transport(compute, transient) {
+            return Err(insufficient("Original exceeds its own reserved winner service"));
+        }
+        let [_, _, work, io, transport, stock] = lease.0;
+        Ok(Resources([rate.compute_mass, rate.transient_mass, work, io, transport, stock]))
+    }
+
     fn packet(&self) -> io::Result<[u64; 6]> {
         let [compute, transient, work, _, bytes, _] = self.resources.0;
         // The shared edge ledger prices the canonical packet reader as
@@ -248,6 +260,9 @@ pub(super) fn check(
         return Err(insufficient("no capacity after live SCHEDULE reservations"));
     }
     let owner = match (scope.stage, row.kind) {
+        // The native operator admission is also verified by the processor
+        // with the consensus subsidy and the selected unspent Bond.
+        (Stage::Genesis, Kind::PaidOperator) if rules.paid_transport() => Owner::Outside(None),
         (Stage::Genesis, Kind::Register | Kind::Start) => {
             // Reuse the actual payer/key/seat cap and cumulative checks.
             // This is a read-only projection at the immutable template.
@@ -314,6 +329,12 @@ pub(super) fn check(
             }
             let mut available = signed.lease.resources;
             available.0[5] = fast_cycle::available_retained_stock(state, lease)?;
+            if row.kind == Kind::PaidOriginal {
+                use crate::palw_model_market_v1::moe2::award_reference::Moe2AwardReference;
+                let reference = Moe2AwardReference::from_transactions(txs).map_err(|_| invalid())?;
+                let rate = state.gc2_registered_claim_rate(reference, daa)?.ok_or_else(invalid)?;
+                available = charge.original_limits(rate, available)?;
+            }
             signed_slice(available)?;
             Owner::Schedule
         }

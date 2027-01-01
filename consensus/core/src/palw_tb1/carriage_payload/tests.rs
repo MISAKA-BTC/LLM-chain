@@ -169,3 +169,35 @@ fn only_the_four_distinct_paid_members_can_route_together() {
     shared[3] = tx(2, material_supplier::FUNDED_TAG);
     assert!(control_for(&shared, true).is_err());
 }
+
+#[test]
+fn paid_end_and_final_are_separate_complete_groups_bound_to_the_claim() {
+    use crate::palw_model_market_v1::moe2::award_reference::Moe2AwardReference;
+    use crate::palw_tb1::{panel_material, qf1_work_carrier as work};
+    use carriage::Purpose::*;
+    let r = Moe2AwardReference { claim: h(1), attempt: [3; 32], close: h(2), slot: 0, reservation: h(4) };
+    let reference = tx(1, &r.encode());
+    let mut supply = panel_material::PUBLIC_END_REQUEST_TAG.to_vec();
+    supply.extend_from_slice(r.claim.as_byte_slice());
+    supply.extend_from_slice(&[0x83,1]);
+    supply.extend_from_slice(&[0;10]);
+    let pair = [reference.clone(), tx(2, &supply)];
+    let disclosure = tx(3, &[work::TAG.as_slice(), &[1]].concat());
+    let triple = [disclosure.clone(), tx(4, work::FINAL_TAG), reference.clone()];
+    for (group,purpose,other) in [(&pair[..],PaidSupply,PaidFinal),(&triple[..],PaidFinal,PaidSupply)] {
+        assert!(control(group).is_err());
+        assert!(control_for(group,true).is_ok());
+        assert_eq!(accepted_subject(purpose, group).unwrap(),Some((r.claim,None)));
+        assert!(accepted_subject(other,group).is_err());
+        let mut reverse = group.to_vec();
+        reverse.reverse();
+        assert!(control_for(&reverse,true).is_ok());
+    }
+    for i in [8,72,73] {
+        let mut bad = supply.clone();
+        bad[i] ^= 1;
+        assert!(control_for(&[reference.clone(),tx(2,&bad)],true).is_err());
+    }
+    assert!(control_for(&triple[1..],true).is_err());
+    assert!(control_for(&[disclosure,tx(4,work::FINAL_TAG),tx(5,work::FINAL_TAG)],true).is_err());
+}

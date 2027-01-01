@@ -69,6 +69,7 @@ pub(super) fn cycle(
     sequence: u64,
     original: &payload::Original,
     tx: &Transaction,
+    txs: &[Transaction],
     end: u64,
 ) -> io::Result<Grant> {
     let duty = state.fast_cycle_lease(id)?.ok_or_else(invalid)?;
@@ -82,6 +83,12 @@ pub(super) fn cycle(
                 if original.kind == Kind::Ready { 3 } else { usize::from(fast_cycle_vss::inspect_public(&tx.payload)?.slot.phase) };
             let bounds = row.phase_bounds(state)?;
             after(*bounds.get(phase + 2).ok_or_else(invalid)?)?
+        }
+        Kind::PaidFacts | Kind::PaidG14 | Kind::MinimalSecond | Kind::PaidSupply | Kind::PaidFinal => {
+            let owner = payload::paid::follow(state, txs, tx)?.ok_or_else(invalid)?;
+            require(owner.kind == original.kind && owner.job.offer.lease == id && owner.job.offer.cycle_sequence == sequence)?;
+            deadline_daa = deadline_daa.min(owner.deadline_daa);
+            owner.deadline_ms
         }
         Kind::PaidJob => {
             let (body, _, _) = crate::palw_fast_final600::offer::authorization_frame(&tx.payload)?;

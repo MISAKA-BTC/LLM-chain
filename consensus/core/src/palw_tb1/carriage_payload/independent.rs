@@ -19,6 +19,7 @@ pub(super) fn inspect(
     sequence: u64,
     tx: &Transaction,
     program: Option<&Transaction>,
+    txs: &[Transaction],
     daa: u64,
 ) -> io::Result<Original> {
     let duty = state.fast_cycle_lease(lease)?.ok_or_else(invalid)?;
@@ -40,6 +41,16 @@ pub(super) fn inspect(
     let raw = tx.payload.as_slice();
     if params.palw_tb1_carriage.is_some_and(|r| r.paid_transport()) {
         use crate::palw_fast_final600::offer;
+        if let Some(owner) = paid::follow(state, txs, tx)? {
+            let queue = state.fast_cycle_queue(lease, sequence)?.ok_or_else(invalid)?;
+            require(row.ready().is_some() && owner.job.offer.lease == lease && owner.job.offer.cycle_sequence == sequence
+                && queue.inner_offer_ids.as_slice() == [owner.job.id()]
+                && state.fast_vss_certificate(rounds[0])?.is_some() && owner.claim != Hash64::default())?;
+            if owner.kind != Kind::PaidFacts {
+                require(state.fast_vss_certificate(rounds[1])?.is_some())?;
+            }
+            return Ok(Original::new(tx, owner.kind, rounds[1], owner.slot.as_byte_slice(), Some(1)));
+        }
         if offer::is_payload(raw) {
             // Framing alone only routes the proposal. The native admission below
             // authenticates all three consents and checks the live reservations.

@@ -40,6 +40,17 @@ impl VirtualStateProcessor {
         let parent = header.gc2_extension.security_parent;
         let daa = header.daa_score;
         match candidate.statement().original.purpose {
+            Purpose::PaidOperator => {
+                let [_, tx] = txs else { return Err(invalid()) };
+                let point = PalwBlockContextV2 {
+                    block: header.hash, daa_score: daa, blue_score: header.blue_score,
+                    subsidy: self.coinbase_manager.calc_block_subsidy(daa),
+                };
+                kaspa_consensus_core::palw_state_v2::minimal_operator::verify_admission(
+                    params, state, point, &tx.payload,
+                    |p| if tx.inputs.iter().any(|i| i.previous_outpoint == *p) { None } else { lookup(p).map(|e| e.amount) },
+                )?;
+            }
             Purpose::PaidJob => {
                 let [_, job] = txs else { return Err(invalid()) };
                 let locks = self.palw_v2_locked_bond_outpoints(state, daa).map_err(|_| wait("Job lock history unavailable"))?;
@@ -52,6 +63,46 @@ impl VirtualStateProcessor {
                 fast_jobs::verify_admission(params, history, state, point, &job.payload,
                     |p| txs.iter().any(|tx| tx.inputs.iter().any(|i| i.previous_outpoint == *p)),
                     &mut lookup, |p| locks.contains(p))?;
+            }
+            Purpose::PaidFacts | Purpose::PaidG14 | Purpose::MinimalSecond => {
+                let [_, request] = txs else { return Err(invalid()) };
+                let point = PalwBlockContextV2 {
+                    block: header.hash,
+                    daa_score: daa,
+                    blue_score: header.blue_score,
+                    subsidy: self.coinbase_manager.calc_block_subsidy(daa),
+                };
+                if candidate.statement().original.purpose == Purpose::PaidFacts {
+                    let (claim, _) = kaspa_consensus_core::palw_tb1::carriage_payload::accepted_subject(
+                        Purpose::PaidFacts, &txs[1..],
+                    )?.ok_or_else(invalid)?;
+                    fast_jobs::funding::verify_facts_payment(params, history, state, &point, claim, |p| {
+                        if request.inputs.iter().any(|i| i.previous_outpoint == *p) { None } else { lookup(p) }
+                    })?;
+                }
+                kaspa_consensus_core::palw_state_v2::minimal_review::verify_admission(
+                    params, history, state, point, request, &mut lookup,
+                )?;
+            }
+            Purpose::PaidSupply | Purpose::PaidFinal => {
+                use kaspa_consensus_core::{
+                    coinbase::{coinbase_payload_extra_data, palw_coinbase_marker},
+                    palw_tb1::panel_material::{PUBLIC_END_REQUEST_TAG, material_payment},
+                };
+                let marker = coinbase_payload_extra_data(&txs[0].payload).and_then(palw_coinbase_marker).ok_or_else(invalid)?;
+                let body = Block::new(header.clone(), txs.to_vec());
+                if candidate.statement().original.purpose == Purpose::PaidFinal {
+                    let (expected, _) = self.prepare_fow1_success_final(state, parent, &body)
+                        .map_err(|_| wait("Final selected source unavailable"))?.ok_or_else(invalid)?;
+                    if marker != expected { return Err(invalid()); }
+                } else {
+                    let reference = Moe2AwardSource::from_transactions(txs.iter()).map_err(|_| invalid())?.reference;
+                    let (request, _) = self.prepare_qf1_material_request(state, parent, &body, reference, Some(marker))
+                        .map_err(|_| wait("Original material unavailable"))?.ok_or_else(invalid)?;
+                    let payment = material_payment(params, state, &body, PUBLIC_END_REQUEST_TAG, &mut lookup).ok_or_else(invalid)?;
+                    let bound = request.with_payment(payment).ok_or_else(invalid)?;
+                    if !state.minimal_supply_accepts_open(&bound)? { return Err(invalid()); }
+                }
             }
             Purpose::PaidOriginal => {
                 let reference = Moe2AwardSource::from_transactions(txs.iter()).map_err(|_| invalid())?.reference;
@@ -88,7 +139,7 @@ impl VirtualStateProcessor {
         if params.palw_tb1_carriage.is_none()
             || header.pow_algo_id != POW_ALGO_ID_TB1_CONTROL_V1
             || header.direct_parents() != [header.gc2_extension.security_parent]
-            || !matches!(txs.len(), 2 | 3) && !(txs.len() == 5 && params.palw_tb1_carriage.is_some_and(|r| r.paid_transport()))
+            || !matches!(txs.len(), 2 | 3) && !(matches!(txs.len(), 4 | 5) && params.palw_tb1_carriage.is_some_and(|r| r.paid_transport()))
             || kaspa_consensus_core::hashing::header::hash(header) != header.hash
         {
             return Err(invalid());
@@ -186,6 +237,9 @@ impl VirtualStateProcessor {
                 // or a submission as an observed receipt.
                 let a = c.authority();
                 use kaspa_consensus_core::palw_tb1::carriage::Purpose;
+                let subject = kaspa_consensus_core::palw_tb1::carriage_payload::accepted_subject(
+                    statement.original.purpose, &txs[1..],
+                )?;
                 let purpose = match statement.original.purpose {
                     Purpose::Register => "registration",
                     Purpose::Start => "start",
@@ -204,6 +258,12 @@ impl VirtualStateProcessor {
                     Purpose::NextLease => "nextLease",
                     Purpose::PaidJob => "job",
                     Purpose::PaidOriginal => "claim",
+                    Purpose::PaidOperator => "operator",
+                    Purpose::PaidFacts => "minerFacts",
+                    Purpose::PaidG14 => "g14",
+                    Purpose::MinimalSecond => "minimalSecond",
+                    Purpose::PaidSupply => "supply",
+                    Purpose::PaidFinal => "final",
                     Purpose::QueueFreeze | Purpose::PanelFreeze => return Err(invalid()),
                 };
                 let proof = carriage_block::decode(&h.palw_commitment)?;
@@ -214,6 +274,7 @@ impl VirtualStateProcessor {
                     "parent": statement.parent.block, "parentStateRoot": statement.parent.state_root,
                     "daa": h.daa_score, "blue": h.blue_score, "acceptingDaa": accepting.daa_score,
                     "acceptingBlue": accepting.blue_score, "acceptingClockMs": clock,
+                    "nativeClaim": subject.map(|s| s.0), "replayApproval": subject.and_then(|s| s.1),
                     "purpose": purpose,"original": pending.position(), "validationReceipt": statement.id(),
                     "fees": statement.original.fees, "authority": statement.authority, "term": a.term,
                     "reservation": statement.original.reservation, "round": statement.original.round,

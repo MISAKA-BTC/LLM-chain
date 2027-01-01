@@ -368,6 +368,17 @@ impl PalwChainStateV2 {
         original_payment_matches_from_route(route, offer, claim)
     }
 
+    pub(crate) fn pending_facts_source(&self, offer: Hash64, claim: Hash64) -> io::Result<Option<Hash64>> {
+        let Some(row) = read_pending(self, offer)? else { return Ok(None) };
+        let Some(point) = self.last_point() else { return Ok(None) };
+        if row.source != *point || row.claim != claim || row.offer != offer
+            || self.fast_job_pending_original_transaction(point.block)? != Some(row.transaction)
+        {
+            return Ok(None);
+        }
+        Ok(Some(row.transaction))
+    }
+
     pub fn fast_job_pending_original_transaction(&self, block: Hash64) -> io::Result<Option<Hash64>> {
         let Some(raw) = self.kernel_route.as_ref().and_then(|r| r.aux.get(&(TABLE, key(SOURCE, block)))) else { return Ok(None) };
         let offer: Hash64 = borsh::from_slice(raw)?;
@@ -632,6 +643,45 @@ pub fn verify_original_debit(
         return Ok(None);
     }
     Ok(Some(FastJobOriginalDebit { transfer, parent, accepted: *accepted, accepted_clock_ms: clock.0 }))
+}
+
+/// Validate the signed Facts carrier against either a prior payment or the
+/// exact debit this edge must perform. This never writes a payment receipt.
+pub fn verify_facts_payment(
+    params: &Params,
+    native: &dyn ConsensusApi,
+    state: &PalwChainStateV2,
+    point: &PalwBlockContextV2,
+    claim: Hash64,
+    mut lookup: impl FnMut(&TransactionOutpoint) -> Option<UtxoEntry>,
+) -> io::Result<()> {
+    use crate::{pow_layer0::POW_ALGO_ID_TB1_CONTROL_V1, tx::PopulatedTransaction};
+    let job = state.minimal_review_original_offer(claim)?.ok_or_else(|| invalid("missing Facts Job"))?;
+    if state.fast_job_original_payment_matches(job.id(), claim)? {
+        return Ok(());
+    }
+    let id = state.pending_facts_source(job.id(), claim)?.ok_or_else(|| invalid("missing exact parent Original"))?;
+    let source = state.last_point().ok_or_else(|| invalid("missing Facts parent"))?.block;
+    let block = body(native, source)?;
+    if !params.palw_tb1_carriage.is_some_and(|r| r.paid_transport())
+        || block.header.pow_algo_id != POW_ALGO_ID_TB1_CONTROL_V1
+    {
+        return Err(invalid("pending payment needs a W13 Original parent"));
+    }
+    let mut matches = block.transactions.iter().enumerate().skip(1).filter(|(_, tx)| tx.id() == id);
+    let (index, tx) = matches.next().ok_or_else(|| invalid("missing paid source transaction"))?;
+    if matches.next().is_some() || tx.inputs.len() != 1 {
+        return Err(invalid("ambiguous Original source or input"));
+    }
+    let entry = lookup(&tx.inputs[0].previous_outpoint).ok_or_else(|| invalid("missing pending Original UTXO"))?;
+    let index = u32::try_from(index).map_err(|_| invalid("Original source index overflows"))?;
+    let populated = PopulatedTransaction::new(tx, vec![entry]);
+    let debit = verify_original_debit(params, native, state, source, point, source, index, &populated)?
+        .ok_or_else(|| invalid("Facts cannot carry unpaid Original"))?;
+    if debit.transfer().offer() != job.id() || debit.transfer().transaction_id() != id {
+        return Err(invalid("different Facts debit"));
+    }
+    Ok(())
 }
 
 fn check_opening(value: &OriginalOpening, row: &AcceptedJobOfferV1) -> io::Result<()> {

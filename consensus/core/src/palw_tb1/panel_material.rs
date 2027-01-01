@@ -88,6 +88,21 @@ fn opening_request_marker(chain: [u8; 64], duty: [u8; 64], block: Hash64, end: u
 }
 
 impl PublicMaterialTerms {
+    fn supplied_marker(&self, bytes: &[u8]) -> [u8; 64] {
+        Sha3_512::new().chain_update(b"MISAKA/PALW/QF1/public-supplied-opening/v1")
+            .chain_update(self.chain).chain_update(self.duty).chain_update(self.original_block.as_bytes())
+            .chain_update(self.deadline.to_be_bytes()).chain_update(bytes).finalize().into()
+    }
+
+    /// The producer still has to validate the actual deposit and both payments.
+    pub fn startup_marker(&self, packet: &[u8]) -> Option<[u8; 64]> {
+        let bytes = packet.strip_prefix(PUBLIC_END_REQUEST_TAG)?;
+        if bytes.len() <= 75 || bytes.get(..64) != Some(self.original.as_byte_slice()) || bytes.get(64..66) != Some(&[0x83, 1])
+            || !self.startup.iter().any(|p| p.supplied_packet(self.original, &bytes[75..]).as_deref() == Some(packet))
+        { return None; }
+        Some(self.supplied_marker(bytes))
+    }
+
     fn hard_open(&self,daa:u64)->bool{!self.startup.is_empty() || self.fast.map_or(daa<self.deadline,|w|w.hard_open())}
     fn batch_fits(&self,daa:u64,count:usize)->bool{self.fast.map_or_else(||batch_fits_before_deadline(daa,count,self.deadline),|w|count>0&&w.filing_open()&&w.material_fits(count))}
     pub fn selected(state: &crate::palw_state_v2::PalwChainStateV2, chain: [u8;64], original: Hash64) -> Option<Self> {
@@ -434,9 +449,7 @@ impl VerifiedMaterialRequest {
         if offset == 0x83 {
             if !candidate.header.direct_parents().contains(&parent) { return None; }
             let request = Self::supplied_request(duty, parent, candidate.hash(), candidate.header.daa_score, bytes)?;
-            let marker = Sha3_512::new().chain_update(b"MISAKA/PALW/QF1/public-supplied-opening/v1")
-                .chain_update(duty.chain).chain_update(duty.duty).chain_update(duty.original_block.as_bytes())
-                .chain_update(duty.deadline.to_be_bytes()).chain_update(bytes).finalize().into();
+            let marker = duty.supplied_marker(bytes);
             return Some((request, marker));
         }
         if (duty.retained && !matches!(offset, 0x82 | 0x84)) || (offset == 0x84 && !duty.retained) { return None; }

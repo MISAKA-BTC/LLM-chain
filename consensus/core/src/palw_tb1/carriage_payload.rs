@@ -25,6 +25,8 @@ use sha3::{Digest, Sha3_512};
 use std::{collections::HashSet, io};
 
 mod independent;
+pub(crate) mod paid;
+pub use paid::accepted_subject;
 #[cfg(test)]
 mod tests;
 
@@ -75,6 +77,12 @@ pub enum Kind {
     NextLease,
     PaidJob,
     PaidOriginal,
+    PaidFacts,
+    PaidG14,
+    MinimalSecond,
+    PaidSupply,
+    PaidFinal,
+    PaidOperator,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -137,6 +145,12 @@ impl Original {
             Kind::NextLease => P::NextLease,
             Kind::PaidJob => P::PaidJob,
             Kind::PaidOriginal => P::PaidOriginal,
+            Kind::PaidFacts => P::PaidFacts,
+            Kind::PaidG14 => P::PaidG14,
+            Kind::MinimalSecond => P::MinimalSecond,
+            Kind::PaidSupply => P::PaidSupply,
+            Kind::PaidFinal => P::PaidFinal,
+            Kind::PaidOperator => P::PaidOperator,
         }
     }
 }
@@ -171,6 +185,8 @@ fn control_for(txs: &[Transaction], paid: bool) -> io::Result<(&Transaction, Opt
             let tx = txs.iter().find(|t| local_original_template_role(t) == Some(OriginalTemplateRole::Original)).ok_or_else(invalid)?;
             (tx, None)
         }
+        [_, _, _] if paid => (paid::leader(txs)?.ok_or_else(invalid)?, None),
+        [_, _] if paid && paid::leader(txs)?.is_some() => (paid::leader(txs)?.ok_or_else(invalid)?, None),
         [a, b] if exec(a) != exec(b) => {
             if exec(a) {
                 (a, Some(b))
@@ -252,7 +268,7 @@ pub fn inspect_at(
                         && job.original_fee_paid.is_none() && !job.original_fee_released
                         && tx.inputs.len() == 1 && tx.inputs[0].previous_outpoint == job.offer.original_fee.input)?;
                 }
-                independent::inspect(state, params, lease, sequence, tx, program, daa)?
+                independent::inspect(state, params, lease, sequence, tx, program, txs, daa)?
             }
             Stage::Handover { assignment } => {
                 require(assignment != start.assignment)?;
@@ -279,7 +295,8 @@ fn genesis(
     tx: &Transaction,
 ) -> io::Result<Original> {
     let raw = tx.payload.as_slice();
-    require(direct::framed(raw) && tx.inputs.len() == 1 && tx.outputs.len() == 1)?;
+    let enrollment = paid::enrollment(params, raw);
+    require((enrollment || direct::framed(raw)) && tx.inputs.len() == 1 && tx.outputs.len() == 1)?;
     let seats = config.resolve(params)?;
     let assignment = config.selected_assignment(params, network, &seats)?;
     let debit = tx.inputs[0].previous_outpoint;
@@ -295,8 +312,15 @@ fn genesis(
         let row = state.tb1_direct_registration(i as u8)?.ok_or_else(invalid)?;
         row.check_identity(network, assignment, i)?;
         direct::check_app(config, &seats, assignment, i, &row.application)?;
-        require(i != 0 || debit == row.application.mandate.registration.input)?;
+        require(enrollment || i != 0 || debit == row.application.mandate.registration.input)?;
         *id = row.id();
+    }
+    if enrollment {
+        let body = crate::palw_minimal_review_v1::operator::decode(raw)?;
+        require(body.active && body.generation == 1 && body.network == network
+            && state.last_point().is_some_and(|p| p.block == body.source_parent)
+            && state.minimal_initial_operator_available(&body)?)?;
+        return Ok(Original::new(tx, Kind::PaidOperator, assignment, body.operator_id.as_byte_slice(), None));
     }
     require(raw == direct::start_payload(assignment, registrations))?;
     Ok(Original::new(tx, Kind::Start, assignment, &[], None))
@@ -396,7 +420,7 @@ pub fn infer(state: &PalwChainStateV2, params: &Params, txs: &[Transaction]) -> 
     carriage_genesis::check(params)?;
     let (tx, _) = control_for(txs, params.palw_tb1_carriage.is_some_and(|r| r.paid_transport()))?;
     let raw = tx.payload.as_slice();
-    if direct::framed(raw) {
+    if direct::framed(raw) || paid::enrollment(params, raw) {
         require(state.tb1_common_direct_start()?.is_none())?;
         return Ok(Stage::Genesis);
     }
@@ -417,6 +441,9 @@ pub fn infer(state: &PalwChainStateV2, params: &Params, txs: &[Transaction]) -> 
         return Ok(Stage::Handover { assignment: statement.freeze });
     }
     if params.palw_tb1_carriage.is_some_and(|r| r.paid_transport()) {
+        if let Some(owner) = paid::follow(state, txs, tx)? {
+            return Ok(Stage::Cycle { lease: owner.job.offer.lease, sequence: owner.job.offer.cycle_sequence });
+        }
         if crate::palw_fast_final600::offer::is_payload(raw) {
             let (body, _, _) = crate::palw_fast_final600::offer::authorization_frame(raw)?;
             require(body.version == 2)?;

@@ -74,6 +74,16 @@ impl VirtualStateProcessor {
                 })
             })
             .ok_or_else(|| unavailable("missing exact TB1 accepting post-state"))?;
+        if receipt.statement().original.purpose == kaspa_consensus_core::palw_tb1::carriage::Purpose::PaidOriginal {
+            let missing = || RuleError::InvalidGc2Header("missing exact W13 Original debit in accepting child".into());
+            let tx = parent.fast_job_pending_original_transaction(carrier).map_err(unavailable)?.ok_or_else(missing)?;
+            let payment = child.fast_job_original_payment(tx).map_err(unavailable)?.ok_or_else(missing)?;
+            if payment.accepted.block != header.hash || payment.source().block != carrier
+                || !child.fast_job_original_payment_matches(payment.offer(), payment.claim()).map_err(unavailable)?
+            {
+                return Err(missing());
+            }
+        }
         let profile =
             params.palw_fast_final600_at(header.daa_score).ok_or_else(|| unavailable("missing TB1 consensus clock profile"))?;
         check_clock(profile.origin_ms, child.selected_rate_clock_ms().map_err(unavailable)?, receipt.statement().original.deadline_ms)

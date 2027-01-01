@@ -193,6 +193,16 @@ impl PalwChainStateV2 {
         Ok(Some(links.control_group(owner.operator_id)))
     }
 
+    /// Pre-Start W13 slots only. Read the retained native history, including
+    /// ordinary registrations. Replacements cannot reopen a bootstrap slot.
+    pub(crate) fn minimal_initial_operator_available(&self, body: &MinimalOperatorRegistrationV1) -> io::Result<bool> {
+        let rows = history(self, Some(3), None)?;
+        Ok(rows.len() < 3 && rows.iter().all(|r| {
+            r.body.bond != body.bond && r.body.operator_id != body.operator_id
+                && r.body.worker_key != body.worker_key && r.body.control_group != body.control_group
+        }))
+    }
+
     pub fn minimal_operator_head(&self, bond: PalwBondKeyV2) -> io::Result<Option<NativeOperatorRegistrationV1>> {
         let Some(route) = &self.kernel_route else { return Ok(None); };
         let Some(raw) = route.aux.get(&(TABLE,head_key(bond))) else { return Ok(None); };

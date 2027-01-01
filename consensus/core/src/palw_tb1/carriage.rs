@@ -174,12 +174,20 @@ pub enum Purpose {
     // Append only. Pre-W13 discriminants are part of retained signed proofs.
     PaidJob,
     PaidOriginal,
+    PaidFacts,
+    PaidG14,
+    MinimalSecond,
+    PaidSupply,
+    PaidFinal,
+    PaidOperator,
 }
 
 impl Rules {
     pub fn permits(&self, stage: Stage, purpose: Purpose) -> bool {
         stage.permits(purpose)
-            || (self.paid_transport() && stage == Stage::Lease && matches!(purpose, Purpose::PaidJob | Purpose::PaidOriginal))
+            || (self.paid_transport() && stage == Stage::Genesis && purpose == Purpose::PaidOperator)
+            || (self.paid_transport() && stage == Stage::Lease && matches!(purpose, Purpose::PaidJob | Purpose::PaidOriginal
+                | Purpose::PaidFacts | Purpose::PaidG14 | Purpose::MinimalSecond | Purpose::PaidSupply | Purpose::PaidFinal))
     }
 }
 

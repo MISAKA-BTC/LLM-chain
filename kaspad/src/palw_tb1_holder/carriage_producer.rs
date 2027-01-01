@@ -65,8 +65,11 @@ fn original(api: &dyn ConsensusApi, params: &Params, base: &BlockTemplate) -> io
     api.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
         if params.palw_tb1_carriage.is_some_and(|r| r.paid_transport()) {
             use kaspa_consensus_core::palw_tb1::qf1_original_carrier::template_packet::local_original_template_role;
-            let group: Vec<_> = txs.iter().filter(|t| local_original_template_role(t).is_some()).cloned().collect();
-            if group.len() == 4 && let Ok(stage) = carriage_payload::infer(state, params, &group)
+            use kaspa_consensus_core::palw_tb1::{panel_material::PUBLIC_END_REQUEST_TAG, qf1_work_carrier as work};
+            let group: Vec<_> = txs.iter().filter(|t| t.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE
+                && (local_original_template_role(t).is_some() || t.payload.as_slice() == work::FINAL_TAG
+                    || t.payload.starts_with(work::TAG) || t.payload.starts_with(PUBLIC_END_REQUEST_TAG))).cloned().collect();
+            if matches!(group.len(), 2..=4) && let Ok(stage) = carriage_payload::infer(state, params, &group)
                 && carriage_payload::inspect_at(state, params, stage, &group, base.block.header.daa_score).is_ok()
             {
                 found = Some(group);
@@ -138,7 +141,7 @@ impl Turn {
             if h.gc2_extension.security_parent != self.tip
                 || !h.palw_commitment.is_empty()
                 || self.rules.slot(h.timestamp)? != self.slot
-                || !matches!(txs.len(), 2 | 3) && !(txs.len() == 5 && self.rules.paid_transport())
+                || !matches!(txs.len(), 2 | 3) && !(matches!(txs.len(), 4 | 5) && self.rules.paid_transport())
                 || !txs[0].is_coinbase()
                 || !txs.iter().all(Transaction::id_is_current)
             {
@@ -154,7 +157,29 @@ impl Turn {
             txs
         };
         let mut miner = miner;
-        if batch.len() == 4 {
+        if self.rules.paid_transport() && batch.len() == 3 {
+            use kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference;
+            let reference = Moe2AwardReference::from_transactions(&batch).map_err(|_| bad())?;
+            let work = api.palw_minimal_final_payloads_v1(self.tip, reference.claim)?.ok_or_else(stale)?;
+            if work.parent != self.tip || !miner.extra_data.is_empty()
+                || !work.payloads.iter().all(|raw| batch.iter().filter(|tx| tx.payload == *raw).count() == 1) {
+                return Err(bad());
+            }
+            miner.extra_data = work.terms.marker.as_byte_slice().to_vec();
+        } else if self.rules.paid_transport() && batch.len() == 2
+            && let Some(tx) = batch.iter().find(|tx| tx.payload.starts_with(kaspa_consensus_core::palw_tb1::panel_material::PUBLIC_END_REQUEST_TAG)) {
+            use kaspa_consensus_core::{palw_model_market_v1::moe2::award_reference::Moe2AwardReference, palw_tb1::panel_material::PublicMaterialTerms};
+            let reference = Moe2AwardReference::from_transactions(&batch).map_err(|_| bad())?;
+            if !miner.extra_data.is_empty() { return Err(bad()); }
+            let network = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
+                params.net.to_string().as_bytes(), Some(params.genesis.hash),
+            );
+            api.palw_tb1_read_schedule_state(self.tip, self.tip, &mut |state| {
+                let terms = PublicMaterialTerms::selected(state, network.as_bytes(), reference.claim).ok_or_else(stale)?;
+                miner.extra_data = terms.startup_marker(&tx.payload).ok_or_else(stale)?.to_vec();
+                Ok(())
+            })?;
+        } else if batch.len() == 4 {
             use kaspa_consensus_core::palw_tb1::qf1_original_carrier::template_packet::attempt;
             if !self.rules.paid_transport() || !miner.extra_data.is_empty() {
                 return Err(bad());

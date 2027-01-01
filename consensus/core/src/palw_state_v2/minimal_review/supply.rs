@@ -48,6 +48,12 @@ impl PalwChainStateV2 {
         }Ok(out)
     }
 
+    pub(crate) fn minimal_startup_deadline(&self, claim: Hash64) -> io::Result<Option<u64>> {
+        let Some(route) = &self.kernel_route else { return Ok(None) };
+        let Some((work, approval, _)) = coordinates(route, claim)? else { return Ok(None) };
+        Ok(Some(bounds(&work, &approval)?.1))
+    }
+
     pub fn minimal_supply_probe_coordinates(&self,claim:Hash64)->io::Result<Vec<PublicOpening>>{
         let Some(route)=&self.kernel_route else{return Ok(Vec::new())};
         if route.aux.contains_key(&(TABLE,key(READY,claim)))||self.minimal_work_fault(claim)?.is_some()||self.minimal_failed_review(claim)?.is_some(){return Ok(Vec::new())}
@@ -57,7 +63,7 @@ impl PalwChainStateV2 {
         if window.selected_ms<start||window.selected_ms>=end||window.terminal{return Ok(Vec::new())}
         Ok(positions.into_iter().filter(|p|!route.aux.contains_key(&(TABLE,probe_key(claim,p.key(claim))))).collect())
     }
-    pub(crate) fn minimal_supply_accepts_open(&self,open:&MaterialCaseOpened)->io::Result<bool>{
+    pub fn minimal_supply_accepts_open(&self,open:&MaterialCaseOpened)->io::Result<bool>{
         if self.fast_public_window(open.original)?.is_some(){return Ok(false)}
         let Some((bytes,_))=&open.supplied else{return Ok(false)};
         if !open.additional.is_empty()||!open.retain||!open.funded_capacity_notice(){return Ok(false)}

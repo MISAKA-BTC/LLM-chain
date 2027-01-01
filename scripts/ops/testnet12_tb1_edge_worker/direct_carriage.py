@@ -438,7 +438,7 @@ def _route(rows,rule,tip):
             remaining = _stock(carrier)
             if dedicated:
                 purpose = carrier['purpose']
-                require((purpose in CONTROL or (rule['version'] in control_history.PAID_VERSIONS and purpose in control_history.PAID))
+                require((purpose in CONTROL or (rule['version'] in control_history.PAID_VERSIONS and purpose in control_history.PAID+('operator',)))
                         and carrier['spent']['feeSompi']>0 and carrier['spent']['signatures']>=4
                         and len(packet)==control_history.members(purpose)
                         and row['palwCommitment']==parent['stateRoot']
@@ -448,9 +448,9 @@ def _route(rows,rule,tip):
                         'empty or ineligible control carrier')
                 control_history.check_charge(purpose,len(packet),carrier['spent'])
                 slots = _slot(rule,carrier,parent,row,slots)
-                require((carrier['round'] is None if purpose in ('registration','start','lease')
+                require((carrier['round'] is None if purpose in ('registration','start','lease','operator')
                          else hash64(carrier['round'])), 'wrong control round scope')
-            if dedicated and carrier['purpose'] in control_history.PAID:
+            if dedicated and carrier['purpose'] in control_history.PAID+('operator',):
                 require(sum(e['stage']==carrier['purpose'] for e in row['effects'])==1,
                         'paid carriage without its unique native effect')
             positions.append(dict(edge=i,parent=parent['block'],block=row['block'],child=rows[i+1]['block'],
@@ -520,9 +520,14 @@ def _check_pair(rows,events,plan,candidate,head,history,finals,observed,*,per_ed
         require(locate('job',finals[1]['sequence'])['edge'] > locate('final',finals[0]['sequence'])['edge']+1,
                 'second Job before observed first Final')
     enrollment = [locate('operator',seat=i)['edge'] for i in (5,6,7)]
-    require(len(set(enrollment))==3 and min(enrollment)>service['edge']
+    lower = service['edge']
+    if history['scope'].get('carriage',{}).get('version') in control_history.PAID_VERSIONS:
+        lower = max(locate('registration',seat=i)['edge'] for i in range(4))
+        require(all(rows[e]['lane'] != 'control' or e < service['edge'] for e in enrollment),
+                'initial authority used after Start')
+    require(len(set(enrollment))==3 and min(enrollment)>lower
             and max(enrollment)+1<locate('job',finals[0]['sequence'])['edge'],
-            'three ordinary Panel enrollments and committing child required')
+            'three selected Panel enrollments and committing child required')
     for result,contract in zip(finals,plan['pairContracts'],strict=True):
         n = result['sequence']
         cycle = cycles[n]

@@ -212,7 +212,7 @@ pub fn derive(
             )?;
             grant
         }
-        Stage::Cycle { lease, sequence } => contracts::cycle(state, lease, sequence, &original, tx, end)?,
+        Stage::Cycle { lease, sequence } => contracts::cycle(state, lease, sequence, &original, tx, txs, end)?,
         Stage::Handover { assignment } => contracts::handover(params, state, header, tx, original.kind, assignment, end)?,
         // Legacy recovery and a nominated reserve confer no independent
         // carriage grant. No accepted independent record exists in W11.

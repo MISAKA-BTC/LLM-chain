@@ -180,9 +180,23 @@ pub fn miner_original_carrier_masses_gc2(params: &Params, context_bytes: usize, 
     miner_original_carrier_masses_for(params, context_bytes, supplier, Some(job_tokens))
 }
 
+// W13 requires both complete FastCourt envelopes for this GC2 group.
+// Each wraps the already priced legacy consent. Keep the old wire estimates
+// for all prior contracts. See fast_court_consent::DutyTermsV1::wrap.
+const ORIGINAL_TERMS_BYTES: u64 = 2 + 7 * 64 + 1 + 68 + 3 * 8 + 1;
+fn original_wrapping(params: &Params, gc2: Option<u32>) -> u64 {
+    if gc2.is_some() && params.palw_tb1_carriage.is_some_and(|r| r.paid_transport()) {
+        8 + 4 + ORIGINAL_TERMS_BYTES + MLDSA87_SIGNATURE_LEN as u64
+    } else {
+        0
+    }
+}
+
 fn miner_original_carrier_masses_for(params: &Params, context_bytes: usize, supplier: bool, gc2_job_tokens: Option<u32>)
     -> Result<Vec<crate::mass::NonContextualMasses>, &'static str> {
-    original_payloads_for(context_bytes, gc2_job_tokens)?.into_iter().chain(supplier.then_some(super::material_supplier::FUNDED_PAYLOAD_BYTES as u64))
+    let wrap = original_wrapping(params, gc2_job_tokens);
+    let [original, reference, producer] = original_payloads_for(context_bytes, gc2_job_tokens)?;
+    [original, reference, producer + wrap].into_iter().chain(supplier.then_some(super::material_supplier::FUNDED_PAYLOAD_BYTES as u64 + wrap))
         .map(|size| carrier_stage(params, "original", &[size], true)
             .map(|(_, compute, transient)| crate::mass::NonContextualMasses::new(compute, transient))).collect()
 }
@@ -194,8 +208,9 @@ fn supplier_original_stage(params: &Params, context_bytes: usize, funded: bool) 
 fn supplier_original_stage_for(params: &Params, context_bytes: usize, funded: bool, gc2_job_tokens: Option<u32>) -> Result<(&'static str, u64, u64), &'static str> {
     let [original, reference, producer] = original_payloads_for(context_bytes, gc2_job_tokens)?;
     let consent = if funded { super::material_supplier::FUNDED_PAYLOAD_BYTES } else { super::material_supplier::PAYLOAD_BYTES };
+    let wrap = original_wrapping(params, gc2_job_tokens);
     carrier_stage(params, "supplierOriginal", &[
-        original, reference, producer, consent as u64,
+        original, reference, producer + wrap, consent as u64 + wrap,
     ], true)
 }
 
@@ -385,6 +400,23 @@ pub fn check_evidence_stock(policy: super::winner_clock::Policy, decoder: &crate
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn signed_original_envelopes_match_the_reserved_wire_size() {
+        use crate::{Hash64, palw_state_v2::PalwBondKeyV2, tx::TransactionOutpoint};
+        use super::super::fast_court_consent::{DutyRoleV1, DutyTermsV1, native_terms};
+        let h = Hash64::from_u64_word(1);
+        let sig = libcrux_ml_dsa::ml_dsa_87::MLDSA87Signature::new([1; MLDSA87_SIGNATURE_LEN]);
+        for (role, raw) in [(DutyRoleV1::Miner, b"FOW1PR01"), (DutyRoleV1::Supplier, b"G14SUP02")] {
+            let terms = DutyTermsV1 {
+                version: 1, network: h, profile: h, cycle_terms: h, registration: h, claim: h, role, actor: h,
+                bond: PalwBondKeyV2(TransactionOutpoint::new(h, 0)), lot: 1, principal: 1,
+                native_terms: native_terms(raw), public_window_ms: 1, preserve_unresolved: true,
+            };
+            let wrapped = terms.wrap(raw, &[&sig]).unwrap();
+            assert_eq!((wrapped.len() - raw.len() - 12 - sig.as_slice().len()) as u64, ORIGINAL_TERMS_BYTES);
+        }
+    }
+
     #[test]
     fn trace_stock_protects_pending_parent_or_supplied_parent_with_all_children() {
         use super::super::panel_material::material_reply_max_bytes;

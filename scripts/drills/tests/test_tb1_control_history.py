@@ -77,7 +77,8 @@ class Chain:
                          seat=seat,activeMask=15,deadlineDaa=80,deadlineMs=90000,
                          round=None if purpose in control.INITIAL else h(207 if purpose=='panelCertificate' else 205),
                          timeVotes=[dict(seat=k,timeMs=stamp+1) for k in range(3)],
-                         spent=dict(feeSompi=20,computeMass=200,transientMass=300,signatures=13,verification=13,
+                         spent=dict(feeSompi=20,computeMass=200,transientMass=300,signatures=14 if purpose=='claim' else 13,
+                                    verification=14 if purpose=='claim' else 13,
                                     io=70100,transport=70000,retained=18543,storageMass=0))
             state.update(self.modified.get(carrier,{}))
             extra = dict(accepting=subject)
@@ -181,7 +182,13 @@ class ControlHistory(TestCase):
                     for n in (4,12):
                         self.controls[h(1000+n)] = 'job'
                         self.controls[h(1003+n)] = 'claim'
-                        self.modified[h(1000+n)] = self.modified[h(1003+n)] = dict(round=h(205 if n==4 else 305))
+                        j = 200 if n==4 else 300
+                        self.controls[h(1005+n)] = 'g14'
+                        self.controls[h(1006+n)] = 'final'
+                        self.modified[h(1005+n)] = dict(round=h(j+7),nativeClaim=h(j+10),replayApproval=h(j+19))
+                        self.modified[h(1006+n)] = dict(round=h(j+7),nativeClaim=h(j+10))
+                        self.modified[h(1000+n)] = dict(round=h(205 if n==4 else 305))
+                        self.modified[h(1003+n)] = dict(round=h(205 if n==4 else 305))
                 for n in (7,15):
                     self.path.insert(self.path.index(h(1000+n))+1,h(2000+n))
 
@@ -189,6 +196,9 @@ class ControlHistory(TestCase):
                 if method=='getBlockDagInfo':
                     return dict(sink=h(1000+height))
                 reply = super().call(method,args)
+                if method=='getBlock' and self.controls.get(args['hash'])=='final':
+                    base = 7300 if args['hash']==h(1010) else 7400
+                    reply['block']['verboseData']['transactionIds'].extend([h(base), h(base+1)])
                 if method=='getBlock' and args['hash'] in (h(1007),h(1015)):
                     second = args['hash']==h(1015)
                     if self.scope['carriage']['version'] in paid.PAID_VERSIONS:
@@ -247,11 +257,14 @@ class ControlHistory(TestCase):
                     self.assertEqual([o['claim'] for o in observed],[h(210),h(310)])
                     self.assertEqual([o['originalPayment']['transaction'] for o in observed],[h(204),h(304)])
                     if version in paid.PAID_VERSIONS:
-                        for change in (dict(purpose='job'),dict(round=h(205)),dict(authority=h(1)),
-                                       dict(transactions=[h(304)])):
+                        for block,change in [(1015,dict(purpose='job')),(1015,dict(round=h(205))),
+                                (1015,dict(authority=h(1))),(1015,dict(transactions=[h(304)])),
+                                (1017,dict(replayApproval=h(320))),(1017,dict(nativeClaim=h(210))),
+                                (1018,dict(nativeClaim=h(210))),(1018,dict(round=h(305))),
+                                (1018,dict(purpose='supply'))]:
                             hist = read(direct.HISTORY)
                             trace = hist['selected']['carriage']
-                            row = next(r for r in trace['controls'] if r['state']['carrier']==h(1015))
+                            row = next(r for r in trace['controls'] if r['state']['carrier']==h(block))
                             row['state'].update(change)
                             for source in hist['observers'].values():
                                 source.update(selectedSha256=direct.native_digest(hist['selected']))

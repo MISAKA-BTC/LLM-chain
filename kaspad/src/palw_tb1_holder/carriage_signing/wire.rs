@@ -178,7 +178,7 @@ pub(super) fn decode_for(mut bytes: &[u8], paid: bool) -> io::Result<(Header, Ve
     let lease = reserve_native_pending_requests_v1(shape.logical_requests_v1()).map_err(|_| io::ErrorKind::WouldBlock)?;
     let header = Header::deserialize_reader(&mut bytes)?;
     let n = u32::deserialize_reader(&mut bytes)?;
-    if !matches!(n, 2 | 3) && !(paid && n == 5)
+    if !matches!(n, 2 | 3) && !(paid && matches!(n, 4 | 5))
         || header.version != GC2_HEADER_VERSION
         || !header.palw_commitment.is_empty()
         || header.pow_algo_id != POW_ALGO_ID_TB1_CONTROL_V1
@@ -198,6 +198,10 @@ pub(super) fn decode_for(mut bytes: &[u8], paid: bool) -> io::Result<(Header, Ve
         || kaspa_consensus_core::merkle::calc_hash_merkle_root(txs.iter()) != header.hash_merkle_root
     {
         return Err(invalid("changed TB1 control proposal body"));
+    }
+    if n == 4 {
+        use kaspa_consensus_core::palw_tb1::{carriage::Purpose, carriage_payload::accepted_subject};
+        accepted_subject(Purpose::PaidFinal, &txs[1..])?.ok_or_else(|| invalid("missing paid Final"))?;
     }
     if n == 5 {
         use kaspa_consensus_core::palw_tb1::qf1_original_carrier::template_packet::attempt;
