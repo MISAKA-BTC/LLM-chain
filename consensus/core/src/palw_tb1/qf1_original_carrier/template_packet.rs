@@ -19,6 +19,7 @@ pub const MAX_ROWS_PER_ROLE: usize = 8;
 const MAX_FULL_CHECKS: usize = 32;
 pub const MAX_SCAN_PER_ROLE: usize = 4 * MAX_ROWS_PER_ROLE;
 
+pub mod attempt;
 mod shortlist;
 pub use shortlist::shortlist_originals;
 

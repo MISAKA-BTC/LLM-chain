@@ -190,13 +190,17 @@ impl Receipt {
     }
 }
 
-pub fn selected(state: &PalwChainStateV2, c: &Capacity) -> io::Result<Funding> {
+fn selected_receipt(state: &PalwChainStateV2, c: &Capacity) -> io::Result<Receipt> {
     let receipt: Receipt = borsh::from_slice(read(state, &key(c)).ok_or_else(invalid)?)?;
     receipt.check(state, c)?;
     if receipt.funding.transaction_id(state, c)? != receipt.transaction {
         return Err(invalid());
     }
-    Ok(receipt.funding)
+    Ok(receipt)
+}
+
+pub fn selected(state: &PalwChainStateV2, c: &Capacity) -> io::Result<Funding> {
+    Ok(selected_receipt(state, c)?.funding)
 }
 
 pub(super) fn restore(
@@ -291,7 +295,12 @@ impl Request {
         }
     }
 
-    fn target(&self, parent: &PalwChainStateV2, point: &PalwBlockContextV2) -> io::Result<(Capacity, Option<&Funding>)> {
+    fn target(
+        &self,
+        parent: &PalwChainStateV2,
+        point: &PalwBlockContextV2,
+        clock: ConsensusTimeMs,
+    ) -> io::Result<(Capacity, Option<&Funding>)> {
         match self {
             Self::Opening(signed, funding) => Ok((Capacity { opening: point.block, ..*signed.intent.terms() }, Some(funding))),
             Self::Lease(signed, funding) => {
@@ -306,8 +315,24 @@ impl Request {
             Self::Transfer(signed) => {
                 let t = signed.terms;
                 let c = capacity(parent, Some(t.lease), t.model, t.opening, t.lane)?;
-                selected(parent, &c)?;
-                if c.id() != t.grant || signed.terms.originals(parent, &c)?.is_empty() {
+                let paid = selected_receipt(parent, &c)?.accepted;
+                let tip = parent.last_point().ok_or_else(invalid)?;
+                let elapsed = parent.selected_rate_clock_ms()?.ok_or_else(invalid)?;
+                let tip_time = parent.fast_cycle_lease(t.lease)?.ok_or_else(invalid)?.elapsed_clock(elapsed)?;
+                // Payment must already be on the selected branch. A cut at
+                // the tip has exactly its coordinates. Earlier cuts may
+                // share its DAA, but cannot share its Blue score.
+                let selected = if paid.block == tip.block {
+                    paid.blue_score == tip.blue_score && paid.daa_score == tip.daa_score && paid.clock_ms == tip_time.0
+                } else {
+                    paid.blue_score < tip.blue_score && paid.daa_score <= tip.daa_score && paid.clock_ms <= tip_time.0
+                };
+                if !selected
+                    || paid.block == point.block
+                    || tip_time.0 > clock.0
+                    || c.id() != t.grant
+                    || t.originals(parent, &c)?.is_empty()
+                {
                     return Err(invalid());
                 }
                 Ok((c, None))
@@ -329,19 +354,37 @@ pub(in crate::palw_state_v2) fn apply(
     tx: &ValidatedTransaction<'_>,
     request: Request,
 ) -> Result<(), PalwStateV2Error> {
+    let contract = params.listing_contract_at(point.daa_score).ok_or(BAD)?;
+    let holds = direct::funding::read(params, parent, point.daa_score).map_err(|_| BAD)?;
+    apply_selected(b, parent, params, point, clock, original, tx, request, contract, &holds)
+}
+
+// Only the native adapter above resolves activation and initial duty holds.
+// Keep the selected fold private. A worker cannot supply its own profile.
+fn apply_selected(
+    b: &mut TransitionBuilder<'_>,
+    parent: &PalwChainStateV2,
+    params: &Params,
+    point: &PalwBlockContextV2,
+    clock: ConsensusTimeMs,
+    original: &impl UtxoView,
+    tx: &ValidatedTransaction<'_>,
+    request: Request,
+    contract: (Hash64, Hash64, Hash64),
+    holds: &direct::funding::Holds,
+) -> Result<(), PalwStateV2Error> {
     let p = parent.last_point().ok_or(BAD)?;
     let rules = params.palw_tb1_carriage.filter(|r| r.version == EDGE_MARKET_VERSION).ok_or(BAD)?;
     rules.validate().map_err(|_| BAD)?;
-    let (c, funding) = request.target(parent, point).map_err(|_| BAD)?;
-    let contract = Some((c.network, c.genesis, c.book));
+    let (c, funding) = request.target(parent, point, clock).map_err(|_| BAD)?;
     if p.block == point.block
         || p.daa_score > point.daa_score
         || p.blue_score >= point.blue_score
         || b.state.last_point() != Some(p)
         || b.extras.tb1_edge_rules != Some(rules)
         || c.rules != rules.id()
-        || b.extras.t13_market_1 != contract
-        || params.listing_contract_at(point.daa_score) != contract
+        || b.extras.t13_market_1 != Some(contract)
+        || contract != (c.network, c.genesis, c.book)
         || point.daa_score >= c.until_daa
         || clock.0 >= c.until_ms
     {
@@ -352,13 +395,15 @@ pub(in crate::palw_state_v2) fn apply(
         .map_err(|_| BAD)?;
     if original.get(&input).as_ref() != tx.entries.first()
         || direct::fee_conflict(parent, &[input]).map_err(|_| BAD)?
-        || direct::funding::read(params, parent, point.daa_score).map_err(|_| BAD)?.points().contains(&input)
+        || holds.points().contains(&input)
     {
         return Err(BAD);
     }
     let Some(&funding) = funding else {
         let Request::Transfer(signed) = request else { return Err(BAD) };
-        if selected(&b.state, &c).map_err(|_| BAD)? != selected(parent, &c).map_err(|_| BAD)? {
+        // Compare the entire immutable receipt, including its accepted
+        // cut and transaction. Equal amounts alone do not identify a spend.
+        if selected_receipt(&b.state, &c).map_err(|_| BAD)? != selected_receipt(parent, &c).map_err(|_| BAD)? {
             return Err(BAD);
         }
         return batch::install_batch(b, point, clock, &signed);

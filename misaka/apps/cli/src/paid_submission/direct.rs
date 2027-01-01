@@ -30,7 +30,7 @@ use kaspa_consensus_core::{
         stage_capacity::Allocation,
     },
     palw_tb1::carriage_block::budget::initial,
-    tx::{Transaction, TransactionOutpoint},
+    tx::{Transaction, TransactionOutpoint, UtxoEntry},
 };
 use kaspa_rpc_core::{RpcTransaction, api::rpc::RpcApi};
 use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87KeyPair};
@@ -354,20 +354,27 @@ struct Reviewed {
     registrations: [Hash64; 4],
     payer: Hash64,
     debit: Fee,
-    amount: u64,
+    entry: UtxoEntry,
 }
 
 impl Reviewed {
-    fn check_payment(&self, tx: &Transaction) -> CliResult {
+    fn check_payment(&self, params: &Params, tx: &Transaction, signed: bool) -> CliResult {
         let ([input], [output]) = (tx.inputs.as_slice(), tx.outputs.as_slice()) else {
             return Err(error("direct carrier needs one fee input and one change"));
         };
         if input.previous_outpoint != self.debit.input
             || output.value == 0
             || output.script_public_key != p2pkh_mldsa87_spk(&self.payer.as_bytes())
-            || self.amount.checked_sub(output.value).is_none_or(|fee| fee == 0 || fee > self.debit.cap)
+            || self.entry.amount.checked_sub(output.value).is_none_or(|fee| fee == 0 || fee > self.debit.cap)
         {
             return Err(error("direct carrier changes the reviewed payer, outpoint, cap or change"));
+        }
+        if let Some(read) = &self.position {
+            if signed {
+                read.state.check_packet(params, tx, &self.entry).map_err(error)?;
+            } else {
+                read.state.preview_payment(params, tx, &self.entry).map_err(error)?;
+            }
         }
         Ok(())
     }
@@ -431,6 +438,7 @@ async fn review(
     // this read to four preferred candidates could hide a conflicting bond.
     points.extend(state.bonds_iter().map(|(k, _)| k.0));
     let mut balances = HashMap::new();
+    let mut selected_debit = None;
     for chunk in points.chunks(64) {
         let outpoints: Vec<_> = chunk.iter().map(|p| format!("{}:{}", p.transaction_id, p.index)).collect();
         let read = node
@@ -466,6 +474,9 @@ async fn review(
                 {
                     return Err(error("unavailable, immature or wrong direct fee source"));
                 }
+                if *p == debit.input {
+                    selected_debit = Some(UtxoEntry::new(row.amount, script, row.block_daa_score, row.is_coinbase));
+                }
             }
             if row.present {
                 balances.insert(*p, row.amount);
@@ -490,7 +501,7 @@ async fn review(
             return Err(error("initial position, mandate or selected registrations changed"));
         }
     }
-    Ok(Reviewed { position, registrations, payer, debit, amount: *balances.get(&debit.input).ok_or_else(|| error("direct fee input missing"))? })
+    Ok(Reviewed { position, registrations, payer, debit, entry: selected_debit.ok_or_else(|| error("direct fee input missing"))? })
 }
 
 pub(super) async fn review_signed(
@@ -515,7 +526,7 @@ pub(super) async fn review_signed(
     if app.is_none() && tx.payload != direct::start_payload(scope.assignment, checked.registrations) {
         return Err(error("direct start lost one of the original selected registrations"));
     }
-    checked.check_payment(tx)
+    checked.check_payment(&node.params, tx, true)
 }
 
 fn approval(setup: &Setup, app: &Application, join: &Funding, start: &Funding) -> Result<Hash64, CliError> {
@@ -614,7 +625,7 @@ pub(crate) async fn run(ctx: &Ctx, args: Args) -> CliResult {
         bytes
     };
     let envelope = active.prepare_holder_payment(&config, sizing).map_err(error)?;
-    checked.check_payment(envelope.unsigned_transaction())?;
+    checked.check_payment(&node.params, envelope.unsigned_transaction(), false)?;
     if !starting && setup.seat == 0 {
         start.prepare_holder_payment(&config, start_body.clone()).map_err(error)?;
     }
@@ -675,7 +686,7 @@ pub(crate) async fn run(ctx: &Ctx, args: Args) -> CliResult {
         registration(&journal, &app, owner_key, &signers)?
     };
     let exact = active.prepare_holder_payment(&config, body.clone()).map_err(error)?;
-    checked.check_payment(exact.unsigned_transaction())?;
+    checked.check_payment(&node.params, exact.unsigned_transaction(), false)?;
     let request = signing_journal::digest(&(grant, signing_journal::digest(&body)?, active.point, active.approved_fee_cap()))?;
     let name = if starting { "start-carrier" } else { "registration-carrier" };
     check_active().await?;
@@ -690,7 +701,7 @@ pub(crate) async fn run(ctx: &Ctx, args: Args) -> CliResult {
         }
     };
     exact.verify_signed(&tx).map_err(error)?;
-    checked.check_payment(&tx)?;
+    checked.check_payment(&node.params, &tx, true)?;
     recheck().await?;
     super::save(&output, tip, &node.params, &json!({"point":view.parent,"transactions":[RpcTransaction::from(&tx)]}))?;
     report["transactionId"] = json!(tx.id());

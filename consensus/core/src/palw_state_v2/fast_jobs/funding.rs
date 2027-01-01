@@ -370,6 +370,47 @@ pub(in crate::palw_state_v2) fn original_payment_matches_from_route(
         .is_some_and(|source| source.subject.original_id == claim && source.original_block == payment.opening.source.block))
 }
 
+fn bound_offer(state: &PalwChainStateV2, reference: Moe2AwardReference) -> io::Result<AcceptedJobOfferV1> {
+    let mut offers = state.fast_cycle_pending_jobs()?.into_iter().filter(|row| {
+        matches!(row.phase, JobPhaseV1::ExecBound { close, slot, reservation } if
+            (close,slot,reservation) == (reference.close,reference.slot,reference.reservation))
+    });
+    let row = offers.next().ok_or_else(|| invalid("Fast Original has no accepted exact job offer"))?;
+    if offers.next().is_some() {
+        return Err(invalid("ambiguous Original offer"));
+    }
+    Ok(row)
+}
+
+/// A producer's unsigned attempt is not an admission. Re-open the same
+/// native fee lock and Ticket on its selected parent before drawing work.
+pub fn check_attempt_payment(
+    params: &Params,
+    native: &dyn ConsensusApi,
+    state: &PalwChainStateV2,
+    parent: Hash64,
+    daa: u64,
+    reference: Moe2AwardReference,
+    tx: &Transaction,
+    entry: UtxoEntry,
+) -> io::Result<()> {
+    let row = bound_offer(state, reference)?;
+    if state.last_point().is_none_or(|p| p.block != parent || p.daa_score > daa)
+        || entry.block_daa_score > daa
+        || entry.is_coinbase && entry.block_daa_score.checked_add(params.coinbase_maturity()).is_none_or(|m| m > daa)
+        || read_pending(state, row.id())?.is_some()
+    {
+        return Err(invalid("stale Original source or unavailable fee input"));
+    }
+    let quote = quote_at(params, native, state, row.id(), &tx.payload, row.offer.original_fee.input, QuoteScope::SelectedParent)?
+        .ok_or_else(|| invalid("Original attempt is outside its selected funding window"))?;
+    if quote.parent != parent || quote.claim != reference.claim || tx.inputs.len() != 1 {
+        return Err(invalid("Original attempt differs from funded Claim"));
+    }
+    quote.verify_transaction(params, &crate::tx::PopulatedTransaction::new(tx, vec![entry]))?;
+    Ok(())
+}
+
 /// The existing ordinary Original admission supplies the fully checked runtime
 /// input and signed claim. This function cannot mint an Original admission.
 pub fn prepare_original_payment(
@@ -384,13 +425,8 @@ pub fn prepare_original_payment(
     let Some(cycle) = admission.fast_final else { return Ok(None) };
     let source = Moe2AwardSource::from_transactions(block.transactions.iter()).map_err(|e| invalid(e.reason()))?;
     let reference = source.reference;
-    let mut offers = state.fast_cycle_pending_jobs()?.into_iter().filter(|row| {
-        matches!(row.phase, JobPhaseV1::ExecBound { close, slot, reservation } if
-            (close,slot,reservation) == (reference.close,reference.slot,reference.reservation))
-    });
-    let row = offers.next().ok_or_else(|| invalid("Fast Original has no accepted exact job offer"))?;
-    if offers.next().is_some()
-        || admission.gc2.is_none()
+    let row = bound_offer(state, reference)?;
+    if admission.gc2.is_none()
         || admission.original != reference.claim
         || admission.block != point.block
         || block.hash() != point.block

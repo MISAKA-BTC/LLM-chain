@@ -635,6 +635,91 @@ impl VirtualStateProcessor {
         policy.preview_publication_marker(&native, &plans, parent_state, parent, elapsed, blue, daa).map_err(history_error)
     }
 
+    /// Share the selected EXEC, GC2 input and supplier checks. An ordinary
+    /// W12 draw additionally requires a real funded offer on this parent.
+    pub(super) fn checked_tb1_original_marker(
+        &self,
+        template: &kaspa_consensus_core::block::BlockTemplate,
+        paid_attempt: bool,
+    ) -> Result<Option<[u8; 64]>, RuleError> {
+        let daa = template.block.header.daa_score;
+        use kaspa_consensus_core::{
+            palw_model_market_v1::moe2::award_reference::Moe2AwardSource,
+            palw_tb1::qf1_original_carrier::clock::submission,
+        };
+        if self.private_moe2_registration_from.is_none_or(|from| daa < from) && !self.palw_common_admission_active_at(daa) {
+            return Ok(None);
+        }
+        let txs = &template.block.transactions;
+        let Ok(source) = Moe2AwardSource::from_transactions(txs.iter()) else { return Ok(None) };
+        let reference = source.reference;
+        let parent = template.selected_parent_hash;
+        let state = self.tb1_template_parent_state(parent)?;
+        let unavailable = || RuleError::LocalNativeStateContextUnavailable(HistoryUnavailable);
+        let Some(certificate) = state.execution_certificate_block(reference.close).map_err(|_| unavailable())? else { return Ok(None) };
+        let history = CloseHistory(self, Some(&state));
+        if !history.is_chain_ancestor_of(reference.close, parent).map_err(|_| unavailable())?
+            || !history.is_chain_ancestor_of(certificate, parent).map_err(|_| unavailable())?
+        {
+            return Ok(None);
+        }
+        let close = history.get_block(reference.close).map_err(|_| unavailable())?;
+        let Ok((_, registration, _)) = state.execution_registration(&close, reference.slot) else { return Ok(None) };
+        if paid_attempt && (registration.gc2_terms.is_none() || registration.fast_final.is_none()) {
+            return Ok(None);
+        }
+        let mut attempt_tx = None;
+        let contract = if registration.gc2_terms.is_some() {
+            use kaspa_consensus_core::palw_tb1::qf1_original_carrier::{
+                Qf1OriginalCarrier, check_original_submission_gc2,
+                template_packet::{OriginalTemplateRole, original_template_role},
+            };
+            use super::processor::gc2_original_input_v1::Gc2OriginalInputFaultV1;
+            let mut originals = txs.iter().filter(|tx| original_template_role(tx) == Some(OriginalTemplateRole::Original));
+            let Some(original_tx) = originals.next() else { return Ok(None) };
+            if originals.next().is_some() { return Ok(None); }
+            if paid_attempt { attempt_tx = Some(original_tx); }
+            let Ok(original) = Qf1OriginalCarrier::decode(&original_tx.payload) else { return Ok(None) };
+            let packet = match self.gc2_original_packet_v1(&state, parent, &close, reference, &original) {
+                Ok(packet) => packet,
+                Err(Gc2OriginalInputFaultV1::Invalid(_)) => return Ok(None),
+                Err(Gc2OriginalInputFaultV1::Pending(_)) => return Err(RuleError::LocalNativeStateContextUnavailable(HistoryUnavailable)),
+            };
+            check_original_submission_gc2(&self.native_redemption_params_v33, &state, &close, txs, template.block.header.blue_score, daa, &packet)
+        } else {
+            submission(&self.native_redemption_params_v33, &state, &history, &close, txs, template.block.header.blue_score, daa)
+                .map_err(|_| unavailable())?
+        };
+        let Ok(contract) = contract else { return Ok(None) };
+        if paid_attempt && contract.is_none() { return Ok(None); }
+        if let Some((terms, funding, local)) = contract {
+            use crate::model::stores::virtual_state::VirtualStateStoreReader;
+            use kaspa_consensus_core::utxo::utxo_view::UtxoView;
+            let stores = self.virtual_stores.read();
+            let view = stores.state.get().map_err(|_| RuleError::LocalNativeStateContextUnavailable(HistoryUnavailable))?;
+            let parents = template.block.header.direct_parents();
+            if view.ghostdag_data.selected_parent != parent || view.parents.len() != parents.len()
+                || !parents.iter().all(|hash| view.parents.contains(hash)) {
+                return Err(RuleError::LocalNativeStateContextUnavailable(HistoryUnavailable));
+            }
+            if !funding.covers_registration(&self.native_redemption_params_v33, &state, terms, local, |point| stores.utxo_set.get(point)) {
+                return Ok(None);
+            }
+            if let Some(tx) = attempt_tx {
+                let [input] = tx.inputs.as_slice() else { return Ok(None) };
+                let Some(entry) = stores.utxo_set.get(&input.previous_outpoint) else { return Ok(None) };
+                drop(stores);
+                if let Err(reason) = kaspa_consensus_core::palw_state_v2::fast_jobs::funding::check_attempt_payment(
+                    &self.native_redemption_params_v33, &history, &state, parent, daa, reference, tx, entry,
+                ) {
+                    kaspa_core::debug!("Original attempt deferred at {parent}: {reason}");
+                    return Ok(None);
+                }
+            }
+        }
+        Ok(Some(reference.claim.as_bytes()))
+    }
+
     pub(super) fn set_tb1_heartbeat_marker(
         &self,
         template: &mut kaspa_consensus_core::block::BlockTemplate,
@@ -802,64 +887,9 @@ impl VirtualStateProcessor {
         };
         let tag = *tag;
         if &tag == kaspa_consensus_core::palw_tb1::qf1_original_carrier::TAG {
-            use kaspa_consensus_core::{
-                palw_model_market_v1::moe2::award_reference::Moe2AwardSource,
-                palw_tb1::qf1_original_carrier::clock::submission,
-            };
-            if self.private_moe2_registration_from.is_none_or(|from| daa < from) && !self.palw_common_admission_active_at(daa) {
-                return Ok(());
+            if let Some(marker) = self.checked_tb1_original_marker(template, false)? {
+                template.miner_data.extra_data.extend_from_slice(&marker);
             }
-            let txs = &template.block.transactions;
-            let Ok(source) = Moe2AwardSource::from_transactions(txs.iter()) else { return Ok(()) };
-            let reference = source.reference;
-            let parent = template.selected_parent_hash;
-            let state = self.tb1_template_parent_state(parent)?;
-            let unavailable = || RuleError::LocalNativeStateContextUnavailable(HistoryUnavailable);
-            let Some(certificate) = state.execution_certificate_block(reference.close).map_err(|_| unavailable())? else { return Ok(()) };
-            let history = CloseHistory(self, Some(&state));
-            if !history.is_chain_ancestor_of(reference.close, parent).map_err(|_| unavailable())?
-                || !history.is_chain_ancestor_of(certificate, parent).map_err(|_| unavailable())?
-            {
-                return Ok(());
-            }
-            let close = history.get_block(reference.close).map_err(|_| unavailable())?;
-            let Ok((_, registration, _)) = state.execution_registration(&close, reference.slot) else { return Ok(()) };
-            let contract = if registration.gc2_terms.is_some() {
-                use kaspa_consensus_core::palw_tb1::qf1_original_carrier::{
-                    Qf1OriginalCarrier, check_original_submission_gc2,
-                    template_packet::{OriginalTemplateRole, original_template_role},
-                };
-                use super::processor::gc2_original_input_v1::Gc2OriginalInputFaultV1;
-                let mut originals = txs.iter().filter(|tx| original_template_role(tx) == Some(OriginalTemplateRole::Original));
-                let Some(original_tx) = originals.next() else { return Ok(()) };
-                if originals.next().is_some() { return Ok(()); }
-                let Ok(original) = Qf1OriginalCarrier::decode(&original_tx.payload) else { return Ok(()) };
-                let packet = match self.gc2_original_packet_v1(&state, parent, &close, reference, &original) {
-                    Ok(packet) => packet,
-                    Err(Gc2OriginalInputFaultV1::Invalid(_)) => return Ok(()),
-                    Err(Gc2OriginalInputFaultV1::Pending(_)) => return Err(RuleError::LocalNativeStateContextUnavailable(HistoryUnavailable)),
-                };
-                check_original_submission_gc2(&self.native_redemption_params_v33, &state, &close, txs, template.block.header.blue_score, daa, &packet)
-            } else {
-                submission(&self.native_redemption_params_v33, &state, &history, &close, txs, template.block.header.blue_score, daa)
-                    .map_err(|_| unavailable())?
-            };
-            let Ok(contract) = contract else { return Ok(()) };
-            if let Some((terms, funding, local)) = contract {
-                use crate::model::stores::virtual_state::VirtualStateStoreReader;
-                use kaspa_consensus_core::utxo::utxo_view::UtxoView;
-                let stores = self.virtual_stores.read();
-                let view = stores.state.get().map_err(|_| RuleError::LocalNativeStateContextUnavailable(HistoryUnavailable))?;
-                let parents = template.block.header.direct_parents();
-                if view.ghostdag_data.selected_parent != parent || view.parents.len() != parents.len()
-                    || !parents.iter().all(|hash| view.parents.contains(hash)) {
-                    return Err(RuleError::LocalNativeStateContextUnavailable(HistoryUnavailable));
-                }
-                if !funding.covers_registration(&self.native_redemption_params_v33, &state, terms, local, |point| stores.utxo_set.get(point)) {
-                    return Ok(());
-                }
-            }
-            template.miner_data.extra_data.extend_from_slice(reference.claim.as_byte_slice());
             return Ok(());
         }
         if &tag == kaspa_consensus_core::palw_tb1::mad2_rotation::TAG {

@@ -11,6 +11,28 @@ use crate::{
 };
 use libcrux_ml_dsa::ml_dsa_87::portable as mldsa;
 
+mod transfer;
+
+fn sign_sponsor(tx: &mut Transaction, coin: &UtxoEntry) {
+    let actor = mldsa::generate_key_pair([160; 32]);
+    let pk: &[u8; MLDSA87_PUBKEY_LEN] = actor.verification_key.as_ref();
+    let digest = calc_mldsa87_signature_hash(
+        &PopulatedTransaction::new(tx, vec![coin.clone()]),
+        0,
+        SIG_HASH_ALL,
+        &Mldsa87SigHashReusedValuesUnsync::new(),
+    );
+    let signature = mldsa::sign(&actor.signing_key, digest.as_byte_slice(), b"kaspa-pq-v2/tx/mldsa87", [160; 32]).unwrap();
+    let script = &mut tx.inputs[0].signature_script;
+    script.push(0x4d);
+    script.extend_from_slice(&((MLDSA87_SIGNATURE_LEN + 1) as u16).to_le_bytes());
+    script.extend_from_slice(signature.as_ref());
+    script.extend_from_slice(&[SIG_HASH_ALL.to_u8(), 0x4d]);
+    script.extend_from_slice(&(MLDSA87_PUBKEY_LEN as u16).to_le_bytes());
+    script.extend_from_slice(pk);
+    tx.finalize();
+}
+
 fn contract() -> Funding {
     Funding {
         input: TransactionOutpoint::new(h(21), 4),
@@ -58,21 +80,7 @@ fn w12_custody_sponsor_all_signature_binds_payload_amounts_change_and_fee() {
             0,
             vec![91; 128],
         );
-        let digest = calc_mldsa87_signature_hash(
-            &PopulatedTransaction::new(&tx, vec![coin.clone()]),
-            0,
-            SIG_HASH_ALL,
-            &Mldsa87SigHashReusedValuesUnsync::new(),
-        );
-        let signature = mldsa::sign(&actor.signing_key, digest.as_byte_slice(), b"kaspa-pq-v2/tx/mldsa87", [160; 32]).unwrap();
-        let script = &mut tx.inputs[0].signature_script;
-        script.push(0x4d);
-        script.extend_from_slice(&((MLDSA87_SIGNATURE_LEN + 1) as u16).to_le_bytes());
-        script.extend_from_slice(signature.as_ref());
-        script.extend_from_slice(&[SIG_HASH_ALL.to_u8(), 0x4d]);
-        script.extend_from_slice(&(MLDSA87_PUBKEY_LEN as u16).to_le_bytes());
-        script.extend_from_slice(pk);
-        tx.finalize();
+        sign_sponsor(&mut tx, &coin);
         let check = |tx: &Transaction, fee, daa, funding: Option<&Funding>| {
             let v = ValidatedTransaction::new(PopulatedTransaction::new(tx, vec![coin.clone()]), fee);
             verify_spend(&v, &[91; 128], daa, 10, funding.map(|f| (f, 200)))

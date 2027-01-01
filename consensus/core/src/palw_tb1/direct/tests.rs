@@ -91,10 +91,6 @@ impl Fixture {
     }
 
     fn with_role_policy(role_policy: Hash64) -> Self {
-        let params = PalwStateParamsV2::new(100, 10, 40, 20, 500, 1000, h(1), 4, 1000, 100, 1000, 0).unwrap();
-        let mut genesis = PalwChainStateV2::genesis();
-        genesis.last_point = Some(point(120));
-        genesis.kernel_route = Some(PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(h(70), h(71)), None, Default::default()));
         let policy = Policy {
             partition: Resources([100; 6]),
             phases: [[Resources([1; 6]); 9]; 3],
@@ -103,6 +99,14 @@ impl Fixture {
             authenticated_handover: true,
             original_window: false,
         };
+        Self::with_capacity(role_policy, policy)
+    }
+
+    fn with_capacity(role_policy: Hash64, policy: Policy) -> Self {
+        let params = PalwStateParamsV2::new(100, 10, 40, 20, 500, 1000, h(1), 4, 1000, 100, 1000, 0).unwrap();
+        let mut genesis = PalwChainStateV2::genesis();
+        genesis.last_point = Some(point(120));
+        genesis.kernel_route = Some(PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(h(70), h(71)), None, Default::default()));
         let seats: [CommonRoleSeat; 4] = std::array::from_fn(|i| {
             let bond = PalwBondKeyV2(TransactionOutpoint { transaction_id: h(200), index: i as u32 });
             let pubkey = vec![i as u8 + 1; 2592];
@@ -157,7 +161,9 @@ impl Fixture {
             }),
             rounds: std::array::from_fn(|i| RecoveryRound {
                 vss_and_freeze_blue: [140, 141, 142, 143, 144, 150 + i as u64 * 10],
-                release_from_daa: 160 + i as u64 * 10,
+                // Keep the EXEC short-release floor reachable at one DAA
+                // per edge for the original-window capacity fixture.
+                release_from_daa: if policy.original_window && i == 0 { 140 } else { 160 + i as u64 * 10 },
                 deadline_exclusive_daa: 170 + i as u64 * 10,
                 freeze_policy: [h(300), replay_policy_id(1), role_policy][i],
             }),

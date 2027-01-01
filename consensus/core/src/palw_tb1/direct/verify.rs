@@ -99,10 +99,8 @@ pub fn verify(
     let debit = input.previous_outpoint;
     let entry = lookup(&debit).ok_or_else(invalid)?;
     let starting = tx.payload.starts_with(START);
-    if params.palw_tb1_carriage.is_some_and(|r| r.per_edge()) {
-        let room = crate::palw_state_v2::fast_cycle::initial_room(params, state, history, blue, daa)?;
-        succession::carrier::check_in(params, starting, tx, &entry, room)?;
-    } else {
+    let per_edge = params.palw_tb1_carriage.is_some_and(|r| r.per_edge());
+    if !per_edge {
         succession::carrier::check(params, starting, tx, &entry)?;
     }
     let funded = funded_common_candidates(params, state, c.exposure_sompi, c.max_candidates, |p| {
@@ -160,6 +158,11 @@ pub fn verify(
     plan.commitments().map_err(|_| invalid())?;
     let allocation =
         Allocation::check(params, state, assignment, &plan, blue, daa, c.evidence_until_exclusive)?.ok_or_else(invalid)?;
+    if per_edge {
+        let quote = crate::palw_tb1::carriage_block::budget::initial::project(params, state, history, &allocation, starting)?;
+        check(quote.registrations == registrations && quote.assignment == assignment && quote.parent == parent)?;
+        quote.check_packet(params, tx, &entry)?;
+    }
     if starting {
         check(billed <= c.cumulative_cap && tx.payload == start_payload(assignment, registrations))?;
         let mut receipt = StartReceipt {

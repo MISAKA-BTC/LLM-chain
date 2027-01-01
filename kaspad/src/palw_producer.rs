@@ -3065,6 +3065,14 @@ impl PalwProducerService {
         // Keep the corrected body across ordinary losing draws only while
         // the captured parent/clock and public source still match this view.
         let mut template = projection.select(fresh)?;
+        // A local history failure leaves the private template untouched.
+        // Never draw work for an unmarked or differently marked Original.
+        if !recovery && rider.is_none()
+            && params.palw_tb1_carriage.is_some_and(|r| r.per_edge())
+            && params.palw_fast_final600_at(template.block.header.daa_score).is_some()
+        {
+            kaspa_consensus_core::palw_tb1::qf1_original_carrier::template_packet::attempt::check_pre_draw(&template)?;
+        }
         if let Some((job, contract)) = source {
             let parent = template.selected_parent_hash;
             if parent != facts.chain_point {

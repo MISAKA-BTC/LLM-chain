@@ -232,6 +232,25 @@ fn release_views<'a>(
     Ok(rows.iter().enumerate().map(|(i, r)| (i, r.signed_at(accepted_position))).collect())
 }
 
+/// Replay may already have the authenticated selection. Permit only its
+/// original certificate to reopen the marked batch. The native verifier
+/// still checks the ancestor, body commitment, original clocks and shares.
+pub(crate) fn direct_role_batch_turn(
+    state: &crate::palw_state_v2::PalwChainStateV2, assignment: crate::Hash64, round: crate::Hash64,
+    freeze: crate::Hash64, certificate: crate::Hash64, txs: &[crate::tx::Transaction],
+) -> std::io::Result<bool> {
+    let row = state.tb1_stage_reservation(assignment)?.ok_or(std::io::ErrorKind::InvalidData)?;
+    if row.assignment != assignment || state.tb1_initial_capacity_start(&row)?.is_none()
+        || round != super::vss_public::successor_ready::common_round_ref(assignment, super::rebootstrap::RecoveryPurpose::Role)
+        || !single_lifecycle(txs)
+    {
+        return Ok(false);
+    }
+    Ok(state.tb1_common_role_assignment(round)?.is_none_or(|result| {
+        result.block == certificate && result.freeze == freeze && result.round == round
+    }))
+}
+
 /// Reconstruct the independent ROLE seed with the same signature and polynomial checks as EXEC/PANEL.
 /// The native caller verifies the selected ancestry and stability of the candidate freeze.
 pub fn verified_role_seed_at_parent(
@@ -242,6 +261,14 @@ pub fn verified_role_seed_at_parent(
     certificate: &crate::header::Header, max_mass: usize,
 ) -> std::io::Result<super::releases::Tb1BeaconSeed> {
     use super::common_role::handover::generation::edge_contract::anchor::role_lock;
+    // Recheck the literal ancestral body, not just the template or its
+    // marker. This also covers selection replay from a different parent.
+    if params.palw_tb1_carriage.is_some_and(|r| r.per_edge())
+        && state.tb1_common_direct_start()?.is_some_and(|s| s.assignment == source.plan_id())
+        && !direct_role_batch_turn(state, source.plan_id(), source.round(), freeze.id(), certificate.hash, &batch.transactions)?
+    {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid direct ROLE batch turn"));
+    }
     if role_lock::applies(params,state,source)? {
         let opened=role_lock::reopen(params,state,native,source,freeze)?;
         return verify_role_batch(batch,source,&opened.0,freeze,closed,stable,certificate,max_mass);
@@ -443,6 +470,18 @@ pub fn release_source_permits(native: &dyn crate::api::ConsensusApi, state: &cra
     let assignment = release.source.plan_id();
     if !matches!(purpose, super::rebootstrap::RecoveryPurpose::Role) && state.tb1_event_service(assignment)? {
         return event_release_source_permits(native, batch, assignment, purpose, close);
+    }
+    if purpose == super::rebootstrap::RecoveryPurpose::Role
+        && let Some(row) = state.tb1_stage_reservation(assignment)?
+        && state.tb1_initial_capacity_start(&row)?.is_some()
+    {
+        // A marker alone does not prove that this paid source occupied
+        // its own turn. Reopen the same body before reusing its payment.
+        let body = native.get_block(batch.hash).map_err(std::io::Error::other)?;
+        let Some(payload) = successor_payload(&body.transactions, true) else { return Ok(false) };
+        if !single_lifecycle(&body.transactions) || !matches_common_batch(&body, batch.hash, payload) {
+            return Ok(false);
+        }
     }
     state.tb1_service_permits_at(assignment, purpose, super::split_windows::Service::Release, batch.blue_score, batch.daa_score)
 }
@@ -648,6 +687,10 @@ pub fn event_service(state: &crate::palw_state_v2::PalwChainStateV2, tx: &crate:
     Ok((purpose != RecoveryPurpose::Role && state.tb1_event_service(assignment)?).then_some((assignment, purpose, service)))
 }
 
+fn single_lifecycle(txs: &[crate::tx::Transaction]) -> bool {
+    txs.iter().filter(|t| t.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE).take(2).count() == 1
+}
+
 pub fn source_windows_permit(
     params: &crate::config::params::Params, state: &crate::palw_state_v2::PalwChainStateV2,
     txs: &[crate::tx::Transaction], blue: u64, daa: u64,
@@ -658,25 +701,33 @@ pub fn source_windows_permit(
     use crate::Hash64;
     use super::common_role::handover::generation::receipt;
     let mut reservations = Vec::new();
+    let mut direct = None;
     for assignment in state.tb1_open_stage_assignments()? {
         let reservation = state.tb1_stage_reservation(assignment)?.ok_or_else(|| std::io::Error::other("missing indexed TB1 reservation"))?;
+        if state.tb1_initial_capacity_start(&reservation)?.is_some() {
+            if reservation.assignment != assignment || direct.replace(assignment).is_some() {
+                return Err(std::io::Error::other("ambiguous W12 ROLE reservation"));
+            }
+        }
         if reservation.event_linked() || reservation.split_windows()?.is_some()
-            || receipt::active(params, state, assignment)?
-            // Direct W12 has no successor Decision. It still owns a
-            // signed ROLE interval and can consume its batch only once.
-            || state.tb1_initial_capacity_start(&reservation)?.is_some()
+            || receipt::active(params, state, assignment)? || direct == Some(assignment)
         {
             reservations.push((assignment, reservation.event_linked()));
         }
     }
     if reservations.is_empty() { return Ok(true); }
     let mut in_budget = |tx: &crate::tx::Transaction, assignment, purpose, service| -> std::io::Result<bool> {
-        if matches!(purpose, RecoveryPurpose::Role) || !reservations.iter().any(|&(id,event)| id == assignment && event) {
+        if purpose == RecoveryPurpose::Role {
+            // The direct owner's marked release and unmarked short, CRA
+            // and HCR carriers have distinct turns, including on retries.
+            return Ok(direct != Some(assignment) || single_lifecycle(txs));
+        }
+        if !reservations.iter().any(|&(id,event)| id == assignment && event) {
             return Ok(true);
         }
         // The opt-in service consumes the candidate's single shared PALW position. Older contracts
         // keep their normal packet rules. Ordinary transactions keep their separately measured share.
-        if txs.iter().filter(|t| t.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE).take(2).count() != 1 { return Ok(false); }
+        if !single_lifecycle(txs) { return Ok(false); }
         let row = state.tb1_stage_reservation(assignment)?.ok_or_else(|| std::io::Error::other("missing event service reservation"))?;
         let Some(envelope) = row.event_carrier_envelope(purpose, service) else { return Ok(false) };
         fits(tx, &envelope, assignment, purpose, service)
@@ -692,9 +743,9 @@ pub fn source_windows_permit(
                         let round = common_round_ref(assignment, purpose);
                         if !rows.iter().any(|row| row.context.round_ref == round.as_byte_slice()) { continue; }
                         if !receipt::permits(params, state, assignment, purpose, Service::Release, blue, daa)?
-                            || !state.tb1_service_permits_at(assignment, purpose, Service::Release, blue, daa)? { return Ok(false); }
+                            || !state.tb1_service_permits_at(assignment, purpose, Service::Release, blue, daa)?
+                            || !in_budget(tx, assignment, purpose, Service::Release)? { return Ok(false); }
                         if event && !matches!(purpose, RecoveryPurpose::Role) {
-                            if !in_budget(tx, assignment, purpose, Service::Release)? { return Ok(false); }
                             let Some([_, close, _]) = state.tb1_short_freeze(round)? else { return Ok(false); };
                             let Ok(packets) = common_batch_packets(&tx.payload) else { return Ok(false); };
                             if successor_payload(txs, true) != Some(tx.payload.as_slice()) { return Ok(false); }
@@ -731,8 +782,14 @@ pub fn source_windows_permit(
             b"TB1CRA01" | b"TB1HCR01" => {
                 let Some(source) = super::common_role::RoleSource::selected(state)? else { continue };
                 let service = if tag == b"TB1HCR01" { Service::Handover } else { Service::Certificate };
-                if !receipt::permits(params, state, source.plan_id(), RecoveryPurpose::Role, service, blue, daa)?
-                    || !state.tb1_split_permits(source.plan_id(), RecoveryPurpose::Role, service, daa)? { return Ok(false); }
+                let id = source.plan_id();
+                if !receipt::permits(params, state, id, RecoveryPurpose::Role, service, blue, daa)? { return Ok(false); }
+                if direct == Some(id) {
+                    if !single_lifecycle(txs)
+                        || !state.tb1_service_permits_at(id, RecoveryPurpose::Role, service, blue, daa)? { return Ok(false); }
+                } else if !state.tb1_split_permits(id, RecoveryPurpose::Role, service, daa)? {
+                    return Ok(false);
+                }
             }
             _ => (),
         }

@@ -6,7 +6,7 @@ use super::super::super::{COMMON_ROLE_FREEZE, position, public_key};
 use crate::palw_tb1::{
     carriage::Rules,
     common_role::{CommonRoleAssignment, CommonRoleFreeze, handover::{ScheduleOpening, generation}, intent},
-    release_batch_carrier::{COMMON_BATCH_TAG, source_windows_permit},
+    release_batch_carrier::{COMMON_BATCH_TAG, direct_role_batch_turn, source_windows_permit},
     short_freeze,
     split_windows::Service,
     stage_capacity::{SelectedPositionBounds, SelectedRangeReader, existing_duties_fit, future_mass_peak},
@@ -19,8 +19,8 @@ fn put<T: borsh::BorshSerialize>(state: &mut PalwChainStateV2, key: Vec<u8>, val
 
 // Only the source calendar is under test here. Signature verification is
 // independent and a framed message never authorizes release or a payment.
-fn source_permits(state: &PalwChainStateV2, round: Hash64, blue: u64, daa: u64) -> bool {
-    use crate::{config::params::DEVNET_PARAMS, subnets::SUBNETWORK_ID_PALW_LIFECYCLE, tx::Transaction};
+fn source_batch(round: Hash64) -> crate::tx::Transaction {
+    use crate::{subnets::SUBNETWORK_ID_PALW_LIFECYCLE, tx::Transaction};
     let mut payload = COMMON_BATCH_TAG.to_vec();
     payload.extend_from_slice(&3u32.to_be_bytes());
     for seat in 0..3u32 {
@@ -37,8 +37,11 @@ fn source_permits(state: &PalwChainStateV2, round: Hash64, blue: u64, daa: u64) 
         payload.extend_from_slice(&message);
         payload.extend_from_slice(&[0; crate::mldsa87_primitives::MLDSA87_SIGNATURE_LEN]);
     }
-    let tx = Transaction::new(0, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, payload);
-    source_windows_permit(&DEVNET_PARAMS, state, &[tx], blue, daa, |_, _, _, _, _| unreachable!()).unwrap()
+    Transaction::new(0, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, payload)
+}
+
+fn source_permits(state: &PalwChainStateV2, round: Hash64, blue: u64, daa: u64) -> bool {
+    source_windows_permit(&crate::config::params::DEVNET_PARAMS, state, &[source_batch(round)], blue, daa, |_, _, _, _, _| unreachable!()).unwrap()
 }
 
 #[test]
@@ -117,6 +120,14 @@ fn w12_role_batch_retired_only_after_selected_result_child_and_restored_on_undo(
     assert!(child.tb1_split_permits(s.assignment, RecoveryPurpose::Role, Service::Handover, 180).unwrap());
     assert!(source_permits(&child, round, 175, 180));
     assert!(!source_permits(&child, round, 178, 180));
+    let reopen = |certificate, id, txs: &[crate::tx::Transaction]| {
+        direct_role_batch_turn(&child, s.assignment, round, id, certificate, txs).unwrap()
+    };
+    let original = source_batch(round);
+    assert!(reopen(h(176), freeze.id(), std::slice::from_ref(&original)));
+    assert!(!reopen(h(178), freeze.id(), std::slice::from_ref(&original)));
+    assert!(!reopen(h(176), h(123), std::slice::from_ref(&original)));
+    assert!(!reopen(h(176), freeze.id(), &[original.clone(), original]));
     let mut legacy = child.clone();
     legacy.kernel_route.as_mut().unwrap().aux.remove(&(TABLE, position::KEY.to_vec()));
     assert!(source_permits(&legacy, round, 178, 180));
@@ -140,4 +151,99 @@ fn w12_role_batch_retired_only_after_selected_result_child_and_restored_on_undo(
     let replay = apply_delta_v2(&replay, &child_delta, &f.params).unwrap();
     assert_eq!(replay.state_root(), child.state_root());
     assert_eq!(load(&replay).unwrap(), load(&child).unwrap());
+}
+
+#[test]
+fn w12_direct_role_reserves_both_marker_cases_on_every_original_edge() {
+    use crate::palw_tb1::stage_capacity::ORIGINAL_WINDOW_POLICY;
+    let terms = CommonRoleTerms {
+        next_suite: h(21), next_schedule: h(6001), service_from_daa: 200, service_until_exclusive: 300,
+        evidence_until_exclusive: 400, exposure_sompi: 100, max_candidates: 4,
+    };
+    let f = Fixture::with_capacity(terms.policy_root(), ORIGINAL_WINDOW_POLICY);
+    let s = &f.start;
+    let mut state = f.genesis.clone();
+    for row in &f.registrations {
+        let seat = direct(state.last_point().unwrap().block, Action::Seat(Box::new(row.clone())));
+        state = transition(&f.params, &state, point(row.blue), seat).unwrap().0;
+    }
+    state = transition(&f.params, &state, point(s.blue), f.start_update()).unwrap().0;
+    let legacy = state.clone();
+    let rules = Rules {
+        version: 2, origin_ms: 10_000, interval_ms: 1_000, slot_limit: 48_000, order: [2, 0, 1, 3],
+        max_faults: 1, quorum: 3, max_skew_ms: 10, signature_ms: 35, propagation_ms: 50, verification_ms: 20,
+    };
+    put(&mut state, position::KEY.to_vec(), &(s.genesis, rules.id(), s.parent, s.block, 11u64));
+    let at = |daa_min, daa_max| SelectedPositionBounds { blue_min: 171, blue_max: 200, daa_min, daa_max };
+    let mut reader = SelectedRangeReader::new(&state).unwrap();
+    let stock = 3 * 1_048_576;
+    let published = [38_673, 111_852, 4_096, 33_554_432, 65_536, stock];
+    // Release determines the two Mass peaks. Control determines verifier
+    // units and I/O. Neither original obligation is removed before election.
+    for bounds in [at(179, 180), at(180, 180), at(189, 190)] {
+        assert_eq!(reader.upper_at(bounds).unwrap(), published);
+        assert!(!reader.role_marker_free(h(99), Some(7), bounds).unwrap());
+    }
+    for bounds in [at(179, 179), at(190, 299)] {
+        assert_eq!(reader.upper_at(bounds).unwrap(), [0, 0, 0, 0, 0, stock]);
+    }
+    assert_eq!(reader.upper_at(at(300, 300)).unwrap(), [0; 6]);
+    let mut old = SelectedRangeReader::new(&legacy).unwrap();
+    assert_eq!(old.upper_at(at(180, 180)).unwrap(), [71_166, 198_984, 4_224, 34_603_008, 131_072, stock]);
+
+    // The entire independent Blue peak still counts, even if it can
+    // coincide with just one DAA inside the original publication interval.
+    let full = Resources([61_914, 161_976, 8_192, 67_108_864, 1_114_112, stock]);
+    assert_eq!(future_mass_peak(&state, s.blue, s.daa, None).unwrap(), [61_914, 161_976]);
+    assert!(existing_duties_fit(&state, full).unwrap());
+    for axis in 0..6 {
+        let mut less = full;
+        less.0[axis] -= 1;
+        assert!(!existing_duties_fit(&state, less).unwrap());
+    }
+    let remaining = ORIGINAL_WINDOW_POLICY.partition.subtract(full).unwrap();
+    assert!(remaining.subtract(Resources([32_285, 86_300, 13, 70_000, 70_000, 2_000_000])).is_some());
+    assert!(remaining.subtract(Resources([0, 181_236, 0, 0, 0, 0])).is_none());
+
+    // A retransmitted marked batch and an unmarked control must not
+    // share a turn even if both use the same DAA. An ordinary payment
+    // still has its own lane. No signature or payment is granted here.
+    let round = common_round_ref(s.assignment, RecoveryPurpose::Role);
+    let batch = source_batch(round);
+    let permits = |ledger: &PalwChainStateV2, rows: &[crate::tx::Transaction]| {
+        source_windows_permit(&crate::config::params::DEVNET_PARAMS, ledger, rows, 178, 180, |_, _, _, _, _| unreachable!()).unwrap()
+    };
+    assert!(!permits(&state, std::slice::from_ref(&batch)));
+    let freeze = CommonRoleFreeze {
+        block: h(170), parent: h(169), round, ready_cut: h(144), qual_root: h(2001), qualified_dealer_mask: 15,
+        terms, candidates: s.seats.to_vec(),
+    };
+    state.last_point = Some(PalwBlockContextV2 { daa_score: 180, ..point(175) });
+    put(&mut state, position::KEY.to_vec(), &(s.genesis, rules.id(), h(174), h(175), 12u64));
+    put(&mut state, public_key(COMMON_ROLE_FREEZE, round), &freeze);
+    let allowed = |ledger: &PalwChainStateV2, service| {
+        ledger.tb1_service_permits_at(s.assignment, RecoveryPurpose::Role, service, 178, 180).unwrap()
+    };
+    assert!(allowed(&state, Service::ShortFreeze));
+    assert!(!permits(&state, std::slice::from_ref(&batch)));
+    assert!(!allowed(&state, Service::Certificate));
+    put(&mut state, public_key(short_freeze::TAG, round), &[h(174), freeze.block, freeze.id()]);
+    assert!(!allowed(&state, Service::ShortFreeze));
+    assert!(permits(&state, std::slice::from_ref(&batch)));
+    assert!(allowed(&state, Service::Certificate));
+    assert!(!allowed(&state, Service::Handover));
+    for tag in [b"TB1SFR01", b"TB1CRA01", b"TB1HCR01", b"TB1REL03"] {
+        let mut other = batch.clone();
+        other.payload = tag.to_vec();
+        assert!(!permits(&state, &[batch.clone(), other.clone()]));
+        assert!(permits(&legacy, &[batch.clone(), other]));
+    }
+    let mut payment = batch.clone();
+    payment.subnetwork_id = crate::subnets::SUBNETWORK_ID_NATIVE;
+    payment.payload.clear();
+    assert!(permits(&state, &[batch, payment]));
+    let mut missing = state.clone();
+    missing.kernel_route.as_mut().unwrap().aux.remove(&(TABLE, common_keys_row(s.assignment, 0)));
+    assert!(SelectedRangeReader::new(&missing).is_err());
+    assert_eq!(state.tb1_stage_reservation(s.assignment).unwrap().unwrap().id(), s.reservations);
 }

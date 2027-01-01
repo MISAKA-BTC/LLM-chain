@@ -1,4 +1,4 @@
-//! Optional certificate on the ordinary producer's private pre-draw copy.
+//! Funded W12 Original or optional certificate on the ordinary producer's private pre-draw copy.
 //! Never put this on a shared template: heartbeat, award and EXEC adaptations
 //! each own their miner data and may use a different authority.
 use super::VirtualStateProcessor;
@@ -52,16 +52,34 @@ impl VirtualStateProcessor {
         let Some((coinbase, rest)) = template.block.transactions.split_first() else { return };
         let active = self.palw_exec_v2_active_at(header.daa_score);
         if !coinbase.is_coinbase()
-            || !free_body(header.pow_algo_id, &header.palw_commitment, &template.miner_data.extra_data, rest)
+            || !is_palw_attempt_algo_id(header.pow_algo_id)
+            || !header.palw_commitment.is_empty()
+            || !template.miner_data.extra_data.is_empty()
             || !coinbase_payload_extra_data(&coinbase.payload).is_some_and(|extra| idle_extra(extra, active))
         {
             return;
         }
-        let marker = match self.schedule_certificate_template_marker(template, warm, &policy, Default::default()) {
+        let params = &self.native_redemption_params_v33;
+        let marker = if free_body(header.pow_algo_id, &header.palw_commitment, &template.miner_data.extra_data, rest) {
+            self.schedule_certificate_template_marker(template, warm, &policy, Default::default())
+        } else {
+            use kaspa_consensus_core::palw_tb1::qf1_original_carrier::template_packet::attempt;
+            if !params.palw_tb1_carriage.is_some_and(|r| r.per_edge())
+                || params.palw_fast_final600_at(header.daa_score).is_none()
+                || params.isolated_gc2_profile_at(header.daa_score).is_none()
+                || header.version != kaspa_consensus_core::header::GC2_HEADER_VERSION
+                || header.gc2_extension.security_parent != template.selected_parent_hash
+            {
+                return;
+            }
+            let Ok(Some(claim)) = attempt::requested(rest) else { return };
+            self.checked_tb1_original_marker(template, true).map(|marker| marker.filter(|m| *m == claim.as_bytes()))
+        };
+        let marker = match marker {
             Ok(Some(marker)) => marker,
             Ok(None) => return,
             Err(reason) => {
-                kaspa_core::debug!("SCHEDULE publication deferred on PALW attempt at {}: {reason}", template.selected_parent_hash);
+                kaspa_core::debug!("Pre-draw marker deferred on PALW attempt at {}: {reason}", template.selected_parent_hash);
                 return;
             }
         };

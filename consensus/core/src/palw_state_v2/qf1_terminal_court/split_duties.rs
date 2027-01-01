@@ -231,16 +231,41 @@ impl PalwChainStateV2 {
                 [ordinary_io, ordinary_transport],
             );
         }
-        // An already selected ROLE result cannot consume another batch.
-        // Source replay still checks its original header, including flat DAA.
-        if purpose == RecoveryPurpose::Role && service == Service::Release
+        // Only a new candidate sees the current predecessor state.
+        // Reopening the ancestral release at its own header (including
+        // repeated DAA) still uses its original contract below.
+        if purpose == RecoveryPurpose::Role
             && self.last_point().is_some_and(|p| blue > p.blue_score)
             && self.kernel_route().is_some_and(|r| r.aux.contains_key(&(TABLE, super::position::KEY.to_vec())))
-            && self.tb1_common_role_assignment(common_round_ref(assignment, purpose))?.is_some()
             && let Some(row) = self.tb1_stage_reservation(assignment)?
-            && self.tb1_initial_capacity_start(&row)?.is_some()
+            && let Some(start) = self.tb1_initial_capacity_start(&row)?
         {
-            return Ok(false);
+            let round = common_round_ref(assignment, purpose);
+            let result = self.tb1_common_role_assignment(round)?;
+            if service == Service::Release && result.is_some() { return Ok(false); }
+            if row.policy == stage_capacity::ORIGINAL_WINDOW_POLICY.id() {
+                let role = &start.plan.rounds[purpose.ordinal() as usize];
+                let Some(freeze) = self.tb1_common_role_freeze(round)? else { return Ok(false) };
+                if freeze.round != round || freeze.terms.policy_root() != role.freeze_policy
+                    || blue <= role.vss_and_freeze_blue[5]
+                {
+                    return Ok(false);
+                }
+                // A prior step must already be selected. No certificate
+                // in the candidate itself can unlock another carrier.
+                let short = self.tb1_short_freeze(round)?;
+                if service == Service::ShortFreeze {
+                    if short.is_some() || result.is_some() { return Ok(false); }
+                } else {
+                    let Some([block, close, id]) = short else { return Ok(false) };
+                    if block == close || close != freeze.block || id != freeze.id() { return Ok(false); }
+                    if service == Service::Handover {
+                        if result.is_none_or(|r| r.round != round || r.freeze != id) { return Ok(false); }
+                    } else if result.is_some() {
+                        return Ok(false);
+                    }
+                }
+            }
         }
         self.tb1_split_permits(assignment, purpose, service, daa)
     }

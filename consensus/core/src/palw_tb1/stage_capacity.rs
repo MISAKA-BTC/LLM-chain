@@ -319,10 +319,18 @@ pub struct Reservation {
     // reservation bytes. A bare decode always restores the full envelope.
     #[borsh(skip)]
     direct_network: Option<Hash64>,
-    // Only a selected, consumed ROLE result can retire future phase-six
-    // traffic. A replayed wire row by itself always charges both phases.
+    // Never import an exclusion from a wire row. Derive it from the
+    // authenticated initial contract and the actual selected history.
     #[borsh(skip)]
-    direct_release_consumed: bool,
+    direct_role: DirectRole,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum DirectRole {
+    #[default]
+    Combined,
+    SeparateMarkers,
+    Consumed,
 }
 
 impl Reservation {
@@ -485,7 +493,7 @@ impl Reservation {
         for (purpose, lanes) in RecoveryPurpose::ORDERED.into_iter().zip(&self.windows) {
             for (phase, lane) in lanes.iter().enumerate() {
                 let independent = purpose != RecoveryPurpose::Role && phase < 8;
-                let consumed = purpose == RecoveryPurpose::Role && phase == 6 && self.direct_release_consumed;
+                let consumed = purpose == RecoveryPurpose::Role && phase == 6 && self.direct_role == DirectRole::Consumed;
                 if self.direct_network.is_some() && (independent || consumed) {
                     // Fixed paid rounds are replaced by independent leases.
                     // The selected ROLE election consumed its unique batch,
@@ -675,7 +683,7 @@ impl Reservation {
                 *row = Window { start, end, resources };
             }
         }
-        Some(Self { policy: policy.id(), assignment, accepted_blue: blue, accepted_daa: daa, windows, direct_network: None, direct_release_consumed: false })
+        Some(Self { policy: policy.id(), assignment, accepted_blue: blue, accepted_daa: daa, windows, direct_network: None, direct_role: DirectRole::Combined })
     }
 }
 
@@ -712,9 +720,14 @@ impl Window {
     }
 }
 
+#[derive(Clone, Default)]
 struct Calendar {
     blue: BTreeMap<u64, Delta>,
     daa: BTreeMap<u64, Delta>,
+    // There is just one direct start. Price its two possible marker
+    // states against the entire rest of the calendar, never pairing
+    // separate owners, generations or clocks as alternatives.
+    direct_role: Option<[Window; 2]>,
 }
 
 impl Calendar {
@@ -724,7 +737,26 @@ impl Calendar {
 
     fn add_in_range(&mut self, reservation: &Reservation, bounds: SelectedPositionBounds, pending_case: bool) -> io::Result<bool> {
         let mut live = false;
-        reservation.visit_capacity_windows(|_, phase, row, blue_axis| {
+        let separate = reservation.direct_role == DirectRole::SeparateMarkers;
+        if separate {
+            let role = &reservation.windows[RecoveryPurpose::Role.ordinal() as usize];
+            let [batch, control] = [role[6], role[7]];
+            if reservation.direct_network.is_none() || self.direct_role.is_some()
+                || (batch.start, batch.end) != (control.start, control.end)
+                || batch.resources.0[5] != 0 || control.resources.0[5] != 0
+            {
+                return Err(io::Error::other("invalid W12 exclusive ROLE reservation"));
+            }
+            if batch.start <= bounds.daa_max && bounds.daa_min < batch.end {
+                self.direct_role = Some([batch, control].map(|mut row| {
+                    row.start = row.start.max(bounds.daa_min);
+                    row
+                }));
+                live = true;
+            }
+        }
+        reservation.visit_capacity_windows(|purpose, phase, row, blue_axis| {
+            if separate && purpose == RecoveryPurpose::Role && matches!(phase, 6 | 7) { return; }
             let (axis, min, max) = if blue_axis { (&mut self.blue, bounds.blue_min, bounds.blue_max) }
                 else { (&mut self.daa, bounds.daa_min, bounds.daa_max) };
             let hold = phase == 8 && pending_case;
@@ -738,8 +770,19 @@ impl Calendar {
 
     fn peaks(self) -> Delta {
         let blue = peak(self.blue);
-        let daa = peak(self.daa);
-        std::array::from_fn(|i| blue[i] + daa[i])
+        let Some([batch, control]) = self.direct_role else {
+            let daa = peak(self.daa);
+            return std::array::from_fn(|i| blue[i] + daa[i]);
+        };
+        // A retry keeps the original DAA interval. In every position
+        // check both the marked batch and the unmarked control case,
+        // including all concurrent holds and the independent Blue peak.
+        let mut marked = self.daa.clone();
+        let mut unmarked = self.daa;
+        add_window(&mut marked, &batch, batch.start, false);
+        add_window(&mut unmarked, &control, control.start, false);
+        let [release, certificate] = [marked, unmarked].map(peak);
+        std::array::from_fn(|i| blue[i] + release[i].max(certificate[i]))
     }
 
     fn fits(self, partition: Resources) -> bool {
@@ -763,7 +806,7 @@ fn range_upper_bound(
     if bounds.blue_min > bounds.blue_max || bounds.daa_min > bounds.daa_max {
         return Err(io::Error::other("invalid TB1 selected-position bounds"));
     }
-    let mut calendar = Calendar { blue: BTreeMap::new(), daa: BTreeMap::new() };
+    let mut calendar = Calendar::default();
     for (reservation, pending_case) in rows {
         calendar.add_in_range(reservation, bounds, *pending_case)?;
     }
@@ -911,7 +954,7 @@ pub(crate) fn successor_room(
 impl SelectedRangeReader {
     fn successor_room(&self, assignment: Hash64, policy: Hash64, room: Resources) -> io::Result<Resources> {
         let invalid = || io::Error::other("missing or oversized TB1 successor reservation");
-        let mut other = Calendar { blue: BTreeMap::new(), daa: BTreeMap::new() };
+        let mut other = Calendar::default();
         let mut own = None;
         for (row, held) in &self.rows {
             if row.assignment == assignment {
@@ -926,16 +969,14 @@ impl SelectedRangeReader {
         let (row, held) = own.ok_or_else(invalid)?;
         // Compare the complete signed envelope as well as the edge offer.
         // A narrower offer cannot make an overbooked original valid.
-        let mut full = Calendar { blue: other.blue.clone(), daa: other.daa.clone() };
+        let mut full = other.clone();
         full.add(row, self.blue, self.daa, held)?;
         if !full.fits(room) { return Err(invalid()); }
-        row.visit_capacity_windows(|_, phase, window, blue_axis| {
-            if blue_axis {
-                if phase == 0 { add_window(&mut other.blue, window, self.blue, false); }
-            } else {
-                add_window(&mut other.daa, window, self.daa, held && phase == 8);
-            }
-        })?;
+        // At admission only Blue phase zero is active. Keep every
+        // original DAA interval and use the same ROLE accounting as full.
+        other.add_in_range(row, SelectedPositionBounds {
+            blue_min: self.blue, blue_max: self.blue, daa_min: self.daa, daa_max: u64::MAX,
+        }, held)?;
         let mut remaining = room;
         for (free, peak) in remaining.0.iter_mut().zip(other.peaks()) {
             *free = free.checked_sub(peak.try_into().map_err(io::Error::other)?).ok_or_else(invalid)?;
@@ -949,7 +990,7 @@ impl SelectedRangeReader {
 pub(crate) fn future_mass_peak(
     state: &PalwChainStateV2, blue: u64, daa: u64, proposed: Option<&Reservation>,
 ) -> io::Result<[u64; 2]> {
-    let mut calendar = Calendar { blue: BTreeMap::new(), daa: BTreeMap::new() };
+    let mut calendar = Calendar::default();
     let ids = state.tb1_open_stage_assignments()?;
     if ids.len() > usize::from(u16::MAX) || ids.windows(2).any(|ids| ids[0] >= ids[1]) {
         return Err(io::Error::other("invalid active TB1 reservation index"));
@@ -970,7 +1011,7 @@ pub(crate) fn future_mass_peak(
 /// cut may occur while older reservations still occupy some of its capacity.
 pub(crate) fn existing_duties_fit(state: &PalwChainStateV2, remaining: Resources) -> io::Result<bool> {
     let point = state.last_point().ok_or_else(|| io::Error::other("missing selected TB1 capacity point"))?;
-    let mut calendar = Calendar { blue: BTreeMap::new(), daa: BTreeMap::new() };
+    let mut calendar = Calendar::default();
     let active = state.tb1_open_stage_assignments()?;
     if active.len() > usize::from(u16::MAX) || active.windows(2).any(|pair| pair[0] >= pair[1]) {
         return Err(io::Error::other("invalid active TB1 capacity index"));
@@ -1106,7 +1147,7 @@ impl Allocation {
             return Ok(Err(CarrierCapacity));
         }
         reservation.bind_initial_scope(params, state, plan, evidence_end)?;
-        let mut calendar = Calendar { blue: BTreeMap::new(), daa: BTreeMap::new() };
+        let mut calendar = Calendar::default();
         let prior = state.tb1_open_stage_assignments()?;
         if prior.windows(2).any(|w| w[0] >= w[1]) || prior.len() > usize::from(u16::MAX) {
             return Err(io::Error::other("invalid TB1 reservation index"));
@@ -1498,7 +1539,7 @@ mod tests {
     #[test]
     fn half_open_boundaries_and_independent_clocks() {
         let row = |start, end| Window { start, end, resources: Resources([5; DIMENSIONS]) };
-        let mut calendar = Calendar { blue: BTreeMap::new(), daa: BTreeMap::new() };
+        let mut calendar = Calendar::default();
         add_window(&mut calendar.blue, &row(10, 13), 0, false);
         add_window(&mut calendar.blue, &row(13, 16), 0, false);
         add_window(&mut calendar.daa, &row(200, 220), 0, false);
@@ -1640,7 +1681,7 @@ mod tests {
         assert_eq!(bound(&new_rows, 2163, 2308).0[1] + 100_000 + 219_472, 481_448);
         assert_eq!(bound(&[(old.clone(), false), (new.clone(), false)], 2166, 2172).0[1], 411_024);
         for (row, expected) in [(old, 249_108), (new, 161_976)] {
-            let mut calendar = Calendar { blue: BTreeMap::new(), daa: BTreeMap::new() };
+            let mut calendar = Calendar::default();
             assert!(calendar.add(&row, 4200, 2163, false).unwrap());
             assert_eq!(calendar.peaks()[1], expected);
             let held = bound(&[(row, true)], 2700, 2710);
@@ -1654,7 +1695,7 @@ mod tests {
         split_fixture(&mut row);
         row.windows[1][6].start = row.windows[1][7].start;
         assert!(row.split_windows().is_err());
-        let mut calendar = Calendar { blue: BTreeMap::new(), daa: BTreeMap::new() };
+        let mut calendar = Calendar::default();
         assert!(calendar.add(&row, 4200, 2163, false).is_err());
         assert!(calendar.blue.is_empty() && calendar.daa.is_empty());
         let bounds = SelectedPositionBounds { blue_min: 0, blue_max: u64::MAX, daa_min: 0, daa_max: u64::MAX };
@@ -1666,10 +1707,10 @@ mod tests {
         let reservation = example();
         assert_eq!(borsh::to_vec(&reservation).unwrap().len(), WIRE_BYTES);
         assert_ne!(reservation.purpose_commitment(RecoveryPurpose::Exec), reservation.purpose_commitment(RecoveryPurpose::Panel));
-        let mut calendar = Calendar { blue: BTreeMap::new(), daa: BTreeMap::new() };
+        let mut calendar = Calendar::default();
         for (blue, daa) in [(0, 0), (0, 40), (40, 0), (40, 40)] {
             for pending in [false, true] {
-                let mut probe = Calendar { blue: BTreeMap::new(), daa: BTreeMap::new() };
+                let mut probe = Calendar::default();
                 assert_eq!(reservation.retained_at(blue, daa, pending).unwrap(), probe.add(&reservation, blue, daa, pending).unwrap());
             }
         }

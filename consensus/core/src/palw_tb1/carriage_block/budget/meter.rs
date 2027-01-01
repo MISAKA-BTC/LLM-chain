@@ -27,11 +27,22 @@ pub(super) fn measure(
     original: &payload::Original,
     txs: &[Transaction],
     fees: &[(Hash64, u64)],
+    lookup: impl FnMut(&TransactionOutpoint) -> Option<UtxoEntry>,
+) -> io::Result<Charge> {
+    group(params, original.kind, original.transaction, txs, fees, lookup)
+}
+
+fn group(
+    params: &Params,
+    kind: Kind,
+    transaction: Hash64,
+    txs: &[Transaction],
+    fees: &[(Hash64, u64)],
     mut lookup: impl FnMut(&TransactionOutpoint) -> Option<UtxoEntry>,
 ) -> io::Result<Charge> {
-    if txs.len() != 1 + usize::from(original.kind == Kind::ExecFreeze)
+    if txs.len() != 1 + usize::from(kind == Kind::ExecFreeze)
         || txs.len() != fees.len()
-        || txs.iter().filter(|t| t.id() == original.transaction).count() != 1
+        || txs.iter().filter(|t| t.id() == transaction).count() != 1
     {
         return Err(invalid());
     }
@@ -42,7 +53,7 @@ pub(super) fn measure(
     let mut storage = 0;
     let mut bytes = super::super::BYTES as u64;
     let mut io = 0;
-    let mut signatures = 1 + carriage::QUORUM as u64 + embedded(original.kind);
+    let mut signatures = 1 + carriage::QUORUM as u64 + embedded(kind);
     let mut fee = 0;
     for (tx, &(id, paid)) in txs.iter().zip(fees) {
         if tx.id() != id || !tx.id_is_current() || tx.is_coinbase() || paid == 0 || tx.inputs.is_empty() || tx.outputs.is_empty() {
@@ -91,4 +102,15 @@ pub(super) fn measure(
     let retained = super::super::BYTES as u64;
     let resources = Resources([compute, transient, signatures, add(io, bytes)?, bytes, retained]);
     Ok(Charge { resources, storage_mass: storage, signatures, fee_sompi: fee })
+}
+
+/// The holder and the candidate verifier already checked the mandate.
+/// Price the exact one-input packet against that original selected entry.
+pub(super) fn initial(params: &Params, starting: bool, tx: &Transaction, entry: &UtxoEntry) -> io::Result<Charge> {
+    let ([input], [change]) = (tx.inputs.as_slice(), tx.outputs.as_slice()) else { return Err(invalid()) };
+    let paid = entry.amount.checked_sub(change.value).ok_or_else(invalid)?;
+    let kind = if starting { Kind::Start } else { Kind::Register };
+    group(params, kind, tx.id(), std::slice::from_ref(tx), &[(tx.id(), paid)], |p| {
+        (*p == input.previous_outpoint).then(|| entry.clone())
+    })
 }

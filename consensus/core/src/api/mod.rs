@@ -978,8 +978,8 @@ pub trait ConsensusApi: Send + Sync {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported,"native common carrier reader unavailable"))
     }
 
-    /// Optional local SCHEDULE publication on an otherwise unmarked PALW
-    /// attempt, before drawing work. Never change an already signed body.
+    /// Prepare the funded W12 Original or an optional idle SCHEDULE
+    /// publication on a private unsigned PALW attempt before drawing work.
     fn palw_prepare_schedule_attempt_v1(&self, _template: &mut BlockTemplate) {}
 
     /// Candidate common-profile rounds attached to this sink's physical
