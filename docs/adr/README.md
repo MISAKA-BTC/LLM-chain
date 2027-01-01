@@ -1,5 +1,9 @@
 # ADR — 設計を選んだ理由
 
+**T13新規Genesisの最小GC2・72時間版（2027-01-01 正式採択・未発効）**　[認証と公開窓](0011-independent-gate-c-certification.md#gc2-72h)・[Workの先行集計](0015-dag-awards-and-settlement.md#gc2-72h)・[局所裁定](0009-bounded-court-and-verification-gated-final.md#gc2-72h)・[HFと供給](0010-public-materials-and-funded-service.md#gc2-72h)・[モデル停止](0007-bft-only-model-admission.md#gc2-72h)・[証拠の回収](0018-bounded-storage-pruning-and-ibd.md#gc2-72h)・[帯域](0014-exec-capacity-and-consensus-clock.md#gc2-72h)・[原資](0012-role-bonds-budgets-and-slashing.md#gc2-72h)・[計数](0013-model-work-accounting.md#gc2-72h)・[補填](0016-position-economics-and-permanent-liquidity.md#gc2-72h)・[停止後の義務](0017-model-control-and-retirement.md#gc2-72h)・[状態表示](0019-clients-and-cause-preserving-diagnostics.md#gc2-72h)・[受入条件](0020-devnet-activation-and-document-governance.md#gc2-72h)
+
+この版は下記の6時間窓と専用Hot・Cold保管の初回要件を置き換える。既受理契約は元規則を維持する。[実装担当への変更指示とGoal](../maintenance/t13-gc2-72h-goal.md)
+
 全TRACEの常時保存を省く検証資料設計（2027-01-01 正式採択・未発効）　[必要原本](0010-public-materials-and-funded-service.md#trace-replay)・[規範実行](0002-deterministic-kernels-and-runtime.md#trace-replay)・[大規模モデル](0007-bft-only-model-admission.md#trace-replay)・[G14](0008-one-panel-independent-reexecution.md#trace-replay)・[局所反証](0009-bounded-court-and-verification-gated-final.md#trace-replay)・[通常Final](0011-independent-gate-c-certification.md#trace-replay)・[容量予約](0014-exec-capacity-and-consensus-clock.md#trace-replay)・[復元・GC](0018-bounded-storage-pruning-and-ibd.md#trace-replay)・[受入条件](0020-devnet-activation-and-document-governance.md#trace-replay)
 
 市場とTB1の共通予定表（2027-01-01 正式採択・未発効）　[制御枠の事前予約](0014-exec-capacity-and-consensus-clock.md#reserved-control-slots)・[担当停止と原期限](0006-threshold-randomness-and-custody.md#reserved-control-slots)・[市場併用試験](0020-devnet-activation-and-document-governance.md#reserved-control-slots)
