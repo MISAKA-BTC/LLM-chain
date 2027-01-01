@@ -1,6 +1,6 @@
 # T13 新規Genesisと初回Mainnetの実装対象
 
-第293回。判定日は固定候補の実測日とは独立。[原台帳99行](t13-implementation-finish92.md)と[復元表](t13-recovery-closure-matrix.md)のIDを維持する。[適用範囲の整理](t13-implementation-finish92-handoff.md#handoff284)と第283回の調査を引き継ぐ。初回構成は最小検証GC2。T12移行、EVM非搭載ノードでの有償PQ起動は別工程。網ID、鍵、発効値、承認履歴を共有しない。
+第294回。判定日は固定候補の実測日とは独立。[原台帳99行](t13-implementation-finish92.md)と[復元表](t13-recovery-closure-matrix.md)のIDを維持する。[適用範囲の整理](t13-implementation-finish92-handoff.md#handoff284)と第283回の調査を引き継ぐ。初回構成は最小検証GC2。T12移行、EVM非搭載ノードでの有償PQ起動は別工程。網ID、鍵、発効値、承認履歴を共有しない。
 
 | 集計条件 | 対象 | 実装確認 | 要修正 | 検証のみ | 承認・外部入力待ち | 条件付き延期 |
 |---|---:|---:|---:|---:|---:|---:|
@@ -55,3 +55,5 @@
 [第293回の差分と対象回帰](t13-implementation-finish92-handoff.md#handoff293) ／ [①の観測条件](t13-recovery-closure-drill.md#funds293)
 
 [第294回の差分と対象回帰](t13-implementation-finish92-handoff.md#handoff294) ／ [①の観測条件](t13-recovery-closure-drill.md#funds294)。追加の保管義務がない場合も両釣銭の確認を要求するのは、欠落した差分を二表から復元する場合に限る。通常の受理条件は維持。
+
+通常のGC2再起動時は [validate_maturity_cold_start_v1](../../consensus/src/pipeline/virtual_processor/processor/moe3_maturity_restore.rs) で、最新差分の外にある支出可能な残高も含めて[実表](../../consensus/src/model/stores/gc2_bootstrap/recovery.rs)を検査。未完の取込は昇格前に検査し、承認世代の再起動は既存の verify_recovery_v1 で検査する。
