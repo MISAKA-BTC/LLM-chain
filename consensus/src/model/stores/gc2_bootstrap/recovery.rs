@@ -1154,6 +1154,36 @@ mod tests {
     }
 
     #[test]
+    fn cold_gc2_reopen_requires_the_physical_coins_outside_the_virtual_delta() {
+        let dir = kaspa_database::utils::get_kaspa_tempdir();
+        let db =
+            kaspa_database::prelude::ConnBuilder::default().with_files_limit(16).with_db_path(dir.path().join("db")).build().unwrap();
+        let params = DEVNET_PARAMS;
+        let mut header = Header::from_precomputed_hash(Hash64::from_u64_word(7), vec![Hash64::from_u64_word(6)]);
+        header.daa_score = 9;
+        let point = TransactionOutpoint::new(Hash64::from_u64_word(15), 1);
+        let coin = UtxoEntry::new(10, Default::default(), 8, false);
+        let mut selected = MuHash::new_with_scheme(params.utxo_commitment_scheme_at(header.daa_score));
+        selected.add_utxo(&point, &coin);
+        header.utxo_commitment = selected.clone().finalize();
+        let mut batch = rocksdb::WriteBatch::default();
+        DbUtxoMultisetsStore::new(db.clone(), Empty).set_batch(&mut batch, header.hash, selected).unwrap();
+        db.write(batch).unwrap();
+        let mut view =
+            VirtualState { daa_score: 10, multiset: MuHash::new_with_scheme(params.utxo_commitment_scheme_at(10)), ..Default::default() };
+        view.multiset.add_utxo(&point, &coin);
+        let check = || verify_utxos(&db, &params, &view, &header);
+        let mut table = DbUtxoSetStore::new(db.clone(), Empty, DatabaseStorePrefixes::VirtualUtxoset.into());
+        // The publication, selected commitment and empty overlay are
+        // unchanged for all three attempts. Only the physical row varies.
+        assert_eq!(check().unwrap_err().kind(), io::ErrorKind::InvalidData);
+        table.write_many(&[(point, UtxoEntry::new(11, Default::default(), 8, false))]).unwrap();
+        assert_eq!(check().unwrap_err().kind(), io::ErrorKind::InvalidData);
+        table.write_many(&[(point, coin)]).unwrap();
+        check().unwrap();
+    }
+
+    #[test]
     fn selected_and_virtual_commitments_cross_activation_without_retagging() {
         let dir = kaspa_database::utils::get_kaspa_tempdir();
         let db =

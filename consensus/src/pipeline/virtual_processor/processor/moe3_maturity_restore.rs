@@ -242,6 +242,15 @@ impl VirtualStateProcessor {
             // before the factory can promote them. Ordinary opens require
             // the carrier reader attached by the factory after construction.
             if crate::model::stores::gc2_bootstrap::recovery::configured(profile).is_none() {
+                // The sidecar and replayed overlay alone do not cover a
+                // missing or changed unspent coin outside the last fold.
+                // Check the physical table once before starting workers,
+                // including the reverse projection to this exact sink.
+                let header = self.headers_store.get_header(sink).map_err(completed)?;
+                gc2_history_checked_v1::check_history_header_v1(&header, sink)?;
+                crate::model::stores::gc2_bootstrap::recovery::verify_utxos(
+                    &self.db, &self.native_redemption_params_v33, &virtual_state, &header,
+                )?;
                 self.gc2_reopen.begin();
             }
         }
