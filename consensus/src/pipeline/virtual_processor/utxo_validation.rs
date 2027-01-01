@@ -90,6 +90,7 @@ pub(crate) mod recovery_funds;
 pub(super) mod moe3_debits;
 mod fast_job;
 mod review_fee;
+mod minimal_supplier;
 use kaspa_consensus_core::palw_state_v2::gc2_dealer_publication::{Gc2StageDebit,VerifiedGc2StageTransfer};
 
 pub(super) struct CandidateCoinbaseInputsV3 {
@@ -362,6 +363,11 @@ pub(super) struct UtxoProcessingContext<'a> {
     /// is a committed fact, while this block's own transition has not run yet). Empty on every
     /// network without a V2 bundle, which is every shipped preset.
     pub palw_v2_locked_bonds: std::collections::HashSet<TransactionOutpoint>,
+    /// Current Minimal Court response and reference coins. No native grant
+    /// may use these while the selected parent's supplier obligation is live.
+    pub minimal_supplier_locks: std::collections::HashSet<TransactionOutpoint>,
+    /// Only the virtual fold may leave a complete pair pending.
+    pub minimal_supplier_virtual: bool,
     /// **ADR-0042 Decision 10's other half: the escrow WITHHELD from the selected parent.**
     ///
     /// The releases in `palw_v2_payout_outputs` were appended to the coinbase with nothing taken
@@ -802,6 +808,8 @@ impl<'a> UtxoProcessingContext<'a> {
             moe3_service_debit: None,
             moe3_market_burn: None,
             palw_v2_locked_bonds: Default::default(),
+            minimal_supplier_locks: Default::default(),
+            minimal_supplier_virtual: false,
             palw_v2_escrow_withheld: 0,
             palw_v2_merged_escrow_withheld: BlockHashMap::default(),
             palw_v2_unentitled_blues: BlockHashSet::default(),
@@ -975,6 +983,7 @@ pub(crate) struct BondSpendFilter<'a> {
     gc2_stage: Option<&'a VerifiedGc2StageTransfer>,
     fast_job: Option<&'a kaspa_consensus_core::palw_state_v2::fast_jobs::funding::VerifiedFastJobOriginalTransfer>,
     tb1_fees: Option<&'a kaspa_consensus_core::palw_state_v2::Tb1FeeGrants>,
+    minimal_supplier_locks: Option<&'a std::collections::HashSet<TransactionOutpoint>>,
     review_fees: &'a [review_fee::Admission],
     case_spends: Option<&'a std::collections::HashMap<TransactionId, kaspa_consensus_core::palw_state_v2::QualifiedCaseSourceSpendV2>>,
     escrow: Option<&'a PalwEscrowSpendLocksV1>,
@@ -993,13 +1002,14 @@ impl<'a> BondSpendFilter<'a> {
         Self {
             bond_view, daa_score, palw_locked, palw_burns,
             escrow: (!locks.is_empty()).then_some(locks),
-            worker_spends: None, gc2_stage: None, fast_job: None, tb1_fees: None,
+            worker_spends: None, gc2_stage: None, fast_job: None, tb1_fees: None, minimal_supplier_locks: None,
             review_fees: &[], case_spends: None,
         }
     }
 
     fn has_restrictions(&self) -> bool {
-        self.bond_view.is_some() || !self.palw_locked.is_empty() || !self.palw_burns.is_empty() || self.escrow.is_some()
+        self.minimal_supplier_locks.is_some() || self.bond_view.is_some()
+            || !self.palw_locked.is_empty() || !self.palw_burns.is_empty() || self.escrow.is_some()
     }
 
     /// The PALW half alone, as the chain walk builds it from the selected parent's state (the DNS
@@ -1011,7 +1021,7 @@ impl<'a> BondSpendFilter<'a> {
         palw_locked: &'a std::collections::HashSet<TransactionOutpoint>,
         palw_burns: &'a std::collections::HashMap<TransactionOutpoint, u64>,
     ) -> Self {
-        Self { bond_view: None, daa_score, palw_locked, palw_burns, worker_spends: None, gc2_stage: None, fast_job: None, tb1_fees: None, review_fees: &[], case_spends: None, escrow: None }
+        Self { bond_view: None, daa_score, palw_locked, palw_burns, worker_spends: None, gc2_stage: None, fast_job: None, tb1_fees: None, minimal_supplier_locks: None, review_fees: &[], case_spends: None, escrow: None }
     }
 
     /// **G14 lane escrow-rfc08: the first input of `tx` that spends a locked funded-escrow outpoint without qualification**, or
@@ -1870,7 +1880,8 @@ impl VirtualStateProcessor {
                     merged_block,txs,&composed_view,&ctx.gc2_declared_principal)?
             }else{Vec::new()};
             let rooted = BondSpendFilter::rooted(bond_gate_view.as_ref(), pov_daa_score,
-                &ctx.palw_v2_locked_bonds, &ctx.palw_v2_bond_burns, &ctx.palw_escrow_locks);
+                &ctx.palw_v2_locked_bonds, &ctx.palw_v2_bond_burns, &ctx.palw_escrow_locks)
+                .with_supplier_locks(&ctx.minimal_supplier_locks);
             let bond_filter = rooted.has_restrictions().then_some(BondSpendFilter {
                 worker_spends: Some(&worker_spends),
                 gc2_stage: gc2_stage.as_ref().map(gc2_stage::Admission::transfer),
@@ -2151,7 +2162,8 @@ impl VirtualStateProcessor {
                     };
                     let current = selected_parent_utxo_view.compose(&ctx.mergeset_diff);
                     let rooted = BondSpendFilter::rooted(bond_gate_view.as_ref(), point.daa_score,
-                        &ctx.palw_v2_locked_bonds, &ctx.palw_v2_bond_burns, &ctx.palw_escrow_locks);
+                        &ctx.palw_v2_locked_bonds, &ctx.palw_v2_bond_burns, &ctx.palw_escrow_locks)
+                        .with_supplier_locks(&ctx.minimal_supplier_locks);
                     let filter = rooted.has_restrictions().then_some(BondSpendFilter {
                         worker_spends: Some(&worker_spends), case_spends: Some(&case_spends), ..rooted
                     });
@@ -2610,6 +2622,12 @@ impl VirtualStateProcessor {
                 ctx.multiset_hash.add_utxo(&outpoint, &remainder);
             }
         }
+        // A virtual projection has no subsequent block-rule pass. A real
+        // acceptance is checked below after the final fee replay.
+        if ctx.minimal_supplier_virtual {
+            self.check_minimal_supplier(ctx, case_source_state, selected_parent_utxo_view, pov_daa_score, true)
+                .map_err(|why| NativeCoverageV1::unsupported::<Self>("virtual supplier acceptance", &why.to_string()))?;
+        }
         Ok(())
     }
 
@@ -2979,6 +2997,7 @@ impl VirtualStateProcessor {
         if let Some(pass) = &ctx.palw_manifest_requests_v3 {
             pass.require_reconciled_v3().map_err(crate::errors::RuleError::LocalNativeCapacityUnavailable)?;
         }
+        self.check_minimal_supplier(ctx, parent_state, selected_parent_utxo_view, header.daa_score, false)?;
         // kaspa-pq ADR-0022: verify the DNS/PoS-v2 overlay-state commitment (as-of the
         // selected parent). The block-template builder committed the identical snapshot
         // (construction == validation); a pruned-IBD node imports the overlay stores at
@@ -4895,6 +4914,9 @@ impl VirtualStateProcessor {
         // kaspa-pq bond spend-gate (mergeset hardening): reject — so the caller skips, NOT rejecting
         // the whole block — any tx whose input spends a known non-releasable bond's locked output-0.
         // Inert when `bond_filter` is `None` (every path except fence-active mergeset acceptance).
+        if let Some(point) = bond_filter.and_then(|filter| filter.supplier_refusal(transaction)) {
+            return Err(TxRuleError::SpendsNonReleasableBond(point));
+        }
         let gc2 = bond_filter.and_then(|filter|filter.gc2_stage)
             .filter(|proof|proof.transaction_id() == transaction.id() && proof.matches(transaction,&entries));
         let fast = bond_filter.and_then(|filter|filter.fast_job)
@@ -6638,7 +6660,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, fast_job: None, tb1_fees: None, review_fees: &[], case_spends: None,
+                gc2_stage: None, fast_job: None, tb1_fees: None, minimal_supplier_locks: None, review_fees: &[], case_spends: None,
                 escrow: None,
             };
 
@@ -6670,7 +6692,7 @@ mod tests {
                 palw_locked: &palw,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, fast_job: None, tb1_fees: None, review_fees: &[], case_spends: None,
+                gc2_stage: None, fast_job: None, tb1_fees: None, minimal_supplier_locks: None, review_fees: &[], case_spends: None,
                 escrow: None,
             };
             assert!(both.locks(&dns_op));
@@ -6685,7 +6707,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, fast_job: None, tb1_fees: None, review_fees: &[], case_spends: None,
+                gc2_stage: None, fast_job: None, tb1_fees: None, minimal_supplier_locks: None, review_fees: &[], case_spends: None,
                 escrow: None,
             };
             assert!(dns_only.locks(&dns_op));
@@ -6698,7 +6720,7 @@ mod tests {
                 palw_locked: &palw,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, fast_job: None, tb1_fees: None, review_fees: &[], case_spends: None,
+                gc2_stage: None, fast_job: None, tb1_fees: None, minimal_supplier_locks: None, review_fees: &[], case_spends: None,
                 escrow: None,
             };
             assert!(palw_only.locks(&palw_op));
@@ -6726,7 +6748,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &burns,
                 worker_spends: None,
-                gc2_stage: None, fast_job: None, tb1_fees: None, review_fees: &[], case_spends: None,
+                gc2_stage: None, fast_job: None, tb1_fees: None, minimal_supplier_locks: None, review_fees: &[], case_spends: None,
                 escrow: None,
             };
 
@@ -6759,7 +6781,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &two,
                 worker_spends: None,
-                gc2_stage: None, fast_job: None, tb1_fees: None, review_fees: &[], case_spends: None,
+                gc2_stage: None, fast_job: None, tb1_fees: None, minimal_supplier_locks: None, review_fees: &[], case_spends: None,
                 escrow: None,
             };
             assert_eq!(filter.burn_owed(&spend(vec![bond_op, other])), 1_000);
@@ -6799,7 +6821,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, fast_job: None, tb1_fees: None, review_fees: &[], case_spends: None,
+                gc2_stage: None, fast_job: None, tb1_fees: None, minimal_supplier_locks: None, review_fees: &[], case_spends: None,
                 escrow: Some(&malformed),
             };
             assert_eq!(filter.escrow_refusal(&transaction, &entries), Some(op));
@@ -6862,7 +6884,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, fast_job: None, tb1_fees: None, review_fees: &[], case_spends: None,
+                gc2_stage: None, fast_job: None, tb1_fees: None, minimal_supplier_locks: None, review_fees: &[], case_spends: None,
                 escrow: Some(&rooted),
             };
             assert_eq!(
@@ -6878,7 +6900,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, fast_job: None, tb1_fees: None, review_fees: &[], case_spends: None,
+                gc2_stage: None, fast_job: None, tb1_fees: None, minimal_supplier_locks: None, review_fees: &[], case_spends: None,
                 escrow: Some(&rooted),
             };
             assert_eq!(early.escrow_refusal(&payer_return, &entries), Some(escrow_op));
@@ -6897,7 +6919,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, fast_job: None, tb1_fees: None, review_fees: &[], case_spends: None,
+                gc2_stage: None, fast_job: None, tb1_fees: None, minimal_supplier_locks: None, review_fees: &[], case_spends: None,
                 escrow: Some(&provisional),
             };
             assert_eq!(filter.escrow_refusal(&payer_return, &entries), Some(escrow_op));
@@ -6910,7 +6932,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, fast_job: None, tb1_fees: None, review_fees: &[], case_spends: None,
+                gc2_stage: None, fast_job: None, tb1_fees: None, minimal_supplier_locks: None, review_fees: &[], case_spends: None,
                 escrow: None,
             };
             assert_eq!(none.escrow_refusal(&payer_return, &entries), None);
@@ -7011,7 +7033,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, fast_job: None, tb1_fees: None, review_fees: &[], case_spends: None,
+                gc2_stage: None, fast_job: None, tb1_fees: None, minimal_supplier_locks: None, review_fees: &[], case_spends: None,
                 escrow: Some(&locks),
             };
             let two_entries = vec![UtxoEntry::new(1_000, payer.clone(), 100, false), UtxoEntry::new(1_000, payer.clone(), 100, false)];
@@ -7072,7 +7094,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, fast_job: None, tb1_fees: None, review_fees: &[], case_spends: None,
+                gc2_stage: None, fast_job: None, tb1_fees: None, minimal_supplier_locks: None, review_fees: &[], case_spends: None,
                 escrow: Some(&locks),
             };
             let relay_op = outpoint(22);
