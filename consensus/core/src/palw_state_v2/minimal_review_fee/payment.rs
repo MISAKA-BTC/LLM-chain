@@ -106,23 +106,39 @@ pub fn verify_debit(params:&Params,native:&dyn ConsensusApi,state:&PalwChainStat
     if accepted.blue_score<=transfer.opening.source.blue_score{return Err(invalid("review payment precedes its source body"))}
     Ok(Some(MinimalReviewFeeDebitV1 {transfer,parent,accepted}))
 }
+// One append-only balance transition for the live transfer and journal replay.
+pub(super) fn advance_account(a: &mut FeeAccount, o: &FeeOpening) -> Result<(), PalwStateV2Error> {
+    a.paid.validate().map_err(|_| INVALID)?;
+    o.instruction.validate().map_err(|_| INVALID)?;
+    if a.offer != o.instruction.offer || a.lease != o.lease || a.payer != o.payer
+        || a.claim.value != Some(o.instruction.claim) || a.released.value.is_some()
+        || a.sequence as usize != a.paid.len() || a.sequence != o.instruction.sequence
+        || a.head != o.input || a.remaining != o.input_amount || o.input == o.change
+        || o.change != TransactionOutpoint::new(o.transaction, 1)
+        || o.service_sompi == 0 || o.transaction_fee_sompi == 0 || o.change_amount == 0
+        || o.service_sompi.checked_add(o.transaction_fee_sompi).and_then(|v| v.checked_add(o.change_amount)) != Some(a.remaining)
+    {
+        return Err(INVALID);
+    }
+    a.head=o.change;a.remaining=o.change_amount;a.sequence=a.sequence.checked_add(1).ok_or(INVALID)?;
+    a.service_paid=a.service_paid.checked_add(o.service_sompi).ok_or(INVALID)?;
+    a.transaction_fees=a.transaction_fees.checked_add(o.transaction_fee_sompi).ok_or(INVALID)?;
+    a.paid.insert(o.instruction.allocation,o.transaction)?;
+    a.paid.validate().map_err(|_| INVALID)
+}
+
 pub(in crate::palw_state_v2) fn fold_debit(b:&mut TransitionBuilder<'_>,parent:&PalwChainStateV2,point:&PalwBlockContextV2,
     debit:&MinimalReviewFeeDebitV1)->Result<(),PalwStateV2Error>{
     let o=&debit.transfer.opening;let id=o.instruction.offer;
     let mut a=read::<FeeAccount>(&b.state,key(ACCOUNT,id)).map_err(|_|INVALID)?.ok_or(INVALID)?;
-    if parent.last_point().is_none_or(|p|p.block!=debit.parent) || *point!=debit.accepted || a.released.value.is_some()
-        || a.sequence!=o.instruction.sequence || a.head!=o.input || a.remaining!=o.input_amount || a.paid.contains_key(&o.instruction.allocation)
-        || a.payer!=o.payer || a.claim.value!=Some(o.instruction.claim) || a.lease!=o.lease
+    if parent.last_point().is_none_or(|p|p.block!=debit.parent) || *point!=debit.accepted
         || read::<Hash64>(&b.state,lock_key(o.input)).map_err(|_|INVALID)?!=Some(id)
         || read::<Hash64>(&b.state,lock_key(o.change)).map_err(|_|INVALID)?.is_some()
         || b.state.minimal_review_fee_payment(o.transaction).map_err(|_|INVALID)?.is_some(){return Err(INVALID)}
     let quote=b.state.minimal_review_fee_quote(id,o.instruction.allocation,o.transaction_fee_sompi).map_err(|_|INVALID)?.ok_or(INVALID)?;
     if quote.instruction!=o.instruction || quote.recipient!=o.recipient || quote.service_sompi!=o.service_sompi || quote.change_sompi!=o.change_amount
         || o.change!=TransactionOutpoint::new(o.transaction,1){return Err(INVALID)}
-    a.head=o.change;a.remaining=o.change_amount;a.sequence=a.sequence.checked_add(1).ok_or(INVALID)?;
-    a.service_paid=a.service_paid.checked_add(o.service_sompi).ok_or(INVALID)?;
-    a.transaction_fees=a.transaction_fees.checked_add(o.transaction_fee_sompi).ok_or(INVALID)?;
-    a.paid.insert(o.instruction.allocation,o.transaction)?;
+    advance_account(&mut a, o)?;
     check_account(&b.state,&a).map_err(|_|INVALID)?;
     let receipt_key=payment_key(id,o.instruction.role);
     let mut slot=read::<PaymentSlot>(&b.state,receipt_key.clone()).map_err(|_|INVALID)?.ok_or(INVALID)?;
@@ -233,7 +249,7 @@ pub(super) fn review_change(
             || !history::later(last, payment.accepted)
             || payment.accepted.block == o.source.block
             || payment.accepted.blue_score <= o.source.blue_score
-            || account.paid.get(&o.instruction.allocation) != Some(&o.transaction)
+            || account.paid.iter().nth(i) != Some((&o.instruction.allocation, &o.transaction))
             || o.input != input
             || o.input_amount != amount
             || i != 0 && !history::matches_change_entry(o, last.daa_score)
@@ -332,6 +348,11 @@ fn same_acceptance_review_change_replays_both_fees_after_account_release() {
     assert_eq!(review_change(&opening, None, &first).unwrap(), first.opening.change);
     assert_eq!(review_change(&account, Some(&first), &second).unwrap(), TransactionOutpoint::new(h(20), 1));
     assert!(review_change(&account, None, &second).is_err());
+    let mut reversed = account.clone();
+    reversed.paid = PaidIndex::default();
+    reversed.paid.insert(second.allocation(), second.opening.transaction).unwrap();
+    reversed.paid.insert(first.allocation(), first.opening.transaction).unwrap();
+    assert!(review_change(&reversed, Some(&first), &second).is_err());
     let mut altered = second.clone();
     altered.opening.entry_hash = digest(b"MISAKA/PALW/MinimalGC2/fee-input-entry/v2", &UtxoEntry { block_daa_score: 9, ..entry });
     assert!(review_change(&account, Some(&first), &altered).is_err());

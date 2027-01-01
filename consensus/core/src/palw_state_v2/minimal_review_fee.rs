@@ -18,6 +18,8 @@ pub use scan::{FeeScanCandidate, FeeScanPage, FeeScanPosition, SelectedFeeHold};
 mod history;
 mod custody;
 mod validation;
+mod replay;
+pub(super) use replay::check_fee_entries;
 mod intake;
 pub(super) mod ownership;
 pub(super) use intake::{bound_review_claim,check_review_slots,check_review_batch};
