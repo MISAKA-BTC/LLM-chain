@@ -14,6 +14,12 @@ fn owners(state: &PalwChainStateV2, input: TransactionOutpoint) -> io::Result<(O
     Ok((read(state, fee_key(input))?, read(state, lock_key(input))?))
 }
 
+// A public supply probe is an ordinary paid opening. Neither of its
+// two debits is a transfer of the Job's dedicated review fee.
+pub(in crate::palw_state_v2) fn available_for_probe(state: &PalwChainStateV2, input: TransactionOutpoint) -> io::Result<bool> {
+    Ok(owners(state, input)? == (None, None))
+}
+
 // Also run against the staged state before the first write. A projection
 // against the parent cannot speak for reservations made later in this fold.
 pub(in crate::palw_state_v2) fn check_free(state: &PalwChainStateV2, offer: &JobOfferV1) -> io::Result<()> {
