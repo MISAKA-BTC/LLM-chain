@@ -8,10 +8,14 @@ use crate::{
 use kaspa_consensus_core::{Hash64, network::NetworkId, pq_accounts::trust_anchor};
 use serde_json::Value;
 
-fn digest(value: &Value) -> Option<Hash64> {
+fn canonical_hash(value: &Value) -> Option<Hash64> {
     let s = value.as_str().filter(|s| s.len() == 128)?;
     let id: Hash64 = s.parse().ok()?;
-    (id != Hash64::default() && s == id.to_string()).then_some(id)
+    (s == id.to_string()).then_some(id)
+}
+
+fn digest(value: &Value) -> Option<Hash64> {
+    canonical_hash(value).filter(|id| *id != Hash64::default())
 }
 
 /// Validate the optional trust extension independently of the rest of the
@@ -93,9 +97,24 @@ pub struct Sample {
     tip: Hash64,
     secure: Hash64,
     confirmed: Hash64,
+    // Match the installed GC2 sidecar across reads, including a restored
+    // publication with reused counters and the same secure frontier.
+    virtual_daa: u64,
+    network: Hash64,
+    profile: Hash64,
+    effective_order: Hash64,
+    virtual_binding: Hash64,
+    certified_index: Hash64,
+    palw: Hash64,
+    utxo: Hash64,
+    evm: Hash64,
 }
 
 impl Sample {
+    pub(crate) fn virtual_daa(&self) -> u64 {
+        self.virtual_daa
+    }
+
     pub fn anchor(&self) -> (Hash64, u64) {
         (self.digest, self.generation)
     }
@@ -123,6 +142,16 @@ fn sample(doc: &Value, release: &trust_anchor::Release, epoch: u64, expected: Op
         tip,
         secure: digest(&row["secureHead"])?,
         confirmed: digest(&row["confirmedHead"])?,
+        virtual_daa: doc["virtualDaa"].as_u64()?,
+        network: digest(&row["network"])?,
+        profile: digest(&row["profile"])?,
+        effective_order: digest(&row["effectiveOrder"])?,
+        virtual_binding: digest(&row["virtualBinding"])?,
+        certified_index: digest(&row["certifiedIndex"])?,
+        palw: digest(&row["palw"])?,
+        utxo: digest(&row["utxo"])?,
+        // An inactive EVM has an explicit zero root. Absence is different.
+        evm: canonical_hash(&row["evm"])?,
     })
 }
 
@@ -205,10 +234,19 @@ mod tests {
                 "trustAnchor":{"generation":0, "digest":h(3), "distributionMatches":false,
                     "stagedRecoveryDigest":null, "unverifiedSuccessorDigest":h(9), "protectionHold":false, "recovery":null},
                 "publication":{"tip":h(5), "genesis":h(1), "generation":7, "profileFault":false,
+                    "network":h(11), "profile":h(12), "effectiveOrder":h(13), "virtualBinding":h(14),
+                    "certifiedIndex":h(15), "palw":h(16), "utxo":h(17), "evm":Hash64::default(),
                     "secureHead":h(6), "confirmedHead":h(8), "observedSecureHead":h(6), "observedConfirmedHead":h(8)}
             }),
             release,
         )
+    }
+
+    impl Sample {
+        pub(crate) fn position_fixture() -> Self {
+            let (doc, release) = publication();
+            sample(&doc, &release, 4, Some(h(5))).unwrap()
+        }
     }
 
     #[test]
@@ -281,6 +319,29 @@ mod tests {
         assert!(read(&doc).is_none());
         doc["trustAnchor"] = Value::Null;
         assert!(!valid_diagnostic(&doc));
+    }
+
+    #[test]
+    fn protected_recovery_reads_cannot_mix_sidecars_at_the_same_tip_and_generation() {
+        let (doc, release) = publication();
+        let read = |v: &Value| sample(v, &release, 4, Some(h(5)));
+        let first = read(&doc).unwrap();
+        for field in ["network", "profile", "effectiveOrder", "virtualBinding", "certifiedIndex", "palw", "utxo", "evm"] {
+            let mut other = doc.clone();
+            other["publication"][field] = json!(h(99));
+            let after = read(&other).unwrap();
+            assert_eq!(after.anchor(), first.anchor());
+            assert_ne!(after, first, "{field}");
+            other["publication"][field] = json!(Hash64::default());
+            assert_eq!(read(&other).is_some(), field == "evm");
+            other["publication"].as_object_mut().unwrap().remove(field);
+            assert!(read(&other).is_none());
+        }
+        let mut after = doc;
+        after["virtualDaa"] = json!(13);
+        assert_ne!(read(&after).unwrap(), first);
+        after["virtualDaa"] = Value::Null;
+        assert!(read(&after).is_none());
     }
 
     #[test]
