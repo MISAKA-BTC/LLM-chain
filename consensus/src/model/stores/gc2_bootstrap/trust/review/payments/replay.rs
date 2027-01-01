@@ -1104,6 +1104,8 @@ fn displaced_recomputation_reopens_paid_and_pending_rows_at_the_join_and_retains
     ];
     let mut locks = [1, 2, 3].map(|nonce| v1::LockRow {
         request: v1::Request { nonce, source: h(50 + nonce), ..legacy.request },
+        source_tx: h(80 + nonce),
+        intent_tx: h(90 + nonce),
         block: export.block,
         daa: export.daa,
         ..legacy
@@ -1111,7 +1113,10 @@ fn displaced_recomputation_reopens_paid_and_pending_rows_at_the_join_and_retains
     locks.sort_by_key(|row| row.request.id().unwrap().as_bytes());
     locks[1].block = join;
     let mut payouts = [1, 2, 3, 4].map(|nonce| v2::LockRow {
-        request: v2::Request { nonce, source: h(60 + nonce), ..lock.request },
+        request: v2::Request { nonce, source: fixture_source(h(100 + nonce), 0), ..lock.request },
+        source_tx: h(100 + nonce),
+        fee_tx: h(110 + nonce),
+        intent_tx: h(120 + nonce),
         block: export.block,
         daa: export.daa,
         ..lock

@@ -116,7 +116,13 @@ fn recovered_writers_recheck_paid_points_and_only_still_selected_locks_after_reo
     let lock = v2::LockRow { daa: old.daa - 1, ..lock };
     let paid = v2::LockRow { paid: Some(receipt), ..lock };
     let legacy = legacy_fixture(lock);
-    let later = v1::LockRow { block: h(21), daa: 17, request: v1::Request { nonce: 9, ..legacy.request }, ..legacy };
+    let later = v1::LockRow {
+        block: h(21),
+        daa: 17,
+        source_tx: h(42),
+        intent_tx: h(43),
+        request: v1::Request { nonce: 9, source: h(44), ..legacy.request },
+    };
     let mut locks = [legacy, later];
     locks.sort_by_key(|row| row.request.id().unwrap().as_bytes());
     let edges = [

@@ -183,14 +183,24 @@ pub fn retained_holds(policy: &LockPolicy, rows: &[LockRow]) -> io::Result<Repla
     if rows.len() > policy.max_pending as usize || !policy.valid() {
         return Err(InvalidData.into());
     }
-    let mut uses = LockUses::new(rows.len())?;
     let mut holds = ReplayHolds::default();
     for row in rows {
         if !valid_row(row.request.id()?, policy, row) {
             return Err(InvalidData.into());
         }
-        uses.record(row)?;
         holds = holds.with_lock(row)?;
+    }
+    check_retained_funding(rows)?;
+    Ok(holds)
+}
+
+/// Check one original inventory before a recovery reader opens native
+/// state. This does not authenticate the policy, branch or balances.
+pub fn check_retained_funding(rows: &[LockRow]) -> io::Result<()> {
+    if rows.is_empty() { return Ok(()); }
+    let mut uses = LockUses::new(rows.len())?;
+    for row in rows {
+        uses.record(row)?;
     }
     uses.validate()?;
     drop(uses);
@@ -204,7 +214,7 @@ pub fn retained_holds(policy: &LockPolicy, rows: &[LockRow]) -> io::Result<Repla
     if keys.sorted().windows(2).any(|pair| pair[0] == pair[1]) {
         return Err(InvalidData.into());
     }
-    Ok(holds)
+    Ok(())
 }
 
 pub(super) fn fold(

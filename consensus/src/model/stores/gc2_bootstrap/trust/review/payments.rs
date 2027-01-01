@@ -1478,6 +1478,11 @@ fn preserved(old: &v2::LockRow, next: &v2::LockRow) -> bool {
 }
 
 #[cfg(test)]
+fn fixture_source(transaction: Hash64, index: u32) -> Hash64 {
+    v2::Request::source_id(&kaspa_consensus_core::tx::TransactionOutpoint::new(transaction, index))
+}
+
+#[cfg(test)]
 fn payout_fixture() -> (v2::LockRow, v2::Payment) {
     let h = Hash64::from_u64_word;
     let request = v2::Request {
@@ -1488,7 +1493,7 @@ fn payout_fixture() -> (v2::LockRow, v2::Payment) {
         amount: 100,
         destination: h(5),
         nonce: 1,
-        source: h(6),
+        source: fixture_source(h(8), 0),
         policy: h(7),
     };
     let lock = v2::LockRow {
@@ -1884,7 +1889,7 @@ fn detached_export_replays_through_the_last_paid_edge_and_keeps_every_original_r
     let lock = v2::LockRow { daa: old.daa - 1, ..lock };
     let paid = v2::LockRow { paid: Some(receipt), ..lock };
     let other = v2::LockRow {
-        request: v2::Request { nonce: 2, source: h(29), ..lock.request },
+        request: v2::Request { nonce: 2, source: fixture_source(h(44), 0), ..lock.request },
         source_tx: h(44),
         fee_tx: h(45),
         intent_tx: h(46),

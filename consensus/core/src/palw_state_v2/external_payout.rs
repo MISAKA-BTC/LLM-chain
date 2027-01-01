@@ -467,13 +467,11 @@ pub fn retained_totals(policy: &PayoutPolicy, rows: &[LockRow]) -> io::Result<Re
     if rows.len() > policy.max_rows as usize || !policy.valid() {
         return Err(InvalidData.into());
     }
-    let mut uses = PayoutUses::new(rows.len())?;
     let mut totals = Totals::default();
     for row in rows {
         if !valid(policy, row) {
             return Err(InvalidData.into());
         }
-        uses.record(row)?;
         totals.apply(&LockRow { paid: None, ..*row })?;
         if row.paid.is_some() {
             totals.apply(row)?;
@@ -482,10 +480,22 @@ pub fn retained_totals(policy: &PayoutPolicy, rows: &[LockRow]) -> io::Result<Re
     if !totals.valid(policy) {
         return Err(InvalidData.into());
     }
+    check_retained_funding(rows)?;
+    Ok(ReplayTotals(totals))
+}
+
+/// Check one original inventory before a recovery reader opens native
+/// state. This does not authenticate the policy, branch or balances.
+pub fn check_retained_funding(rows: &[LockRow]) -> io::Result<()> {
+    if rows.is_empty() { return Ok(()); }
+    let mut uses = PayoutUses::new(rows.len())?;
+    for row in rows {
+        uses.record(row)?;
+    }
     uses.validate()?;
     drop(uses);
-    // valid() binds the source to the exact outpoint and the owner to
-    // the policy. PayoutUses already checks source and escrow uniqueness.
+    // The policy check binds the owner and the request source. The
+    // outpoint roles above also cover unpaid reservations.
     let mut nonces = Scratch::new(rows.len())?;
     for row in rows {
         nonces.push(row.request.nonce)?;
@@ -493,7 +503,7 @@ pub fn retained_totals(policy: &PayoutPolicy, rows: &[LockRow]) -> io::Result<Re
     if nonces.sorted().windows(2).any(|pair| pair[0] == pair[1]) {
         return Err(InvalidData.into());
     }
-    Ok(ReplayTotals(totals))
+    Ok(())
 }
 
 impl PalwChainStateV2 {
@@ -799,6 +809,7 @@ mod tests {
             let retained = [LockRow { paid: Some(first), ..one }, LockRow { paid: Some(payment), ..two }];
             let funding = retained.each_ref().map(ReviewedFunding::from);
             assert_eq!(ReviewedFunding::check(funding.iter().rev()).is_ok(), independent);
+            assert_eq!(check_retained_funding(&retained).is_ok(), independent);
             assert_eq!(check_retained_rows(&p, &retained).is_ok(), independent);
             assert_eq!(check_snapshot(&route).is_ok(), independent);
             assert_eq!(check_delta(&PalwStateDeltaV2 { point, entries }, Some(p.network)).is_ok(), independent);

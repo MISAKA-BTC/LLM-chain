@@ -127,6 +127,10 @@ impl<'a> Book<'a> {
     }
 
     fn reserve(&mut self, row: Reservation<'a>) -> io::Result<()> {
+        let source = kaspa_consensus_core::tx::TransactionOutpoint::new(row.0.source_tx, row.0.source_index);
+        if row.0.request.source != v2::Request::source_id(&source) {
+            return Err(invalid("recovery reservation names another original V2 outpoint"));
+        }
         if self.reservations.insert(row.0.request.id()?, (row, None)).is_some() {
             return Err(invalid("replayed V2 reservation twice"));
         }
@@ -228,6 +232,12 @@ impl<'a> History<'a> {
         export: PaymentCut,
         installed: External<'a>,
     ) -> io::Result<Projection<'a>> {
+        // The installed inventory includes all prior and corrected rows
+        // exactly once (payment_path checked preservation). Check each
+        // contract separately, including the unpaid tail of a detached
+        // export. Never combine two alternative branches or three cuts.
+        kaspa_consensus_core::palw_state_v2::external_lock::check_retained_funding(installed.locks)?;
+        kaspa_consensus_core::palw_state_v2::external_payout::check_retained_funding(installed.payouts)?;
         // Drop the temporary fee-origin index before allocating the book.
         let mut signed = signing_bounds(installed.payouts, path, &prior_clocks(old, opening.prior_external)?)?.into_iter().peekable();
         let mut book = Book::default();
@@ -308,7 +318,7 @@ fn signed_recovery_change_must_predate_the_first_known_clock_after_an_empty_sign
     let old = owner.manifest;
     let paid = v2::LockRow { paid: Some(origin), ..lock };
     let other = v2::LockRow {
-        request: v2::Request { nonce: 2, source: h(71), ..lock.request },
+        request: v2::Request { nonce: 2, source: fixture_source(h(72), 0), ..lock.request },
         source_tx: h(72),
         fee_tx: h(73),
         intent_tx: h(74),
@@ -443,7 +453,7 @@ fn recompute_carries_prior_payments_once_and_replays_each_later_settlement_befor
     let cut = PaymentCut::at(target.block, h(22));
     let previous = v2::LockRow { paid: Some(prior), ..lock };
     let pending = v2::LockRow {
-        request: v2::Request { nonce: 2, source: h(28), ..lock.request },
+        request: v2::Request { nonce: 2, source: fixture_source(h(29), 0), ..lock.request },
         source_tx: h(29),
         fee_tx: h(30),
         intent_tx: h(31),
@@ -509,6 +519,102 @@ fn recompute_carries_prior_payments_once_and_replays_each_later_settlement_befor
     assert!(run(lock.intent_tx, receipt).is_err());
     assert!(run(prior.fee_tx, receipt).is_err());
     assert!(run(pending.intent_tx, v2::Payment { fee_tx: lock.intent_tx, fee_index: 0, ..receipt }).is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn recovery_preflight_and_recomputation_check_all_funding_before_the_release_reader() {
+    use super::super::super::tests::local;
+    let dir = kaspa_database::utils::get_kaspa_tempdir();
+    let mut owner = local(dir.path());
+    let h = Hash64::from_u64_word;
+    let (lock, payment) = payout_fixture();
+    owner.manifest = ManifestV1 { block: payment.block, daa: payment.daa, ..owner.manifest };
+    let old = owner.manifest;
+    let target = ManifestV1 { generation: 2, previous: old.digest().unwrap(), ..old };
+    let cut = PaymentCut::at(target.block, h(60));
+    let edges = [Edge { parent: old.block, block: cut.block, coinbase: h(61), drain: &[] }];
+    let paid = v2::LockRow { paid: Some(payment), ..lock };
+    let legacy = v1::LockRow { intent_tx: h(62), source_tx: h(63), ..legacy_fixture(lock) };
+    let prior = External { locks: &[legacy], payouts: &[paid] };
+    let hold = v1::LockRow {
+        request: v1::Request { nonce: 2, source: h(64), ..legacy.request },
+        source_tx: h(65),
+        intent_tx: h(66),
+        block: cut.block,
+        daa: cut.daa,
+    };
+    let pending = v2::LockRow {
+        request: v2::Request { nonce: 2, source: fixture_source(h(68), 0), ..lock.request },
+        source_tx: h(68),
+        intent_tx: h(69),
+        fee_tx: h(70),
+        block: cut.block,
+        daa: cut.daa,
+        ..lock
+    };
+    let check = |next_hold, next_lock, valid| {
+        let mut locks = [legacy, next_hold];
+        locks.sort_by_key(|row| row.request.id().unwrap().as_bytes());
+        let mut payouts = [paid, next_lock];
+        payouts.sort_by_key(|row| row.request.id().unwrap().as_bytes());
+        let verifier: Recompute = if valid {
+            |_, _, _, _, _, _, _| Ok(Hash64::from_u64_word(50))
+        } else {
+            |_, _, _, _, _, _, _| panic!("incompatible funding reached the release verifier")
+        };
+        let opening = Opening {
+            key: Binding {
+                old: old.digest().unwrap(),
+                corrected: target.digest().unwrap(),
+                record_sha256: "review",
+                generation_sha256: "export",
+                commitment: h(50),
+            },
+            payments: &edges,
+            prior_external: prior,
+            corrected_external: prior,
+            exported_external: Some((cut.block, External { locks: &locks, payouts: &payouts })),
+            verifier: Some(verifier),
+        };
+        assert_eq!(opening.preflight(&owner, target, cut).is_ok(), valid);
+        assert_eq!(opening.recompute(old, h(16), target, cut).is_ok(), valid);
+    };
+    check(hold, pending, true);
+    check(v1::LockRow { intent_tx: legacy.intent_tx, ..hold }, pending, false);
+    check(v1::LockRow { request: v1::Request { source: legacy.request.source, ..hold.request }, ..hold }, pending, false);
+    check(v1::LockRow { request: v1::Request { nonce: legacy.request.nonce, ..hold.request }, ..hold }, pending, false);
+    for conflict in [
+        v2::LockRow { source_index: 2, ..pending },
+        v2::LockRow {
+            request: v2::Request { source: lock.request.source, ..pending.request },
+            source_tx: lock.source_tx,
+            source_index: lock.source_index,
+            ..pending
+        },
+        v2::LockRow { fee_tx: payment.fee_tx, fee_index: payment.fee_index, ..pending },
+        v2::LockRow { intent_tx: payment.tx, ..pending },
+        v2::LockRow {
+            request: v2::Request { source: fixture_source(lock.intent_tx, 0), ..pending.request },
+            source_tx: lock.intent_tx,
+            source_index: 0,
+            ..pending
+        },
+        v2::LockRow { fee_tx: payment.tx, fee_index: 1, ..pending },
+        v2::LockRow { request: v2::Request { nonce: lock.request.nonce, ..pending.request }, ..pending },
+    ] {
+        check(hold, conflict, false);
+    }
+    check(
+        hold,
+        v2::LockRow {
+            request: v2::Request { source: fixture_source(lock.intent_tx, 1), ..pending.request },
+            source_tx: lock.intent_tx,
+            source_index: 1,
+            ..pending
+        },
+        true,
+    );
 }
 
 #[cfg(test)]
@@ -699,7 +805,7 @@ fn reviewed_payment_checks_intermediate_pending_capacity_without_inventing_a_sam
     ];
     let check = |block, daa, max_pending, valid| {
         let second = v2::LockRow {
-            request: v2::Request { nonce: 2, source: h(42), ..lock.request },
+            request: v2::Request { nonce: 2, source: fixture_source(h(43), 0), ..lock.request },
             source_tx: h(43),
             fee_tx: h(44),
             intent_tx: h(45),
