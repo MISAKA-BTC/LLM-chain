@@ -153,7 +153,7 @@ impl VirtualStateProcessor {
             }
             selected(point)
         })?;
-        minimal_supplier::check(self, state, virtual_state, selected)?;
+        minimal_supplier::check(self, state, virtual_state, store)?;
         self.check_gc2_retired_court_coins_v3(state, virtual_state.map(|v| &v.utxo_diff), selected)?;
         // Restore the selected point, not a later virtual spend. The same
         // check runs before pruning import, cold reopen and recovery install.

@@ -15,6 +15,9 @@ use kaspa_consensus_core::{
 use kaspa_database::prelude::StoreError;
 use std::collections::BTreeMap;
 
+#[path = "minimal_supplier/adjacent.rs"]
+mod adjacent;
+
 fn change(leg: Leg) -> TransactionOutpoint {
     TransactionOutpoint::new(leg.id, 0)
 }
@@ -121,7 +124,13 @@ fn consume(pending: &mut Pending, parent: Hash64, read: impl FnOnce(Edge) -> io:
     Ok(())
 }
 
-fn rewind(vp: &VirtualStateProcessor, pending: &mut Pending, child: Hash64, parent: Hash64) -> io::Result<()> {
+fn rewind(
+    vp: &VirtualStateProcessor,
+    pending: &mut Pending,
+    child: Hash64,
+    parent: Hash64,
+    at_tip: Option<(&VirtualState, &DbUtxoSetStore)>,
+) -> io::Result<()> {
     consume(pending, parent, |edge| {
         let link = vp.with_accepted_link_inner_v1(child, |link, groups| {
             if link.parent() != parent || link.block() != child || child == parent {
@@ -131,7 +140,13 @@ fn rewind(vp: &VirtualStateProcessor, pending: &mut Pending, child: Hash64, pare
             Ok(link)
         })?;
         let daa = vp.headers_store.get_daa_score(child).map_err(reader_store_io_error)?;
-        vp.reopen_debits_v3(link, daa, None, edge, |e, r, p, c| e.observe(daa, r, p, c), |e| e.finish(daa))
+        vp.reopen_debits_v3(link, daa, None, edge, |e, r, p, c| e.observe(daa, r, p, c), |e| e.finish(daa)).or_else(|error| {
+            let Some((publication, store)) = at_tip else { return Err(error) };
+            if !edge.custody || !adjacent::missing_delta(&error, child) {
+                return Err(error);
+            }
+            adjacent::reopen(vp, link, daa, edge, publication, store)?.ok_or(error)
+        })
     })
 }
 
@@ -201,8 +216,9 @@ pub(super) fn check(
     vp: &VirtualStateProcessor,
     state: &PalwChainStateV2,
     v: Option<&VirtualState>,
-    selected: impl Fn(&TransactionOutpoint) -> io::Result<Option<UtxoEntry>>,
+    store: &DbUtxoSetStore,
 ) -> io::Result<()> {
+    let selected = selected_reader(store, v);
     let tip = state.last_point().ok_or_else(|| invalid("missing selected supplier position"))?;
     let diff = v.map(|v| &v.utxo_diff);
     let mut pending = Pending::new();
@@ -359,7 +375,8 @@ pub(super) fn check(
         let elapsed = state.selected_rate_clock_ms()?.ok_or_else(|| invalid("supplier history has no selected clock"))?;
         history.finish_with_edges(tip.block, elapsed, |child, parent| {
             if let Some(parent) = parent {
-                rewind(vp, &mut pending, child, parent)?;
+                let at_tip = v.filter(|_| child == tip.block).map(|publication| (publication, store));
+                rewind(vp, &mut pending, child, parent, at_tip)?;
             }
             Ok(())
         })?;
@@ -377,10 +394,10 @@ mod tests {
         acceptance_data::{AcceptedTxEntry, MergesetBlockAcceptanceData},
         tx::{Transaction, TransactionInput, TransactionOutput},
     };
-    fn h(i: u64) -> Hash64 {
+    pub(super) fn h(i: u64) -> Hash64 {
         Hash64::from_u64_word(i)
     }
-    fn coin(amount: u64, daa: u64) -> UtxoEntry {
+    pub(super) fn coin(amount: u64, daa: u64) -> UtxoEntry {
         UtxoEntry::new(amount, p2pkh_mldsa87_spk(&h(2).as_bytes()), daa, false)
     }
     fn pair() -> [Leg; 2] {
@@ -457,7 +474,7 @@ mod tests {
         assert!(accepted(h(5), legs, &groups).is_err());
     }
 
-    fn paid_edge() -> Edge {
+    pub(super) fn paid_edge() -> Edge {
         Edge { legs: pair(), prior: None, latest_input: 8, spent: [None; 2], created: [false; 2], custody: true, required: [None; 2] }
     }
 
