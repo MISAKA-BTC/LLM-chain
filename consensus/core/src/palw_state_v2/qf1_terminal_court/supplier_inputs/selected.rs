@@ -69,7 +69,7 @@ fn selected_debit(
 
 // No history walk. Check the same selected rows after the entire fold,
 // including reservations written after the Original in the same candidate.
-fn independent(state: &PalwChainStateV2, point: TransactionOutpoint) -> io::Result<()> {
+fn available(state: &PalwChainStateV2, point: TransactionOutpoint) -> io::Result<bool> {
     let route = state.kernel_route.as_ref().ok_or_else(invalid)?;
     if !ownership::available_for_probe(state, point)?
         || state.bond(&PalwBondKeyV2(point)).is_some()
@@ -77,9 +77,29 @@ fn independent(state: &PalwChainStateV2, point: TransactionOutpoint) -> io::Resu
         || route.aux.contains_key(&(TABLE, funding_owner_key(point)))
         || route.aux.contains_key(&(TABLE, fee_lock_key(&point)?))
     {
-        return Err(invalid());
+        return Ok(false);
     }
-    Ok(())
+    Ok(true)
+}
+
+fn independent(state: &PalwChainStateV2, point: TransactionOutpoint) -> io::Result<()> {
+    available(state, point)?.then_some(()).ok_or_else(invalid)
+}
+
+// On a reply tip the old pair may still be visible to the wallet. Its
+// reservation pointers have moved, so looking only at those pointers
+// would make both old coins appear eligible for a fresh Original.
+fn new_pair_free(state: &PalwChainStateV2, inputs: [TransactionOutpoint; 2], pending: Option<Paid>) -> io::Result<bool> {
+    if inputs[0] == inputs[1] || pending.is_some_and(|paid| paid.iter().any(|leg| inputs.contains(&leg.input))) {
+        return Ok(false);
+    }
+    for point in inputs {
+        if state.qf1_supplier_input_reserved(point) || !available(state, point)? {
+            return Ok(false);
+        }
+    }
+    let escrow = state.funded_escrows_v1().values().any(|e| e.settled_by.is_none() && inputs.contains(&e.funding_outpoint));
+    Ok(!escrow && !state.tb1_edge_locked_fee_outpoints()?.iter().any(|p| inputs.contains(p)))
 }
 
 impl PalwChainStateV2 {
@@ -108,6 +128,23 @@ impl PalwChainStateV2 {
             return Err(invalid());
         }
         Ok(expected.is_some())
+    }
+
+    /// Live preflight only. Historical amount checks must still work
+    /// when the replayed Original itself owns the current reservations.
+    pub fn minimal_supplier_pair_free(
+        &self,
+        params: &crate::config::params::Params,
+        inputs: [TransactionOutpoint; 2],
+    ) -> io::Result<bool> {
+        if !params.enforces_minimal_supplier_custody() {
+            return Ok(true);
+        }
+        let parent = self.last_point().ok_or_else(invalid)?.block;
+        if !self.minimal_supplier_custody_active(params, parent)? {
+            return Ok(true);
+        }
+        new_pair_free(self, inputs, self.minimal_supplier_reply_at_tip(parent)?)
     }
 
     /// Used on the disposable child before publication and on restored
@@ -201,6 +238,39 @@ mod tests {
 
     fn read(route: &PalwKernelRouteStateV1) -> io::Result<Option<Paid>> {
         selected_debit(route, h(10), |id| Ok(id == h(1)), |_, _| Ok(h(9)))
+    }
+
+    #[test]
+    fn fresh_supplier_pair_excludes_pending_debits_live_change_and_other_fee_locks() {
+        let mut state = PalwChainStateV2::genesis();
+        let (route, paid) = current();
+        state.kernel_route = Some(route);
+        let free = [point(13), point(14)];
+        assert!(new_pair_free(&state, free, Some(paid)).unwrap());
+        assert!(!new_pair_free(&state, [free[0]; 2], None).unwrap());
+        for i in 0..2 {
+            let mut pair = free;
+            pair[i] = paid[i].input;
+            assert!(!new_pair_free(&state, pair, Some(paid)).unwrap());
+            pair[i] = point(7 + i as u64);
+            assert!(!new_pair_free(&state, pair, None).unwrap());
+            let key = (TABLE, crate::palw_state_v2::fast_jobs::fee_key(free[i]));
+            state.kernel_route.as_mut().unwrap().aux.insert(key.clone(), borsh::to_vec(&h(33)).unwrap());
+            assert!(!new_pair_free(&state, free, None).unwrap());
+            state.kernel_route.as_mut().unwrap().aux.remove(&key);
+            assert!(new_pair_free(&state, free, None).unwrap());
+        }
+    }
+
+    #[test]
+    fn fresh_supplier_pair_preserves_uncertainty_on_missing_or_unreadable_parent() {
+        let mut state = PalwChainStateV2::genesis();
+        let free = [point(13), point(14)];
+        assert!(new_pair_free(&state, free, None).is_err());
+        let (mut route, _) = current();
+        route.aux.insert((TABLE, crate::palw_state_v2::fast_jobs::fee_key(free[1])), vec![1]);
+        state.kernel_route = Some(route);
+        assert!(new_pair_free(&state, free, None).is_err());
     }
 
     #[test]

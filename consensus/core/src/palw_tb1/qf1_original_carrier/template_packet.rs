@@ -318,6 +318,9 @@ pub fn select_with_history<'a>(
                     if !funding.covers_registration(params, state, terms, local, &mut lookup_utxo) {
                         continue;
                     }
+                    if !state.minimal_supplier_pair_free(params, funding.inputs).ok()? {
+                        continue;
+                    }
                     if matched.is_some() {
                         return None;
                     }

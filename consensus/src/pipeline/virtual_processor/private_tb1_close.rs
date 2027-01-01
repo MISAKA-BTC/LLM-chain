@@ -855,6 +855,10 @@ impl VirtualStateProcessor {
                     || !parents.iter().all(|hash| view.parents.contains(hash)) {
                     return Err(RuleError::LocalNativeStateContextUnavailable(HistoryUnavailable));
                 }
+                if !state.minimal_supplier_pair_free(&self.native_redemption_params_v33, funding.inputs)
+                    .map_err(|_| RuleError::LocalNativeStateContextUnavailable(HistoryUnavailable))? {
+                    return Ok(());
+                }
                 if !funding.covers_registration(&self.native_redemption_params_v33, &state, terms, local, |point| stores.utxo_set.get(point)) {
                     return Ok(());
                 }

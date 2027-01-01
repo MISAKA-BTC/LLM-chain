@@ -127,6 +127,9 @@ impl VirtualStateProcessor {
             params, &parent, &close, &txs, blue, daa, &verified,
         ).map_err(invalid)?.ok_or_else(|| invalid("Original4 requires its funded supplier contract"))?;
 
+        if !parent.minimal_supplier_pair_free(params, contract.1.inputs).map_err(pending)? {
+            return Err(invalid("Original4 supplier response inputs have an outstanding obligation"));
+        }
         let input_count = txs.iter().try_fold(0u64, |sum, tx| sum.checked_add(tx.inputs.len() as u64))
             .ok_or_else(|| invalid("Original input count overflow"))?;
         let seen_bytes = input_count.checked_mul(btree_node_envelope_bytes_v1::<(Hash64, u32), ()>() as u64)

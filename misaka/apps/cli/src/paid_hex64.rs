@@ -944,6 +944,9 @@ async fn read_supplier_inputs(
     if inputs.iter().any(|&point| state.qf1_supplier_input_reserved(point)) {
         return Err("response funding is already assigned to a selected Claim".into());
     }
+    if !state.minimal_supplier_pair_free(params, inputs)? {
+        return Err("response inputs overlap a selected obligation or pending supplier payment".into());
+    }
     let owner = state.bond(&bond).ok_or("missing material supplier bond")?;
     let payload = kaspa_hashes::blake2b_512_address_payload(&owner.pubkey);
     let script = kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(&payload.as_bytes());
@@ -2181,6 +2184,9 @@ async fn prepare_with_tip(
                 if spent[..3].contains(&offer.publication_fee.point) || offer.response_inputs.iter().any(|input|
                     spent.contains(input) || state.bond(&PalwBondKeyV2(*input)).is_some() || state.qf1_supplier_input_reserved(*input)) {
                     return Err("supplier response inputs overlap an Original fee, bond or existing supplier reservation".into());
+                }
+                if !state.minimal_supplier_pair_free(params, offer.response_inputs)? {
+                    return Err("cannot sign a new supplier reservation over an outstanding obligation".into());
                 }
                 let lot = if params.palw_bmr1_policy.is_some_and(|p| close.header.daa_score >= p.from_daa) {
                     offer.reviewed_lot(state, key)?
