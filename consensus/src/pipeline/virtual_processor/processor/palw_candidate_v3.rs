@@ -1989,7 +1989,10 @@ impl VirtualStateProcessor {
             .unwrap_or_else(|_| Err(kaspa_consensus_core::palw_state_v2::PalwStateV2Error::DeltaMismatch(
                 "AUTH_LIMITS_V1 reward maturity exceeds the operation or remaining block capacity",
             )))
-            .map(|(next, delta)| (next, delta, skips, materials))
+            .and_then(|(next, delta)| {
+                next.check_minimal_supplier_exclusivity()?;
+                Ok((next, delta, skips, materials))
+            })
         });
         match outcome {
             Ok((next, delta, merged_skips, assignment_materials)) => {

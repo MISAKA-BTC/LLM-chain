@@ -1,6 +1,7 @@
 //! The signed response and reference use one pair of reservations. BMR can
 //! retain both after Court closure until the original supplier duty expires.
 //! A released outpoint can subsequently belong to a different Claim.
+mod selected;
 use super::*;
 use crate::palw_state_v2::bmr1::Duty;
 use crate::{palw_kernel_route_v1::PalwKernelRouteStateV1, tx::TransactionOutpoint};
@@ -134,14 +135,14 @@ mod tests {
     use super::*;
     use crate::palw_tb1::material_supplier::AttributionPolicy;
 
-    fn h(i: u64) -> Hash64 {
+    pub(super) fn h(i: u64) -> Hash64 {
         Hash64::from_u64_word(i)
     }
-    fn point(i: u64) -> TransactionOutpoint {
+    pub(super) fn point(i: u64) -> TransactionOutpoint {
         TransactionOutpoint::new(h(i), 0)
     }
 
-    fn fixture() -> PalwKernelRouteStateV1 {
+    pub(super) fn fixture() -> PalwKernelRouteStateV1 {
         let mut route = PalwKernelRouteStateV1::new(
             crate::palw_kernel_route_v1::palw_kernel_route_policy_v1(h(7), h(8)),
             None,

@@ -24981,6 +24981,7 @@ fn check_delta_after_replay_v2(
     }
     state.validate_public_verification_delta_v1(&delta.entries, revert)?;
     court6h::finish_delta(state, delta)?;
+    state.check_minimal_supplier_exclusivity()?;
     if !revert {
         moe3_order::batch::mdc::pending::check(state, delta.point, &delta.entries)?;
         moe3_award::service_replay::check(state, delta)?;

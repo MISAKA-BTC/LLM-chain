@@ -192,6 +192,9 @@ impl PublicMinimalActivationV1 {
     }
 
     fn validate_predecessor(&self, prior: &Params) -> Result<(), String> {
+        if prior.net == crate::config::params::t13::NETWORK && !prior.permits_minimal_supplier_custody() {
+            return Err("T13 Minimal requires explicit supplier custody in the approved Genesis release".into());
+        }
         let profile = prior.palw_public_gc2.ok_or("missing public P2")?;
         let public = profile.public_activation().ok_or("missing public P2 descriptor")?;
         self.validate_for_public(&public).map_err(|e| e.to_string())?;

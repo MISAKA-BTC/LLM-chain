@@ -5209,10 +5209,19 @@ impl VirtualStateProcessor {
         let mut locked = self
             .palw_v2_locked_bond_outpoints(&state, now_daa)
             .map_err(PalwLocalTransitionFaultV1::into_state_error_v1)?;
-        state.visit_minimal_supplier_locks(|point| { locked.insert(point); })
-            .map_err(|error| kaspa_consensus_core::palw_state_v2::PalwStateV2Error::CarriageInconsistent(
-                format!("selected Minimal GC2 supplier funding: {error}"),
-            ))?;
+        let unavailable = |error| kaspa_consensus_core::palw_state_v2::PalwStateV2Error::CarriageInconsistent(
+            format!("selected Minimal GC2 supplier funding: {error}"),
+        );
+        state.visit_minimal_supplier_locks(|held| { locked.insert(held); }).map_err(unavailable)?;
+        let network = &self.native_redemption_params_v33;
+        if network.enforces_minimal_supplier_custody()
+            && point != network.genesis.hash
+            && state.minimal_supplier_custody_active(network, point).map_err(unavailable)?
+            && let Some(paid) = state.minimal_supplier_reply_at_tip(point).map_err(unavailable)?
+            && let Some(old) = super::selected_funding::pending_wallet_inputs(&captured.accepted_tx_ids, paid).map_err(unavailable)?
+        {
+            locked.extend(old);
+        }
         let mut out: Vec<_> = locked.into_iter().collect();
         out.sort_by(|a, b| (a.transaction_id, a.index).cmp(&(b.transaction_id, b.index)));
         Ok((point, now_daa, out))

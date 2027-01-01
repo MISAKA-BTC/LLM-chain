@@ -368,6 +368,8 @@ pub(super) struct UtxoProcessingContext<'a> {
     pub minimal_supplier_locks: std::collections::HashSet<TransactionOutpoint>,
     /// Only the virtual fold may leave a complete pair pending.
     pub minimal_supplier_virtual: bool,
+    // Retained across fee replay together with the selected input sets.
+    pub(super) minimal_supplier_owner: Option<NativeDemandLeaseV1>,
     /// **ADR-0042 Decision 10's other half: the escrow WITHHELD from the selected parent.**
     ///
     /// The releases in `palw_v2_payout_outputs` were appended to the coinbase with nothing taken
@@ -810,6 +812,7 @@ impl<'a> UtxoProcessingContext<'a> {
             palw_v2_locked_bonds: Default::default(),
             minimal_supplier_locks: Default::default(),
             minimal_supplier_virtual: false,
+            minimal_supplier_owner: None,
             palw_v2_escrow_withheld: 0,
             palw_v2_merged_escrow_withheld: BlockHashMap::default(),
             palw_v2_unentitled_blues: BlockHashSet::default(),
