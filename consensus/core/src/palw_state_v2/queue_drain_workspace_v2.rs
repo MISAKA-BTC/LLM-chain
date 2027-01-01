@@ -76,8 +76,15 @@ pub(in crate::palw_state_v2) fn check_replayed_payouts(
         return Ok(());
     }
     let mismatch = PalwStateV2Error::DeltaMismatch("payout journal differs from selected parent coinbase prefix");
+    moe3_award::service_replay::check_parent_debit(parent, &delta.entries)?;
     let mut expected_count_change = None;
-    let mut payable = parent.pending_payouts_iter().take(PALW_V2_MAX_PAYOUTS_PER_BLOCK);
+    let mut payable = parent.pending_payouts_iter().take(PALW_V2_MAX_PAYOUTS_PER_BLOCK).peekable();
+    // drain_refunds transfers only the oldest parent rows before any
+    // new order can reserve a refund. Only open the index on a transfer.
+    let mut deferred = None;
+    let mut moved = [Hash64::default(); PALW_V2_MAX_PAYOUTS_PER_BLOCK];
+    let mut n = 0;
+    let mut reserving = false;
     for (i, entry) in delta.entries.iter().enumerate() {
         match entry {
             PalwDeltaEntryV2::Payout { key, old: Some(row), new: None } => {
@@ -85,6 +92,21 @@ pub(in crate::palw_state_v2) fn check_replayed_payouts(
                     return Err(mismatch);
                 }
             }
+            PalwDeltaEntryV2::Payout { key, old, new: Some(row) } => {
+                if payable.peek().is_some() || moved[..n].contains(key) {
+                    return Err(mismatch);
+                }
+                if let Some(prior) = old
+                    && key.as_byte_slice()[0] == PALW_STATE_V2_PANEL_PAYOUT_KEY_PREFIX
+                    && (*key == palw_panel_payout_key_v1(&prior.payload) || *key == palw_panel_payout_key_v1(&row.payload))
+                    && (prior.payload != row.payload || prior.amount >= row.amount)
+                {
+                    // Panel, BFT and fee reimbursements can share an
+                    // address. Only a physical prefix drain reduces it.
+                    return Err(mismatch);
+                }
+            }
+            PalwDeltaEntryV2::Payout { old: None, new: None, .. } => return Err(mismatch),
             PalwDeltaEntryV2::KernelRouteRow { table: qf1_terminal_court::TABLE, key, old, new }
                 if key.as_slice() == moe3_order::DEFERRED_COUNT =>
             {
@@ -110,8 +132,22 @@ pub(in crate::palw_state_v2) fn check_replayed_payouts(
                 let txid = Hash64::from_slice(&suffix[8..]);
                 let refund = palw_model_refund_payout_key_v1(&txid);
                 let row: PalwPayoutV2 = borsh::from_slice(bytes).map_err(|_| bad.clone())?;
-                if row.amount == 0 || parent.pending_payout(&refund).is_some() {
+                if row.amount == 0 || parent.pending_payout(&refund).is_some() || moved[..n].contains(&refund) {
                     return Err(bad);
+                }
+                if change < 0 {
+                    let first = deferred.get_or_insert_with(|| moe3_order::pending_refunds(parent).take(PALW_V2_MAX_PAYOUTS_PER_BLOCK));
+                    let Some(((_, original), value)) = first.next() else { return Err(bad) };
+                    if reserving || original != key || value != bytes {
+                        return Err(bad);
+                    }
+                    moved[n] = refund;
+                    n += 1;
+                } else {
+                    if suffix[..8] != delta.point.blue_score.to_be_bytes() {
+                        return Err(bad);
+                    }
+                    reserving = true;
                 }
                 // A retirement transfers one immutable obligation immediately
                 // into the queue. It is not a coinbase payout in this block.

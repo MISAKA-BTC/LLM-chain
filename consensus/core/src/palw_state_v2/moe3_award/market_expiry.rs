@@ -243,6 +243,7 @@ pub(in crate::palw_state_v2) fn advance(builder: &mut TransitionBuilder<'_>, par
     }
     if parent.moe3_due_service_debit().map_err(bad)?.is_some() {
         builder.write_kernel_row(TABLE, SERVICE.to_vec(), None)?;
+        service_replay::check_parent_debit(parent, &builder.entries)?;
     }
     if let Some(effect) = parent.moe3_due_market_burn(point.daa_score).map_err(bad)? {
         let mut receipt = builder.state.moe3_award_receipt(effect.claim).ok_or(bad("missing terminal MOE3 award"))?;

@@ -198,6 +198,7 @@ pub(in crate::palw_state_v2) fn validate_state(state:&PalwChainStateV2)->Result<
             super::position_fill::resolve(route,s.receipt.quote.claim,&receipt,Some(s.position_origin())).map_err(|_|invalid.clone())?;
             if state.minimal_review_reward_quote(s.receipt.quote.claim,receipt.coinbase).map_err(|_|invalid.clone())?
                 !=Some(s.receipt.quote){return Err(invalid)}
+            super::service_replay::check_issuance_queue(state, &receipt, &s.receipt)?;
             if route.aux.contains_key(&(TABLE,row(b'L',s.receipt.quote.claim.as_byte_slice()))){return Err(invalid)}
         } else if s.confirmation!=super::gc2_confirmation::MinimalSourceConfirmationV1::placeholder(state).map_err(|_|invalid.clone())? {
             return Err(invalid)

@@ -5,6 +5,102 @@ use super::*;
 
 const INVALID: PalwStateV2Error = PalwStateV2Error::DeltaMismatch("service payout differs from original monetary release");
 
+// At the award tip none of these credits has reached a coinbase.
+// The payer can also hold several seats. Each shared balance must cover
+// their sum; older, unrelated credits need not be attributed to this award.
+fn queued(state: &PalwChainStateV2, shares: impl IntoIterator<Item = (Hash64, u64)>, expected: u64) -> Result<(), PalwStateV2Error> {
+    use crate::palw_tb1::mad2_admission::service::MAX_SEATS;
+    let mut held = [(Hash64::default(), 0u64); MAX_SEATS + 1];
+    let mut count = 0;
+    let mut total = 0u64;
+    for (payee, amount) in shares {
+        if amount == 0 {
+            continue;
+        }
+        total = total.checked_add(amount).ok_or(INVALID)?;
+        if let Some((_, sum)) = held[..count].iter_mut().find(|(who, _)| *who == payee) {
+            *sum = sum.checked_add(amount).ok_or(INVALID)?;
+        } else {
+            *held.get_mut(count).ok_or(INVALID)? = (payee, amount);
+            count += 1;
+        }
+    }
+    if total != expected
+        || held[..count].iter().any(|(who, minimum)| {
+            state.pending_payout(&palw_panel_payout_key_v1(who)).is_none_or(|row| row.payload != *who || row.amount < *minimum)
+        })
+    {
+        return Err(INVALID);
+    }
+    Ok(())
+}
+
+pub(super) fn check_issuance_queue(
+    state: &PalwChainStateV2,
+    receipt: &AwardReceipt,
+    award: &MinimalReviewAwardReceiptV2,
+) -> Result<(), PalwStateV2Error> {
+    if !state.last_point().is_some_and(|tip| tip.block == receipt.block) {
+        return Ok(()); // A later point may already have paid the selected queue.
+    }
+    let claim = award.quote.claim;
+    let route = state.kernel_route.as_ref().ok_or(INVALID)?;
+    let funding = state.moe3_issued_funding(claim).ok_or(INVALID)?;
+    let plan = issued_income::original_plan(state, route, claim, &funding, receipt).map_err(|_| INVALID)?;
+    let reimbursement = (award.quote.payer, award.quote.reimbursement_sompi);
+    let debit = market_expiry::ServiceDebit::from_native_award(route, claim, receipt, &funding).map_err(|_| INVALID)?;
+    if (debit.service_sompi != 0)
+        != state.moe3_due_service_debit().map_err(|_| INVALID)?.is_some_and(|row| row.reference.claim == claim)
+    {
+        return Err(INVALID);
+    }
+    queued(state, std::iter::once(reimbursement).chain(plan.iter().flat_map(|p| p.payments(receipt.bft))), debit.service_sompi)
+}
+
+// The service input of a Minimal award is spent by the next selected
+// block even when the physical payout is delayed by earlier queue keys.
+// A fresh award can install a new input only after this one is retired.
+pub(in crate::palw_state_v2) fn check_parent_debit(
+    parent: &PalwChainStateV2,
+    entries: &[PalwDeltaEntryV2],
+) -> Result<(), PalwStateV2Error> {
+    let Some(route) = parent.kernel_route.as_ref() else { return Ok(()) };
+    let Some(raw) = route.aux.get(&(TABLE, market_expiry::SERVICE.to_vec())) else { return Ok(()) };
+    let claim = borsh::from_slice::<Hash64>(raw).map_err(|_| INVALID)?;
+    let slot = [minimal_review::PREFIX, &[1], claim.as_byte_slice()].concat();
+    if !route.aux.contains_key(&(TABLE, slot)) {
+        return Ok(()); // Legacy service terms have no reimbursement slot.
+    }
+    let award = parent.moe3_minimal_review_award(claim).map_err(|_| INVALID)?.ok_or(INVALID)?;
+    let receipt = parent.moe3_award_receipt(claim).ok_or(INVALID)?;
+    if parent.last_point().is_none_or(|p| p.block != receipt.block)
+        || parent.minimal_review_reward_quote(claim, receipt.coinbase).map_err(|_| INVALID)?.as_ref() != Some(&award.quote)
+    {
+        return Err(INVALID);
+    }
+    check_issuance_queue(parent, &receipt, &award)?;
+    retire(entries, raw)
+}
+
+fn retire(entries: &[PalwDeltaEntryV2], raw: &[u8]) -> Result<(), PalwStateV2Error> {
+    let mut rows = entries.iter().filter_map(|e| match e {
+        PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key, old, new } if key.as_slice() == market_expiry::SERVICE => {
+            Some((old.as_deref(), new.as_deref()))
+        }
+        _ => None,
+    });
+    if rows.next() != Some((Some(raw), None)) {
+        return Err(INVALID);
+    }
+    if let Some(next) = rows.next() {
+        let (None, Some(new)) = next else { return Err(INVALID) };
+        if new == raw || borsh::from_slice::<Hash64>(new).is_err() || rows.next().is_some() {
+            return Err(INVALID);
+        }
+    }
+    Ok(())
+}
+
 fn payouts(entries: &[PalwDeltaEntryV2], shares: impl IntoIterator<Item = (Hash64, u64)>) -> Result<u64, PalwStateV2Error> {
     let mut rows = entries.iter();
     let mut sum = 0u64;
@@ -117,6 +213,41 @@ pub(in crate::palw_state_v2) fn check(state: &PalwChainStateV2, delta: &PalwStat
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reimbursement_and_repeated_bft_seats_need_their_combined_queue_balance() {
+        let h = Hash64::from_u64_word;
+        let payer = h(5);
+        let other = h(8);
+        let key = palw_panel_payout_key_v1(&payer);
+        let mut state = PalwChainStateV2::genesis();
+        let shares = [(payer, 3), (other, 5), (payer, 2), (payer, 1)];
+        state.pending_payouts.insert(palw_panel_payout_key_v1(&other), PalwPayoutV2 { payload: other, amount: 50 });
+        assert!(queued(&state, shares, 11).is_err());
+        for (amount, payload, ok) in [(5, payer, false), (6, other, false), (6, payer, true), (16, payer, true)] {
+            state.pending_payouts.insert(key, PalwPayoutV2 { payload, amount });
+            assert_eq!(queued(&state, shares, 11).is_ok(), ok);
+        }
+        assert!(queued(&state, shares, 10).is_err());
+        assert!(queued(&state, [(payer, u64::MAX), (payer, 1)], 0).is_err());
+        queued(&PalwChainStateV2::genesis(), [(payer, 0)], 0).unwrap();
+    }
+
+    #[test]
+    fn selected_service_debit_retires_once_before_a_different_award_reuses_the_slot() {
+        let raw = borsh::to_vec(&Hash64::from_u64_word(6)).unwrap();
+        let fresh = borsh::to_vec(&Hash64::from_u64_word(7)).unwrap();
+        let row = |old, new| PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key: market_expiry::SERVICE.to_vec(), old, new };
+        let close = row(Some(raw.clone()), None);
+        let open = row(None, Some(fresh.clone()));
+        retire(std::slice::from_ref(&close), &raw).unwrap();
+        retire(&[close.clone(), open.clone()], &raw).unwrap();
+        assert!(retire(&[], &raw).is_err());
+        assert!(retire(&[open, close.clone()], &raw).is_err());
+        assert!(retire(&[row(Some(raw.clone()), Some(fresh))], &raw).is_err());
+        assert!(retire(&[close.clone(), row(None, Some(raw.clone()))], &raw).is_err());
+        assert!(retire(&[close.clone(), close], &raw).is_err());
+    }
+
     #[test]
     fn payout_replay_preserves_each_increment_and_original_destination() {
         let h = Hash64::from_u64_word;
