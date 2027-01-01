@@ -146,8 +146,7 @@ impl ConsensusApi for CloseHistory<'_> {
     }
     fn palw_with_gc2_acceptance_v1(&self, block: Hash64, limits: kaspa_consensus_core::palw_gc2::profile::HistoryLimits,
         visit: &mut dyn FnMut(&kaspa_consensus_core::acceptance_data::AcceptanceData) -> std::io::Result<()>) -> std::io::Result<()> {
-        self.0.acceptance_data_store.with_gc2_acceptance_v1(block, limits, |data| visit(data))
-            .map_err(crate::consensus::reader_store_io_error)?
+        self.0.with_gc2_payment_acceptance_v1(block, limits, |data| visit(data))
     }
 
     fn palw_schedule_plan_blue_at(&self, parent: Hash64, anchor: Hash64) -> std::io::Result<Option<u64>> {

@@ -260,8 +260,13 @@ impl VirtualStateProcessor {
                 || self.gc2_is_chain_ancestor_inner_checked_v1(low, high))
         });
         let notify_path=self.notification_root.has_subscription(EventType::VirtualChainChanged);
-        let acceptance=if notify_path{Some(path.added.iter().map(|id|self.acceptance_data_store.get(*id))
-            .collect::<Result<Vec<_>,_>>().map_err(|e| self.gc2_wake.read_fault(e))?)}else{None};
+        let acceptance=if notify_path{Some(path.added.iter().map(|id| {
+            match self.acceptance_data_store.get(*id) {
+                Ok(data) => Ok(data),
+                Err(StoreError::KeyNotFound(_)) => self.accepted_data_for_read_v1(*id).map_err(|e| self.gc2_wake.history_fault(e)),
+                Err(e) => Err(self.gc2_wake.read_fault(e)),
+            }
+        }).collect::<Result<Vec<_>,_>>()?)}else{None};
         let sink_blue=self.headers_store.get_header(tip).map_err(|e| self.gc2_wake.read_fault(e))?.blue_score;
         self.check_shutdown_boundary()?;
         let _pruning=self.pruning_lock.blocking_read();

@@ -3,6 +3,7 @@
 mod rpc;
 mod carrier;
 mod debits;
+mod acceptance;
 pub(super) use carrier::CarrierFloorV1;
 pub(super) use rpc::ReaderPaths;
 use super::*;
@@ -146,24 +147,23 @@ impl VirtualStateProcessor {
             let accepting = origin.accepted.block;
             let header = self.headers_store.get_header(accepting).map_err(reader_store_io_error)?;
             check_history_header_v1(&header, accepting)?;
-            let profile = self.native_redemption_params_v33.isolated_gc2_profile_at(header.daa_score)
+            self.native_redemption_params_v33.isolated_gc2_profile_at(header.daa_score)
                 .filter(|p| p.manifest().version == 2).ok_or_else(|| invalid("P2 enrollment precedes activation"))?;
-            let link = self.gc2_accepted_link_inner_checked_v1(accepting)?;
-            if origin.version != 2 || origin.index_within_block == 0 || !self.gc2_is_chain_ancestor_inner_checked_v1(accepting, tip)?
-                || link.parent() != origin.selected_parent || header.blue_score != origin.accepted.blue_score
-                || header.daa_score != origin.accepted.daa_score
-                || self.gc2_palw_inner_root_checked_v1(link.parent())? != origin.parent_inner_root {
-                return Err(invalid("P2 historical enrollment parent or acceptance point differs"));
-            }
-            self.acceptance_data_store.with_gc2_acceptance_v1(accepting, profile.manifest().history, |accepted| {
+            let parent = self.with_accepted_link_inner_v1(accepting, |link, accepted| {
                 let mut matches = accepted.iter().flat_map(|group| group.accepted_transactions.iter()
                     .filter(|entry| entry.transaction_id == origin.transaction)
                     .map(move |entry| (group.block_hash, entry.index_within_block)));
                 if matches.next() != Some((origin.source_block, origin.index_within_block)) || matches.next().is_some() {
                     return Err(invalid("P2 historical acceptance differs from its unique source locator"));
                 }
-                Ok(())
-            }).map_err(reader_store_io_error)??;
+                Ok(link.parent())
+            })?;
+            if origin.version != 2 || origin.index_within_block == 0 || !self.gc2_is_chain_ancestor_inner_checked_v1(accepting, tip)?
+                || parent != origin.selected_parent || header.blue_score != origin.accepted.blue_score
+                || header.daa_score != origin.accepted.daa_score
+                || self.gc2_palw_inner_root_checked_v1(parent)? != origin.parent_inner_root {
+                return Err(invalid("P2 historical enrollment parent or acceptance point differs"));
+            }
             // The pinned source is scanned before decoding one transaction. These local
             // work limits can only defer a read, and never disqualify the signed packet.
             let (body, _) = self.block_transactions_store.archive_transaction_with_limits_v2(
@@ -315,11 +315,16 @@ impl VirtualStateProcessor {
         let parent_root = record.verify_parent(&self.native_redemption_params_v33, &parent_header, inner_root)
             .map_err(reader_store_io_error)?;
         let utxo = self.utxo_multisets_store.get(block).map_err(reader_store_io_error)?.finalize();
-        self.acceptance_data_store.with_gc2_acceptance_v1(block, profile.manifest().history, |accepted| {
-            let link = pinned.restore_link(&record.record, &SecurityParentFold {
-                order: &order, parent_palw_commitment: parent_root, utxo_commitment: utxo, acceptance: accepted,
-            }).map_err(binding_error)?;
-            visit(link, accepted)
+        let bind = |accepted: &AcceptanceData| pinned.restore_link(&record.record, &SecurityParentFold {
+            order: &order, parent_palw_commitment: parent_root, utxo_commitment: utxo, acceptance: accepted,
+        });
+        let limits = profile.manifest().history;
+        self.acceptance_data_store.with_gc2_acceptance_row_v1(block, limits, |row| match row {
+            Ok(accepted) => visit(bind(accepted).map_err(binding_error)?, accepted),
+            Err(missing) => self.with_reopened_acceptance(
+                order.blocks(), limits, parent_header.accepted_id_merkle_root, header.accepted_id_merkle_root,
+                reader_store_io_error(missing), bind, visit,
+            ),
         }).map_err(reader_store_io_error)?
     }
 

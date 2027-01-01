@@ -10316,8 +10316,7 @@ impl ConsensusApi for Consensus {
         limits: kaspa_consensus_core::palw_gc2::profile::HistoryLimits,
         visit: &mut dyn FnMut(&AcceptanceData) -> std::io::Result<()>,
     ) -> std::io::Result<()> {
-        self.acceptance_data_store.with_gc2_acceptance_v1(accepting, limits, |data| visit(data))
-            .map_err(reader_store_io_error)?
+        self.virtual_processor.with_gc2_payment_acceptance_v1(accepting, limits, |data| visit(data))
     }
 
     fn get_blocks_acceptance_data(

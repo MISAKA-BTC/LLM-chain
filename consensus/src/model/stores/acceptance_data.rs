@@ -106,8 +106,19 @@ impl DbAcceptanceDataStore {
         limits: kaspa_consensus_core::palw_gc2::profile::HistoryLimits,
         visit: impl FnOnce(&AcceptanceData) -> T,
     ) -> Result<T, StoreError> {
+        self.with_gc2_acceptance_row_v1(block, limits, |row| row.map(visit))?
+    }
+
+    // Only a negative read of this exact physical key can enter the
+    // alternate reader. Never catch an error from the consumer or decoder.
+    pub(crate) fn with_gc2_acceptance_row_v1<T>(
+        &self,
+        block: BlockHash,
+        limits: kaspa_consensus_core::palw_gc2::profile::HistoryLimits,
+        visit: impl FnOnce(Result<&AcceptanceData, StoreError>) -> T,
+    ) -> Result<T, StoreError> {
         let key = kaspa_database::prelude::DbKey::new(&[u8::from(DatabaseStorePrefixes::AcceptanceData)], block);
-        let raw = self.db.get_pinned(&key)?.ok_or_else(|| StoreError::KeyNotFound(key))?;
+        let Some(raw) = self.db.get_pinned(&key)? else { return Ok(visit(Err(StoreError::KeyNotFound(key)))) };
         let (groups, transactions) = check_gc2_acceptance_extent_v1(&raw, limits)?;
         let heap = groups
             .checked_mul(size_of::<MergesetBlockAcceptanceData>())
@@ -121,7 +132,7 @@ impl DbAcceptanceDataStore {
         if let Some(owner) = &lease {
             owner.materialized_v1();
         }
-        Ok(visit(&decoded))
+        Ok(visit(Ok(&decoded)))
     }
 
     pub fn insert_batch(
@@ -371,6 +382,41 @@ fn check_gc2_acceptance_extent_v1(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gc2_reopen_is_only_available_for_a_missing_physical_acceptance_row() {
+        use kaspa_consensus_core::palw_gc2::profile::HistoryLimits;
+        use kaspa_database::prelude::{ConnBuilder, DbKey};
+        let limits = HistoryLimits { max_merge_groups: 2, max_accepted_transactions: 1, max_parent_reads: 2, max_parent_edges: 2 };
+        let block = BlockHash::from_u64_word(3);
+        let dir = kaspa_database::utils::get_kaspa_tempdir();
+        let db = ConnBuilder::default().with_files_limit(10).with_db_path(dir.path().to_path_buf())
+            .with_create_if_missing(true).build().unwrap();
+        let store = DbAcceptanceDataStore::new(db.clone(), CachePolicy::Empty);
+        let key = DbKey::new(&[DatabaseStorePrefixes::AcceptanceData as u8], block);
+        let absent = store.with_gc2_acceptance_row_v1(block, limits, |row| {
+            matches!(row, Err(StoreError::KeyNotFound(k)) if k.as_ref() == key.as_ref())
+        }).unwrap();
+        assert!(absent);
+        assert!(matches!(store.with_gc2_acceptance_v1(block, limits, |_| ()), Err(StoreError::KeyNotFound(_))));
+        let data = vec![MergesetBlockAcceptanceData {
+            block_hash: BlockHash::from_u64_word(2),
+            accepted_transactions: vec![AcceptedTxEntry { transaction_id: BlockHash::from_u64_word(1), index_within_block: 0 }],
+        }];
+        let raw = bincode::serialize(&data).unwrap();
+        db.put(&key, &raw[..raw.len()-1]).unwrap();
+        assert!(matches!(store.with_gc2_acceptance_row_v1(block, limits, |_| panic!("damaged row reached visitor")),
+            Err(StoreError::DataInconsistency(_))));
+        db.put(&key, &raw).unwrap();
+        let mut visits = 0;
+        let failure = store.with_gc2_acceptance_row_v1(block, limits, |row| {
+            assert_eq!(row.unwrap().len(), 1);
+            visits += 1;
+            Err::<(), _>(StoreError::KeyNotFound(DbKey::new(&[DatabaseStorePrefixes::UtxoDiffs as u8], block)))
+        }).unwrap();
+        assert!(matches!(failure, Err(StoreError::KeyNotFound(_))));
+        assert_eq!(visits, 1);
+    }
 
     #[test]
     fn gc2_acceptance_checks_collection_lengths_before_generic_decode() {

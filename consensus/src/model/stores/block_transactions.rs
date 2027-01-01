@@ -270,6 +270,21 @@ impl DbBlockTransactionsStore {
         Ok(Ok((ArchivedTransactionV2 { transaction, heap, lease }, bytes)))
     }
 
+    // Reopen exactly one original body at a time. Price every nested
+    // vector before decoding. This read must not populate a cache or let a
+    // retained transaction escape its reservation.
+    pub(crate) fn with_acceptance_body_v1<T>(
+        &self,
+        block: BlockHash,
+        maximum: u64,
+        visit: impl FnOnce(&kaspa_consensus_core::block::BlockTransactionsV3) -> T,
+    ) -> Result<Option<T>, StoreError> {
+        let key = kaspa_database::prelude::DbKey::new(&[DatabaseStorePrefixes::BlockTransactions as u8], block);
+        let raw = self.db.get_pinned(&key)?.ok_or_else(|| StoreError::KeyNotFound(key))?;
+        let raw = cold::decode(block, &raw)?;
+        with_acceptance_body(&raw, maximum, visit)
+    }
+
     pub fn insert_batch(
         &self,
         batch: &mut WriteBatch,
@@ -386,6 +401,32 @@ fn scan_archive_suffix_v2(
     Ok(())
 }
 
+fn with_acceptance_body<T>(
+    raw: &[u8],
+    maximum: u64,
+    visit: impl FnOnce(&kaspa_consensus_core::block::BlockTransactionsV3) -> T,
+) -> Result<Option<T>, StoreError> {
+    let mut heap = 256u64;
+    let mut count = 0;
+    scan_archive_rows_v2(raw, None, |_, _| {}, |index, _, allocated| {
+        count = index + 1;
+        heap = heap.checked_add(allocated).ok_or_else(|| StoreError::LocalResourceUnavailable("acceptance body size overflow".into()))?;
+        Ok(())
+    })?;
+    if count == 0 {
+        return Err(StoreError::DataInconsistency("empty stored acceptance body".into()));
+    }
+    if count > maximum {
+        return Ok(None);
+    }
+    let lease = reserve_native_pending_requests_v1(heap).map_err(|e| StoreError::LocalResourceUnavailable(e.to_string()))?;
+    let body: BlockBody = bincode::deserialize(raw)?;
+    if let Some(owner) = &lease {
+        owner.materialized_v1();
+    }
+    Ok(Some(visit(&body.0)))
+}
+
 fn scan_archive_rows_v2<'a>(
     raw: &'a [u8],
     meter: Option<u32>,
@@ -475,6 +516,17 @@ mod archive_tests {
         subnets::SUBNETWORK_ID_NATIVE,
         tx::{ScriptPublicKey, TransactionOutpoint},
     };
+
+    #[test]
+    fn acceptance_replay_prices_the_whole_body_and_checks_its_tail_before_visiting() {
+        let txs: Vec<_> = (0..2).map(|n| Transaction::new(0, vec![], vec![], 0, SUBNETWORK_ID_NATIVE, 0, vec![n])).collect();
+        let mut raw = bincode::serialize(&BlockBody(txs.into())).unwrap();
+        assert!(with_acceptance_body::<()>(&raw, 1, |_| panic!()).unwrap().is_none());
+        assert_eq!(with_acceptance_body(&raw, 2, |body| body.len()).unwrap(), Some(2));
+        raw.pop();
+        assert!(with_acceptance_body(&raw, 1, |_| ()).is_err());
+        assert!(with_acceptance_body(&0u64.to_le_bytes(), 1, |_| ()).is_err());
+    }
 
     #[test]
     fn assignment_suffix_streams_only_accepted_indices_and_rejects_trailing_damage() {
