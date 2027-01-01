@@ -292,10 +292,18 @@ impl ManifestV1 {
         if self == prior {
             return Ok(Decision::Resume);
         }
+        if prior.generation.checked_add(1) != Some(self.generation) || self.previous != prior.digest()? {
+            return Err(invalid("bootstrap fork, skipped generation or regressed protected position"));
+        }
+        self.check_protected_point(prior)?;
+        Ok(Decision::Update)
+    }
+
+    // Necessary even when only the endpoints of a verified history
+    // are visible to a companion. This never proves an intervening edge.
+    fn check_protected_point(&self, prior: &Self) -> io::Result<()> {
         if prior.network != self.network
             || prior.genesis != self.genesis
-            || prior.generation.checked_add(1) != Some(self.generation)
-            || self.previous != prior.digest()?
             || self.position < prior.position
             || self.daa < prior.daa
             || self.rate_clock_ms < prior.rate_clock_ms
@@ -306,7 +314,7 @@ impl ManifestV1 {
         {
             return Err(invalid("bootstrap fork, skipped generation or regressed protected position"));
         }
-        Ok(Decision::Update)
+        Ok(())
     }
 
     pub fn bootstrap_until(&self, authenticated_ms: u64, now_ms: u64, high_water_ms: u64, original_end_ms: u64) -> io::Result<u64> {
