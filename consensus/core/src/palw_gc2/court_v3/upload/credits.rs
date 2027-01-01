@@ -31,6 +31,32 @@ pub struct ServiceCredit {
 }
 
 impl Book {
+    // The native payment readers share one disposition boundary. Generic
+    // Book arithmetic can represent separately evidenced supply failures;
+    // neither a digest nor a failed-provider set is a GC2CRT03 receipt.
+    // Callers also authenticate the retained part prefix.
+    pub(super) fn native_disposition(&self, id: Case) -> io::Result<Option<&Release>> {
+        let entry = self.entries.get(&id).ok_or_else(invalid)?;
+        self.latest_generation(id)?;
+        if entry.supply_fault.is_some() {
+            return Err(invalid());
+        }
+        let release = self.releases.get(&id);
+        if let Some(r) = release {
+            entry.check_native_release(r)?;
+        }
+        Ok(release)
+    }
+
+    pub(super) fn checked_native_service(&self, id: Case) -> io::Result<Option<&Release>> {
+        if self.native_disposition(id)?.is_some() {
+            self.checked_release(id).map(Some)
+        } else {
+            self.check_unreleased(id)?;
+            Ok(None)
+        }
+    }
+
     /// Same stable order as the open-first projection, then part order,
     /// judgment and the one payer refund. Never truncate before validation.
     pub fn visit_service_credits(&self, mut visit: impl FnMut(ServiceCredit) -> io::Result<()>) -> io::Result<()> {
@@ -43,20 +69,27 @@ impl Book {
         &self,
         mut visit: impl FnMut(ServiceIds, Hash64, ServiceCredit) -> io::Result<()>,
     ) -> io::Result<()> {
-        let mut closed = 0;
+        // Validate every source and disposition before registering even
+        // an open delivery with the reverse payment audit. Retired slots
+        // are visited last and can still carry outstanding custody fees.
+        let mut closed = 0usize;
         let mut seen = BTreeSet::new();
-        for (&id, entry) in self.filings_open_first() {
-            let release = if self.releases.contains_key(&id) {
+        for (&id, entry) in &self.entries {
+            if self.checked_native_service(id)?.is_some() {
                 closed += 1;
-                Some(self.checked_release(id)?)
-            } else {
-                self.check_unreleased(id)?;
-                None
-            };
+            }
             let source = entry.start.source;
-            if !seen.insert(source) || !self.spent.contains(&source) || source == Hash64::default() || entry.parts.is_empty() {
+            if !seen.insert(source) || source == Hash64::default() || entry.parts.is_empty() {
                 return Err(invalid());
             }
+        }
+        if closed != self.releases.len() || seen != self.spent {
+            return Err(invalid());
+        }
+        drop(seen);
+        for (&id, entry) in self.filings_open_first() {
+            let release = self.releases.get(&id);
+            let source = entry.start.source;
             let ids = ServiceIds::derive(self.scope, entry, release)?;
             let mut emit = |purpose, at: Position, recipient, amount| {
                 let block = at.block;
@@ -81,9 +114,6 @@ impl Book {
                     emit(ServicePurpose::Refund, r.accepted, r.refund, r.fees.refund)?;
                 }
             }
-        }
-        if closed != self.releases.len() || self.entries.len() != self.spent.len() {
-            return Err(invalid());
         }
         Ok(())
     }

@@ -128,12 +128,7 @@ impl Book {
 
     pub fn service_records(&self, id: Case) -> io::Result<ServiceRecords<'_>> {
         let e = self.entries.get(&id).ok_or_else(invalid)?;
-        let release = if self.releases.contains_key(&id) {
-            Some(self.checked_release(id)?)
-        } else {
-            self.check_unreleased(id)?;
-            None
-        };
+        let release = self.checked_native_service(id)?;
         Ok(ServiceRecords { entry: e, ids: ServiceIds::derive(self.scope, e, release)?, amounts: release.map(|r| &r.fees.storage) })
     }
 }
