@@ -22,8 +22,12 @@ impl ColdOriginalRefill {
             && !session.with_consensus_api_v1(|api| api.gc2_material_refill_needed_v1(view.0)) {
             return Ok(());
         }
-        if download(view.1).await? && stable_view(session).await? == Some(view)
-            && !session.with_consensus_api_v1(|api| api.gc2_material_refill_needed_v1(view.0)) {
+        // A previous success cannot cover an interrupted recheck, even
+        // if the last local hold disappears before the next idle tick.
+        *completed = None;
+        if download(view.1).await?
+            && !session.with_consensus_api_v1(|api| api.gc2_material_refill_needed_v1(view.0))
+            && stable_view(session).await? == Some(view) {
             *completed = Some((instance, view.0));
         }
         Ok(())
@@ -34,9 +38,21 @@ async fn stable_view(session: &ConsensusProxy) -> Result<Option<(u64, BlockHash)
     session
         .clone()
         .spawn_blocking(|api| {
-            let (state, stable) = api.pruning_import_status()?;
-            Ok((stable && state.active.is_none() && !state.utxos_started && !state.utxos_imported)
-                .then(|| (state.epoch, api.get_sink())))
+            let epoch = || -> Result<Option<u64>, ProtocolError> {
+                let (state, stable) = api.pruning_import_status()?;
+                Ok((stable && state.active.is_none() && !state.utxos_started && !state.utxos_imported).then_some(state.epoch))
+            };
+            let Some(before) = epoch()? else { return Ok(None) };
+            // The session is unguarded. A checked publication may span
+            // an import or lack the local resources to verify its sidecar.
+            let tip = match api.get_checked_sink_v1().map_err(ProtocolError::from) {
+                Err(e) if e.is_local_native_resource_unavailable() => {
+                    kaspa_core::debug!("Cold Court publication deferred: {e}");
+                    return Ok(None);
+                }
+                other => other?,
+            };
+            Ok((epoch()? == Some(before)).then_some((before, tip)))
         })
         .await
 }
@@ -60,6 +76,35 @@ mod tests {
         fn pruning_import_status(&self) -> PruningImportResult<(PruningImportSessionStateV1, bool)> {
             Ok(self.0.lock().unwrap().clone())
         }
+    }
+
+    #[tokio::test]
+    async fn court_refill_needs_a_checked_publication_inside_one_import_epoch() {
+        use kaspa_consensus_core::errors::consensus::{ConsensusError, ConsensusResult, HistoryReadV1};
+        #[derive(Default)]
+        struct Changing(State<PruningImportSessionStateV1>, State<usize>);
+        impl ConsensusApi for Changing {
+            fn pruning_import_status(&self) -> PruningImportResult<(PruningImportSessionStateV1, bool)> {
+                Ok((self.0.lock().unwrap().clone(), true))
+            }
+            fn get_checked_sink_v1(&self) -> ConsensusResult<BlockHash> {
+                let mut calls = self.1.lock().unwrap();
+                *calls += 1;
+                match *calls {
+                    1 => return Err(ConsensusError::History(HistoryReadV1::Memory, "publication".into())),
+                    2 => self.0.lock().unwrap().epoch += 1,
+                    3 => return Err(ConsensusError::History(HistoryReadV1::InvalidData, "binding".into())),
+                    _ => {}
+                }
+                Ok(BlockHash::from_u64_word(8))
+            }
+        }
+        let session = ConsensusProxy::new_without_session_guard(Arc::new(Changing::default()));
+        assert_eq!(stable_view(&session).await.unwrap(), None);
+        assert_eq!(stable_view(&session).await.unwrap(), None);
+        assert!(matches!(stable_view(&session).await,
+            Err(ProtocolError::ConsensusError(ConsensusError::History(HistoryReadV1::InvalidData, _)))));
+        assert_eq!(stable_view(&session).await.unwrap(), Some((1, BlockHash::from_u64_word(8))));
     }
 
     #[tokio::test]
@@ -130,6 +175,13 @@ mod tests {
             Ok(true)
         }).await.unwrap();
         assert_eq!(runs, 3);
+        *view.2.lock().unwrap() = true;
+        refill.refill(&session, |_| async {
+            *view.2.lock().unwrap() = false;
+            Ok(false)
+        }).await.unwrap();
+        refill.refill(&session, |_| async { runs += 1; Ok(true) }).await.unwrap();
+        assert_eq!(runs, 4);
         let replacement = Arc::new(View(State::new(view.pruning_import_status().unwrap()), State::new(view.get_sink()),State::new(false)));
         let new_session = ConsensusProxy::new_without_session_guard(replacement);
         refill
@@ -139,6 +191,6 @@ mod tests {
             })
             .await
             .unwrap();
-        assert_eq!(runs, 4);
+        assert_eq!(runs, 5);
     }
 }
