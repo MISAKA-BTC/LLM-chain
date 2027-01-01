@@ -166,7 +166,11 @@ impl Progress {
     }
     // An RPC can discover a gap after cold start. It cannot advance any
     // cursor or clear a hold. Repeated polling must not starve a refill.
-    pub(super) fn report_gap(&mut self, epoch: u64, claim: Option<BlockHash>) {
+    pub(super) fn report_gap(&mut self, epoch: u64, version: u64, tip: BlockHash, claim: Option<BlockHash>) {
+        // The original may be back before the first IBD page is read.
+        // Arm the same one-shot notification as a missing inventory row.
+        // A different publication cannot consume this as its own repair.
+        self.refill_cut = Some(Cut { epoch, version, tip });
         self.gap_version = self.gap_version.wrapping_add(1);
         if !self.held(epoch) || self.next.is_some_and(|checked| claim.is_none_or(|id| id <= checked)) {
             self.refuse("missingSourceOrPayload", H::Source);
@@ -178,6 +182,11 @@ impl Progress {
             self.reason = Some(("selectedChainChanged", H::GenerationChanged));
         }
         self
+    }
+    // Staging has no peer worker. It must initiate the same recheck as
+    // live IBD even when a detach leaves both the epoch and tip unchanged.
+    pub(super) fn needs_scan(self, epoch: u64, detached: u64) -> bool {
+        self.at_detach(detached).held(epoch)
     }
     pub(super) fn held(self, epoch: u64) -> bool {
         self.pending || self.complete_epoch != Some(epoch)
@@ -247,7 +256,7 @@ fn issue_receipt(
     writer: impl FnOnce() -> io::Result<()>,
     action: &mut dyn FnMut() -> io::Result<()>,
 ) -> io::Result<()> {
-    if progress.at_detach(detached).held(epoch) {
+    if progress.needs_scan(epoch, detached) {
         return Err(io::ErrorKind::WouldBlock.into());
     }
     fresh()?;
@@ -383,8 +392,9 @@ impl Consensus {
         if cut.version != version {
             return Err(generation_changed("GC2 Court material generation changed during recovery"));
         }
-        if self.material_gate.progress.lock().held(cut.epoch) {
-            let mut after = self.material_gate.progress.lock().resume(cut);
+        let progress = *self.material_gate.progress.lock();
+        if progress.needs_scan(cut.epoch, self.lkg_virtual_state.last_gc2_detach()) {
+            let mut after = progress.resume(cut);
             loop {
                 if self.is_consensus_exiting.load(std::sync::atomic::Ordering::Acquire) {
                     return Err(io::ErrorKind::Interrupted.into());
@@ -522,7 +532,7 @@ mod tests {
         assert!(issue_receipt(p, 1, 2, || Err(io::ErrorKind::WouldBlock.into()), || panic!(), &mut action).is_err());
         let err = issue_receipt(p, 1, 2, || Ok(()), || Ok(()), &mut action).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::Other);
-        p.report_gap(1, None);
+        p.report_gap(1, 2, h(1), None);
         assert!(issue_receipt(p, 1, 2, || Ok(()), || Ok(()), &mut action).is_err());
         assert_eq!(calls, 1);
     }
@@ -554,9 +564,9 @@ mod tests {
         for changed in [Cut { version: 5, ..cut }, Cut { epoch: 2, ..cut }, Cut { tip: h(7), ..cut }] {
             assert_eq!(p.resume(changed), None);
         }
-        p.report_gap(1, Some(h(5)));
+        p.report_gap(cut.epoch, cut.version, cut.tip, Some(h(5)));
         assert_eq!(p.resume(cut), Some(h(3)));
-        p.report_gap(1, Some(h(2)));
+        p.report_gap(cut.epoch, cut.version, cut.tip, Some(h(2)));
         assert_eq!(p.resume(cut), None);
         p.page(cut, Some(h(3)), &[], None).unwrap();
         assert!(p.held(1));
@@ -594,7 +604,7 @@ mod tests {
         assert_eq!(p.at_detach(3).status(1)["reason"], "selectedChainChanged");
         let next = Cut { version: 4, ..cut };
         let start = p.gap_version;
-        p.report_gap(1, Some(h(2)));
+        p.report_gap(next.epoch, next.version, next.tip, Some(h(2)));
         assert!(p.observe(start, next, None, Ok((vec![], None)), Ok(next)).is_err());
         assert!(p.at_detach(3).held(1));
         p.observe(p.gap_version, next, None, Ok((vec![], None)), Ok(next)).unwrap();
@@ -641,6 +651,56 @@ mod tests {
     }
 
     #[test]
+    fn rpc_only_gap_wakes_once_if_sources_return_before_the_first_inventory_page() {
+        let cut = Cut { epoch: 2, version: 3, tip: h(1) };
+        let mut progress = Progress::default();
+        progress.page(cut, None, &[], None).unwrap();
+        let stale = progress.gap_version;
+        progress.report_gap(cut.epoch, cut.version, cut.tip, Some(h(8)));
+        assert!(progress.needs_scan(cut.epoch, 0));
+        assert!(!progress.take_completed_refill(cut));
+        assert!(progress.observe(stale, cut, None, Ok((vec![], None)), Ok(cut)).is_err());
+        let version = progress.gap_version;
+        progress.observe(version, cut, Some(h(9)), Ok((vec![], None)), Ok(cut)).unwrap();
+        assert!(!progress.take_completed_refill(cut));
+        progress.observe(version, cut, None, Ok((vec![], Some(h(5)))), Ok(cut)).unwrap();
+        assert!(!progress.take_completed_refill(cut));
+        progress.suspend(cut, Some(h(5)), Wait::Memory);
+        assert_eq!(progress.resume(cut), Some(h(5)));
+        progress.observe(version, cut, Some(h(5)), Ok((vec![], None)), Ok(cut)).unwrap();
+        assert!(progress.take_completed_refill(cut));
+        assert!(!progress.take_completed_refill(cut));
+        for replacement in [Cut { version: 4, ..cut }, Cut { epoch: 3, ..cut }, Cut { tip: h(9), ..cut }] {
+            progress.report_gap(cut.epoch, cut.version, cut.tip, Some(h(8)));
+            progress.page(replacement, None, &[], None).unwrap();
+            assert!(!progress.take_completed_refill(replacement));
+            progress.page(cut, None, &[], None).unwrap();
+            assert!(!progress.take_completed_refill(cut));
+        }
+    }
+
+    #[test]
+    fn staging_rechecks_after_a_detach_without_waiting_for_a_peer_or_reusing_a_cursor() {
+        let old = Cut { epoch: 7, tip: h(8), version: 21 };
+        let new = Cut { version: 23, ..old };
+        let mut progress = Progress::default();
+        progress.page(old, None, &[], None).unwrap();
+        assert!(!progress.needs_scan(old.epoch, old.version));
+        progress.page(old, None, &[], Some(h(3))).unwrap();
+        assert!(progress.needs_scan(new.epoch, 22));
+        assert_eq!(progress.resume(new), None);
+        progress.page(new, Some(h(3)), &[], None).unwrap();
+        assert!(progress.needs_scan(new.epoch, 22));
+        progress.page(new, None, &[], Some(h(4))).unwrap();
+        assert!(progress.needs_scan(new.epoch, 22));
+        assert_eq!(progress.resume(new), Some(h(4)));
+        progress.page(new, Some(h(4)), &[], None).unwrap();
+        assert!(!progress.needs_scan(new.epoch, 22));
+        assert!(!progress.take_completed_refill(new));
+        assert!(progress.needs_scan(new.epoch + 1, 22));
+    }
+
+    #[test]
     fn court_inventory_wakes_virtual_once_after_the_last_verified_refill_page() {
         let cut = Cut { epoch: 2, version: 3, tip: h(1) };
         let mut p = Progress::default();
@@ -652,7 +712,7 @@ mod tests {
         p.page(cut, None, &[], Some(h(5))).unwrap();
         assert!(!p.take_completed_refill(cut));
         let start = p.gap_version;
-        p.report_gap(cut.epoch, Some(h(8)));
+        p.report_gap(cut.epoch, cut.version, cut.tip, Some(h(8)));
         assert!(p.observe(start, cut, Some(h(5)), Ok((vec![], None)), Ok(cut)).is_err());
         assert!(!p.take_completed_refill(cut));
         p.observe(p.gap_version, cut, Some(h(5)), Ok((vec![], None)), Ok(cut)).unwrap();
@@ -695,12 +755,12 @@ mod tests {
         let cut = Cut { epoch: 1, version: 1, tip: h(1) };
         let mut p = Progress::default();
         p.page(cut, None, &[], None).unwrap();
-        p.report_gap(1, Some(h(3)));
+        p.report_gap(cut.epoch, cut.version, cut.tip, Some(h(3)));
         assert!(p.held(1));
         p.page(cut, None, &[], Some(h(2))).unwrap();
-        p.report_gap(1, Some(h(3)));
+        p.report_gap(cut.epoch, cut.version, cut.tip, Some(h(3)));
         assert_eq!(p.next, Some(h(2)));
-        p.report_gap(1, Some(h(2)));
+        p.report_gap(cut.epoch, cut.version, cut.tip, Some(h(2)));
         assert_eq!(p.next, None);
         p.page(cut, Some(h(2)), &[], None).unwrap();
         assert!(p.held(1));

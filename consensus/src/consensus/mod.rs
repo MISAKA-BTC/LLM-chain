@@ -7525,7 +7525,7 @@ impl ConsensusApi for Consensus {
     }
 
     fn gc2_material_refill_needed_v1(&self, epoch:u64) -> bool {
-        self.config.params.isolated_gc2_profile().is_some() && self.material_gate.progress.lock().at_detach(self.lkg_virtual_state.last_gc2_detach()).held(epoch)
+        self.config.params.isolated_gc2_profile().is_some() && self.material_gate.progress.lock().needs_scan(epoch, self.lkg_virtual_state.last_gc2_detach())
     }
 
     fn gc2_material_fetch_v1(&self, epoch:u64, tip:BlockHash, claim:BlockHash, source:BlockHash)
