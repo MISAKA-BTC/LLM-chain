@@ -3452,3 +3452,32 @@ LLMarket Rust 1137、Python 116、TOML 8、lock 1、JSON 3、proto 1、復旧枝
 5c3ebe45aaからRust 28ファイル +929/−144、新規回帰10件。DB・wire・署名形式は維持。Studio 867deae。構文・差分検査、LLMarket 348a9547dc・Studio 44faee8への仮マージは成功。合成APIは共通予算不足で8件プレビューのみ。型検査・ビルド・[全46行とTB1追加6群](t13-recovery-closure-drill.md#funds280)、R19独立監査、R63資源実測、R66性能は①が担当。
 
 [99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、外部待ち2。R01系9件は§11の交代目録署名と搬送、最終再提示、全口閉鎖、Full通常受付。R06系5件は解決済み申告の全件追跡と保存下限外の実入金、提供者別全期間履行、失権、全額精算と外部IssuedSuccessの元UTXO・成熟。R05系2件は実配布、独立承認、支払原本、審査済み読取器・最終再計算器と原因別解除。旧r1の受付権限と公開条件は維持。
+
+<a id="handoff281"></a>
+## 第281回　有償native PQの履歴復元と選択した口座の照合
+
+T13新規Genesis。第280回の d13734a946 の後に保存された5件を含む 072a0aa086 から再開した。旧復旧枝はローカルに残っておらず、5493c1c009、bb8fb7838b、1fab309e4e が専用枝の祖先であることを確認した。統合版5332e14bb7の②指示と全20 RFCの復元範囲を引き継ぐ。今回の対象はRFC-0001 §10.3・11.8、0009、0010 §8・9・11、0012、0015、0016、0018、0020。元の受付契約、署名・wire・DB形式、公開条件は維持。
+
+### PQの復元と市場
+
+8709f1c82c、f953d35832、65ec919fdf。従来の履歴検査はfresh_falcon_profileを選んだ時だけ起動していた。FreshPqHistoryは元の有償native設定を別に解決し、受理グループ・取引位置・署名本文から、再起動、順逆差分、Prunedの取込・配信用保存点で口座の変更を再検査する。初回挿入は認証済みの差分に限定。現在の空きから過去の登録を推定しない。元のnative停止時復旧とFalconの直接復旧禁止を区別する。元契約のないPQ行、別Genesis・選択位置・状態根は拒否。受理原本・発効時の親レジストリ不足なら再取得する。read_selected_pq_accountはPQ利用時だけflat照会を選択先端と実行状態根に固定し、隔離時の代替取得はSelectedAccounts::readで全体を再検査する。既存のUTXO預入、POSITION、未決精算、予約番号の検査を維持する。
+
+①は private-integration-config と evm を含む候補で、次を照合する。
+
+- `paid_native_restore_requires_its_own_network_and_activation_before_accepting_accounts`、`native_history_checks_opening_domain_and_original_recovery_contract`、`devnet_dual_authorization_to_falcon_carriage_and_rollback`。発効をまたぐ初回挿入、同一本文再送、元契約欠落、母体の異なる登録、変更した署名、旧契約の復元を区別する。
+- `pq_occupancy_requires_a_committing_header_and_the_selected_execution`、`pq_flat_absence_requires_both_the_selected_tip_and_the_execution_root`、`reopening_requires_original_account_split_and_nonce_even_with_identical_backing`。旧版ヘッダー、異なるDAA・状態根・chain ID、同高の別枝を空きと判定しない。保有額ゼロの占有と預入の撤回も照合する。
+- `paid_pq_trials_require_the_original_occupancy_and_recovery_floors_before_pinning`、`staging_rejects_a_different_branch_even_with_the_same_inner_root`、`falcon_replay_shares_one_allowance_across_groups_and_restarts_per_edge`。発効下限、取込世代とブロック単位の認可予算を維持する。
+
+市場7行は静的確認済み。売却代金の再使用・撤回・再起動・両IBDの実証は①。現行の有償Genesisはpaid_devnet_baseがEVMを予定する。既知のpaid_native_pq.rs、daemon.rs、consensus/mod.rsに加え、misaka-rfc12-private-node.rsも両オプションにevmビルドを要求する。EVM非搭載の有償PQ起動は未達。EVM発効を外すだけではpalw_model_evmの発効整合も崩れ、既存の占有・預入・権限を確認できない。D07は独立に維持する。
+
+### 原資・供給・復旧
+
+- R01系。11b6faaa73、db9ee730ae、16c1108199、bb298f5392。SDKでJ支払前後のA口、合意側で直前の支出、報酬成功・返金時の4費目と固定役務の未払を照合。①は `personal_debit_does_not_reclassify_the_poster_refund_or_release_reserves`、`later_poster_debit_must_follow_the_observed_join_even_at_equal_daa`、`retained_poster_history_tracks_real_spends_in_order_even_at_equal_daa`、`worker_payment_and_failed_refund_preserve_their_distinct_r1_reserves`、`poster_service_preview_rejects_reinstating_a_paid_unit_or_overdrawing_the_due`、`poster_service_replay_discharges_the_exact_unpaid_amount_at_each_debit` で同一DAA内の実順、支払後の未払復活拒否、再適用を確認。新規の交代目録署名・搬送、最終再提示、専用終了枠と全口閉鎖、Full通常受付は未完。§11.1の未割当番号・domainを旧r1で代用しない。
+- R06系。072a0aa086、674c0e98fb、23dc7d5c88。解決済み申告の削除差分から資料の座標・長さ・署名本文と元の両費用を再照合。①は `resolved_capacity_reopens_the_removed_coordinate_and_both_original_fees_on_a_tied_daa`、`resolved_capacity_fees_share_one_retired_input_set_with_selected_replacements`、`resolved_capacity_pairs_enter_the_physical_trail_once_without_extending_the_delivery_search`、`notice_resolution_matches_the_same_signed_leaf_for_supplies_and_replies`、`pruned_capacity_notice_keeps_both_conflict_checks_without_a_physical_turn` で差替と元入力の競合、同額別資料の拒否、下限前に受付・下限後に解決した場合の二重使用拒否を確認。保存下限以前に解決した履歴、範囲外の実入金、提供者別の全期間履行・失権・全額精算、IssuedSuccessの原資と成熟が残る。
+- R05系。464eb0ae64、8a18846071。審査と復帰後のwriterで元予約、実際の両入力、手数料、受付ブロックとDAAを選択履歴と照合。①は `reviewed_payment_checks_intermediate_pending_capacity_without_inventing_a_same_block_order`、`selected_payment_terms_bind_lock_payment_and_snapshot_without_reusing_an_unpaid_check`、`displaced_export_still_needs_the_selected_contract_when_no_new_reservation_was_added`、`signed_fee_change_requires_the_selected_original_reservation_at_the_reviewed_cut`、既存の `detached_reservations_recheck_shared_fee_inputs_and_wait_for_the_exact_original_policy` で中間上限・元契約の再取得・署名後の釣銭拒否を確認。実配布・独立承認、既払ダイジェスト定義、審査済み読取器・最終再計算器、停止原因別解除は未完。
+
+### ①への受渡し
+
+LLMarket実装末尾 65ec919fdf。再開後はRust 24ファイル +627/−128、新規回帰8件。第280回からはRust 41ファイル +1721/−251、新規回帰18件。Studio 867deae は変更なし。LLMarket dd1427441d・Studio 4ea180a からの現存差分で Rust 1153・30、Python 116、TOML 8、lock 1、JSON 3、proto 1、TS 19、TSX 11を構文確認。include!の式断片1件は関数内で確認した。差分検査成功。仮マージ先はLLMarket 348a9547dc・Studio 44faee8、競合なし。既存AGENTS.mdを保全。[合成入力10件](t13-recovery-closure-api.md)は共通予算不足で未送信。型検査・ビルド・回帰実行・[実動](t13-recovery-closure-drill.md#funds281)、R19独立監査・R63資源実測・R66性能は①が担当。公開操作、push、実マージなし。
+
+[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。今回の部分修正だけで親課題を完了扱いにしない。

@@ -368,3 +368,5 @@
 第279回 LLMarket `cd12dfa493 bca63f907f 076649ec55 236ac3a0b6 0aa08c7a8c`、Studio `867deae`。[退任者のJ支出、同時受付の搬送原本、差替費用の再利用防止、署名時点の釣銭](t13-implementation-finish92-handoff.md#handoff279)。0001・0009・0010・0012・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
 
 第280回 LLMarket `43f4da43cb 8790581de3 d982f328bd b34a99c174`、Studio `867deae`。[A口の各支払前後、容量不足申告の両費用、原本再取得と停止中の読取審査](t13-implementation-finish92-handoff.md#handoff280)。0001・0009・0010・0012・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第281回 LLMarket実装末尾 `65ec919fdf`、Studio `867deae`。[有償native PQの履歴・占有状態、A口の実支払とJ口の順序、GC2解決時の両費用、復帰後の元予約照合](t13-implementation-finish92-handoff.md#handoff281)。RFC-0001・0009・0010・0012・0015・0016・0018・0020。[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、外部待ち2。EVM非搭載の有償PQ起動、交代の新契約と全額精算、全期間履行、独立配布・承認は未完。

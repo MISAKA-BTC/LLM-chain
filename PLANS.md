@@ -310,6 +310,8 @@ Rust固定版 `43ff14d38a` の対象回帰197件成功、2件未実施。通常w
 
 [第280回の実装と回帰](docs/maintenance/t13-implementation-finish92-handoff.md#handoff280)でA口の各支払前後、容量不足申告の両費用、原本再取得と停止中の読取審査を照合。①は[全46項目](docs/maintenance/t13-recovery-closure-drill.md#funds280)とTB1追加6群を同じ8台・同一会期の5統合試験で判定する。準備後の無人運転は最大12時間。
 
+[第281回の実装と回帰](docs/maintenance/t13-implementation-finish92-handoff.md#handoff281)で有償native PQの受理履歴・選択先端の状態根、A口の未払・J口との順序、GC2解決時の両費用と復帰後の元予約を照合。①が[全46行とTB1追加6群](docs/maintenance/t13-recovery-closure-drill.md#funds281)を検証する。
+
 ## 2026-12-28　T13 通常経路と復元の要件照合　Codex②
 
 `codex/t13-recovery-closure` の分岐元は `8b22eee2546959ab57eea52c2268e6e17d299a8d`。実装基準48bcc796cf・共有資料基準89cde7c3ab・②a9b2e96a7f・④54be88967cを含む。[担当仕様](docs/maintenance/t13-codex2-closure-goal.md)、[共通の20行と判定条件](docs/maintenance/t13-rfc-closure.md)、[共有資料の受入条件](docs/maintenance/t13-codex2-material-retention-goal.md)を適用。T13新規Genesis。T12移行、隔離V2の公開利用、実マージ、ビルド、型検査、試験実行、公開操作は対象外。
