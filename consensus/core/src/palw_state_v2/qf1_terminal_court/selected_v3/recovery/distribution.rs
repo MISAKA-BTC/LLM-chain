@@ -48,6 +48,17 @@ pub(in super::super) fn check(state: &State, entries: &[Entry], point: &Point) -
         let reporter = state.bond_budget().and_then(|b| b.reporter_income.get(&award)).and_then(|b| b.recipient);
         Ok(Some((receipt, reporter)))
     };
+    check_reporter_journal(state, entries, point, selected)
+}
+
+// Only the selection of eligible offences depends on the Court contract.
+// Pending rewards, vesting notes and deferred grants use one native writer.
+pub(in crate::palw_state_v2) fn check_reporter_journal(
+    state: &State,
+    entries: &[Entry],
+    point: &Point,
+    selected: impl FnMut(Hash64) -> io::Result<Option<(RecoveryReceipt, Option<PalwBondKeyV2>)>>,
+) -> io::Result<()> {
     walk(entries, point, selected, |id, index| payment::history::grant::selected(state, id, point, entries, index))
 }
 

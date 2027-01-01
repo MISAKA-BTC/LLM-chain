@@ -1,5 +1,7 @@
 //! Original contract markers and cross-table checks on authenticated state import.
 mod restore;
+mod recovery;
+pub(in crate::palw_state_v2) use recovery::check_recovery_entries;
 
 use super::*;
 use crate::palw_kernel_route_v1::PalwKernelRouteStateV1;

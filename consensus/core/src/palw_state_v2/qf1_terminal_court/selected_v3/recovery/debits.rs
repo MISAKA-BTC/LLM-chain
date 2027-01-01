@@ -176,11 +176,31 @@ fn change<T: BorshDeserialize>(entry: &Entry, expected: Vec<u8>) -> io::Result<(
 // Both native collectors write these four rows immediately before their
 // offence. Only this local cut fixes how much the other reservations held.
 fn charge(item: Collection, kind: Kind, rows: &[Entry]) -> io::Result<()> {
+    check_journal_debit((item.funding, item.lot, item.sequence), item.owner, item.debit, rows, |lot| {
+        Ok(match (kind, lot.purpose) {
+            (Kind::ExecutorRefuted, Purpose::Mining) | (Kind::PanelFalseValidV2, Purpose::Panel) => qf1::balance_key(item.funding),
+            (Kind::PanelFalseValidV2, Purpose::GateC) if lot.held && lot.remaining == item.cap => {
+                bmr1::panel_v2::balance_key(item.funding)
+            }
+            _ => return Err(invalid()),
+        })
+    })
+}
+
+// Both Court contracts write the same native collateral, source, lot and
+// counter. The caller supplies its own role and original-contract checks.
+pub(in crate::palw_state_v2) fn check_journal_debit(
+    (funding, index, sequence): (crate::palw_state_v2::PalwBondKeyV2, u64, u64),
+    owner: Hash64,
+    debit: u64,
+    rows: &[Entry],
+    counter: impl FnOnce(Lot) -> io::Result<Vec<u8>>,
+) -> io::Result<()> {
     let [Entry::Bond { key, old: Some(old), new: Some(new) }, source, lot, balance] = rows else { return Err(invalid()) };
-    if *key != item.funding
-        || old.operator_id != item.owner
-        || old.collateral.checked_sub(item.debit) != Some(new.collateral)
-        || old.slashed.checked_add(item.debit) != Some(new.slashed)
+    if *key != funding
+        || old.operator_id != owner
+        || old.collateral.checked_sub(debit) != Some(new.collateral)
+        || old.slashed.checked_add(debit) != Some(new.slashed)
         || old.operator_id != new.operator_id
         || old.pubkey != new.pubkey
         || old.status != new.status
@@ -191,29 +211,25 @@ fn charge(item: Collection, kind: Kind, rows: &[Entry]) -> io::Result<()> {
         return Err(invalid());
     }
     let (source, after) = change::<Source>(source, bmr1::source_key(*key))?;
-    let (lot, spent) = change::<Lot>(lot, bmr1::lot_key(*key, item.lot))?;
+    let (lot, spent) = change::<Lot>(lot, bmr1::lot_key(*key, index))?;
     if source.funding != *key
-        || source.owner != item.owner
-        || lot.index != item.lot
-        || lot.sequence != item.sequence
-        || source.collectible(lot, old.collateral).map_err(|_| invalid())? < item.debit
-        || after != Some(Source { reserved: source.reserved.checked_sub(item.debit).ok_or_else(invalid)?, ..source })
+        || source.owner != owner
+        || lot.index != index
+        || lot.sequence != sequence
+        || source.collectible(lot, old.collateral).map_err(|_| invalid())? < debit
+        || after != Some(Source { reserved: source.reserved.checked_sub(debit).ok_or_else(invalid)?, ..source })
         || spent
             != Some(Lot {
-                remaining: lot.remaining.checked_sub(item.debit).ok_or_else(invalid)?,
+                remaining: lot.remaining.checked_sub(debit).ok_or_else(invalid)?,
                 sequence: lot.sequence.checked_add(1).ok_or_else(invalid)?,
                 ..lot
             })
     {
         return Err(invalid());
     }
-    let counter = match (kind, lot.purpose) {
-        (Kind::ExecutorRefuted, Purpose::Mining) | (Kind::PanelFalseValidV2, Purpose::Panel) => qf1::balance_key(*key),
-        (Kind::PanelFalseValidV2, Purpose::GateC) if lot.held && lot.remaining == item.cap => bmr1::panel_v2::balance_key(*key),
-        _ => return Err(invalid()),
-    };
+    let counter = counter(lot)?;
     let (held, remaining) = change::<u64>(balance, counter)?;
-    let expected = held.checked_sub(item.debit).ok_or_else(invalid)?;
+    let expected = held.checked_sub(debit).ok_or_else(invalid)?;
     if remaining != (expected != 0).then_some(expected) {
         return Err(invalid());
     }

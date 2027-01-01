@@ -47,7 +47,7 @@ pub(in crate::palw_state_v2) use work_filing::bind_work_filing;
 mod producer_award;
 pub(in crate::palw_state_v2) use producer_award::open_producer;
 mod accounting;
-pub(in crate::palw_state_v2) use accounting::{bind_service, service_split, validate_recoveries};
+pub(in crate::palw_state_v2) use accounting::{bind_service, check_recovery_entries, service_split, validate_recoveries};
 pub(super) use accounting::bind_producer;
 use crate::palw_bmr1::{CourtSplit, Finder40Fence};
 use crate::palw_gc2::{public_activation as p2, public_court_activation_v1 as court_stage};
@@ -286,7 +286,7 @@ pub(super) fn predecessor_contract_row_v1(k:&[u8],raw:&[u8])->std::io::Result<Op
 }
 
 
-#[derive(Clone, Copy, BorshSerialize, BorshDeserialize, serde::Serialize)]
+#[derive(Clone, Copy, PartialEq, Eq, BorshSerialize, BorshDeserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecoveryReceipt {
     pub claim: Hash64, pub decision: Hash64, pub case: Hash64, pub evidence_case: Hash64, pub evidence: Hash64,
@@ -1298,7 +1298,7 @@ pub(in crate::palw_state_v2) fn public_court_update(extras: &PalwTransitionExtra
 
 /// Selected-branch counters for accounting consumers. A finder award may still
 /// be in the native payout queue. Count its eventual UTXO once at that queue.
-#[derive(Clone, Copy, Default, Debug, BorshSerialize, BorshDeserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug, BorshSerialize, BorshDeserialize)]
 pub struct SupplyTotals {
     pub recovered: u128,
     pub finder_reserved: u128,

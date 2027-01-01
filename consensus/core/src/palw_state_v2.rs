@@ -17267,6 +17267,7 @@ fn apply_palw_transition_v7_inner(
         .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("FastFinal600 completed lease: {error}")))?;
     let delta = PalwStateDeltaV2 { point: *ctx, entries: builder.entries };
     bmr1::common_tb1::finish_delta(&builder.state, &delta, false)?;
+    bmr1::qf1::check_recovery_entries(&builder.state, delta.point, &delta.entries, builder.params)?;
     fast_jobs::finish_delta(&builder.state,&delta)?;
     minimal_review_fee::check_delta(&delta)?;
     minimal_review_fee::finish_delta(&builder.state,&delta)?;
@@ -24709,6 +24710,7 @@ pub(crate) fn apply_delta_prefix_v2(
     qf1_terminal_court::edge_booking::check_successor(&state, entries)?;
     qf1_terminal_court::edge_booking::finish_delta(&state, entries)?;
     qf1_terminal_court::restore::check_minimal_expiry_prefix(parent, &state, delta.point, entries)?;
+    bmr1::qf1::check_recovery_entries(&state, delta.point, entries, params)?;
     court6h::check_supplier_prefix(parent, &state, delta.point.block, entries)?;
     palw_claim_local_execution_cohort_census_v15::replay_fold_v15(&mut state, delta, false, params)?;
     palw_claim_local_context_gc_v3::settle_state_v3(&mut state).map_err(palw_claim_local_paid_archive_v2::state_error)?;
@@ -24740,6 +24742,7 @@ pub(crate) fn replay_delta_owned_v1(
     revert: bool,
 ) -> Result<PalwChainStateV2, PalwStateV2Error> {
     check_delta_before_replay_v2(&state, delta, revert)?;
+    if revert { bmr1::qf1::check_recovery_entries(&state, delta.point, &delta.entries, params)?; }
     palw_claim_local_execution_cohort_census_v15::prepare_compact_replay_activity_v15(&mut state, params, delta);
     use crate::palw_staged_court_state_v1::{PalwStagedCourtKeyV1 as CourtKey, PalwStagedCourtRowV1 as CourtRow};
     // A verified tokenizer may only enter a trusted journal as an immutable
@@ -24866,6 +24869,7 @@ pub(crate) fn replay_delta_owned_v1(
         }
     }
     if !revert { exec_carrier::tx_budget::check_replayed_issuance(&state, delta)?; }
+    if !revert { bmr1::qf1::check_recovery_entries(&state, delta.point, &delta.entries, params)?; }
     gc2_fault_receipt::after_replay(&state, delta, revert, fault)?;
     gc2_panel_v2::replay_evidence(&state,delta,revert)?;
     // Candidate acquisition/response and roster rows must agree after the

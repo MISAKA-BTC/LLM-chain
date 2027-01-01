@@ -134,6 +134,10 @@ fn restore_preserves_legacy_multi_bond_verdict_and_exact_reveal_deadline() {
     state.reward_pending.get_mut(&offence).unwrap().reveal_until = 10 + params.window_receipt();
     state.last_point.as_mut().unwrap().daa_score = 10;
     state.check_restored_reporter_payments_v1(&params).unwrap();
+    // A historical named Court award has neither a CCU filing nor an
+    // individual BMR1 debit. Do not impose the new journal shape on it.
+    let named = Entry::RewardPending { key: offence, old: None, new: state.reward_pending(&offence).copied() };
+    check_recovery_entries(&state, *state.last_point().unwrap(), &[named], &params).unwrap();
     for adjustment in [-1i64, 1] {
         let mut changed = state.clone();
         changed.reward_pending.get_mut(&offence).unwrap().reveal_until =
@@ -495,6 +499,15 @@ fn migration_keeps_only_the_winner_of_a_real_pending_reward() {
 
 #[test]
 fn individual_court_reserve_forfeits_only_after_reveal_and_counts_only_the_reserve() {
+    individual_court_sweep(None);
+}
+
+#[test]
+fn individual_court_award_reopens_only_the_swept_winner_and_exact_cash() {
+    individual_court_sweep(Some(PalwRewardWinnerV1 { committed_daa: 8, commitment: id(19), reporter: bond(2), payload: id(17) }));
+}
+
+fn individual_court_sweep(best: Option<PalwRewardWinnerV1>) {
     let mut initial = conviction();
     let id = Hash64::from_u64_word;
     let offence = id(8);
@@ -537,7 +550,7 @@ fn individual_court_reserve_forfeits_only_after_reveal_and_counts_only_the_reser
     .unwrap();
     b.write_reward_pending(
         offence,
-        Some(PalwPendingRewardV1 { amount: reserve, reveal_until: end, evidence_id: receipt.evidence, best: None }),
+        Some(PalwPendingRewardV1 { amount: reserve, reveal_until: end, evidence_id: receipt.evidence, best }),
     )
     .unwrap();
     let point = *b.state.last_point().unwrap();
@@ -553,11 +566,57 @@ fn individual_court_reserve_forfeits_only_after_reveal_and_counts_only_the_reser
     b.state.last_point = Some(closed);
     b.state.check_restored_reporter_payments_v1(&params).unwrap();
     disbursements(&b.state).unwrap();
-    assert_eq!(b.state.qf1_bmr1_recovery(offence).unwrap().terminal_burn, reserve);
-    assert_eq!(b.state.bmr1_supply_totals().unwrap().court_burn, 100);
-    assert_eq!(b.state.reporter_counters.forgone_sompi, u128::from(reserve));
+    let journal = &b.entries[at..];
+    let check = |rows: &[Entry]| check_recovery_entries(&b.state, closed, rows, &params);
+    check(journal).unwrap();
+    assert!(check_recovery_entries(&b.state, point, journal, &params).is_err());
+    assert!(check(&journal[1..]).is_err());
+    assert!(check(&journal[..1]).is_err());
+    let mut bad = journal.to_vec();
+    let Entry::RewardPending { old: Some(p), .. } = &mut bad[0] else { panic!() };
+    p.reveal_until -= 1;
+    assert!(check(&bad).is_err());
+    let mut bad = journal.to_vec();
+    let Entry::KernelRouteRow { old: Some(raw), .. } =
+        bad.iter_mut().find(|e| matches!(e, Entry::KernelRouteRow { key, .. } if *key == recovery_key(offence))).unwrap()
+    else {
+        panic!()
+    };
+    *raw = borsh::to_vec(&RecoveryReceipt { lot: 2, ..receipt }).unwrap();
+    assert!(check(&bad).is_err());
+    let mut bad = journal.to_vec();
+    let Entry::KernelRouteRow { new: Some(raw), .. } =
+        bad.iter_mut().find(|e| matches!(e, Entry::KernelRouteRow { key, .. } if *key == row(TOTALS, &[]))).unwrap()
+    else {
+        panic!()
+    };
+    let mut totals: SupplyTotals = borsh::from_slice(raw).unwrap();
+    totals.cancelled_unissued += 1;
+    *raw = borsh::to_vec(&totals).unwrap();
+    assert!(check(&bad).is_err());
     let mut missing = b.state.clone();
-    missing.reporter_counters.forgone_sompi -= 1;
+    if let Some(winner) = best {
+        let mut bad = journal.to_vec();
+        let Entry::ReporterReward { new: Some(cash), .. } =
+            bad.iter_mut().find(|e| matches!(e, Entry::ReporterReward { .. })).unwrap()
+        else {
+            panic!()
+        };
+        cash.payload = id(18);
+        assert!(check(&bad).is_err());
+        let mut bad = journal.to_vec();
+        let Entry::RewardPending { old: Some(p), .. } = &mut bad[0] else { panic!() };
+        p.best = Some(PalwRewardWinnerV1 { reporter: bond(3), ..winner });
+        assert!(check(&bad).is_err());
+        assert_eq!(b.state.qf1_bmr1_recovery(offence).unwrap().awarded, reserve);
+        assert_eq!(b.state.bmr1_supply_totals().unwrap().court_burn, u128::from(receipt.initial_burn));
+        missing.reporter_counters.awarded_sompi -= 1;
+    } else {
+        assert_eq!(b.state.qf1_bmr1_recovery(offence).unwrap().terminal_burn, reserve);
+        assert_eq!(b.state.bmr1_supply_totals().unwrap().court_burn, 100);
+        assert_eq!(b.state.reporter_counters.forgone_sompi, u128::from(reserve));
+        missing.reporter_counters.forgone_sompi -= 1;
+    }
     assert!(disbursements(&missing).is_err());
     for entry in b.entries[at..].iter().rev() {
         apply_delta_entry(&mut b.state, entry, true).unwrap();
