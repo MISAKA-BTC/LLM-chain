@@ -35,15 +35,24 @@ fn same_cursor(mut after: Box<AssignmentProverFundingRow>, later: &AssignmentPro
     Ok(())
 }
 
-fn postings(
+pub(super) fn postings(
     view: &PalwStateCarriageVerifiedV1,
     selected: &PalwStateCarriageVerifiedV1,
     group: &[AssignmentSettlementRow],
+    frame: &AssignmentJournalFrameRow,
     paid: bool,
 ) -> io::Result<()> {
     use kaspa_consensus_core::palw_settlement_once_v1::PALW_SETTLEMENT_ONCE_TABLE_V1;
     let rows = PositiveRowsV2::new(&view.state);
     let aux = &view.state.kernel_route_state_v1().ok_or_else(missing)?.aux;
+    // The selected frame must first appear at this debit, even if a
+    // different account has already advanced the journal at the tip.
+    let key = NativeRowKey::AssignmentJournalFrame { assignment: frame.header.assignment, ordinal: frame.header.ordinal };
+    match rows.read(key).map_err(|_| missing())?.map(|r| r.body) {
+        Some(NativeRowBody::AssignmentJournalFrame(found)) if paid && &found == frame => (),
+        None if !paid => (),
+        _ => return Err(missing()),
+    }
     tail::retained(view, selected, group, paid)?;
     for line in group {
         let key = NativeRowKey::AssignmentSettlement {
@@ -170,10 +179,10 @@ impl Trace {
         open: Option<open::Original>,
         cursor: Cursor,
         next: Cursor,
-        event: AcceptedMaterial,
+        frame: AssignmentJournalFrameRow,
         group: &[AssignmentSettlementRow],
     ) -> io::Result<()> {
-        postings(&before, view, group, false)?;
+        postings(&before, view, group, &frame, false)?;
         let poster = continuity::read(&before, latest.assignment)?;
         let mut old = prefix(&before, latest, cursor)?;
         let end = open.map(|o| o.relay.refund_before_daa());
@@ -192,7 +201,7 @@ impl Trace {
         let paid = cursor.amount.checked_sub(next.amount).ok_or_else(missing)?;
         (old.fee, old.earned_service_due) = service_debit(old.fee, old.earned_service_due, paid, next.debit.index)?;
         old.current_outpoint = Some(next.debit);
-        old.last_settlement = Some(event);
+        old.last_settlement = Some(frame.payload);
         let accepting = Hash64::from_bytes(next.at.accepting_block.0);
         let post;
         let after = if view.parent == accepting {
@@ -217,7 +226,7 @@ impl Trace {
         sponsor::installed(&mut pending, &bound.1)?;
         // The following debit (or finish) verifies the signatures and
         // actual registered carrier once, against this exact bound pair.
-        postings(after, view, group, true)?;
+        postings(after, view, group, &frame, true)?;
         self.installed = Some((bound, old, poster));
         self.spent.push(previous);
         Ok(())
@@ -233,7 +242,7 @@ impl Trace {
         a: &PositiveAssignmentRowsV2,
         f: &AssignmentProverFundingRow,
         open: Option<open::Original>,
-        lines: Vec<AssignmentSettlementRow>,
+        Charges { personal: lines, poster: posted }: Charges,
     ) -> io::Result<Checked> {
         let current = if let Some((installed, prior, poster)) = self.installed {
             continuity::retained(&poster, prior.last_settlement.ok_or_else(missing)?.origin, &a.funding)?;
@@ -248,7 +257,7 @@ impl Trace {
         } else {
             None
         };
-        Ok(Checked { lines, current, spent: self.spent })
+        Ok(Checked { lines, poster: posted, current, spent: self.spent })
     }
 }
 

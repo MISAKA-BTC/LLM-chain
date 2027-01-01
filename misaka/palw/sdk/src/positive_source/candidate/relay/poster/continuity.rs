@@ -66,6 +66,34 @@ pub(in crate::positive_source::candidate::relay) fn retained(
     Ok(())
 }
 
+// A single selected service op12 can reduce only the fee balance and
+// the amount earned but still unpaid. Later service, the worker decision
+// and the dedicated closing slot are distinct journal intervals.
+pub(super) fn service(
+    old: &AssignmentFundingRow,
+    posted: &AssignmentFundingRow,
+    event: misaka_palw_positive_contract::rows::AcceptedMaterial,
+    next: NativeOutpoint,
+    paid: u64,
+) -> io::Result<()> {
+    use kaspa_consensus_core::palw_positive_assignment_funds_v2::{AssignmentLegDebitV2, debit_assignment_leg_v2};
+    if paid == 0
+        || next.transaction != event.origin.carrier_transaction
+        || !matches!(next.index, 1 | 2)
+        || (next.index == 2 && old.fee.paid != 0)
+        || posted.last_settlement != Some(event)
+        || !Projection::retained_poster_history_v2(old, posted)
+    {
+        return Err(unavailable());
+    }
+    let mut expected = Projection::from(old);
+    expected.earned_service_due = old.earned_service_due.checked_sub(paid).ok_or_else(unavailable)?;
+    expected.fee = debit_assignment_leg_v2(old.fee, AssignmentLegDebitV2 { paid, ..Default::default() }, expected.earned_service_due)
+        .map_err(|_| unavailable())?;
+    expected.current_outpoint = Some(next);
+    (Projection::from(posted) == expected).then_some(()).ok_or_else(unavailable)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -126,6 +154,61 @@ mod tests {
             liability: mark(1),
             last_settlement: Some(at),
         }
+    }
+
+    #[test]
+    fn poster_service_reopens_the_exact_fee_and_worker_reserves_before_and_after_a_join() {
+        let mut old = refund();
+        old.worker.paid = old.worker.initial;
+        old.worker.refunded = 0;
+        old.earned_service_due = old.fee.remaining;
+        let pay = |prior: &AssignmentFundingRow, event: AcceptedMaterial, amount: u64, index: u32| {
+            let mut posted = prior.clone();
+            let next = NativeOutpoint { transaction: event.origin.carrier_transaction, index };
+            posted.fee.paid += amount;
+            posted.fee.remaining -= amount;
+            posted.earned_service_due -= amount;
+            posted.current_outpoint = Some(next);
+            posted.last_settlement = Some(event);
+            service(prior, &posted, event, next, amount).unwrap();
+            posted
+        };
+        let first = pay(&old, mark(3), 3, 1);
+        across_join(&first, &first, mark(4).origin).unwrap();
+        let second = pay(&first, mark(5), 7, 1);
+        let combined = pay(&old, mark(5), 10, 2);
+        assert_eq!(second.fee, combined.fee);
+        let next = second.current_outpoint.unwrap();
+        assert!(service(&first, &second, mark(5), next, 6).is_err());
+        assert!(service(&first, &combined, mark(5), combined.current_outpoint.unwrap(), 7).is_err());
+        let mut wrong = first.clone();
+        wrong.worker.paid -= 1;
+        wrong.worker.refunded += 1;
+        wrong.validate_shape().unwrap();
+        assert!(service(&old, &wrong, mark(3), first.current_outpoint.unwrap(), 3).is_err());
+        let mut released = first.clone();
+        released.liability_floor -= 1;
+        released.validate_shape().unwrap();
+        assert!(service(&old, &released, mark(3), first.current_outpoint.unwrap(), 3).is_err());
+    }
+
+    #[test]
+    fn poster_service_cannot_reinstate_a_paid_unit_inside_the_same_receipt() {
+        let mut old = refund();
+        old.earned_service_due = 4;
+        let event = mark(3);
+        let next = NativeOutpoint { transaction: event.origin.carrier_transaction, index: 1 };
+        let mut posted = old.clone();
+        posted.fee.paid = 4;
+        posted.fee.remaining -= 4;
+        posted.earned_service_due = 0;
+        posted.current_outpoint = Some(next);
+        posted.last_settlement = Some(event);
+        service(&old, &posted, event, next, 4).unwrap();
+        posted.earned_service_due = 1;
+        posted.validate_shape().unwrap();
+        assert!(Projection::retained_poster_history_v2(&old, &posted));
+        assert!(service(&old, &posted, event, next, 4).is_err());
     }
 
     #[test]

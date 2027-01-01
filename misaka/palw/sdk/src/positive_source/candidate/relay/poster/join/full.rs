@@ -190,7 +190,8 @@ pub(super) async fn check(
     let prior = checked.lines;
     // Do not let a prior payment disappear or change in the selected
     // projection after Full. The original carriers were opened above.
-    if partial::lines(latest, a, f, admission)? != prior {
+    let selected = partial::lines(latest, a, f, admission)?;
+    if selected.personal != prior || selected.poster != checked.poster {
         return Err(missing());
     }
     for group in prior.chunk_by(|left, right| left.origin == right.origin) {
@@ -290,7 +291,8 @@ pub(super) async fn check(
         if funding(&after, f)?.as_ref() != f {
             return Err(missing());
         }
-        if partial::lines(&after, &established, f, admission)? != prior {
+        let installed = partial::lines(&after, &established, f, admission)?;
+        if installed.personal != prior || installed.poster != checked.poster {
             return Err(missing());
         }
         for group in prior.chunk_by(|left, right| left.origin == right.origin) {

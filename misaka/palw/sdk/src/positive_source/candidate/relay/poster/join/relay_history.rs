@@ -29,8 +29,15 @@ pub(super) fn check_period(
 }
 
 pub(super) fn pair(view: &PalwStateCarriageVerifiedV1, funding: NativeOutpoint) -> io::Result<Option<Pair>> {
+    pair_for(view, funding, RelayFundingPurposeV2::ProverJoin)
+}
+
+pub(super) fn pair_for(
+    view: &PalwStateCarriageVerifiedV1,
+    funding: NativeOutpoint,
+    purpose: RelayFundingPurposeV2,
+) -> io::Result<Option<Pair>> {
     let rows = PositiveRowsV2::new(&view.state);
-    let purpose = RelayFundingPurposeV2::ProverJoin;
     let read = |key| rows.read(key).map(|r| r.map(|v| v.body)).map_err(|_| missing());
     match (
         read(NativeRowKey::FundingRelayAuthorization { funding, purpose })?,
