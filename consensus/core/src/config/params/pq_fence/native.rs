@@ -33,27 +33,26 @@ impl Params {
     }
 
     pub(crate) fn check_native_pq_v1(&self) -> Result<(), &'static str> {
-        let Some(rules) = self.native_pq_v1 else { return Ok(()) };
+        let Some(rules) = self.native_pq_v1 else {
+            // A combined paid launch can arrive through a direct Config or
+            // a restored profile without traversing the trial JSON loader.
+            #[cfg(feature = "private-integration-config")]
+            if self.is_paid_devnet()
+                && let Some(launch) = self.evm_pq_launch.filter(|p| p.falcon.is_some())
+                && launch.activation_daa < self.paid_pq_first_daa()?
+            {
+                return Err("paid Falcon activation precedes recovery, address occupancy or common protocol");
+            }
+            return Ok(());
+        };
         if self.evm_pq_launch.is_some() || self.t12_pq_rules.is_some() {
             return Err("native PQ v1 cannot install or replace an EVM launch");
         }
         if !self.is_paid_devnet() || self.is_palw_testnet12_genesis() {
             return Err("native PQ v1 requires a fresh isolated paid genesis");
         }
-        if matches!(rules.activation_daa, 0 | u64::MAX) {
-            return Err("native PQ v1 requires a finite activation after genesis");
-        }
         #[cfg(feature = "private-integration-config")]
-        {
-            let manifest = self.paid_devnet_manifest().ok_or("missing paid genesis")?;
-            let first = manifest
-                .recovery_daa()
-                .max(self.evm_activation_daa_score)
-                .max(self.palw_current_protocol_cut().ok_or("missing common protocol")?);
-            if rules.activation_daa < first {
-                return Err("native PQ v1 requires recovery, address occupancy and common protocol");
-            }
-        }
+        self.check_paid_native_daa(rules.activation_daa)?;
         rules.authority().validate_pins()
     }
 }

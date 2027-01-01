@@ -257,14 +257,7 @@ pub(crate) fn available_body(db:&Arc<DB>,state:&PalwChainStateV2,block:Hash64)->
         Ok(value)=>value,Err(kaspa_database::prelude::StoreError::KeyNotFound(_))=>return Ok(None),Err(e)=>return Err(recovery::availability::completed(e))
     };
     let body=Block::from_arcs(header,transactions);
-    if body.is_header_only() || !body.transactions.iter().all(kaspa_consensus_core::tx::Transaction::id_is_current) {
-        return Err(invalid("empty or stale Court transaction body"));
-    }
-    use kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1;
-    kaspa_consensus_core::palw_tb1::verify_accepted_body(&body,block).map_err(|e| match e {
-        NativeDecodeErrorV1::Decode(()) => invalid("Court body commitment mismatch"),
-        NativeDecodeErrorV1::Resource(why) => recovery::availability::native(why),
-    })?;
+    super::qf1_legacy::verify_stored_body(&body, block)?;
     Ok(Some(body))
 }
 pub(crate) fn body(db:&Arc<DB>,state:&PalwChainStateV2,block:Hash64)->io::Result<Block>{
@@ -699,20 +692,65 @@ pub fn audit_four_with_inventory(
 
 pub fn audit_with_adoption(
     legacy:&Params,profile:Gc2Profile,sources:&[Source;4],activate:bool,adoption:Option<&Adoption>,
+    verify_journal:impl FnMut(usize,&Path,Hash64)->io::Result<()>,
+    verify_archive:impl FnMut(usize,&Path,Hash64,Hash64,u64,Hash64,&HistoryWork)->io::Result<Hash64>,
+    capture_reader:&mut impl CaptureReader,
+    emit:impl FnMut(InventoryEvent)->io::Result<()>,
+)->io::Result<Vec<AuditReport>> {
+    audit_with_installed_profile(legacy,None,profile,sources,activate,adoption,verify_journal,verify_archive,capture_reader,emit)
+}
+
+/// The isolated launcher retains its exact predecessor and installs the
+/// prospective configuration from the same pinned manifest before audit.
+pub fn audit_with_installed_profile(
+    legacy:&Params,installed_params:Option<&Params>,profile:Gc2Profile,sources:&[Source;4],activate:bool,adoption:Option<&Adoption>,
+    verify_journal:impl FnMut(usize,&Path,Hash64)->io::Result<()>,
+    verify_archive:impl FnMut(usize,&Path,Hash64,Hash64,u64,Hash64,&HistoryWork)->io::Result<Hash64>,
+    capture_reader:&mut impl CaptureReader,
+    emit:impl FnMut(InventoryEvent)->io::Result<()>,
+)->io::Result<Vec<AuditReport>> {
+    audit_with_pinned_export(legacy, installed_params, profile, sources, activate, adoption, None,
+        verify_journal, verify_archive, capture_reader, emit)
+}
+
+// An armed network may inspect a separately pinned export without installing
+// VERIFIED. The ordinary import and activation paths always use check_input.
+pub fn audit_with_pinned_export(
+    legacy:&Params,installed_params:Option<&Params>,profile:Gc2Profile,sources:&[Source;4],activate:bool,adoption:Option<&Adoption>,
+    export: Option<&recovery::Export>,
     mut verify_journal:impl FnMut(usize,&Path,Hash64)->io::Result<()>,
     mut verify_archive:impl FnMut(usize,&Path,Hash64,Hash64,u64,Hash64,&HistoryWork)->io::Result<Hash64>,
     capture_reader:&mut impl CaptureReader,
     mut emit:impl FnMut(InventoryEvent)->io::Result<()>,
 )->io::Result<Vec<AuditReport>> {
+    if export.is_some() && (activate || adoption.is_some() || installed_params.is_none()) {
+        return Err(invalid("pinned export requires an isolated read-only v1 audit with installed settings"));
+    }
     let recovery = adoption.map(|policy|policy.generation(legacy, profile,sources)).transpose()?.flatten();
-    let anchor = trust::check_input(legacy, adoption.and_then(|a|a.trust.as_ref()), profile, recovery.is_some())?;
+    let (current, installed_profile) = if let Some(params) = installed_params {
+        let installed = params.isolated_gc2_profile().ok_or_else(|| invalid("missing installed isolated profile"))?;
+        if !params.is_paid_devnet() || params.net != legacy.net || params.genesis.hash != legacy.genesis.hash
+            || legacy.isolated_gc2_profile().is_some() || installed.public_activation_id().is_some()
+            || installed.id() != profile.id()
+            || Gc2Profile::adopt(legacy, *installed.manifest()).ok() != Some(profile)
+        {
+            return Err(invalid("GC2 installed configuration does not descend from the audited predecessor"));
+        }
+        (params, installed)
+    } else { (legacy, profile) };
+    if let Some(generation) = recovery.as_ref()
+        && (installed_params.is_some() || profile.public_activation_id().is_some())
+    {
+        generation.check_config(current, installed_profile)?;
+    }
+    let pending = export.map(|e| e.original(current, installed_profile, sources).map(|origin| (e, origin))).transpose()?;
+    let anchor = if pending.is_some() {
+        None
+    } else {
+        trust::check_input(current, adoption.and_then(|a|a.trust.as_ref()), installed_profile, recovery.is_some())?
+    };
     let clock = adoption.map(|policy| policy.validate(legacy, profile)).transpose()?;
     if let Some(generation) = recovery.as_ref() {
-        // A public launcher supplies the final profile already. An isolated
-        // launcher installs its independently checked schedule only later.
-        if profile.public_activation_id().is_some() {
-            generation.check_config(legacy,profile)?;
-        }
         emit(InventoryEvent{version:1,database:0,class:"recoveryInventory",subject:Some(generation.block()),
             status:"pendingNativeRestore",source:serde_json::json!({"manifestSha256":generation.pin}),
             observed:serde_json::json!({"logicalBytes":generation.bytes,"pagesVerified":false,"active":false})})?;
@@ -784,7 +822,7 @@ pub fn audit_with_adoption(
     // A public descriptor already commits exact roots. Even its audit-only
     // command must fail on a different checkpoint; isolated inventory discovery
     // keeps its existing read-only, unpinned report behavior.
-    let require_pinned=activate || profile.public_activation_id().is_some();
+    let require_pinned=activate || pending.is_some() || profile.public_activation_id().is_some();
     let complete=complete_inventory(failures,reports.len(),require_pinned,pinned);
     let window = if let (Some(policy), Some(start)) = (adoption, clock) {
         if !complete || !pinned { return Err(unavailable("GC2 adopted checkpoint lacks a complete matching inventory")); }
@@ -804,6 +842,14 @@ pub fn audit_with_adoption(
             "scope":"predecessor","requiresSeparateNativeRecovery":recovery.is_some()})})?;
     if !complete_inventory(failures,reports.len(),false,pinned){return Err(unavailable(format!("four-database inventory incomplete: {failures} failed checks; {} complete matching databases",reports.len())));}
     if require_pinned && !pinned{return Err(invalid("four complete audits disagree with the operator-pinned bootstrap"));}
+    if let Some((export, original)) = pending {
+        let block = original.anchor.block;
+        let digest = export.write_candidate(current, installed_profile, Some(original))?;
+        emit(InventoryEvent { version: 1, database: 0, class: "recoveryExport", subject: Some(block),
+            status: "candidateOnly", source: serde_json::json!({"profile": installed_profile.id()}),
+            observed: serde_json::json!({"manifestSha256": digest, "active": false}) })?;
+        return Ok(reports);
+    }
     if activate{
         if !complete{return Err(invalid("four complete audits disagree with the operator-pinned bootstrap"));}
         let report=reports.first().ok_or_else(||unavailable("audited bootstrap summary unavailable"))?;

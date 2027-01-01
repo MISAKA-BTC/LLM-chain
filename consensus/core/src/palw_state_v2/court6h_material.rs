@@ -3,6 +3,10 @@
 //! own the new clock; they never encode milliseconds in a historical DAA field.
 use super::*;
 use crate::palw_tb1::panel_material::{MaterialCaseAnswered, MaterialCaseOpened, PanelMaterialCase};
+#[path = "court6h_material_payments.rs"]
+mod payments;
+#[path = "court6h_supplier_history.rs"]
+pub(super) mod history;
 #[path = "court6h_material_reservation.rs"]
 mod reservation;
 
@@ -57,6 +61,9 @@ pub(in crate::palw_state_v2) fn reserve_material_batch(
     let Some(c) = checked_contract(route, open.original).map_err(bad)? else { return Ok(false) };
     let now = accepting_clock(b, p, &c)?;
     let startup=b.state.minimal_supply_accepts_open(open).map_err(bad)?;
+    if !startup {
+        payments::Postage::new(open.payment, open.reference_payment).and_then(|fees| fees.check_live(&b.state, None)).map_err(bad)?;
+    }
     let end = if startup { now } else { response_end(&b.state, &c, now, open.unanswered_coordinates())
         .map_err(bad)?
         .ok_or_else(|| bad("ms material batch consumes the reserved data/replay/filing tail"))? };
@@ -94,6 +101,9 @@ pub(in crate::palw_state_v2) fn accept_material_reply(
     if clock.request != answer.request || clock.reply.is_some() || now < clock.accepted_ms {
         return Err(bad("ms material reply outside its accepted service window"));
     }
+    let fees = payments::Postage::new(answer.payment, answer.reference_payment).map_err(bad)?;
+    fees.check_live(&b.state, Some((answer.original, answer.actor))).map_err(bad)?;
+    fees.independent_of(payments::Postage::read_at(route, clock.request).map_err(bad)?).map_err(bad)?;
     clock.reply = Some((p.block, now));
     b.write_kernel_row_encoded_v1(TABLE, &case_key(answer.original, answer.actor), Some(&clock))?;
     Ok(true)

@@ -32,7 +32,7 @@ pub(crate) const DEFAULT_MINIMUM_RELAY_TRANSACTION_FEE: u64 = 1000;
 /// reaches 0 (the §F fee split keeps routing fees worker 90% / validator 10%). Relay/mempool policy
 /// only — NOT consensus, so no genesis change. The production node applies it; the test path keeps
 /// the upstream base so the mempool unit fixtures stay calibrated. Calibratable.
-pub const PQ_PRODUCTION_MINIMUM_RELAY_TRANSACTION_FEE: u64 = 10_000;
+pub use kaspa_consensus_core::mass::PQ_PRODUCTION_MINIMUM_RELAY_TRANSACTION_FEE;
 
 /// Standard transaction version range might be different from what consensus accepts, therefore
 /// we define separate values in mempool.

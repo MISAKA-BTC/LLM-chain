@@ -181,6 +181,23 @@ impl PalwChainStateV2 {
 }
 
 impl crate::pq_accounts::auth_limits::Block {
+    /// Disposable pre-signing quote. Shape and the selected qualification
+    /// must pass before a single fee input or either release can be charged.
+    /// The caller still checks both signatures, duty and evidence clocks.
+    pub fn preview_conflict_fee_v1(&mut self, state: &PalwChainStateV2, payload: &[u8]) -> io::Result<bool> {
+        use crate::pq_accounts::auth_limits::{Declaration, Scheme};
+        if !payload.starts_with(common_conflict::TAG) {
+            return Ok(false);
+        }
+        let Ok(Some(releases)) = price(payload) else { return Ok(false) };
+        if !state.schedule_conflict_has_auth_cut_v1(payload)? {
+            return Ok(false);
+        }
+        let paid = releases.add_checked(Scheme::MlDsa87.cost())?;
+        self.reserve(paid, Declaration::default())?.finish()?;
+        Ok(true)
+    }
+
     /// For an authenticated selected release block. The certificate reopens
     /// every row in this batch, including retransmissions, but neither the
     /// publishing transaction's fee inputs nor the original holder consents.

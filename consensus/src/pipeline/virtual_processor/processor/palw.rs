@@ -15,6 +15,37 @@ mod row_stream_v1;
 #[path = "source_bootstrap_v1.rs"]
 mod source_bootstrap_v1;
 
+// Match check_admission_v1 at the prospective point. The role list
+// alone cannot tell us whether this job requires a signed PrefixUse.
+fn family_use_required(
+    params: &kaspa_consensus_core::palw_state_v2::PalwStateParamsV2,
+    daa: u64,
+    object: &kaspa_consensus_core::palw_state_v2::PalwConsensusObjectV2,
+) -> bool {
+    use kaspa_consensus_core::palw_state_v2::PalwConsensusObjectV2::FreePromptCommitted;
+    params.claim_local_settlement_active_at(daa)
+        && matches!(object, FreePromptCommitted { consumed_prefix_state, .. } if !consumed_prefix_state.is_genesis())
+}
+
+fn effective_round_blocks(
+    parent: BlockHash, ordered: &[BlockHash], mut is_round: impl FnMut(BlockHash) -> Option<bool>,
+) -> Option<BlockHashSet> {
+    let (first, members) = ordered.split_first()?;
+    if *first != parent {
+        return None;
+    }
+    let mut rounds = BlockHashSet::default();
+    for &block in members {
+        if block == parent {
+            return None;
+        }
+        if is_round(block)? {
+            rounds.insert(block);
+        }
+    }
+    Some(rounds)
+}
+
 /// Exit decisions read this node's authenticated parent state. A failed local
 /// collateral read is never evidence that a spend or its peer is invalid.
 fn bond_exit_state_error_v1(error: kaspa_consensus_core::palw_state_v2::PalwStateV2Error) -> PalwLocalTransitionFaultV1 {
@@ -593,17 +624,14 @@ impl VirtualStateProcessor {
             case_source_parent: (self.native_redemption_params_v33.isolated_gc2_profile_at(now_daa).is_some_and(|p|p.manifest().version==2)
                 || kaspa_consensus_core::palw_tb1::common_role::funded::active(&self.native_redemption_params_v33, now_daa)
                 || self.native_redemption_params_v33.native_pq_launch().is_some_and(|p| now_daa >= p.activation_daa)
-                || assignment_invalid || !funding.positive_case.is_empty()
-                || !funding.assignment.is_empty() || !funding.assignment_prover.is_empty())
+                || assignment_invalid || !funding.is_empty())
             .then(|| (tip, Arc::clone(&state))),
             escrow: super::super::utxo_validation::PalwEscrowSpendLocksV1 {
                 rows: self.palw_escrow_locked_rows_v1(&state, now_daa),
                 provisional: Default::default(),
                 protected_outpoints: self.palw_protected_escrow_outpoints_v1(&state),
-                assignment: funding.assignment,
+                funding,
                 assignment_invalid,
-                positive_case: funding.positive_case,
-                assignment_prover: funding.assignment_prover,
             },
         });
         *cache = Some((tip, now_daa, gate.clone()));
@@ -2060,6 +2088,15 @@ impl VirtualStateProcessor {
         if state.last_point().is_some_and(|last| point.daa_score < last.daa_score || point.blue_score <= last.blue_score) {
             return Err("family quote prospective point must follow the accepted snapshot clock".into());
         }
+        let history_required = envelope.history_pledge.is_some();
+        if let Some(mut meter) = self.transaction_validator.source_auth_meter(point.daa_score) {
+            if family_use_required(params, point.daa_score, &object) {
+                return Err("TFO2 consumer quote requires signed PrefixUse and the V3 carrier inputs".into());
+            }
+            meter
+                .reserve_family_candidate(&state, &object, history_required, None, None)
+                .map_err(|_| "invalid or over-budget TFO2 carrier plan".to_owned())?;
+        }
         envelope.matches_object_v1(&object)?;
         let claim = envelope.original_fp_v1()?.claim_id();
         let mut extras = self.palw_transition_extras_for_objects(&state, &point, std::slice::from_ref(&object)).into_legacy_extras();
@@ -2067,7 +2104,7 @@ impl VirtualStateProcessor {
             extras.history_custody_pledges.insert(history.claim, history.clone());
         }
         extras.tir_public_originals.insert(claim, envelope);
-        kaspa_consensus_core::palw_state_v2::palw_family_original_native_quote_v2(
+        let quote = kaspa_consensus_core::palw_state_v2::palw_family_original_native_quote_v2(
             &state,
             params,
             &point,
@@ -2075,7 +2112,13 @@ impl VirtualStateProcessor {
             &object,
             semantic_table,
         )
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+        if let Some(mut meter) = self.transaction_validator.source_auth_meter(point.daa_score) {
+            meter
+                .reserve_family_plan(history_required, quote.inventories_v2().len(), None, None)
+                .map_err(|_| "invalid or over-budget TFO2 supplier plan".to_owned())?;
+        }
+        Ok(quote)
     }
 
     pub fn palw_family_original_native_quote_v3_impl(
@@ -2093,6 +2136,18 @@ impl VirtualStateProcessor {
         if state.last_point().is_some_and(|last| point.daa_score < last.daa_score || point.blue_score <= last.blue_score) {
             return Err("family quote prospective point must follow the accepted snapshot clock".into());
         }
+        let history_required = envelope.history_pledge.is_some();
+        // Check all selected roles before copying the signed Prefix.
+        if let Some(mut meter) = self.transaction_validator.source_auth_meter(point.daa_score) {
+            if family_use_required(params, point.daa_score, &object)
+                && provenance.is_none_or(|prefix| prefix.consumed.is_none())
+            {
+                return Err("TFO2 consumer quote requires signed PrefixUse and the V3 carrier inputs".into());
+            }
+            meter
+                .reserve_family_candidate(&state, &object, history_required, provenance, Some(carrier_inputs))
+                .map_err(|_| "invalid or over-budget TFO2 carrier plan".to_owned())?;
+        }
         envelope.matches_object_v1(&object)?;
         let claim = envelope.original_fp_v1()?.claim_id();
         let mut extras = self.palw_transition_extras_for_objects(&state, &point, std::slice::from_ref(&object)).into_legacy_extras();
@@ -2103,7 +2158,7 @@ impl VirtualStateProcessor {
         if let Some(provenance) = provenance {
             extras.prefix_dependencies_v1.insert(claim, provenance.clone());
         }
-        kaspa_consensus_core::palw_state_v2::palw_family_original_native_quote_v3(
+        let quote = kaspa_consensus_core::palw_state_v2::palw_family_original_native_quote_v3(
             &state,
             params,
             &point,
@@ -2112,7 +2167,13 @@ impl VirtualStateProcessor {
             semantic_table,
             carrier_inputs,
         )
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+        if let Some(mut meter) = self.transaction_validator.source_auth_meter(point.daa_score) {
+            meter
+                .reserve_family_plan(history_required, quote.inventories_v2().len(), provenance, Some(carrier_inputs))
+                .map_err(|_| "invalid or over-budget TFO2 supplier plan".to_owned())?;
+        }
+        Ok(quote)
     }
 
     /// Normal read-only construction on this node's authenticated accepted state.
@@ -2132,6 +2193,11 @@ impl VirtualStateProcessor {
             self.palw_v2_reader_state(params).map_err(|e| e.to_string())?.ok_or("PALW V2 accepted snapshot unavailable")?;
         if state.last_point().is_some_and(|last| point.daa_score < last.daa_score || point.blue_score <= last.blue_score) {
             return Err("archive quote must follow the accepted snapshot clock".into());
+        }
+        if let Some(mut meter) = self.transaction_validator.source_auth_meter(point.daa_score) {
+            meter
+                .reserve_archive_draft_for_family(draft, provenance, family_use_required(params, point.daa_score, object))
+                .map_err(|_| "invalid or over-budget archive draft".to_owned())?;
         }
         let pairing =
             kaspa_consensus_core::palw_funded_original_coordinator_v1::palw_funded_original_pairing_payload_v1(draft, funded_payload)?;
@@ -2168,6 +2234,11 @@ impl VirtualStateProcessor {
             self.palw_v2_reader_state(params).map_err(|e| e.to_string())?.ok_or("PALW V2 accepted snapshot unavailable")?;
         if state.last_point().is_some_and(|last| point.daa_score < last.daa_score || point.blue_score <= last.blue_score) {
             return Err("archive quote must follow the accepted snapshot clock".into());
+        }
+        if let Some(mut meter) = self.transaction_validator.source_auth_meter(point.daa_score) {
+            meter
+                .reserve_archive_draft_for_family(draft, provenance, family_use_required(params, point.daa_score, object))
+                .map_err(|_| "invalid or over-budget archive draft".to_owned())?;
         }
         let pairing =
             kaspa_consensus_core::palw_funded_original_coordinator_v1::palw_funded_original_pairing_payload_v1(draft, funded_payload)?;
@@ -5109,11 +5180,10 @@ impl VirtualStateProcessor {
         Ok((declared, grants))
     }
 
-    /// The locked-collateral set at the node's own virtual DAA, for the wallet's input selector
-    /// (audit3 H3). Reads the materialized tip, so it answers the same question
-    /// `palw_v2_locked_bond_outpoints` answers on the block path — one predicate, two callers.
-    /// Authoritative wallet/funding answer. Active registry state that could
-    /// not be read is unavailable, never an empty must-not-spend set.
+    /// Authoritative wallet and ordinary funding exclusions. Include the
+    /// selected supplier's reserved coins even when its fee quote is empty.
+    /// This projection does not authorize (or validate) a Court reply.
+    /// A failed active registry read must never yield an empty lock set.
     pub fn palw_locked_bond_outpoints_checked_v3_impl(
         &self,
     ) -> Result<Vec<TransactionOutpoint>, kaspa_consensus_core::palw_state_v2::PalwStateV2Error> {
@@ -5136,11 +5206,23 @@ impl VirtualStateProcessor {
                 kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable,
             ));
         };
-        let mut out: Vec<_> = self
+        let mut locked = self
             .palw_v2_locked_bond_outpoints(&state, now_daa)
-            .map_err(PalwLocalTransitionFaultV1::into_state_error_v1)?
-            .into_iter()
-            .collect();
+            .map_err(PalwLocalTransitionFaultV1::into_state_error_v1)?;
+        let unavailable = |error| kaspa_consensus_core::palw_state_v2::PalwStateV2Error::CarriageInconsistent(
+            format!("selected Minimal GC2 supplier funding: {error}"),
+        );
+        state.visit_minimal_supplier_locks(|held| { locked.insert(held); }).map_err(unavailable)?;
+        let network = &self.native_redemption_params_v33;
+        if network.enforces_minimal_supplier_custody()
+            && point != network.genesis.hash
+            && state.minimal_supplier_custody_active(network, point).map_err(unavailable)?
+            && let Some(paid) = state.minimal_supplier_reply_at_tip(point).map_err(unavailable)?
+            && let Some(old) = super::selected_funding::pending_wallet_inputs(&captured.accepted_tx_ids, paid).map_err(unavailable)?
+        {
+            locked.extend(old);
+        }
+        let mut out: Vec<_> = locked.into_iter().collect();
         out.sort_by(|a, b| (a.transaction_id, a.index).cmp(&(b.transaction_id, b.index)));
         Ok((point, now_daa, out))
     }
@@ -9489,6 +9571,25 @@ impl VirtualStateProcessor {
             .collect()
     }
 
+    /// GC2 uses the executed groups, not the physical DAG's color sets.
+    /// The parent already executes as a parent. Every other source,
+    /// including an EXEC annex, is judged by its own lane activation.
+    fn gc2_round_blocks(
+        &self, order: &kaspa_consensus_core::palw_gc2::order::EffectiveAcceptanceOrder,
+        lane: kaspa_consensus_core::config::params::PalwExecutionLaneV1,
+    ) -> Result<BlockHashSet, PalwLocalTransitionFaultV1> {
+        let missing = || PalwLocalTransitionFaultV1::Context(
+            kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable,
+        );
+        effective_round_blocks(order.security_parent(), order.blocks(), |block| {
+            let header = self.headers_store.get_header(block).ok()?;
+            (header.hash == block).then_some(
+                header.pow_algo_id == kaspa_consensus_core::pow_layer0::POW_ALGO_ID_PALW_ROUND_V1
+                    && lane.activation.is_active(header.daa_score),
+            )
+        }).ok_or_else(missing)
+    }
+
     /// **ADR-0125: which round blocks of a merging block's mergeset hold their permit** — decided
     /// against the merging block's PARENT state, so the template (building on the tip) and every
     /// validating node (judging the block that template becomes) read one state and give one answer.
@@ -9507,13 +9608,14 @@ impl VirtualStateProcessor {
     /// * the permit has not been accepted on this chain before.
     ///
     /// `None` where the lane is not open at `daa_score`.
+    #[cfg(test)]
     pub(in crate::pipeline::virtual_processor) fn palw_round_verdicts_v1(
         &self,
         state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
         ghostdag_data: &GhostdagData,
         daa_score: u64,
     ) -> Result<Option<super::super::utxo_validation::PalwRoundVerdictsV1>, PalwLocalTransitionFaultV1> {
-        self.palw_round_verdicts_at_v1(state, ghostdag_data, daa_score, None)
+        self.palw_round_verdicts_at_v1(state, ghostdag_data, daa_score, None, None)
     }
 
     pub(super) fn palw_round_fee_admission_at_v1(
@@ -9560,6 +9662,7 @@ impl VirtualStateProcessor {
         ghostdag_data: &GhostdagData,
         daa_score: u64,
         accepting_block: Option<BlockHash>,
+        gc2: Option<&kaspa_consensus_core::palw_gc2::order::EffectiveAcceptanceOrder>,
     ) -> Result<Option<super::super::utxo_validation::PalwRoundVerdictsV1>, PalwLocalTransitionFaultV1> {
         use kaspa_consensus_core::palw_exec_v2::PalwExecV2Envelope;
         use kaspa_consensus_core::palw_execution_lane_v1::{
@@ -9572,9 +9675,22 @@ impl VirtualStateProcessor {
         let tickets_only = self.palw_round_permits_are_tickets_at(daa_score);
         let span_daa = lane.schedule_span_daa_at(daa_score);
         let span_now = palw_execution_span_v1(daa_score, span_daa);
+        // Keep raw blue score and fee policy. Only the included sources
+        // and the state against which they compete follow SecurityParent.
+        if gc2.map(|order| order.profile()) != self.native_redemption_params_v33.isolated_gc2_profile_at(daa_score).map(|p| p.id())
+            || gc2.is_some_and(|order| state.last_point().map_or(self.genesis.hash, |point| point.block) != order.security_parent())
+        {
+            return Err(PalwLocalTransitionFaultV1::Context(
+                kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable,
+            ));
+        }
+        let (execution_parent, round_blocks) = match gc2 {
+            Some(order) => (order.security_parent(), self.gc2_round_blocks(order, lane)?),
+            None => (ghostdag_data.selected_parent, self.palw_round_blocks_of(ghostdag_data)),
+        };
         let mut verdicts = super::super::utxo_validation::PalwRoundVerdictsV1 {
             carrier_auth: self.transaction_validator.source_auth_meter(daa_score).map(Ok),
-            round_blocks: self.palw_round_blocks_of(ghostdag_data),
+            round_blocks,
             fee_budget: self.palw_round_fee_admission_at_v1(state, ghostdag_data, daa_score, accepting_block.unwrap_or_default())?,
             ..Default::default()
         };
@@ -9611,11 +9727,12 @@ impl VirtualStateProcessor {
         if let Some(policy) = schedule_policy.filter(|_| !ordered.is_empty()) {
             let source = self.exec_carrier_source.get().ok_or(PalwLocalTransitionFaultV1::Context(
                 kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable))?;
+            verdicts.projected_window = accepting_block.is_none();
             let Some(window) = verdicts.read_carrier(|| {
-                source.inclusion_window(ghostdag_data.selected_parent, accepting_block, daa_score, &policy)
+                source.inclusion_window(execution_parent, accepting_block, daa_score, &policy)
             }) else { return Ok(Some(verdicts)) };
             let window = match window {
-                Ok(window) => match self.exec_rate_clock_ms(ghostdag_data.selected_parent, &policy) {
+                Ok(window) => match self.exec_rate_clock_ms(execution_parent, &policy) {
                     Ok(ms) if window.rate_clock_ms == ms => window,
                     Ok(_) | Err(LookupError::Invalid(_)) => return Ok(Some(verdicts)),
                     Err(LookupError::Local(fault)) => return Err(PalwLocalTransitionFaultV1::Context(fault)),
@@ -9636,7 +9753,7 @@ impl VirtualStateProcessor {
                     || envelope.network_domain != self.palw_network_domain_v2() {
                     continue;
                 }
-                let Some(result) = verdicts.read_carrier(|| source.merged(ghostdag_data.selected_parent, block, &policy))
+                let Some(result) = verdicts.read_carrier(|| source.merged(execution_parent, block, &policy))
                 else { return Ok(Some(verdicts)) };
                 let receipt = match result {
                     Ok(receipt) => receipt,
@@ -9656,7 +9773,7 @@ impl VirtualStateProcessor {
                         | (kaspa_consensus_core::palw_exec_v2::PalwExecSubtypeV2::Slice, ExecPurpose::Slice)) {
                     continue;
                 }
-                if let Some(lineage) = receipt.merged_lineage(state, ghostdag_data.selected_parent, block, &policy,
+                if let Some(lineage) = receipt.merged_lineage(state, execution_parent, block, &policy,
                     self.palw_network_domain_v2(), daa_score, self.native_redemption_params_v33.palw_current_protocol_cut()) {
                     authenticated.insert(block, (receipt, lineage));
                 }
@@ -13210,7 +13327,12 @@ impl VirtualStateProcessor {
         use kaspa_consensus_core::pq_accounts::auth_limits::with_source_preparation;
         let mut budget = self.transaction_validator.source_auth_meter(body.header.daa_score);
         if let Some(meter) = budget.as_mut() {
-            meter.reserve_header(&body.header)?;
+            for op in &body.evm_payload.system_ops {
+                meter.reserve_system(op)?;
+            }
+            super::auth_limits::reserve_physical_carrier(
+                meter, &body.header, &body.transactions, &body.evm_payload, (self.genesis.hash, body.header.daa_score), false,
+            ).map_err(|why| std::io::Error::new(std::io::ErrorKind::InvalidData, why.to_string()))?;
         }
         let receipt = with_source_preparation(budget.as_mut(), || source.candidate(tip, anchor, body, policy))?.map_err(error)?;
         if let Some(spend) = receipt.spend() {
@@ -13628,6 +13750,43 @@ mod tir_preflight_fault_tests_v2 {
         palw_state_v2::PalwStateV2Error as E,
     };
     #[test]
+    fn family_quote_requires_prefix_use_only_for_a_consumer_at_the_provenance_cut() {
+        use kaspa_consensus_core::{
+            Hash64, palw_freeprompt_v3::PalwFpPrefixStateV1,
+            palw_state_v2::{PalwBondKeyV2, PalwConsensusObjectV2, PalwStateParamsV2},
+            tx::TransactionOutpoint,
+        };
+        let id = Hash64::from_u64_word(1);
+        let params = PalwStateParamsV2::new(1, 1, 1, 1, 1, 1, id, 2, 1000, 1, 1, 1)
+            .unwrap()
+            .with_claim_local_settlement_from_daa(Some(50));
+        let object = |consumed_prefix_state| PalwConsensusObjectV2::FreePromptCommitted {
+            claim: id,
+            class_id: id,
+            bond: PalwBondKeyV2(TransactionOutpoint::new(id, 0)),
+            executor_pubkey: vec![],
+            work_leaves: 1,
+            prompt_token_ids_hash: id,
+            prompt_tokens: 2,
+            prompt_token_ids: vec![],
+            decode_tokens_executed: 1,
+            trace_root: id,
+            output_root: id,
+            execution_root: id,
+            trace_chunk_count: 1,
+            trace_retention_daa: 60,
+            consumed_prefix_state,
+            job_pin: id,
+            public_job: None,
+            eval: None,
+        };
+        let consumer = object(PalwFpPrefixStateV1 { state_root: id, prefix_tokens: 1, class_id: id });
+        assert!(!super::family_use_required(&params, 49, &consumer));
+        assert!(super::family_use_required(&params, 50, &consumer));
+        assert!(!super::family_use_required(&params, 50, &object(PalwFpPrefixStateV1::genesis(id))));
+    }
+
+    #[test]
     fn staged_conviction_preflight_native_faults_retry_semantic_refusal_does_not() {
         assert!(
             tir_conviction_preflight_outcome_v2(Err(E::NativeResource(NativeCoverageV1::overflow::<u8>("test preflight")))).is_err()
@@ -13662,5 +13821,29 @@ mod pruning_snapshot_read_fault_tests_v1 {
             assert!(!classified.to_string().contains("private"));
             assert!(!format!("{classified:?}").contains("private"));
         }
+    }
+}
+
+#[cfg(test)]
+mod effective_round_tests {
+    use super::*;
+
+    #[test]
+    fn security_parent_is_excluded_but_every_effective_round_and_annex_is_checked() {
+        let h = kaspa_consensus_core::Hash64::from_u64_word;
+        let (physical, security, other, annex) = (h(1), h(2), h(3), h(4));
+        let order = [security, physical, other, annex];
+        let mut visited = Vec::new();
+        let rounds = effective_round_blocks(security, &order, |block| {
+            visited.push(block);
+            Some(block != other)
+        }).unwrap();
+        assert_eq!(visited.as_slice(), &order[1..]);
+        assert_eq!(rounds.len(), 2);
+        assert!(rounds.contains(&physical) && rounds.contains(&annex));
+        assert!(effective_round_blocks(physical, &order, |_| Some(true)).is_none());
+        assert!(effective_round_blocks(security, &order, |b| (b != other).then_some(true)).is_none());
+        assert!(effective_round_blocks(security, &[security, security], |_| Some(true)).is_none());
+        assert!(effective_round_blocks(security, &[security], |_| unreachable!()).unwrap().is_empty());
     }
 }

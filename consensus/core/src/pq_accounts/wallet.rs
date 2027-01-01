@@ -247,7 +247,7 @@ impl Snapshot {
         expires: u64,
         budget: misaka_pq_auth::evm::metered::Budget,
     ) -> Result<CallQuote, &'static str> {
-        let mut quote = self.check_call(tip, network, ctx, request, expires)?;
+        let mut quote = self.check_call_account(tip, network, ctx, request, expires)?;
         super::auth_limits::check_metered_call(ctx, budget)?;
         quote.resources = CallResources::measure_metered(request, call_limit()).ok_or("metered Falcon CALL too large")?;
         Ok(quote)
@@ -256,6 +256,21 @@ impl Snapshot {
     /// The caller supplies an independently pinned branch, profile and key
     /// binding. RPC data can refuse a call but cannot authorize a different one.
     pub fn check_call(
+        &self,
+        tip: Hash64,
+        network: Hash64,
+        ctx: &SpendContext,
+        request: &EvmRequest<'_>,
+        expires: u64,
+    ) -> Result<CallQuote, &'static str> {
+        let quote = self.check_call_account(tip, network, ctx, request, expires)?;
+        super::auth_limits::check_legacy_falcon_call(ctx.genesis, ctx.daa, request.gas_limit)?;
+        Ok(quote)
+    }
+
+    // Metered requests have their own signed bounds. Apply only the
+    // common account, nonce and balance rules before choosing the format.
+    fn check_call_account(
         &self,
         tip: Hash64,
         network: Hash64,

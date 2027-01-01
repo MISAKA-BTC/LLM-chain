@@ -85,6 +85,44 @@ pub struct CaseJournalLimits {
     pub max_logical_heap_bytes: u64,
 }
 impl CaseJournalLimits {
+    /// Price the exact Borsh lengths before materializing an accepted
+    /// record. This checks capacity only, never the contents or authority.
+    pub fn quote_lengths(
+        &self,
+        payload: usize,
+        mut lengths: impl ExactSizeIterator<Item = usize>,
+    ) -> Result<CaseJournalQuote, ContractError> {
+        self.validate()?;
+        if payload == 0 {
+            return Err(ContractError::NonCanonical);
+        }
+        let payload_len = u32::try_from(payload).map_err(|_| ContractError::Budget)?;
+        let aux_count = u32::try_from(lengths.len()).map_err(|_| ContractError::Budget)?;
+        let mut raw_bytes = (CASE_JOURNAL_MIN_RECORD_BYTES as u64)
+            .checked_add(payload_len as u64)
+            .and_then(|n| n.checked_add((aux_count as u64).checked_mul((CASE_JOURNAL_AUX_MATERIAL_BYTES + 4) as u64)?))
+            .ok_or(ContractError::Budget)?;
+        let mut size = quote(raw_bytes, payload_len as u64, aux_count, 0, *self)?;
+        let mut aux_bytes = 0u64;
+        for _ in 0..aux_count {
+            let bytes = lengths.next().ok_or(ContractError::NonCanonical)?;
+            let len = u32::try_from(bytes).map_err(|_| ContractError::Budget)?;
+            if len == 0 {
+                return Err(ContractError::NonCanonical);
+            }
+            if len as u64 > self.max_aux_preimage_bytes {
+                return Err(ContractError::Budget);
+            }
+            aux_bytes = aux_bytes.checked_add(len as u64).ok_or(ContractError::Budget)?;
+            raw_bytes = raw_bytes.checked_add(len as u64).ok_or(ContractError::Budget)?;
+            size = quote(raw_bytes, payload_len as u64, aux_count, aux_bytes, *self)?;
+        }
+        if lengths.next().is_some() {
+            return Err(ContractError::NonCanonical);
+        }
+        Ok(size)
+    }
+
     pub fn validate(&self) -> Result<(), ContractError> {
         if self.max_record_bytes == 0
             || self.max_payload_bytes == 0
@@ -328,24 +366,10 @@ impl CaseJournalRecord {
         limits.validate()?;
         self.header.validate()?;
         validate_payload(self.header.kind, &self.payload)?;
-        let payload_len = u32::try_from(self.payload.len()).map_err(|_| ContractError::Budget)?;
-        let aux_count = u32::try_from(self.aux.len()).map_err(|_| ContractError::Budget)?;
-        let mut raw_bytes = (CASE_JOURNAL_MIN_RECORD_BYTES as u64)
-            .checked_add(payload_len as u64)
-            .and_then(|n| n.checked_add((aux_count as u64).checked_mul((CASE_JOURNAL_AUX_MATERIAL_BYTES + 4) as u64)?))
-            .ok_or(ContractError::Budget)?;
-        quote(raw_bytes, payload_len as u64, aux_count, 0, limits)?;
+        let size = limits.quote_lengths(self.payload.len(), self.aux.iter().map(|item| item.preimage.len()))?;
         let mut previous = [0u8; CASE_JOURNAL_AUX_MATERIAL_BYTES];
         let mut has_previous = false;
-        let mut aux_bytes = 0u64;
         for aux in &self.aux {
-            let len = u32::try_from(aux.preimage.len()).map_err(|_| ContractError::Budget)?;
-            if len == 0 {
-                return Err(ContractError::NonCanonical);
-            }
-            if len as u64 > limits.max_aux_preimage_bytes {
-                return Err(ContractError::Budget);
-            }
             let mut material = [0u8; CASE_JOURNAL_AUX_MATERIAL_BYTES];
             aux.material.serialize(&mut material.as_mut_slice()).map_err(|_| ContractError::NonCanonical)?;
             if has_previous && previous >= material {
@@ -353,11 +377,8 @@ impl CaseJournalRecord {
             }
             previous = material;
             has_previous = true;
-            raw_bytes = raw_bytes.checked_add(len as u64).ok_or(ContractError::Budget)?;
-            aux_bytes = aux_bytes.checked_add(len as u64).ok_or(ContractError::Budget)?;
-            quote(raw_bytes, payload_len as u64, aux_count, aux_bytes, limits)?;
         }
-        let capacity = usize::try_from(raw_bytes).map_err(|_| ContractError::Budget)?;
+        let capacity = usize::try_from(size.record_bytes).map_err(|_| ContractError::Budget)?;
         let mut out = Vec::new();
         out.try_reserve_exact(capacity).map_err(|_| ContractError::Budget)?;
         if out.capacity() as u64 > limits.max_record_bytes {

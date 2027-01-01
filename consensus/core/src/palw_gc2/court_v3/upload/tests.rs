@@ -468,6 +468,80 @@ fn lock_includes_the_crossing_release_but_never_a_tied_sibling_or_an_unreleased_
 }
 
 #[test]
+fn a_generic_provider_failure_cannot_create_a_native_payment_or_checkpoint_refund() {
+    let (first, part) = prefix();
+    let id = part.case;
+    let at = Position { block: h(95), ms: part.accepted.ms + 1, group: u32::MAX, order: u32::MAX };
+    let mut book = first.clone();
+    book.sweep(at, &[(id, BTreeSet::from([h(31)]))].into()).unwrap();
+    let restored: Book = borsh::from_slice(&borsh::to_vec(&book).unwrap()).unwrap();
+    // Generic accounting supports its own evidence owner. This profile
+    // cannot use that outcome to transfer the five reserved units.
+    let (release, shares) = restored.checked_storage(id).unwrap();
+    assert_eq!(release.fees.refund, 15);
+    assert_eq!(shares[&h(31)], settlement::StorageAllocation::Returned(5));
+    assert!(restored.service_records(id).is_err());
+    assert!(restored.service_inventory_id(None).is_err());
+    assert!(restored.visit_identified_credits(|_, _, _| panic!("unverified refund")).is_err());
+    let lock = restored.times.limits.lock_ms;
+    assert!(restored.deposit_at_lock(id, h(96), lock).is_err());
+
+    let mut open = first;
+    open.record_supply_failure(id, part.accepted, h(91)).unwrap();
+    assert!(open.service_records(id).is_err());
+    assert!(open.visit_service_credits(|_| panic!("unsupported obstruction")).is_err());
+}
+
+#[test]
+fn retired_storage_is_checked_before_the_first_payment_of_a_successor() {
+    let (_, book, old) = reused_slot();
+    let mut seen = Vec::new();
+    book.visit_service_credits(|c| {
+        seen.push((c.source, c.purpose));
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        seen,
+        [(h(101), ServicePurpose::Delivery(0)), (h(23), ServicePurpose::Delivery(0)), (h(23), ServicePurpose::Refund)]
+    );
+    let mut changed = book;
+    let r = changed.releases.get_mut(&old.case).unwrap();
+    let held = r.fees.storage.remove(&h(31)).unwrap();
+    r.fees.storage.insert(h(32), held);
+    assert!(changed.visit_service_credits(|_| panic!("premature successor credit")).is_err());
+}
+
+#[test]
+fn checkpoint_queue_reopens_the_whole_service_prefix_without_spending_provider_reserves() {
+    let (mut book, part) = prefix();
+    let id = part.case;
+    let initial = DepositAtCut { opening: 30, burned: 10, parts: 1, due: 5, held: 15, released: false };
+    let first = part.origin.block;
+    let last = part.accepted.block;
+    book.append(part).unwrap();
+    let at = Position { block: h(95), ms: book.times.limits.lock_ms, group: u32::MAX, order: u32::MAX };
+    book.sweep(at, &[(id, BTreeSet::new())].into()).unwrap();
+    let book: Book = borsh::from_slice(&borsh::to_vec(&book).unwrap()).unwrap();
+    let ready = DepositAtCut { parts: 2, due: 10, held: 10, ..initial };
+    let ended = book.deposit_at_lock(id, at.block, at.ms).unwrap();
+    assert_eq!((ended.parts, ended.due, ended.held), (2, 15, 5));
+    for (at, cut) in [(first, initial), (last, ready), (at.block, ended)] {
+        assert_eq!(book.service_created_on(id, at, cut).unwrap(), 5);
+        let borrowed = DepositAtCut { due: cut.due + 1, held: cut.held - 1, ..cut };
+        assert!(borrowed.balanced());
+        assert!(book.service_created_on(id, at, borrowed).is_err());
+        let shifted = DepositAtCut { opening: cut.opening + 1, burned: cut.burned + 1, ..cut };
+        assert!(shifted.balanced());
+        assert!(book.service_created_on(id, at, shifted).is_err());
+    }
+    assert!(book.service_created_on(id, last, initial).is_err());
+    assert!(book.service_created_on(id, at.block, ready).is_err());
+    assert!(book.service_created_on(id, at.block, DepositAtCut { parts: 1, ..ended }).is_err());
+    assert_eq!(book.service_created_on(id, h(96), ended).unwrap(), 0);
+}
+
+#[test]
 fn delivery_and_payer_return_remain_distinct_while_storage_is_reserved() {
     let (mut book, next) = prefix();
     let id = next.case;
@@ -707,6 +781,30 @@ fn released_generation_replays_all_charges_and_keeps_ordinary_input_separate() {
             _ => r.fees.refund -= 1,
         }
         assert!(wrong.checked_release(case).is_err());
+    }
+}
+
+#[test]
+fn a_balanced_ruling_does_not_authorize_another_native_release_or_adjudicator() {
+    let (mut ready, last) = prefix();
+    let case = last.case;
+    ready.append(last.clone()).unwrap();
+    let end = Position { group: u32::MAX, order: u32::MAX, ..last.accepted };
+    let to = last.fee_recipient;
+    for (at, judge, native) in [
+        (end, to, true),
+        (last.accepted, to, false),
+        (Position { block: h(88), ..end }, to, false),
+        (end, h(99), false),
+    ] {
+        let mut book = ready.clone();
+        let units = 2u64;
+        let receipt = hash(TAG, &(book.scope, case, last.generation, at, false, judge, units)).unwrap();
+        book.release(case, at, Status::Dismissed, Some((receipt, judge, units)), &BTreeSet::new()).unwrap();
+        let release = book.checked_release(case).unwrap();
+        assert_eq!(release.fees.refund, 0);
+        assert_eq!(release.fees.storage[&h(31)], 5);
+        assert_eq!(book.entries[&case].check_native_release(release).is_ok(), native);
     }
 }
 
@@ -1101,7 +1199,7 @@ pub(crate) fn reused_slot() -> (Book, Book, Part) {
     book.slots.get_mut(&0).unwrap().first_second = old.origin.ms / 1000;
     book.times.clock = old.origin.ms;
     book.check_snapshot().unwrap();
-    let cut = pos(97, second.origin.ms);
+    let cut = Position { group: u32::MAX, order: u32::MAX, ..pos(97, second.origin.ms) };
     book.sweep(cut, &[(first, BTreeSet::new())].into()).unwrap();
     let closed = book.clone();
 
@@ -1237,7 +1335,7 @@ fn retired_filing_at_miss_and_successor_at_lock_keep_separate_reserves_and_pendi
     book.scope.funding = hash(TAG, &sources.as_slice()).unwrap();
     book.scope.failure_plan = hash(TAG, &plan).unwrap();
     let old = old_part.case;
-    let at = pos(95, old_part.accepted.ms + 1);
+    let at = Position { group: u32::MAX, order: u32::MAX, ..pos(95, old_part.accepted.ms + 1) };
     book.sweep(at, &[(old, BTreeSet::new())].into()).unwrap();
     let old_id = book.service_records(old).unwrap().storage_id(h(31), 5).unwrap();
 
@@ -1260,7 +1358,8 @@ fn retired_filing_at_miss_and_successor_at_lock_keep_separate_reserves_and_pendi
     book.entries.insert(next, entry);
     book.append(last).unwrap();
     let lock = CourtPointV3 { block: h(99), daa: 12, ms: book.times.limits.lock_ms };
-    book.sweep(pos(99, lock.ms), &[(next, BTreeSet::new())].into()).unwrap();
+    let end = Position { group: u32::MAX, order: u32::MAX, ..pos(99, lock.ms) };
+    book.sweep(end, &[(next, BTreeSet::new())].into()).unwrap();
     let book: Book = borsh::from_slice(&borsh::to_vec(&book).unwrap()).unwrap();
     book.check_snapshot().unwrap();
     let fixed = FailureRecord {
@@ -1306,7 +1405,8 @@ fn published_lock_keeps_material_only_failure_out_of_the_filing_book() {
         if ready {
             book.append(part).unwrap();
         }
-        book.sweep(pos(99, lock.ms), &[(case, BTreeSet::new())].into()).unwrap();
+        let end = Position { group: u32::MAX, order: u32::MAX, ..pos(99, lock.ms) };
+        book.sweep(end, &[(case, BTreeSet::new())].into()).unwrap();
         let fixed = FailureRecord {
             fixed: lock,
             terminal: Failure::Inconclusive,

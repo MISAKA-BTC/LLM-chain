@@ -25,10 +25,9 @@ pub(super) fn prefix(payload: &[u8]) -> io::Result<(&[u8], usize, bool)> {
     let Some(mut body) = payload.strip_prefix(prefix::PREFIX_DEPENDENCY_ENVELOPE_MAGIC_V1) else { return Ok((payload, 0, false)) };
     let inner = original(&mut body, payload.len())?;
     let exports = count(&mut body, u32::from_le_bytes)?;
-    // Admission rechecks each export in prefix_reservation::admit.
-    // Reject impossible counts before even walking the list.
-    let mut extra = exports.checked_mul(2).ok_or_else(invalid)?;
-    seats(extra.checked_add(1).ok_or_else(invalid)?)?;
+    // Even a TFO2 needs at least one verification per export in addition
+    // to the executor. Reject impossible counts before walking the list.
+    seats(exports.checked_add(1).ok_or_else(invalid)?)?;
     for _ in 0..exports {
         skip::<prefix::PalwPrefixExportIntentV1>(&mut body)?;
         signature(&mut body)?;
@@ -39,16 +38,14 @@ pub(super) fn prefix(payload: &[u8]) -> io::Result<(&[u8], usize, bool)> {
         1 => {
             skip::<prefix::PalwPrefixUseIntentV1>(&mut body)?;
             signature(&mut body)?;
-            // Consumer admission, the referenced producer's selected
-            // export, and capture_admissions_v8's independent use check.
-            extra = extra.checked_add(3).ok_or_else(invalid)?;
         }
         _ => return Err(invalid()),
     }
     if !body.is_empty() {
         return Err(invalid());
     }
-    Ok((inner, extra, consumed == 1))
+    // Price the exports once the caller has unwrapped any answer layer.
+    Ok((inner, exports, consumed == 1))
 }
 
 fn version(body: &mut &[u8]) -> io::Result<u16> {
@@ -69,10 +66,10 @@ pub(super) fn original_claim(payload: &[u8], consumed: bool) -> io::Result<(&[u8
     if crate::palw_tir_funded_original_envelope_v1::is_funded_original_payload_v1(payload) {
         return funded::quote(payload, consumed);
     }
-    custody(payload)
+    custody(payload, super::TIR_PLEDGE, super::TIR_HISTORY)
 }
 
-fn custody(payload: &[u8]) -> io::Result<(&[u8], usize)> {
+fn custody(payload: &[u8], source_checks: usize, history_checks: usize) -> io::Result<(&[u8], usize)> {
     if let Some(mut body) = payload.strip_prefix(history::PALW_HISTORY_FP_ENVELOPE_MAGIC_V1) {
         if payload.len() > history::PALW_HISTORY_FP_ENVELOPE_MAX_BYTES_V1 {
             return Err(invalid());
@@ -115,15 +112,16 @@ fn custody(payload: &[u8]) -> io::Result<(&[u8], usize)> {
         }
         // Extraction verifies the pledge once. The ordinary Before
         // gate's minimum-rent quote and actual admission each construct
-        // a custody contract and authenticate the prepared frame (2+2).
-        // The optional history signature is checked at extraction, both
-        // prepare_original_v1 calls and install_original_v1.
+        // a custody contract. Only paired TFO2 verifies the frame from
+        // the exact same signed pledge under that already checked key.
+        // For TFO2 the same extraction also covers both preparations
+        // and the matching history pledge at installation.
         pledge(&mut body, 3)?;
         let checks = match take(&mut body, 1)?[0] {
-            0 => super::TIR_PLEDGE,
+            0 => source_checks,
             1 => {
                 pledge(&mut body, 4)?;
-                super::TIR_PLEDGE + super::TIR_HISTORY
+                source_checks + history_checks
             }
             _ => return Err(invalid()),
         };

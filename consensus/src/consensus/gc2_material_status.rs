@@ -138,7 +138,7 @@ impl Consensus {
             if invalid_native || result.as_ref().is_err_and(|e| e.kind() == ErrorKind::InvalidData) {
                 progress.report_invalid();
             } else {
-                progress.report_gap(before, gap);
+                progress.report_gap(before, version, tip, gap);
             }
         }
         Ok((virtual_state.daa_score, result?))

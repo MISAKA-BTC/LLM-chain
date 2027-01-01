@@ -16,25 +16,34 @@ mod external_restore;
 #[path = "round_restore.rs"]
 mod round_restore;
 
+// The staging owner has not published virtual UTXOs yet. Preserve the
+// selected reader's reason across the import boundary. Only memory and
+// storage waits can replay the same work; a missing source, generation
+// change or continuation must return to the owner of the original input.
 fn import_fault(point: BlockHash, error: std::io::Error) -> PruningImportError {
-    match error.kind() {
-        std::io::ErrorKind::InvalidData => PruningImportError::PruningPointImportGenerationMismatch(point, error.to_string()),
-        _ => PruningImportError::PruningPointImportContextUnavailable(point, error.to_string()),
+    use kaspa_consensus_core::errors::consensus::HistoryReadV1 as H;
+    use std::io::ErrorKind;
+
+    match (error.kind(), VirtualStateProcessor::history_read_kind_v1(&error)) {
+        (ErrorKind::Interrupted, _) | (_, H::Interrupted) => PruningImportError::PruningValidationInterrupted,
+        (ErrorKind::InvalidData, _) | (_, H::InvalidData) => {
+            PruningImportError::PruningPointImportGenerationMismatch(point, error.to_string())
+        }
+        (_, kind @ (H::Memory | H::Storage | H::Source | H::GenerationChanged | H::Continue)) => {
+            PruningImportError::PruningUtxoResourceWait(point, kind, error.to_string())
+        }
+        (_, H::Unavailable) => PruningImportError::PruningPointImportContextUnavailable(point, error.to_string()),
     }
 }
 
 impl VirtualStateProcessor {
     fn restored_body_v1(&self, hash: BlockHash) -> std::io::Result<kaspa_consensus_core::block::Block> {
         use crate::{consensus::reader_store_io_error, model::stores::block_transactions::BlockTransactionsStoreReader};
-        use kaspa_consensus_core::{block::Block, palw_native_resource_v1::NativeDecodeErrorV1};
-        use std::io::{Error, ErrorKind};
+        use kaspa_consensus_core::block::Block;
         let header = self.headers_store.get_header(hash).map_err(reader_store_io_error)?;
         let body = self.block_transactions_store.get(hash).map_err(reader_store_io_error)?;
         let block = Block::from_arcs(header, body);
-        kaspa_consensus_core::palw_tb1::verify_accepted_body(&block, hash).map_err(|error| match error {
-            NativeDecodeErrorV1::Decode(()) => Error::new(ErrorKind::InvalidData, "restored block body differs from its header"),
-            NativeDecodeErrorV1::Resource(why) => Error::new(ErrorKind::WouldBlock, why),
-        })?;
+        crate::model::stores::qf1_legacy::verify_stored_body(&block, hash)?;
         Ok(block)
     }
 
@@ -58,16 +67,23 @@ impl VirtualStateProcessor {
             }
             Some(header)
         };
-        state.check_listing_contract_v1(header.as_ref().and_then(|h| params.listing_contract_at(h.daa_score)))
-            .map_err(bmr1_restore::state_error)?;
+        let listing = header.as_ref().and_then(|h| params.listing_contract_at(h.daa_score));
+        state.check_listing_contract_v1(listing).map_err(bmr1_restore::state_error)?;
         let expected = header.as_ref().and_then(|h| params.palw_market_book_at(h.daa_score));
-        if kaspa_consensus_core::pq_accounts::fresh_falcon_profile(params).is_none() {
+        // T13-MARKET-1 owns native rewards and queued payments even without
+        // a Falcon launch. Keep the old checkpoint for earlier contracts.
+        // An activated native registry also depends on the original
+        // occupancy view. It never installs an EVM spending profile.
+        let fresh_accounts = self.pq_history_profile_v1().is_some_and(|history| {
+            params.native_pq_v1.is_none() || tip.daa_score >= history.activation_daa()
+        });
+        if listing.is_none() && !fresh_accounts {
             return state.check_market_checkpoint_v1(expected).map_err(bmr1_restore::state_error);
         }
         let holdings = state.selected_holdings_v1(tip.block, expected).map_err(bmr1_restore::state_error)?;
         // Genesis installs the native objects, but never executes an EVM block.
         let Some(header) = header else { return Ok(()) };
-        if holdings.daa < self.evm_activation_daa_score {
+        if !fresh_accounts || holdings.daa < self.evm_activation_daa_score {
             return Ok(());
         }
         #[cfg(not(feature = "evm"))]
@@ -91,6 +107,9 @@ impl VirtualStateProcessor {
                 Err(error) => return Err(crate::consensus::reader_store_io_error(error)),
             };
             let invalid = |why: &'static str| Error::new(ErrorKind::InvalidData, why);
+            if header.version < kaspa_consensus_core::constants::EVM_HEADER_VERSION {
+                return Err(invalid("selected header does not commit to EVM occupancy"));
+            }
             let accounts = kaspa_evm::pq_assets::SelectedAccounts::read(header.evm_commitment_root, &execution, &snapshot)
                 .map_err(invalid)?;
             let launch = params.evm_pq_launch.filter(|p| p.activation_daa <= holdings.daa);
@@ -141,7 +160,6 @@ impl VirtualStateProcessor {
         self.check_restored_market_v1(&state)?;
         self.restore_minimal_gc2_activation_history_v1(&state)?;
         self.check_selected_rounds_v1(&state)?;
-        let observed = self.check_retained_gc2_court_v1(&state)?;
         self.check_maturity_checkpoint_profile_v1(&state).map_err(bmr1_restore::state_error)?;
         let table = {
             let meta = self.pruning_meta_stores.read();
@@ -150,6 +168,7 @@ impl VirtualStateProcessor {
             }
             meta.utxo_set.clone_with_new_cache(kaspa_database::prelude::CachePolicy::Empty)
         };
+        let observed = self.check_court_custody_v1(&state, &table, None)?;
         self.check_served_payouts_v1(point, &state)?;
         self.check_external_settlement_v1(&state, &table, None)?;
         self.check_restored_custody_v1(&state, &table, None)?;
@@ -223,13 +242,39 @@ impl VirtualStateProcessor {
             // before the factory can promote them. Ordinary opens require
             // the carrier reader attached by the factory after construction.
             if crate::model::stores::gc2_bootstrap::recovery::configured(profile).is_none() {
+                // The sidecar and replayed overlay alone do not cover a
+                // missing or changed unspent coin outside the last fold.
+                // Check the physical table once before starting workers,
+                // including the reverse projection to this exact sink.
+                let header = self.headers_store.get_header(sink).map_err(completed)?;
+                gc2_history_checked_v1::check_history_header_v1(&header, sink)?;
+                crate::model::stores::gc2_bootstrap::recovery::verify_utxos(
+                    &self.db, &self.native_redemption_params_v33, &virtual_state, &header,
+                )?;
                 self.gc2_reopen.begin();
             }
         }
         self.check_selected_rounds_v1(&state)?;
-        let observed = self.check_retained_gc2_court_v1(&state)?;
         self.check_maturity_checkpoint_profile_v1(&state).map_err(bmr1_restore::state_error)?;
+        let observed = self.check_court_custody_v1(&state, &virtual_read.utxo_set, Some(&virtual_state))?;
         self.check_selected_payouts_v1(sink, Some(&state), &virtual_read.utxo_set, &virtual_state)?;
+        if let Some(route) = state.kernel_route_state_v1()
+            && crate::model::stores::palw_state_v2::DbPalwStateV2Store::has_snapshot_relays_v2(&route.aux)
+        {
+            use crate::consensus::reader_store_io_error;
+            use crate::model::stores::pruning::PruningStoreReader;
+            // Cold open only. Do not wait on a writer under the virtual
+            // view. An interrupted pruning move cannot attest a GC cutoff.
+            let pruning = self.pruning_point_store.try_read().ok_or(ErrorKind::WouldBlock)?;
+            let completed_cut = pruning.retention_checkpoint().map_err(reader_store_io_error)?;
+            if completed_cut != pruning.retention_period_root().map_err(reader_store_io_error)? {
+                self.palw_state_v2_store
+                    .try_write()
+                    .ok_or(ErrorKind::WouldBlock)?
+                    .reopen_interrupted_relay_archive_v2(&route.aux)
+                    .map_err(reader_store_io_error)?;
+            }
+        }
         self.check_restored_custody_v1(&state, &virtual_read.utxo_set, Some(&virtual_state))?;
         gc2_court_restore::report("cold", observed);
         Ok(())
@@ -305,7 +350,8 @@ impl VirtualStateProcessor {
                 return Err(PruningImportError::PruningPointImportGenerationMismatch(point, "GC2 import sidecar lacks the same actual accepted UTXO fold".into()));
             }
         }
-        let observed = self.check_selected_rounds_v1(&state).and_then(|()| self.check_retained_gc2_court_v1(&state)).map_err(from_io)?;
+        self.check_selected_rounds_v1(&state).map_err(from_io)?;
+        let observed = self.check_court_custody_v1(&state, view, None).map_err(from_io)?;
         self.check_maturity_checkpoint_profile_v1(&state).map_err(from_state)?;
         self.check_external_settlement_v1(&state, view, None)
             .and_then(|()| self.check_restored_custody_v1(&state, view, None)).map_err(from_io)?;
@@ -324,12 +370,69 @@ fn maturity_recovery_separates_capacity_context_and_permanent_mismatch() {
     let lease = bmr1_restore::state_error(PalwStateV2Error::NativeResource(
         NativeCoverageV1::unsupported::<u64>("snapshot", "busy")));
     assert_eq!(Wait::classify(&lease), Some(Wait::Memory));
-    assert!(matches!(import_fault(at, lease), PruningImportError::PruningPointImportContextUnavailable(id, _) if id == at));
+    assert!(matches!(
+        import_fault(at, lease),
+        PruningImportError::PruningUtxoResourceWait(id, kaspa_consensus_core::errors::consensus::HistoryReadV1::Memory, _)
+            if id == at
+    ));
     let context = bmr1_restore::state_error(PalwStateV2Error::NativeContextUnavailable(
         kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::StoreUnreadable));
     assert_eq!(context.kind(), ErrorKind::WouldBlock);
     assert_eq!(Wait::classify(&context), None);
+    assert!(matches!(import_fault(at, context), PruningImportError::PruningPointImportContextUnavailable(id, _) if id == at));
     let invalid = bmr1_restore::state_error(PalwStateV2Error::DeltaMismatch("changed restored custody"));
     assert_eq!(Wait::classify(&invalid), None);
     assert!(matches!(import_fault(at, invalid), PruningImportError::PruningPointImportGenerationMismatch(id, _) if id == at));
+}
+
+#[cfg(test)]
+#[test]
+fn maturity_import_keeps_missing_payment_rows_distinct_from_local_resource_waits() {
+    use crate::consensus::reader_store_io_error;
+    use kaspa_consensus_core::errors::consensus::HistoryReadV1 as H;
+    use kaspa_database::{
+        prelude::{DbKey, StoreError},
+        registry::DatabaseStorePrefixes as P,
+    };
+    let at = BlockHash::from_u64_word(7);
+    let source = BlockHash::from_u64_word(3);
+    for prefix in [
+        P::Headers, P::CompressedHeaders, P::HeadersCompact, P::BlockTransactions, P::Statuses,
+        P::AcceptanceData, P::UtxoDiffs, P::UtxoMultisets,
+    ] {
+        let key = DbKey::new(&[prefix as u8], source);
+        let message = key.to_string();
+        let missing = reader_store_io_error(StoreError::KeyNotFound(key));
+        assert!(matches!(
+            import_fault(at, missing),
+            PruningImportError::PruningUtxoResourceWait(point, H::Source, detail) if point == at && detail.contains(&message)
+        ));
+        // Matching text alone cannot turn a generic hold into a source request.
+        let unknown = std::io::Error::new(std::io::ErrorKind::WouldBlock, message);
+        assert!(matches!(import_fault(at, unknown), PruningImportError::PruningPointImportContextUnavailable(point, _) if point == at));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn maturity_import_preserves_pinned_read_reasons_and_does_not_retry_corruption_or_shutdown() {
+    use super::palw_historical_state_v1::{HistoryGenerationChanged, missing_history_v1};
+    use kaspa_consensus_core::errors::consensus::{ConsensusError, HistoryReadV1 as H};
+    use std::io::{Error, ErrorKind};
+    let at = BlockHash::from_u64_word(7);
+    for (reason, error) in [
+        (H::Source, missing_history_v1("missing selected payment link")),
+        (H::GenerationChanged, Error::new(ErrorKind::WouldBlock, HistoryGenerationChanged)),
+        (H::Continue, ConsensusError::History(H::Continue, "pending".into()).into_history_io_v1()),
+        (H::Memory, Error::from(ErrorKind::OutOfMemory)),
+        (H::Storage, Error::from(ErrorKind::StorageFull)),
+    ] {
+        assert!(matches!(
+            import_fault(at, error),
+            PruningImportError::PruningUtxoResourceWait(point, kind, _) if point == at && kind == reason
+        ));
+    }
+    let invalid = Error::new(ErrorKind::InvalidData, ConsensusError::History(H::Source, "missing".into()));
+    assert!(matches!(import_fault(at, invalid), PruningImportError::PruningPointImportGenerationMismatch(point, _) if point == at));
+    assert!(matches!(import_fault(at, ErrorKind::Interrupted.into()), PruningImportError::PruningValidationInterrupted));
 }

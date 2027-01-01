@@ -2,18 +2,26 @@
 //! selected coinbases. Keep only retained payees and sources. Unrelated
 //! credits can share a row, but a drain can cover only its own generation.
 use super::*;
-use crate::palw_native_resource_v1::{NativeDemandLeaseV1, reserve_native_pending_requests_v1};
+use crate::palw_native_resource_v1::{NativeDemandLeaseV1, btree_node_envelope_bytes_v1, reserve_native_pending_requests_v1};
 use crate::{api::CourtSourcePaymentV3, palw_gc2::court_v3::upload::DISPLAYED_FILINGS};
 
 mod closing;
 mod legs;
 mod missed;
+mod pinned;
 mod receipts;
+mod retired;
+mod segments;
+mod unpublished;
 
 #[derive(Default)]
 pub struct CourtPaymentAuditV3 {
+    // A restore-only suffix always ends at the pinned post-state. It
+    // cannot finish as a complete source audit or expose payment totals.
+    pinned: bool,
     reporter: super::super::super::payment::history::Trace,
     receipts: receipts::Receipts,
+    unpublished: unpublished::Claims,
     // Only an explicit single-claim read retains the displayed prefix.
     requested: Option<Hash64>,
     inventory: Option<crate::api::CourtInventoryV3>,
@@ -27,7 +35,9 @@ pub struct CourtPaymentAuditV3 {
     visible: Vec<Option<CourtSourcePaymentV3>>,
     claims: BTreeSet<Hash64>,
     sources: BTreeMap<Hash64, Origin>,
-    recipients: BTreeMap<Hash64, Segment>,
+    // Follow the physical row even if a later write names a different
+    // payload. The original recipient comes only from the selected debt.
+    recipients: BTreeMap<Hash64, (Hash64, Segment)>,
     leases: Vec<NativeDemandLeaseV1>,
     completed: u64,
     paid: u128,
@@ -51,12 +61,19 @@ struct Segment {
 }
 
 impl CourtPaymentAuditV3 {
-    /// Called even for a successful direct refutation without paid uploads.
+    /// The result describes funded reporter debts only. Every ruling
+    /// must be visited, even with no eligible finder or no principal.
     pub fn include_reporters(&mut self, state: &State, claim: Hash64, decision: Observed) -> io::Result<bool> {
         if self.requested.is_some_and(|id| id != claim) {
             return Err(invalid());
         }
         self.reporter.include(state, claim, decision, self.requested.is_some())
+    }
+
+    /// A drain outside both indexes still needs the ordinary ordered
+    /// coinbase check, but no additional Court UTXO replay.
+    pub fn tracks_drain(&self, key: Hash64, payload: Hash64) -> bool {
+        self.recipients.contains_key(&key) || self.reporter.tracks_drain(key, payload)
     }
 
     pub fn rewind_reporters(
@@ -88,8 +105,67 @@ impl CourtPaymentAuditV3 {
 
     /// Register each checked, retained book once before walking any edges.
     /// The caller discards the entire audit on a failed read.
-    pub fn include(&mut self, tip: &State, book: &Book, contract: &Contract, failure: Option<court::FailureRecord>) -> io::Result<()> {
+    pub fn include(
+        &mut self,
+        tip: &State,
+        book: &Book,
+        records: &[Carrier],
+        contract: &Contract,
+        failure: Option<court::FailureRecord>,
+    ) -> io::Result<()> {
+        if self.pinned && failure.is_some() {
+            return Err(invalid());
+        }
+        self.include_window(tip, book, records, contract, failure, false)
+    }
+
+    /// A funded checkpoint supplies a verified prefix, never the paid
+    /// portion of an earlier First. Only reopen cuts in the suffix.
+    pub fn include_funded_suffix(
+        &mut self,
+        tip: &State,
+        book: &Book,
+        records: &[Carrier],
+        contract: &Contract,
+        prior: &Selected,
+        failure: Option<court::FailureRecord>,
+    ) -> io::Result<()> {
+        if !self.pinned || prior.claim != book.times.claim {
+            return Err(invalid());
+        }
+        let later = closing::retained_failure(prior, failure)?;
+        self.include_window(tip, book, records, contract, later, prior.missed.is_some())
+    }
+
+    fn include_window(
+        &mut self,
+        tip: &State,
+        book: &Book,
+        records: &[Carrier],
+        contract: &Contract,
+        failure: Option<court::FailureRecord>,
+        prior_miss: bool,
+    ) -> io::Result<()> {
+        if self.unpublished.contains_key(&book.times.claim)
+            || self.requested.is_some_and(|claim| claim != book.times.claim)
+            || self.pinned && book.entries.is_empty()
+        {
+            return Err(invalid());
+        }
         if book.entries.is_empty() {
+            // Publish without First can still fail at the original miss
+            // or at a material-only lock. Reopen the empty selected book
+            // at those cuts without manufacturing a service account.
+            if let Some(fixed) = failure {
+                let held = reserve_native_pending_requests_v1(closing::empty_cut_bytes(fixed))
+                    .map_err(|why| io::Error::new(io::ErrorKind::WouldBlock, why))?;
+                book.check_delivery_carriers(records)?;
+                self.prepare_cuts(book, records, contract, fixed, prior_miss)?;
+                if let Some(lease) = held {
+                    lease.materialized_v1();
+                    self.leases.push(lease);
+                }
+            }
             return Ok(());
         }
         // One source counter, at most one payee per part plus judgment
@@ -97,20 +173,34 @@ impl CourtPaymentAuditV3 {
         // before building them. This local lease never changes a tariff.
         let slots =
             book.entries.values().try_fold(0u64, |n, e| n.checked_add(3)?.checked_add(e.parts.len() as u64)).ok_or_else(invalid)?;
+        // A release can have many more providers than paid parts. Reserve
+        // the reverse index and temporary split for every generation, even
+        // if its judgment and refund were both zero.
+        let providers =
+            book.releases.values().try_fold(0u64, |n, r| n.checked_add(r.fees.storage.len() as u64)).ok_or_else(invalid)?;
         let displayed = if self.requested.is_some() { book.entries.len().min(DISPLAYED_FILINGS) as u64 } else { 0 };
         // Two cut counters, the signed grant, the complete service plan
         // when all sources qualify, the peak derived receipt array and the
         // source identities at both the original failure and the first lock.
         let closure_slots = if failure.is_some() { (book.entries.len() as u64).checked_mul(10).ok_or_else(invalid)? } else { 0 };
+        // The physical key and its expected payload now coexist. Account
+        // for the wider recipient tree before materializing any addresses.
+        let recipient_width = btree_node_envelope_bytes_v1::<Hash64, (Hash64, Segment)>()
+            .checked_sub(btree_node_envelope_bytes_v1::<Hash64, Segment>())
+            .ok_or_else(invalid)?;
+        let extra = slots.checked_mul(recipient_width as u64).ok_or_else(invalid)?;
         let bytes = slots
             // One retained purpose record per positive credit plus its
             // bounded display. Charge all filings, including retired ones.
             .checked_add(slots)
             .and_then(|n| n.checked_add(closure_slots))
+            .and_then(|n| n.checked_add(providers))
             .ok_or_else(invalid)?
             .checked_add(book.entries.len() as u64)
             .and_then(|n| n.checked_add(displayed))
             .and_then(|n| n.checked_mul(1024))
+            .and_then(|n| n.checked_add(extra))
+            .and_then(|n| n.checked_add(btree_node_envelope_bytes_v1::<Hash64, Hash64>() as u64))
             .and_then(|n| n.checked_add(borsh::object_length(book).ok()? as u64))
             .ok_or_else(invalid)?;
         let lease = reserve_native_pending_requests_v1(bytes).map_err(|why| io::Error::new(io::ErrorKind::WouldBlock, why))?;
@@ -118,13 +208,14 @@ impl CourtPaymentAuditV3 {
         self.legs.get_or_insert_with(legs::Audit::default).include(book, self.requested.is_some(), &mut self.receipts)?;
         self.register(book.times.claim, &balances, |to| {
             let row = tip.pending_payout(&palw_panel_payout_key_v1(&to));
-            if row.is_some_and(|p| p.payload != to) {
+            if row.is_some_and(|p| p.payload != to || p.amount == 0) {
                 return Err(invalid());
             }
             Ok(row.map_or(0, |p| p.amount))
         })?;
+        self.receipts.bind_storage(book, records, &balances, &self.sources)?;
         if let Some(fixed) = failure {
-            self.prepare_cuts(book, contract, fixed)?;
+            self.prepare_cuts(book, records, contract, fixed, prior_miss)?;
         }
         if self.requested.is_some() {
             self.inventory =
@@ -149,24 +240,62 @@ impl CourtPaymentAuditV3 {
             }
         }
         visit(&Accounts::new(), balances, invalid, |_, to, _, _| {
-            if let std::collections::btree_map::Entry::Vacant(slot) = self.recipients.entry(to) {
-                slot.insert(Segment { remaining: pending(to)?, drained: None, output: None });
+            use std::collections::btree_map::Entry;
+            match self.recipients.entry(palw_panel_payout_key_v1(&to)) {
+                Entry::Vacant(slot) => {
+                    slot.insert((to, Segment { remaining: pending(to)?, drained: None, output: None }));
+                }
+                Entry::Occupied(slot) if slot.get().0 != to => return Err(invalid()),
+                Entry::Occupied(_) => {}
             }
             Ok(())
         })
     }
 
+    #[cfg(test)]
     fn credits(&mut self, claim: Hash64, before: &Accounts, after: &Accounts) -> io::Result<()> {
+        assert!(self.legs.is_none());
+        self.credits_at(claim, before, after, 0)
+    }
+
+    #[cfg(test)]
+    fn credits_at(&mut self, claim: Hash64, before: &Accounts, after: &Accounts, clock: u64) -> io::Result<()> {
+        self.attribute(claim, before, after, clock, |_, n, remaining| remaining.checked_sub(n).ok_or_else(invalid))
+    }
+
+    fn attribute(
+        &mut self,
+        claim: Hash64,
+        before: &Accounts,
+        after: &Accounts,
+        clock: u64,
+        mut cover: impl FnMut(Hash64, u64, u64) -> io::Result<u64>,
+    ) -> io::Result<()> {
         visit(before, after, invalid, |id, to, n, purpose| {
             let source = self.sources.get_mut(&id).filter(|s| s.claim == claim).ok_or_else(invalid)?;
-            let segment = self.recipients.get_mut(&to).ok_or_else(invalid)?;
-            segment.remaining = segment.remaining.checked_sub(n).ok_or_else(invalid)?;
+            let (recipient, segment) = self.recipients.get_mut(&palw_panel_payout_key_v1(&to)).ok_or_else(invalid)?;
+            if *recipient != to {
+                return Err(invalid());
+            }
+            let remaining = cover(to, n, segment.remaining)?;
             if let Some(legs) = &mut self.legs {
+                // Use the actual part position in this selected balance.
+                // A judgment or refund uses the writer's terminal position,
+                // never the position of the later coinbase drain.
+                let at = match purpose {
+                    ServicePurpose::Delivery(i) => after.get(&id).and_then(|b| b.delivery.get(i as usize)).ok_or_else(invalid)?.0,
+                    ServicePurpose::Judgment | ServicePurpose::Refund => terminal_position(self.current_block, clock),
+                };
+                if at.ms != clock {
+                    return Err(invalid());
+                }
                 legs.observe(
                     upload::ServiceCredit { source: id, recipient: to, amount: n, block: self.current_block, purpose },
+                    at,
                     segment,
                 )?;
             }
+            segment.remaining = remaining;
             if let Some(cut) = &mut source.miss {
                 cut.credit_on(self.current_block, self.edge, segment.drained, n)?;
             }
@@ -219,14 +348,10 @@ impl CourtPaymentAuditV3 {
 
     #[cfg(test)]
     fn drain(&mut self, key: Hash64, payee: Hash64, amount: u64) {
-        self.drain_selected(key, payee, amount, None)
-    }
-
-    fn drain_selected(&mut self, key: Hash64, payee: Hash64, amount: u64, output: Option<crate::api::CourtDrainV3>) {
-        if key == palw_panel_payout_key_v1(&payee)
-            && let Some(segment) = self.recipients.get_mut(&payee)
+        if let Some((to, segment)) = self.recipients.get_mut(&key)
+            && *to == payee
         {
-            *segment = Segment { remaining: amount, drained: Some(self.edge), output };
+            *segment = Segment { remaining: amount, drained: Some(self.edge), output: None };
         }
     }
 
@@ -238,37 +363,52 @@ impl CourtPaymentAuditV3 {
         let block = point.block;
         self.edge = self.edge.checked_add(1).ok_or_else(invalid)?;
         self.closing.cross(point, entries, self.edge, &mut self.sources)?;
-        for entry in entries.iter().rev() {
+        for (index, entry) in entries.iter().enumerate().rev() {
             match entry {
+                Entry::KernelRouteRow { table: TABLE, key, old, new } if key.starts_with(court::TAG) && key.get(8) == Some(&CLAIM) => {
+                    let claim = Hash64::from_bytes(key[9..].try_into().map_err(|_| invalid())?);
+                    self.reporter.cross_ruling(claim, point, old.as_deref(), new.as_deref())?;
+                    unpublished::cross(&mut self.unpublished, claim, point, old.as_deref(), new.as_deref())?;
+                }
                 Entry::KernelRouteRow { table: TABLE, key, old, new }
                     if key.starts_with(court::TAG) && key.get(8) == Some(&DOCKET) =>
                 {
                     let claim = Hash64::from_bytes(key[9..].try_into().map_err(|_| invalid())?);
+                    if self.unpublished.contains_key(&claim) {
+                        return Err(invalid());
+                    }
                     if !self.claims.contains(&claim) {
                         continue;
                     }
                     let next = decode(new.as_deref().ok_or_else(invalid)?)?;
                     let previous = old.as_deref().map(decode).transpose()?;
+                    self.receipts.rewind_carriers(block, claim, previous.as_ref(), &next)?;
                     if matches!(next.book.times.failure, Some(Failure::NotCertified | Failure::CertifiedUnsettled))
                         && previous.as_ref().is_none_or(|j| j.book.times.failure.is_none())
                     {
-                        self.check_miss(claim, block, &next.balances)?;
+                        if self.pinned {
+                            self.check_pinned_balances(claim, &next.balances)?;
+                        } else {
+                            self.check_miss(claim, block, &next.balances)?;
+                        }
                     }
                     if next.book.times.claim != claim {
                         return Err(invalid());
                     }
                     self.receipts.rewind(block, previous.as_ref().map(|j| &j.book), &next.book, &next.balances)?;
                     let balances = previous.map(|j| j.balances).unwrap_or_default();
-                    self.credits(claim, &balances, &next.balances)?;
+                    self.selected_credits(claim, &balances, &next.balances, next.book.times.clock, preceding(&entries[..index]))?;
                 }
+                Entry::Payout { key, old, new: Some(p) } => self.rewind_addition(*key, *old, *p)?,
                 Entry::Payout { key, old: Some(p), new: None } => {
                     let (transaction, _) = payout.ok_or_else(invalid)?;
                     if let Some(index) = &mut end {
                         *index = index.checked_sub(1).ok_or_else(invalid)?;
                     }
                     let output = crate::api::CourtDrainV3 { block, transaction, index: end, value: p.amount };
-                    self.drain_selected(*key, p.payload, p.amount, Some(output));
+                    self.rewind_drain(*key, *p, output)?;
                 }
+                Entry::Payout { key, old: None, new: None } if self.recipients.contains_key(key) => return Err(invalid()),
                 _ => {}
             }
         }
@@ -372,6 +512,16 @@ impl CourtPaymentAuditV3 {
     }
 
     pub fn finish(self) -> io::Result<()> {
+        if self.pinned {
+            return Err(invalid());
+        }
+        self.complete()
+    }
+
+    fn complete(self) -> io::Result<()> {
+        if self.unpublished.values().any(Option::is_some) {
+            return Err(io::Error::new(io::ErrorKind::WouldBlock, "missing Court history through the unpublished Original"));
+        }
         if !self.sources.is_empty() {
             return Err(invalid());
         }

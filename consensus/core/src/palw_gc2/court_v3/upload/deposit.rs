@@ -145,22 +145,44 @@ impl Book {
     /// Compare the block, not its timestamp or the recipient's current row.
     pub fn service_created_on(&self, id: Case, block: Hash64, cut: DepositAtCut) -> io::Result<u64> {
         let e = self.entries.get(&id).ok_or_else(invalid)?;
-        if block == Hash64::default() || cut.parts == 0 || cut.parts > e.parts.len() || cut.parts > e.start.quote.delivery.len() {
+        let release = self.native_disposition(id)?;
+        let quote = &e.start.quote;
+        // A checkpoint is after all events on its block. Even a balanced
+        // caller projection may omit a delivery or classify a provider
+        // reserve as already due. Rejoin the prefix without copying bodies.
+        if block == Hash64::default()
+            || cut.parts == 0
+            || cut.parts > e.parts.len()
+            || cut.parts > quote.delivery.len()
+            || cut.opening != quote.total()?
+            || cut.burned != quote.occupation()?
+            || !cut.balanced()
+            || e.parts[cut.parts..].iter().any(|p| p.accepted.block == block)
+            || !cut.released && release.is_some_and(|r| r.accepted.block == block)
+        {
             return Err(invalid());
         }
         let mut amount = 0u64;
-        for (p, fee) in e.parts.iter().zip(&e.start.quote.delivery).take(cut.parts) {
+        let mut due = 0u64;
+        for (p, &fee) in e.parts.iter().zip(&quote.delivery).take(cut.parts) {
+            due = due.checked_add(fee).ok_or_else(invalid)?;
             if p.accepted.block == block {
-                amount = amount.checked_add(*fee).ok_or_else(invalid)?;
+                amount = amount.checked_add(fee).ok_or_else(invalid)?;
             }
         }
         if cut.released {
-            let r = self.releases.get(&id).ok_or_else(invalid)?;
+            let r = release.ok_or_else(invalid)?;
+            let costs = quote.release_costs(cut.parts, r.measured_units, e.stored)?;
+            if cut.parts != e.parts.len() || cut.held != costs.storage || r.fees.adjudication != costs.judgment {
+                return Err(invalid());
+            }
+            let terminal = r.fees.adjudication.checked_add(r.fees.refund).ok_or_else(invalid)?;
+            due = due.checked_add(terminal).ok_or_else(invalid)?;
             if r.accepted.block == block {
-                amount = amount.checked_add(r.fees.adjudication).and_then(|n| n.checked_add(r.fees.refund)).ok_or_else(invalid)?;
+                amount = amount.checked_add(terminal).ok_or_else(invalid)?;
             }
         }
-        if amount > cut.due {
+        if due != cut.due || cut.held == 0 {
             return Err(invalid());
         }
         Ok(amount)
@@ -168,12 +190,10 @@ impl Book {
 
     fn deposit_through(&self, id: Case, deadline: u64, block: Hash64, ms: u64) -> io::Result<Option<DepositAtCut>> {
         let entry = self.entries.get(&id).ok_or_else(invalid)?;
-        let terminal = if self.releases.contains_key(&id) {
-            let r = self.checked_release(id)?;
+        let terminal = if let Some(r) = self.checked_native_service(id)? {
             let storage = r.fees.storage.values().copied().try_fold(0u64, u64::checked_add).ok_or_else(invalid)?;
             Some((r.accepted, r.fees.adjudication, r.fees.refund, storage))
         } else {
-            self.check_unreleased(id)?;
             None
         };
         let q = &entry.start.quote;

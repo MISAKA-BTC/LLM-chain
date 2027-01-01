@@ -1,6 +1,7 @@
 //! Native finalization freezes only actually accepted fixed fees. Late debts
 //! remain payable from the same payer source and cannot enlarge reimbursement.
 use super::*;
+use crate::palw_state_v2::minimal_review::point_at_or_before;
 pub(super) const FINAL:&[u8]=b"MinimalReviewFee/v2/final/";
 #[derive(Clone,Debug,PartialEq,Eq,BorshSerialize,BorshDeserialize)]
 pub struct MinimalReviewFeeFinalizationV1 {
@@ -39,7 +40,7 @@ pub(super) fn reserve(b:&mut TransitionBuilder<'_>,a:&FeeAccount)->Result<(),Pal
     let t=offer.offer.review.as_ref().ok_or(INVALID)?;
     write(b,a.lease,key(FINAL,a.offer),Some(&initial(a,t.fee_finalization_daa)))
 }
-fn paid_before(state:&PalwChainStateV2,a:&FeeAccount,cutoff:u64,blue:u64)
+fn paid_before(state:&PalwChainStateV2,a:&FeeAccount,cutoff:u64,seal:PalwBlockContextV2)
     ->io::Result<(u64,Hash64,usize)>{
     let mut receipts=Vec::new();
     for role in [ReviewRoleV1::G14,ReviewRoleV1::GateC] {
@@ -47,15 +48,21 @@ fn paid_before(state:&PalwChainStateV2,a:&FeeAccount,cutoff:u64,blue:u64)
         slot.validate()?;
         if slot.paid{receipts.push(slot.payment);}
     }
-    finalized_payments(receipts,cutoff,blue)
+    finalized_payments(receipts,cutoff,seal)
 }
-fn finalized_payments(payments:Vec<MinimalReviewFeePaymentV1>,cutoff:u64,blue:u64)->io::Result<(u64,Hash64,usize)> {
+fn finalized_payments(payments:Vec<MinimalReviewFeePaymentV1>,cutoff:u64,seal:PalwBlockContextV2)->io::Result<(u64,Hash64,usize)> {
     if payments.len()>2{return Err(invalid("too many successful fee receipts"))}
     let mut receipts=Vec::new();let mut sum=0u64;let mut paid=0;
     for payment in payments {
-        if payment.accepted.blue_score<=blue{paid+=1;}
+        // A late debit may follow the seal. Equal scores cannot turn a
+        // sibling, or a changed context for the same block, into a payment.
+        let included=point_at_or_before(payment.accepted,seal);
+        if included {paid+=1;}
+        else if !history::later(seal,payment.accepted) {
+            return Err(invalid("fee payment and finalization have inconsistent selected points"));
+        }
         if payment.accepted.daa_score<=cutoff {
-            if payment.accepted.blue_score>blue{return Err(invalid("fee finalization omitted an eligible prior payment"))}
+            if !included{return Err(invalid("fee finalization omitted an eligible prior payment"))}
             sum=sum.checked_add(payment.service_sompi()).ok_or_else(||invalid("fee sum overflow"))?;
             receipts.push(payment);
         }
@@ -73,9 +80,8 @@ pub(super) fn check(state:&PalwChainStateV2,a:&FeeAccount,slot:&MinimalReviewFee
             return Err(invalid("unsigned finalization slot contains money"))
         }return Ok(())
     }
-    let (sum,root,paid)=paid_before(state,a,slot.cutoff_daa,slot.point.blue_score)?;
-    if slot.point.block==Hash64::default()||slot.point.blue_score<a.accepted.blue_score
-        ||slot.point.daa_score<a.accepted.daa_score||slot.paid_service_sompi!=sum||slot.payment_root!=root
+    let (sum,root,paid)=paid_before(state,a,slot.cutoff_daa,slot.point)?;
+    if !history::later(a.accepted,slot.point)||slot.paid_service_sompi!=sum||slot.payment_root!=root
         ||slot.point.daa_score<=slot.cutoff_daa&&paid!=2{
         return Err(invalid("fee finalization precedes complete payment or the original finite cutoff"))
     }
@@ -86,7 +92,7 @@ pub(super) fn advance(b:&mut TransitionBuilder<'_>,point:&PalwBlockContextV2,a:&
     let mut slot=read::<MinimalReviewFeeFinalizationV1>(&b.state,key(FINAL,a.offer)).map_err(|_|INVALID)?.ok_or(INVALID)?;
     check(&b.state,a,&slot).map_err(|_|INVALID)?;
     if slot.finalized||(!both_successes_paid&&point.daa_score<=slot.cutoff_daa){return Ok(())}
-    let (sum,root,_)=paid_before(&b.state,a,slot.cutoff_daa,point.blue_score).map_err(|_|INVALID)?;
+    let (sum,root,_)=paid_before(&b.state,a,slot.cutoff_daa,*point).map_err(|_|INVALID)?;
     slot.finalized=true;slot.point=*point;slot.paid_service_sompi=sum;slot.payment_root=root;
     check(&b.state,a,&slot).map_err(|_|INVALID)?;
     write(b,a.lease,key(FINAL,a.offer),Some(&slot))
@@ -129,28 +135,47 @@ crate::palw_native_resource_v1::wire::wire_struct!(MinimalReviewRewardQuoteV1;u1
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn at(daa_score:u64,blue_score:u64)->PalwBlockContextV2 {
+        PalwBlockContextV2{block:Hash64::from_u64_word(blue_score),daa_score,blue_score,subsidy:0}
+    }
     fn receipt(accepted:u64,blue:u64,service:u64,txfee:u64)->MinimalReviewFeePaymentV1 {
         let mut p=MinimalReviewFeePaymentV1::empty();
-        p.accepted.daa_score=accepted;p.accepted.blue_score=blue;
+        p.accepted=at(accepted,blue);
         p.opening.service_sompi=service;p.opening.transaction_fee_sompi=txfee;
         p.opening.source.daa_score=accepted.saturating_sub(7);p
     }
     #[test] fn reimbursement_uses_acceptance_cutoff_and_excludes_transaction_fees() {
         let on_time=receipt(100,10,7,500);
         let late=receipt(101,11,19,800);
-        let (sum,root,paid)=finalized_payments(vec![on_time.clone()],100,10).unwrap();
+        let (sum,root,paid)=finalized_payments(vec![on_time.clone()],100,at(100,10)).unwrap();
         assert_eq!((sum,paid),(7,1));
         // A later accepted payment remains a real debt payment but cannot change
         // the previously sealed F or its evidence root.
-        let (after,after_root,paid_at_seal)=finalized_payments(vec![on_time,late],100,10).unwrap();
+        let (after,after_root,paid_at_seal)=finalized_payments(vec![on_time,late],100,at(100,10)).unwrap();
         assert_eq!((after,after_root,paid_at_seal),(sum,root,paid));
         // Even a producer body before the cutoff cannot backdate acceptance.
-        assert_eq!(finalized_payments(vec![receipt(101,11,19,800)],100,11).unwrap().0,0);
-        assert!(finalized_payments(vec![receipt(100,11,7,1)],100,10).is_err());
+        assert_eq!(finalized_payments(vec![receipt(101,11,19,800)],100,at(101,11)).unwrap().0,0);
+        assert!(finalized_payments(vec![receipt(100,11,7,1)],100,at(100,10)).is_err());
+    }
+    #[test]
+    fn fee_seal_orders_real_receipts_even_on_a_daa_plateau() {
+        let seal=at(100,10);
+        for (daa,blue) in [(100,9),(100,10)] {
+            assert_eq!(finalized_payments(vec![receipt(daa,blue,7,1)],100,seal).unwrap().0,7);
+        }
+        let mut sibling=receipt(100,10,7,1);
+        sibling.accepted.block=at(100,12).block;
+        assert!(finalized_payments(vec![sibling],100,seal).is_err());
+        for (daa,blue) in [(101,9),(101,10),(99,11)] {
+            assert!(finalized_payments(vec![receipt(daa,blue,7,1)],100,seal).is_err());
+        }
+        let late=receipt(102,12,7,1);
+        let closed=at(102,11);
+        assert_eq!(finalized_payments(vec![late],100,closed).unwrap(),finalized_payments(vec![],100,closed).unwrap());
     }
     #[test] fn actual_fee_sum_and_seat_count_are_bounded() {
-        assert!(finalized_payments(vec![receipt(1,1,u64::MAX,1),receipt(1,2,1,1)],1,2).is_err());
-        assert!(finalized_payments(vec![receipt(1,1,1,1);3],1,1).is_err());
+        assert!(finalized_payments(vec![receipt(1,1,u64::MAX,1),receipt(1,2,1,1)],1,at(1,2)).is_err());
+        assert!(finalized_payments(vec![receipt(1,1,1,1);3],1,at(1,1)).is_err());
     }
     fn quote(c:u64,f:u64)->MinimalReviewRewardQuoteV1 {
         let p=c/20;let r=p.min(f);let u=p-r;

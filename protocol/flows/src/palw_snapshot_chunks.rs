@@ -591,7 +591,42 @@ fn with_snapshot_suffix_reader_v1<T>(
     })
 }
 
+// The companion bytes are not part of the snapshot stream identity.
+// The verified state pins their order and digests. Count them against
+// both the wire and decoded limits before buffering or charging a peer.
+pub(crate) fn charge_extent_v2(total: u64, profile: Option<SnapshotCompressionV1>, extra: usize) -> io::Result<u64> {
+    let wire_cap = crate::palw_gossip::PALW_PRUNING_STATE_MAX_BYTES as u64;
+    let decoded = profile.map_or(0, |p| p.decoded);
+    let cap = if profile.is_some_and(|p| p.codec == SNAPSHOT_CODEC_ZLIB_V1) { DECODED_SNAPSHOT_MAX_BYTES } else { wire_cap };
+    if (extra != 0 && profile.is_none())
+        || total.checked_add(extra as u64).is_none_or(|n| n > wire_cap)
+        || decoded.checked_add(extra as u64).is_none_or(|n| n > cap)
+    {
+        return Err(invalid("relay charges exceed negotiated snapshot limits"));
+    }
+    Ok(total.max(decoded) + extra as u64)
+}
+
+#[cfg(test)]
+#[test]
+fn relay_fee_sidecar_shares_wire_and_decoded_limits_with_the_snapshot() {
+    let wire = crate::palw_gossip::PALW_PRUNING_STATE_MAX_BYTES as u64;
+    let profile = |codec, decoded| Some(SnapshotCompressionV1 { codec, nonce: [1; 32], decoded });
+    assert_eq!(charge_extent_v2(wire, None, 0).unwrap(), wire);
+    assert!(charge_extent_v2(1, None, 32).is_err());
+    for (codec, limit) in [(SNAPSHOT_CODEC_ROWS_V1, wire), (SNAPSHOT_CODEC_ZLIB_V1, DECODED_SNAPSHOT_MAX_BYTES)] {
+        assert_eq!(charge_extent_v2(wire - 32, profile(codec, limit - 32), 32).unwrap(), limit);
+        assert!(charge_extent_v2(wire - 31, profile(codec, limit - 32), 32).is_err());
+        assert!(charge_extent_v2(wire - 32, profile(codec, limit - 31), 32).is_err());
+    }
+}
+
+mod journals;
+pub(crate) use journals::VerifiedJournals;
+
 pub(crate) struct SnapshotSender {
+    journals: journals::JournalSuffix,
+    pub charges: Option<kaspa_consensus_core::api::relay_charges::RelayChargesV2>,
     spill: SnapshotSpill,
     pub point: Hash64,
     pub root: Hash64,
@@ -638,7 +673,7 @@ impl SnapshotSender {
         if total == 0 {
             return Err(invalid("empty snapshot stream"));
         }
-        Ok(Self { spill, point, root, total, count: chunk_count(total), next: 0, profile })
+        Ok(Self { spill, point, root, total, count: chunk_count(total), next: 0, profile, charges: None, journals: Default::default() })
     }
     pub(crate) fn encode_snapshot(
         spill: SnapshotSpill,
@@ -711,7 +746,7 @@ impl SnapshotSender {
         if spill.expired() {
             return Err(io::Error::new(io::ErrorKind::TimedOut, "row export lease expired"));
         }
-        Ok(Self { spill, point, root: hash.finalize(), total, count: chunk_count(total), next: 0, profile: Some(profile) })
+        Ok(Self { spill, point, root: hash.finalize(), total, count: chunk_count(total), next: 0, profile: Some(profile), charges: None, journals: Default::default() })
     }
     /// Shared production chunk encoder, also exercised over the real P2P router.
     pub(crate) fn reply_message(
@@ -720,7 +755,7 @@ impl SnapshotSender {
         root: Option<Hash64>,
         index: u32,
     ) -> Result<
-        (kaspa_p2p_lib::pb::PruningPointPalwStateMessage, Option<kaspa_consensus_core::palw_native_resource_v1::NativeDemandLeaseV1>),
+        (kaspa_p2p_lib::pb::PruningPointPalwStateMessage, [Option<kaspa_consensus_core::palw_native_resource_v1::NativeDemandLeaseV1>; 2]),
         NativeSnapshotDecodeErrorV1,
     > {
         self.check_chunk_request_v1(point, root, index)?;
@@ -730,6 +765,12 @@ impl SnapshotSender {
         )
         .map_err(NativeSnapshotDecodeErrorV1::Capacity)?;
         let bytes = self.chunk(point, root, index)?;
+        let (relay_charges, fee_lease) = if self.next == self.count && let Some(charges) = self.charges.take() {
+            let (raw, ticket) = charges.into_wire();
+            (raw, Some(ticket))
+        } else {
+            (Vec::new(), None)
+        };
         Ok((
             kaspa_p2p_lib::pb::PruningPointPalwStateMessage {
                 found: true,
@@ -743,12 +784,14 @@ impl SnapshotSender {
                     .as_byte_slice()
                     .to_vec(),
                 palw_state: bytes,
+                relay_charges,
+                journal_root: self.advertised_journals_v2(),
                 snapshot_codec: self.profile.map_or(0, |p| p.codec),
                 decoded_bytes: self.profile.map_or(0, |p| p.decoded),
                 snapshot_nonce: self.profile.map_or_else(Vec::new, |p| p.nonce.to_vec()),
                 ..Default::default()
             },
-            lease,
+            [lease, fee_lease],
         ))
     }
     pub(crate) fn expired(&self) -> bool {
@@ -788,7 +831,7 @@ impl SnapshotSender {
         self.check_chunk_request_v1(point, root, index)?;
         let offset = index as u64 * CHUNK_BYTES as u64;
         let mut bytes = vec![0; (self.total - offset).min(CHUNK_BYTES as u64) as usize];
-        self.spill.file.seek(SeekFrom::Start(offset)).map_err(NativeSnapshotDecodeErrorV1::LocalStorage)?;
+        self.spill.file.seek(SeekFrom::Start(self.journals.offset + offset)).map_err(NativeSnapshotDecodeErrorV1::LocalStorage)?;
         self.spill.file.read_exact(&mut bytes).map_err(NativeSnapshotDecodeErrorV1::LocalStorage)?;
         self.next += 1;
         Ok(bytes)

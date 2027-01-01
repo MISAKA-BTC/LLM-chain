@@ -6667,6 +6667,7 @@ dependencies = [
  "misaka-palw-host-security",
  "misaka-palw-kernel",
  "misaka-palw-panel",
+ "misaka-palw-positive-contract",
  "misaka-palw-tir",
  "misaka-palw-tir-artifact",
  "misaka-palw-tir-exec",

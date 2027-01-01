@@ -502,6 +502,9 @@ message RequestPruningPointPalwStateMessage{
   // row-stream generation under codec2/protocol109. Any other value is refused.
   // The total generation is <=384MiB; it is never sent as one P2P message.
   uint64 rowStreamGeneration = 7;
+  // Opt in to the same served point's bounded immutable journal suffix.
+  // Its raw continuation starts at index zero under the advertised root.
+  bool includeJournals = 8;
 }
 
 message PruningPointPalwStateMessage{
@@ -529,6 +532,13 @@ message PruningPointPalwStateMessage{
   uint32 snapshotCodec = 11;
   uint64 decodedBytes = 12;
   bytes snapshotNonce = 13;
+  // Optional on the final compressed pruning chunk only. One original
+  // 32-byte fee partition per selected op14 authorization in native key
+  // order. Independently authenticated by the restored metadata charges.
+  bytes relayCharges = 14;
+  // Final compressed state chunk only. Empty if no journal follows.
+  // The selected native heads independently authenticate every record.
+  bytes journalRoot = 15;
 }
 
 // One class's declaration, as the accept path would have indexed it.

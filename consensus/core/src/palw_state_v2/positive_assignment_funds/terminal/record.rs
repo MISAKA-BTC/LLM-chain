@@ -24,6 +24,7 @@ struct Slot {
     // Preserve even already paid units so a new identifier or reordered
     // admission cannot revive one after detach and replacement.
     services: Vec<(Unit, bool)>,
+    unprovided: Option<metadata::RetentionFailure>,
     payment: Payment,
     posted_bytes: u64,
 }
@@ -93,23 +94,41 @@ impl borsh::BorshSerialize for Posted {
 }
 
 impl Posted {
-    /// The paid account, order, outputs and once subjects are derived
-    /// again. Only the fixed checkpoint is taken from local storage.
-    pub(super) fn from_checkpoint(slot: batch::Full, boundary: AssignmentControlBoundaryV2, end: u64) -> Option<Self> {
+    // One marker per line, an additional receipt write for each C
+    // service, then exactly one funding row. Determine the interval
+    // before changing anything and use it for live, cold and IBD reads.
+    fn planned(slot: batch::Full, boundary: AssignmentControlBoundaryV2) -> Option<Self> {
         let start = usize::try_from(boundary.before_delta_end).ok()?;
-        let end = usize::try_from(end).ok()?;
         let responses = slot.lines.iter().filter(|l| slot.purpose == Purpose::CaseC && l.service.is_some()).count();
-        let expected_end = start.checked_add(slot.lines.len())?.checked_add(responses)?.checked_add(1)?;
+        let end = start.checked_add(slot.lines.len())?.checked_add(responses)?.checked_add(1)?;
         if slot.lines.is_empty()
             || boundary.assignment != slot.assignment
             || boundary.origin != slot.origin
             || boundary.origin.event_ordinal != 0
-            || end != expected_end
             || boundary.canonical_bytes().is_err()
         {
             return None;
         }
         Some(Self { slot, boundary, interval: start..end })
+    }
+
+    pub(super) fn from_live_prefix(
+        slot: batch::Full,
+        boundary: AssignmentControlBoundaryV2,
+        root: Hash64,
+        first: usize,
+    ) -> Option<Self> {
+        if !starts_at(&boundary, root, first) {
+            return None;
+        }
+        Self::planned(slot, boundary)
+    }
+
+    /// The paid account, order, outputs and once subjects are derived
+    /// again. Only the fixed checkpoint is taken from local storage.
+    pub(super) fn from_checkpoint(slot: batch::Full, boundary: AssignmentControlBoundaryV2, end: u64) -> Option<Self> {
+        let image = Self::planned(slot, boundary)?;
+        (image.interval.end == usize::try_from(end).ok()?).then_some(image)
     }
 
     /// A forward import has the executed prefix and accepting block. It
@@ -255,6 +274,30 @@ pub(in super::super) struct Recovered<'a> {
     pub pending: usize,
 }
 
+fn starts_at(boundary: &AssignmentControlBoundaryV2, root: Hash64, first: usize) -> bool {
+    boundary.pre_event_root.0 == root.as_bytes() && usize::try_from(boundary.before_delta_end).ok() == Some(first)
+}
+
+// A retained selection can have many full debits. Match the next
+// forward position without using an arrival index or a caller ordinal.
+pub(super) fn next_debit<'a>(
+    boundaries: impl Iterator<Item = &'a AssignmentControlBoundaryV2>,
+    root: Hash64,
+    first: usize,
+) -> Option<usize> {
+    let mut matches = boundaries.enumerate().filter(|(_, boundary)| starts_at(boundary, root, first));
+    let (index, _) = matches.next()?;
+    matches.next().is_none().then_some(index)
+}
+
+impl Recovered<'_> {
+    pub(super) fn pending_after(&self, paid: usize) -> Option<usize> {
+        let remaining = self.spends.len().checked_sub(paid)?;
+        let pending = self.pending.checked_add(remaining)?;
+        (paid.checked_add(pending)? == self.closure.capacity()).then_some(pending)
+    }
+}
+
 pub(super) fn interval(
     delta: &PalwStateDeltaV2,
     origin: misaka_palw_positive_contract::rows::AcceptedOrigin,
@@ -304,10 +347,11 @@ pub(super) fn posted_extent(a: &Account<'_>, payment: &Payment, services: &[(Uni
     u32::try_from(bytes.checked_add(lines.checked_mul(line)?)?).ok().map(u64::from)
 }
 
-fn inventory(accounts: &[Account<'_>], frozen: &batch::Frozen) -> Option<Vec<Slot>> {
+fn inventory(accounts: &[Account<'_>], frozen: &batch::Frozen, fixed: &metadata::Originals<'_>) -> Option<Vec<Slot>> {
     if accounts.is_empty() || accounts.len() != frozen.payments.len() || accounts.len() != frozen.issued.len() {
         return None;
     }
+    let mut originals = fixed.entries.iter();
     let mut slots = Vec::new();
     slots.try_reserve_exact(accounts.len()).ok()?;
     for ((a, paid), payment) in accounts.iter().zip(&frozen.issued).zip(&frozen.payments) {
@@ -327,10 +371,14 @@ fn inventory(accounts: &[Account<'_>], frozen: &batch::Frozen) -> Option<Vec<Slo
             after: a.final_legs()?,
             posted_bytes: posted_extent(a, payment, &services)?,
             services,
+            unprovided: match a.purpose {
+                Purpose::CaseC => None,
+                Purpose::PosterA | Purpose::ProverJoin => originals.next()?.retention_failure(a)?,
+            },
             payment: payment.clone(),
         });
     }
-    Some(slots)
+    originals.next().is_none().then_some(slots)
 }
 
 impl Closure {
@@ -361,7 +409,11 @@ impl Closure {
                 }
                 _ => return None,
             };
-            if slot.posted_bytes > bytes || slot.services.len() > units as usize {
+            let available = match slot.purpose {
+                Purpose::CaseC => slot.unprovided.is_none() && slot.services.len() <= units as usize,
+                _ => slot.services.len().checked_add(usize::from(slot.unprovided.is_some()))? == units as usize,
+            };
+            if slot.posted_bytes > bytes || !available {
                 return None;
             }
         }
@@ -372,24 +424,33 @@ impl Closure {
         self.slots.iter().try_fold(0u64, |sum, s| sum.checked_add(s.posted_bytes))
     }
 
-    // Price typed vectors, including retained capacities, independently
-    // of byte extents. Pending accounts are included in this upper bound.
-    pub(super) fn projection_heap(&self) -> Option<u64> {
+    // The cold reader must quote actual vector capacities. The prospective
+    // writer uses the same layout with the maximum contractual counts.
+    pub(super) fn projection_base(slots: usize) -> Option<u64> {
         use std::mem::size_of;
-        let slots = self.slots.capacity().checked_mul(size_of::<Slot>())?;
-        let mut bytes = slots.checked_add(size_of::<Self>())?;
-        for s in &self.slots {
-            let outputs = s.payment.outputs.capacity().checked_mul(size_of::<(Digest, u64)>())?;
-            let lines = s.services.len().checked_add(s.before.len())?.checked_mul(size_of::<batch::Line>())?;
-            let services = s.services.capacity().checked_mul(size_of::<(Unit, bool)>())?;
-            bytes = bytes
-                .checked_add(services)?
-                .checked_add(outputs.checked_mul(2)?)?
-                .checked_add(lines)?
-                .checked_add(size_of::<Posted>())?
-                .checked_add(size_of::<batch::Full>())?;
-        }
+        let bytes = slots.checked_mul(size_of::<Slot>())?.checked_add(size_of::<Self>())?.checked_add(size_of::<archive::Images>())?;
         u64::try_from(bytes).ok()
+    }
+
+    pub(super) fn projection_account(services: usize, capacity: usize, outputs: usize) -> Option<u64> {
+        use std::mem::size_of;
+        // Frozen::lines allocates one position per service and per
+        // original leg even when the eventual payment has fewer lines.
+        let lines = services.checked_add(4)?.checked_mul(size_of::<batch::Line>())?;
+        let bytes = capacity
+            .checked_mul(size_of::<(Unit, bool)>())?
+            .checked_add(outputs.checked_mul(2)?.checked_mul(size_of::<(Digest, u64)>())?)?
+            .checked_add(lines)?
+            .checked_add(size_of::<Posted>())?
+            .checked_add(size_of::<batch::Full>())?;
+        u64::try_from(bytes).ok()
+    }
+
+    pub(super) fn projection_heap(&self) -> Option<u64> {
+        let total = self.slots.iter().try_fold(Self::projection_base(self.slots.capacity())?, |bytes, s| {
+            bytes.checked_add(Self::projection_account(s.services.len(), s.services.capacity(), s.payment.outputs.capacity())?)
+        })?;
+        usize::try_from(total).ok().map(|_| total)
     }
 
     pub(super) fn extent(&self, full: &batch::Full) -> Option<u64> {
@@ -411,6 +472,7 @@ impl Closure {
         window: Window,
         accounts: &[Account<'_>],
         frozen: &batch::Frozen,
+        fixed: &metadata::Originals<'_>,
     ) -> Option<Self> {
         let a = accounts.first()?;
         let close = a.close;
@@ -425,7 +487,7 @@ impl Closure {
         {
             return None;
         }
-        Some(Self { open, head, case, close, window, outcome, slots: inventory(accounts, frozen)? })
+        Some(Self { open, head, case, close, window, outcome, slots: inventory(accounts, frozen, fixed)? })
     }
 }
 
@@ -447,7 +509,7 @@ mod tests {
         let point = f.original_outpoint;
         let unit = Unit { account: point, purpose: 0, id: d, party, recipient: d, amount: 1, proof: pin, position: 1 };
         let legs = [f.worker, f.fee, f.capital, f.surplus];
-        let plan = super::super::reservation::estimate(id, pin, 1, 3).unwrap();
+        let plan = super::super::reservation::estimate(id, pin, 3, 3).unwrap();
         let slot = |purpose: Purpose, count: usize, expected: u64| {
             let poster = usize::from(purpose == Purpose::PosterA);
             let payment = Payment { outputs: vec![(d, 1); count + 1 + poster], burned: 0, returned: 1 };
@@ -496,6 +558,7 @@ mod tests {
                 before: legs,
                 after: legs,
                 services: vec![(unit, false); count],
+                unprovided: None,
                 payment,
                 posted_bytes: expected,
             }
@@ -539,13 +602,126 @@ mod tests {
                 slot(Purpose::PosterA, 2, plan.poster_bytes),
                 slot(Purpose::CaseC, 3, plan.case_bytes),
                 slot(Purpose::ProverJoin, 2, plan.join_bytes),
+                slot(Purpose::ProverJoin, 2, plan.join_bytes),
+                slot(Purpose::ProverJoin, 2, plan.join_bytes),
             ],
         };
+        assert_eq!(closure.projection_heap().unwrap(), plan.maximum_projection().unwrap());
         assert_eq!(borsh::object_length(&closure).unwrap() as u64, plan.closure_bytes);
+        closure.check_terminal_plan(&plan).unwrap();
+        // One negative finding replaces the unpaid retention unit. It is
+        // neither a third fixed item nor an input to the Case account.
+        for i in [0, 1, 2] {
+            closure.slots[i].unprovided = Some(metadata::RetentionFailure { manifest: d, finding: pin, position: 3 });
+            assert!(closure.check_terminal_plan(&plan).is_none());
+            let omitted = closure.slots[i].services.pop().unwrap();
+            assert_eq!(closure.check_terminal_plan(&plan).is_some(), i != 1);
+            closure.slots[i].unprovided = None;
+            closure.slots[i].services.push(omitted);
+        }
         closure.check_terminal_plan(&plan).unwrap();
         closure.slots[0].posted_bytes -= 1;
         closure.slots[2].posted_bytes += 1;
         assert!(closure.check_terminal_plan(&plan).is_none());
+    }
+
+    #[test]
+    fn full_inventory_prices_each_actual_balance_and_preserves_earlier_service_debits() {
+        let (row, f, ..) = journal_fixture();
+        let id = row.id();
+        let pin = row.reservation;
+        let plan = super::super::reservation::estimate(id, pin, 3, 3).unwrap();
+        let leg = |n| BalanceLeg { initial: n, remaining: n, paid: 0, burned: 0, refunded: 0 };
+        let mut close = pin;
+        close.origin.accepted_tx_ordinal += 1;
+        let mut total = plan.closure_bytes;
+        for index in 0..5 {
+            let original = NativeOutpoint { index, ..f.original_outpoint };
+            let (purpose, limit, count, legs, refund) = match index {
+                0 => (Purpose::PosterA, plan.poster_bytes, 2, [40, 15, 30, 15], 48),
+                1 => (Purpose::CaseC, plan.case_bytes, 3, [0, 5, 10, 5], 17),
+                _ => (Purpose::ProverJoin, plan.join_bytes, 2, [0, 5, 10, 5], 18),
+            };
+            let units: Vec<_> = (0..count)
+                .map(|n| Unit {
+                    account: original,
+                    purpose: n,
+                    id: Digest([10 * index as u8 + n + 1; 64]),
+                    party: f.authorization.payer,
+                    recipient: Digest([1; 64]),
+                    amount: if index == 0 { 6 } else { 1 },
+                    proof: pin,
+                    position: 1,
+                })
+                .collect();
+            let mut account = Account {
+                assignment: id,
+                purpose,
+                original,
+                current: original,
+                contract: pin.digest,
+                reservation: pin,
+                liability: f.liability,
+                owner: f.authorization.payer,
+                refund: f.authorization.refund_payload,
+                initial: legs.iter().sum(),
+                legs: legs.map(leg),
+                service: &units,
+                burn: [0; 4],
+                outcome: Outcome::Success(Digest([2; 64])),
+                close,
+            };
+            let mut services: Vec<_> = units.iter().map(|u| (*u, false)).collect();
+            let mut issued = Issued::new();
+            let full = account.distributions(&issued).unwrap();
+            assert_eq!(full.returned, refund);
+            let extent = posted_extent(&account, &full, &services).unwrap();
+            assert_eq!(extent, limit);
+            total += extent;
+
+            // A partially spent account requires the matching service
+            // marker. Its smaller payment never creates room on another J.
+            let first = units[0];
+            account.current.index += 10;
+            account.legs[1].paid = first.amount;
+            account.legs[1].remaining -= first.amount;
+            assert!(account.distributions(&issued).is_none());
+            let other = (first.purpose, [99; 64]);
+            issued.insert(other);
+            assert!(account.distributions(&issued).is_none());
+            issued.remove(&other);
+            issued.insert((first.purpose, first.id.0));
+            services[0].1 = true;
+            let remaining = account.distributions(&issued).unwrap();
+            assert_eq!(remaining.returned, refund);
+            assert!(posted_extent(&account, &remaining, &services).unwrap() < limit);
+        }
+        assert_eq!(total, plan.total_bytes);
+    }
+
+    #[test]
+    fn redo_finds_only_the_unique_native_prefix_across_equal_daa_payments() {
+        let (row, ..) = journal_fixture();
+        let root = Hash64::from_u64_word;
+        let boundary = |ordinal, at, end| AssignmentControlBoundaryV2 {
+            version: 2,
+            revision: 1,
+            assignment: row.id(),
+            origin: AcceptedOrigin { accepted_tx_ordinal: ordinal, ..row.origin },
+            selected_parent: NativeHash64([9; 64]),
+            pre_event_root: Digest(root(at).as_bytes()),
+            before_delta_end: end,
+            populated_inputs: Digest([3; 64]),
+            input_count: 1,
+            fee: 1,
+        };
+        let records = [boundary(1, 10, 3), boundary(2, 11, 7), boundary(3, 12, 12)];
+        for (index, &(at, first)) in [(10, 3), (11, 7), (12, 12)].iter().enumerate() {
+            assert_eq!(next_debit(records.iter(), root(at), first), Some(index));
+            assert_eq!(next_debit(records.iter(), root(at), first + 1), None);
+            assert_eq!(next_debit(records.iter(), root(13), first), None);
+        }
+        assert_eq!(next_debit([&records[1], &records[1]].into_iter(), root(11), 7), None);
     }
 
     #[test]

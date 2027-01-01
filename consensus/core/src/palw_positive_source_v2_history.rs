@@ -113,17 +113,31 @@ fn origin_key(material: &AcceptedMaterial) -> Result<[u8; 216], SourceErrorV2> {
 
 /// Checks A4's existing op3 literal, without assigning a new tag or domain.
 pub(super) fn check_request_literal(event: &SourceRequestEventV2<'_>) -> Result<(), SourceErrorV2> {
-    let mut expected = [0u8; 4909];
-    expected[..5].copy_from_slice(&[2, 0, 1, 0, 3]);
-    let mut remaining = &mut expected[5..];
-    event.request.serialize(&mut remaining).map_err(|_| SourceErrorV2::History)?;
-    event.requester.serialize(&mut remaining).map_err(|_| SourceErrorV2::History)?;
-    std::io::Write::write_all(&mut remaining, event.signature).map_err(|_| SourceErrorV2::History)?;
-    if !remaining.is_empty() || event.native_body != expected {
+    let (request, requester, signature) = signed_request_body_data(event.native_body)?;
+    if request != event.request || requester != event.requester || signature != event.signature {
         return Err(SourceErrorV2::Binding);
     }
     Ok(())
 }
+
+pub(crate) fn request_body_data(body: &[u8]) -> Result<SourceRequest, SourceErrorV2> {
+    signed_request_body_data(body).map(|(request, ..)| request)
+}
+
+/// Keep the exact principal and signature suffix for retained role replay.
+pub(crate) fn signed_request_body_data(body: &[u8]) -> Result<(SourceRequest, PrincipalId, &[u8; SIGNATURE_BYTES]), SourceErrorV2> {
+    use crate::palw_positive_court_v2::coordinator::native_body::SOURCE_REQUEST_BODY_BYTES_V2;
+    if body.len() as u64 != SOURCE_REQUEST_BODY_BYTES_V2 || body.get(..5) != Some(&[2, 0, 1, 0, 3]) {
+        return Err(SourceErrorV2::Binding);
+    }
+    let end = body.len() - SIGNATURE_BYTES - 64;
+    Ok((
+        borsh::from_slice(&body[5..end]).map_err(|_| SourceErrorV2::Binding)?,
+        borsh::from_slice(&body[end..end + 64]).map_err(|_| SourceErrorV2::Binding)?,
+        body[end + 64..].try_into().map_err(|_| SourceErrorV2::Binding)?,
+    ))
+}
+
 /// op4 carries only case + accepted RequestId + raw existing-G14 Vec body.
 /// Provider identity must come from actual carrier/delegation authority.
 pub(super) fn response_data<'a>(case: CaseId, event: &SourceResponseEventV2<'a>) -> Result<&'a [u8], SourceErrorV2> {

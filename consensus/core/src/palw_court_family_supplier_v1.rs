@@ -361,13 +361,26 @@ impl SignedFamilySupplierV1 {
     pub fn id_v1(&self) -> Result<Hash64, String> {
         self.terms.signing_message_v1()
     }
+    pub(crate) fn check_terms_v1(&self, expected: &FamilySupplierTermsV1, at: u64) -> Result<(), String> {
+        if &self.terms != expected || at < expected.accept_from_daa || at > expected.accept_until_daa {
+            return Err("family supplier consent differs from native inventory, policy or acceptance interval".into());
+        }
+        Ok(())
+    }
+
+    // Admission already reserved the pair from the signed TFO2 carrier.
+    // A fresh history read has no such source reservation. Reserve both
+    // roles even when wire v3 represents them with the same bytes.
+    pub(crate) fn verify_retained_v1(&self, at: u64, supplier_key: &[u8], sponsor_key: &[u8]) -> Result<(), String> {
+        crate::pq_accounts::auth_limits::rechecks::signatures(2).map_err(|_| "family restored consent capacity")?;
+        self.verify_v1(&self.terms, at, supplier_key, sponsor_key)
+    }
+
     /// `expected` is the native derivation at the admission seam, including the
     /// current signer identities and approved prices. This pure check cannot
     /// establish those facts or install a service reservation by itself.
     pub fn verify_v1(&self, expected: &FamilySupplierTermsV1, at: u64, supplier_key: &[u8], sponsor_key: &[u8]) -> Result<(), String> {
-        if &self.terms != expected || at < expected.accept_from_daa || at > expected.accept_until_daa {
-            return Err("family supplier consent differs from native inventory, policy or acceptance interval".into());
-        }
+        self.check_terms_v1(expected, at)?;
         let msg = self.terms.signing_message_v1()?;
         for (key, signature) in [(supplier_key, &self.supplier_signature), (sponsor_key, &self.sponsor_signature)] {
             if signature.len() != crate::mldsa87_primitives::MLDSA87_SIGNATURE_LEN
@@ -472,8 +485,7 @@ mod tests {
             );
         }
     }
-    #[test]
-    fn family_supplier_joint_signatures_bind_scope_prices_and_horizons() {
+    fn signed_supplier_pair() -> (SignedFamilySupplierV1, Vec<u8>, Vec<u8>) {
         let supplier = libcrux_ml_dsa::ml_dsa_87::generate_key_pair([81; 32]);
         let sponsor = libcrux_ml_dsa::ml_dsa_87::generate_key_pair([82; 32]);
         let h = |n| Hash64::from_bytes([n; 64]);
@@ -506,9 +518,52 @@ mod tests {
             Some(libcrux_ml_dsa::ml_dsa_87::sign(key, msg, context, [83; 32]).unwrap().as_ref().to_vec())
         })
         .unwrap();
-        let check = |s: &SignedFamilySupplierV1, expected: &FamilySupplierTermsV1, at| {
-            s.verify_v1(expected, at, supplier.verification_key.as_ref(), sponsor.verification_key.as_ref())
-        };
+        (signed, supplier.verification_key.as_slice().to_vec(), sponsor.verification_key.as_slice().to_vec())
+    }
+
+    #[test]
+    fn retained_supplier_charges_both_roles_once_per_walk_and_never_reuses_a_failed_pair() {
+        use crate::pq_accounts::auth_limits::{Block, Scheme, rechecks, with_source_preparation};
+        let (signed, supplier, sponsor) = signed_supplier_pair();
+        let mut block = Block::default();
+        let ml = Scheme::MlDsa87.cost();
+        let restore = |s: &SignedFamilySupplierV1| s.verify_retained_v1(10, &supplier, &sponsor);
+        for walk in 1..=2 {
+            with_source_preparation(Some(&mut block), || {
+                // Static admission and both regenerated packet views must
+                // not debit a second pair within this restoration.
+                signed.verify_v1(&signed.terms, 10, &supplier, &sponsor).unwrap();
+                restore(&signed).unwrap();
+                for _ in 0..2 {
+                    signed.check_terms_v1(&signed.terms, 10).unwrap();
+                }
+                assert!(signed.check_terms_v1(&signed.terms, 21).is_err());
+            })
+            .unwrap();
+            assert_eq!(block.used(), ml.times(2 * walk).unwrap());
+        }
+        let mut changed = signed.clone();
+        changed.sponsor_signature[0] ^= 1;
+        with_source_preparation(Some(&mut block), || {
+            assert!(restore(&changed).is_err());
+            restore(&signed).unwrap();
+        })
+        .unwrap();
+        assert_eq!(block.used(), ml.times(8).unwrap());
+        let overflow = with_source_preparation(Some(&mut block), || {
+            rechecks::signatures(17).unwrap();
+            assert!(restore(&signed).is_err());
+        });
+        assert!(overflow.is_err());
+        assert_eq!(block.used(), ml.times(8).unwrap());
+    }
+
+    #[test]
+    fn family_supplier_joint_signatures_bind_scope_prices_and_horizons() {
+        let (signed, supplier, sponsor) = signed_supplier_pair();
+        let terms = signed.terms.clone();
+        let h = |n| Hash64::from_bytes([n; 64]);
+        let check = |s: &SignedFamilySupplierV1, expected: &FamilySupplierTermsV1, at| s.verify_v1(expected, at, &supplier, &sponsor);
         assert!(check(&signed, &terms, 10).is_ok());
         assert!(check(&signed, &terms, 20).is_ok());
         assert!(check(&signed, &terms, 9).is_err());

@@ -27,10 +27,18 @@ pub struct SigningPermit {
 }
 
 impl SigningPermit {
-    /// Transfer the already checked companion lease into a bounded send.
-    /// A synchronous node guard cannot be converted or carried across await.
+    /// Recheck at handoff while retaining the original lock. A synchronous
+    /// node guard cannot be converted or carried across await.
     pub fn into_companion_file(self) -> io::Result<std::fs::File> {
-        self._companion.ok_or_else(|| invalid("a node issuer cannot act as a companion"))
+        self.transfer(ISSUER.get(), RELEASES)
+    }
+
+    fn transfer(self, issuer: Option<&Issuer>, releases: &[Release]) -> io::Result<std::fs::File> {
+        let held = self._companion.ok_or_else(|| invalid("a node issuer cannot act as a companion"))?;
+        let Some(Issuer::Companion(reader)) = issuer else {
+            return Err(invalid("missing installed companion for handoff"));
+        };
+        reader.transfer(held, releases)
     }
 }
 
@@ -284,10 +292,18 @@ impl ManifestV1 {
         if self == prior {
             return Ok(Decision::Resume);
         }
+        if prior.generation.checked_add(1) != Some(self.generation) || self.previous != prior.digest()? {
+            return Err(invalid("bootstrap fork, skipped generation or regressed protected position"));
+        }
+        self.check_protected_point(prior)?;
+        Ok(Decision::Update)
+    }
+
+    // Necessary even when only the endpoints of a verified history
+    // are visible to a companion. This never proves an intervening edge.
+    fn check_protected_point(&self, prior: &Self) -> io::Result<()> {
         if prior.network != self.network
             || prior.genesis != self.genesis
-            || prior.generation.checked_add(1) != Some(self.generation)
-            || self.previous != prior.digest()?
             || self.position < prior.position
             || self.daa < prior.daa
             || self.rate_clock_ms < prior.rate_clock_ms
@@ -298,7 +314,7 @@ impl ManifestV1 {
         {
             return Err(invalid("bootstrap fork, skipped generation or regressed protected position"));
         }
-        Ok(Decision::Update)
+        Ok(())
     }
 
     pub fn bootstrap_until(&self, authenticated_ms: u64, now_ms: u64, high_water_ms: u64, original_end_ms: u64) -> io::Result<u64> {

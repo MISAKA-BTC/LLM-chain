@@ -29,6 +29,7 @@ enum Action {
         claim: Hash64,
         reporter: TransactionOutpoint,
         disclosure: PathBuf,
+        gc2_first: Option<Gc2First>,
         salt_file: PathBuf,
         signed: Option<Signed>,
     },
@@ -39,6 +40,25 @@ enum Action {
         salt_file: PathBuf,
         output_object: PathBuf,
     },
+}
+
+// Same proposed coins and witness as the GC2 first-part issuer. In this
+// explicit mode disclosure is the signed First payload, not a direct packet.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Gc2First {
+    reservation: Hash64,
+    witness: PathBuf,
+    deposit: FilingCoin,
+    ordinary: FilingCoin,
+    fee: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FilingCoin {
+    point: TransactionOutpoint,
+    entry: UtxoEntry,
 }
 
 #[derive(Deserialize)]
@@ -104,21 +124,35 @@ pub(super) async fn prepare(
     let mut write = None;
     let result = match input.court_reporter {
         Action::Review { claim, offence, prior_queued_sompi } => reporter::distribution(state, claim, offence, prior_queued_sompi)?,
-        Action::Commit { claim, reporter, disclosure, salt_file, signed } => {
+        Action::Commit { claim, reporter, disclosure, gc2_first, salt_file, signed } => {
             let salt = opening(&salt_file)?;
-            let packet = read(&disclosure, 64 << 20)?;
-            let (original, close);
-            let proof = if packet.starts_with(WORK_FAULT_TAG) {
-                Disclosure::Minimal(&packet)
+            let (packet, witness, original, close);
+            let proof = if let Some(filing) = &gc2_first {
+                use kaspa_consensus_core::palw_gc2::court_v3::accepted::FilingInputs;
+                let (context, maximum) = state.gc2_court_input_limits_v3(claim, filing.reservation)?;
+                packet = read(&disclosure, context as usize)?;
+                witness = read(&filing.witness, maximum as usize)?;
+                let inputs = FilingInputs {
+                    deposit: Some((filing.deposit.point, &filing.deposit.entry)),
+                    ordinary: (filing.ordinary.point, &filing.ordinary.entry),
+                    fee: filing.fee,
+                };
+                Disclosure::Gc2First { reservation: filing.reservation, first: &packet, witness: &witness, inputs }
             } else {
-                let (block, _) = state.qf1_original_receipt(claim).ok_or("missing selected Original")?;
-                original = source(client, state, block).await?;
-                let reference = Moe2AwardSource::from_transactions(original.transactions.iter()).map_err(|e| e.reason())?.reference;
-                if reference.claim != claim {
-                    return Err("Original references another Claim".into());
+                packet = read(&disclosure, 64 << 20)?;
+                if packet.starts_with(WORK_FAULT_TAG) {
+                    Disclosure::Minimal(&packet)
+                } else {
+                    let (block, _) = state.qf1_original_receipt(claim).ok_or("missing selected Original")?;
+                    original = source(client, state, block).await?;
+                    let reference =
+                        Moe2AwardSource::from_transactions(original.transactions.iter()).map_err(|e| e.reason())?.reference;
+                    if reference.claim != claim {
+                        return Err("Original references another Claim".into());
+                    }
+                    close = source(client, state, reference.close).await?;
+                    Disclosure::Terminal { packet: &packet, original: &original, close: &close }
                 }
-                close = source(client, state, reference.close).await?;
-                Disclosure::Terminal { packet: &packet, original: &original, close: &close }
             };
             let entries = reporter::commitments(params, state, daa, claim, PalwBondKeyV2(reporter), &salt, proof)?;
             if let Some(signed) = signed {
@@ -162,6 +196,29 @@ pub(super) async fn prepare(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn split_commit_requires_an_explicit_first_and_both_funding_inputs() {
+        let h = Hash64::from_u64_word;
+        let point = TransactionOutpoint::new(h(1), 0);
+        let mut request = json!({"court_reporter":{"stage":"commit","claim":h(2),"reporter":point,
+            "disclosure":"first.bin","salt_file":"opening.json"}});
+        assert!(matches!(
+            serde_json::from_value::<Input>(request.clone()).unwrap().court_reporter,
+            Action::Commit { gc2_first: None, .. }
+        ));
+        let coin = UtxoEntry::new(20, kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(&h(3).as_bytes()), 5, false);
+        request["court_reporter"]["gc2_first"] = json!({"reservation":h(4),"witness":"witness.bin","fee":1,
+            "deposit":{"point":TransactionOutpoint::new(h(5),0),"entry":coin}});
+        assert!(serde_json::from_value::<Input>(request.clone()).is_err());
+        request["court_reporter"]["gc2_first"]["ordinary"] = json!({"point":TransactionOutpoint::new(h(5),1),"entry":coin});
+        assert!(matches!(
+            serde_json::from_value::<Input>(request.clone()).unwrap().court_reporter,
+            Action::Commit { gc2_first: Some(_), .. }
+        ));
+        request["court_reporter"]["gc2_first"]["recipient"] = json!(h(6));
+        assert!(serde_json::from_value::<Input>(request).is_err());
+    }
+
     #[test]
     fn reporting_does_not_accept_signing_seeds_or_unbound_payout_overrides() {
         assert!(serde_json::from_slice::<Opening>(&[42; 32]).is_err());

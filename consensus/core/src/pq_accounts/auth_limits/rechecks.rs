@@ -116,6 +116,21 @@ pub fn with_source_preparation<T>(reserved: Option<&mut Block>, prepare: impl Fn
     prepare_from(block, Usage::default(), None, prepare)
 }
 
+/// The holder funds either reservation version with exactly one ML-DSA-87
+/// input. Before the coin is selected, price that input in the same operation
+/// as all enrollment attempts. This disposable preview never reserves a real
+/// coin or changes the later source and accepting block reservations.
+pub fn with_schedule_opening_preview<T>(meter: Option<Block>, packet: &[u8], preview: impl FnOnce() -> T) -> io::Result<T> {
+    use crate::palw_state_v2::exec_carrier::control::{RESERVE, RESERVE_V2};
+    let Some(mut block) = meter else { return Ok(preview()) };
+    if !matches!(packet.first_chunk::<8>(), Some(RESERVE | RESERVE_V2)) {
+        return Err(invalid());
+    }
+    let paid = super::palw::price(packet)?.add_checked(Scheme::MlDsa87.cost())?;
+    block.reserve(paid, Declaration::default())?.finish()?;
+    prepare_from(&mut block, paid, None, preview)
+}
+
 /// The accepting mergeset already reserved every physical input. Carry
 /// that cost into the operation ceiling without debiting the block again.
 pub(super) fn with_paid_control<T>(block: &mut Block, tx: &crate::tx::Transaction, admit: impl FnOnce() -> T) -> io::Result<T> {
@@ -176,6 +191,14 @@ impl ReadMark {
 }
 
 impl ReadCost {
+    /// Repeated enrollment, public VSS attempts and Ready share the child
+    /// operation. Never include the freeze transaction's payer.
+    pub(crate) fn schedule_cut_fits(repeated: Option<Self>, checks: u64) -> bool {
+        Scheme::MlDsa87.cost().times(checks)
+            .and_then(|rows| repeated.map(|read| read.0).unwrap_or_default().add_checked(rows))
+            .is_ok_and(|total| total.fits(TX_MAX))
+    }
+
     pub fn replay(self) -> io::Result<()> {
         if ReadMark::current().is_none() {
             return Err(invalid());
@@ -227,16 +250,42 @@ pub(crate) struct Operation {
 }
 
 pub(crate) fn operation() -> Operation {
+    operation_from(Usage::default())
+}
+
+fn operation_from(subtotal: Usage) -> Operation {
     let outer = FOLD.with(|state| {
         let mut slot = state.borrow_mut();
         let Some(active) = slot.as_mut() else { return false };
         if active.operation.is_some() {
             return false;
         }
-        active.operation = Some(Usage::default());
+        active.operation = Some(subtotal);
         true
     });
     Operation { outer, local: std::marker::PhantomData }
+}
+
+/// A retained SCHEDULE round can have interleaved enrollment copies.
+/// Keep only this round's operation subtotal during one checkpoint scan.
+/// The enclosing block already paid for each preceding copy. A nested
+/// scan remains part of the caller's operation, including its own inputs.
+#[derive(Default)]
+pub(crate) struct ScheduleEnrollment(Usage);
+
+impl ScheduleEnrollment {
+    pub(crate) fn read<T>(&mut self, read: impl FnOnce() -> T) -> io::Result<T> {
+        let guard = operation_from(self.0);
+        if !guard.outer {
+            return Ok(read());
+        }
+        let result = read();
+        if !in_operation() {
+            return Err(invalid());
+        }
+        self.0 = ReadMark::current().ok_or_else(invalid)?.0;
+        Ok(result)
+    }
 }
 
 impl Drop for Operation {
@@ -309,6 +358,26 @@ pub fn recheck_exec_signature(verify: impl FnOnce() -> bool) -> bool {
 
 pub(crate) fn signatures(n: usize) -> io::Result<()> {
     reserve(|| u64::try_from(n).map_err(|_| invalid()))
+}
+
+/// Fresh selection reserves the input plus the extracted family approvals.
+/// An unpaired carrier can repeat both pledges in rent and preparation,
+/// plus history at installation. A missing export receipt also needs the
+/// original reservation checks. Bound the entire fallback against the same
+/// transaction, but debit each actual read just once, including failures.
+pub(crate) fn unpaired_family_read(tx: &crate::tx::Transaction, history: bool) -> io::Result<()> {
+    unpaired_export_read(tx, history, 0)
+}
+
+pub(crate) fn unpaired_export_read(tx: &crate::tx::Transaction, history: bool, exports: usize) -> io::Result<()> {
+    reserve(|| {
+        let reads = u64::try_from(exports).map_err(|_| invalid())?.checked_add(if history { 5 } else { 2 }).ok_or_else(invalid)?;
+        let extra = Scheme::MlDsa87.cost().times(reads)?;
+        if !super::native_static(tx)?.add_checked(extra)?.fits(TX_MAX) {
+            return Err(invalid());
+        }
+        Ok(1)
+    })
 }
 
 /// The two reads at birth (the selected export and captured consumer
@@ -529,6 +598,32 @@ mod tests {
             });
             assert_eq!(result.is_ok(), subtotal == 2);
             assert_eq!(pass.used(), if subtotal == 2 { second.used() } else { prefix.used() });
+        }
+    }
+
+    #[test]
+    fn interleaved_schedule_enrollments_resume_only_their_own_paid_subtotal() {
+        let cost = Scheme::MlDsa87.cost();
+        for _ in 0..2 {
+            let mut block = Block::default();
+            let mut a = ScheduleEnrollment::default();
+            let mut b = ScheduleEnrollment::default();
+            with_selected_fold(Some(&mut block), || {
+                for _ in 0..3 {
+                    a.read(|| signatures(6)).unwrap().unwrap();
+                    b.read(|| signatures(6)).unwrap().unwrap();
+                }
+            }).unwrap();
+            assert_eq!(block.used(), cost.times(36).unwrap());
+            assert!(with_selected_fold(Some(&mut block), || {
+                let _ = a.read(|| signatures(2));
+            }).is_err());
+            assert_eq!(block.used(), cost.times(36).unwrap());
+            assert!(with_source_preparation(Some(&mut block), || {
+                signatures(17).unwrap();
+                let _ = ScheduleEnrollment::default().read(|| signatures(2));
+            }).is_err());
+            assert_eq!(block.used(), cost.times(36).unwrap());
         }
     }
 

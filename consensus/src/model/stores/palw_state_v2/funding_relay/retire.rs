@@ -4,6 +4,7 @@
 use super::*;
 use kaspa_consensus_core::{
     palw_native_resource_v1::NativeDemandLeaseV1,
+    palw_positive_assignment_funds_v2::assignment_tx_precedes_v2,
     palw_positive_funding_relay_v2::{
         FundingRelayBodyErrorV2, funding_relay_carrier_matches_v2, verify_funding_relay_package_signatures_v2,
     },
@@ -11,10 +12,7 @@ use kaspa_consensus_core::{
     palw_state_v2::PalwStateCarriageV2,
 };
 use misaka_palw_positive_contract::{
-    assignment::{
-        funding_relay::{FUNDING_RELAY_OPERATION_V2, RelayFundingPurposeV2},
-        funding_relay_rows::FundingRelayCustodyRowV2,
-    },
+    assignment::{funding_relay::RelayFundingPurposeV2, funding_relay_rows::FundingRelayCustodyRowV2},
     native::NativeRowKey,
     rows::{NativeHash64, NativeOutpoint},
 };
@@ -29,7 +27,7 @@ pub(crate) struct Page {
     _scratch: NativeDemandLeaseV1,
 }
 
-fn required(aux: &PositiveAuxRowsV2, row: NativeRowKey) -> StoreResult<NativeRowBody> {
+pub(super) fn required(aux: &PositiveAuxRowsV2, row: NativeRowKey) -> StoreResult<NativeRowBody> {
     let k = row.encode();
     let value = aux.get(&(KERNEL_AUX_TABLE, k.clone())).ok_or_else(|| capacity("missing retirement link"))?;
     Ok(NativeRowValue::decode(&k, value).map_err(|_| invalid("corrupt retirement link"))?.body)
@@ -53,6 +51,9 @@ fn released(
     let Some(binding) = custody.binding else {
         return Ok(!custody.pending_slot_occupied(auth, checkpoint).map_err(|_| invalid("retired pending slot"))?);
     };
+    if !auth.origin.in_earlier_block_than(binding.origin) {
+        return Err(invalid("binding lacks prior accepted custody"));
+    }
     // A moved cursor is not drained. Keep every predecessor until the final
     // debit itself is beyond the retained rollback horizon.
     let id = auth.terms.assignment;
@@ -87,11 +88,16 @@ fn released(
             }
             row.last_settlement
         }
-        RelayFundingPurposeV2::ProverJoin => return Ok(false),
+        RelayFundingPurposeV2::ProverJoin => {
+            let Some((last, retention, margin)) = PalwStateCarriageV2::drained_join_in_aux_v2(aux, auth, custody) else {
+                return Ok(false);
+            };
+            return Ok(covered(checkpoint, retention, margin, Some(last.accepted_daa)));
+        }
     };
     let last = settlement.ok_or_else(|| capacity("missing final settlement"))?;
-    if last.origin.accepted_daa < binding.origin.accepted_daa || last.origin.accepted_blue_score < binding.origin.accepted_blue_score {
-        return Err(invalid("final settlement predates the binding"));
+    if !assignment_tx_precedes_v2(binding.origin, last.origin) {
+        return Err(invalid("final settlement does not follow the binding"));
     }
     Ok(covered(checkpoint, custody.retention_until_daa, rollback, Some(last.origin.accepted_daa)))
 }
@@ -103,6 +109,29 @@ impl Page {
 }
 
 impl DbPalwStateV2Store {
+    /// Unlike the live payment reader, a recovery read can encounter a
+    /// legitimately collected duplicate. The fee record is never collected.
+    /// Recompute eligibility using the actual retention checkpoint and all
+    /// selected payments. A missing payload alone proves nothing.
+    pub(crate) fn check_restored_relay_material_v2(
+        &self,
+        aux: &PositiveAuxRowsV2,
+        auth: &FundingRelayAuthorizationRowV2,
+        custody: &FundingRelayCustodyRowV2,
+        checkpoint: impl FnOnce() -> StoreResult<u64>,
+    ) -> StoreResult<()> {
+        custody.check_pair(auth).map_err(|_| invalid("retained relay pair differs"))?;
+        if let Some(raw) = self.db.get_pinned(key(auth.material.digest))? {
+            if !funding_relay_carrier_matches_v2(&custody.registration_body(auth), raw.as_ref()) {
+                return Err(invalid("retained relay payload differs from both signed rows"));
+            }
+        } else if !released(aux, auth, custody, checkpoint()?)? {
+            return Err(capacity("required relay carrier not yet available"));
+        }
+        self.read_funding_relay_charge_v2(auth)?.ok_or_else(|| capacity("required relay fee not yet available"))?;
+        Ok(())
+    }
+
     /// Called outside the publication lock on a verified pruning snapshot.
     /// Scan only row 19, with independent point reads into the very same root.
     pub(crate) fn plan_relay_retirement_v2(
@@ -151,14 +180,7 @@ impl DbPalwStateV2Store {
                 continue;
             }
             let Some(raw) = self.db.get_pinned(key(auth.material.digest))? else { continue };
-            let body = FundingRelayRegistrationBodyV2 {
-                version: misaka_palw_positive_contract::CONTRACT_VERSION,
-                revision: misaka_palw_positive_contract::CONTRACT_REVISION,
-                operation: FUNDING_RELAY_OPERATION_V2,
-                terms: auth.terms,
-                purpose_signature: auth.purpose_signature,
-                relay_signature: custody.relay_signature,
-            };
+            let body = custody.registration_body(&auth);
             if !funding_relay_carrier_matches_v2(&body, raw.as_ref()) {
                 return Err(invalid("retirement carrier differs from the signed rows"));
             }
@@ -223,6 +245,30 @@ impl DbPalwStateV2Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn retirement_requires_a_distinct_later_debit_even_on_a_tied_daa() {
+        use misaka_palw_positive_contract::rows::AcceptedOrigin;
+        let binding = AcceptedOrigin {
+            accepting_block: NativeHash64([1; 64]),
+            carrier_block: NativeHash64([1; 64]),
+            carrier_transaction: NativeHash64([2; 64]),
+            accepted_blue_score: 9,
+            accepted_daa: 7,
+            accepted_tx_ordinal: 2,
+            event_ordinal: 0,
+        };
+        let payment = AcceptedOrigin { carrier_transaction: NativeHash64([3; 64]), accepted_tx_ordinal: 3, ..binding };
+        assert!(assignment_tx_precedes_v2(binding, payment));
+        for changed in [
+            AcceptedOrigin { accepted_tx_ordinal: 1, ..payment },
+            AcceptedOrigin { carrier_transaction: binding.carrier_transaction, ..payment },
+            AcceptedOrigin { accepting_block: NativeHash64([4; 64]), ..payment },
+            AcceptedOrigin { accepted_daa: 8, ..payment },
+        ] {
+            assert!(!assignment_tx_precedes_v2(binding, changed));
+        }
+    }
+
     #[test]
     fn unused_and_drained_relay_gc_waits_for_both_custody_and_the_final_debit_rollback() {
         assert!(!covered(101, 101, 5, None));

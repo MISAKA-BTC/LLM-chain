@@ -408,6 +408,41 @@ fn maximum_relay_rows_fit_exact_ceiling_with_continuation_and_binding() {
     assert!(changed.check_pair(&auth).is_err());
 }
 #[test]
+fn bound_personal_and_case_relays_keep_the_identity_in_the_signed_target() {
+    let base = terms();
+    for (funding_purpose, target, contract) in [
+        (
+            RelayFundingPurposeV2::CaseC,
+            RelayTargetV2::InitialCase {
+                result: ResultId(d(20)),
+                funding_scope: FundingScopeId(d(21)),
+                consent: FundingConsentId(d(22)),
+            },
+            d(22),
+        ),
+        (RelayFundingPurposeV2::ProverJoin, RelayTargetV2::InitialProver { prover: base.payer_bond, join: d(23) }, d(23)),
+    ] {
+        let (auth, mut custody) = relay_pair(FundingRelayTermsV2 { funding_purpose, target, ..base });
+        custody.check_pair(&auth).unwrap();
+        let origin =
+            AcceptedOrigin { accepting_block: NativeHash64([43; 64]), ..row_origin(auth.terms.funding_outpoint.transaction, 150) };
+        let binding = FundingRelayBindingV2 {
+            origin,
+            original_funding: auth.terms.funding_outpoint,
+            predecessor: None,
+            original_contract: contract,
+            reservation: AcceptedMaterial { origin, digest: d(51) },
+        };
+        custody.binding = Some(binding);
+        custody.check_pair(&auth).unwrap();
+        custody.binding = Some(FundingRelayBindingV2 { original_contract: d(77), ..binding });
+        assert!(custody.check_pair(&auth).is_err());
+        custody.binding = None;
+        custody.check_pair(&auth).unwrap();
+    }
+}
+
+#[test]
 fn pending_and_current_row_shapes_preserve_original_exclusive_clocks() {
     let (auth, mut custody) = relay_pair(terms());
     let origin =

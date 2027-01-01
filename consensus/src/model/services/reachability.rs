@@ -96,6 +96,12 @@ impl<T: ReachabilityStoreReader + ?Sized> MTReachabilityService<T> {
         Self { store }
     }
 
+    /// For an untrusted anchor, distinguish an unknown id from an I/O
+    /// error. Presence alone does not establish any chain relationship.
+    pub(crate) fn try_has_reachability_data(&self, block: BlockHash) -> Result<bool> {
+        Ok(self.store.read().has(block)?)
+    }
+
     /// The activation anchor may be pruned, changing, or on another branch.
     /// Validate ancestry and read the immediate selected child under one lock.
     pub(crate) fn try_selected_child(&self, descendant: BlockHash, ancestor: BlockHash) -> Result<BlockHash> {

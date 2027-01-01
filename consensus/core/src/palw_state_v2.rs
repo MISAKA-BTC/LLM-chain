@@ -14683,12 +14683,16 @@ mod vesting_workspace_v2;
 // G14 lane escrow-rfc08 (RFC-0035 A): the funded-escrow rows' one writer.
 mod funded_escrow;
 mod positive_assignment;
+pub use positive_assignment::{UnusedAssignmentRefundQuoteV2, unused_assignment_refund_quote_v2};
 mod positive_assignment_backing;
 mod positive_assignment_case;
-pub use positive_assignment_case::qualify_worker_payment_candidate_v2;
+pub use positive_assignment_case::{AssignedCaseAnchorV2, bound_poster_relay_v2, qualify_worker_payment_candidate_v2};
 pub use positive_assignment_case::source::{QualifiedCaseSourceSpendV2, qualify_case_source_spend_v2};
-pub use positive_assignment_case::source_read::{NativeAssignedSourceSnapshotV2, replay_assigned_source_projection_v2, replay_assigned_source_snapshot_v2};
+pub use positive_assignment_case::source_read::{NativeAssignedSourceSnapshotV2, replay_assigned_source_lookup_v2, replay_assigned_source_projection_v2, replay_assigned_source_snapshot_v2};
 mod positive_assignment_funds;
+pub use positive_assignment_funds::retained::{RetainedCaseFundingV2, retained_case_transaction_v2};
+pub use positive_assignment_funds::successor::check_bound_join_relay_v2;
+pub(crate) use positive_assignment_funds::successor::check_retained_join_work_v2;
 pub(crate) use positive_assignment_funds::terminal::fixed_fees as assignment_fixed_fees;
 mod positive_assignment_materials;
 mod positive_assignment_raw;
@@ -14697,6 +14701,7 @@ pub use positive_assignment_backing::{
     NativeCommittedAssignedCaseV2, NativeCommittedAssignmentRecordV2, NativeCommittedCaseRecordV2, NativePositiveDecisionHistoryV2,
 };
 pub use positive_assignment_funds::{
+    checked_assignment_marker as checked_assignment_marker_v2, settlement_prefix as assignment_settlement_prefix_v2,
     AssignmentMoneyOwnerErrorV2, NativeAssignmentFullHistoryV2, qualify_rooted_assignment_candidate_v2, validate_assignment_once_reference_v2,
 };
 pub use positive_assignment_materials::{
@@ -16501,6 +16506,7 @@ fn apply_palw_transition_v7_inner(
     )?;
     // 3″. G14 lane D: the kernel route's closing step — demand deadlines, windows, Final, liability release, and the settlements
     //     they decide — after every object of the block. A no-op for a route with no claim and no demand (and on every network).
+    positive_assignment_case::check_prepared_cases_v2(parent, ctx.daa_score, &extras.positive_decision_histories)?;
     palw_kernel_route_fold_v1::tick_kernel_route_v1(&mut builder, ctx)?;
     builder.decide_due_positive_certification_failures_v2(ctx)?;
     if let Some(mut input) = positive_replays {
@@ -17262,7 +17268,9 @@ fn apply_palw_transition_v7_inner(
         .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("FastFinal600 completed lease: {error}")))?;
     let delta = PalwStateDeltaV2 { point: *ctx, entries: builder.entries };
     bmr1::common_tb1::finish_delta(&builder.state, &delta, false)?;
+    bmr1::qf1::check_recovery_entries(&builder.state, delta.point, &delta.entries, builder.params)?;
     fast_jobs::finish_delta(&builder.state,&delta)?;
+    minimal_review_fee::check_delta(&delta)?;
     minimal_review_fee::finish_delta(&builder.state,&delta)?;
     minimal_review::finish_delta(&builder.state,&delta)?;
     fast_vss::finish_delta(&builder.state,&delta)?;
@@ -17274,7 +17282,7 @@ fn apply_palw_transition_v7_inner(
     minimal_review::check_delta(&delta)?;
     minimal_selection::check_delta(&delta)?;
     exec_carrier::tx_budget::check_delta(&delta)?;
-    positive_assignment_funds::settlement::check_delta(&delta)?;
+    positive_assignment_funds::settlement::check_selected_entries(&builder.state, delta.point, &delta.entries)?;
     let settlement_network = builder.state.kernel_route.as_ref().map(|r| Hash64::from_bytes(r.header.policy.network_domain));
     external_lock::check_delta(&delta, settlement_network)?;
     external_payout::check_delta(&delta, settlement_network)?;
@@ -24684,20 +24692,30 @@ pub(crate) fn apply_delta_prefix_v2(
 ) -> Result<PalwChainStateV2, PalwStateV2Error> {
     let entries = delta.entries.get(..end).ok_or(PalwStateV2Error::DeltaMismatch("recorded prefix exceeds actual delta"))?;
     positive_assignment_funds::settlement::check_prefix(parent, delta.point, entries)?;
+    minimal_review_fee::check_fee_entries(delta.point, entries)?;
     crate::pq_accounts::check_adoption(parent, delta)?;
     mad2_first::replay(parent, delta, false)?;
     gc2_protocol_profile::check_minimal_activation_replay_boundary(parent, delta, false)?;
     let mut state = parent.clone();
     for (index, entry) in entries.iter().enumerate() {
         private_moe2_settlement::check_exec_settlement_debit_v1(entry, delta.point, &entries[..index])?;
+        moe3_award::permanent::check_fill_backing(&state, &entries[index..])?;
+        qf1_terminal_court::selected_v3::check_recovery_prefix(&state, &entries[index..])?;
         apply_delta_entry(&mut state, entry, false)?;
     }
+    // A retained native boundary must not split an internal purchase.
+    // Resolve the accepted owner from this prefix, including its issuance
+    // sidecar and receipt. No subsequent row may complete the credit.
+    moe3_award::permanent::check_replay(&state, delta.point, entries)?;
     // A booking is one atomic kernel row. Do not expose an unchecked
     // replacement through a retained prefix or inspect its unapplied suffix.
     qf1_terminal_court::restart_receipts::check_start(&state, delta.point, entries)?;
     qf1_terminal_court::succession::check_delta(&state, delta.point, entries)?;
     qf1_terminal_court::edge_booking::check_successor(&state, entries)?;
     qf1_terminal_court::edge_booking::finish_delta(&state, entries)?;
+    qf1_terminal_court::restore::check_minimal_expiry_prefix(parent, &state, delta.point, entries)?;
+    bmr1::qf1::check_recovery_entries(&state, delta.point, entries, params)?;
+    court6h::check_supplier_prefix(parent, &state, delta.point.block, entries)?;
     palw_claim_local_execution_cohort_census_v15::replay_fold_v15(&mut state, delta, false, params)?;
     palw_claim_local_context_gc_v3::settle_state_v3(&mut state).map_err(palw_claim_local_paid_archive_v2::state_error)?;
     palw_panel_v3_fold_v1::refresh_derived_v1(&mut state)?;
@@ -24728,6 +24746,7 @@ pub(crate) fn replay_delta_owned_v1(
     revert: bool,
 ) -> Result<PalwChainStateV2, PalwStateV2Error> {
     check_delta_before_replay_v2(&state, delta, revert)?;
+    if revert { bmr1::qf1::check_recovery_entries(&state, delta.point, &delta.entries, params)?; }
     palw_claim_local_execution_cohort_census_v15::prepare_compact_replay_activity_v15(&mut state, params, delta);
     use crate::palw_staged_court_state_v1::{PalwStagedCourtKeyV1 as CourtKey, PalwStagedCourtRowV1 as CourtRow};
     // A verified tokenizer may only enter a trusted journal as an immutable
@@ -24827,7 +24846,10 @@ pub(crate) fn replay_delta_owned_v1(
         if !revert && let Some(edge)=&loss {edge.before_row(&state,i)?}
         if !revert && let Some(edge)=&release {edge.before_row(&state,i)?}
         owner_schedule_changed |= matches!(entry, PalwDeltaEntryV2::StagedCourtSeed { key: CourtKey::TirOwnerSchedule(_), .. });
+        moe3_award::permanent::check_fill_backing(&state, &delta.entries[i..])?;
+        if !revert { qf1_terminal_court::selected_v3::check_recovery_prefix(&state, &delta.entries[i..])?; }
         apply_delta_entry(&mut state, entry, revert)?;
+        if revert { qf1_terminal_court::selected_v3::check_recovery_prefix(&state, &delta.entries[i..])?; }
         if revert && let Some(edge)=&release {edge.before_row(&state,i)?}
         if revert && let Some(edge)=&loss {edge.before_row(&state,i)?}
         Ok::<(),PalwStateV2Error>(())
@@ -24851,6 +24873,7 @@ pub(crate) fn replay_delta_owned_v1(
         }
     }
     if !revert { exec_carrier::tx_budget::check_replayed_issuance(&state, delta)?; }
+    if !revert { bmr1::qf1::check_recovery_entries(&state, delta.point, &delta.entries, params)?; }
     gc2_fault_receipt::after_replay(&state, delta, revert, fault)?;
     gc2_panel_v2::replay_evidence(&state,delta,revert)?;
     // Candidate acquisition/response and roster rows must agree after the
@@ -24941,7 +24964,7 @@ fn check_delta_before_replay_v2(
     minimal_review_fee::check_delta(delta)?;
     minimal_selection::check_delta(delta)?;
     exec_carrier::tx_budget::check_delta(delta)?;
-    positive_assignment_funds::settlement::check_delta(delta)?;
+    positive_assignment_funds::settlement::check_selected_entries(state, delta.point, &delta.entries)?;
     positive_assignment_case::source::payments::check_delta(state, delta)?;
     let settlement_network = state.kernel_route.as_ref().map(|r| Hash64::from_bytes(r.header.policy.network_domain));
     external_lock::check_delta(delta, settlement_network)?;
@@ -24969,6 +24992,7 @@ fn check_delta_after_replay_v2(
     }
     state.validate_public_verification_delta_v1(&delta.entries, revert)?;
     court6h::finish_delta(state, delta)?;
+    state.check_minimal_supplier_exclusivity()?;
     if !revert {
         moe3_order::batch::mdc::pending::check(state, delta.point, &delta.entries)?;
         moe3_award::service_replay::check(state, delta)?;
@@ -24977,13 +25001,14 @@ fn check_delta_after_replay_v2(
         qf1_terminal_court::edge_booking::check_successor(state, &delta.entries)?;
     }
     if !revert { qf1_terminal_court::selected_v3::check_child(state, delta)?; }
+    qf1_terminal_court::restore::finish_minimal_expiry(state, delta, revert)?;
     qf1_terminal_court::edge_booking::finish_delta(state, &delta.entries)?;
     fast_cycle::finish_delta(state, delta)?;
     bmr1::common_tb1::finish_delta(state, delta, revert)?;
     fast_jobs::finish_delta(state, delta)?;
     minimal_review_fee::finish_delta(state, delta)?;
     minimal_review::finish_delta(state, delta)?;
-    if revert { minimal_review::check_parent(state, delta)?; }
+    if revert { minimal_review::check_parent(state, delta)?; court6h::check_supplier_parent(state, delta)?; }
     fast_vss::finish_delta(state, delta)?;
     canonical_ccu::validate_state(state)
         .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("replayed canonical CCU state: {error}")))?;
@@ -25059,6 +25084,7 @@ fn apply_kernel_route_row_v1(
         .update_positive_aux_indexes_v2(&k, install.as_deref())
         .map_err(|_| PalwStateV2Error::DeltaMismatch("a Positive indexed row does not match its canonical key"))?;
     kernel.update_market_schedule(&k, install.as_deref())?;
+    kernel.update_court_fee_origins(&k, install.as_deref()).map_err(|_| PalwStateV2Error::DeltaMismatch("Court fee index mismatch"))?;
     let map = if ledger_table { &mut kernel.rows } else { &mut kernel.aux };
     match install {
         Some(bytes) => {
@@ -27862,6 +27888,7 @@ impl PalwStateCarriageV2 {
                 duty_lot_owners: route.duty_lot_owners.clone(),
                 positive_job_owners_v2: route.positive_job_owners_v2.clone(),
                 positive_gate_c_schedule_v2: route.positive_gate_c_schedule_v2.clone(),
+                court_fee_origins: route.court_fee_origins.clone(),
                 market_schedule: route.market_schedule.clone(),
                 ledger_cache: Default::default(),
             }
@@ -28216,6 +28243,7 @@ impl PalwStateCarriageV2 {
             .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("FastFinal600 restored lease: {error}")))?;
         bmr1::common_tb1::validate_restored_state(&state)?;
         bmr1::qf1::validate_recoveries(&state)?;
+        state.check_minimal_supplier_history()?;
         state.check_position_supply()?;
         moe3_order::batch::mdc::history::validate_state(&state)?;
         fast_jobs::validate_state(&state)?;

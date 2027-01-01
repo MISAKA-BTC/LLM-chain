@@ -205,7 +205,7 @@ fn lock(dir: &Path) -> io::Result<File> {
     Ok(guard)
 }
 
-fn sealed_book(dir: &Path) -> io::Result<Book> {
+fn sealed_bytes(dir: &Path) -> io::Result<Vec<u8>> {
     fn bytes(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
         let file = File::options().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
         let meta = file.metadata()?;
@@ -223,6 +223,11 @@ fn sealed_book(dir: &Path) -> io::Result<Book> {
     if borsh::from_slice::<Hash64>(&bytes(&dir.join("seal"), 128)?)? != seal(&data) {
         return Err(InvalidData.into());
     }
+    Ok(data)
+}
+
+fn sealed_book(dir: &Path) -> io::Result<Book> {
+    let data = sealed_bytes(dir)?;
     let book: Book = borsh::from_slice(&data)?;
     if !book.policy.valid() || book.records.len() > book.policy.max_rows as usize
         || data.len() as u64 > book.policy.max_bytes
@@ -233,6 +238,18 @@ fn sealed_book(dir: &Path) -> io::Result<Book> {
     // Apply the same collision rules to status, resume and enrollment.
     book.check_reservations()?;
     Ok(book)
+}
+
+fn live_directory(dir: &Path, guard: &File) -> io::Result<()> {
+    super::same_directory(guard, dir)?;
+    if guard.metadata()?.permissions().mode() & 0o077 != 0 {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    match dir.join("safety-stop").symlink_metadata() {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+        Ok(_) => Err(io::Error::new(InvalidData, "payout journal safety stop")),
+    }
 }
 
 impl Journal {
@@ -251,9 +268,7 @@ impl Journal {
             return Err(InvalidInput.into());
         }
         let guard = lock(dir)?;
-        if dir.join("safety-stop").try_exists()? {
-            return Err(io::Error::new(InvalidData, "payout journal safety stop"));
-        }
+        live_directory(dir, &guard)?;
         let book = sealed_book(dir).inspect_err(|_| {
             let _ = save(&guard, &dir.join("safety-stop"), &policy.id());
         })?;
@@ -423,6 +438,17 @@ impl Journal {
         Ok(stages)
     }
 
+    /// Recheck the locked journal after waiting for external observations.
+    /// A valid older seal cannot authorize this session's newer payment.
+    /// No repair, reinitialization or new dispatch is performed.
+    pub fn check_current(&self) -> io::Result<()> {
+        live_directory(&self.dir, &self.guard)?;
+        if sealed_bytes(&self.dir)? != borsh::to_vec(&self.book)? {
+            return Err(io::Error::new(InvalidData, "payout journal changed since review"));
+        }
+        live_directory(&self.dir, &self.guard)
+    }
+
     pub fn created_here(&self) -> bool {
         self.created_here
     }
@@ -565,9 +591,7 @@ impl Journal {
         begin: impl FnOnce(bool, Hash64) -> io::Result<()>,
         reserve: impl FnOnce(Hash64, Hash64) -> io::Result<()>,
     ) -> io::Result<Action> {
-        if self.dir.join("safety-stop").try_exists()? {
-            return Err(InvalidData.into());
-        }
+        self.check_current()?;
         let policy = self.book.policy;
         if configured_policy(params) != Some(policy)
             || keys.map(|k| kaspa_hashes::blake2b_512_address_payload(k.public_key())) != [policy.owner, policy.escrow]
@@ -880,6 +904,7 @@ impl Journal {
             *a = Some(Attempt { intent: intent.clone(), signed: None, sent_ms: None });
             self.commit()?;
             begin(row.is_some(), intent.tx.id())?;
+            self.check_current()?;
             let tx = {
                 let _permit = kaspa_consensus_core::pq_accounts::trust_anchor::signing_permit_for(policy.genesis)?;
                 intent.sign(key)?
@@ -893,6 +918,7 @@ impl Journal {
         if row.is_none() {
             reserve(tx.id(), kaspa_consensus_core::hashing::tx::hash(&tx))?;
         }
+        self.check_current()?;
         // Replays of a previously signed original also need live custody.
         // Refusal must not create a dispatch marker or discard its signature.
         let _permit = kaspa_consensus_core::pq_accounts::trust_anchor::signing_permit_for(policy.genesis)?;

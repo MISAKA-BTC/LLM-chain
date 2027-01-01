@@ -15,7 +15,11 @@ use std::{collections::BTreeMap,io};
 mod payment;
 mod scan;
 pub use scan::{FeeScanCandidate, FeeScanPage, FeeScanPosition, SelectedFeeHold};
+mod history;
+mod custody;
 mod validation;
+mod replay;
+pub(super) use replay::check_fee_entries;
 mod intake;
 pub(super) mod ownership;
 pub(super) use intake::{bound_review_claim,check_review_slots,check_review_batch};
@@ -145,7 +149,7 @@ fn check_account(state:&PalwChainStateV2,a:&FeeAccount)->io::Result<()> {
     }
     Ok(())
 }
-fn earned(state:&PalwChainStateV2,offer:Hash64,allocation:Hash64)->io::Result<Option<(MinimalReviewFeeInstructionV1,Hash64,u64)>> {
+fn earned(state:&PalwChainStateV2,offer:Hash64,allocation:Hash64)->io::Result<Option<(MinimalReviewFeeInstructionV1,Hash64,u64,PalwBlockContextV2)>> {
     let Some(a)=read::<FeeAccount>(state,key(ACCOUNT,offer))? else{return Ok(None)};
     check_account(state,&a)?;
     let Some(claim)=a.claim.value else{return Ok(None)};
@@ -153,7 +157,7 @@ fn earned(state:&PalwChainStateV2,offer:Hash64,allocation:Hash64)->io::Result<Op
     if assigned.claim!=claim {return Ok(None)}
     let Some(set)=state.minimal_review_candidate_set(claim)? else{return Ok(None)};
     let Some(candidate)=set.candidates.iter().find(|c|Some(c.panel_id)==assigned.selected()) else{return Err(invalid("fee allocation lost its exact recipient"))};
-    let Some(signed)=state.minimal_review_signed_approval(claim,assigned.role)? else{return Ok(None)};
+    let Some((signed,accepted))=state.minimal_review_signed_at(claim,assigned.role)? else{return Ok(None)};
     let approval=verify_approval(&signed,&candidate.signing_key)?;
     if approval.verdict!=ReplayVerdictV1::Matches || !approval.matches_source(&set.source)
         || approval.allocation!=allocation || approval.role!=assigned.role || approval.selected_position!=assigned.position
@@ -167,7 +171,7 @@ fn earned(state:&PalwChainStateV2,offer:Hash64,allocation:Hash64)->io::Result<Op
     if amount==0 || amount>candidate.fee_cap_sompi[assigned.role.index()] || assigned.position>set.policy.max_replacements {
         return Err(invalid("earned service fee exceeds its signed candidate or original Job terms"));
     }
-    Ok(Some((MinimalReviewFeeInstructionV1 {version:2,offer,claim,allocation,role:assigned.role,position:assigned.position,sequence:a.sequence},candidate.payout_payload,amount)))
+    Ok(Some((MinimalReviewFeeInstructionV1 {version:2,offer,claim,allocation,role:assigned.role,position:assigned.position,sequence:a.sequence},candidate.payout_payload,amount,accepted)))
 }
 impl PalwChainStateV2 {
     pub fn minimal_review_fee_quote(&self,offer:Hash64,allocation:Hash64,transaction_fee:u64)->io::Result<Option<MinimalReviewFeeQuoteV1>> {
@@ -176,7 +180,7 @@ impl PalwChainStateV2 {
         if a.released.value.is_some() || a.paid.contains_key(&allocation){return Ok(None)}
         let row=self.fast_cycle_offer(offer)?.ok_or_else(||invalid("fee quote lost original Job"))?;
         let t=row.offer.review.as_ref().ok_or_else(||invalid("fee quote lacks signed terms"))?;
-        let Some((instruction,recipient,amount))=earned(self,offer,allocation)? else{return Ok(None)};
+        let Some((instruction,recipient,amount,_))=earned(self,offer,allocation)? else{return Ok(None)};
         if read::<Hash64>(self,lock_key(a.head))?!=Some(offer){return Err(invalid("fee quote lost dedicated native lock"))}
         if transaction_fee>t.fee_transaction_maximum_sompi
             || a.service_paid.checked_add(a.transaction_fees).and_then(|n|n.checked_add(amount)).and_then(|n|n.checked_add(transaction_fee))
@@ -218,6 +222,24 @@ impl PalwChainStateV2 {
         out.sort_by_key(|(_,allocation)|*allocation);out.truncate(limit as usize);Ok(out)
     }
 }
+// Re-evaluate the two original seats for both sweep and restored
+// ownership. A late earned debt keeps its own input locked.
+fn service_status(state: &PalwChainStateV2, account: &FeeAccount) -> Result<(usize, bool), PalwStateV2Error> {
+    let mut completed = 0;
+    let mut unpaid = false;
+    if let Some(claim) = account.claim.value {
+        for role in [ReviewRoleV1::G14, ReviewRoleV1::GateC] {
+            let Some(signed) = state.minimal_review_signed_approval(claim, role).map_err(|_| INVALID)? else { continue };
+            let (approval, _) = crate::palw_minimal_review_v1::decode_approval(&signed).map_err(|_| INVALID)?;
+            if earned(state, account.offer, approval.allocation).map_err(|_| INVALID)?.is_some() {
+                completed += 1;
+                unpaid |= !account.paid.contains_key(&approval.allocation);
+            }
+        }
+    }
+    Ok((completed, unpaid))
+}
+
 /// Unlock the same unspent payer change after all earned fees are paid and no
 /// new success can arise. This creates no output and consumes no extra fee.
 pub(super) fn sweep(b:&mut TransitionBuilder<'_>,point:&PalwBlockContextV2,elapsed:u64)->Result<(),PalwStateV2Error>{
@@ -226,21 +248,12 @@ pub(super) fn sweep(b:&mut TransitionBuilder<'_>,point:&PalwBlockContextV2,elaps
         .map(|((_,k),_)|k[ACTIVE.len()..].try_into().map(Hash64::from_bytes).map_err(|_|INVALID)).collect::<Result<Vec<_>,_>>()?;
     for id in ids {
         let mut a=read::<FeeAccount>(&b.state,key(ACCOUNT,id)).map_err(|_|INVALID)?.ok_or(INVALID)?;
+        if a.offer!=id{return Err(INVALID)}
         let row=b.state.fast_cycle_offer(id).map_err(|_|INVALID)?.ok_or(INVALID)?;
         let t=row.offer.review.as_ref().ok_or(INVALID)?;
         let lease=b.state.fast_cycle_lease(a.lease).map_err(|_|INVALID)?.ok_or(INVALID)?;
         let now=lease.profile.origin_ms.checked_add(elapsed).ok_or(INVALID)?;
-        let mut completed=0;let mut unpaid=false;
-        if let Some(claim)=a.claim.value {
-            for role in [ReviewRoleV1::G14,ReviewRoleV1::GateC] {
-                if let Some(signed)=b.state.minimal_review_signed_approval(claim,role).map_err(|_|INVALID)? {
-                    let (approval,_)=crate::palw_minimal_review_v1::decode_approval(&signed).map_err(|_|INVALID)?;
-                    if earned(&b.state,id,approval.allocation).map_err(|_|INVALID)?.is_some(){
-                        completed+=1;unpaid|=!a.paid.contains_key(&approval.allocation);
-                    }
-                }
-            }
-        }
+        let (completed,unpaid)=service_status(&b.state,&a)?;
         let ended=completed==2 || matches!(row.phase,super::fast_jobs::JobPhaseV1::Unexecuted{..})
             || now>=t.original_deadline_ms || point.daa_score>t.original_deadline_daa;
         finalization::advance(b,point,&a,completed==2&&!unpaid)?;

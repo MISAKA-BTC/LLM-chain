@@ -110,6 +110,53 @@
     let native=TransitionBuilder::try_new(&family_state,&family_params,false,false,false,false,&family_extras).unwrap().with_native_original_parent_v19(&family_state);
     let actual=palw_funded_original_pairing_payload_v1(&tx,&wire).unwrap();
     assert_eq!(actual.suppliers_v2(),consents.as_slice());assert_ne!(actual.outpoint(),pairing.outpoint());
+    // A structurally paired carrier is not a receipt. Extract again on
+    // every replay. A failed fresh check must clear the earlier result.
+    if !producer_material_only {
+        use crate::palw_history_custody_v1::PALW_HISTORY_PLEDGE_CONTEXT_V1 as HISTORY;
+        use crate::palw_tir_public_custody_v1::PALW_TIR_SOURCE_PLEDGE_CONTEXT_V1 as SOURCE;
+        let mut checked = actual.clone();
+        assert!(checked.family_pledge_at(ctx.block, ctx.daa_score, SOURCE).is_none());
+        checked.authenticate_family_pledges_v1(ctx.block, ctx.daa_score, &object, true).unwrap();
+        assert!(checked.family_pledge_at(ctx.block, ctx.daa_score, SOURCE).is_some());
+        assert!(checked.family_pledge_at(changed.block, changed.daa_score, SOURCE).is_none());
+        assert!(checked.family_pledge_at(h(0xB187), ctx.daa_score, SOURCE).is_none());
+        assert!(checked.family_pledge_at(ctx.block, ctx.daa_score, b"other purpose").is_none());
+        if let Some(history) = &envelope.history_pledge {
+            assert!(checked.family_pledge_at(ctx.block, ctx.daa_score, HISTORY).is_some());
+            checked.checked_family_history_v1(ctx.block, ctx.daa_score, &object, history).unwrap();
+            let mut altered = history.clone();
+            altered.signature[0] ^= 1;
+            assert_eq!(altered.pledge_id_v1(), history.pledge_id_v1());
+            assert!(checked.checked_family_history_v1(ctx.block, ctx.daa_score, &object, &altered).is_err());
+            assert!(checked.checked_family_history_v1(ctx.block, changed.daa_score, &object, history).is_err());
+        }
+        let mut marked = family_extras.clone();
+        marked.tir_funded_originals.insert(claim, checked.clone());
+        let stage = TransitionBuilder::try_new(&family_state,&family_params,false,false,false,false,&marked).unwrap();
+        let prepared = prepare_paired_original_v1(&stage,&ctx,&object,Some(&fp.commitment)).unwrap().unwrap();
+        if let Some(used) = marked.prefix_dependencies_v1.get(&claim).and_then(|v| v.consumed.as_ref()) {
+            let mut bound = prepared.enrich_native_geometry_v1(&stage,&ctx).unwrap()
+                .prepare_requirements_v1(&stage,&ctx,PreparedRequirementBudgetsV1{
+                    numerical:budgets.0,input:budgets.1,source:budgets.2,
+                }).unwrap();
+            assert!(!bound.confirms_archive_prefix_v3(&ctx, used));
+            bound.bind_carrier_inputs_v3(&tx.inputs, &stage).unwrap();
+            assert!(bound.confirms_archive_prefix_v3(&ctx, used));
+            assert!(!bound.confirms_archive_prefix_v3(&changed, used));
+            let mut other = used.clone();
+            other.signature[0] ^= 1;
+            assert!(!bound.confirms_archive_prefix_v3(&ctx, &other));
+        }
+        let mut foreign = object.clone();
+        if let PalwConsensusObjectV2::FreePromptCommitted { executor_pubkey, .. } = &mut foreign {
+            executor_pubkey[0] ^= 1;
+        }
+        assert!(checked.authenticate_family_pledges_v1(ctx.block, ctx.daa_score, &foreign, true).is_err());
+        assert!(checked.family_pledge_at(ctx.block, ctx.daa_score, SOURCE).is_none());
+        let fresh = palw_funded_original_pairing_payload_v1(&tx,&wire).unwrap();
+        assert!(fresh.family_pledge_at(ctx.block, ctx.daa_score, SOURCE).is_none());
+    }
     if production&&source_export_request.is_none()&&!archive_finance {if let Ok(dir)=std::env::var("MISAKA_FAMILY_NATIVE_FIXTURE_DIR"){
         let dir=std::path::Path::new(&dir);
         if producer_material_only {
@@ -413,6 +460,17 @@
     assert!(n<=facts.bodies().iter().find(|f|f.tag==17).unwrap().canonical_bytes_max,"real native Some/None table Option fits proposed quote without a fake grant");
 }
 
+    if source_history.is_none() && !declares_route {
+        // No Prefix or prior source on this path. Restoring all native
+        // packets and the complete calendar costs just one pair per row.
+        use crate::pq_accounts::auth_limits::{Block, Scheme, with_selected_fold};
+        let mut meter = Block::default();
+        let count = accepted.family_supplier_rows_v1().unwrap().len() as u64;
+        for pass in 1..=2 {
+            with_selected_fold(Some(&mut meter), || fs::validate_family_suppliers_v1(&accepted, &family_params)).unwrap().unwrap();
+            assert_eq!(meter.used(), Scheme::MlDsa87.cost().times(2 * count * pass).unwrap());
+        }
+    }
     assert_eq!(accepted.family_supplier_rows_v1().unwrap().len(),family_state.family_supplier_rows_v1().unwrap().len()+consents.len(),"current original adds its exact roles without erasing prior source");
     for (id,row) in accepted.family_supplier_rows_v1().unwrap().iter().filter(|(_,r)|r.consent.terms.claim==claim){
         assert_eq!(signed_profile_generation_v3(&row.consent.terms).unwrap(),3);

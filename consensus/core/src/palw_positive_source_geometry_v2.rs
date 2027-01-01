@@ -414,13 +414,16 @@ impl TirSourceCatalogV2 {
             SourceKind::Input => self.input,
         }
     }
+    pub(crate) fn input_units(form: PalwPromptIdsFormV1, prefill: u32) -> u64 {
+        match form {
+            PalwPromptIdsFormV1::Flat => 1,
+            PalwPromptIdsFormV1::MerkleV1 => prompt_ids_tile_count_v1(u64::from(prefill)).unwrap_or(0),
+        }
+    }
     pub fn source_units(&self, kind: SourceKind) -> u64 {
         match kind {
             SourceKind::ArtifactInventory => u64::from(self.inventory.leaf_count()),
-            SourceKind::Input => match self.input_form {
-                PalwPromptIdsFormV1::Flat => 1,
-                PalwPromptIdsFormV1::MerkleV1 => prompt_ids_tile_count_v1(u64::from(self.prefill)).unwrap_or(0),
-            },
+            SourceKind::Input => Self::input_units(self.input_form, self.prefill),
         }
     }
     /// Exact canonical opening bytes for an individual unit's service price.

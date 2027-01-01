@@ -298,9 +298,12 @@ pub(in crate::palw_state_v2) fn check_parent(
 }
 
 pub(in crate::palw_state_v2) fn check_delta(delta:&PalwStateDeltaV2)->Result<(),PalwStateV2Error>{
+    use super::super::bmr1::qf1::{WorkDisclosure, minimal_work_offence_id};
     let mut timing=super::super::court6h::DeltaTime::default();
-    for entry in &delta.entries {
+    let mut disclosure = WorkDisclosure::default();
+    for (index, entry) in delta.entries.iter().enumerate() {
         let PalwDeltaEntryV2::KernelRouteRow{table,key:k,old,new}=entry else{continue};
+        disclosure.observe(entry, delta.entries[..index].last())?;
         if *table==TABLE && k.starts_with(b"fast600/") {
             if let Some(raw)=new {timing.observe(delta.point,k,raw)?;}
             continue;
@@ -337,6 +340,7 @@ pub(in crate::palw_state_v2) fn check_delta(delta:&PalwStateDeltaV2)->Result<(),
             (row.opened,row.opened_ms)
         } else if k.starts_with(fault::FAULT) {
             let row:fault::FaultRecord=borsh::from_slice(raw).map_err(|_|INVALID)?;
+            disclosure.judgment(row.case.claim, row.actors.iter().map(minimal_work_offence_id))?;
             (row.accepted,row.clock_ms)
         } else if k.starts_with(failure::FAILED) {
             let row:failure::FailedMinimalReviewV1=borsh::from_slice(raw).map_err(|_|INVALID)?;
@@ -345,6 +349,7 @@ pub(in crate::palw_state_v2) fn check_delta(delta:&PalwStateDeltaV2)->Result<(),
         if point!=delta.point {return Err(INVALID)}
         timing.require(ms)?;
     }
+    disclosure.finish()?;
     timing.finish()
 }
 pub(in crate::palw_state_v2) fn finish_delta(state:&PalwChainStateV2,delta:&PalwStateDeltaV2)->Result<(),PalwStateV2Error>{

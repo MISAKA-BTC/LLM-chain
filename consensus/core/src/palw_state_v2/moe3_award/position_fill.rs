@@ -6,6 +6,15 @@ use kaspa_math::Uint256;
 
 pub(crate) mod permanent;
 
+// A pre-existing account must fit the holder total at this exact fill.
+// Use the same check before funding, when writing, and at the replay edge.
+fn miner_balance_after(held: u128, holders: u128, atoms: u128) -> Result<u128, &'static str> {
+    if held > holders {
+        return Err("MOE3 miner POSITION exceeds market holders");
+    }
+    held.checked_add(atoms).ok_or("MOE3 miner POSITION overflow")
+}
+
 impl AwardReceipt {
     /// The original nominal amount sets both market legs. The actual
     /// issuance includes only the effective Panel amount, plus the full
@@ -31,7 +40,7 @@ impl AwardReceipt {
     /// this same candidate. Verify floor(B*U/(X+B)) without another division.
     fn checked_fill(&self, block: Hash64, live: MarketAmounts, held: u128, quote: &MarketQuote) -> Result<(Self, u128), &'static str> {
         self.check_conservation()?;
-        if self.market_terminal.is_some() || held > live.holders || quote.gross_atoms >= live.inventory {
+        if self.market_terminal.is_some() || quote.gross_atoms >= live.inventory {
             return Err("MOE3 market is closed or has inconsistent POSITION balances");
         }
         let filled = Self {
@@ -66,7 +75,7 @@ impl AwardReceipt {
         if quote.after != after || after.effective_reserve().is_err() {
             return Err("MOE3 market does not conserve the purchased and returned POSITION");
         }
-        let credited = held.checked_add(quote.miner_atoms).ok_or("MOE3 miner POSITION overflow")?;
+        let credited = miner_balance_after(held, live.holders, quote.miner_atoms)?;
         Ok((filled, credited))
     }
 }
@@ -97,15 +106,41 @@ pub(super) fn destination(
     claim: Hash64,
     award: &AwardReceipt,
 ) -> Result<Option<WalletCredit>, &'static str> {
-    let issuance = minimal_review::checked(route, claim, award)?;
-    resolve(route, claim, award, issuance.map(|r| r.quote.offer))
+    resolve(route, claim, award, minimal_review::position_origin(route, claim, award)?)
 }
 
 pub(super) fn resolve(
     route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1,
     claim: Hash64,
     award: &AwardReceipt,
-    issuance: Option<Hash64>,
+    issuance: Option<minimal_review::PositionOrigin>,
+) -> Result<Option<WalletCredit>, &'static str> {
+    resolve_at_fill(route, claim, award, issuance, None)
+}
+
+// Only the original purchase position can supply this clock. Later
+// service payments and a current snapshot are not purchase events.
+fn check_wallet_fill_clock(
+    award: &AwardReceipt, issued: u64, valid_from: u64, daa: u64,
+) -> Result<(), &'static str> {
+    let terminal = award.market_terminal.ok_or("missing Wallet purchase block")?;
+    let immediate = terminal == award.block;
+    // Minimal retries are enqueued at issuance and advance strictly
+    // past the previous attempt. The signed upper bound is inclusive.
+    if award.gross_atoms == 0 || !(valid_from..=award.deadline).contains(&daa)
+        || (immediate && daa != issued) || (!immediate && daa <= issued)
+    {
+        return Err("Wallet POSITION purchase differs from issuance or signed purchase window");
+    }
+    Ok(())
+}
+
+pub(super) fn resolve_at_fill(
+    route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1,
+    claim: Hash64,
+    award: &AwardReceipt,
+    issuance: Option<minimal_review::PositionOrigin>,
+    fill_daa: Option<u64>,
 ) -> Result<Option<WalletCredit>, &'static str> {
     use crate::palw_state_v2::{fast_jobs, gc2_original_receipt as original, gc2_protocol_profile, qf1_terminal_court as court};
     const BAD: &str = "MOE3 award differs from original Job or Final beneficiary";
@@ -117,7 +152,7 @@ pub(super) fn resolve(
     let Some(contract) = descriptor.filter(|v| v.credits_miner_wallet()) else {
         // Losing an accepted pin or changing a v8 descriptor cannot
         // silently convert a delayed Wallet payment into a Bond credit.
-        if let Some(id) = issuance {
+        if let Some(id) = issuance.map(|s| s.offer) {
             let pin = (TABLE, [fast_jobs::PUBLIC_CONTRACT, id.as_byte_slice()].concat());
             if let Some(raw) = route.aux.get(&pin) {
                 let expected = descriptor.ok_or(BAD)?.id().map_err(|_| BAD)?;
@@ -132,20 +167,33 @@ pub(super) fn resolve(
     }
     let offer = fast_jobs::execution::original_source_offer(route, &source).map_err(|_| BAD)?;
     let id = offer.id();
-    if issuance != Some(id) { return Err(BAD); }
+    let issued = issuance.filter(|s| s.offer == id).ok_or(BAD)?;
     if !contract.wallet_at_acceptance(offer.accepted.daa_score) { return Ok(None); }
     let job = &offer.offer.job;
+    // The LP and Wallet readers can run before a full snapshot walk.
+    // Reuse the issuance slot and original quote, never the retry clock.
+    award.check_minimal_window(&job.quote, issued.issuance_daa)?;
+    if let Some(daa) = fill_daa {
+        check_wallet_fill_clock(award, issued.issuance_daa, job.quote.valid_from, daa)?;
+    }
     if source.reservation != award.reservation || source.subject.work_key != award.work
         || source.work.network_id != contract.network || source.work.genesis_hash != contract.genesis
         || offer.offer.review.as_ref().is_none_or(|r| r.miner_bond != award.miner)
-        || job.class_id != award.model || job.quote.model != award.model || job.quote.deadline != award.deadline
+        || job.class_id != award.model
         || route.aux_row::<PalwBondKeyV2>(TABLE, &key(b'b', &claim.as_bytes())) != Some(award.miner)
     {
         return Err(BAD);
     }
     let subject = original::selected_final_owner(route, &source).map_err(|_| BAD)?;
+    // A valid recipient on a different Final is not this payment. Check
+    // the retained issuance, the Court pair and the work/attempt owner.
+    let position = issued.final_position.ok_or(BAD)?;
+    if position.1 != subject || crate::palw_state_v2::court6h::retained_final_position(route, claim).map_err(|_| BAD)? != Some(position) {
+        return Err(BAD);
+    }
     let final_key = [court::PUBLIC_FINAL.as_slice(), subject.as_byte_slice()].concat();
     let receipt: court::PublicFinalReceipt = route.aux_row(TABLE, &final_key).ok_or(BAD)?;
+    if receipt.final_daa > issued.issuance_daa { return Err(BAD); }
     let recipient = registered_recipient(award, claim, source.open_daa, job.beneficiary, &receipt).ok_or(BAD)?;
     Ok(Some(WalletCredit {
         contract: contract.id().map_err(|_| BAD)?, offer: id, claim, ticket: source.subject.ticket, recipient,
@@ -187,12 +235,26 @@ fn payment_target(
     destination(route, claim, receipt).map_err(PalwStateV2Error::DeltaMismatch)
 }
 
+// A prior sale can still be on the book when the next Bond matures.
+// Include its reservation in the backing check, never in the balance
+// written by this fill. Use the market at this exact transition.
+fn fill_account(
+    state: &PalwChainStateV2, receipt: &AwardReceipt, wallet: Option<WalletCredit>, live: &MarketAmounts,
+) -> Result<(Vec<u8>, u128), PalwStateV2Error> {
+    let key = account(receipt, wallet);
+    let held = match wallet {
+        Some(w) => state.checked_holdings(receipt.model, &key, Some(w.recipient), Some(live))?,
+        None => state.position_value(&key)?,
+    };
+    Ok((key, held))
+}
+
 pub(super) fn check_capacity(
-    state: &PalwChainStateV2, claim: Hash64, receipt: &AwardReceipt, atoms: u128,
+    state: &PalwChainStateV2, claim: Hash64, receipt: &AwardReceipt, live: &MarketAmounts, atoms: u128,
 ) -> Result<(), PalwStateV2Error> {
     let target = payment_target(state, claim, receipt)?;
-    state.position_value::<u128>(&account(receipt, target))?.checked_add(atoms)
-        .ok_or(PalwStateV2Error::DeltaMismatch("maturity miner POSITION overflows"))?;
+    let (_, held) = fill_account(state, receipt, target, live)?;
+    miner_balance_after(held, live.holders, atoms).map_err(PalwStateV2Error::DeltaMismatch)?;
     Ok(())
 }
 
@@ -215,9 +277,8 @@ fn commit_fill(
     if wallet.is_some() && !builder.extras.record_permanent_lp {
         return Err(bad("direct Wallet credit requires permanent LP history"));
     }
-    let account = account(receipt, wallet);
-    let held = builder.state.position_value(&account)?;
     let live = builder.state.read_moe3_market(receipt.model)?.ok_or(bad("MOE3 missing market at settlement"))?;
+    let (account, held) = fill_account(&builder.state, receipt, wallet, &live)?;
     let (filled, atoms) = receipt.checked_fill(block, live, held, &quote).map_err(bad)?;
     if builder.extras.record_permanent_lp {
         permanent::record(builder, &filled, live, quote.after, wallet)?;
@@ -288,6 +349,45 @@ mod tests {
     }
 
     #[test]
+    fn maturity_capacity_rejects_a_destination_above_live_holders_before_debit() {
+        let h = Hash64::from_u64_word;
+        let (award, live) = opening();
+        let quote = price(&award, live);
+        let mut state = PalwChainStateV2::genesis();
+        state.kernel_route = Some(PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(h(1), h(2)), None, Default::default()));
+        let check = |state: &PalwChainStateV2| check_capacity(state, h(90), &award, &live, quote.miner_atoms);
+        check(&state).unwrap();
+        for held in [live.holders, live.holders + 1, u128::MAX] {
+            state.kernel_route.as_mut().unwrap().aux.insert((TABLE, account(&award, None)), borsh::to_vec(&held).unwrap());
+            let before = state.state_root();
+            assert_eq!(check(&state).is_ok(), held == live.holders);
+            assert_eq!(award.checked_fill(h(91), live, held, &quote).is_ok(), held == live.holders);
+            assert_eq!(state.state_root(), before);
+        }
+        assert_eq!(miner_balance_after(10, 17, 3), Ok(13));
+        assert!(miner_balance_after(u128::MAX, u128::MAX, 1).is_err());
+    }
+
+    #[test]
+    fn direct_wallet_lp_replay_requires_the_issuance_clock_or_a_later_in_window_retry() {
+        let (opening, live) = opening();
+        let fill = |block| opening.checked_fill(block, live, 0, &price(&opening, live)).unwrap().0;
+        let immediate = fill(opening.block);
+        let delayed = fill(Hash64::from_u64_word(98));
+        let check = |a: &AwardReceipt, issued, at| check_wallet_fill_clock(a, issued, 12, at);
+        assert!(check(&opening, 12, 12).is_err());
+        assert!(check(&immediate, 11, 11).is_err());
+        assert!(check(&immediate, 12, 13).is_err());
+        check(&immediate, 12, 12).unwrap();
+        assert!(check(&delayed, 9, 11).is_err());
+        assert!(check(&delayed, 12, 12).is_err());
+        assert!(check(&delayed, 14, 13).is_err());
+        check(&delayed, 9, 12).unwrap();
+        check(&delayed, 12, opening.deadline).unwrap();
+        assert!(check(&delayed, 12, opening.deadline + 1).is_err());
+    }
+
+    #[test]
     fn wallet_target_reopens_the_selected_original_job_pin_and_final_after_restart() {
         use crate::palw_state_v2::{fast_jobs, gc2_original_receipt, qf1_terminal_court as court};
         let h = Hash64::from_u64_word;
@@ -315,22 +415,54 @@ mod tests {
         route.aux.insert((TABLE, key(b'b', &claim.as_bytes())), borsh::to_vec(&award.miner).unwrap());
         // Only test the recipient resolver. No approval, confirmation or
         // entitlement to issue is constructed by this component fixture.
-        let read = |r: &PalwKernelRouteStateV1| resolve(r, claim, &award, Some(offer));
+        let block = h(856);
+        let origin = minimal_review::PositionOrigin { offer, issuance_daa: receipt.final_daa, final_position: Some((block, subject)) };
+        let read = |r: &PalwKernelRouteStateV1| resolve(r, claim, &award, Some(origin));
         assert!(read(&route).is_err());
         route.aux.insert(final_key.clone(), borsh::to_vec(&receipt).unwrap());
-        assert!(destination(&route, claim, &award).is_err()); // no issuance sidecar
-        assert!(resolve(&route, claim, &award, Some(h(854))).is_err());
-        let credit = read(&route).unwrap().unwrap();
-        assert_eq!(credit.recipient, payout);
-        assert_eq!(credit.ticket, original.subject.ticket);
+        // A public receipt alone is not the native Court pair, even after
+        // reloading the original contract and full-width attempt indexes.
         let mut restored: PalwKernelRouteStateV1 = borsh::from_slice(&borsh::to_vec(&route).unwrap()).unwrap();
-        assert_eq!(read(&restored).unwrap().unwrap().recipient, payout);
+        assert!(read(&restored).is_err());
         let index = (TABLE, public_original);
         let saved = restored.aux.remove(&index).unwrap();
         assert_eq!(borsh::from_slice::<Hash64>(&saved).unwrap(), original.original_block);
         assert!(borsh::from_slice::<PalwKernelRouteStateV1>(&borsh::to_vec(&restored).unwrap()).is_err());
         restored.aux.insert(index, saved);
-        for k in [pin.clone(), attempt, final_key.clone(),
+        let marker = (TABLE, [court::POST_FINAL_SUBJECT.as_slice(), claim.as_byte_slice()].concat());
+        let native = (TABLE, [b"fast600/native-final/v1/".as_slice(), claim.as_byte_slice()].concat());
+        for r in [&mut route, &mut restored] {
+            r.aux.insert(marker.clone(), borsh::to_vec(&subject).unwrap());
+            assert!(read(r).is_err());
+            r.aux.insert(native.clone(), borsh::to_vec(&(block, subject, 1u64)).unwrap());
+        }
+        assert!(destination(&route, claim, &award).is_err()); // no issuance sidecar
+        for wrong in [
+            minimal_review::PositionOrigin { offer: h(854), ..origin },
+            minimal_review::PositionOrigin { issuance_daa: receipt.final_daa - 1, ..origin },
+            minimal_review::PositionOrigin { issuance_daa: award.deadline + 1, ..origin },
+            minimal_review::PositionOrigin { final_position: None, ..origin },
+            minimal_review::PositionOrigin { final_position: Some((h(857), subject)), ..origin },
+            minimal_review::PositionOrigin { final_position: Some((block, h(858))), ..origin },
+        ] {
+            assert!(resolve(&route, claim, &award, Some(wrong)).is_err());
+        }
+        let at_deadline = minimal_review::PositionOrigin { issuance_daa: award.deadline, ..origin };
+        assert_eq!(resolve(&restored, claim, &award, Some(at_deadline)).unwrap().unwrap().recipient, payout);
+        let live = opening().1;
+        let retry = award.checked_fill(h(860), live, 0, &price(&award, live)).unwrap().0;
+        let inspect = |at| resolve_at_fill(&restored, claim, &retry, Some(origin), Some(at));
+        assert!(inspect(origin.issuance_daa).is_err());
+        assert_eq!(inspect(award.deadline).unwrap().unwrap().recipient, payout);
+        assert!(inspect(award.deadline + 1).is_err());
+        let credit = read(&route).unwrap().unwrap();
+        assert_eq!(credit.recipient, payout);
+        assert_eq!(credit.ticket, original.subject.ticket);
+        assert_eq!(read(&restored).unwrap().unwrap().recipient, payout);
+        restored.aux.insert(marker.clone(), borsh::to_vec(&h(859)).unwrap());
+        assert!(read(&restored).is_err());
+        restored.aux.insert(marker.clone(), borsh::to_vec(&subject).unwrap());
+        for k in [pin.clone(), attempt, final_key.clone(), marker, native,
             (TABLE, [gc2_original_receipt::SOURCE_PREFIX, claim.as_byte_slice()].concat())] {
             let saved = restored.aux.remove(&k).unwrap();
             assert!(read(&restored).is_err());
@@ -450,7 +582,17 @@ mod tests {
             let q = price(&a, before);
             let after = q.after;
             let start = b.entries.len();
+            let before_fill = b.state.clone();
             commit_fill(&mut b, h(22), &mut a, q, Some(credit)).unwrap();
+            // No award/issuance sidecar has been posted by this component
+            // fixture. None of its LP, pool or Wallet cuts is publishable.
+            let incomplete = PalwStateDeltaV2 {
+                point: PalwBlockContextV2 { block: h(22), daa_score: 22, blue_score: 22, subsidy: 0 },
+                entries: b.entries[start..].to_vec(),
+            };
+            for cut in 1..=incomplete.entries.len() {
+                assert!(crate::palw_state_v2::apply_delta_prefix_v2(&before_fill, &incomplete, cut, &params).is_err());
+            }
             assert_eq!((a.gross_atoms, a.lp_atoms, a.miner_atoms), (4, 1, 3));
             assert_eq!(b.entries.len(), start + 3);
             let check = |entries: &[PalwDeltaEntryV2], target| permanent::check_credit(entries, start, &a, before, after, target);
@@ -460,6 +602,12 @@ mod tests {
             let mut wrong = b.entries.clone();
             if let PalwDeltaEntryV2::KernelRouteRow { new, .. } = &mut wrong[start + 2] {
                 *new = Some(borsh::to_vec(&99u128).unwrap());
+            }
+            assert!(check(&wrong, Some(credit)).is_err());
+            // Equal deltas cannot justify a starting balance above all holders.
+            if let PalwDeltaEntryV2::KernelRouteRow { old, new, .. } = &mut wrong[start + 2] {
+                *old = Some(borsh::to_vec(&(before.holders + 1)).unwrap());
+                *new = Some(borsh::to_vec(&(after.holders + 1)).unwrap());
             }
             assert!(check(&wrong, Some(credit)).is_err());
             b.write_kernel_row_encoded_v1(TABLE, &row(b'r', credit.claim.as_byte_slice()), Some(&a)).unwrap();
@@ -505,7 +653,59 @@ mod tests {
         assert_eq!(b.state.moe3_position_atoms(model, base.miner), 7);
         b.state.check_position_supply().unwrap();
         // Reuse the replayed Wallet row with no transfer or synthetic balance.
-        let sold = b.state.check_direct_award_sale_fixture(model, seller);
+        let sold = b.state.check_direct_award_sale_fixture(model, seller, |open, reserved| {
+            use crate::palw_state_v2::moe3_order::batch::reserved_wallet_atoms;
+            let market = open.read_moe3_market(model).unwrap().unwrap();
+            let next = WalletCredit { contract: h(11), offer: h(63), claim: h(73), ticket: [4; 32], recipient: seller };
+            let mut other = AwardReceipt { source: h(33), work: h(43), reservation: h(53), ..base.clone() };
+            other.miner.0.index += 3;
+            let mut unpaid = other.clone();
+            let (key, released) = fill_account(open, &other, Some(next), &market).unwrap();
+            assert_eq!(released, 1);
+            let mut fork = TransitionBuilder::new(open, &params, false, false, false, false, &extras);
+            let quote = price(&other, market);
+            let increment = quote.miner_atoms;
+            commit_fill(&mut fork, h(99), &mut other, quote, Some(next)).unwrap();
+            assert_eq!(fork.state.moe3_wallet_atoms(model, seller), released + increment);
+            assert_eq!(reserved_wallet_atoms(&fork.state, model, seller).unwrap(), reserved);
+            assert_eq!(fork.state.moe3_next_nonce(model, seller).unwrap(), 1);
+            fork.state.check_position_supply().unwrap();
+            let paid = fork.state.state_root();
+            assert_eq!(fork.entries.len(), 3);
+            for (i, e) in fork.entries.iter().enumerate().rev() {
+                permanent::check_fill_backing(&fork.state, &fork.entries[i..]).unwrap();
+                apply_delta_entry(&mut fork.state, e, true).unwrap();
+            }
+            assert_eq!(fork.state.state_root(), open.state_root());
+            for (i, e) in fork.entries.iter().enumerate() {
+                permanent::check_fill_backing(&fork.state, &fork.entries[i..]).unwrap();
+                apply_delta_entry(&mut fork.state, e, false).unwrap();
+            }
+            assert_eq!(fork.state.state_root(), paid);
+            assert_eq!(reserved_wallet_atoms(&fork.state, model, seller).unwrap(), reserved);
+
+            // Free units alone fit, but together with the live ask exceed
+            // the holder supply. Refuse before recording any permanent LP.
+            let mut damaged = open.clone();
+            damaged.kernel_route.as_mut().unwrap().aux.insert((TABLE, key), borsh::to_vec(&market.holders).unwrap());
+            // Equal credit differences can still hide a pre-purchase
+            // overcommitment. A prefix must not look ahead to a later row.
+            let mut excessive = fork.entries.clone();
+            let after = fork.state.moe3_market(model).unwrap();
+            if let PalwDeltaEntryV2::KernelRouteRow { old, new, .. } = &mut excessive[2] {
+                *old = Some(borsh::to_vec(&market.holders).unwrap());
+                *new = Some(borsh::to_vec(&after.holders).unwrap());
+            }
+            permanent::check_credit(&excessive, 0, &other, market, after, Some(next)).unwrap();
+            permanent::check_fill_backing(&damaged, &excessive[..2]).unwrap();
+            assert!(permanent::check_fill_backing(&damaged, &excessive).is_err());
+            let mut fork = TransitionBuilder::new(&damaged, &params, false, false, false, false, &extras);
+            let quote = price(&unpaid, market);
+            assert!(fill_account(&damaged, &unpaid, Some(next), &market).is_err());
+            assert!(commit_fill(&mut fork, h(99), &mut unpaid, quote, Some(next)).is_err());
+            assert!(fork.entries.is_empty());
+            assert_eq!(fork.state.state_root(), damaged.state_root());
+        });
         let (credit, filled, mut retry) = sold_credit.unwrap();
         let route = sold.kernel_route.as_ref().unwrap();
         permanent::check_wallet_award(route, &filled, credit).unwrap();
@@ -680,6 +880,70 @@ mod tests {
         award.miner.0.index += 1;
         route.aux.insert(receipt, borsh::to_vec(&award).unwrap());
         assert!(permanent::snapshot(route).is_err());
+    }
+
+    #[test]
+    fn delayed_lp_fill_restores_the_pending_award_and_cannot_replay_as_first_issuance() {
+        let h = Hash64::from_u64_word;
+        let claim = h(10);
+        let (pending, live) = opening();
+        let receipt = row(b'r', claim.as_byte_slice());
+        let mut route = PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(h(1), h(2)), None, Default::default());
+        route.aux.insert((TABLE, key(b'n', pending.model.as_byte_slice())), borsh::to_vec(&live).unwrap());
+        route.aux.insert((TABLE, receipt.clone()), borsh::to_vec(&pending).unwrap());
+        route.aux.insert((TABLE, row(b's', pending.source.as_byte_slice())), borsh::to_vec(&claim).unwrap());
+        let mut parent = PalwChainStateV2::genesis();
+        parent.kernel_route = Some(route);
+        let params = PalwStateParamsV2::new(100, 10, 40, 20, 500, 1000, h(1), 4, 1000, 100, 1000, 0).unwrap();
+        let extras = PalwTransitionExtrasV1 { record_permanent_lp: true, ..Default::default() };
+        let mut b = TransitionBuilder::new(&parent, &params, false, false, false, false, &extras);
+        let at = PalwBlockContextV2 { block: h(15), daa_score: 15, blue_score: 15, subsidy: 0 };
+        let mut paid = pending.clone();
+        install_market(&mut b, claim, at.block, &mut paid, price(&pending, live)).unwrap();
+        b.write_kernel_row_encoded_v1(TABLE, &receipt, Some(&paid)).unwrap();
+        permanent::check_replay(&b.state, at, &b.entries).unwrap();
+        // The restored prefix must be before the LP or after the
+        // matching purchase receipt. An unapplied suffix cannot repair
+        // a partial credit, nor invalidate a complete earlier purchase.
+        let mut delta = PalwStateDeltaV2 { point: at, entries: b.entries.clone() };
+        let end = delta.entries.len();
+        delta.entries.push(delta.entries[0].clone());
+        let prefix = |n| crate::palw_state_v2::apply_delta_prefix_v2(&parent, &delta, n, &params);
+        assert_eq!(prefix(0).unwrap().state_root(), parent.state_root());
+        for cut in 1..end {
+            assert!(prefix(cut).is_err(), "split LP and purchase receipt at {cut}");
+        }
+        assert_eq!(prefix(end).unwrap().state_root(), b.state.state_root());
+        assert!(prefix(end + 1).is_err());
+        // The same two row sets in the wrong order cannot restore the
+        // release. A second complete pair must not reset the source either.
+        let mut early = b.entries.clone();
+        early.rotate_right(1);
+        assert!(permanent::check_replay(&b.state, at, &early).is_err());
+        let mut twice = b.entries.clone();
+        twice.extend_from_slice(&b.entries);
+        assert!(permanent::check_replay(&b.state, at, &twice).is_err());
+        let mut bad = b.entries.clone();
+        let i = bad.len() - 1;
+        let mut other = pending.clone();
+        other.miner.0.index += 1;
+        for prior in [None, Some(other), Some(paid.clone())] {
+            let PalwDeltaEntryV2::KernelRouteRow { key, old, .. } = &mut bad[i] else { panic!() };
+            assert_eq!(*key, receipt);
+            *old = prior.as_ref().map(|r| borsh::to_vec(r).unwrap());
+            assert!(permanent::check_replay(&b.state, at, &bad).is_err());
+        }
+        let root = b.state.state_root();
+        for entry in b.entries.iter().rev() {
+            apply_delta_entry(&mut b.state, entry, true).unwrap();
+        }
+        assert_eq!(b.state.state_root(), parent.state_root());
+        assert_eq!(b.state.moe3_award_receipt(claim), Some(pending));
+        for entry in &b.entries {
+            apply_delta_entry(&mut b.state, entry, false).unwrap();
+        }
+        permanent::check_replay(&b.state, at, &b.entries).unwrap();
+        assert_eq!(b.state.state_root(), root);
     }
 
     #[test]

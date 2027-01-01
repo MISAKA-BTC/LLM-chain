@@ -27,18 +27,28 @@ pub(super) fn check_debt(debt: &Debt, maximum: u64) -> io::Result<()> {
 pub(super) fn basis(
     state: &State,
     claim: Hash64,
-    mut visit: impl FnMut(Hash64, Hash64, Debt) -> io::Result<()>,
+    mut visit: impl FnMut(&Collection, Option<(Hash64, Debt)>) -> io::Result<()>,
 ) -> io::Result<Option<(Hash64, u128, u128)>> {
     let Some(rows) = state.gc2_court_collections_v3(claim)? else { return Ok(None) };
     let mut digest = court::hash(b"GC2CRT03/reporter-debts/v1", &claim)?;
     let (mut funded, mut redeemed) = (0u128, 0u128);
     for row in rows {
         if row.awarded == 0 {
+            // The cash digest excludes unsettled and lapsed reserves,
+            // but the selected audit must still reopen their full term.
+            if row.reserved != 0 || row.terminal_burn != 0 {
+                visit(&row, None)?;
+            }
             continue;
         }
-        let known = observe(state, &row)?;
+        let known = observe(state, claim, &row)?;
         let award = native_reporter_binding_id_v1(row.offence);
-        let Some(&debt) = state.bond_budget().and_then(|b| b.claims.get(&award)) else { continue };
+        let Some(&debt) = state.bond_budget().and_then(|b| b.claims.get(&award)) else {
+            // The one-shot right has no tranche cursor or permanent
+            // funded basis. Replay it separately, even after expiry.
+            visit(&row, None)?;
+            continue;
+        };
         let payee = row.beneficiary.ok_or_else(invalid)?;
         check_debt(&debt, row.awarded)?;
         if payee == Hash64::default() || known.unqueued.checked_add(debt.consumed.reward_sompi) != Some(row.awarded) {
@@ -48,7 +58,7 @@ pub(super) fn basis(
             court::hash(b"GC2CRT03/reporter-debt/v1", &(digest, row.offence, row.funding, row.lot, row.sequence, award, payee, debt))?;
         funded = funded.checked_add(u128::from(row.awarded)).ok_or_else(invalid)?;
         redeemed = redeemed.checked_add(u128::from(debt.consumed.reward_sompi)).ok_or_else(invalid)?;
-        visit(award, payee, debt)?;
+        visit(&row, Some((award, debt)))?;
     }
     Ok((funded != 0).then_some((digest, funded, redeemed)))
 }
@@ -57,7 +67,7 @@ impl State {
     /// Identity, awarded amount and queued progress of native funded
     /// reporter debts. Includes all offences, even outside the display.
     pub fn gc2_court_reporter_basis_v3(&self, claim: Hash64) -> io::Result<Option<(Hash64, u128, u128)>> {
-        basis(self, claim, |_, _, _| Ok(()))
+        basis(self, claim, |_, _| Ok(()))
     }
 }
 

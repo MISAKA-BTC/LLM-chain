@@ -22,6 +22,13 @@ struct Inputs {
 struct Baseline {checkpoint:Point,verified_peers:usize,journals:BTreeMap<String,Vec<Entry>>}
 #[derive(Deserialize)]
 struct Point {block:Hash64,genesis:Hash64,params:String,schedule:String}
+impl Point {
+    fn matches_predecessor(&self, block: Hash64, legacy: &Params) -> bool {
+        self.block == block && self.genesis == legacy.genesis.hash
+            && self.params == legacy.consensus_params_id().to_string()
+            && self.schedule == legacy.consensus_schedule_id().to_string()
+    }
+}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Entry {path:PathBuf,bytes:u64,sha256:String}
@@ -78,7 +85,7 @@ impl Output{
     fn emit(&mut self,event:&InventoryEvent)->io::Result<()>{
         let dest:&mut dyn Write=match self{Self::File(f)=>f,Self::Stderr(s)=>s};
         serde_json::to_writer(&mut *dest,event)?;dest.write_all(b"\n")?;
-        if event.class=="inventoryComplete"{dest.flush()?;if let Self::File(f)=self{f.sync_all()?;}}
+        if matches!(event.class,"inventoryComplete"|"recoveryExport"){dest.flush()?;if let Self::File(f)=self{f.sync_all()?;}}
         Ok(())
     }
 }
@@ -140,6 +147,12 @@ pub(crate) fn validate_custody_paths(
 pub fn audit(
     configured:&Params,profile:Gc2Profile,path:&Path,pin:&str,activate:bool,
 )->Result<Vec<AuditReport>,String>{
+    audit_with_installed_profile(configured, None, profile, path, pin, activate)
+}
+
+pub fn audit_with_installed_profile(
+    configured: &Params, installed: Option<&Params>, profile: Gc2Profile, path: &Path, pin: &str, activate: bool,
+) -> Result<Vec<AuditReport>, String> {
     let legacy = if let Some(activation) = profile.public_activation() {
         activation.validate_current(configured).map_err(|why| format!("invalid public bootstrap configuration: {why:?}"))?;
         configured.public_gc2_predecessor().ok_or("missing exact public predecessor")?
@@ -154,15 +167,15 @@ pub fn audit(
     let prior=(||->Result<Baseline,String>{
         let raw=read_pinned_bytes(&input.journal_baseline,&input.journal_baseline_sha256,64<<20)?;
         let prior:Baseline=serde_json::from_slice(&raw).map_err(|e|e.to_string())?;
-        if prior.verified_peers!=4 || prior.journals.len()!=4 || prior.checkpoint.block!=profile.manifest().bootstrap.block
-            || prior.checkpoint.genesis!=legacy.genesis.hash || prior.checkpoint.params!=legacy.consensus_params_id().to_string()
-            || prior.checkpoint.schedule!=legacy.consensus_schedule_id().to_string(){
+        if prior.verified_peers!=4 || prior.journals.len()!=4 || !prior.checkpoint.matches_predecessor(profile.manifest().bootstrap.block, legacy){
             return Err("signing journal baseline differs from original four-DB checkpoint/schedule".into());
         }
         Ok(prior)
     })();
     let chain=kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(legacy.net.to_string().as_bytes(),Some(legacy.genesis.hash));
-    let reports = gc2_bootstrap::audit_with_adoption(configured,profile,&input.sources,activate,input.adoption.as_ref(),
+    let pinned_export = input.export.as_ref().filter(|export| export.pinned_origin());
+    let reports = gc2_bootstrap::audit_with_pinned_export(configured,installed,profile,&input.sources,activate,input.adoption.as_ref(),
+        pinned_export,
         |index,dir,checkpoint|{
             let prior=prior.as_ref().map_err(bad)?;
             let entries=prior.journals.get(&(index+1).to_string()).ok_or_else(||bad("original journal inventory missing"))?;
@@ -197,7 +210,7 @@ pub fn audit(
         protected.extend(input.inventory_report);
         AUDIT_PATHS.set(protected).map_err(|_| "GC2 bootstrap paths already installed")?;
     }
-    if configured.isolated_gc2_profile().is_some() {
+    if pinned_export.is_none() && configured.isolated_gc2_profile().is_some() {
         export_candidate(configured,input.export)?;
     }
     Ok(reports)
@@ -222,6 +235,21 @@ pub fn export_after_audit(params:&Params,path:&Path,pin:&str)->Result<(),String>
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn predecessor_journals_reject_the_live_configuration_even_at_the_same_block() {
+        use kaspa_consensus_core::config::params::{DEVNET_PARAMS, ForkActivation};
+        let old = DEVNET_PARAMS;
+        let mut current = old.clone();
+        current.max_tx_inputs ^= 1;
+        let block = Hash64::from_u64_word(19);
+        let point = Point { block, genesis: old.genesis.hash, params: old.consensus_params_id().to_string(),
+            schedule: old.consensus_schedule_id().to_string() };
+        assert!(point.matches_predecessor(block, &old));
+        assert!(!point.matches_predecessor(block, &current));
+        current.utxo_commitment_v2 = Some(ForkActivation::new(17));
+        let mixed = Point { params: current.consensus_params_id().to_string(), ..point };
+        assert!(!mixed.matches_predecessor(block, &current));
+    }
     #[test]
     fn inventory_modes_never_downgrade_or_install_export_candidates() {
         for v in 0..=4 {

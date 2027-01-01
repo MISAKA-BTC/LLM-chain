@@ -4,12 +4,12 @@
 //! The native fold supplies bounded projections of its selected prefix; none
 //! of the types below are wire inputs, persisted flags or spend authorities.
 
-mod catalogue;
+pub(super) mod catalogue;
 use super::super::positive_assignment::CheckedInitialFundingRelayV2;
-use super::terminal::FixedTariff;
 use super::*;
 use crate::palw_positive_assignment_funds_v2::{
-    AssignmentFeeScheduleV2, check_join_owner_v2, qualify_assignment_prover_funding_output_v2, relay_origin_precedes_v2,
+    AssignmentFeeScheduleV2, assignment_tx_precedes_v2, check_join_owner_v2, qualify_assignment_prover_funding_output_v2,
+    relay_origin_precedes_v2,
 };
 use crate::palw_positive_assignment_material_v2::{AssignmentFixedCatalogueV2 as Fixed, AssignmentJoinInventoryV2};
 use misaka_palw_positive_contract::{
@@ -17,9 +17,9 @@ use misaka_palw_positive_contract::{
     assignment::{
         AssignmentRoleV2,
         funding_relay::{FundingRelayTermsV2, RelayFundingPurposeV2, RelayTargetV2},
-        funding_relay_rows::FundingRelayBindingV2,
+        funding_relay_rows::{FundingRelayAuthorizationRowV2, FundingRelayBindingV2, FundingRelayCustodyRowV2},
         role_actions::AssignmentProverJoinV2,
-        rows::{AssignmentProverFundingRow, AssignmentRoleAuthorizationV2, AssignmentRoleRow, AssignmentStatusV2},
+        rows::{AssignmentProverFundingRow, AssignmentRoleAuthorizationV2, AssignmentRoleRow, AssignmentRow, AssignmentStatusV2},
     },
     identity::{PUBKEY_BYTES, SIGNATURE_BYTES},
     messages::ClaimStatus,
@@ -66,21 +66,15 @@ pub(in crate::palw_state_v2) struct SelectedWork {
     personal: Work,
 }
 
-pub(in crate::palw_state_v2) fn selected_work(
+// The same immutable ceilings apply at F and when opening a later snapshot.
+// Only a Join signed after BindResult has the Case's narrower ceiling. Its
+// present usage and terminal status are not the usage or status before F.
+fn contract_work(
     row: &misaka_palw_positive_contract::assignment::rows::AssignmentRow,
     join: &AssignmentProverJoinV2,
     max_attempts: u32,
     case: Option<&misaka_palw_positive_contract::rows::CaseRow>,
-    at: AcceptedOrigin,
-) -> Result<SelectedWork, ContractError> {
-    let prior = |event: AcceptedOrigin| {
-        relay_origin_precedes_v2(event, at)
-            && (event.accepting_block != at.accepting_block || event.accepted_tx_ordinal < at.accepted_tx_ordinal)
-    };
-    if !prior(row.last_event) {
-        return Err(ContractError::Identity);
-    }
-    let now = at.accepted_daa;
+) -> Result<(Work, Work), ContractError> {
     let prover = row.prover_consent;
     let source = row.source_consent.budget;
     let mut deadline = prover.build_before_daa.min(row.source_consent.service_before_daa);
@@ -90,43 +84,100 @@ pub(in crate::palw_state_v2) fn selected_work(
         submitted: prover.max_submitted_bytes.min(source.transmitted_bytes),
         retained: prover.max_retained_bytes.min(source.retained_bytes),
     };
-    let used = match (row.status, case) {
-        (AssignmentStatusV2::Open, None) if join.case.is_none() && now < row.bundle.terms.result_before_daa => Work::default(),
-        (AssignmentStatusV2::Consumed { case, result }, Some(c))
-            if join.case == Some((case, result))
+    match (join.case, case) {
+        (None, None) => {}
+        (Some((case, result)), Some(c))
+            if row.status == (AssignmentStatusV2::Consumed { case, result })
                 && c.case == case
                 && c.service.case == case
-                && c.result == result
-                && prior(c.last_event)
-                && case_accepts(c.status, now, c.service.deadline) =>
+                && c.result == result =>
         {
             let b = c.service.budget;
-            c.usage.validate(&b)?;
             deadline = deadline.min(c.service.deadline);
             cap.attempts = cap.attempts.min(b.witness_attempts);
             cap.build = cap.build.min(b.additional_work);
             cap.submitted = cap.submitted.min(b.transmitted_bytes);
             cap.retained = cap.retained.min(b.retained_bytes);
-            Work {
-                attempts: c.usage.witness_attempts,
-                build: c.usage.additional_work,
-                submitted: c.usage.transmitted_bytes,
-                retained: c.usage.retained_bytes,
-            }
         }
         _ => return Err(ContractError::Identity),
-    };
+    }
     let personal = Work {
         attempts: join.max_attempts,
         build: join.max_build_work,
         submitted: join.max_submitted_bytes,
         retained: join.max_retained_bytes,
     };
-    if now >= join.admission_before_daa
-        || join.service_before_daa > deadline
-        || !personal.fits(cap.remaining(used).ok_or(ContractError::Budget)?)
-    {
+    if join.service_before_daa > deadline || !personal.fits(cap) {
         return Err(ContractError::Budget);
+    }
+    Ok((cap, personal))
+}
+
+// The original Positive policy is checked against the actual archived
+// prefix during native replay. Structural restore has only the signed caps.
+pub(crate) fn check_retained_join_work_v2(
+    row: &misaka_palw_positive_contract::assignment::rows::AssignmentRow,
+    join: &AssignmentProverJoinV2,
+    case: Option<&misaka_palw_positive_contract::rows::CaseRow>,
+) -> Result<(), ContractError> {
+    contract_work(row, join, row.prover_consent.max_attempts, case).map(|_| ())
+}
+
+// The signed frames and responses are already in AggregateUsage. Record
+// bodies are additional transport even when an attempt did not succeed.
+// Reopen the selected commitment without consulting a later Case tip.
+fn submitted_at_join(
+    case: &misaka_palw_positive_contract::rows::CaseRow,
+    frames: u64,
+    read: impl FnOnce(NativeRowKey) -> Result<NativeRowBody, PalwStateV2Error>,
+) -> Result<u64, PalwStateV2Error> {
+    let attempts = u64::from(case.usage.witness_attempts);
+    if attempts == 0 {
+        return (frames == 0).then_some(0).ok_or_else(bad);
+    }
+    let NativeRowBody::Result(original) = read(NativeRowKey::Result(case.result))? else { return Err(bad()) };
+    if original.result.id() != case.result || original.result.case_id() != case.case {
+        return Err(bad());
+    }
+    misaka_palw_positive_contract::record::wire_size(original.result.decode)
+        .map_err(refused)?
+        .checked_mul(attempts)
+        .and_then(|bytes| bytes.checked_add(frames))
+        .ok_or_else(|| refused(ContractError::Budget))
+}
+
+pub(in crate::palw_state_v2) fn selected_work(
+    row: &misaka_palw_positive_contract::assignment::rows::AssignmentRow,
+    join: &AssignmentProverJoinV2,
+    max_attempts: u32,
+    case: Option<&misaka_palw_positive_contract::rows::CaseRow>,
+    at: AcceptedOrigin,
+    read: impl FnOnce(NativeRowKey) -> Result<NativeRowBody, PalwStateV2Error>,
+) -> Result<SelectedWork, PalwStateV2Error> {
+    let prior = |event| assignment_tx_precedes_v2(event, at);
+    if !prior(row.last_event) {
+        return Err(refused(ContractError::Identity));
+    }
+    let now = at.accepted_daa;
+    let (mut cap, personal) = contract_work(row, join, max_attempts, case).map_err(refused)?;
+    let used = match (row.status, case) {
+        (AssignmentStatusV2::Open, None) if now < row.bundle.terms.result_before_daa => Work::default(),
+        (AssignmentStatusV2::Consumed { .. }, Some(c)) if prior(c.last_event) && case_accepts(c.status, now, c.service.deadline) => {
+            c.usage.validate(&c.service.budget).map_err(refused)?;
+            let (frames, limit) = crate::palw_positive_assignment_funds_v2::assignment_submission_window_v2(row, c)
+                .ok_or_else(|| refused(ContractError::Budget))?;
+            cap.submitted = limit;
+            Work {
+                attempts: c.usage.witness_attempts,
+                build: c.usage.additional_work,
+                submitted: submitted_at_join(c, frames, read)?,
+                retained: c.usage.retained_bytes,
+            }
+        }
+        _ => return Err(refused(ContractError::Identity)),
+    };
+    if now >= join.admission_before_daa || !personal.fits(cap.remaining(used).ok_or_else(|| refused(ContractError::Budget))?) {
+        return Err(refused(ContractError::Budget));
     }
     Ok(SelectedWork { cap, used, personal })
 }
@@ -156,13 +207,10 @@ fn active_at(seats: &[Seat], at: AcceptedOrigin) -> Option<Seat> {
     // an incomparable position and fall back to the outgoing prover.
     for seat in seats.iter().rev() {
         let since = seat.admission.origin;
-        if since.accepting_block == at.accepting_block && since.accepted_tx_ordinal == at.accepted_tx_ordinal {
-            return None;
-        }
-        if relay_origin_precedes_v2(since, at) {
+        if assignment_tx_precedes_v2(since, at) {
             return Some(*seat);
         }
-        if !relay_origin_precedes_v2(at, since) {
+        if !assignment_tx_precedes_v2(at, since) {
             return None;
         }
     }
@@ -193,7 +241,7 @@ fn next_seat(
         || ordinal > join_limit
         || ordinal.checked_add(3)? > candidate_limit
         || head.bond == bond
-        || !relay_origin_precedes_v2(head.admission.origin, admission.origin)
+        || !assignment_tx_precedes_v2(head.admission.origin, admission.origin)
     {
         return None;
     }
@@ -259,21 +307,22 @@ pub(super) struct Measured {
     pub liability: u64,
 }
 impl Measured {
+    // Personal consent covers this incremental catalogue only. Reuse
+    // the original window after retirement, including a failed retention.
+    fn covered_by(self, join: &AssignmentProverJoinV2, accepted: u64, window: super::terminal::Window) -> bool {
+        accepted < window.check_at
+            && (window.check_at..=window.refund_at).contains(&join.retention_until_daa)
+            && self.retained_bytes > 0
+            && self.retained_bytes <= self.reserved
+            && self.reserved <= join.max_retained_bytes
+    }
+
     fn charge(self, prices: AssignmentFeeScheduleV2, accepted: u64, check_at: u64) -> Option<(Addition, u64)> {
-        prices.validate().ok()?;
-        if self.bytes == 0
-            || self.retained_bytes == 0
-            || self.reserved < self.retained_bytes
-            || self.signatures == 0
-            || self.replay == 0
-            || self.writes == 0
-            || accepted >= check_at
-        {
+        if self.reserved < self.retained_bytes {
             return None;
         }
-        let tariff = FixedTariff::from(&prices);
         let (admission, retention) =
-            tariff.fees(self.signatures, self.bytes, self.retained_bytes, self.replay, self.writes, accepted, check_at)?;
+            prices.measured_fees(self.signatures, self.bytes, self.retained_bytes, self.replay, self.writes, accepted, check_at)?;
         let fee = admission.checked_add(retention)?;
         let capital = self.reserved.checked_mul(prices.capital_per_retained_byte)?.checked_add(self.liability)?;
         fee.checked_add(capital)?;
@@ -356,20 +405,25 @@ impl OriginalJoin<'_> {
         &self,
         row: &misaka_palw_positive_contract::assignment::rows::AssignmentRow,
         rows: &PositiveRowsV2<'_>,
-    ) -> Result<(), PalwStateV2Error> {
+        accepted_joins: usize,
+    ) -> Result<(Addition, crate::palw_positive_assignment_material_v2::AssignmentTerminalEstimateV2), PalwStateV2Error> {
         let m = self.material;
         if !m.funding_relay.requires_relay()
             || row.admission_material != self.open
             || row.bundle.id() != self.bundle
             || *self.worker_key != row.worker_key
-            || row.source_consent.budget.retention_until.checked_add(m.assignment_policy.refund_window_daa) != Some(self.refund_before)
+            || join_refund_before(
+                row.source_consent.budget.retention_until,
+                m.assignment_policy.refund_window_daa,
+                row.bundle.terms.reserve_until_daa,
+            ) != Some(self.refund_before)
         {
             return Err(bad());
         }
         m.check_row(row).map_err(refused)?;
         // A new preflight cannot shrink the reservation that actually
         // belongs to this selected contract.
-        m.terminal_reservation_v2(self.terminal_bytes, self.limits).ok_or_else(bad)?;
+        let terminal = m.terminal_reservation_v2(self.terminal_bytes, self.limits).ok_or_else(bad)?;
         let key = NativeRowKey::AssignmentJournalFrame { assignment: row.id(), ordinal: 0 };
         let Some(NativeRowBody::AssignmentJournalFrame(frame)) = rows.read(key).map_err(refused)?.map(|v| v.body) else {
             return Err(bad());
@@ -395,7 +449,8 @@ impl OriginalJoin<'_> {
         {
             return Err(bad());
         }
-        Ok(())
+        let prefix = self.check_reserved_suffix(first, row.source_consent.budget.retention_until, accepted_joins).ok_or_else(bad)?;
+        Ok((prefix, terminal))
     }
 }
 pub(super) struct SignedJoin<'a> {
@@ -417,6 +472,14 @@ pub(super) struct Earlier {
 }
 
 impl Earlier {
+    pub(super) fn matches_lease(self, funds: &AssignmentProverFundingRow, window: super::terminal::Window) -> bool {
+        self.lease == funds.reservation
+            && self.liability == funds.liability
+            && self.lease.origin == funds.funding_origin
+            && self.liability.origin == funds.funding_origin
+            && self.measured.covered_by(&funds.consent, funds.funding_origin.accepted_daa, window)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn consume(
         self,
@@ -504,6 +567,8 @@ pub(in crate::palw_state_v2) fn target(
     Ok(())
 }
 
+pub(in crate::palw_state_v2) use crate::palw_positive_assignment_funds_v2::assignment_refund_before_v2 as join_refund_before;
+
 /// R may follow Open in the same accepting block, but F must see
 /// the personally signed R in its selected parent. Equal DAA scores
 /// alone establish neither order nor the right to spend a rollback tail.
@@ -512,27 +577,323 @@ pub(in crate::palw_state_v2) fn prior_relay_covers(
     registered: AcceptedOrigin,
     funding: AcceptedOrigin,
     service_cutoff: u64,
-    assignment_retention: u64,
+    refund_before: u64,
     personal_retention: u64,
 ) -> bool {
-    relay_origin_precedes_v2(open, registered)
-        && relay_origin_precedes_v2(registered, funding)
-        && registered.accepting_block != funding.accepting_block
-        && service_cutoff >= assignment_retention.max(personal_retention)
+    assignment_tx_precedes_v2(open, registered)
+        && crate::palw_positive_assignment_funds_v2::relay_registered_before_funding_v2(registered, funding)
+        && service_cutoff >= refund_before.max(personal_retention)
 }
 
-/// Resolve the original, immutable personal lock before allowing another
-/// admission or preparing a terminal distribution. The role is the one
-/// that accepted the work, including retired seats, never today's winner.
-/// Account::selected_relay separately authenticates the live spend template.
-/// An unavailable old package cannot be replaced by a later R2 or a clock.
-pub(in crate::palw_state_v2) fn selected_join_capital(
-    rows: &PositiveRowsV2<'_>,
-    a: &misaka_palw_positive_contract::assignment::rows::AssignmentRow,
-    role: &AssignmentRoleRow,
+/// A retained J belongs to the role which funded it. Shape and linkage
+/// only: the selected prefix still supplies signature and spend evidence.
+/// Cold row scans lack Open's signed window and can only check its floor.
+pub fn check_bound_join_relay_v2(
+    a: &AssignmentRow,
     f: &AssignmentProverFundingRow,
-) -> Option<()> {
-    check_join_owner_v2(a, role, f).ok()?;
+    auth: &FundingRelayAuthorizationRowV2,
+    custody: &FundingRelayCustodyRowV2,
+    refund_before: Option<u64>,
+) -> Result<(), ContractError> {
+    use crate::palw_positive_assignment_funds_v2::{check_rotation_carriers_v2, relay_covers_refund_v2};
+    custody.check_pair(auth)?;
+    let binding = custody.binding.ok_or(ContractError::Identity)?;
+    let t = &auth.terms;
+    let at = f.funding_origin;
+    let signed = &a.bundle.terms;
+    let margin = auth.policy.rollback_margin_daa;
+    if custody.purpose != RelayFundingPurposeV2::ProverJoin
+        || auth.payer_key != f.payer_key
+        || t.assignment != a.id()
+        || f.assignment != t.assignment
+        || binding.original_funding != f.original_outpoint
+        || binding.original_contract != f.consent.id()
+        || !super::settlement::reservation_at(f.reservation, binding.predecessor.map(|_| binding.origin), custody)
+        || f.consent.retention_until_daa > a.source_consent.budget.retention_until
+        || refund_before.is_some_and(|end| end > signed.reserve_until_daa)
+        || !relay_covers_refund_v2(custody.covered_until_daa(auth), margin, a.source_consent.budget.retention_until, refund_before)
+    {
+        return Err(ContractError::Identity);
+    }
+    if binding.predecessor.is_none() {
+        if binding.origin != at || !assignment_tx_precedes_v2(a.origin, auth.origin) {
+            return Err(ContractError::Identity);
+        }
+        return target(t, &f.consent, &a.bundle, &f.payer_key, f.original_outpoint, f.initial_locked, at.accepted_daa);
+    }
+    check_rotation_carriers_v2(t, auth.origin)?;
+    let last = f.last_settlement.ok_or(ContractError::Identity)?;
+    let live = binding.origin == last.origin;
+    let left = f.remaining()?;
+    join_rotation_contract(a, f, auth)?;
+    if live != (f.current_outpoint == Some(custody.funding_outpoint))
+        || (live && (t.expected_amount != left || !service_lock(f)))
+        || (!live && (!assignment_tx_precedes_v2(binding.origin, last.origin) || t.expected_amount <= left))
+    {
+        return Err(ContractError::Identity);
+    }
+    Ok(())
+}
+
+fn join_rotation_contract(
+    a: &AssignmentRow,
+    f: &AssignmentProverFundingRow,
+    auth: &FundingRelayAuthorizationRowV2,
+) -> Result<(), ContractError> {
+    let t = &auth.terms;
+    let signed = &a.bundle.terms;
+    if t.contract_network != signed.network
+        || t.contract_ruleset != signed.ruleset
+        || t.contract_anchor != signed.branch_anchor
+        || t.payer_bond != f.consent.prover
+        || t.payer != f.consent.payer
+        || t.refund_payload.0 != kaspa_hashes::blake2b_512_address_payload(&f.payer_key).as_bytes()
+        || !assignment_tx_precedes_v2(f.funding_origin, auth.origin)
+        || t.expected_amount >= f.initial_locked
+    {
+        return Err(ContractError::Identity);
+    }
+    Ok(())
+}
+
+impl crate::palw_positive_assignment_material_v2::AssignmentRelayOpenV2 {
+    /// A competing R2 may outlive the consumed predecessor. Only the
+    /// immutable contract and original capital are authoritative here,
+    /// never the latest cursor amount or the currently serving prover.
+    pub(crate) fn check_competing_join_rotation_v2(
+        a: &AssignmentRow,
+        role: &AssignmentRoleRow,
+        f: &AssignmentProverFundingRow,
+        next: &FundingRelayAuthorizationRowV2,
+    ) -> Result<(), ContractError> {
+        use crate::palw_positive_assignment_funds_v2::{check_rotation_registration, relay_covers_refund_v2};
+        let t = &next.terms;
+        let RelayTargetV2::Continuation { original_funding, original_contract, .. } = t.target else {
+            return Err(ContractError::Identity);
+        };
+        check_join_owner_v2(a, role, f)?;
+        check_rotation_registration(t, f.funding_origin, next.origin)?;
+        if original_funding != f.original_outpoint
+            || original_contract != f.consent.id()
+            || t.expected_amount < f.capital.initial
+            || !relay_covers_refund_v2(
+                t.custody_until_daa,
+                next.policy.rollback_margin_daa,
+                a.source_consent.budget.retention_until,
+                None,
+            )
+        {
+            return Err(ContractError::Identity);
+        }
+        join_rotation_contract(a, f, next)
+    }
+
+    /// Check the original R2 registration prefix. No authority to admit
+    /// a new Join, consume the predecessor, or skip the literal signatures.
+    pub fn check_join_predecessor_v2(
+        self,
+        a: &AssignmentRow,
+        role: &AssignmentRoleRow,
+        f: &AssignmentProverFundingRow,
+        next: &FundingRelayTermsV2,
+        registration: AcceptedOrigin,
+        margin: u64,
+        auth: &FundingRelayAuthorizationRowV2,
+        custody: &FundingRelayCustodyRowV2,
+    ) -> Result<(), ContractError> {
+        if self.material != a.admission_material {
+            return Err(ContractError::Identity);
+        }
+        Self::check_join_rotation_at_cursor_v2(a, role, f, next, registration, margin, (auth, custody), Some(self.refund_before))
+    }
+
+    // A row-only delta has the signed source horizon but not the complete
+    // Open policy. Only intake and the archive may accept an R2, and both
+    // additionally require the exact original refund deadline above.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn check_join_rotation_at_cursor_v2(
+        a: &AssignmentRow,
+        role: &AssignmentRoleRow,
+        f: &AssignmentProverFundingRow,
+        next: &FundingRelayTermsV2,
+        registration: AcceptedOrigin,
+        margin: u64,
+        (auth, custody): (&FundingRelayAuthorizationRowV2, &FundingRelayCustodyRowV2),
+        refund_before: Option<u64>,
+    ) -> Result<(), ContractError> {
+        use crate::palw_positive_assignment_funds_v2::{
+            check_predecessor_package_v2, check_rotation_registration, relay_covers_refund_v2,
+        };
+        next.validate_shape()?;
+        check_join_owner_v2(a, role, f)?;
+        check_bound_join_relay_v2(a, f, auth, custody, refund_before)?;
+        let at = f.last_settlement.map_or(f.funding_origin, |last| last.origin);
+        if Some(auth.terms.funding_outpoint) != f.current_outpoint
+            || !protected_capital(f.capital, f.liability_floor)
+            || next.expected_amount < f.liability_floor
+            || !relay_covers_refund_v2(next.custody_until_daa, margin, a.source_consent.budget.retention_until, refund_before)
+        {
+            return Err(ContractError::Identity);
+        }
+        check_rotation_registration(next, at, registration)?;
+        check_predecessor_package_v2(next, auth, custody, &f.payer_key, at, f.remaining()?)
+    }
+}
+
+impl PalwStateCarriageV2 {
+    /// Only for duplicate-payload GC on a verified pruning snapshot. The
+    /// caller also verifies the archived bytes, signatures, fee and clocks.
+    /// Never grants a debit, discharges liability or removes a rooted row.
+    pub fn drained_join_relay_v2(
+        &self,
+        auth: &FundingRelayAuthorizationRowV2,
+        custody: &FundingRelayCustodyRowV2,
+    ) -> Option<(AcceptedOrigin, u64, u64)> {
+        Self::drained_join_in_aux_v2(&self.kernel_route.as_ref()?.aux, auth, custody)
+    }
+
+    /// Reopen the same retained receipts at cold restore without cloning
+    /// a full carriage. No release or signature authority is returned.
+    pub fn drained_join_in_aux_v2(
+        aux: &crate::palw_positive_rows_v2::restore::PositiveAuxRowsV2,
+        auth: &FundingRelayAuthorizationRowV2,
+        custody: &FundingRelayCustodyRowV2,
+    ) -> Option<(AcceptedOrigin, u64, u64)> {
+        let read = |key: NativeRowKey| {
+            let key = (KERNEL_AUX_TABLE, key.encode());
+            Some(NativeRowValue::decode(&key.1, aux.get(&key)?).ok()?.body)
+        };
+        let assignment = auth.terms.assignment;
+        let prover = auth.terms.payer_bond;
+        let purpose = RelayFundingPurposeV2::ProverJoin;
+        let NativeRowBody::AssignmentProverFunding(f) = read(NativeRowKey::AssignmentProverFunding { assignment, prover })? else {
+            return None;
+        };
+        let last = f.last_settlement?;
+        if f.current_outpoint.is_some()
+            || f.remaining().ok()? != 0
+            || f.capital.initial == 0
+            || f.capital.refunded != f.capital.initial
+            || f.surplus.refunded != f.surplus.initial
+            || f.fee.burned != 0
+            || last != super::super::positive_assignment_case::source::source_material(last.origin).ok()?
+        {
+            return None;
+        }
+        let NativeRowBody::Assignment(a) = read(NativeRowKey::Assignment(assignment))? else { return None };
+        let NativeRowBody::AssignmentRole(role) =
+            read(NativeRowKey::AssignmentRole { assignment, role: AssignmentRoleV2::Prover, bond: prover })?
+        else {
+            return None;
+        };
+        check_join_owner_v2(&a, &role, &f).ok()?;
+
+        // The full capital return names the last input. The other return
+        // legs use that same input. Keep ambiguous or split returns.
+        let mut input = None;
+        let mut returned = 0u64;
+        for (index, leg) in [(2, f.capital), (1, f.fee), (3, f.surplus)] {
+            let obligation =
+                PalwSettlementObligationV1::assignment_return_v2(assignment, f.original_outpoint, index, f.consent.payer, 0);
+            let id = obligation.id_v1();
+            let raw = aux.get(&(PALW_SETTLEMENT_ONCE_TABLE_V1, id.to_vec()));
+            if leg.refunded == 0 {
+                if raw.is_some() {
+                    return None;
+                }
+                continue;
+            }
+            let marker: PalwSettlementOnceRowV1 = borsh::from_slice(raw?).ok()?;
+            let PalwSettlementDebitV1::NativeUtxo { outpoint, .. } = marker.debit else { return None };
+            let point = NativeOutpoint {
+                transaction: misaka_palw_positive_contract::rows::NativeHash64(outpoint.transaction_id.as_bytes()),
+                index: outpoint.index,
+            };
+            if *input.get_or_insert(point) != point
+                || marker != assignment_marker(obligation, point, leg.refunded, last.origin.accepted_daa)
+            {
+                return None;
+            }
+            returned = returned.checked_add(leg.refunded)?;
+        }
+
+        // Admission is directly addressable from the original role.
+        // If another service also earned a payment we need its signed
+        // retention proof. Do not guess that subject or scan the ledger.
+        if last.origin.accepted_daa < a.source_consent.budget.retention_until || f.fee.paid == 0 {
+            return None;
+        }
+        let (provider, _) = fixed_provider(aux, assignment)?;
+        let service = PalwSettlementObligationV1::assignment_service_v2(assignment, role.admission.digest, provider);
+        let service_id = service.id_v1();
+        let receipt = aux.get(&(PALW_SETTLEMENT_ONCE_TABLE_V1, service_id.to_vec()))?;
+        let mut funding = input?;
+        let mut successor = last.origin;
+        let mut next: Option<(FundingRelayTermsV2, AcceptedOrigin)> = None;
+        let mut found = false;
+        let mut retention = 0u64;
+        let mut margin = 0u64;
+        // Full directly or one prior Admission followed by Full.
+        for _ in 0..=1 {
+            let NativeRowBody::FundingRelayAuthorization(r) = read(NativeRowKey::FundingRelayAuthorization { funding, purpose })?
+            else {
+                return None;
+            };
+            let NativeRowBody::FundingRelayCustody(c) = read(NativeRowKey::FundingRelayCustody { funding, purpose })? else {
+                return None;
+            };
+            check_bound_join_relay_v2(&a, &f, &r, &c, None).ok()?;
+            let binding = c.binding?;
+            if !assignment_tx_precedes_v2(binding.origin, successor) {
+                return None;
+            }
+            if !crate::palw_positive_assignment_funds_v2::relay_registered_before_funding_v2(r.origin, binding.origin) {
+                return None;
+            }
+            if let Some((terms, at)) = next {
+                crate::palw_positive_assignment_funds_v2::check_rotation_registration(&terms, binding.origin, at).ok()?;
+                crate::palw_positive_assignment_funds_v2::check_predecessor_package_v2(
+                    &terms,
+                    &r,
+                    &c,
+                    &f.payer_key,
+                    binding.origin,
+                    r.terms.expected_amount,
+                )
+                .ok()?;
+            }
+            if binding.predecessor.is_some() && r.terms.expected_amount != returned {
+                return None;
+            }
+            retention = retention.max(c.retention_until_daa);
+            margin = margin.max(r.policy.rollback_margin_daa);
+            found |= &r == auth && &c == custody;
+            let Some(previous) = binding.predecessor else {
+                let paid = checked_assignment_marker(&service_id, receipt, funding, successor.accepted_daa)?;
+                return (found
+                    && funding == f.original_outpoint
+                    && paid.obligation == service
+                    && paid.amount == f.fee.paid
+                    && returned.checked_add(paid.amount)? == f.initial_locked)
+                    .then_some((last.origin, retention, margin));
+            };
+            next = Some((r.terms, r.origin));
+            funding = previous;
+            successor = binding.origin;
+        }
+        None
+    }
+}
+
+/// A bound continuation never replaces the original Join undertaking.
+/// Use the same selected rows for Full preflight and capital release.
+/// Only the latter authenticates the purpose signature and authorizes use.
+pub(super) fn original_join_relay(
+    rows: &PositiveRowsV2<'_>,
+    a: &AssignmentRow,
+    f: &AssignmentProverFundingRow,
+    refund_before: Option<u64>,
+) -> Option<(FundingRelayAuthorizationRowV2, u64)> {
     let purpose = RelayFundingPurposeV2::ProverJoin;
     let funding = f.original_outpoint;
     let NativeRowBody::FundingRelayAuthorization(auth) =
@@ -544,36 +905,56 @@ pub(in crate::palw_state_v2) fn selected_join_capital(
     else {
         return None;
     };
-    custody.check_pair(&auth).ok()?;
-    let at = f.funding_origin;
-    let retention = a.source_consent.budget.retention_until.max(f.consent.retention_until_daa);
-    target(&auth.terms, &f.consent, &a.bundle, &role.key, funding, f.initial_locked, at.accepted_daa).ok()?;
-    if auth.payer_key != role.key
-        || !prior_relay_covers(
-            a.origin,
-            auth.origin,
-            at,
-            custody.retention_until_daa.checked_sub(auth.policy.rollback_margin_daa)?,
-            a.source_consent.budget.retention_until,
-            f.consent.retention_until_daa,
-        )
-        || custody.binding
-            != Some(FundingRelayBindingV2 {
-                origin: at,
-                original_funding: funding,
-                predecessor: None,
-                original_contract: f.consent.id(),
-                reservation: f.reservation,
-            })
-        || !protected_capital(f.capital, f.liability_floor)
-    {
+    if custody.binding?.predecessor.is_some() {
         return None;
     }
+    check_bound_join_relay_v2(a, f, &auth, &custody, refund_before).ok()?;
+    let cutoff = custody.covered_until_daa(&auth).checked_sub(auth.policy.rollback_margin_daa)?;
+    Some((auth, cutoff))
+}
+
+/// Resolve the original, immutable personal lock before allowing another
+/// admission or preparing a terminal distribution. The role is the one
+/// that accepted the work, including retired seats, never today's winner.
+/// Account::selected_relay separately authenticates the live spend template.
+/// An unavailable old package cannot be replaced by a later R2 or a clock.
+pub(in crate::palw_state_v2) fn selected_join_capital(
+    rows: &PositiveRowsV2<'_>,
+    a: &misaka_palw_positive_contract::assignment::rows::AssignmentRow,
+    refund_before: u64,
+    role: &AssignmentRoleRow,
+    f: &AssignmentProverFundingRow,
+) -> Option<()> {
+    let (initial, rotated) = join_capital_links(rows, a, refund_before, role, f)?;
+    for auth in std::iter::once(&initial).chain(rotated.as_ref()) {
+        auth.terms.authenticate_purpose(&auth.payer_key, &auth.purpose_signature).ok()?;
+    }
+    Some(())
+}
+
+// Structural half only. Live callers above check both purposes. The
+// archive reader verifies the complete signed pairs at the original
+// prefixes instead, including each intermediate R2.
+pub(in crate::palw_state_v2) fn join_capital_links(
+    rows: &PositiveRowsV2<'_>,
+    a: &AssignmentRow,
+    refund_before: u64,
+    role: &AssignmentRoleRow,
+    f: &AssignmentProverFundingRow,
+) -> Option<(FundingRelayAuthorizationRowV2, Option<FundingRelayAuthorizationRowV2>)> {
+    check_join_owner_v2(a, role, f).ok()?;
+    let purpose = RelayFundingPurposeV2::ProverJoin;
+    let funding = f.original_outpoint;
+    let at = f.funding_origin;
+    if !service_lock(f) {
+        return None;
+    }
+    let (auth, _) = original_join_relay(rows, a, f, Some(refund_before))?;
     // R can never relabel A or C as a J. Read the actual consumed Case
     // instead of trusting a caller-supplied list of occupied outpoints.
     let selected = rows.assignment(a.id()).ok()?;
     let current = f.current_outpoint?;
-    if let Some(last) = f.last_settlement {
+    let rotated = if let Some(last) = f.last_settlement {
         let NativeRowBody::FundingRelayAuthorization(next) =
             rows.read(NativeRowKey::FundingRelayAuthorization { funding: current, purpose }).ok()??.body
         else {
@@ -584,39 +965,14 @@ pub(in crate::palw_state_v2) fn selected_join_capital(
         else {
             return None;
         };
-        hold.check_pair(&next).ok()?;
-        let binding = hold.binding?;
-        let t = next.terms;
-        crate::palw_positive_assignment_funds_v2::check_rotation_carriers_v2(&t, next.origin).ok()?;
-        if t.assignment != a.id()
-            || t.contract_network != auth.terms.contract_network
-            || t.contract_ruleset != auth.terms.contract_ruleset
-            || t.contract_anchor != auth.terms.contract_anchor
-            || t.payer_bond != role.bond
-            || t.payer != f.consent.payer
-            || t.refund_payload != auth.terms.refund_payload
-            || next.payer_key != role.key
-            || t.expected_amount != f.remaining().ok()?
-            || t.expected_amount >= f.initial_locked
-            || !relay_origin_precedes_v2(at, next.origin)
-            || !relay_origin_precedes_v2(next.origin, last.origin)
-            || binding.origin != last.origin
-            || binding.original_funding != funding
-            || binding.original_contract != f.consent.id()
-            || binding.predecessor.is_none_or(|p| p == current)
-            || t.target
-                != (RelayTargetV2::Continuation {
-                    original_funding: funding,
-                    predecessor: binding.predecessor?,
-                    parent_spend: current.transaction,
-                    original_contract: f.consent.id(),
-                })
-            || hold.retention_until_daa.checked_sub(next.policy.rollback_margin_daa)? < retention
-        {
+        check_bound_join_relay_v2(a, f, &next, &hold, Some(refund_before)).ok()?;
+        if hold.binding?.origin != last.origin || hold.binding?.predecessor.is_none() {
             return None;
         }
-        t.authenticate_purpose(&next.payer_key, &next.purpose_signature).ok()?;
-    }
+        Some(next)
+    } else {
+        None
+    };
     let aliases = |p| p == funding || p == current;
     if &selected.assignment != a
         || aliases(selected.funding.original_outpoint)
@@ -630,14 +986,26 @@ pub(in crate::palw_state_v2) fn selected_join_capital(
             return None;
         }
         if f.consent.case.is_some() {
-            if !relay_origin_precedes_v2(used.origin, at) {
+            if !assignment_tx_precedes_v2(used.origin, at) {
                 return None;
             }
-        } else if !relay_origin_precedes_v2(at, used.origin) {
+        } else if !assignment_tx_precedes_v2(at, used.origin) {
             return None;
         }
     }
-    auth.terms.authenticate_purpose(&auth.payer_key, &auth.purpose_signature).ok()
+    Some((auth, rotated))
+}
+
+/// Only actual service fees can have left a live R-backed J cursor.
+/// A previously released reserve cannot be repaired by making both
+/// sides of a later partial debit agree. Registration is not a debit.
+pub(super) fn service_lock(f: &AssignmentProverFundingRow) -> bool {
+    f.current_outpoint.is_some()
+        && protected_capital(f.capital, f.liability_floor)
+        && f.surplus.remaining == f.surplus.initial
+        && f.fee.remaining.checked_add(f.fee.paid) == Some(f.fee.initial)
+        && f.earned_service_due <= f.fee.remaining
+        && f.remaining().ok().and_then(|n| n.checked_add(f.fee.paid)) == Some(f.initial_locked)
 }
 
 /// A partial payment cannot release any part of the personal capital.
@@ -690,7 +1058,6 @@ impl TransitionBuilder<'_> {
         let rooted = rows.assignment(join.assignment).map_err(refused)?;
         let row = &rooted.assignment;
         let (_, joins) = self.assignment_role_accounts_v2(row, policy.max_role_candidates, policy.max_prover_joins)?;
-        open.check_open(row, &rows)?;
         if row.assignment_policy != policy.id()
             || prefix.seats.len() != usize::try_from(joins).ok().and_then(|n| n.checked_add(1)).ok_or_else(bad)?
             || prefix.earlier.len() != joins as usize
@@ -699,13 +1066,32 @@ impl TransitionBuilder<'_> {
         {
             return Err(bad());
         }
-        rows.check_assignment_projection_v2(
-            &rooted,
-            policy,
-            rules.original_history_storage_limit_v2().ok_or_else(bad)?,
-            prefix.seats.iter().skip(1).map(|s| Some(s.admission.origin)),
+        let body = action.transaction().payload.strip_prefix(&[1, 0, 176]).ok_or_else(bad)?;
+        let payload = u64::try_from(body.len())
+            .map_err(refused)?
+            .checked_add(misaka_palw_positive_contract::assignment::control_material::ASSIGNMENT_CONTROL_OVERHEAD_BYTES_V2 as u64)
+            .ok_or_else(bad)?;
+        let before = catalogue::before_join(
+            open.material,
+            open.catalogues.len(),
+            prefix.seats.len(),
+            rooted.use_row.is_none(),
+            rooted.journal.next_ordinal,
+            payload,
         )
-        .map_err(refused)?;
+        .ok_or_else(bad)?;
+        if rows
+            .check_assignment_projection_v2(
+                &rooted,
+                policy,
+                before.min(rules.original_history_storage_limit_v2().ok_or_else(bad)?),
+                prefix.seats.iter().skip(1).map(|s| Some(s.admission.origin)),
+            )
+            .map_err(refused)?
+            .is_some()
+        {
+            return Err(bad());
+        }
         let head = *prefix.seats.last().ok_or_else(bad)?;
         let next = next_seat(
             head,
@@ -733,8 +1119,9 @@ impl TransitionBuilder<'_> {
         )
         .ok_or_else(bad)?;
         let check_at = window.check_at;
-        let refund = window.refund_at;
-        let mut left = open.limits;
+        // Include this admission in the measured prefix. Later signed
+        // catalogues must still fit after all live and retired charges.
+        let (mut left, _) = open.check_open(row, &rows, next.ordinal as usize)?;
         let mut last = None;
         let mut current = None;
         for (i, s) in prefix.seats.iter().enumerate() {
@@ -762,14 +1149,10 @@ impl TransitionBuilder<'_> {
                 else {
                     return Err(bad());
                 };
-                selected_join_capital(&rows, row, &role, &prior).ok_or_else(bad)?;
+                selected_join_capital(&rows, row, window.refund_before, &role, &prior).ok_or_else(bad)?;
                 let original = prefix.earlier[i - 1];
                 open.incremental(i, original.catalogue, original.measured).ok_or_else(bad)?;
-                if original.lease != prior.reservation
-                    || original.liability != prior.liability
-                    || original.measured.reserved > prior.consent.max_retained_bytes
-                    || prior.current_outpoint.is_none_or(|p| !prefix.occupied.contains(&p))
-                {
+                if !original.matches_lease(&prior, window) || prior.current_outpoint.is_none_or(|p| !prefix.occupied.contains(&p)) {
                     return Err(bad());
                 }
                 left = original
@@ -811,9 +1194,7 @@ impl TransitionBuilder<'_> {
         if prefix.earliest_finish < now
             || prefix.earliest_finish >= join.service_before_daa
             || join.retention_until_daa < prefix.latest_duty
-            || join.retention_until_daa > refund
-            || join.retention_until_daa < check_at
-            || now >= check_at
+            || !prefix.measured.covered_by(join, now, window)
         {
             return Err(bad());
         }
@@ -821,7 +1202,6 @@ impl TransitionBuilder<'_> {
         let ordinal = next.ordinal as usize;
         let presented = signed.presented;
         open.incremental(ordinal, signed.catalogue, prefix.measured).ok_or_else(bad)?;
-        let admission = action.transaction().payload.strip_prefix(&[1, 0, 176]).ok_or_else(bad)?;
         if *catalogue != signed.catalogue
             || signed.catalogue != prefix.catalogue
             || !open.fixed.get(ordinal).ok_or_else(bad)?.matches(
@@ -830,8 +1210,7 @@ impl TransitionBuilder<'_> {
                 presented.split,
                 presented.retained_bytes,
             )
-            || prefix.measured.bytes != u64::try_from(admission.len()).map_err(refused)?
-            || prefix.measured.reserved > join.max_retained_bytes
+            || prefix.measured.bytes != u64::try_from(body.len()).map_err(refused)?
         {
             return Err(bad());
         }
@@ -953,11 +1332,26 @@ mod tests {
     }
 
     #[test]
+    fn prior_join_must_still_cover_refunds_when_the_next_prover_takes_over() {
+        let open = accepted(1).origin;
+        let r = accepted(2).origin;
+        let f = AcceptedOrigin { accepting_block: NativeHash64([89; 64]), accepted_blue_score: 52, ..accepted(3).origin };
+        let end = join_refund_before(160, 10, 170).unwrap();
+        assert!(!prior_relay_covers(open, r, f, 160, end, 158));
+        assert!(prior_relay_covers(open, r, f, 170, end, 158));
+        assert!(!prior_relay_covers(open, r, AcceptedOrigin { carrier_transaction: r.carrier_transaction, ..f }, 170, end, 158));
+        assert_eq!(join_refund_before(160, 10, 169), None);
+        assert_eq!(join_refund_before(160, 0, 170), None);
+        assert_eq!(join_refund_before(u64::MAX, 1, u64::MAX), None);
+    }
+
+    #[test]
     fn initial_prover_requires_parent_custody_covering_both_retention_floors() {
         let open = accepted(1).origin;
         let r = accepted(2).origin;
         let f = AcceptedOrigin { accepting_block: NativeHash64([89; 64]), accepted_blue_score: 52, ..accepted(3).origin };
         assert!(prior_relay_covers(open, r, f, 170, 170, 160));
+        assert!(!prior_relay_covers(open, AcceptedOrigin { carrier_transaction: open.carrier_transaction, ..r }, f, 170, 170, 160));
         assert!(!prior_relay_covers(open, r, accepted(3).origin, 170, 170, 160));
         assert!(!prior_relay_covers(open, r, f, 169, 170, 160));
         assert!(!prior_relay_covers(open, r, f, 169, 160, 170));
@@ -1090,17 +1484,43 @@ mod tests {
     }
 
     #[test]
+    fn join_counts_all_prior_record_bodies_once_and_requires_the_bound_result() {
+        let (_, result, mut case, ..) = crate::palw_positive_rows_v2::tests::signed_bundle();
+        let bytes = misaka_palw_positive_contract::record::wire_size(result.result.decode).unwrap();
+        case.usage.witness_attempts = 0;
+        assert_eq!(submitted_at_join(&case, 0, |_| panic!("no prior records")).unwrap(), 0);
+        assert!(submitted_at_join(&case, 1, |_| panic!("no prior records")).is_err());
+        case.usage.witness_attempts = 2;
+        let read = |_| Ok(NativeRowBody::Result(result.clone()));
+        assert_eq!(submitted_at_join(&case, 7, read).unwrap(), 7 + 2 * bytes);
+        let mut wrong = result.clone();
+        wrong.result.decode += 1;
+        assert!(submitted_at_join(&case, 7, |_| Ok(NativeRowBody::Result(wrong))).is_err());
+        let exact = u64::MAX - 2 * bytes;
+        assert_eq!(submitted_at_join(&case, exact, read).unwrap(), u64::MAX);
+        assert!(submitted_at_join(&case, exact + 1, read).is_err());
+    }
+
+    #[test]
     fn join_replay_uses_the_original_case_prefix_at_the_same_daa_as_a_prior_debit() {
         use crate::palw_positive_assignment_funds_v2::tentative_tests::journal_fixture;
         let (mut row, ..) = journal_fixture();
         let mut join = personal_join(&row, &[39; PUBKEY_BYTES]);
-        let at = |n| AcceptedOrigin { accepted_tx_ordinal: n, ..row.origin };
+        let at = |n: u32| AcceptedOrigin { accepted_tx_ordinal: n, carrier_transaction: NativeHash64([n as u8; 64]), ..row.origin };
         let first = at(2);
         let debit = at(3);
         let handover = at(4);
-        assert!(selected_work(&row, &join, 2, None, handover).is_ok());
-        assert!(selected_work(&row, &join, 2, None, row.origin).is_err());
-        let (_, _, mut case, ..) = crate::palw_positive_rows_v2::tests::signed_bundle();
+        let absent = |_| Err(bad());
+        assert!(selected_work(&row, &join, 2, None, handover, absent).is_ok());
+        assert!(selected_work(&row, &join, 2, None, row.origin, absent).is_err());
+        let (_, result, mut case, ..) = crate::palw_positive_rows_v2::tests::signed_bundle();
+        let bytes = misaka_palw_positive_contract::record::wire_size(result.result.decode).unwrap();
+        row.source_consent.budget.transmitted_bytes = bytes + 15;
+        row.prover_consent.max_submitted_bytes = bytes + 10;
+        let read = |key| {
+            assert_eq!(key, NativeRowKey::Result(result.result.id()));
+            Ok(NativeRowBody::Result(result.clone()))
+        };
         row.status = AssignmentStatusV2::Consumed { case: case.case, result: case.result };
         row.last_event = first;
         case.status = ClaimStatus::Pending;
@@ -1111,14 +1531,43 @@ mod tests {
         case.usage.witness_attempts = 1;
         case.usage.transmitted_bytes = 9;
         join.case = Some((case.case, case.result));
-        let check = |case: &misaka_palw_positive_contract::rows::CaseRow, at| selected_work(&row, &join, 2, Some(case), at);
+        let check = |case: &misaka_palw_positive_contract::rows::CaseRow, at| selected_work(&row, &join, 2, Some(case), at, read);
         let selected = check(&case, handover).unwrap();
         assert_eq!(selected.used.attempts, 1);
-        assert_eq!(selected.used.submitted, 9);
+        assert_eq!(selected.used.submitted, bytes + 9);
+        // Five bytes of source traffic fit the larger aggregate envelope.
+        // The next byte cannot be borrowed from the prover or vice versa.
+        let mut mixed = case.clone();
+        mixed.usage.transmitted_bytes += 5;
+        mixed.usage.retained_bytes = 5;
+        assert_eq!(check(&mixed, handover).unwrap().used.submitted, bytes + 9);
+        mixed.usage.transmitted_bytes += 1;
+        mixed.usage.retained_bytes += 1;
+        assert!(check(&mixed, handover).is_err());
+        mixed.usage.retained_bytes = mixed.usage.transmitted_bytes + 1;
+        assert!(check(&mixed, handover).is_err());
+        assert!(selected_work(&row, &join, 2, Some(&case), handover, absent).is_err());
+        // Restore sees the later immutable contract, not a replacement's
+        // start-time allowance. Only native prefix replay deducts its usage.
+        let retained = |c: &misaka_palw_positive_contract::rows::CaseRow| check_retained_join_work_v2(&row, &join, Some(c));
+        retained(&case).unwrap();
+        assert!(check_retained_join_work_v2(&row, &join, None).is_err());
+        for index in 0..5 {
+            let mut changed = case.clone();
+            let budget = &mut changed.service.budget;
+            match index {
+                0 => budget.witness_attempts = 0,
+                1 => budget.additional_work = 0,
+                2 => budget.transmitted_bytes = 0,
+                3 => budget.retained_bytes = 0,
+                _ => changed.service.deadline = join.service_before_daa - 1,
+            }
+            assert!(retained(&changed).is_err());
+        }
         assert!(check(&case, debit).is_err());
         assert!(check(&case, AcceptedOrigin { event_ordinal: 1, ..debit }).is_err());
-        assert!(selected_work(&row, &join, 2, None, handover).is_err());
-        assert!(selected_work(&row, &join, 1, Some(&case), handover).is_err());
+        assert!(selected_work(&row, &join, 2, None, handover, read).is_err());
+        assert!(selected_work(&row, &join, 1, Some(&case), handover, read).is_err());
         case.usage.transmitted_bytes = 10;
         assert!(check(&case, handover).is_err());
         case.usage.transmitted_bytes = 9;
@@ -1130,6 +1579,8 @@ mod tests {
         case.usage.additional_work = 0;
         case.status = ClaimStatus::EndedUnverified;
         assert!(check(&case, handover).is_err());
+        case.usage.witness_attempts = case.service.budget.witness_attempts;
+        retained(&case).unwrap();
     }
 
     #[test]
@@ -1155,6 +1606,26 @@ mod tests {
         assert!(qualifies(8, &key, 4, 5).is_err());
         assert!(qualifies(11, &key, 4, 5).is_err());
         assert!(qualifies(10, &key, 5, 4).is_err());
+    }
+
+    #[test]
+    fn every_retired_catalogue_keeps_its_own_storage_limit_and_original_check_window() {
+        use crate::palw_positive_assignment_funds_v2::tentative_tests::journal_fixture;
+        use crate::palw_state_v2::positive_assignment_funds::terminal::Window;
+        let (row, ..) = journal_fixture();
+        let mut join = personal_join(&row, &[39; PUBKEY_BYTES]);
+        let now = row.origin.accepted_daa;
+        let window = Window::new(now + 5, now + 7, 2, 2, now + 8, now + 3, now + 2).unwrap();
+        let m = Measured { signatures: 1, replay: 9, writes: 1, bytes: 8, retained_bytes: 1, reserved: 1, liability: 0 };
+        assert!(m.covered_by(&join, now, window));
+        assert!(!m.covered_by(&join, window.check_at, window));
+        assert!(!Measured { reserved: 2, ..m }.covered_by(&join, now, window));
+        assert!(!Measured { retained_bytes: 2, ..m }.covered_by(&join, now, window));
+        assert!(!Measured { retained_bytes: 0, ..m }.covered_by(&join, now, window));
+        for (until, valid) in [(now + 2, false), (now + 3, true), (now + 5, true), (now + 6, false)] {
+            join.retention_until_daa = until;
+            assert_eq!(m.covered_by(&join, now, window), valid);
+        }
     }
 
     #[test]

@@ -470,8 +470,15 @@ fn initial_case_relay_binds_the_exact_result_consent_and_case_coin() {
         physical_custody_profile: Digest([94; 64]),
         max_metadata_fee: 1_000_000,
     };
-    let registration =
-        AcceptedOrigin { accepting_block: NativeHash64([97; 64]), accepted_daa: 90, accepted_blue_score: 90, ..assignment.origin };
+    let registration = AcceptedOrigin {
+        accepting_block: NativeHash64([97; 64]),
+        carrier_transaction: NativeHash64([98; 64]),
+        accepted_daa: 90,
+        accepted_blue_score: 90,
+        ..assignment.origin
+    };
+    let reused = AcceptedOrigin { carrier_transaction: assignment.origin.carrier_transaction, ..registration };
+    assert_eq!(check_case_relay_registration_assignment_v2(&terms, &assignment, reused), Err(ContractError::Range));
     assert_eq!(check_case_relay_registration_assignment_v2(&terms, &assignment, registration), Ok(()));
     let substituted_scope = FundingRelayTermsV2 { contract_ruleset: terms.relay_ruleset, ..terms };
     assert_eq!(
@@ -482,12 +489,16 @@ fn initial_case_relay_binds_the_exact_result_consent_and_case_coin() {
     closed.status = AssignmentStatusV2::Cancelled;
     assert_eq!(check_case_relay_registration_assignment_v2(&terms, &closed, registration), Err(ContractError::Range));
     assert_eq!(check_case_relay_registration_assignment_v2(&terms, &assignment, assignment.origin), Err(ContractError::Range));
+    let sibling = AcceptedOrigin { accepted_blue_score: assignment.origin.accepted_blue_score, ..registration };
+    assert_eq!(check_case_relay_registration_assignment_v2(&terms, &assignment, sibling), Err(ContractError::Range));
     let late_bound = FundingRelayTermsV2 { funding_admission_before_daa: 201, ..terms };
     assert_eq!(check_case_relay_registration_assignment_v2(&late_bound, &assignment, registration), Err(ContractError::Range));
     let check = |terms, result, consent, funding, amount, now| {
         check_initial_case_relay_target_v2(terms, bundle, result, consent, funding, amount, now)
     };
     assert_eq!(check(&terms, result.id(), &consent, funding, 90, 120), Ok(()));
+    // A timely F cannot cure an R that claimed a longer admission window.
+    assert_eq!(check(&late_bound, result.id(), &consent, funding, 90, 120), Err(ContractError::Range));
     let wrong_result = ResultId(Digest([95; 64]));
     let mut wrong_scope = consent.clone();
     wrong_scope.scope = FundingScopeId(Digest([96; 64]));
@@ -589,6 +600,8 @@ fn case_relay_continuation_registration_uses_the_actual_predecessor() {
     };
     assert_eq!(check(&terms, &account, registration), Ok(()));
     assert_eq!(check(&terms, &account, previous), Err(ContractError::Range));
+    let nested = AcceptedOrigin { accepted_tx_ordinal: previous.accepted_tx_ordinal, event_ordinal: 1, ..registration };
+    assert_eq!(check(&terms, &account, nested), Err(ContractError::Range));
     let stale = FundingRow { current_outpoint: Some(original), ..account.clone() };
     assert_eq!(check(&terms, &stale, registration), Err(ContractError::Identity));
     for carrier_transaction in [original.transaction, predecessor.transaction, successor.transaction] {

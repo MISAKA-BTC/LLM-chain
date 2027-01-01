@@ -189,24 +189,63 @@ struct MarketCheckpoints {
     certificates: BTreeMap<(u64, u64), (Hash64, Hash64)>,
 }
 
+// A first child can only use a funded seal from the most recent retained
+// acceptance. This index exists even while importing a route without its
+// outer point. An older unscored plan never supplies reusable enrollment.
+fn scored_tip(route: &PalwKernelRouteStateV1, policy: &SchedulePolicy) -> io::Result<Option<Hash64>> {
+    use super::history::{NEXT, PLAN, POINT, SLOT, plan_record};
+    let Some(raw) = route.aux.get(&(TABLE, super::key(PLAN, policy.plan_anchor))) else { return Ok(None) };
+    if plan_record(raw)?.0.is_none() { return Ok(None); }
+    let Some(next) = route.aux.get(&(TABLE, NEXT.to_vec())) else { return Ok(None) };
+    let next = borsh::from_slice::<u32>(next)?;
+    if next >= policy.history_blocks { return Err(invalid()); }
+    let prior = next.checked_sub(1).unwrap_or(policy.history_blocks - 1);
+    let Some(row) = route.aux.get(&(TABLE, [SLOT, &prior.to_be_bytes()].concat())) else { return Ok(None) };
+    let block = id(row)?;
+    Ok(route.aux.contains_key(&(TABLE, super::key(POINT, block))).then_some(block))
+}
+
+impl super::PalwChainStateV2 {
+    pub(crate) fn has_enrolled_opening(
+        &self, policy: &SchedulePolicy, block: Hash64, coords: (u64, u64), intent: Hash64,
+    ) -> io::Result<bool> {
+        let Some((at, freeze)) = self.pending_schedule_freeze(coords.0, coords.1)? else { return Ok(false) };
+        if at != block || !super::matches_carrier_policy(&freeze, policy) { return Ok(false); }
+        let Some(inventory) = self.frozen_exec_inventory(&freeze, block)? else { return Ok(false) };
+        Ok(!inventory.credits.is_empty() && super::control::ReserveOpening::new(freeze, inventory.credits).commitment()? == intent)
+    }
+
+    pub(crate) fn schedule_enrollment_tip(&self, policy: &SchedulePolicy) -> io::Result<Option<Hash64>> {
+        let Some(contract) = self.gc2_minimal_contract()? else { return Ok(None) };
+        if !contract.is_t13_market_1() || contract.schedule != *policy { return Ok(None); }
+        let Some(point) = self.last_point().filter(|p| p.daa_score >= policy.activation_daa) else { return Ok(None) };
+        Ok(scored_tip(self.kernel_route.as_ref().ok_or_else(invalid)?, policy)?.filter(|&tip| tip == point.block))
+    }
+}
+
 fn check_schedule_checkpoints(route: &PalwKernelRouteStateV1) -> io::Result<MarketCheckpoints> {
+    let market = crate::palw_state_v2::gc2_protocol_profile::read_minimal_contract(route)?
+        .filter(|m| m.is_t13_market_1()).map(|m| m.schedule);
+    check_checkpoint_origins(route, market)
+}
+
+fn check_checkpoint_origins(route: &PalwKernelRouteStateV1, market: Option<SchedulePolicy>) -> io::Result<MarketCheckpoints> {
     use crate::palw_unified_carrier_and_eligibility_v1::schedule::checkpoint::{CUT, Cut, PUBLICATION, Publication};
     use crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePlanBody;
 
     struct Origin {
-        cut: Cut,
+        cut: Option<Cut>,
         intent: Hash64,
         network: Hash64,
         carrier_network: [u8; 32],
         policy_generation: u64,
         roster: Hash64,
         enrolled: u8,
+        enrollment: crate::pq_accounts::auth_limits::rechecks::ScheduleEnrollment,
     }
 
-    let market = crate::palw_state_v2::gc2_protocol_profile::read_minimal_contract(route)?
-        .filter(|m| m.is_t13_market_1()).map(|m| m.schedule);
     let mut certificates = BTreeMap::new();
-    let mut origins = BTreeMap::<Hash64, BTreeMap<Hash64, Origin>>::new();
+    let mut origins = BTreeMap::<Hash64, BTreeMap<(u64, u64), Origin>>::new();
     let mut frozen = BTreeSet::new();
     for (suffix, raw) in rows(route, CUT) {
         let cut: Cut = borsh::from_slice(raw)?;
@@ -231,15 +270,42 @@ fn check_schedule_checkpoints(route: &PalwKernelRouteStateV1) -> io::Result<Mark
         }
         let inventory: FrozenInventory = required(route, super::inventory_key(cut.generation, cut.round))?;
         let origin = Origin {
-            cut,
+            cut: Some(cut),
             network: freeze.network,
             carrier_network: freeze.carrier_network,
             policy_generation: freeze.policy_generation,
             roster: freeze.roster,
             intent: super::control::ReserveOpening::new(freeze, inventory.credits).commitment()?,
             enrolled: 0,
+            enrollment: Default::default(),
         };
-        origins.entry(cut.anchor).or_default().insert(cut.round_ref, origin);
+        origins.entry(cut.anchor).or_default().insert((cut.generation, cut.round), origin);
+    }
+    // The freeze transition checked the complete enrolled plan before
+    // writing any holds. A cold parent must establish the same fact even
+    // when its first child has not yet produced a qualification checkpoint.
+    if let Some(policy) = market && let Some(tip) = scored_tip(route, &policy)? {
+        for (_, raw) in rows(route, ROUND_FREEZE) {
+            let (at, freeze, phase) = decode_seal(raw)?;
+            let coords = (freeze.generation, freeze.round);
+            if at != tip || !matches!(phase, RoundPublication::InventoryPending(_))
+                || !super::matches_carrier_policy(&freeze, &policy) || frozen.contains(&coords) {
+                continue;
+            }
+            let inventory: FrozenInventory = required(route, super::inventory_key(coords.0, coords.1))?;
+            let wanted = origins.entry(policy.plan_anchor).or_default();
+            if wanted.len() >= policy.max_plan_entries as usize { return Err(invalid()); }
+            wanted.insert(coords, Origin {
+                cut: None,
+                network: freeze.network,
+                carrier_network: freeze.carrier_network,
+                policy_generation: freeze.policy_generation,
+                roster: freeze.roster,
+                intent: super::control::ReserveOpening::new(freeze, inventory.credits).commitment()?,
+                enrolled: 0,
+                enrollment: Default::default(),
+            });
+        }
     }
     drop(frozen);
     for (anchor, mut wanted) in origins {
@@ -257,30 +323,32 @@ fn check_schedule_checkpoints(route: &PalwKernelRouteStateV1) -> io::Result<Mark
             if plans.insert((round.generation, round.round), round_ref).is_some_and(|prior| prior != round_ref) {
                 return Err(invalid());
             }
-            let Some(Origin { cut, intent, network, carrier_network, policy_generation, roster, enrolled }) =
-                wanted.get_mut(&round_ref) else { continue };
+            let Some(Origin { cut, intent, network, carrier_network, policy_generation, roster, enrolled, enrollment }) =
+                wanted.get_mut(&(round.generation, round.round)) else { continue };
             if body.network != *network || body.carrier_network != *carrier_network || body.policy_generation != *policy_generation
-                || body.assignment != cut.assignment || body.reservation_intent != *intent || body.roster != *roster
-                || (round.generation, round.round) != (cut.generation, cut.round) || body.limits != cut.limits
-                || timing.ready_through != cut.deadline || timing.release_from != cut.release_from
-                || timing.deadline_exclusive != cut.release_end || body.evidence_until_exclusive_daa != cut.evidence_end {
+                || body.reservation_intent != *intent || body.roster != *roster
+                || cut.as_ref().is_some_and(|cut| round_ref != cut.round_ref || body.assignment != cut.assignment
+                    || body.limits != cut.limits || timing.ready_through != cut.deadline || timing.release_from != cut.release_from
+                    || timing.deadline_exclusive != cut.release_end || body.evidence_until_exclusive_daa != cut.evidence_end) {
                 return Err(invalid());
             }
             use crate::{palw_tb1::{bootstrap::Tb1BootstrapPlan,common_keys::CommonDutyKeyBinding,qualification::Tb1Roster},
                 palw_state_v2::qf1_terminal_court::common_keys_row};
             let mut keys = Vec::with_capacity(4);
             for seat in 0..4 {
-                let binding: CommonDutyKeyBinding = required(route,common_keys_row(cut.assignment,seat as u8))?;
-                if binding.seat as usize != seat || binding.assignment != cut.assignment || binding.network != body.network { return Err(invalid()); }
+                let binding: CommonDutyKeyBinding = required(route,common_keys_row(body.assignment,seat as u8))?;
+                if binding.seat as usize != seat || binding.assignment != body.assignment || binding.network != body.network { return Err(invalid()); }
                 let key = libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey::new(binding.signing_key);
-                if *enrolled & (1 << seat) == 0 && body.has_enrollment(seat, &key, votes) { *enrolled |= 1 << seat; }
+                if *enrolled & (1 << seat) == 0 && enrollment.read(|| body.has_enrollment(seat, &key, votes))? {
+                    *enrolled |= 1 << seat;
+                }
                 keys.push(key);
             }
             let coordinates = Tb1BootstrapPlan::coordinates();
             if (Tb1Roster { coordinates: &coordinates, holder_keys: &keys, f: 1 }).root().map_err(|_| invalid())? != roster.as_bytes() {
                 return Err(invalid());
             }
-            if *enrolled == 15 { wanted.remove(&round_ref); }
+            if *enrolled == 15 { wanted.remove(&(round.generation, round.round)); }
         }
         if !wanted.is_empty() { return Err(invalid()); }
     }
@@ -639,6 +707,37 @@ mod tests {
     }
 
     #[test]
+    fn first_child_enrollment_requires_original_inventory_and_paid_freeze_coordinates() {
+        use crate::palw_unified_carrier_and_eligibility_v1::schedule::allocation::eligible_slot_root;
+        let id = Hash64::from_u64_word;
+        let (_, profile) = crate::palw_gc2::minimal_activation_v1::fixture();
+        let policy = SchedulePolicy { max_schedule_slots: 8, ..profile.schedule };
+        let freeze = ScheduleFreeze {
+            network: id(1), carrier_network: policy.carrier_network, policy_generation: policy.generation,
+            generation: 2, round: 3, roster: id(2), purpose_domain: policy.purpose_domain, credit_set: id(4),
+            reservation: id(5), allocation_policy: policy.allocation_policy, first_slot: 20, end_slot_exclusive: 25,
+        };
+        let credits = BTreeMap::from([(id(14), ExecPurpose::Transactions)]);
+        let opening = super::super::control::ReserveOpening::new(freeze, credits.clone());
+        let intent = opening.commitment().unwrap();
+        let inventory = FrozenInventory { credits, eligible_slots: vec![20] };
+        let seal = (TABLE, [ROUND_FREEZE, &2u64.to_be_bytes(), &3u64.to_be_bytes()].concat());
+        let mut route = PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(id(1), id(2)), None, Default::default());
+        let root = eligible_slot_root(&inventory.eligible_slots);
+        route.aux.insert(seal.clone(), borsh::to_vec(&(id(8), &opening.freeze, 4u8, root)).unwrap());
+        route.aux.insert((TABLE, super::super::inventory_key(2, 3)), borsh::to_vec(&inventory).unwrap());
+        let mut state = crate::palw_state_v2::PalwChainStateV2::genesis();
+        state.kernel_route = Some(route);
+        assert!(state.has_enrolled_opening(&policy, id(8), (2, 3), intent).unwrap());
+        assert!(!state.has_enrolled_opening(&policy, id(9), (2, 3), intent).unwrap());
+        assert!(!state.has_enrolled_opening(&policy, id(8), (2, 3), id(9)).unwrap());
+        assert!(!state.has_enrolled_opening(&policy, id(8), (2, 4), intent).unwrap());
+        let old = borsh::to_vec(&(id(8), &opening.freeze, 2u8)).unwrap();
+        state.kernel_route.as_mut().unwrap().aux.insert(seal, old);
+        assert!(!state.has_enrolled_opening(&policy, id(8), (2, 3), intent).unwrap());
+    }
+
+    #[test]
     fn cold_qualification_binds_the_original_seal_after_ring_rotation() {
         use crate::palw_unified_carrier_and_eligibility_v1::schedule::{ScheduleLimits, checkpoint::{CUT, Cut}};
         let id = Hash64::from_u64_word;
@@ -693,6 +792,44 @@ mod tests {
         let plan_key = (TABLE,[super::super::history::PLAN,anchor.as_byte_slice()].concat());
         let original_plan = project(&[&packet]);
         route.aux.insert(plan_key.clone(), original_plan.clone());
+        // A checkpoint can end on the funding block itself. No CUT row
+        // exists yet, but the first child must see authenticated enrollment.
+        {
+            use super::super::history::{NEXT, POINT, SLOT};
+            use crate::pq_accounts::auth_limits::{Block, Scheme, with_selected_fold};
+            let (_, profile) = crate::palw_gc2::minimal_activation_v1::fixture();
+            let policy = SchedulePolicy {
+                plan_anchor: anchor, generation: freeze.policy_generation, history_blocks: 1,
+                allocation_policy: freeze.allocation_policy, purpose_domain: freeze.purpose_domain,
+                carrier_network: freeze.carrier_network, max_schedule_slots: 5, ..profile.schedule
+            };
+            let next = (TABLE, NEXT.to_vec());
+            let slot = (TABLE, [SLOT, &0u32.to_be_bytes()].concat());
+            let point = (TABLE, [POINT, original.as_byte_slice()].concat());
+            route.aux.insert(next.clone(), 0u32.to_le_bytes().to_vec());
+            route.aux.insert(slot.clone(), original.as_byte_slice().to_vec());
+            route.aux.insert(point.clone(), vec![0]);
+            assert_eq!(scored_tip(&route, &policy).unwrap(), None);
+            let scored = |bytes: &[u8]| [b"TB1SAP01".as_slice(), &149u64.to_be_bytes(), bytes].concat();
+            route.aux.insert(plan_key.clone(), scored(&original_plan));
+            assert_eq!(scored_tip(&route, &policy).unwrap(), Some(original));
+            let mut block = Block::default();
+            with_selected_fold(Some(&mut block), || check_checkpoint_origins(&route, Some(policy))).unwrap().unwrap();
+            assert_eq!(block.used(), Scheme::MlDsa87.cost().times(8).unwrap());
+            let mut bad = packet.clone();
+            *bad.last_mut().unwrap() ^= 1;
+            route.aux.insert(plan_key.clone(), scored(&project(&[&bad])));
+            assert!(check_checkpoint_origins(&route, Some(policy)).is_err());
+            route.aux.insert(plan_key.clone(), scored(&project(&[&bad, &packet])));
+            let mut block = Block::default();
+            with_selected_fold(Some(&mut block), || check_checkpoint_origins(&route, Some(policy))).unwrap().unwrap();
+            assert_eq!(block.used(), Scheme::MlDsa87.cost().times(10).unwrap());
+            route.aux.remove(&point);
+            assert_eq!(scored_tip(&route, &policy).unwrap(), None);
+            route.aux.remove(&slot);
+            route.aux.remove(&next);
+            route.aux.insert(plan_key.clone(), original_plan.clone());
+        }
         let key = (TABLE,[CUT,round_ref.as_byte_slice()].concat());
         route.aux.insert(key.clone(),borsh::to_vec(&cut).unwrap());
         check_schedule_checkpoints(&route).unwrap();
@@ -730,6 +867,26 @@ mod tests {
         right[first_vote] ^= 1;
         route.aux.insert(plan_key.clone(), project(&[&left, &right]));
         check_schedule_checkpoints(&route).unwrap();
+
+        // Three seats pass at once. A single failed fourth seat still
+        // consumes a pair on every copy. Five failures and one success
+        // reach 18 checks; one more failure exceeds the operation limit.
+        use crate::pq_accounts::auth_limits::{Block, Scheme, with_selected_fold};
+        for failures in [5, 6] {
+            let mut records = vec![left.as_slice(); failures];
+            records.push(right.as_slice());
+            route.aux.insert(plan_key.clone(), project(&records));
+            check_schedule_checkpoints(&route).unwrap(); // historical, no meter
+            let mut block = Block::default();
+            let result = with_selected_fold(Some(&mut block), || check_schedule_checkpoints(&route));
+            if failures == 5 {
+                result.unwrap().unwrap();
+                assert_eq!(block.used(), Scheme::MlDsa87.cost().times(18).unwrap());
+            } else {
+                assert!(result.is_err());
+                assert_eq!(block.used(), Default::default());
+            }
+        }
 
         // An unrelated round can coexist. A different body at the same
         // coordinates invalidates the anchor regardless of funding order.

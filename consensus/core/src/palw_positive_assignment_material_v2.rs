@@ -21,13 +21,31 @@ use misaka_palw_positive_contract::{
     ContractError,
     assignment::{
         AssignmentId,
+        journal::{AssignmentJournalEventKindV2, AssignmentJournalRecordViewV2},
         open_material::{ASSIGNMENT_OPEN_PREIMAGES_V2, AssignmentOpenLimitsV2, AssignmentOpenPreimageKindV2, AssignmentOpenViewV2},
         policy::AssignmentPolicyV2,
-        rows::AssignmentRow,
+        rows::{AssignmentJournalFrameRow, AssignmentRow},
     },
     identity::Digest,
     rows::{AcceptedMaterial, AcceptedOrigin, NativeHash64},
 };
+
+/// After the bounded op8 scan, compare the exact role fields without
+/// copying the signed bundle or allocating the variable-size layout.
+/// Full still verifies the signatures against the original role keys.
+pub(crate) fn open_role_signature_fields_v2<'a>(row: &AssignmentRow, body: &'a [u8]) -> Result<&'a [u8], ContractError> {
+    use crate::palw_positive_court_v2::coordinator::assignment_body::{
+        ASSIGNMENT_BUNDLE_BYTES_V2, ASSIGNMENT_PROVER_CONSENT_BYTES_V2, ASSIGNMENT_SOURCE_CONSENT_BYTES_V2,
+    };
+    const FIXED: usize =
+        (ASSIGNMENT_BUNDLE_BYTES_V2 + ASSIGNMENT_SOURCE_CONSENT_BYTES_V2 + ASSIGNMENT_PROVER_CONSENT_BYTES_V2) as usize;
+    let (fields, rest) =
+        body.strip_prefix(&[2, 0, 1, 0, 8]).and_then(|bytes| bytes.split_at_checked(FIXED)).ok_or(ContractError::NonCanonical)?;
+    if !crate::palw_positive_funding_relay_v2::canonical_equal(&(&row.bundle, &row.source_consent, &row.prover_consent), fields) {
+        return Err(ContractError::Identity);
+    }
+    Ok(rest)
+}
 
 fn digest<T: BorshSerialize>(domain: &[u8], value: &T) -> Digest {
     struct Writer(blake2b_simd::State);
@@ -350,6 +368,10 @@ impl AssignmentAdmissionMaterialV2 {
 
     /// Reprice the literal native operation under its original policy.
     pub fn check_native_open_quote_v2(&self, row: &AssignmentRow, body: &[u8]) -> Result<(), ContractError> {
+        self.priced_role_signatures_v2(row, body).map(|_| ())
+    }
+
+    pub(crate) fn priced_role_signatures_v2<'a>(&self, row: &AssignmentRow, body: &'a [u8]) -> Result<&'a [u8], ContractError> {
         let (quote, _) = crate::palw_positive_assignment_funds_v2::quote_native_assignment_open_v2(
             &self.assignment_policy,
             &row.bundle.terms,
@@ -362,7 +384,7 @@ impl AssignmentAdmissionMaterialV2 {
         if quote != self.money {
             return Err(ContractError::Identity);
         }
-        Ok(())
+        open_role_signature_fields_v2(row, body)
     }
 
     /// Compare the retained class descriptor with the actual original registry.
@@ -696,14 +718,37 @@ fn measure_open(open: &AssignmentOpenViewV2<'_>, encoded: u64, payload: u64) -> 
     })
 }
 
+/// Local projection of a decoded Open. The refund end is taken from the
+/// checked liability preimage, never from today's registration policy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AssignmentRelayOpenV2 {
+    pub(crate) material: AcceptedMaterial,
+    pub(crate) refund_before: u64,
+}
+impl AssignmentRelayOpenV2 {
+    /// Original exclusive refund bound. Reopening never extends it.
+    pub fn refund_before_daa(self) -> u64 {
+        self.refund_before
+    }
+
+    pub fn material(self) -> AcceptedMaterial {
+        self.material
+    }
+}
+
 /// Borrowed original material and literal carrier. No admission or replay-pass
 /// capability can be constructed from this DTO; native replay uses real owners.
 pub struct AssignmentAdmissionMaterialViewV2<'a> {
     pub material: AssignmentAdmissionMaterialV2,
     pub open: AssignmentOpenViewV2<'a>,
+    relay: Option<AssignmentRelayOpenV2>,
     encoded_bytes: u64,
 }
 impl<'a> AssignmentAdmissionMaterialViewV2<'a> {
+    pub fn relay_open(&self) -> Option<AssignmentRelayOpenV2> {
+        self.relay
+    }
+
     pub fn decode(
         row: &AssignmentRow,
         raw: &'a [u8],
@@ -714,11 +759,47 @@ impl<'a> AssignmentAdmissionMaterialViewV2<'a> {
         if open.native_body() != actual_native_op8 {
             return Err(ContractError::Identity);
         }
+        Self::decode_open(row, open, raw.len(), limits)
+    }
+
+    /// Reopen the same ordinal zero for authorization limits, same-block
+    /// and archived relay selection, and native historical replay. A rooted
+    /// frame and a matching quote alone do not authenticate the carrier.
+    pub fn from_selected_open_v2(
+        row: &AssignmentRow,
+        frame: &AssignmentJournalFrameRow,
+        record: &AssignmentJournalRecordViewV2<'a>,
+    ) -> Result<(Self, AssignmentOpenInventoryV2), ContractError> {
+        let header = frame.header;
+        if record.frame() != *frame
+            || header.kind != AssignmentJournalEventKindV2::Open
+            || header.ordinal != 0
+            || header.assignment != row.id()
+            || header.origin != row.origin
+        {
+            return Err(ContractError::Identity);
+        }
+        let payload = u64::from(header.payload_bytes);
+        let (_, inner) = crate::palw_state_v2::AssignmentControlBoundaryV2::checked_inner_v2(record, payload)?;
+        let limits = AssignmentOpenLimitsV2::within_payload(payload);
+        let open = AssignmentOpenViewV2::decode(inner, limits)?;
+        let view = Self::decode_open(row, open, inner.len(), limits)?;
+        let inventory = view.native_open_inventory_v2(row, payload)?;
+        Ok((view, inventory))
+    }
+
+    fn decode_open(
+        row: &AssignmentRow,
+        open: AssignmentOpenViewV2<'a>,
+        encoded: usize,
+        limits: AssignmentOpenLimitsV2,
+    ) -> Result<Self, ContractError> {
+        let encoded_bytes = u64::try_from(encoded).map_err(|_| ContractError::Budget)?;
         let material = AssignmentAdmissionMaterialV2::decode(open.material(), limits.max_material_bytes)?;
         material.check_row(row)?;
-        if material.money.usage.retained_bytes < raw.len() as u64
-            || material.money.usage.replay_bytes < raw.len() as u64
-            || material.money.usage.admission_bytes < actual_native_op8.len() as u64
+        if material.money.usage.retained_bytes < encoded_bytes
+            || material.money.usage.replay_bytes < encoded_bytes
+            || material.money.usage.admission_bytes < open.native_body().len() as u64
         {
             return Err(ContractError::Budget);
         }
@@ -744,7 +825,11 @@ impl<'a> AssignmentAdmissionMaterialViewV2<'a> {
         if actual != expected || material.custody.liability != liability_pin {
             return Err(ContractError::Identity);
         }
-        Ok(Self { material, open, encoded_bytes: u64::try_from(raw.len()).map_err(|_| ContractError::Budget)? })
+        let relay = material
+            .funding_relay
+            .requires_relay()
+            .then_some(AssignmentRelayOpenV2 { material: row.admission_material, refund_before: actual.horizon.refund_before_daa });
+        Ok(Self { material, open, relay, encoded_bytes })
     }
 
     /// Share the same literal admission and reservation checks between

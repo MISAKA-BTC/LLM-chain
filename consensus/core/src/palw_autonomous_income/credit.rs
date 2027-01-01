@@ -15,47 +15,61 @@ pub fn included_at(
 ) -> io::Result<bool> {
     let mut answer = None;
     api.palw_with_gc2_acceptance_v1(block, limits, &mut |groups| {
-        if answer.is_some() || groups.len() > limits.max_merge_groups as usize {
-            return Err(bad("payout acceptance group bound"));
+        if answer.is_some() {
+            return Err(bad("repeated payout acceptance data"));
         }
-        let mut n = 0usize;
-        let mut found = false;
-        let coinbase_source = position.and_then(|(source, index)| (index == 0).then_some(source));
-        for (group_index, group) in groups.iter().enumerate() {
-            // GC2 executes the selected parent's coinbase first. No other
-            // group may credit a coinbase, even if its id is different.
-            if let Some(parent) = coinbase_source {
-                if (group.block_hash == parent) != (group_index == 0)
-                    || group_index == 0 && group.accepted_transactions.first().map(|item| item.index_within_block) != Some(0) {
-                    return Err(bad("income coinbase is not first in the selected parent group"));
-                }
-            }
-            n = n.checked_add(group.accepted_transactions.len()).ok_or(ErrorKind::InvalidData)?;
-            if n > limits.max_accepted_transactions as usize {
-                return Err(bad("payout acceptance transaction bound"));
-            }
-            let mut previous = None;
-            for item in &group.accepted_transactions {
-                if coinbase_source.is_some() && ((group_index != 0 && item.index_within_block == 0)
-                    || previous.is_some_and(|prior| prior >= item.index_within_block)) {
-                    return Err(bad("invalid order in coinbase acceptance"));
-                }
-                previous = Some(item.index_within_block);
-                if let Some(expected) = position {
-                    let located = (group.block_hash, item.index_within_block) == expected;
-                    if located != (item.transaction_id == tx) {
-                        return Err(bad("accepted transaction differs from exact source block or position"));
-                    }
-                }
-                if item.transaction_id == tx && std::mem::replace(&mut found, true) {
-                    return Err(bad("duplicate accepted payout transaction"));
-                }
-            }
-        }
-        answer = Some(found);
+        answer = Some(included_in(groups, limits, tx, position)?);
         Ok(())
     })?;
     answer.ok_or_else(|| ErrorKind::WouldBlock.into())
+}
+
+/// Reuse the same exact position check when the caller already holds
+/// the authenticated groups, including during cold and staged restore.
+pub fn included_in(
+    groups: &crate::acceptance_data::AcceptanceData,
+    limits: HistoryLimits,
+    tx: Hash64,
+    position: Option<(Hash64, u32)>,
+) -> io::Result<bool> {
+    if groups.len() > limits.max_merge_groups as usize {
+        return Err(bad("payout acceptance group bound"));
+    }
+    let mut n = 0usize;
+    let mut found = false;
+    let coinbase_source = position.and_then(|(source, index)| (index == 0).then_some(source));
+    for (group_index, group) in groups.iter().enumerate() {
+        // GC2 executes the selected parent's coinbase first. No other
+        // group may credit a coinbase, even if its id is different.
+        if let Some(parent) = coinbase_source {
+            if (group.block_hash == parent) != (group_index == 0)
+                || group_index == 0 && group.accepted_transactions.first().map(|item| item.index_within_block) != Some(0) {
+                return Err(bad("income coinbase is not first in the selected parent group"));
+            }
+        }
+        n = n.checked_add(group.accepted_transactions.len()).ok_or(ErrorKind::InvalidData)?;
+        if n > limits.max_accepted_transactions as usize {
+            return Err(bad("payout acceptance transaction bound"));
+        }
+        let mut previous = None;
+        for item in &group.accepted_transactions {
+            if coinbase_source.is_some() && ((group_index != 0 && item.index_within_block == 0)
+                || previous.is_some_and(|prior| prior >= item.index_within_block)) {
+                return Err(bad("invalid order in coinbase acceptance"));
+            }
+            previous = Some(item.index_within_block);
+            if let Some(expected) = position {
+                let located = (group.block_hash, item.index_within_block) == expected;
+                if located != (item.transaction_id == tx) {
+                    return Err(bad("accepted transaction differs from exact source block or position"));
+                }
+            }
+            if item.transaction_id == tx && std::mem::replace(&mut found, true) {
+                return Err(bad("duplicate accepted payout transaction"));
+            }
+        }
+    }
+    Ok(found)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

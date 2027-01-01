@@ -60,32 +60,44 @@ impl Params {
         &self,
         state: &crate::palw_state_v2::PalwChainStateV2,
     ) -> Result<(), &'static str> {
-        let Some(profile) = self.evm_pq_launch.filter(|p| p.falcon.is_some()) else {
-            if self.is_paid_devnet() && state.kernel_route_state_v1().is_some_and(|route| route.has_falcon_rows()) {
-                return Err("paid registry has Falcon bindings without their original contract");
+        let native = self.native_pq_v1.is_some();
+        self.check_native_pq_v1()?;
+        let Some(profile) = self.native_pq_launch().filter(|p| native || p.falcon.is_some()) else {
+            if self.is_paid_devnet() && let Some(route) = state.kernel_route_state_v1() {
+                if self.native_pq_launch().is_none() && route.has_pq_authority_rows() {
+                    return Err("paid registry has PQ authority without its original contract");
+                }
+                // Historical combined launches may carry native policies
+                // without authorizing any Falcon bindings.
+                if route.has_falcon_rows() {
+                    return Err("paid registry has Falcon bindings without their original contract");
+                }
             }
             return Ok(());
         };
         if !self.is_paid_devnet() || self.is_palw_testnet12_genesis() || self.t12_pq_rules.is_some() {
-            return Err("expected a fresh paid Falcon genesis");
+            return Err("expected a fresh paid PQ genesis");
         }
-        if !profile.falcon.is_some_and(|s| s.genesis == self.genesis.hash && s.valid(profile.activation_daa)) {
+        if !native && !profile.falcon.is_some_and(|s| s.genesis == self.genesis.hash && s.valid(profile.activation_daa)) {
             return Err("paid Falcon schedule belongs to a different genesis or boundary");
         }
         let Some(route) = state.kernel_route_state_v1() else {
             return if state.last_point().is_some_and(|p| p.daa_score >= profile.activation_daa) {
-                Err("missing activated paid Falcon registry")
+                Err("missing activated paid PQ registry")
             } else {
                 Ok(())
             };
         };
-        let point = state.last_point().ok_or("missing paid Falcon restore point")?;
+        let point = state.last_point().ok_or("missing paid PQ restore point")?;
         let domain = crate::palw_attempt_v2::palw_network_domain_v2_for(
             self.net.to_string().as_bytes(),
             Some(self.genesis.hash),
         );
         if route.header.policy.network_domain != domain.as_bytes() {
-            return Err("paid Falcon authority does not belong to this genesis");
+            return Err("paid PQ authority does not belong to this genesis");
+        }
+        if native {
+            return route.check_fresh_native_registry(&profile, point.daa_score).map_err(|_| "paid native PQ registry differs from profile");
         }
         route.check_fresh_registry(&profile, point.daa_score).map_err(|_| "paid Falcon registry differs from profile")
     }
@@ -93,7 +105,7 @@ impl Params {
     /// Called before the independently pinned GC2 and common-role layers.
     /// The private DB owner marker binds the resulting full params ID.
     pub fn install_paid_falcon(&mut self, path: &Path, pin: &str) -> Result<serde_json::Value, String> {
-        let manifest = self.paid_devnet_manifest().ok_or("Falcon trial requires paid devnet-1")?;
+        self.paid_devnet_manifest().ok_or("Falcon trial requires paid devnet-1")?;
         if self.native_pq_launch().is_some()
             || self.t12_pq_rules.is_some()
             || self.isolated_gc2_profile().is_some()
@@ -104,10 +116,7 @@ impl Params {
         }
         let raw = read_pinned_bytes(path, pin, 16_384)?;
         let trial: Trial = serde_json::from_slice(&raw).map_err(|e| format!("invalid Falcon trial: {e}"))?;
-        let first = manifest
-            .recovery_daa()
-            .max(self.evm_activation_daa_score)
-            .max(self.palw_current_protocol_cut().ok_or("missing common protocol")?);
+        let first = self.paid_pq_first_daa()?;
         let timing = trial.check(self.genesis.hash, self.consensus_params_id(), self.consensus_schedule_id(), first)?;
         let keys = trial.roster()?;
         // LaunchRules references process-lifetime pins. Bound storage to one

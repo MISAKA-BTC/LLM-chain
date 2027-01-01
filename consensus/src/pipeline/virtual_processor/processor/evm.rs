@@ -98,17 +98,13 @@ impl VirtualStateProcessor {
         let gas_cap = kaspa_consensus_core::evm::evm_user_gas_cap_v1(self.palw_execution_lane_at(header.daa_score).map(|_| {
             ctx.palw_round_verdicts.as_ref().map(|v| kaspa_consensus_core::evm::evm_distinct_permitted_rounds_v1(&v.uses)).unwrap_or(0)
         }));
-        let ordered = if let Some(order) = ctx.gc2_order() {
-            order.blocks().to_vec()
-        } else {
-            self.acceptance_ordered_mergeset(&ctx.ghostdag_data, header.daa_score)
-        };
+        let ordered = self.selected_delayed_sources(ctx, header.daa_score);
         let (result, child_snapshot, _, _, parent_snapshot) = crate::processes::evm::evm_execute_acceptance_with_parent(
             &self.evm_header_store,
             &self.evm_state_store,
             &self.evm_sources(),
             parent,
-            &ordered,
+            ordered.blocks(),
             header,
             &payload,
             seed,
@@ -324,14 +320,7 @@ impl VirtualStateProcessor {
             Some(Ok(staged)) => Some(staged),
             Some(Err(why)) => return Err(market_owned_v2::execution_fault_v2(why)),
             None => {
-                // AcceptedEvmTxs(B) source: the consensus-ordered mergeset (selected
-                // parent first, then ascending blue work — §3.1 canonical order).
-                // Lane accept-order: past its fence, parents-first at this block's DAA score.
-                let sorted_mergeset: Vec<BlockHash> = if let Some(order) = ctx.gc2_order() {
-                    order.blocks().to_vec()
-                } else {
-                    self.acceptance_ordered_mergeset(&ctx.ghostdag_data, header.daa_score)
-                };
+                let sources = self.selected_delayed_sources(ctx, header.daa_score);
                 let map_err = market_owned_v2::execution_fault_v2;
                 // The validated flat/reconstruct seed (S9), or None ⇒ seed from 206 (the default,
                 // and the fallback for pre-activation / Unavailable parents).
@@ -344,7 +333,7 @@ impl VirtualStateProcessor {
                             &self.evm_sources(),
                             current,
                             selected_parent,
-                            &sorted_mergeset,
+                            sources.blocks(),
                             header,
                             &own_payload,
                             Some(seed),
@@ -394,7 +383,7 @@ impl VirtualStateProcessor {
                             &self.evm_sources(),
                             current,
                             selected_parent,
-                            &sorted_mergeset,
+                            sources.blocks(),
                             header,
                             &own_payload,
                             self.evm_gas_pool_v2_activation_daa_score,
@@ -492,6 +481,7 @@ impl VirtualStateProcessor {
         // entries materialized against the template's virtual generation (no
         // re-read of a possibly-advanced view here).
         prepared_claims: crate::processes::evm::PreparedDepositClaims,
+        permits: Option<super::auth_limits::TemplatePermitQuote>,
     ) -> Result<
         (
             Header,
@@ -514,22 +504,33 @@ impl VirtualStateProcessor {
         // the settlements this template must carry, and the executor is given the same window and
         // fences validation will use — the mirror of `evm_chain_context_step`, generation caveat
         // and all (the PALW tip is the template's selected parent for a fresh template).
-        let template_selected_parent = virtual_state.ghostdag_data.selected_parent;
+        let (template_selected_parent, sources) = self.template_source_order(virtual_state, Some(&header))?;
         let market_fences = self.palw_evm_market_fences_at(header.daa_score);
         let template_palw_state = self
             .evm_template_parent_owned_v2(template_selected_parent, header.daa_score)
             .map_err(PalwLocalTransitionFaultV1::into_rule_error_v1)?;
         // ADR-0139: the template's accepted-user-gas cap is what validation will compute for it —
         // one round budget per DISTINCT permitted round among the round blocks the template merges.
-        let permitted_rounds = if self.palw_execution_lane_at(header.daa_score).is_some() {
+        let permitted_rounds = if let Some(quote) = permits {
+            let state = template_palw_state.as_ref().ok_or_else(|| RuleError::EvmTemplateExecutionFailed(
+                "reserved permit verdict is missing the selected parent".into(),
+            ))?;
+            Some(quote.consume(&sources, state.state_root(), header.daa_score, header.blue_score)?)
+        } else if self.palw_execution_lane_at(header.daa_score).is_some() {
+            if self.transaction_validator.source_auth_meter(header.daa_score).is_some() {
+                return Err(RuleError::EvmTemplateExecutionFailed("missing reserved round verdict".into()));
+            }
             Some(
                 template_palw_state
                     .as_ref()
-                    .map(|state| self.palw_round_verdicts_v1(state, &virtual_state.ghostdag_data, header.daa_score))
+                    .map(|state| self.palw_round_verdicts_at_v1(
+                        state, &virtual_state.ghostdag_data, header.daa_score, None, sources.gc2_order(),
+                    ))
                     .transpose()
                     .map_err(PalwLocalTransitionFaultV1::into_rule_error_v1)?
                     .flatten()
-                    .map(|v| kaspa_consensus_core::evm::evm_distinct_permitted_rounds_v1(&v.uses))
+                    .map(|v| v.checked_permitted_rounds())
+                    .transpose()?
                     .unwrap_or(0),
             )
         } else {
@@ -628,9 +629,8 @@ impl VirtualStateProcessor {
             }
             payload
         };
-        // Lane accept-order: the order validation will apply at this template's DAA score.
-        let sorted_mergeset: Vec<BlockHash> = self.acceptance_ordered_mergeset(&virtual_state.ghostdag_data, virtual_state.daa_score);
-        let selected_parent = virtual_state.ghostdag_data.selected_parent;
+        // Use the same parent for the registry, snapshot, CALL execution and settlements.
+        let selected_parent = template_selected_parent;
         // C-01 S9/S9b: the producer must seed the SAME parent state the verifier later seeds from
         // (so the mined block reproduces evm_commitment_root). When flat-authoritative, seed from the
         // validated flat/reconstruct parent (HALT on divergence, inside `validated_flat_parent_seed`),
@@ -651,7 +651,7 @@ impl VirtualStateProcessor {
                     &self.evm_state_store,
                     &self.evm_sources(),
                     selected_parent,
-                    &sorted_mergeset,
+                    sources.blocks(),
                     &header,
                     &own_payload,
                     Some(seed),
@@ -695,7 +695,7 @@ impl VirtualStateProcessor {
                     &self.evm_state_store,
                     &self.evm_sources(),
                     selected_parent,
-                    &sorted_mergeset,
+                    sources.blocks(),
                     &header,
                     &own_payload,
                     self.evm_gas_pool_v2_activation_daa_score,
@@ -759,6 +759,7 @@ impl VirtualStateProcessor {
         _virtual_state: &VirtualState,
         _evm_template_data: kaspa_consensus_core::evm::EvmTemplateData,
         _prepared_claims: crate::processes::evm::PreparedDepositClaims,
+        _permits: Option<super::auth_limits::TemplatePermitQuote>,
     ) -> Result<
         (
             Header,
@@ -951,9 +952,7 @@ impl VirtualStateProcessor {
                 if gate.locked.contains(outpoint)
                     || gate.escrow.rows.contains_key(outpoint)
                     || gate.escrow.protected_outpoints.contains(outpoint)
-                    || gate.escrow.assignment.contains_key(outpoint)
-                    || gate.escrow.positive_case.contains_key(outpoint)
-                    || gate.escrow.assignment_prover.contains_key(outpoint)
+                    || gate.escrow.funding.contains_live(outpoint)
                 {
                     return Ok(None);
                 }

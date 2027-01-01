@@ -84,11 +84,13 @@ use std::iter::once;
 mod gc2_stage;
 mod bond_declarations;
 mod market_exit;
+mod ordinary_fee;
 #[cfg(feature = "private-integration-config")]
 pub(crate) mod recovery_funds;
 pub(super) mod moe3_debits;
 mod fast_job;
 mod review_fee;
+mod minimal_supplier;
 use kaspa_consensus_core::palw_state_v2::gc2_dealer_publication::{Gc2StageDebit,VerifiedGc2StageTransfer};
 
 pub(super) struct CandidateCoinbaseInputsV3 {
@@ -140,24 +142,131 @@ pub(crate) mod crescendo {
     }
 }
 
-/// Keep only Full-accepted Case payments, in their actual acceptance order.
-/// Candidate maps are per merge member and expire before the PALW fold.
+/// The A and C previews share a per-merge-member index. Replacing a
+/// duplicate txid retains the bucket and returns the displaced payload.
+fn index_payment<T>(
+    spends: &mut std::collections::HashMap<TransactionId, T>,
+    owner: &mut Option<NativeDemandLeaseV1>,
+    id: TransactionId,
+    spend: T,
+) -> Result<Option<T>, NativeCoverageV1> {
+    if let Some(previous) = spends.get_mut(&id) {
+        return Ok(Some(std::mem::replace(previous, spend)));
+    }
+    let unavailable = |why| NativeCoverageV1::unsupported::<T>("qualified payment index", why);
+    let bytes = (4 * size_of::<(TransactionId, T)>()) as u64;
+    match owner {
+        Some(lease) => lease.grow_pending_memory_v1(bytes)?,
+        None => *owner = Some(reserve_native_pending_requests_v1(bytes)?.ok_or_else(|| unavailable("index owner"))?),
+    }
+    spends.try_reserve(1).map_err(|_| unavailable("index allocation"))?;
+    let previous = spends.insert(id, spend);
+    owner.as_ref().ok_or_else(|| unavailable("index owner"))?.materialized_v1();
+    Ok(previous)
+}
+
+// Per merge member. Only the candidate's immutable archive crosses the
+// UTXO boundary. Roles, fees, live rows and amounts are checked again.
 #[derive(Default)]
-pub(super) struct AcceptedCasePaymentsV2 {
-    ordered: Vec<kaspa_consensus_core::palw_state_v2::QualifiedCaseSourceSpendV2>,
+struct PaymentArchives {
+    by_id: std::collections::HashMap<TransactionId, PaymentArchive>,
     owner: Option<NativeDemandLeaseV1>,
 }
 
-impl AcceptedCasePaymentsV2 {
-    fn push(
+enum PaymentBacking {
+    Unused {
+        parent: BlockHash,
+        root: kaspa_consensus_core::Hash64,
+        assignment: misaka_palw_positive_contract::assignment::AssignmentId,
+        rules: Box<kaspa_consensus_core::palw_state_v2::NativeAssignmentRulesV2>,
+    },
+    Case(Box<kaspa_consensus_core::palw_state_v2::NativeCommittedAssignedCaseV2>),
+}
+
+type PaymentSuccessor = (
+    misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2,
+    u32,
+    kaspa_consensus_core::palw_state_v2::NativePendingRelayReplayV2,
+);
+
+struct PaymentArchive {
+    literal: kaspa_consensus_core::TransactionHash,
+    daa: u64,
+    backing: PaymentBacking,
+    successor: Option<PaymentSuccessor>,
+    _owner: NativeDemandLeaseV1,
+}
+
+impl PaymentArchives {
+    fn retain<T>(
         &mut self,
-        spend: kaspa_consensus_core::palw_state_v2::QualifiedCaseSourceSpendV2,
+        tx: &Transaction,
+        daa: u64,
+        backing: T,
+        wrap: impl FnOnce(Box<T>) -> PaymentBacking,
+        successor: Option<PaymentSuccessor>,
     ) -> Result<(), NativeCoverageV1> {
+        let owner = reserve_native_pending_requests_v1(std::mem::size_of_val(&backing) as u64)?
+            .ok_or_else(|| NativeCoverageV1::unsupported::<Self>("payment archive", "missing candidate owner"))?;
+        let backing = wrap(Box::new(backing));
+        owner.materialized_v1();
+        let archive = PaymentArchive { literal: kaspa_consensus_core::hashing::tx::hash(tx), daa, backing, successor, _owner: owner };
+        let _ = index_payment(&mut self.by_id, &mut self.owner, tx.id(), archive)?;
+        Ok(())
+    }
+}
+
+/// Full-accepted payments in acceptance order. A plans own additional
+/// variable data, moved intact from the preview index into this list.
+pub(super) struct AcceptedPaymentsV2<T> {
+    ordered: Vec<T>,
+    owner: Option<NativeDemandLeaseV1>,
+    payload: Option<NativeDemandLeaseV1>,
+}
+
+impl<T> Default for AcceptedPaymentsV2<T> {
+    fn default() -> Self {
+        Self { ordered: Vec::new(), owner: None, payload: None }
+    }
+}
+
+impl<T: kaspa_consensus_core::palw_native_resource_v1::NativeHeapV1> AcceptedPaymentsV2<T> {
+    fn payload_bytes(plan: &T) -> Result<u64, NativeCoverageV1> {
+        let quote = plan.native_heap_v1("Assignment payment data");
+        quote.bytes().ok_or(quote)
+    }
+
+    fn hold_payload(&mut self, plan: &T) -> Result<(), NativeCoverageV1> {
+        let bytes = Self::payload_bytes(plan)?;
+        if bytes != 0 {
+            match &mut self.payload {
+                Some(owner) => owner.grow_pending_memory_v1(bytes)?,
+                None => self.payload = reserve_native_pending_requests_v1(bytes)?,
+            }
+            self.payload.as_ref().ok_or_else(|| NativeCoverageV1::unsupported::<T>("Assignment payment", "payload owner"))?
+                .materialized_v1();
+        }
+        Ok(())
+    }
+
+    fn discard(&mut self, plan: T) -> Result<(), NativeCoverageV1> {
+        let bytes = Self::payload_bytes(&plan)?;
+        drop(plan);
+        if bytes != 0 {
+            let owner = self.payload.as_mut().ok_or_else(|| NativeCoverageV1::unsupported::<T>("Assignment payment", "payload owner"))?;
+            drop(owner.split_memory_v1(bytes)?);
+        }
+        Ok(())
+    }
+}
+
+impl<T> AcceptedPaymentsV2<T> {
+    fn push(&mut self, spend: T) -> Result<(), NativeCoverageV1> {
         if self.ordered.len() == self.ordered.capacity() {
-            let overflow = || NativeCoverageV1::overflow::<Self>("accepted Case payment list");
+            let overflow = || NativeCoverageV1::overflow::<Self>("accepted payment list");
             let capacity = self.ordered.len().checked_mul(2).ok_or_else(overflow)?.max(1);
             let bytes = capacity.checked_mul(std::mem::size_of_val(&spend)).ok_or_else(overflow)?;
-            let unavailable = |why| NativeCoverageV1::unsupported::<Self>("accepted Case payments", why);
+            let unavailable = |why| NativeCoverageV1::unsupported::<Self>("accepted payments", why);
             // Reserve the replacement while the previous allocation is still owned.
             let owner = reserve_native_pending_requests_v1(bytes as u64)?.ok_or_else(|| unavailable("list owner"))?;
             self.ordered.try_reserve_exact(capacity - self.ordered.len()).map_err(|_| unavailable("list allocation"))?;
@@ -172,10 +281,8 @@ impl AcceptedCasePaymentsV2 {
     }
 
     /// Caller keeps the returned reservation through every use of the extras.
-    pub(super) fn take(
-        &mut self,
-    ) -> (Vec<kaspa_consensus_core::palw_state_v2::QualifiedCaseSourceSpendV2>, Option<NativeDemandLeaseV1>) {
-        (std::mem::take(&mut self.ordered), self.owner.take())
+    pub(super) fn take(&mut self) -> (Vec<T>, (Option<NativeDemandLeaseV1>, Option<NativeDemandLeaseV1>)) {
+        (std::mem::take(&mut self.ordered), (self.owner.take(), self.payload.take()))
     }
 }
 
@@ -256,6 +363,13 @@ pub(super) struct UtxoProcessingContext<'a> {
     /// is a committed fact, while this block's own transition has not run yet). Empty on every
     /// network without a V2 bundle, which is every shipped preset.
     pub palw_v2_locked_bonds: std::collections::HashSet<TransactionOutpoint>,
+    /// Current Minimal Court response and reference coins. No native grant
+    /// may use these while the selected parent's supplier obligation is live.
+    pub minimal_supplier_locks: std::collections::HashSet<TransactionOutpoint>,
+    /// Only the virtual fold may leave a complete pair pending.
+    pub minimal_supplier_virtual: bool,
+    // Retained across fee replay together with the selected input sets.
+    pub(super) minimal_supplier_owner: Option<NativeDemandLeaseV1>,
     /// **ADR-0042 Decision 10's other half: the escrow WITHHELD from the selected parent.**
     ///
     /// The releases in `palw_v2_payout_outputs` were appended to the coinbase with nothing taken
@@ -366,8 +480,8 @@ pub(super) struct UtxoProcessingContext<'a> {
     /// The qualified escrow spends this block accepted, in acceptance order — handed to the fold as
     /// `PalwTransitionExtrasV1::funded_escrow_settlements`, so the row settles in the same rooted delta as the UTXO spend.
     pub palw_escrow_settlements: Vec<kaspa_consensus_core::palw_funded_escrow_v1::PalwEscrowSettlementFactV1>,
-    pub(super) palw_case_payments: AcceptedCasePaymentsV2,
-    pub palw_assignment_settlements: Vec<kaspa_consensus_core::palw_positive_assignment_funds_v2::AssignmentSpendPlanV2>,
+    pub(super) palw_case_payments: AcceptedPaymentsV2<kaspa_consensus_core::palw_state_v2::QualifiedCaseSourceSpendV2>,
+    pub(super) palw_assignment_settlements: AcceptedPaymentsV2<kaspa_consensus_core::palw_positive_assignment_funds_v2::AssignmentSpendPlanV2>,
 }
 
 /// **G14 lane escrow-rfc08 (RFC-0035 A): what the funded-escrow half of the spend filter reads.**
@@ -380,33 +494,37 @@ pub(crate) struct PalwEscrowSpendLocksV1 {
     /// Rooted protected TFP1 funds await their own terminal/settlement owner.
     /// A legacy payer-return or fee schedule cannot spend these outpoints.
     pub protected_outpoints: std::collections::HashSet<TransactionOutpoint>,
-    /// RFC-0045 purpose-separated rooted locks. Missing native entitlement is
-    /// a denial, never permission to treat this P2PKH as ordinary free value.
-    pub assignment: std::collections::HashMap<
-        TransactionOutpoint,
-        (
-            misaka_palw_positive_contract::assignment::rows::AssignmentFundingRow,
-            Option<kaspa_consensus_core::palw_positive_assignment_funds_v2::AssignmentSpendAuthorizationV2>,
-        ),
-    >,
-    /// A malformed rooted money projection fails closed in the mempool.
+    /// One selected projection for A, C and every J. A lock never grants
+    /// permission to settle, including when the requested history is absent.
+    pub funding: kaspa_consensus_core::palw_positive_assignment_funds_v2::SelectedFundingV2,
     pub assignment_invalid: bool,
-    /// Fresh Case purpose locks. Only an actual native Case settlement owner
-    /// may qualify these; no such authority is inferred from row DTOs.
-    pub positive_case: std::collections::HashMap<TransactionOutpoint, misaka_palw_positive_contract::rows::FundingRow>,
-    pub assignment_prover:
-        std::collections::HashMap<TransactionOutpoint, misaka_palw_positive_contract::assignment::rows::AssignmentProverFundingRow>,
 }
 
 impl PalwEscrowSpendLocksV1 {
+    fn reserved_for_settlement(&self, point: &TransactionOutpoint) -> bool {
+        self.provisional.contains(point)
+            || self.protected_outpoints.contains(point)
+            || self.rows.contains_key(point)
+            || self.funding.contains_live(point)
+    }
+
     fn is_empty(&self) -> bool {
         self.rows.is_empty()
             && self.provisional.is_empty()
             && self.protected_outpoints.is_empty()
-            && self.assignment.is_empty()
-            && self.positive_case.is_empty()
-            && self.assignment_prover.is_empty()
+            && self.funding.is_empty()
             && !self.assignment_invalid
+    }
+
+    /// Recheck all inputs after a tip change, including an ordinary fee
+    /// input that has since become a purpose-restricted output.
+    pub(super) fn touches_lock_v2(&self, tx: &Transaction) -> bool {
+        self.assignment_invalid || (!self.is_empty() && tx.inputs.iter().any(|input| self.reserved_for_settlement(&input.previous_outpoint)))
+    }
+
+    fn funding_mismatch_v2(&self, tx: &Transaction, entry: Option<&UtxoEntry>) -> Option<TransactionOutpoint> {
+        let point = tx.inputs.first()?.previous_outpoint;
+        self.funding.coin_mismatch_v2(point, entry).then_some(point)
     }
 
     /// **The one escrow-lock rule** — the block filter (`BondSpendFilter::escrow_refusal`), the mempool
@@ -450,6 +568,14 @@ impl PalwEscrowSpendLocksV1 {
         if self.is_empty() {
             return None;
         }
+        // Empty receipts require a distinct closure. Never use a worker,
+        // ordinary refund or Case authorization as a Full debit proof.
+        if let Some(input) = tx.inputs.first()
+            && self.funding.contains_live(&input.previous_outpoint)
+            && kaspa_consensus_core::palw_positive_relay_signature_v2::assignment_full_request_v2(tx).is_some()
+        {
+            return Some(input.previous_outpoint);
+        }
         let amounts: Vec<u64> = input_amounts.into_iter().collect();
         let mut escrow_burn = 0u64;
         let mut first_rooted = None;
@@ -458,22 +584,22 @@ impl PalwEscrowSpendLocksV1 {
             if self.provisional.contains(&outpoint) || self.protected_outpoints.contains(&outpoint) {
                 return Some(outpoint);
             }
-            let case_locked = self.positive_case.contains_key(&outpoint);
-            if self.assignment_prover.contains_key(&outpoint) || (case_locked && qualified_case != Some(outpoint)) {
+            let case_locked = self.funding.positive_case.contains_key(&outpoint);
+            if self.funding.assignment_prover.contains_key(&outpoint) || (case_locked && qualified_case != Some(outpoint)) {
                 return Some(outpoint);
             }
             // Cross-purpose exclusivity: neither legacy escrow nor A/C may
             // count a second locked input as the first account's fee funding.
             let kinds = usize::from(case_locked)
                 + usize::from(self.rows.contains_key(&outpoint))
-                + usize::from(self.assignment.contains_key(&outpoint));
+                + usize::from(self.funding.assignment.contains_key(&outpoint));
             if kinds != 0 {
                 locked_count += kinds;
                 if locked_count > 1 {
                     return Some(outpoint);
                 }
             }
-            if let Some((row, authorization)) = self.assignment.get(&outpoint) {
+            if let Some((row, authorization)) = self.funding.assignment.get(&outpoint) {
                 if qualified_worker
                     .is_some_and(|plan| plan.burned_now == 0 && plan.matches_populated_spend_v2(row, tx, &amounts, daa_score))
                 {
@@ -538,6 +664,9 @@ pub(super) struct PalwRoundVerdictsV1 {
     /// The verdict precedes header and transaction admission. Keep failed
     /// signature attempts too, even if this round has no permitted member.
     pub carrier_auth: Option<Result<kaspa_consensus_core::pq_accounts::auth_limits::Block, ()>>,
+    /// Only a prospective window uses the clock without reading a physical
+    /// carrier. A signed PXE2 projection must budget that missing callback.
+    pub projected_window: bool,
     pub scheduled: Vec<kaspa_consensus_core::palw_state_v2::exec_carrier::AcceptedCarrier>,
     /// Every round block in the mergeset.
     pub round_blocks: BlockHashSet,
@@ -640,8 +769,8 @@ impl<'a> UtxoProcessingContext<'a> {
         self.palw_round_fee_incomes.clear();
         self.palw_escrow_locks.provisional.clear();
         self.palw_escrow_settlements.clear();
-        self.palw_assignment_settlements = Vec::new();
-        self.palw_case_payments = AcceptedCasePaymentsV2::default();
+        self.palw_assignment_settlements = Default::default();
+        self.palw_case_payments = Default::default();
         std::mem::take(&mut self.mergeset_acceptance_data)
     }
 
@@ -681,6 +810,9 @@ impl<'a> UtxoProcessingContext<'a> {
             moe3_service_debit: None,
             moe3_market_burn: None,
             palw_v2_locked_bonds: Default::default(),
+            minimal_supplier_locks: Default::default(),
+            minimal_supplier_virtual: false,
+            minimal_supplier_owner: None,
             palw_v2_escrow_withheld: 0,
             palw_v2_merged_escrow_withheld: BlockHashMap::default(),
             palw_v2_unentitled_blues: BlockHashSet::default(),
@@ -708,8 +840,8 @@ impl<'a> UtxoProcessingContext<'a> {
             palw_round_fee_incomes: Vec::new(),
             palw_escrow_locks: Default::default(),
             palw_escrow_settlements: Vec::new(),
-            palw_assignment_settlements: Vec::new(),
-            palw_case_payments: AcceptedCasePaymentsV2::default(),
+            palw_assignment_settlements: Default::default(),
+            palw_case_payments: Default::default(),
         }
     }
 
@@ -854,6 +986,7 @@ pub(crate) struct BondSpendFilter<'a> {
     gc2_stage: Option<&'a VerifiedGc2StageTransfer>,
     fast_job: Option<&'a kaspa_consensus_core::palw_state_v2::fast_jobs::funding::VerifiedFastJobOriginalTransfer>,
     tb1_fees: Option<&'a kaspa_consensus_core::palw_state_v2::Tb1FeeGrants>,
+    minimal_supplier_locks: Option<&'a std::collections::HashSet<TransactionOutpoint>>,
     review_fees: &'a [review_fee::Admission],
     case_spends: Option<&'a std::collections::HashMap<TransactionId, kaspa_consensus_core::palw_state_v2::QualifiedCaseSourceSpendV2>>,
     escrow: Option<&'a PalwEscrowSpendLocksV1>,
@@ -872,13 +1005,14 @@ impl<'a> BondSpendFilter<'a> {
         Self {
             bond_view, daa_score, palw_locked, palw_burns,
             escrow: (!locks.is_empty()).then_some(locks),
-            worker_spends: None, gc2_stage: None, fast_job: None, tb1_fees: None,
+            worker_spends: None, gc2_stage: None, fast_job: None, tb1_fees: None, minimal_supplier_locks: None,
             review_fees: &[], case_spends: None,
         }
     }
 
     fn has_restrictions(&self) -> bool {
-        self.bond_view.is_some() || !self.palw_locked.is_empty() || !self.palw_burns.is_empty() || self.escrow.is_some()
+        self.minimal_supplier_locks.is_some() || self.bond_view.is_some()
+            || !self.palw_locked.is_empty() || !self.palw_burns.is_empty() || self.escrow.is_some()
     }
 
     /// The PALW half alone, as the chain walk builds it from the selected parent's state (the DNS
@@ -890,7 +1024,7 @@ impl<'a> BondSpendFilter<'a> {
         palw_locked: &'a std::collections::HashSet<TransactionOutpoint>,
         palw_burns: &'a std::collections::HashMap<TransactionOutpoint, u64>,
     ) -> Self {
-        Self { bond_view: None, daa_score, palw_locked, palw_burns, worker_spends: None, gc2_stage: None, fast_job: None, tb1_fees: None, review_fees: &[], case_spends: None, escrow: None }
+        Self { bond_view: None, daa_score, palw_locked, palw_burns, worker_spends: None, gc2_stage: None, fast_job: None, tb1_fees: None, minimal_supplier_locks: None, review_fees: &[], case_spends: None, escrow: None }
     }
 
     /// **G14 lane escrow-rfc08: the first input of `tx` that spends a locked funded-escrow outpoint without qualification**, or
@@ -899,6 +1033,9 @@ impl<'a> BondSpendFilter<'a> {
     /// touched — it runs in the ordinary validator after this.
     fn escrow_refusal(&self, tx: &Transaction, entries: &[UtxoEntry]) -> Option<TransactionOutpoint> {
         let locks = self.escrow?;
+        if let Some(point) = locks.funding_mismatch_v2(tx, entries.first()) {
+            return Some(point);
+        }
         let qualified = self
             .case_spends
             .and_then(|spends| spends.get(&tx.id()))
@@ -919,7 +1056,7 @@ impl<'a> BondSpendFilter<'a> {
     /// the schedule is typed-missing, so no settlement with a burn qualifies).
     fn escrow_burned(&self, tx: &Transaction, entries: &[UtxoEntry]) -> u64 {
         let Some(locks) = self.escrow else { return 0 };
-        if locks.rows.is_empty() && locks.assignment.is_empty() {
+        if locks.rows.is_empty() && locks.funding.assignment.is_empty() {
             return 0;
         }
         let amounts: Vec<u64> = entries.iter().map(|entry| entry.amount).collect();
@@ -942,7 +1079,7 @@ impl<'a> BondSpendFilter<'a> {
         let assignment = tx
             .inputs
             .iter()
-            .filter_map(|input| locks.assignment.get(&input.previous_outpoint))
+            .filter_map(|input| locks.funding.assignment.get(&input.previous_outpoint))
             .filter_map(|(row, authorization)| {
                 kaspa_consensus_core::palw_positive_assignment_funds_v2::qualify_assignment_spend_v2(
                     row,
@@ -969,13 +1106,7 @@ impl<'a> BondSpendFilter<'a> {
         self.palw_locked.contains(outpoint) || self.dns_locks(outpoint)
     }
     fn dns_locks(&self, outpoint: &TransactionOutpoint) -> bool {
-        self.bond_view.is_some_and(|view| {
-            view.get(outpoint).is_some_and(|bond| {
-                let releasable = effective_bond_status(bond, self.daa_score) == BondStatus::Unbonding
-                    && bond_release_daa_score(bond).is_some_and(|release| self.daa_score >= release);
-                !releasable
-            })
-        })
+        self.bond_view.is_some_and(|view| view.get(outpoint).is_some_and(|bond| ordinary_fee::dns_locked(bond, self.daa_score)))
     }
 }
 
@@ -1264,10 +1395,7 @@ impl VirtualStateProcessor {
         Ok(())
     }
 
-    /// Qualify only a literal op12 whose first input is the rooted Case coin.
-    /// Local archive/capacity faults propagate outside transaction rejection so
-    /// pruning or resource pressure cannot change the accepted UTXO set.
-    pub(super) fn prepare_worker_payment_v2(
+    fn prepare_worker_payment_v2(
         &self,
         state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
         parent: BlockHash,
@@ -1275,6 +1403,7 @@ impl VirtualStateProcessor {
         amounts: &[u64],
         daa: u64,
         locks: &PalwEscrowSpendLocksV1,
+        archives: Option<&mut PaymentArchives>,
     ) -> Result<Option<kaspa_consensus_core::palw_positive_assignment_funds_v2::AssignmentSpendPlanV2>, NativeCoverageV1> {
         use crate::pipeline::virtual_processor::processor::positive_assignment_archive::NativeAssignmentArchiveErrorV2 as E;
         use kaspa_consensus_core::palw_state_v2::{
@@ -1283,7 +1412,7 @@ impl VirtualStateProcessor {
         };
         use misaka_palw_positive_contract::identity::{CaseId, Digest};
 
-        let Some((funding, _)) = tx.inputs.first().and_then(|input| locks.assignment.get(&input.previous_outpoint)) else {
+        let Some((funding, _)) = tx.inputs.first().and_then(|input| locks.funding.assignment.get(&input.previous_outpoint)) else {
             return Ok(None);
         };
         if locks.assignment_invalid
@@ -1297,6 +1426,8 @@ impl VirtualStateProcessor {
             return Ok(None);
         }
         let unavailable = |why| NativeCoverageV1::unsupported::<Self>("worker payment selected-parent archive", why);
+        let mut closed = None;
+        let mut history = None;
         let (candidate, requires_relay) = if tx.payload[72] == 0 {
             let rules = match self.original_assignment_rules_v2(parent, state, funding.assignment, Some(&tx.payload[3..])) {
                 Ok(Some((rules, _, _))) => rules,
@@ -1304,9 +1435,15 @@ impl VirtualStateProcessor {
                 Err(E::Resource(why)) => return Err(why),
                 Err(_) => return Err(unavailable("committed unconsumed Assignment history unavailable")),
             };
-            (qualify_rooted_assignment_candidate_v2(state, tx, amounts, daa, &rules), rules.funding_relay_profile().requires_relay())
+            let result = (
+                qualify_rooted_assignment_candidate_v2(state, tx, amounts, daa, &rules),
+                rules.funding_relay_profile().requires_relay(),
+            );
+            closed = Some(rules);
+            result
         } else {
-            let Some(case) = tx.payload.get(73..137).and_then(|raw| <[u8; 64]>::try_from(raw).ok()).map(|raw| CaseId(Digest(raw))) else {
+            let Some(case) = tx.payload.get(73..137).and_then(|raw| <[u8; 64]>::try_from(raw).ok()).map(|raw| CaseId(Digest(raw)))
+            else {
                 return Ok(None);
             };
             let backing = match self.prepare_committed_case_history_v2(parent, state, (case, None)) {
@@ -1315,31 +1452,52 @@ impl VirtualStateProcessor {
                 Err(E::Resource(why)) => return Err(why),
                 Err(_) => return Err(unavailable("committed worker Case history unavailable")),
             };
-            let blue_score = self.headers_store.get_blue_score(parent).map_err(|_| unavailable("selected-parent header unavailable"))?;
+            let blue_score =
+                self.headers_store.get_blue_score(parent).map_err(|_| unavailable("selected-parent header unavailable"))?;
             // Unaccepted spend preview, using the parent history clock and validation DAA.
             let point = PalwBlockContextV2 { block: parent, daa_score: daa, blue_score, subsidy: 0 };
-            (qualify_worker_payment_candidate_v2(state, &point, &backing, tx, amounts), backing.material().funding_relay.requires_relay())
+            let result = (
+                qualify_worker_payment_candidate_v2(state, &point, &backing, tx, amounts),
+                backing.material().funding_relay.requires_relay(),
+            );
+            history = Some(backing);
+            result
         };
         match candidate {
             Ok(plan) => {
-                if requires_relay
-                    && let Some(point) = plan.new.current_outpoint
-                {
-                    use misaka_palw_positive_contract::assignment::funding_relay::{RelayFundingPurposeV2, RelayTargetV2};
-                    let proof = self.check_pending_funding_relay_archive_v2(
+                let successor = if requires_relay && let Some(point) = plan.new.current_outpoint {
+                    use kaspa_consensus_core::palw_positive_assignment_funds_v2::native_assignment_outpoint_v2;
+                    use misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2::PosterA;
+                    if point.index != 1 || tx.outputs.get(1).is_none_or(|o| o.value != plan.continued_now) {
+                        return Ok(None);
+                    }
+                    let Some(proof) = self.payment_relay_archive_v2(
                         parent,
                         daa,
                         state,
-                        RelayFundingPurposeV2::PosterA,
-                        point,
-                        |terms| {
-                            terms.assignment == funding.assignment
-                                && terms.expected_amount == plan.continued_now
-                                && matches!(terms.target, RelayTargetV2::Continuation { .. })
-                        },
-                    )?;
-                    if proof.is_none() {
+                        funding.assignment,
+                        tx,
+                        (PosterA, native_assignment_outpoint_v2(point)),
+                    )?
+                    else {
                         return Ok(None);
+                    };
+                    Some((PosterA, point.index, proof))
+                } else {
+                    None
+                };
+                if let Some(archives) = archives {
+                    if let Some(rules) = closed {
+                        archives.retain(
+                            tx,
+                            daa,
+                            rules,
+                            |rules| PaymentBacking::Unused { parent, root: state.state_root(), assignment: funding.assignment, rules },
+                            successor,
+                        )?;
+                    } else {
+                        let backing = history.ok_or_else(|| unavailable("missing qualified payment history"))?;
+                        archives.retain(tx, daa, backing, PaymentBacking::Case, successor)?;
                     }
                 }
                 Ok(Some(plan))
@@ -1358,6 +1516,7 @@ impl VirtualStateProcessor {
         view: &impl UtxoView,
         daa: u64,
         locks: &PalwEscrowSpendLocksV1,
+        mut archives: Option<&mut PaymentArchives>,
     ) -> Result<
         (
             std::collections::HashMap<TransactionId, kaspa_consensus_core::palw_state_v2::QualifiedCaseSourceSpendV2>,
@@ -1366,16 +1525,13 @@ impl VirtualStateProcessor {
         NativeCoverageV1,
     > {
         use crate::pipeline::virtual_processor::processor::positive_assignment_archive::NativeAssignmentArchiveErrorV2 as E;
-        use kaspa_consensus_core::{
-            palw_native_resource_v1::reserve_native_pending_requests_v1,
-            palw_state_v2::{PalwStateV2Error, QualifiedCaseSourceSpendV2, qualify_case_source_spend_v2},
-        };
+        use kaspa_consensus_core::palw_state_v2::{PalwStateV2Error, qualify_case_source_spend_v2};
         let mut spends = std::collections::HashMap::new();
         let mut owner: Option<kaspa_consensus_core::palw_native_resource_v1::NativeDemandLeaseV1> = None;
         let Some(state) = state else {
             return Ok((spends, owner));
         };
-        if locks.positive_case.is_empty()
+        if locks.funding.positive_case.is_empty()
             || locks.assignment_invalid
             || !self.palw_state_params_v2.as_ref().is_some_and(|params| params.settlement_once_active_at(daa))
         {
@@ -1389,7 +1545,7 @@ impl VirtualStateProcessor {
             {
                 continue;
             }
-            let Some(funding) = tx.inputs.first().and_then(|input| locks.positive_case.get(&input.previous_outpoint)) else {
+            let Some(funding) = tx.inputs.first().and_then(|input| locks.funding.positive_case.get(&input.previous_outpoint)) else {
                 continue;
             };
             // The fixed op12 Case field follows its version, kind and
@@ -1415,7 +1571,7 @@ impl VirtualStateProcessor {
                 entries.push(entry);
                 entry_owner.materialized_v1();
             }
-            if entries.len() != tx.inputs.len() {
+            if entries.len() != tx.inputs.len() || locks.funding_mismatch_v2(tx, entries.first()).is_some() {
                 continue;
             }
             let backing = match self.prepare_committed_case_history_v2(parent, state, (funding.consent.case, None)) {
@@ -1436,22 +1592,22 @@ impl VirtualStateProcessor {
             };
             // Reject the locked-input spend itself before the UTXO diff.
             // A row pair alone cannot establish a selected registration.
-            if backing.material().funding_relay.requires_relay()
+            let successor = if backing.material().funding_relay.requires_relay()
                 && let Some(point) = spend.continuation_v2()
-                && self.case_source_relay_archive_v2(parent, daa, state, backing.assignment().id(), tx, point.index)?.is_none()
             {
-                continue;
+                use misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2::CaseC;
+                let Some(proof) = self.payment_relay_archive_v2(parent, daa, state, backing.assignment().id(), tx, (CaseC, point))?
+                else {
+                    continue;
+                };
+                Some((CaseC, point.index, proof))
+            } else {
+                None
+            };
+            if let Some(archives) = archives.as_deref_mut() {
+                archives.retain(tx, daa, backing, PaymentBacking::Case, successor)?;
             }
-            let bytes = (4 * size_of::<(TransactionId, QualifiedCaseSourceSpendV2)>()) as u64;
-            match &mut owner {
-                Some(lease) => lease.grow_pending_memory_v1(bytes)?,
-                None => {
-                    owner = Some(reserve_native_pending_requests_v1(bytes)?.ok_or_else(|| unavailable("qualified spend map owner"))?)
-                }
-            }
-            spends.try_reserve(1).map_err(|_| unavailable("qualified spend map allocation"))?;
-            spends.insert(tx.id(), spend);
-            owner.as_ref().ok_or_else(|| unavailable("qualified spend map owner"))?.materialized_v1();
+            let _ = index_payment(&mut spends, &mut owner, tx.id(), spend)?;
         }
         Ok((spends, owner))
     }
@@ -1658,6 +1814,7 @@ impl VirtualStateProcessor {
             // keeps every shipped network byte-identical to the legacy own-body-only gate.
             // G14 lane escrow-rfc08: the funded-escrow half joins only when it holds a lock, so every network without one builds
             // exactly the filter it built before.
+            let mut archives = PaymentArchives::default();
             let (case_spends, _case_spends_lease) = self.prepare_case_source_spends_v2(
                 case_source_state,
                 selected_parent,
@@ -1665,27 +1822,49 @@ impl VirtualStateProcessor {
                 &composed_view,
                 pov_daa_score,
                 &ctx.palw_escrow_locks,
+                Some(&mut archives),
             )?;
+            let mut worker_map_owner = None;
             let mut worker_spends = std::collections::HashMap::new();
             if let Some(state) = case_source_state
-                && !ctx.palw_escrow_locks.assignment.is_empty()
+                && !ctx.palw_escrow_locks.funding.is_empty()
             {
+                let locks = &ctx.palw_escrow_locks;
                 for tx in txs {
-                    if tx.inputs.first().is_none_or(|input| !ctx.palw_escrow_locks.assignment.contains_key(&input.previous_outpoint)) {
+                    let Some(input) = tx.inputs.first() else { continue };
+                    if kaspa_consensus_core::palw_positive_relay_signature_v2::assignment_full_request_v2(tx).is_some() {
+                        if locks.funding.contains_live(&input.previous_outpoint)
+                            && let Some(entry) = composed_view.get(&input.previous_outpoint)
+                        {
+                            self.inspect_full_payment_v2(state, &locks.funding, tx, &entry)?;
+                        }
                         continue;
                     }
-                    let amounts: Vec<_> = tx
+                    if !locks.funding.assignment.contains_key(&input.previous_outpoint) {
+                        continue;
+                    }
+                    let Some(amounts) = tx
                         .inputs
                         .iter()
-                        .filter_map(|input| composed_view.get(&input.previous_outpoint).map(|entry| entry.amount))
-                        .collect();
-                    if amounts.len() != tx.inputs.len() {
+                        .enumerate()
+                        .map(|(index, input)| {
+                            let entry = composed_view.get(&input.previous_outpoint)?;
+                            if index == 0 && ctx.palw_escrow_locks.funding_mismatch_v2(tx, Some(&entry)).is_some() {
+                                return None;
+                            }
+                            Some(entry.amount)
+                        })
+                        .collect::<Option<Vec<_>>>()
+                    else {
                         continue;
-                    }
+                    };
                     if let Some(plan) =
-                        self.prepare_worker_payment_v2(state, selected_parent, tx, &amounts, pov_daa_score, &ctx.palw_escrow_locks)?
+                        self.prepare_worker_payment_v2(state, selected_parent, tx, &amounts, pov_daa_score, &ctx.palw_escrow_locks, Some(&mut archives))?
                     {
-                        worker_spends.insert(tx.id(), plan);
+                        ctx.palw_assignment_settlements.hold_payload(&plan)?;
+                        if let Some(previous) = index_payment(&mut worker_spends, &mut worker_map_owner, tx.id(), plan)? {
+                            ctx.palw_assignment_settlements.discard(previous)?;
+                        }
                     }
                 }
             }
@@ -1704,7 +1883,8 @@ impl VirtualStateProcessor {
                     merged_block,txs,&composed_view,&ctx.gc2_declared_principal)?
             }else{Vec::new()};
             let rooted = BondSpendFilter::rooted(bond_gate_view.as_ref(), pov_daa_score,
-                &ctx.palw_v2_locked_bonds, &ctx.palw_v2_bond_burns, &ctx.palw_escrow_locks);
+                &ctx.palw_v2_locked_bonds, &ctx.palw_v2_bond_burns, &ctx.palw_escrow_locks)
+                .with_supplier_locks(&ctx.minimal_supplier_locks);
             let bond_filter = rooted.has_restrictions().then_some(BondSpendFilter {
                 worker_spends: Some(&worker_spends),
                 gc2_stage: gc2_stage.as_ref().map(gc2_stage::Admission::transfer),
@@ -1985,10 +2165,17 @@ impl VirtualStateProcessor {
                     };
                     let current = selected_parent_utxo_view.compose(&ctx.mergeset_diff);
                     let rooted = BondSpendFilter::rooted(bond_gate_view.as_ref(), point.daa_score,
-                        &ctx.palw_v2_locked_bonds, &ctx.palw_v2_bond_burns, &ctx.palw_escrow_locks);
+                        &ctx.palw_v2_locked_bonds, &ctx.palw_v2_bond_burns, &ctx.palw_escrow_locks)
+                        .with_supplier_locks(&ctx.minimal_supplier_locks);
                     let filter = rooted.has_restrictions().then_some(BondSpendFilter {
                         worker_spends: Some(&worker_spends), case_spends: Some(&case_spends), ..rooted
                     });
+                    let archive = archives.by_id.remove(&validated_tx.tx.id());
+                    if archive.is_none()
+                        && (case_spends.contains_key(&validated_tx.tx.id()) || worker_spends.contains_key(&validated_tx.tx.id()))
+                    {
+                        return Err(NativeCoverageV1::unsupported::<Self>("Assignment payment", "qualified archive lost before Full capture"));
+                    }
                     ctx.positive_native_carriers.capture(
                         self,
                         &transactions_owner,
@@ -1999,6 +2186,7 @@ impl VirtualStateProcessor {
                         &current,
                         registry,
                         filter,
+                        archive,
                     );
                 }
                 // G14 r5: what a qualified escrow settlement destroys (its scheduled burns) — withheld from the collectible fee
@@ -2062,10 +2250,17 @@ impl VirtualStateProcessor {
                     if let review_fee::Admission::Actual(debit)=admission {ctx.review_fee_debits.push(debit.clone());}
                 }
                 if let Some(spend) = case_spends.get(&validated_tx.tx.id()) {
-                    if !spend.matches_v2(validated_tx.tx, &validated_tx.entries) {
-                        return Err(NativeCoverageV1::unsupported::<Self>("accepted Case payment", "populated carrier changed"));
-                    }
-                    ctx.palw_case_payments.push(*spend)?;
+                    let spend = spend
+                        .with_accepted_utxo_v2(
+                            selected_parent,
+                            merged_block,
+                            accepted_ordinal,
+                            validated_tx.tx,
+                            &validated_tx.entries,
+                            validated_tx.calculated_fee,
+                        )
+                        .map_err(|_| NativeCoverageV1::unsupported::<Self>("accepted Case payment", "populated carrier changed"))?;
+                    ctx.palw_case_payments.push(spend)?;
                     if let Some(continued) = spend.continuation_v2() {
                         new_provisional_escrows.push(continued);
                     }
@@ -2083,16 +2278,16 @@ impl VirtualStateProcessor {
                     )
                     .map_err(|_| NativeCoverageV1::unsupported::<Self>("accepted Assignment payment", "populated carrier changed"))
                 };
-                if let Some(plan) = worker_spends.get(&validated_tx.tx.id()) {
+                if let Some(plan) = worker_spends.remove(&validated_tx.tx.id()) {
                     if let Some(point) = plan.new.current_outpoint {
                         new_provisional_escrows
                             .push(kaspa_consensus_core::palw_positive_assignment_funds_v2::native_assignment_outpoint_v2(point));
                     }
-                    ctx.palw_assignment_settlements.push(accepted_assignment(plan.clone())?);
-                } else if !ctx.palw_escrow_locks.assignment.is_empty() {
+                    ctx.palw_assignment_settlements.push(accepted_assignment(plan)?)?;
+                } else if !ctx.palw_escrow_locks.funding.assignment.is_empty() {
                     let amounts: Vec<u64> = validated_tx.entries.iter().map(|entry| entry.amount).collect();
                     for input in &validated_tx.tx.inputs {
-                        if let Some((row, Some(authorization))) = ctx.palw_escrow_locks.assignment.get(&input.previous_outpoint) {
+                        if let Some((row, Some(authorization))) = ctx.palw_escrow_locks.funding.assignment.get(&input.previous_outpoint) {
                             let plan = kaspa_consensus_core::palw_positive_assignment_funds_v2::qualify_assignment_spend_v2(
                                 row,
                                 authorization,
@@ -2109,7 +2304,8 @@ impl VirtualStateProcessor {
                             escrow_burned = escrow_burned
                                 .checked_add(plan.burned_now)
                                 .expect("the shared filter checked the combined fee/burn allocation");
-                            ctx.palw_assignment_settlements.push(accepted_assignment(plan)?);
+                            ctx.palw_assignment_settlements.hold_payload(&plan)?;
+                            ctx.palw_assignment_settlements.push(accepted_assignment(plan)?)?;
                         }
                     }
                 }
@@ -2167,7 +2363,15 @@ impl VirtualStateProcessor {
                     {
                         let deposit=record.deposit();
                         ctx.gc2_court_records.push(record);
-                        if !state.gc2_court_trial_v3(pov_daa_score,&ctx.gc2_court_records).map_err(|_|unavailable())? {
+                        // A resolved capacity notice or replacement may no
+                        // longer be located by the ordinary supplier rows.
+                        // Reopen only this trial's new funding before escrow.
+                        if !state.gc2_court_trial_v3(pov_daa_score,&ctx.gc2_court_records).map_err(|_|unavailable())?
+                            || !state.gc2_court_carrier_funding_v3(
+                                ctx.gc2_court_records.last().ok_or_else(unavailable)?,
+                                |block| self.gc2_fee_origin_v3(selected_parent, block),
+                            ).map_err(|_|unavailable())?
+                        {
                             ctx.gc2_court_records.pop();
                         } else if let Some((outpoint,gross,script))=deposit {
                             let entry=UtxoEntry::new(gross,script,pov_daa_score,false);
@@ -2210,7 +2414,7 @@ impl VirtualStateProcessor {
                 // REDIRECTION to the block's miner rather than a destruction, and `slashed`'s own
                 // documentation ("enters circulation nowhere") would still be false. Burned by
                 // don't-mint, the mechanism the §F service share already uses.
-                let owed = bond_filter.map(|f| f.burn_owed(validated_tx.tx)).unwrap_or(0).saturating_add(escrow_burned);
+                let owed = palw_bond_burn_owed(validated_tx.tx, &ctx.palw_v2_bond_burns).saturating_add(escrow_burned);
                 if collect_carrier_fees {
                     palw_record_accepted_carrier_fees_v1(
                         validated_tx,
@@ -2349,6 +2553,9 @@ impl VirtualStateProcessor {
             if let Some(body) = manifest_body {
                 manifest_pass.as_mut().expect("Manifest body has a pass owner").commit_body_v3(body)?;
             }
+            for rejected in worker_spends.into_values() {
+                ctx.palw_assignment_settlements.discard(rejected)?;
+            }
             ctx.palw_escrow_locks.provisional.extend(new_provisional_escrows);
 
             ctx.mergeset_acceptance_data.push(MergesetBlockAcceptanceData {
@@ -2417,6 +2624,12 @@ impl VirtualStateProcessor {
                 ctx.mergeset_diff.add_utxo(outpoint, remainder.clone()).map_err(|_| fail("MOE3 remainder credit failed"))?;
                 ctx.multiset_hash.add_utxo(&outpoint, &remainder);
             }
+        }
+        // A virtual projection has no subsequent block-rule pass. A real
+        // acceptance is checked below after the final fee replay.
+        if ctx.minimal_supplier_virtual {
+            self.check_minimal_supplier(ctx, case_source_state, selected_parent_utxo_view, pov_daa_score, true)
+                .map_err(|why| NativeCoverageV1::unsupported::<Self>("virtual supplier acceptance", &why.to_string()))?;
         }
         Ok(())
     }
@@ -2787,6 +3000,7 @@ impl VirtualStateProcessor {
         if let Some(pass) = &ctx.palw_manifest_requests_v3 {
             pass.require_reconciled_v3().map_err(crate::errors::RuleError::LocalNativeCapacityUnavailable)?;
         }
+        self.check_minimal_supplier(ctx, parent_state, selected_parent_utxo_view, header.daa_score, false)?;
         // kaspa-pq ADR-0022: verify the DNS/PoS-v2 overlay-state commitment (as-of the
         // selected parent). The block-template builder committed the identical snapshot
         // (construction == validation); a pruned-IBD node imports the overlay stores at
@@ -4708,6 +4922,9 @@ impl VirtualStateProcessor {
         // kaspa-pq bond spend-gate (mergeset hardening): reject — so the caller skips, NOT rejecting
         // the whole block — any tx whose input spends a known non-releasable bond's locked output-0.
         // Inert when `bond_filter` is `None` (every path except fence-active mergeset acceptance).
+        if let Some(point) = bond_filter.and_then(|filter| filter.supplier_refusal(transaction)) {
+            return Err(TxRuleError::SpendsNonReleasableBond(point));
+        }
         let gc2 = bond_filter.and_then(|filter|filter.gc2_stage)
             .filter(|proof|proof.transaction_id() == transaction.id() && proof.matches(transaction,&entries));
         let fast = bond_filter.and_then(|filter|filter.fast_job)
@@ -4791,6 +5008,82 @@ impl VirtualStateProcessor {
         Ok(())
     }
 
+    pub(super) fn reserve_local_assignment_auth_v2(
+        &self,
+        tx: &Transaction,
+        pov_daa_score: u64,
+        case_source_parent: Option<(BlockHash, &kaspa_consensus_core::palw_state_v2::PalwChainStateV2)>,
+    ) -> TxResult<()> {
+        if tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE
+            && (tx.payload.starts_with(&[1, 0, 176]) || tx.payload.starts_with(b"PMR"))
+            && let Some(mut meter) = self.transaction_validator.source_auth_meter(pov_daa_score)
+        {
+            meter.reserve_native(tx).map_err(|_| TxRuleError::AuthorizationResourceLimit)?;
+            let state = case_source_parent.map(|(_, state)| state);
+            // This disposable local meter tests the cheapest next position
+            // (selected parent). With registered inputs even that position
+            // must cover both ordinary and archived Full verification. Do
+            // not charge this trial to the block or assume a strict replay.
+            self.reserve_assignment_auth_v2(&mut meter, state, tx, pov_daa_score, Some(0))
+                .and_then(|()| self.reserve_manifest_auth_v3(&mut meter, state, tx, pov_daa_score, pov_daa_score))
+                .map_err(|why| match why {
+                    LocalNativeCapacityUnavailable(detail) => TxRuleError::LocalNativeCapacityUnavailable(detail),
+                    _ => TxRuleError::AuthorizationResourceLimit,
+                })?;
+        }
+        Ok(())
+    }
+
+    /// Admission and template refresh use the identical selected proof.
+    /// Unavailable history is retryable. It never authorizes a payment.
+    pub(super) fn check_local_escrow_v2<'e>(
+        &self,
+        tx: &Transaction,
+        entries: impl Iterator<Item = &'e UtxoEntry> + Clone,
+        utxo_view: &impl UtxoView,
+        daa: u64,
+        locks: &PalwEscrowSpendLocksV1,
+        case_source_parent: Option<(BlockHash, &kaspa_consensus_core::palw_state_v2::PalwChainStateV2)>,
+        bond_burn: u64,
+    ) -> TxResult<()> {
+        if let Some(point) = locks.funding_mismatch_v2(tx, entries.clone().next()) {
+            return Err(TxRuleError::SpendsLockedPalwEscrow(point));
+        }
+        let amounts: Vec<_> = entries.clone().map(|entry| entry.amount).collect();
+        let mut qualified = None;
+        let mut worker = None;
+        if let Some(first) = tx.inputs.first()
+            && locks.funding.contains_live(&first.previous_outpoint)
+        {
+            let source = entries.clone().next();
+            if amounts.len() != tx.inputs.len()
+                || !tx.inputs.iter().zip(entries).all(|(input, entry)| utxo_view.get(&input.previous_outpoint).as_ref() == Some(entry))
+            {
+                return Err(TxRuleError::SpendsLockedPalwEscrow(first.previous_outpoint));
+            }
+            if let Some((parent, state)) = case_source_parent {
+                if kaspa_consensus_core::palw_positive_relay_signature_v2::assignment_full_request_v2(tx).is_some() {
+                    self.inspect_full_payment_v2(state, &locks.funding, tx, source.ok_or(TxRuleError::SpendsLockedPalwEscrow(first.previous_outpoint))?)
+                        .map_err(TxRuleError::LocalNativeCapacityUnavailable)?;
+                    return Err(TxRuleError::SpendsLockedPalwEscrow(first.previous_outpoint));
+                }
+                if locks.funding.positive_case.contains_key(&first.previous_outpoint) {
+                    let (proofs, _lease) = self
+                        .prepare_case_source_spends_v2(Some(state), parent, std::slice::from_ref(tx), utxo_view, daa, locks, None)
+                        .map_err(TxRuleError::LocalNativeCapacityUnavailable)?;
+                    qualified = proofs.get(&tx.id()).map(|proof| proof.debit_v2());
+                } else {
+                    worker = self.prepare_worker_payment_v2(state, parent, tx, &amounts, daa, locks, None)
+                        .map_err(TxRuleError::LocalNativeCapacityUnavailable)?;
+                }
+            }
+        }
+        if let Some(point) = locks.refusal_with_qualified_case_v2(tx, amounts, daa, bond_burn, qualified, worker.as_ref()) {
+            return Err(TxRuleError::SpendsLockedPalwEscrow(point));
+        }
+        Ok(())
+    }
+
     /// Populates the mempool transaction with maximally found UTXO entry data and proceeds to validation if all found.
     ///
     /// `palw_burns` is the burn half of the mempool's PALW bond gate (`palw_mempool_bond_gate`, the
@@ -4808,20 +5101,7 @@ impl VirtualStateProcessor {
         palw_escrow: Option<&PalwEscrowSpendLocksV1>,
         case_source_parent: Option<(BlockHash, &kaspa_consensus_core::palw_state_v2::PalwChainStateV2)>,
     ) -> TxResult<()> {
-        if mutable_tx.tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE
-            && (mutable_tx.tx.payload.starts_with(&[1, 0, 176]) || mutable_tx.tx.payload.starts_with(b"PMR"))
-            && let Some(mut meter) = self.transaction_validator.source_auth_meter(pov_daa_score)
-        {
-            let tx = mutable_tx.tx.as_ref();
-            meter.reserve_native(tx).map_err(|_| TxRuleError::AuthorizationResourceLimit)?;
-            let state = case_source_parent.map(|(_, state)| state);
-            self.reserve_assignment_auth_v2(&mut meter, state, tx, pov_daa_score)
-                .and_then(|()| self.reserve_manifest_auth_v3(&mut meter, state, tx, pov_daa_score, pov_daa_score))
-                .map_err(|why| match why {
-                    LocalNativeCapacityUnavailable(detail) => TxRuleError::LocalNativeCapacityUnavailable(detail),
-                    _ => TxRuleError::AuthorizationResourceLimit,
-                })?;
-        }
+        self.reserve_local_assignment_auth_v2(&mutable_tx.tx, pov_daa_score, case_source_parent)?;
         self.populate_mempool_transaction_in_utxo_context(mutable_tx, utxo_view)?;
         if let Some(burns) = palw_burns {
             let owed = palw_bond_burn_owed(&mutable_tx.tx, burns);
@@ -4831,58 +5111,18 @@ impl VirtualStateProcessor {
         // **G14 lane escrow-rfc08 round 2: the escrow half of the mempool gate** — the tip's unsettled rooted rows, asked with the
         // block path's own rule and the actual populated amounts, before the script check. A locked-escrow spend the merge would
         // skip is refused here instead of relayed. `None` (no lock) everywhere below `palw_tir_public_conviction_v1`.
-        if let Some(locks) = palw_escrow {
-            let tx = &mutable_tx.tx;
-            let mut qualified = None;
-            if let Some(first) = tx.inputs.first().filter(|input| locks.positive_case.contains_key(&input.previous_outpoint))
-                && let Some((parent, state)) = case_source_parent
-                && tx.payload.get(7) == Some(&12)
-            {
-                let (proofs, _proof_owner) = self
-                    .prepare_case_source_spends_v2(
-                        Some(state),
-                        parent,
-                        std::slice::from_ref(tx.as_ref()),
-                        utxo_view,
-                        pov_daa_score,
-                        locks,
-                    )
-                    .map_err(|_| TxRuleError::SpendsLockedPalwEscrow(first.previous_outpoint))?;
-                if let Some(proof) = proofs.get(&tx.id())
-                    && tx
-                        .inputs
-                        .iter()
-                        .zip(&mutable_tx.entries)
-                        .all(|(input, entry)| utxo_view.get(&input.previous_outpoint).as_ref() == entry.as_ref())
-                {
-                    qualified = Some(proof.debit_v2());
-                }
-            }
-            let worker = if let Some((parent, state)) = case_source_parent
-                && let Some(first) = tx.inputs.first()
-                && locks.assignment.contains_key(&first.previous_outpoint)
-                && tx
-                    .inputs
-                    .iter()
-                    .zip(&mutable_tx.entries)
-                    .all(|(input, entry)| utxo_view.get(&input.previous_outpoint).as_ref() == entry.as_ref())
-            {
-                let amounts: Vec<u64> = mutable_tx.entries.iter().flatten().map(|entry| entry.amount).collect();
-                self.prepare_worker_payment_v2(state, parent, tx, &amounts, pov_daa_score, locks)
-                    .map_err(|_| TxRuleError::SpendsLockedPalwEscrow(first.previous_outpoint))?
-            } else {
-                None
-            };
-            if let Some(outpoint) = locks.refusal_with_qualified_case_v2(
-                tx,
-                mutable_tx.entries.iter().flatten().map(|entry| entry.amount),
+        if let Some(locks) = palw_escrow
+            && locks.touches_lock_v2(&mutable_tx.tx)
+        {
+            self.check_local_escrow_v2(
+                &mutable_tx.tx,
+                mutable_tx.entries.iter().flatten(),
+                utxo_view,
                 pov_daa_score,
-                palw_burns.map(|burns| palw_bond_burn_owed(tx, burns)).unwrap_or(0),
-                qualified,
-                worker.as_ref(),
-            ) {
-                return Err(TxRuleError::SpendsLockedPalwEscrow(outpoint));
-            }
+                locks,
+                case_source_parent,
+                palw_burns.map(|burns| palw_bond_burn_owed(&mutable_tx.tx, burns)).unwrap_or(0),
+            )?;
         }
 
         // ADR-0134: a compute-overlay transaction is not admitted to the mempool past the
@@ -5501,6 +5741,34 @@ mod tests {
     use smallvec::smallvec;
 
     use super::*;
+
+    #[test]
+    fn accepted_assignment_lists_move_payload_and_release_rejected_candidates_on_rewind() {
+        let mut accepted = AcceptedPaymentsV2::<Vec<u8>>::default();
+        let mut owner = None;
+        let mut candidates = std::collections::HashMap::new();
+        let id = BlockHash::from_u64_word;
+        for (key, value) in [(1, 10), (2, 20), (3, 30), (1, 11)] {
+            let plan = vec![value; 8];
+            accepted.hold_payload(&plan).unwrap();
+            if let Some(previous) = index_payment(&mut candidates, &mut owner, id(key), plan).unwrap() {
+                assert_eq!(previous, vec![10; 8]);
+                accepted.discard(previous).unwrap();
+            }
+        }
+        let address = candidates[&id(2)].as_ptr();
+        for key in [2, 1] {
+            accepted.push(candidates.remove(&id(key)).unwrap()).unwrap();
+        }
+        accepted.discard(candidates.remove(&id(3)).unwrap()).unwrap();
+        assert!(accepted.discard(vec![0; 24]).is_err());
+        let (plans, (list, payload)) = accepted.take();
+        assert!(list.is_some() && payload.is_some());
+        assert_eq!(plans, [vec![20; 8], vec![11; 8]]);
+        assert_eq!(plans[0].as_ptr(), address);
+        let (empty, (list, payload)) = accepted.take();
+        assert!(empty.is_empty() && list.is_none() && payload.is_none());
+    }
 
     #[test]
     fn gc2_profile_cannot_execute_a_legacy_context_without_its_order() {
@@ -6400,7 +6668,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, fast_job: None, tb1_fees: None, review_fees: &[], case_spends: None,
+                gc2_stage: None, fast_job: None, tb1_fees: None, minimal_supplier_locks: None, review_fees: &[], case_spends: None,
                 escrow: None,
             };
 
@@ -6432,7 +6700,7 @@ mod tests {
                 palw_locked: &palw,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, fast_job: None, tb1_fees: None, review_fees: &[], case_spends: None,
+                gc2_stage: None, fast_job: None, tb1_fees: None, minimal_supplier_locks: None, review_fees: &[], case_spends: None,
                 escrow: None,
             };
             assert!(both.locks(&dns_op));
@@ -6447,7 +6715,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, fast_job: None, tb1_fees: None, review_fees: &[], case_spends: None,
+                gc2_stage: None, fast_job: None, tb1_fees: None, minimal_supplier_locks: None, review_fees: &[], case_spends: None,
                 escrow: None,
             };
             assert!(dns_only.locks(&dns_op));
@@ -6460,7 +6728,7 @@ mod tests {
                 palw_locked: &palw,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, fast_job: None, tb1_fees: None, review_fees: &[], case_spends: None,
+                gc2_stage: None, fast_job: None, tb1_fees: None, minimal_supplier_locks: None, review_fees: &[], case_spends: None,
                 escrow: None,
             };
             assert!(palw_only.locks(&palw_op));
@@ -6488,7 +6756,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &burns,
                 worker_spends: None,
-                gc2_stage: None, fast_job: None, tb1_fees: None, review_fees: &[], case_spends: None,
+                gc2_stage: None, fast_job: None, tb1_fees: None, minimal_supplier_locks: None, review_fees: &[], case_spends: None,
                 escrow: None,
             };
 
@@ -6521,7 +6789,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &two,
                 worker_spends: None,
-                gc2_stage: None, fast_job: None, tb1_fees: None, review_fees: &[], case_spends: None,
+                gc2_stage: None, fast_job: None, tb1_fees: None, minimal_supplier_locks: None, review_fees: &[], case_spends: None,
                 escrow: None,
             };
             assert_eq!(filter.burn_owed(&spend(vec![bond_op, other])), 1_000);
@@ -6549,8 +6817,10 @@ mod tests {
             );
             let entries = vec![UtxoEntry::new(100, script, DAA - 1, false)];
             let no_locks = PalwEscrowSpendLocksV1::default();
+            assert!(!no_locks.touches_lock_v2(&transaction));
             assert_eq!(no_locks.refusal(&transaction, entries.iter().map(|entry| entry.amount), DAA), None);
             let malformed = PalwEscrowSpendLocksV1 { assignment_invalid: true, ..Default::default() };
+            assert!(malformed.touches_lock_v2(&transaction));
             let empty = std::collections::HashSet::new();
             let no_burns = std::collections::HashMap::new();
             let filter = BondSpendFilter {
@@ -6559,7 +6829,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, fast_job: None, tb1_fees: None, review_fees: &[], case_spends: None,
+                gc2_stage: None, fast_job: None, tb1_fees: None, minimal_supplier_locks: None, review_fees: &[], case_spends: None,
                 escrow: Some(&malformed),
             };
             assert_eq!(filter.escrow_refusal(&transaction, &entries), Some(op));
@@ -6613,10 +6883,8 @@ mod tests {
                 rows: [(escrow_op, row)].into_iter().collect(),
                 provisional: Default::default(),
                 protected_outpoints: Default::default(),
-                assignment: Default::default(),
+                funding: Default::default(),
                 assignment_invalid: false,
-                positive_case: Default::default(),
-                assignment_prover: Default::default(),
             };
             let filter = BondSpendFilter {
                 bond_view: None,
@@ -6624,7 +6892,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, fast_job: None, tb1_fees: None, review_fees: &[], case_spends: None,
+                gc2_stage: None, fast_job: None, tb1_fees: None, minimal_supplier_locks: None, review_fees: &[], case_spends: None,
                 escrow: Some(&rooted),
             };
             assert_eq!(
@@ -6640,7 +6908,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, fast_job: None, tb1_fees: None, review_fees: &[], case_spends: None,
+                gc2_stage: None, fast_job: None, tb1_fees: None, minimal_supplier_locks: None, review_fees: &[], case_spends: None,
                 escrow: Some(&rooted),
             };
             assert_eq!(early.escrow_refusal(&payer_return, &entries), Some(escrow_op));
@@ -6650,10 +6918,8 @@ mod tests {
                 rows: Default::default(),
                 provisional: [escrow_op].into_iter().collect(),
                 protected_outpoints: Default::default(),
-                assignment: Default::default(),
+                funding: Default::default(),
                 assignment_invalid: false,
-                positive_case: Default::default(),
-                assignment_prover: Default::default(),
             };
             let filter = BondSpendFilter {
                 bond_view: None,
@@ -6661,7 +6927,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, fast_job: None, tb1_fees: None, review_fees: &[], case_spends: None,
+                gc2_stage: None, fast_job: None, tb1_fees: None, minimal_supplier_locks: None, review_fees: &[], case_spends: None,
                 escrow: Some(&provisional),
             };
             assert_eq!(filter.escrow_refusal(&payer_return, &entries), Some(escrow_op));
@@ -6674,7 +6940,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, fast_job: None, tb1_fees: None, review_fees: &[], case_spends: None,
+                gc2_stage: None, fast_job: None, tb1_fees: None, minimal_supplier_locks: None, review_fees: &[], case_spends: None,
                 escrow: None,
             };
             assert_eq!(none.escrow_refusal(&payer_return, &entries), None);
@@ -6695,6 +6961,31 @@ mod tests {
                     vec![],
                 )
             }
+        }
+
+        #[test]
+        fn template_refresh_rechecks_a_new_lock_on_a_secondary_fee_input() {
+            use kaspa_consensus_core::tx::{Transaction, TransactionInput};
+            let secondary = outpoint(12);
+            let tx = Transaction::new(
+                0,
+                vec![TransactionInput::new(outpoint(11), vec![], 0, 0), TransactionInput::new(secondary, vec![], 0, 0)],
+                vec![],
+                0,
+                kaspa_consensus_core::subnets::SUBNETWORK_ID_NATIVE,
+                0,
+                vec![],
+            );
+            let mut locks = PalwEscrowSpendLocksV1::default();
+            assert!(!locks.touches_lock_v2(&tx));
+            locks.protected_outpoints.insert(secondary);
+            assert!(locks.touches_lock_v2(&tx));
+            assert_eq!(locks.refusal(&tx, [100, 5], DAA), Some(secondary));
+            locks.protected_outpoints.clear();
+            assert!(!locks.touches_lock_v2(&tx));
+            locks.provisional.insert(secondary);
+            assert!(locks.touches_lock_v2(&tx));
+            assert_eq!(locks.refusal(&tx, [100, 5], DAA), Some(secondary));
         }
 
         /// **audit A-2: one escrow row per transaction, in the filter (and so the mempool and the template).** Two rooted rows with the
@@ -6739,10 +7030,8 @@ mod tests {
                 rows: [(a_op, row(1, a_op)), (b_op, row(21, b_op))].into_iter().collect(),
                 provisional: Default::default(),
                 protected_outpoints: Default::default(),
-                assignment: Default::default(),
+                funding: Default::default(),
                 assignment_invalid: false,
-                positive_case: Default::default(),
-                assignment_prover: Default::default(),
             };
             let empty = std::collections::HashSet::new();
             let no_burns = std::collections::HashMap::new();
@@ -6752,7 +7041,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, fast_job: None, tb1_fees: None, review_fees: &[], case_spends: None,
+                gc2_stage: None, fast_job: None, tb1_fees: None, minimal_supplier_locks: None, review_fees: &[], case_spends: None,
                 escrow: Some(&locks),
             };
             let two_entries = vec![UtxoEntry::new(1_000, payer.clone(), 100, false), UtxoEntry::new(1_000, payer.clone(), 100, false)];
@@ -6802,10 +7091,8 @@ mod tests {
                 rows: [(escrow_op, row)].into_iter().collect(),
                 provisional: Default::default(),
                 protected_outpoints: Default::default(),
-                assignment: Default::default(),
+                funding: Default::default(),
                 assignment_invalid: false,
-                positive_case: Default::default(),
-                assignment_prover: Default::default(),
             };
             let empty = std::collections::HashSet::new();
             let no_burns = std::collections::HashMap::new();
@@ -6815,7 +7102,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, fast_job: None, tb1_fees: None, review_fees: &[], case_spends: None,
+                gc2_stage: None, fast_job: None, tb1_fees: None, minimal_supplier_locks: None, review_fees: &[], case_spends: None,
                 escrow: Some(&locks),
             };
             let relay_op = outpoint(22);

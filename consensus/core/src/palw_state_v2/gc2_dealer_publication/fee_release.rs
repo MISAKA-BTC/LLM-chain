@@ -36,13 +36,13 @@ fn held(s:&PalwChainStateV2,p:&PendingFunding,now:u64)->Result<bool,PalwStateV2E
     let cases=[bmr1::common_tb1::OPEN_CASE,r.as_byte_slice()].concat();
     if route.aux.range((TABLE,cases.clone())..).next().is_some_and(|((t,k),_)|*t==TABLE && k.starts_with(&cases))
         || s.gc2_original_dealer_bonds_held_by_court(r,p.until_daa).map_err(map)?
-        || s.court_service_holds_claim_v1(&r) || s.qf1_unresolved_post_final_duty(r) {return Ok(true);}
+        || s.court_service_holds_claim_v1(&r) || s.qf1_unresolved_post_final_duty_checked(r)? {return Ok(true);}
     let Some(close)=record::milestone(s,p.grant.round.slot,record::CLOSE).map_err(map)? else{return Ok(false)};
     if !record::check_paid(s,&close).map_err(map)? {return Ok(true);}
     let claim=close.claim;
     let orig=s.gc2_original_source(claim).map_err(map)?.ok_or_else(bad)?;
     if orig.work.registration_slot_key!=p.grant.round.slot || orig.work.protocol_profile!=close.profile{return Err(bad());}
-    Ok(s.court_service_holds_claim_v1(&claim) || s.qf1_unresolved_post_final_duty(claim) || s.winner_material_retained(claim,now)?
+    Ok(s.court_service_holds_claim_v1(&claim) || s.qf1_unresolved_post_final_duty_checked(claim)? || s.winner_material_retained(claim,now)?
         || s.qf1_hard_end(claim).is_none_or(|end|now<end) || s.qf1_retention_end(claim).is_none_or(|end|now<end))
 }
 pub(super) fn release_change(b:&mut TransitionBuilder<'_>,p:&payment::Gc2StagePayment)->Result<bool,PalwStateV2Error>{

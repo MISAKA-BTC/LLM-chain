@@ -21,8 +21,15 @@ fn missing() -> PalwStateV2Error {
 
 #[derive(Clone, Copy)]
 pub(super) enum Journal<'a> {
-    Used { archive: &'a NativeCommittedAssignedCaseV2, bind_index: usize },
-    Unused { carrier: &'a NativeAcceptedCaseCarriageV2, controls: &'a [NativeCommittedAssignmentRecordV2], close_index: usize },
+    Used {
+        archive: &'a NativeCommittedAssignedCaseV2,
+        bind_index: usize,
+    },
+    Unused {
+        carrier: &'a NativeAcceptedCaseCarriageV2,
+        controls: &'a [NativeCommittedAssignmentRecordV2],
+        legacy_close: Option<usize>,
+    },
 }
 
 impl<'a> Journal<'a> {
@@ -51,15 +58,7 @@ fn index(ordinal: u64, controls: usize) -> Result<usize, PalwStateV2Error> {
 }
 
 fn same_checkpoint(a: AssignmentControlBoundaryV2, b: AssignmentCaseBoundaryV2) -> bool {
-    a.version == b.version
-        && a.revision == b.revision
-        && a.origin == b.origin
-        && a.selected_parent == b.selected_parent
-        && a.pre_event_root == b.pre_event_root
-        && a.before_delta_end == b.before_delta_end
-        && a.populated_inputs == b.populated_inputs
-        && a.input_count == b.input_count
-        && a.fee == b.fee
+    a == b.assignment_control_v2(a.assignment)
 }
 
 fn bind_control(
@@ -136,10 +135,8 @@ impl<'a> History<'a, ()> {
             || actual.selected_parent().as_bytes() != control.selected_parent.0
             || actual.fee() != control.fee
             || usize::try_from(control.input_count).ok() != Some(actual.entries().len())
-            || actual.selected_parent() != first.selected_parent()
-            || actual.fee() != first.fee()
-            || actual.transaction() != first.transaction()
-            || actual.entries() != first.entries()
+            || !first.matches_signed_carrier_v2(actual.transaction(), actual.entries(), actual.fee(), actual.selected_parent())
+            || first.prefix_state().map_err(|_| missing())?.state_root().as_bytes() != control.pre_event_root.0
             || actual.transaction().payload.get(3..) != Some(body)
             || actual.prefix_state().map_err(|_| missing())?.state_root().as_bytes() != control.pre_event_root.0
             || records.last().is_none_or(|entry| entry.carriage().origin() != row.last_event)
@@ -149,8 +146,9 @@ impl<'a> History<'a, ()> {
         Ok(Self { prefix, open, journal: Journal::Used { archive, bind_index: at }, phase: () })
     }
 
-    /// Derive the first unused return from the original control, even
-    /// when the current head is the subsequent partial settlement.
+    /// Bind the archive to the actual selected head. Only the original
+    /// r1 path can infer a close from the length of the payment suffix.
+    /// The full inventory obtains its decision from the ordered projection.
     pub(in crate::palw_state_v2) fn unused(
         prefix: &'a PalwChainStateV2,
         rooted: &PositiveAssignmentRowsV2,
@@ -160,13 +158,9 @@ impl<'a> History<'a, ()> {
     ) -> Result<Self, PalwStateV2Error> {
         let row = &rooted.assignment;
         let head = rooted.journal;
-        let last = rooted.funding.last_settlement;
-        let n = close_index(row.status, controls.len(), last)?;
-        let terminal = controls[n].carriage();
-        if !matches!(
-            (row.status, terminal.transaction().payload.get(7)),
-            (Status::Cancelled, Some(10)) | (Status::ExpiredUnconsumed, Some(11))
-        ) || rooted.use_row.is_some()
+        if !matches!(row.status, Status::Cancelled | Status::ExpiredUnconsumed)
+            || controls.is_empty()
+            || rooted.use_row.is_some()
             || row.id() != open.assignment
             || head.assignment != open.assignment
             || row.origin != open.origin
@@ -175,16 +169,31 @@ impl<'a> History<'a, ()> {
             || head.next_ordinal > u64::from(open.assignment_policy.max_history_frames)
             || head.next_ordinal.checked_sub(1) != u64::try_from(controls.len()).ok()
             || controls.last().is_none_or(|c| c.carriage().origin() != head.origin)
-            || last.is_some_and(|paid| paid.origin != head.origin || !precedes(controls[n].carriage().origin(), paid.origin))
         {
             return Err(refused("unused history differs from selected Open, close or payment"));
         }
-        Ok(Self { prefix, open, journal: Journal::Unused { carrier, controls, close_index: n }, phase: () })
+        let legacy_close = if (open.version, open.revision) == (2, 1) {
+            let last = rooted.funding.last_settlement;
+            let n = close_index(row.status, controls.len(), last)?;
+            let terminal = controls[n].carriage();
+            if !matches!(
+                (row.status, terminal.transaction().payload.get(7)),
+                (Status::Cancelled, Some(10)) | (Status::ExpiredUnconsumed, Some(11))
+            ) || last.is_some_and(|paid| paid.origin != head.origin || !precedes(terminal.origin(), paid.origin))
+            {
+                return Err(refused("r1 close differs from the original first-return suffix"));
+            }
+            Some(n)
+        } else {
+            open.check_row(row).map_err(refused)?;
+            None
+        };
+        Ok(Self { prefix, open, journal: Journal::Unused { carrier, controls, legacy_close }, phase: () })
     }
 
     pub(in crate::palw_state_v2) fn first_return(&self) -> Result<&'a [NativeCommittedAssignmentRecordV2], PalwStateV2Error> {
-        let Journal::Unused { controls, close_index, .. } = self.journal else {
-            return Err(refused("Case cannot return unused capital"));
+        let Journal::Unused { controls, legacy_close: Some(close_index), .. } = self.journal else {
+            return Err(refused("first unused return requires its original r1 close"));
         };
         if close_index.checked_add(1) != Some(controls.len()) {
             return Err(refused("first unused return requires the terminal control, not a prior payment"));
@@ -220,10 +229,17 @@ impl<'a> History<'a, ()> {
         {
             return None;
         }
-        extension.check_open(&rooted.assignment, &PositiveRowsV2::new(self.prefix)).ok()?;
-        // Only the accepted prefix is billed. The unused suffix was
-        // already validated as part of the original Open reservation.
+        // Restore the allowance at the last accepted Join. A later
+        // cancellation or failure cannot legitimize consuming reservations
+        // that were still needed at admission. The poster is not a Join.
+        let rows = PositiveRowsV2::new(self.prefix);
+        let (limits, terminal) = extension.check_open(&rooted.assignment, &rows, entries.len().checked_sub(1)?).ok()?;
+        // Do not allocate or project a closing archive when the selected
+        // Open/Join is missing its own native service event. The same
+        // pair is checked again on the actual closing prefix.
+        // Only the accepted prefix is billed.
         for (ordinal, (fixed, accepted)) in extension.fixed.get(..entries.len())?.iter().zip(entries).enumerate() {
+            accepted.check_admission_slot(self.journal, &rows, self.open.assignment)?;
             if ordinal > 0 {
                 let earlier = accepted.join?;
                 extension.incremental(ordinal, earlier.catalogue, earlier.measured)?;
@@ -235,19 +251,19 @@ impl<'a> History<'a, ()> {
         // Only the accepted Open supplies the catalogue order, aggregate
         // allowance and terminal reservation. Entries are checked against
         // the selected physical admissions in the closing fold below.
-        let fixed = metadata::Originals { entries, catalogues: extension.catalogues, limits: extension.limits };
+        let fixed = metadata::Originals { entries, catalogues: extension.catalogues, limits };
         let reserved = extension.terminal_bytes;
         let history = History {
             prefix: self.prefix,
             open: self.open,
             journal: self.journal,
-            phase: AtClose { context, close, fixed, reserved },
+            phase: AtClose { context, close, fixed, reserved, terminal, crossing: None },
         };
         let request = history.full_archive(self.prefix)?;
         request.native_terminal_headroom_v2()?;
-        let closure = history.close_record()?;
-        let required = u64::try_from(borsh::object_length(&closure).ok()?).ok()?.checked_add(closure.posted_reservation()?)?;
-        (required <= reserved).then_some(request)
+        // This request cannot project or pay. Reconstruct and size the
+        // closure only after the processor supplies the selected headers.
+        Some(request)
     }
 }
 

@@ -13,7 +13,7 @@ use misaka_palw_positive_contract::{
     assignment::{AssignmentAdmissionBundleV2, AssignmentTermsV2, policy::AssignmentPolicyV2},
     assignment::{
         control_material::{ASSIGNMENT_CONTROL_OVERHEAD_BYTES_V2, AssignmentControlViewV2},
-        journal::{AssignmentJournalEventKindV2, assignment_payload_digest_v2},
+        journal::{AssignmentJournalEventKindV2, AssignmentMetadataPurposeV2, assignment_payload_digest_v2},
         rows::{AssignmentFundingRow, AssignmentJournalFrameRow, AssignmentSettlementRow},
     },
     identity::{Digest, PUBKEY_BYTES, principal},
@@ -21,6 +21,7 @@ use misaka_palw_positive_contract::{
     rows::{AcceptedMaterial, BalanceLeg, NativeHash64, NativeOutpoint},
     rows::{NativeRowBody, NativeRowValue},
 };
+pub(crate) use restore::case_service_position_v2;
 use std::collections::HashMap;
 
 fn hash<T: BorshSerialize>(domain: &[u8], value: &T) -> Digest {
@@ -37,6 +38,28 @@ fn hash<T: BorshSerialize>(domain: &[u8], value: &T) -> Digest {
     let mut writer = DigestWriter(blake2b_simd::Params::new().hash_length(64).key(domain).to_state());
     value.serialize(&mut writer).expect("fixed Assignment money preimage serialization");
     Digest(writer.0.finalize().as_bytes().try_into().expect("64-byte purpose digest"))
+}
+
+/// Return signed frame bytes and the ceiling for frames plus records.
+/// In assigned Cases each source request/response adds its entire body
+/// to both counters (zero outer charge). Only frames add transport alone.
+/// Records are metered separately and must fit under both original caps.
+pub(crate) fn prover_submission_window_v2(
+    usage: &misaka_palw_positive_contract::rows::AggregateUsage,
+    transport: u64,
+    prover: u64,
+) -> Option<(u64, u64)> {
+    let frames = usage.transmitted_bytes.checked_sub(usage.retained_bytes)?;
+    let limit = prover.min(transport.checked_sub(usage.retained_bytes)?);
+    (frames <= limit).then_some((frames, limit))
+}
+
+pub(crate) fn assignment_submission_window_v2(
+    a: &misaka_palw_positive_contract::assignment::rows::AssignmentRow,
+    case: &misaka_palw_positive_contract::rows::CaseRow,
+) -> Option<(u64, u64)> {
+    let transport = a.source_consent.budget.transmitted_bytes.min(case.service.budget.transmitted_bytes);
+    prover_submission_window_v2(&case.usage, transport, a.prover_consent.max_submitted_bytes)
 }
 
 pub(crate) fn case_relay_rotation_reservation_v2(
@@ -67,6 +90,47 @@ pub(crate) fn relay_origin_precedes_v2(
     }
 }
 
+/// Open, Join and a Case operation are separate native carriers. A
+/// larger event index cannot create a handover within the same spend.
+pub fn assignment_tx_precedes_v2(
+    earlier: misaka_palw_positive_contract::rows::AcceptedOrigin,
+    later: misaka_palw_positive_contract::rows::AcceptedOrigin,
+) -> bool {
+    earlier.carrier_transaction != later.carrier_transaction && earlier_tx_position(earlier, later)
+}
+
+/// The rooted reader and the raw journal reader must classify the same
+/// fixed service. Paying for admission names Open/Join material. Storage
+/// must name a distinct, later writer transaction before the debit.
+pub fn fixed_service_purpose_v2(admitted: AcceptedMaterial, row: &AssignmentSettlementRow) -> Option<AssignmentMetadataPurposeV2> {
+    if !assignment_tx_precedes_v2(row.receipt.origin, row.origin) {
+        return None;
+    }
+    if row.receipt == admitted {
+        return Some(AssignmentMetadataPurposeV2::Admission);
+    }
+    (row.receipt.digest != admitted.digest && assignment_tx_precedes_v2(admitted.origin, row.receipt.origin))
+        .then_some(AssignmentMetadataPurposeV2::FixedMetadataRetention)
+}
+
+/// One native operation per carrier. A writer receipt may be another
+/// event of the same operation, but a larger event number cannot change
+/// the transaction, its selected position, source block or either clock.
+pub(crate) fn assignment_control_follows_v2(
+    earlier: misaka_palw_positive_contract::rows::AcceptedOrigin,
+    next: &AssignmentJournalFrameRow,
+) -> bool {
+    next.header.is_receipt_of(earlier) || assignment_tx_precedes_v2(earlier, next.header.origin)
+}
+
+fn earlier_tx_position(
+    earlier: misaka_palw_positive_contract::rows::AcceptedOrigin,
+    later: misaka_palw_positive_contract::rows::AcceptedOrigin,
+) -> bool {
+    (earlier.accepting_block != later.accepting_block || earlier.accepted_tx_ordinal < later.accepted_tx_ordinal)
+        && relay_origin_precedes_v2(earlier, later)
+}
+
 /// RFC-0010 §9. Registration must be present in the selected parent
 /// before funding. Same-block order suffices for an idempotent retry of R,
 /// but cannot turn it into authority for an initial or successor lock.
@@ -77,32 +141,193 @@ pub(crate) fn relay_registered_before_funding_v2(
     registration.in_earlier_block_than(funding)
 }
 
+/// Join admission and historical readers all use the policy pinned by
+/// Open. Personal retention is a separate floor, never a refund window.
+pub fn assignment_refund_before_v2(retention: u64, window: u64, reserved: u64) -> Option<u64> {
+    retention.checked_add(window).filter(|&end| end > retention && end <= reserved)
+}
+
+/// Immutable Open commitments survive later changes to the Case and its funding cursor.
+pub(crate) fn assignment_result_matches_v2(
+    assignment: &misaka_palw_positive_contract::assignment::rows::AssignmentRow,
+    result: &misaka_palw_positive_contract::rows::ResultRow,
+    case: &misaka_palw_positive_contract::rows::CaseRow,
+) -> bool {
+    result.origin.accepted_daa < assignment.bundle.terms.result_before_daa
+        && result.result.job == assignment.job
+        && result.result.input == assignment.input
+        && result.result.registered_class == assignment.bundle.terms.registered_class
+        && result.miner_key == assignment.worker_key
+        && result.result.scope.ruleset == assignment.bundle.terms.ruleset
+        && result.result.scope.network == assignment.bundle.terms.network
+        && result.result.scope.branch.0 == assignment.bundle.terms.branch_anchor.0
+        && case.service.budget.witness_attempts <= assignment.prover_consent.max_attempts
+        && case.service.budget.witness_attempts <= assignment.source_consent.budget.witness_attempts
+        && result.policy == assignment.positive_policy
+        && result.fired_fork == assignment.fired_rules
+        && result.dependencies == assignment.dependencies
+        && result.role_assignment == (AcceptedMaterial { origin: assignment.origin, digest: assignment.id().0 })
+}
+
+pub(crate) fn original_case_reservation_v2(
+    a: &misaka_palw_positive_contract::assignment::rows::AssignmentRow,
+    case: &misaka_palw_positive_contract::rows::CaseRow,
+    funds: &misaka_palw_positive_contract::rows::FundingRow,
+) -> bool {
+    funds.liability == case.liability
+        && case.reservation
+            == crate::palw_positive_assignment_material_v2::assigned_case_reservation_v2(a, funds.funding_origin, case, funds)
+}
+
+/// Only the op9 birth image is checked here. A snapshot may already
+/// contain later service, witness and Court decisions.
+pub(crate) fn initial_case_state_v2(
+    assignment: &misaka_palw_positive_contract::assignment::rows::AssignmentRow,
+    case: &misaka_palw_positive_contract::rows::CaseRow,
+    funds: &misaka_palw_positive_contract::rows::FundingRow,
+    origin: misaka_palw_positive_contract::rows::AcceptedOrigin,
+) -> bool {
+    use misaka_palw_positive_contract::messages::{ClaimStatus, MinerDataStatus, WitnessStatus};
+    case.last_event == origin
+        && case.status == ClaimStatus::ResultCommitted
+        && case.miner_data == MinerDataStatus::NotRequested
+        && case.witness_status == WitnessStatus::Building
+        && case.positive_witness.is_none()
+        && case.usage == Default::default()
+        && case.unresolved_fraud == 0
+        && case.maturity_daa >= origin.accepted_daa
+        && case.maturity_daa < assignment.bundle.terms.reserve_until_daa
+        && funds.funding_origin == origin
+        && funds.current_outpoint == Some(funds.original_outpoint)
+        && funds.last_settlement.is_none()
+        && [funds.fee, funds.capital, funds.surplus].iter().all(|leg| leg.initial == leg.remaining)
+        && original_case_reservation_v2(assignment, case, funds)
+}
+
+/// At the BindResult edge the current A coin is still visible in both directions.
+pub(crate) fn distinct_case_source_v2(poster: &AssignmentFundingRow, payer: &[u8; PUBKEY_BYTES], point: NativeOutpoint) -> bool {
+    payer == &poster.payer_key && poster.original_outpoint != point && poster.current_outpoint != Some(point)
+}
+
+/// Reopen the bounds countersigned at Open against the initial C output,
+/// never against a later, smaller continuation or a current policy.
+pub(crate) fn within_original_case_bounds_v2(
+    bundle: &AssignmentAdmissionBundleV2,
+    case: &misaka_palw_positive_contract::rows::CaseRow,
+    funds: &misaka_palw_positive_contract::rows::FundingRow,
+) -> bool {
+    let future = &bundle.future_case;
+    funds.consent.payer == future.payer
+        && funds.consent.refund_payload == future.refund_payload
+        && funds.basis.required_fee <= future.max_case_fee
+        && funds.basis.required_capital <= future.max_case_capital
+        && funds.initial_locked <= future.max_case_locked
+        && funds.consent.max_locked <= future.max_case_locked
+        && funds.consent.max_fees <= future.max_case_fee
+        && funds.funding_origin.accepted_daa < funds.consent.admission_expiry
+        && funds.consent.admission_expiry <= future.case_admission_before_daa
+        && case.service.deadline <= future.service_before_daa
+}
+
+/// Outer clock shared by live admission, refund and historical replay.
+/// The actual signed cancellation may end earlier. Its two signatures
+/// and the exact earlier cutoff remain mandatory at native verification.
+pub(crate) fn unused_close_status_v2(
+    kind: AssignmentJournalEventKindV2,
+    now: u64,
+    before: u64,
+) -> Option<misaka_palw_positive_contract::assignment::rows::AssignmentStatusV2> {
+    use misaka_palw_positive_contract::assignment::rows::AssignmentStatusV2 as Status;
+    match kind {
+        AssignmentJournalEventKindV2::Cancel if now < before => Some(Status::Cancelled),
+        AssignmentJournalEventKindV2::Expire if now >= before => Some(Status::ExpiredUnconsumed),
+        _ => None,
+    }
+}
+
+/// Cold availability check, not a spend capability. The immutable frame
+/// commits to the signatures. Execution and refund replay still authenticate
+/// both against the registered keys at the original accepted prefix.
+pub fn matches_retained_close_v2(
+    header: &misaka_palw_positive_contract::assignment::journal::AssignmentJournalHeaderV2,
+    row: &misaka_palw_positive_contract::assignment::rows::AssignmentRow,
+    body: &[u8],
+) -> bool {
+    retained_close(header, row, body, None)
+}
+
+/// Check both original cancellation signatures when planning a return.
+/// The native writer must still reopen the historical bond and policy prefix.
+pub fn authenticated_return_close_v2(
+    header: &misaka_palw_positive_contract::assignment::journal::AssignmentJournalHeaderV2,
+    row: &misaka_palw_positive_contract::assignment::rows::AssignmentRow,
+    body: &[u8],
+    payer: &[u8; misaka_palw_positive_contract::identity::PUBKEY_BYTES],
+) -> bool {
+    retained_close(header, row, body, Some(payer))
+}
+
+fn retained_close(
+    header: &misaka_palw_positive_contract::assignment::journal::AssignmentJournalHeaderV2,
+    row: &misaka_palw_positive_contract::assignment::rows::AssignmentRow,
+    body: &[u8],
+    payer: Option<&[u8; misaka_palw_positive_contract::identity::PUBKEY_BYTES]>,
+) -> bool {
+    use misaka_palw_positive_contract::{assignment::role_actions::AssignmentCancellationV2, identity::SIGNATURE_BYTES};
+    let now = header.origin.accepted_daa;
+    if header.assignment != row.id()
+        || unused_close_status_v2(header.kind, now, row.bundle.terms.result_before_daa) != Some(row.status)
+    {
+        return false;
+    }
+    match header.kind {
+        AssignmentJournalEventKindV2::Cancel => {
+            let Some(mut bytes) = body.strip_prefix(&[2, 0, 1, 0, 10]) else { return false };
+            let Ok(cancel) = AssignmentCancellationV2::deserialize_reader(&mut bytes) else { return false };
+            if bytes.len() != 2 * SIGNATURE_BYTES {
+                return false;
+            }
+            let Some(payer) = payer else { return cancel.check(&row.bundle, now).is_ok() };
+            let (poster, worker) = bytes.split_at(SIGNATURE_BYTES);
+            let (Ok(poster), Ok(worker)) = (poster.try_into(), worker.try_into()) else { return false };
+            cancel.authenticate_poster(&row.bundle, payer, poster, now).is_ok()
+                && cancel.authenticate_worker(&row.bundle, &row.worker_key, worker, now).is_ok()
+        }
+        AssignmentJournalEventKindV2::Expire => body.strip_prefix(&[2, 0, 1, 0, 11]) == Some(header.assignment.0.0.as_slice()),
+        _ => false,
+    }
+}
+
+/// Case decisions must be made after binding and before the actual
+/// debit. A service receipt may precede binding and is checked separately.
+pub(crate) fn case_decision_in_order_v2(
+    binding: misaka_palw_positive_contract::rows::AcceptedOrigin,
+    payment: &misaka_palw_positive_contract::assignment::rows::AssignmentSettlementRow,
+) -> bool {
+    relay_origin_precedes_v2(binding, payment.receipt.origin)
+        && relay_origin_precedes_v2(payment.receipt.origin, payment.origin)
+}
+
 /// The original pre-Case return spends against the Cancel/Expire payload.
 /// Settlement-once binds the source leg and amount cursor; it does not bind
 /// this payload. Recheck the independent selected journal in both directions.
-pub(crate) fn unused_return_matches_v2(
+pub fn unused_return_matches_v2(
     status: misaka_palw_positive_contract::assignment::rows::AssignmentStatusV2,
     result_before: u64,
     frame: &AssignmentJournalFrameRow,
     payment: &misaka_palw_positive_contract::assignment::rows::AssignmentSettlementRow,
 ) -> bool {
-    use AssignmentJournalEventKindV2 as Kind;
     use misaka_palw_positive_contract::assignment::rows::{
-        AssignmentSettlementFundingV2 as Funding, AssignmentSettlementLegV2 as Leg, AssignmentStatusV2 as Status,
+        AssignmentSettlementFundingV2 as Funding, AssignmentSettlementLegV2 as Leg,
     };
     let close = frame.header.origin;
-    let terminal = match (status, frame.header.kind) {
-        (Status::Cancelled, Kind::Cancel) => true,
-        (Status::ExpiredUnconsumed, Kind::Expire) => close.accepted_daa >= result_before,
-        _ => false,
-    };
-    terminal
+    unused_close_status_v2(frame.header.kind, close.accepted_daa, result_before) == Some(status)
         && frame.validate_shape().is_ok()
         && frame.header.assignment == payment.assignment
         && frame.payload == payment.receipt
         && payment.funding == Funding::Poster
         && payment.leg == Leg::Refund
-        && relay_origin_precedes_v2(close, payment.origin)
+        && assignment_tx_precedes_v2(close, payment.origin)
 }
 
 /// r1 only: before a Case exists the sole authorized payment is the
@@ -236,7 +461,11 @@ pub(crate) fn service_belongs_to_interval_v2(
     receipt: misaka_palw_positive_contract::rows::AcceptedOrigin,
     debit: misaka_palw_positive_contract::rows::AcceptedOrigin,
 ) -> bool {
-    (receipt == funded || relay_origin_precedes_v2(funded, receipt)) && relay_origin_precedes_v2(receipt, debit)
+    // Admission is the funding operation itself. A later fixed-service
+    // proof and its payment each require a separate native transaction.
+    assignment_tx_precedes_v2(funded, debit)
+        && (receipt == funded || assignment_tx_precedes_v2(funded, receipt))
+        && assignment_tx_precedes_v2(receipt, debit)
 }
 
 /// Structural floor for assigned r1 Cases. Only a first response can
@@ -251,7 +480,7 @@ pub(crate) fn unpaid_first_source_v2(earned: u64, paid: u64, unspent: u64, unpai
 /// A payment number belongs to the Assignment, leg and party. Switching
 /// funding accounts cannot start a second sequence. Several tranches of a
 /// single spend may occupy the same event, but must share its one input.
-pub(crate) fn assignment_payment_follows_v2(
+pub fn assignment_payment_follows_v2(
     prev: &misaka_palw_positive_contract::assignment::rows::AssignmentSettlementRow,
     row: &misaka_palw_positive_contract::assignment::rows::AssignmentSettlementRow,
 ) -> bool {
@@ -263,7 +492,7 @@ pub(crate) fn assignment_payment_follows_v2(
         && if prev.origin == row.origin {
             prev.funding == row.funding && prev.debit == row.debit
         } else {
-            prev.debit != row.debit && relay_origin_precedes_v2(prev.origin, row.origin)
+            prev.debit != row.debit && assignment_tx_precedes_v2(prev.origin, row.origin)
         }
 }
 
@@ -271,6 +500,188 @@ pub(crate) fn assignment_payment_follows_v2(
 /// can limit its own work further but can never refill a spent Case attempt.
 pub(crate) fn remaining_assignment_attempts_v2(original: u32, source: u32, case: u32, consumed: u32) -> Result<u32, ContractError> {
     original.min(source).min(case).checked_sub(consumed).filter(|n| *n > 0).ok_or(ContractError::Budget)
+}
+
+/// Reopen the original op13 and the exact native coin. A later
+/// continuation or a second output to the same key is not the Join.
+pub(crate) fn matches_join_funding_tx_v2(
+    funds: &misaka_palw_positive_contract::assignment::rows::AssignmentProverFundingRow,
+    tx: &Transaction,
+) -> bool {
+    let coin = funds.original_outpoint;
+    let Some(output) = tx.outputs.get(coin.index as usize) else { return false };
+    let Some(body) = tx.payload.strip_prefix(&[1, 0, 176]) else { return false };
+    coin.transaction.0 == tx.id().as_bytes()
+        && output.value == funds.initial_locked
+        && payload(output) == Some(Digest(kaspa_hashes::blake2b_512_address_payload(&funds.payer_key).as_bytes()))
+        && matches_join_funding_body_v2(funds, body)
+}
+
+pub(crate) fn matches_join_funding_body_v2(
+    funds: &misaka_palw_positive_contract::assignment::rows::AssignmentProverFundingRow,
+    body: &[u8],
+) -> bool {
+    crate::palw_positive_funding_relay_v2::canonical_equal(&(2u16, 1u16, 13u8, &funds.consent, &funds.payer_signature), body)
+}
+
+/// A Join or settlement names the Case only if its operation was
+/// accepted after op9. Neither the latest status nor a second event
+/// in the same transaction establishes that ordering.
+pub(crate) fn follows_assignment_use_v2(
+    used: Option<misaka_palw_positive_contract::rows::AcceptedOrigin>,
+    at: misaka_palw_positive_contract::rows::AcceptedOrigin,
+) -> Result<bool, ContractError> {
+    match used {
+        None => Ok(false),
+        Some(u) if assignment_tx_precedes_v2(at, u) => Ok(false),
+        Some(u) if assignment_tx_precedes_v2(u, at) => Ok(true),
+        _ => Err(ContractError::Identity),
+    }
+}
+
+pub fn retained_join_at_use_v2(
+    header: &misaka_palw_positive_contract::assignment::journal::AssignmentJournalHeaderV2,
+    body: &[u8],
+    used: Option<&misaka_palw_positive_contract::assignment::rows::AssignmentUseRow>,
+    read: impl FnOnce(misaka_palw_positive_contract::native::NativeRowKey) -> Option<NativeRowBody>,
+) -> Option<u64> {
+    if used.is_some_and(|u| u.assignment != header.assignment || u.binding.origin != u.origin) {
+        return None;
+    }
+    let after = follows_assignment_use_v2(used.map(|u| u.origin), header.origin).ok()?;
+    let expected = used.filter(|_| after).map(|u| (u.case, u.result));
+    retained_join_fee_limit_v2(header, body, |key| {
+        let row = read(key)?;
+        match &row {
+            NativeRowBody::AssignmentProverFunding(f) if f.consent.case == expected => Some(row),
+            _ => None,
+        }
+    })
+}
+
+/// Join the literal op13 to both selected rows, even for a prover with
+/// no paid work. The original account owner check is shared with live
+/// admission and undo. Signatures are authenticated by the state owner.
+pub fn retained_join_owner_at_use_v2(
+    header: &misaka_palw_positive_contract::assignment::journal::AssignmentJournalHeaderV2,
+    body: &[u8],
+    assignment: &misaka_palw_positive_contract::assignment::rows::AssignmentRow,
+    used: Option<&misaka_palw_positive_contract::assignment::rows::AssignmentUseRow>,
+    retired: bool,
+    mut read: impl FnMut(misaka_palw_positive_contract::native::NativeRowKey) -> Option<NativeRowBody>,
+) -> Option<u64> {
+    use misaka_palw_positive_contract::{assignment::AssignmentRoleV2, native::NativeRowKey};
+    if header.origin.event_ordinal != 0 {
+        return None;
+    }
+    retained_join_at_use_v2(header, body, used, |key| {
+        let row = read(key)?;
+        let NativeRowBody::AssignmentProverFunding(f) = &row else { return None };
+        let key = NativeRowKey::AssignmentRole {
+            assignment: header.assignment,
+            role: AssignmentRoleV2::Prover,
+            bond: f.consent.prover,
+        };
+        let NativeRowBody::AssignmentRole(role) = read(key)? else { return None };
+        if role.retired != retired {
+            return None;
+        }
+        check_join_owner_v2(assignment, &role, f).ok()?;
+        Some(row)
+    })
+}
+
+/// Bind a retained Join to the original signed J row, including a retired
+/// provider. The optional Case changes the prover offset. Decode only the
+/// fixed-size consent, then compare the complete body without allocating a
+/// second signature. Role authentication and UTXO checks remain separate.
+pub fn matches_retained_join_v2(
+    header: &misaka_palw_positive_contract::assignment::journal::AssignmentJournalHeaderV2,
+    body: &[u8],
+    read: impl FnOnce(misaka_palw_positive_contract::native::NativeRowKey) -> Option<NativeRowBody>,
+) -> bool {
+    retained_join_fee_limit_v2(header, body, read).is_some()
+}
+
+/// Recover only the original personal fee ceiling. Current remaining
+/// funds and accrued service can already reflect later payments.
+pub fn retained_join_fee_limit_v2(
+    header: &misaka_palw_positive_contract::assignment::journal::AssignmentJournalHeaderV2,
+    body: &[u8],
+    read: impl FnOnce(misaka_palw_positive_contract::native::NativeRowKey) -> Option<NativeRowBody>,
+) -> Option<u64> {
+    use misaka_palw_positive_contract::{assignment::role_actions::AssignmentProverJoinV2, native::NativeRowKey};
+    let mut bytes = body.strip_prefix(&[2, 0, 1, 0, 13])?;
+    let join = AssignmentProverJoinV2::deserialize_reader(&mut bytes).ok()?;
+    if header.kind != AssignmentJournalEventKindV2::JoinProver
+        || (join.version, join.revision) != (2, 1)
+        || join.assignment != header.assignment
+    {
+        return None;
+    }
+    let key = NativeRowKey::AssignmentProverFunding { assignment: header.assignment, prover: join.prover };
+    let NativeRowBody::AssignmentProverFunding(f) = read(key)? else { return None };
+    (f.assignment == header.assignment && f.funding_origin == header.origin && matches_join_funding_body_v2(&f, body))
+        .then_some(f.fee.initial)
+}
+
+pub(crate) fn matches_poster_open_v2(
+    a: &misaka_palw_positive_contract::assignment::rows::AssignmentRow,
+    f: &AssignmentFundingRow,
+) -> bool {
+    f.assignment == a.id()
+        && f.funding_origin == a.origin
+        && f.reservation == a.reservation
+        && f.liability == a.liability
+        && f.authorization == a.bundle.funding
+}
+
+// Validated receipts use the original carrier for admission and a
+// distinct carrier for retention. A new outpoint or ordinal is not a unit.
+pub(crate) fn record_fixed_service_v2(seen: &mut [bool; 2], original: NativeOutpoint, receipt: NativeHash64) -> bool {
+    let purpose = if receipt == original.transaction {
+        AssignmentMetadataPurposeV2::Admission
+    } else {
+        AssignmentMetadataPurposeV2::FixedMetadataRetention
+    };
+    record_fixed_service_purpose_v2(seen, purpose)
+}
+
+/// The journal has already classified the literal admission or later
+/// presentation. Use the same two slots as the native debit and undo.
+pub fn record_fixed_service_purpose_v2(seen: &mut [bool; 2], purpose: AssignmentMetadataPurposeV2) -> bool {
+    let slot = match purpose {
+        AssignmentMetadataPurposeV2::Admission => 0,
+        AssignmentMetadataPurposeV2::FixedMetadataRetention => 1,
+    };
+    !std::mem::replace(&mut seen[slot], true)
+}
+
+// A and every J pay the initial source worker for fixed material.
+// The successful inference payout is a separate bond-based entitlement.
+pub(crate) fn fixed_service_provider_v2(
+    a: &misaka_palw_positive_contract::assignment::rows::AssignmentRow,
+    worker: &misaka_palw_positive_contract::assignment::rows::AssignmentRoleRow,
+) -> Option<(misaka_palw_positive_contract::identity::PrincipalId, Digest)> {
+    use misaka_palw_positive_contract::assignment::{AssignmentRoleV2, rows::AssignmentRoleAuthorizationV2};
+    if worker.assignment != a.id()
+        || worker.role != AssignmentRoleV2::Worker
+        || worker.bond != a.bundle.terms.worker
+        || worker.retired
+        || worker.authorization != AssignmentRoleAuthorizationV2::Initial
+        || worker.key != a.worker_key
+        || worker.origin != a.origin
+        || worker.lease != a.reservation
+        || worker.admission != a.admission_material
+        || worker.bundle != a.bundle.id()
+        || worker.funding.is_some()
+    {
+        return None;
+    }
+    Some((
+        misaka_palw_positive_contract::identity::principal(&worker.key),
+        Digest(kaspa_hashes::blake2b_512_address_payload(&worker.key).as_bytes()),
+    ))
 }
 
 /// Common to the close census, live Case and cold restore. A separate payer
@@ -293,9 +704,10 @@ pub(crate) fn check_join_owner_v2(
         || role.bundle != assignment.bundle.id()
         || role.role != AssignmentRoleV2::Prover
         || role.bond != join.prover
-        || !relay_origin_precedes_v2(assignment.origin, role.origin)
+        || !assignment_tx_precedes_v2(assignment.origin, role.origin)
         || join.case.is_some_and(|(case, result)| assignment.status != (AssignmentStatusV2::Consumed { case, result }))
         || join.max_attempts > assignment.prover_consent.max_attempts.min(assignment.source_consent.budget.witness_attempts)
+        || funds.liability_floor != funds.capital.remaining
         || funds.consent != *join
         || funds.payer_key != role.key
         || funds.payer_signature != role.signature
@@ -306,7 +718,7 @@ pub(crate) fn check_join_owner_v2(
         || role.admission.origin != role.origin
         || role.bond == assignment.bundle.terms.prover
         || funds.original_outpoint == role.bond
-        || funds.last_settlement.is_some_and(|last| !relay_origin_precedes_v2(role.origin, last.origin))
+        || funds.last_settlement.is_some_and(|last| !assignment_tx_precedes_v2(role.origin, last.origin))
         || role.funding != Some(AcceptedMaterial { origin: role.origin, digest: join.id() })
     {
         return Err(ContractError::Identity);
@@ -329,9 +741,12 @@ mod join_tests {
             accepted_daa: 8,
             accepted_blue_score: 9,
         };
-        let check = |last, status, end| valid_join_registration_prefix(at(1), last, status, at(3), end);
+        let check = |last, status, end| valid_registration_prefix(at(1), last, status, at(3), end);
         assert!(check(at(1), Open, 9));
         assert!(check(at(2), Open, 9));
+        for carrier_transaction in [at(1).carrier_transaction, at(3).carrier_transaction] {
+            assert!(!check(AcceptedOrigin { carrier_transaction, ..at(2) }, Open, 9));
+        }
         assert!(!check(at(0), Open, 9));
         assert!(!check(at(2), Open, 8));
         assert!(!check(at(3), Open, 9));
@@ -358,6 +773,12 @@ mod join_tests {
         assert!(paid(at(1), at(2), at(3)));
         assert!(!paid(at(2), at(1), at(3)));
         assert!(!paid(at(1), at(2), at(2)));
+        assert!(!paid(at(1), AcceptedOrigin { event_ordinal: 1, ..at(1) }, at(3)));
+        assert!(!paid(at(1), at(2), AcceptedOrigin { event_ordinal: 1, ..at(2) }));
+        assert!(!paid(at(1), AcceptedOrigin { carrier_transaction: at(1).carrier_transaction, ..at(2) }, at(3)));
+        for carrier_transaction in [at(1).carrier_transaction, at(2).carrier_transaction] {
+            assert!(!paid(at(1), at(2), AcceptedOrigin { carrier_transaction, ..at(3) }));
+        }
         assert!(!paid(at(1), AcceptedOrigin { accepting_block: NativeHash64([2; 64]), ..at(2) }, at(3)));
     }
 
@@ -389,7 +810,7 @@ type JoinLocks = HashMap<TransactionOutpoint, misaka_palw_positive_contract::ass
 
 /// One selected-parent scan for all three funding purposes. Keep the actual
 /// rows separate. No spending entitlement follows from finding an outpoint.
-#[derive(Default)]
+#[derive(Clone, Debug, Default)]
 pub struct SelectedFundingV2 {
     pub assignment: AssignmentFundingLocksV2,
     pub positive_case: CaseLocks,
@@ -403,6 +824,18 @@ enum Through {
     All,
 }
 
+fn escrow_overlaps(state: &crate::palw_state_v2::PalwChainStateV2, owns: impl Fn(&TransactionOutpoint) -> bool) -> bool {
+    state.funded_escrows_v1().values().any(|row| row.settled_by.is_none() && owns(&row.funding_outpoint))
+}
+
+pub(crate) fn foreign_funding_locks_v2(
+    state: &crate::palw_state_v2::PalwChainStateV2,
+    points: impl Iterator<Item = TransactionOutpoint> + Clone,
+) -> bool {
+    points.clone().any(|point| state.bond(&crate::palw_state_v2::PalwBondKeyV2(point)).is_some())
+        || escrow_overlaps(state, |p| points.clone().any(|point| *p == point))
+}
+
 impl SelectedFundingV2 {
     pub fn read(state: &crate::palw_state_v2::PalwChainStateV2) -> Result<Self, AssignmentFundsErrorV2> {
         Self::scan(state, Through::All)
@@ -410,10 +843,21 @@ impl SelectedFundingV2 {
 
     fn scan(state: &crate::palw_state_v2::PalwChainStateV2, through: Through) -> Result<Self, AssignmentFundsErrorV2> {
         let mut locks = Self::default();
+        let mut spent = std::collections::HashSet::new();
         for row in Self::rows(state, through) {
-            locks.record(row?, through, |point| {
-                state.funded_escrows_v1().values().any(|old| old.settled_by.is_none() && old.funding_outpoint == point)
+            locks.record(row?, through, &mut spent, |point| {
+                through == Through::All && state.bond(&crate::palw_state_v2::PalwBondKeyV2(point)).is_some()
             })?;
+        }
+        // Check all escrows once against the two sets we already own.
+        // Retaining paid accounts must not multiply escrow scans.
+        if (!spent.is_empty()
+            || !locks.assignment.is_empty()
+            || !locks.positive_case.is_empty()
+            || !locks.assignment_prover.is_empty())
+            && escrow_overlaps(state, |p| locks.contains_live(p) || spent.contains(p))
+        {
+            return Err(AssignmentFundsErrorV2::DuplicateLock);
         }
         Ok(locks)
     }
@@ -440,6 +884,12 @@ impl SelectedFundingV2 {
         through: Through,
     ) -> Result<NativeRowBody, AssignmentFundsErrorV2> {
         let row = NativeRowValue::decode(key, bytes)?;
+        if through != Through::Case
+            && let NativeRowBody::AssignmentFunding(funds) = &row.body
+            && !poster_floors_match_v2(funds)
+        {
+            return Err(AssignmentFundsErrorV2::Conservation);
+        }
         // A current coin still belongs to its original op13, including
         // after retirement. Never relabel a detached account by whatever
         // bond happens to be active at the tip. Native admission and
@@ -467,30 +917,74 @@ impl SelectedFundingV2 {
         Ok(row.body)
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.assignment.is_empty() && self.positive_case.is_empty() && self.assignment_prover.is_empty()
+    }
+
+    /// An unowned fee input is not an Assignment mismatch. Conflicting
+    /// purposes, missing live coins or a stale continuation always are.
+    pub fn coin_mismatch_v2(&self, point: TransactionOutpoint, entry: Option<&UtxoEntry>) -> bool {
+        match (self.assignment.get(&point), self.positive_case.get(&point), self.assignment_prover.get(&point)) {
+            (None, None, None) => false,
+            (Some((row, _)), None, None) => !entry.is_some_and(|e| poster_funding_coin_matches_v2(row, point, e)),
+            (None, Some(row), None) => !entry.is_some_and(|e| case_funding_coin_matches_v2(row, point, e)),
+            (None, None, Some(row)) => {
+                let owner = kaspa_hashes::blake2b_512_address_payload(&row.payer_key).as_bytes();
+                row.current_outpoint.map(native_assignment_outpoint_v2) != Some(point)
+                    || !entry.is_some_and(|coin| {
+                        row.remaining().is_ok_and(|amount| {
+                            conditional::locked_coin(
+                                coin,
+                                point,
+                                row.last_settlement.map_or(row.funding_origin, |s| s.origin),
+                                amount,
+                                &owner,
+                            )
+                        })
+                    })
+            }
+            _ => true,
+        }
+    }
+
+    pub fn contains_live(&self, point: &TransactionOutpoint) -> bool {
+        self.assignment.contains_key(point) || self.positive_case.contains_key(point) || self.assignment_prover.contains_key(point)
+    }
+
     fn record(
         &mut self,
         row: NativeRowBody,
         through: Through,
-        escrow: impl FnOnce(TransactionOutpoint) -> bool,
+        spent: &mut std::collections::HashSet<TransactionOutpoint>,
+        foreign: impl Fn(TransactionOutpoint) -> bool,
     ) -> Result<(), AssignmentFundsErrorV2> {
-        let point = match &row {
-            NativeRowBody::AssignmentFunding(f) if through == Through::All => {
-                f.validate_shape()?;
-                f.current_outpoint
-            }
-            NativeRowBody::AssignmentProverFunding(f) if through != Through::Case => {
-                f.validate_shape()?;
-                f.current_outpoint
-            }
-            NativeRowBody::Funding(f) => f.current_outpoint,
+        match &row {
+            NativeRowBody::AssignmentFunding(f) if through == Through::All => f.validate_shape()?,
+            NativeRowBody::AssignmentProverFunding(f) if through != Through::Case => f.validate_shape()?,
+            NativeRowBody::Funding(_) => {}
             _ => return Ok(()),
+        }
+        let current = if through == Through::All {
+            let cursor = restore::funding_cursor(&row)?.ok_or(AssignmentFundsErrorV2::CurrentUtxo)?;
+            // Retired originals still identify their owner's debits. They
+            // must not shadow live coins, regardless of row order.
+            if cursor.current != Some(cursor.original) {
+                spent.try_reserve(1).map_err(|_| ContractError::Budget)?;
+                if self.contains_live(&cursor.original) || foreign(cursor.original) || !spent.insert(cursor.original) {
+                    return Err(AssignmentFundsErrorV2::DuplicateLock);
+                }
+            }
+            cursor.current
+        } else {
+            match &row {
+                NativeRowBody::AssignmentProverFunding(f) => f.current_outpoint,
+                NativeRowBody::Funding(f) => f.current_outpoint,
+                _ => return Ok(()),
+            }
+            .map(native_assignment_outpoint_v2)
         };
-        let Some(point) = point.map(native_assignment_outpoint_v2) else { return Ok(()) };
-        if self.assignment.contains_key(&point)
-            || self.positive_case.contains_key(&point)
-            || self.assignment_prover.contains_key(&point)
-            || escrow(point)
-        {
+        let Some(point) = current else { return Ok(()) };
+        if self.contains_live(&point) || spent.contains(&point) || foreign(point) {
             return Err(AssignmentFundsErrorV2::DuplicateLock);
         }
         match row {
@@ -509,18 +1003,61 @@ impl SelectedFundingV2 {
     }
 }
 
+#[cfg(test)]
+fn partial_assignment_cursor() -> AssignmentFundingRow {
+    let (mut row, ..) = tentative_tests::fixture(&[2; PUBKEY_BYTES]);
+    let mut payment = row.reservation;
+    payment.origin.carrier_transaction = NativeHash64([13; 64]);
+    payment.origin.accepted_tx_ordinal += 1;
+    row.last_settlement = Some(payment);
+    row.current_outpoint = Some(NativeOutpoint { transaction: payment.origin.carrier_transaction, index: 1 });
+    row.fee.remaining -= 5;
+    row.fee.paid += 5;
+    row.earned_service_due = 0;
+    row
+}
+
+#[test]
+fn selected_locks_reject_spent_original_reuse_in_either_order() {
+    let (fresh, ..) = tentative_tests::fixture(&[2; PUBKEY_BYTES]);
+    let paid = partial_assignment_cursor();
+    let first = native_assignment_outpoint_v2(fresh.original_outpoint);
+    let next = native_assignment_outpoint_v2(paid.current_outpoint.unwrap());
+    let scan = |rows: &[&AssignmentFundingRow], other| {
+        let mut locks = SelectedFundingV2::default();
+        let mut spent = std::collections::HashSet::new();
+        for &row in rows {
+            locks.record(NativeRowBody::AssignmentFunding(row.clone()), Through::All, &mut spent, |p| Some(p) == other)?;
+        }
+        Ok::<_, AssignmentFundsErrorV2>(locks)
+    };
+    let locks = scan(&[&paid], None).unwrap();
+    assert!(!locks.contains_live(&first));
+    assert!(locks.contains_live(&next));
+    for rows in [[&paid, &fresh], [&fresh, &paid], [&paid, &paid]] {
+        assert_eq!(scan(&rows, None).err(), Some(AssignmentFundsErrorV2::DuplicateLock));
+    }
+    for other in [first, next] {
+        assert_eq!(scan(&[&paid], Some(other)).err(), Some(AssignmentFundsErrorV2::DuplicateLock));
+    }
+    let mut backdated = paid;
+    backdated.last_settlement.as_mut().unwrap().origin.accepted_tx_ordinal = backdated.funding_origin.accepted_tx_ordinal;
+    assert_eq!(scan(&[&backdated], None).err(), Some(AssignmentFundsErrorV2::CurrentUtxo));
+}
+
 #[test]
 fn selected_assignment_cursor_cannot_shadow_an_escrow_or_an_earlier_lock() {
     let (row, ..) = tentative_tests::fixture(&[2; PUBKEY_BYTES]);
     let p = native_assignment_outpoint_v2(row.original_outpoint);
     let mut locked = SelectedFundingV2::default();
+    let mut spent = std::collections::HashSet::new();
     let item = || NativeRowBody::AssignmentFunding(row.clone());
-    locked.record(item(), Through::Join, |_| panic!()).unwrap();
+    locked.record(item(), Through::Join, &mut spent, |_| panic!()).unwrap();
     assert!(locked.assignment.is_empty());
-    assert_eq!(locked.record(item(), Through::All, |point| point == p), Err(AssignmentFundsErrorV2::DuplicateLock));
+    assert_eq!(locked.record(item(), Through::All, &mut spent, |point| point == p), Err(AssignmentFundsErrorV2::DuplicateLock));
     assert!(locked.assignment.is_empty());
-    locked.record(item(), Through::All, |_| false).unwrap();
-    assert_eq!(locked.record(item(), Through::All, |_| false), Err(AssignmentFundsErrorV2::DuplicateLock));
+    locked.record(item(), Through::All, &mut spent, |_| false).unwrap();
+    assert_eq!(locked.record(item(), Through::All, &mut spent, |_| false), Err(AssignmentFundsErrorV2::DuplicateLock));
     let (source, auth) = locked.assignment.get(&p).unwrap();
     assert_eq!(source, &row);
     assert!(auth.is_none());
@@ -885,7 +1422,29 @@ impl From<ContractError> for AssignmentFundsErrorV2 {
 pub fn native_assignment_outpoint_v2(point: NativeOutpoint) -> TransactionOutpoint {
     TransactionOutpoint::new(Hash64::from_bytes(point.transaction.0), point.index)
 }
-fn point(point: TransactionOutpoint) -> NativeOutpoint {
+
+/// Match the live poster coin before reading worker history or authorizing
+/// an ordinary refund. Continuations were created by the last payment.
+pub fn poster_funding_coin_matches_v2(row: &AssignmentFundingRow, current: TransactionOutpoint, entry: &UtxoEntry) -> bool {
+    row.current_outpoint.map(native_assignment_outpoint_v2) == Some(current)
+        && row.remaining().is_ok_and(|amount| {
+            conditional::locked_coin(
+                entry,
+                current,
+                row.last_settlement.map_or(row.funding_origin, |s| s.origin),
+                amount,
+                &row.authorization.refund_payload.0,
+            )
+        })
+}
+// Open reserves both legs in full. Each debit can lower either floor
+// only by the amount actually removed from that leg. Shape validation
+// supplies the converse bound. Earned fees have their own receipt history.
+pub(crate) fn poster_floors_match_v2(funds: &AssignmentFundingRow) -> bool {
+    funds.worker_reserve == funds.worker.remaining && funds.liability_floor == funds.capital.remaining
+}
+
+pub(crate) fn point(point: TransactionOutpoint) -> NativeOutpoint {
     NativeOutpoint { transaction: NativeHash64(point.transaction_id.as_bytes()), index: point.index }
 }
 fn add(values: impl IntoIterator<Item = u64>) -> Result<u64, AssignmentFundsErrorV2> {
@@ -1086,7 +1645,7 @@ pub fn check_initial_assignment_relay_target_v2(
     Ok(())
 }
 
-fn valid_join_registration_prefix(
+fn valid_registration_prefix(
     open: misaka_palw_positive_contract::rows::AcceptedOrigin,
     latest: misaka_palw_positive_contract::rows::AcceptedOrigin,
     status: misaka_palw_positive_contract::assignment::rows::AssignmentStatusV2,
@@ -1095,8 +1654,9 @@ fn valid_join_registration_prefix(
 ) -> bool {
     use misaka_palw_positive_contract::assignment::rows::AssignmentStatusV2;
     matches!(status, AssignmentStatusV2::Open | AssignmentStatusV2::Consumed { .. })
-        && (open == latest || relay_origin_precedes_v2(open, latest))
-        && relay_origin_precedes_v2(latest, registration)
+        && (open == latest || assignment_tx_precedes_v2(open, latest))
+        && open.carrier_transaction != registration.carrier_transaction
+        && assignment_tx_precedes_v2(latest, registration)
         && registration.accepted_daa < register_before
 }
 
@@ -1129,11 +1689,18 @@ pub fn check_join_relay_registration_assignment_v2(
     {
         return Err(ContractError::Identity);
     }
-    if !valid_join_registration_prefix(assignment.origin, assignment.last_event, assignment.status, origin, terms.register_before_daa)
-    {
+    if !valid_registration_prefix(assignment.origin, assignment.last_event, assignment.status, origin, terms.register_before_daa) {
         return Err(ContractError::Range);
     }
     Ok(())
+}
+
+/// The rollback tail cannot also cover a refund. A structural reader without
+/// the original policy can only enforce a nonempty window after retention.
+/// Actual payment and full replay must supply the original exclusive end.
+pub(crate) fn relay_covers_refund_v2(custody_until: u64, rollback_margin: u64, refund_at: u64, refund_before: Option<u64>) -> bool {
+    let Some(cutoff) = custody_until.checked_sub(rollback_margin) else { return false };
+    cutoff > refund_at && refund_before.is_none_or(|end| end > refund_at && cutoff >= end)
 }
 
 /// Checks the already accepted contract at the Case relay's own prefix.
@@ -1148,19 +1715,10 @@ pub fn check_case_relay_registration_assignment_v2(
     };
     terms.validate_shape()?;
     assignment.validate_shape()?;
-    let accepted = assignment.origin;
-    let precedes = if accepted.accepting_block == origin.accepting_block {
-        accepted.accepted_daa == origin.accepted_daa
-            && accepted.accepted_blue_score == origin.accepted_blue_score
-            && (accepted.accepted_tx_ordinal, accepted.event_ordinal) < (origin.accepted_tx_ordinal, origin.event_ordinal)
-    } else {
-        accepted.accepted_daa <= origin.accepted_daa && accepted.accepted_blue_score < origin.accepted_blue_score
-    };
     let bundle = &assignment.bundle;
     let bounds = bundle.future_case;
-    if !precedes
-        || assignment.status != AssignmentStatusV2::Open
-        || origin.accepted_daa >= terms.register_before_daa
+    if assignment.status != AssignmentStatusV2::Open
+        || !valid_registration_prefix(assignment.origin, assignment.last_event, assignment.status, origin, terms.register_before_daa)
         || terms.funding_admission_before_daa > bounds.case_admission_before_daa
     {
         return Err(ContractError::Range);
@@ -1240,11 +1798,62 @@ pub fn check_predecessor_package_v2(
     Ok(())
 }
 
+/// The output after the last payee must still exist at the current
+/// prefix. This comparison alone does not establish an A or C obligation.
+pub fn matches_funding_continuation_v2(
+    outputs: &[crate::tx::TransactionOutput],
+    index: u32,
+    expected: u64,
+    current: Option<&crate::tx::UtxoEntry>,
+) -> bool {
+    index != 0
+        && expected != 0
+        && current.is_some_and(|entry| {
+            !entry.is_coinbase
+                && entry.amount == expected
+                && outputs
+                    .get(index as usize)
+                    .is_some_and(|output| output.value == expected && output.script_public_key == entry.script_public_key)
+        })
+}
+
 pub fn case_cursor_value_v2(funding: &misaka_palw_positive_contract::rows::FundingRow) -> Result<u64, ContractError> {
     [funding.fee.remaining, funding.capital.remaining, funding.surplus.remaining]
         .into_iter()
         .try_fold(0u64, u64::checked_add)
         .ok_or(ContractError::Budget)
+}
+
+/// The provider read and local preflight must refer to the same live
+/// Case output. Only a subsequent history replay can qualify the spend.
+pub fn case_funding_coin_matches_v2(
+    row: &misaka_palw_positive_contract::rows::FundingRow,
+    current: TransactionOutpoint,
+    entry: &UtxoEntry,
+) -> bool {
+    row.current_outpoint.map(native_assignment_outpoint_v2) == Some(current)
+        && case_cursor_value_v2(row).is_ok_and(|amount| {
+            conditional::locked_coin(
+                entry,
+                current,
+                row.last_settlement.map_or(row.funding_origin, |s| s.origin),
+                amount,
+                &row.consent.refund_payload.0,
+            )
+        })
+}
+
+// A, C and J use the same accepted R2 position. Validate the carrier
+// separately so a re-used outpoint still reports an identity mismatch.
+pub(crate) fn check_rotation_registration(
+    terms: &misaka_palw_positive_contract::assignment::funding_relay::FundingRelayTermsV2,
+    previous: misaka_palw_positive_contract::rows::AcceptedOrigin,
+    registration: misaka_palw_positive_contract::rows::AcceptedOrigin,
+) -> Result<(), ContractError> {
+    if registration.accepted_daa >= terms.register_before_daa || !earlier_tx_position(previous, registration) {
+        return Err(ContractError::Range);
+    }
+    check_rotation_carriers_v2(terms, registration)
 }
 
 /// Check the actual A cursor both at R2 and on historical replay. This
@@ -1263,10 +1872,7 @@ pub fn check_assignment_relay_continuation_account_v2(
         return Err(ContractError::Identity);
     };
     let before = funding.last_settlement.map_or(funding.funding_origin, |material| material.origin);
-    if !relay_origin_precedes_v2(before, registration) || registration.accepted_daa >= terms.register_before_daa {
-        return Err(ContractError::Range);
-    }
-    check_rotation_carriers_v2(terms, registration)?;
+    check_rotation_registration(terms, before, registration)?;
     let contract = &assignment.bundle;
     let signed = &contract.terms;
     if terms.funding_purpose != RelayFundingPurposeV2::PosterA
@@ -1328,10 +1934,7 @@ pub fn check_case_relay_continuation_account_v2(
         return Err(ContractError::Identity);
     };
     let accepted = funding.last_settlement.map_or(funding.funding_origin, |material| material.origin);
-    if !relay_origin_precedes_v2(accepted, origin) || origin.accepted_daa >= terms.register_before_daa {
-        return Err(ContractError::Range);
-    }
-    check_rotation_carriers_v2(terms, origin)?;
+    check_rotation_registration(terms, accepted, origin)?;
     let signed = &assignment.bundle.terms;
     if terms.funding_purpose != RelayFundingPurposeV2::CaseC
         || terms.assignment != assignment.id()
@@ -1376,6 +1979,7 @@ pub fn check_initial_case_relay_target_v2(
     let bounds = bundle.future_case;
     if now >= terms.funding_admission_before_daa
         || now >= consent.admission_expiry
+        || terms.funding_admission_before_daa > bounds.case_admission_before_daa
         || now >= bounds.case_admission_before_daa
         || now >= bundle.terms.result_before_daa
     {
@@ -1406,6 +2010,30 @@ pub fn check_initial_case_relay_target_v2(
         return Err(ContractError::Budget);
     }
     Ok(())
+}
+
+/// Reopen the initial C registration after Assignment consumption. Its
+/// prefix must still follow Open, but today's status need not be Open.
+pub(crate) fn check_bound_initial_case_relay_v2(
+    auth: &misaka_palw_positive_contract::assignment::funding_relay_rows::FundingRelayAuthorizationRowV2,
+    assignment: &misaka_palw_positive_contract::assignment::rows::AssignmentRow,
+    result: misaka_palw_positive_contract::identity::ResultId,
+    funds: &misaka_palw_positive_contract::rows::FundingRow,
+) -> Result<(), ContractError> {
+    if !assignment_tx_precedes_v2(assignment.origin, auth.origin)
+        || !relay_registered_before_funding_v2(auth.origin, funds.funding_origin)
+    {
+        return Err(ContractError::Range);
+    }
+    check_initial_case_relay_target_v2(
+        &auth.terms,
+        &assignment.bundle,
+        result,
+        &funds.consent,
+        funds.original_outpoint,
+        funds.initial_locked,
+        funds.funding_origin.accepted_daa,
+    )
 }
 
 /// Reads the carrier's own output and the CURRENT composed UTXO entry for that
@@ -1556,13 +2184,11 @@ pub(crate) fn qualify_accepted_case_funding_output_v2(
         || consent.payer != bundle.terms.payer
         || consent.payer != bounds.payer
         || principal(payer_key) != consent.payer
-        || payer_key != &assignment_funding.payer_key
+        || !distinct_case_source_v2(assignment_funding, payer_key, point)
         || result.miner != principal(&assignment.worker_key)
         || consent.refund_payload != bundle.terms.refund_payload
         || consent.refund_payload != bounds.refund_payload
         || Digest(kaspa_hashes::blake2b_512_address_payload(payer_key).as_bytes()) != consent.refund_payload
-        || assignment_funding.current_outpoint == Some(point)
-        || assignment_funding.original_outpoint == point
     {
         return Err(AssignmentFundsErrorV2::Payer);
     }
@@ -1685,18 +2311,127 @@ pub struct AssignmentFundingProjectionV2 {
     pub current_outpoint: Option<NativeOutpoint>,
 }
 
+impl From<&AssignmentFundingRow> for AssignmentFundingProjectionV2 {
+    fn from(row: &AssignmentFundingRow) -> Self {
+        Self {
+            worker: row.worker,
+            fee: row.fee,
+            capital: row.capital,
+            surplus: row.surplus,
+            worker_reserve: row.worker_reserve,
+            earned_service_due: row.earned_service_due,
+            liability_floor: row.liability_floor,
+            current_outpoint: row.current_outpoint,
+        }
+    }
+}
+
+/// Identical reserve transitions for the tentative spend and the selected
+/// journal. A service claim is discharged only by a payment, never by
+/// refunding or burning its backing. Later service can increase a floor.
+pub(crate) fn poster_reserves_preserved_v2(
+    before: &AssignmentFundingRow,
+    worker: BalanceLeg,
+    fee: BalanceLeg,
+    capital: BalanceLeg,
+    protected: [u64; 3],
+) -> bool {
+    reserve_covered_v2(before.worker_reserve, protected[0], before.worker.remaining.checked_sub(worker.remaining))
+        && reserve_covered_v2(before.earned_service_due, protected[1], fee.paid.checked_sub(before.fee.paid))
+        && reserve_covered_v2(before.liability_floor, protected[2], before.capital.remaining.checked_sub(capital.remaining))
+}
+
+/// At one r1 service debit there is no simultaneous admission or new
+/// retention receipt. Discharge the exact paid amount once. A worker
+/// decision with no service debit, or a comparison spanning several
+/// journal frames, has separate reserve rules.
+pub(crate) fn r1_service_reserve_v2(before: &AssignmentFundingRow, paid_after: u64, due_after: u64) -> bool {
+    match paid_after.checked_sub(before.fee.paid) {
+        None => false,
+        Some(0) => true,
+        Some(amount) => before.earned_service_due.checked_sub(amount) == Some(due_after),
+    }
+}
+
+pub(crate) fn reserve_covered_v2(floor: u64, retained: u64, released: Option<u64>) -> bool {
+    released.is_some_and(|amount| retained >= floor.saturating_sub(amount))
+}
+
 /// Actual populated UTXO data for one accepted transaction. This stays
 /// in the transition workspace. The native writer has its own Full carrier
 /// and produces the persistent boundary independently.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct AssignmentUtxoDebitV2 {
     pub(crate) parent: NativeHash64,
-    pub(crate) carrier_block: NativeHash64,
+    // Only Full acceptance supplies the carrier. Ordinal zero is a valid first spend.
+    pub(crate) carrier_block: Option<NativeHash64>,
     pub(crate) ordinal: u32,
     pub(crate) carrier_hash: crate::TransactionHash,
     pub(crate) inputs: Digest,
     pub(crate) count: u32,
     pub(crate) fee: u64,
+}
+
+impl AssignmentUtxoDebitV2 {
+    /// Amounts come from the composed view. Neither a quote nor an input
+    /// digest supplies the carrier position decided by the UTXO pass.
+    pub(crate) fn populated(
+        parent: crate::BlockHash,
+        transaction: &Transaction,
+        entries: &[UtxoEntry],
+    ) -> Result<Self, AssignmentFundsErrorV2> {
+        use crate::palw_positive_assignment_case_material_v2::assigned_case_inputs_id_v2;
+        if entries.is_empty() || entries.len() != transaction.inputs.len() || !transaction.id_is_current() {
+            return Err(AssignmentFundsErrorV2::Input);
+        }
+        let input = add(entries.iter().map(|e| e.amount))?;
+        let output = add(transaction.outputs.iter().map(|o| o.value))?;
+        Ok(Self {
+            parent: NativeHash64(parent.as_bytes()),
+            carrier_block: None,
+            ordinal: 0,
+            carrier_hash: crate::hashing::tx::hash(transaction),
+            inputs: assigned_case_inputs_id_v2(transaction.id(), entries)?,
+            count: u32::try_from(entries.len()).map_err(|_| AssignmentFundsErrorV2::Input)?,
+            fee: input.checked_sub(output).ok_or(AssignmentFundsErrorV2::Conservation)?,
+        })
+    }
+
+    pub(crate) fn accepted(
+        mut self,
+        parent: crate::BlockHash,
+        carrier_block: crate::BlockHash,
+        ordinal: usize,
+        fee: u64,
+    ) -> Result<Self, AssignmentFundsErrorV2> {
+        if self.carrier_block.is_some() || self.parent.0 != parent.as_bytes() {
+            return Err(AssignmentFundsErrorV2::Input);
+        }
+        if self.fee != fee {
+            return Err(AssignmentFundsErrorV2::Conservation);
+        }
+        self.ordinal = u32::try_from(ordinal).map_err(|_| AssignmentFundsErrorV2::Input)?;
+        self.carrier_block = Some(NativeHash64(carrier_block.as_bytes()));
+        Ok(self)
+    }
+
+    /// Compare the independent native writer's original A or C boundary.
+    pub(crate) fn matches_boundary(
+        &self,
+        parent: NativeHash64,
+        at: misaka_palw_positive_contract::rows::AcceptedOrigin,
+        inputs: Digest,
+        count: u32,
+        fee: u64,
+    ) -> bool {
+        self.carrier_block == Some(at.carrier_block)
+            && self.ordinal == at.accepted_tx_ordinal
+            && at.event_ordinal == 0
+            && self.parent == parent
+            && self.inputs == inputs
+            && self.count == count
+            && self.fee == fee
+    }
 }
 
 /// Exact tentative money plan. Its private authorization prevents construction
@@ -1718,6 +2453,33 @@ pub struct AssignmentSpendPlanV2 {
     pub(crate) accepted_debit: Option<AssignmentUtxoDebitV2>,
 }
 impl AssignmentSpendPlanV2 {
+    /// A matching populated-data digest alone cannot establish that
+    /// input zero was the selected owner's coin at the recorded DAA.
+    pub(crate) fn check_populated_debit_v2(
+        &self,
+        transaction: &Transaction,
+        entries: &[UtxoEntry],
+        fee: u64,
+    ) -> Result<(), AssignmentFundsErrorV2> {
+        let current = self.old.current_outpoint.ok_or(AssignmentFundsErrorV2::Input)?;
+        if transaction.id() != self.transaction
+            || !conditional::locked_input(
+                transaction,
+                entries,
+                native_assignment_outpoint_v2(current),
+                self.old.last_settlement.map_or(self.old.funding_origin, |s| s.origin),
+                self.old.remaining()?,
+                &self.old.authorization.refund_payload.0,
+            )
+        {
+            return Err(AssignmentFundsErrorV2::Input);
+        }
+        if self.external_fee.checked_add(self.burned_now) != Some(fee) {
+            return Err(AssignmentFundsErrorV2::Conservation);
+        }
+        Ok(())
+    }
+
     /// Attach the exact acceptance position and populated entries only
     /// after the UTXO verifier has accepted the spend. A preview alone
     /// cannot stand in for this comparison at the native checkpoint.
@@ -1730,35 +2492,12 @@ impl AssignmentSpendPlanV2 {
         entries: &[UtxoEntry],
         fee: u64,
     ) -> Result<Self, AssignmentFundsErrorV2> {
-        use crate::palw_positive_assignment_case_material_v2::assigned_case_inputs_id_v2;
-        let current = self.old.current_outpoint.ok_or(AssignmentFundsErrorV2::Input)?;
-        if self.accepted_debit.is_some()
-            || !transaction.id_is_current()
-            || transaction.id() != self.transaction
-            || !conditional::locked_input(
-                transaction,
-                entries,
-                native_assignment_outpoint_v2(current),
-                self.old.remaining()?,
-                &self.old.authorization.refund_payload.0,
-            )
-        {
+        if self.accepted_debit.is_some() {
             return Err(AssignmentFundsErrorV2::Input);
         }
-        let input = add(entries.iter().map(|e| e.amount))?;
-        let output = add(transaction.outputs.iter().map(|o| o.value))?;
-        if output.checked_add(fee) != Some(input) || self.external_fee.checked_add(self.burned_now) != Some(fee) {
-            return Err(AssignmentFundsErrorV2::Conservation);
-        }
-        self.accepted_debit = Some(AssignmentUtxoDebitV2 {
-            parent: NativeHash64(parent.as_bytes()),
-            carrier_block: NativeHash64(carrier_block.as_bytes()),
-            ordinal: u32::try_from(ordinal).map_err(|_| AssignmentFundsErrorV2::Input)?,
-            carrier_hash: crate::hashing::tx::hash(transaction),
-            inputs: assigned_case_inputs_id_v2(transaction.id(), entries)?,
-            count: u32::try_from(entries.len()).map_err(|_| AssignmentFundsErrorV2::Input)?,
-            fee,
-        });
+        self.check_populated_debit_v2(transaction, entries, fee)?;
+        self.accepted_debit =
+            Some(AssignmentUtxoDebitV2::populated(parent, transaction, entries)?.accepted(parent, carrier_block, ordinal, fee)?);
         Ok(self)
     }
 
@@ -1792,12 +2531,16 @@ impl AssignmentSpendPlanV2 {
         use misaka_palw_positive_contract::assignment::rows::AssignmentSettlementLegV2;
         let header = &frame.header;
         let accepted = frame.payload;
+        let prior = self.old.last_settlement.map_or(self.old.funding_origin, |m| m.origin);
         if header.kind != AssignmentJournalEventKindV2::Settlement
             || header.assignment != self.old.assignment
             || accepted.origin != header.origin
             || accepted.digest != header.payload_digest
             || accepted.origin.carrier_transaction.0 != self.transaction.as_bytes()
             || accepted.origin.accepted_daa != self.daa
+            || accepted.origin.event_ordinal != 0
+            || accepted.origin.carrier_transaction == prior.carrier_transaction
+            || !relay_origin_precedes_v2(prior, accepted.origin)
         {
             return Err(AssignmentFundsErrorV2::Input);
         }
@@ -1816,6 +2559,12 @@ impl AssignmentSpendPlanV2 {
         {
             return Err(AssignmentFundsErrorV2::Payload);
         }
+        self.project_funding_v2(accepted)
+    }
+
+    /// Arithmetic projection only. Native admission separately checks
+    /// the frame envelope and exact pre-event boundary above.
+    pub(crate) fn project_funding_v2(&self, accepted: AcceptedMaterial) -> Result<AssignmentFundingRow, AssignmentFundsErrorV2> {
         let mut new = self.old.clone();
         new.worker = self.new.worker;
         new.fee = self.new.fee;
@@ -1831,6 +2580,76 @@ impl AssignmentSpendPlanV2 {
     }
 }
 
+/// Partial A receipts and the dedicated closing slots have separate
+/// owners. Before the single r1 decision only a fixed fee can have moved.
+/// Later fixed fees decrease their own balance without releasing capital
+/// or rewriting the decision. This checks money only, never entitlement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WorkerFundingStageV2 {
+    Pending,
+    Paid,
+    Returned,
+}
+
+impl WorkerFundingStageV2 {
+    pub(crate) fn matches(self, f: &AssignmentFundingRow) -> bool {
+        // FundingRow::validate_shape checks each leg's conservation.
+        // In particular, remaining == initial excludes any earlier debit.
+        if f.validate_shape().is_err()
+            || !poster_floors_match_v2(f)
+            || f.capital.remaining != f.capital.initial
+            || f.fee.refunded != 0
+            || f.fee.burned != 0
+        {
+            return false;
+        }
+        match self {
+            Self::Pending => f.worker.remaining == f.worker.initial && f.surplus.remaining == f.surplus.initial,
+            Self::Paid => {
+                f.worker.paid != 0
+                    && f.worker.paid == f.worker.initial
+                    && f.surplus.remaining == f.surplus.initial
+                    && f.earned_service_due == f.fee.remaining
+            }
+            Self::Returned => {
+                (f.worker.initial != 0 || f.surplus.initial != 0)
+                    && f.worker.refunded == f.worker.initial
+                    && f.surplus.refunded == f.surplus.initial
+            }
+        }
+    }
+}
+
+/// The cooperative r1 worker payment leaves the entire fee and
+/// capital locked. The unsuccessful or unused return keeps the existing
+/// reserves. Neither operation proves a service or discharges a liability.
+pub(crate) fn r1_worker_reserves_v2(before: &AssignmentFundingRow, success: bool) -> [u64; 4] {
+    if success {
+        [0, before.fee.remaining, before.capital.remaining, 0]
+    } else {
+        [0, before.earned_service_due, before.liability_floor, 0]
+    }
+}
+
+/// Both r1 returns use one owner output, with an independent once
+/// identity per nonempty source leg. No fee or liability capital is freed.
+pub(crate) fn poster_return_dues_v2(
+    funding: &AssignmentFundingRow,
+    receipt: AcceptedMaterial,
+) -> impl Iterator<Item = AssignmentAuthorizedDueV2> + '_ {
+    use misaka_palw_positive_contract::assignment::rows::AssignmentSettlementLegV2;
+    [(0, funding.worker.remaining), (3, funding.surplus.remaining)].into_iter().filter(|&(_, amount)| amount != 0).map(
+        move |(source_leg, amount)| AssignmentAuthorizedDueV2 {
+            source_leg,
+            kind: AssignmentSettlementLegV2::Refund,
+            party: funding.authorization.payer,
+            recipient: funding.authorization.refund_payload,
+            amount,
+            receipt,
+        },
+    )
+}
+
 /// Qualifies exactly one current native Assignment A input at index zero.
 /// Native authorizes exact op12 receipts, not arbitrary payload bytes. Ordinary
 /// scripts remain mandatory. All fees/change outside this account use foreign
@@ -1844,21 +2663,12 @@ pub(crate) fn qualify_unconsumed_assignment_refund_v2(
     max_frame_bytes: u64,
     max_history_frames: u32,
 ) -> Result<AssignmentSpendPlanV2, AssignmentFundsErrorV2> {
-    use misaka_palw_positive_contract::assignment::rows::AssignmentSettlementLegV2;
-    let dues = [(0, funding.worker.remaining), (3, funding.surplus.remaining)]
-        .into_iter()
-        .filter(|&(_, amount)| amount != 0)
-        .map(|(source_leg, amount)| AssignmentAuthorizedDueV2 {
-            source_leg,
-            kind: AssignmentSettlementLegV2::Refund,
-            party: funding.authorization.payer,
-            recipient: funding.authorization.refund_payload,
-            amount,
-            receipt,
-        })
-        .collect();
+    if !WorkerFundingStageV2::Pending.matches(&funding) {
+        return Err(AssignmentFundsErrorV2::Due);
+    }
+    let dues = poster_return_dues_v2(&funding, receipt).collect();
     let authorization = AssignmentSpendAuthorizationV2 {
-        protected_after: [0, funding.earned_service_due, funding.liability_floor, 0],
+        protected_after: r1_worker_reserves_v2(&funding, false),
         before: funding,
         dues,
         daa: now,
@@ -1909,7 +2719,7 @@ pub fn qualify_assignment_spend_v2(
         || transaction.inputs.first().is_none_or(|i| i.previous_outpoint != current)
         || transaction.inputs.iter().filter(|i| i.previous_outpoint == current).count() != 1
         || input_amounts[0] != row.remaining()?
-        || now < row.funding_origin.accepted_daa
+        || now < row.last_settlement.map_or(row.funding_origin, |m| m.origin).accepted_daa
     {
         return Err(AssignmentFundsErrorV2::Input);
     }
@@ -1929,8 +2739,11 @@ pub fn qualify_assignment_spend_v2(
             return Err(AssignmentFundsErrorV2::Due);
         }
         let debit = due.debit()?;
-        if due.receipt.origin.accepted_daa > now || !seen.insert((due.source_leg, due.kind as u8, due.receipt.digest.0, due.party.0.0))
-        {
+        // Refund tranches are identified by the original coin and the
+        // previous returned amount. Changing a receipt cannot split one
+        // tranche. A burn cannot be repeated under another source leg.
+        let once = due.obligation(row).map_err(|_| AssignmentFundsErrorV2::Due)?;
+        if due.receipt.origin.accepted_daa > now || !seen.insert(once.id_v1()) {
             return Err(AssignmentFundsErrorV2::Due);
         }
         let leg = &mut debits[due.source_leg as usize];
@@ -1960,6 +2773,12 @@ pub fn qualify_assignment_spend_v2(
     let fee = debit_assignment_leg_v2(row.fee, debits[1], authorization.protected_after[1])?;
     let capital = debit_assignment_leg_v2(row.capital, debits[2], authorization.protected_after[2])?;
     let surplus = debit_assignment_leg_v2(row.surplus, debits[3], authorization.protected_after[3])?;
+    let [reward_floor, service_floor, liability_floor, _] = authorization.protected_after;
+    if !r1_service_reserve_v2(row, fee.paid, service_floor)
+        || !poster_reserves_preserved_v2(row, worker, fee, capital, [reward_floor, service_floor, liability_floor])
+    {
+        return Err(AssignmentFundsErrorV2::ProtectedFloor);
+    }
     let tail = spend
         .finish(input_amounts.iter().copied(), &row.authorization.refund_payload.0, returned_now, burned_now)
         .map_err(spend_error)?;

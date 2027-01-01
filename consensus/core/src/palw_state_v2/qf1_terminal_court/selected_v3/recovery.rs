@@ -7,6 +7,10 @@ use crate::{
 };
 use court::settlement::{Asset, Collection, Receipt};
 
+pub(super) mod debits;
+pub(super) mod distribution;
+pub(super) mod release;
+
 fn project(
     offence: Hash64,
     owner: Hash64,
@@ -45,8 +49,73 @@ fn project(
     })
 }
 
+// For a P2 signer the selected vote binds both the native lot and the
+// resource slot. The original holder can release a fully debited position
+// too. A zero remaining amount alone cannot establish that transition.
+fn position_balance(
+    route: &Route,
+    released: bool,
+    slot: Hash64,
+    model: Hash64,
+    operator: Hash64,
+    r: &RecoveryReceipt,
+) -> io::Result<()> {
+    use crate::{
+        palw_bmr1::{Lot, Purpose, Source, duty_pointer},
+        palw_state_v2::bmr1::{self, Duty},
+    };
+    let id = (r.funding, r.lot);
+    let lot: Lot = route.aux_row(TABLE, &bmr1::lot_key(r.funding, r.lot)).ok_or_else(invalid)?;
+    let source: Source = route.aux_row(TABLE, &bmr1::source_key(r.funding)).ok_or_else(invalid)?;
+    // The original reserve starts at sequence zero. The only Gate C
+    // writes after enrollment are a nonzero debit and the final release.
+    let sequence = u64::from(r.principal_debit != 0) + u64::from(released);
+    let remainder = r.cap.checked_sub(r.principal_debit).ok_or_else(invalid)?;
+    let expected = if released { 0 } else { remainder };
+    if (lot.funding, lot.index) != id
+        || r.lot == 0
+        || r.lot > source.sequence
+        || source.funding != r.funding
+        || source.owner != operator
+        || lot.model != model
+        || lot.owner != operator
+        || lot.purpose != Purpose::GateC
+        || lot.liability_until.is_some()
+        || lot.held == released
+        || r.opening_sequence != 0
+        || lot.sequence != sequence
+        || lot.remaining != expected
+        || source.reserved < lot.remaining
+    {
+        return Err(invalid());
+    }
+    let k = (TABLE, Duty::Gc2GateC.key(slot, r.funding));
+    let owner = route.duty_lot_owners.get(&id);
+    let raw = route.aux.get(&k);
+    if released {
+        if raw.is_some() || owner.is_some() {
+            return Err(invalid());
+        }
+    } else if duty_pointer(&k.1, raw.ok_or_else(invalid)?)? != (id, *owner.ok_or_else(invalid)?) {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 pub(super) fn read_selected(route: &Route, row: &Selected, state: Option<&State>) -> io::Result<Vec<Collection>> {
-    let Some((decision, ruling)) = row.adverse else { return Ok(Vec::new()) };
+    selected_debits(route, row, state, None).map(|(all, _)| all)
+}
+
+// Preserve append_court_debits' panel and local position order. Only the
+// suffix belongs to P2. A QF1 recovery (including a transferred G14 duty)
+// can never reduce the amount to release from a Gate C position.
+pub(super) fn selected_debits(
+    route: &Route,
+    row: &Selected,
+    state: Option<&State>,
+    mut sweep: Option<&[Entry]>,
+) -> io::Result<(Vec<Collection>, usize)> {
+    let Some((decision, ruling)) = row.adverse else { return Ok((Vec::new(), 0)) };
     let claim = row.claim;
     let (_, payer) = ruling.filing.funding.ok_or_else(invalid)?;
     let filing = qf1::filing_from_route(route, claim)?;
@@ -60,6 +129,7 @@ pub(super) fn read_selected(route: &Route, row: &Selected, state: Option<&State>
         return Err(invalid());
     }
     let mut native = qf1::first_court_debits(route, claim, row.original.block, decision.daa)?;
+    let p2_start = native.len();
     // Only a pre-existing C1 carries P2 signer liabilities. There is no
     // synthetic group of signers for an earlier, successful refutation.
     let archive = panel::has_recovery_archive(route, claim)?;
@@ -67,7 +137,13 @@ pub(super) fn read_selected(route: &Route, row: &Selected, state: Option<&State>
         return Err(invalid());
     }
     if archive {
-        panel::append_court_debits(route, claim, &mut native)?;
+        let released = route.aux.contains_key(&(TABLE, key(ARCHIVE, row.reservation)));
+        panel::append_court_debits(route, claim, &mut native, |slot, model, operator, debit| {
+            if let Some(rows) = sweep.as_mut() {
+                release::signed_pointer(rows, slot, debit)?;
+            }
+            position_balance(route, released, slot, model, operator, debit)
+        })?;
     }
     let mut seen = BTreeSet::new();
     let mut lots = BTreeSet::new();
@@ -82,7 +158,7 @@ pub(super) fn read_selected(route: &Route, row: &Selected, state: Option<&State>
         }
         out.push(item);
     }
-    Ok(out)
+    Ok((out, p2_start))
 }
 
 impl State {
@@ -135,7 +211,7 @@ mod tests {
         Hash64::from_u64_word(n)
     }
 
-    fn debit() -> RecoveryReceipt {
+    pub(super) fn debit() -> RecoveryReceipt {
         RecoveryReceipt {
             claim: h(1),
             decision: h(2),
@@ -156,8 +232,73 @@ mod tests {
         }
     }
 
-    fn observed(r: RecoveryReceipt) -> io::Result<Collection> {
+    pub(super) fn observed(r: RecoveryReceipt) -> io::Result<Collection> {
         project(h(6), h(7), h(1), Observed { block: h(2), daa: 44, ms: 500 }, (h(4), h(3), 44), r)
+    }
+
+    #[test]
+    fn selected_p2_slot_keeps_its_exact_lot_until_the_separate_pool_release() {
+        use crate::{
+            palw_bmr1::{Lot, Purpose, Source as Funding},
+            palw_kernel_route_v1::palw_kernel_route_policy_v1,
+            palw_state_v2::bmr1::{self, Duty},
+        };
+
+        let (slot, model, operator) = (h(51), h(52), h(53));
+        for charged in [0, 13, 90] {
+            let r = RecoveryReceipt { opening_sequence: 0, principal_debit: charged, ..debit() };
+            let mut route = Route::new(palw_kernel_route_policy_v1(h(61), h(62)), None, Default::default());
+            let id = (r.funding, r.lot);
+            let role = (TABLE, Duty::Gc2GateC.key(slot, r.funding));
+            let key = (TABLE, bmr1::lot_key(r.funding, r.lot));
+            let src = (TABLE, bmr1::source_key(r.funding));
+            let held = Lot {
+                funding: r.funding,
+                owner: operator,
+                index: r.lot,
+                model,
+                purpose: Purpose::GateC,
+                remaining: r.cap - charged,
+                sequence: u64::from(charged != 0),
+                held: true,
+                liability_until: None,
+            };
+            let capital = Funding { funding: r.funding, owner: operator, reserved: held.remaining + 7, sequence: r.lot + 1 };
+            let raw = borsh::to_vec(&id).unwrap();
+            route.update_bmr1_indexes(&role, Some(&raw)).unwrap();
+            route.aux.insert(role.clone(), raw);
+            route.aux.insert(key.clone(), borsh::to_vec(&held).unwrap());
+            route.aux.insert(src.clone(), borsh::to_vec(&capital).unwrap());
+            let check = |route: &Route, released| position_balance(route, released, slot, model, operator, &r);
+            check(&route, false).unwrap();
+            assert!(check(&route, true).is_err());
+            assert!(position_balance(&route, false, h(88), model, operator, &r).is_err());
+            assert!(position_balance(&route, false, slot, h(89), operator, &r).is_err());
+            let altered = Lot { remaining: held.remaining + 1, ..held };
+            route.aux.insert(key.clone(), borsh::to_vec(&altered).unwrap());
+            assert!(check(&route, false).is_err());
+            route.aux.insert(key.clone(), borsh::to_vec(&held).unwrap());
+
+            let before = route.clone();
+            let (rest, closed) = if held.remaining == 0 {
+                (capital, Lot { held: false, sequence: held.sequence + 1, ..held })
+            } else {
+                capital.end_native_hold(held).unwrap()
+            };
+            assert_eq!(rest.reserved, 7);
+            route.aux.insert(key.clone(), borsh::to_vec(&closed).unwrap());
+            route.aux.insert(src, borsh::to_vec(&rest).unwrap());
+            assert!(check(&route, true).is_err());
+            route.update_bmr1_indexes(&role, None).unwrap();
+            route.aux.remove(&role);
+            check(&route, true).unwrap();
+            assert!(check(&route, false).is_err());
+            check(&before, false).unwrap();
+            for stale in [Lot { sequence: held.sequence, ..closed }, Lot { remaining: 1, ..closed }] {
+                route.aux.insert(key.clone(), borsh::to_vec(&stale).unwrap());
+                assert!(check(&route, true).is_err());
+            }
+        }
     }
 
     #[test]

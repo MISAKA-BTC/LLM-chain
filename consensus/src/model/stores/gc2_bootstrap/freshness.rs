@@ -85,15 +85,28 @@ impl Adoption {
 impl Window {
     pub(super) fn bounds(&self) -> (u64,u64) { (self.origin_ms,self.exclusive_ms) }
 
-    pub(super) fn ready(&self) -> io::Result<()> {
+    fn within_deadline(&self, end: u64) -> bool {
+        let end = end.min(self.exclusive_ms);
         // The original header timestamp is authoritative. Audit, sleep and
         // restart do not grant another maximum_age_ms. A backwards wall step
         // cannot extend the monotonic upper bound within this process.
-        let fresh = self.origin_ms <= self.initial_ms
-            && now_ms().is_ok_and(|ms| (self.origin_ms..self.exclusive_ms).contains(&ms))
+        self.origin_ms <= self.initial_ms
+            && now_ms().is_ok_and(|ms| (self.origin_ms..end).contains(&ms))
             && Instant::now().checked_duration_since(self.started)
-                .is_some_and(|elapsed| elapsed < Duration::from_millis(self.exclusive_ms.saturating_sub(self.initial_ms)));
-        if !fresh {
+                .is_some_and(|elapsed| elapsed < Duration::from_millis(end.saturating_sub(self.initial_ms)))
+    }
+
+    // Only a stopped reader can wait on this clock. No lease or sync
+    // capability is restored by the remaining time on the original pin.
+    pub(super) fn stopped_review_wait(&self, end: u64) -> io::Result<()> {
+        if !self.held.load(Ordering::Acquire) || !self.within_deadline(end) {
+            return Err(unavailable("GC2 stopped review is outside its original adoption window"));
+        }
+        Ok(())
+    }
+
+    pub(super) fn ready(&self) -> io::Result<()> {
+        if !self.within_deadline(self.exclusive_ms) {
             self.held.store(true, Ordering::Release);
         }
         if self.held.load(Ordering::Acquire) {
@@ -150,10 +163,17 @@ mod tests {
         let stopped=policy.window(now-60000,(start,now),true).unwrap();
         assert_eq!(stopped.bounds(), (now-60000, now));
         assert!(stopped.ready().is_err());
-        assert!(policy.window(now-100,(start,now),true).unwrap().ready().is_err());
+        assert!(stopped.stopped_review_wait(u64::MAX).is_err());
+        let live_window = policy.window(now-100,(start,now),true).unwrap();
+        live_window.stopped_review_wait(now+59000).unwrap();
+        assert!(live_window.stopped_review_wait(now).is_err());
+        assert!(live_window.ready().is_err());
+        let elapsed = start.checked_sub(Duration::from_secs(61)).unwrap();
+        assert!(policy.window(now-100,(elapsed,now),true).unwrap().stopped_review_wait(u64::MAX).is_err());
         assert!(policy.window(u64::MAX,(start,now),true).is_err());
         let adopted=policy.bind(now-100,(start,now)).unwrap();
         assert_eq!(adopted.bounds(),(now-100,now+59900));
+        assert!(adopted.stopped_review_wait(u64::MAX).is_err());
         adopted.held.store(true,Ordering::Release);
         assert!(adopted.ready().is_err());
     }

@@ -92,7 +92,7 @@ impl Wake {
 }
 
 impl VirtualStateProcessor {
-    pub(super) fn request_gc2_resolution(&self) {
+    pub(crate) fn request_gc2_resolution(&self) {
         self.gc2_wake.schedule(&self.gc2_resolve_sender);
     }
 }

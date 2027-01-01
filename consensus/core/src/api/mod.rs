@@ -338,6 +338,10 @@ pub struct CourtCreditsV3 {
 pub mod args;
 pub mod counters;
 pub mod gc2_fetch;
+pub mod relay_charges;
+/// Exact authenticated spill extent. The adapter consumes only the
+/// contents selected by the checked snapshot, never a peer key list.
+pub type PruningJournalsV2<'a> = std::io::Take<&'a mut dyn std::io::Read>;
 pub mod stats;
 
 pub type BlockValidationFuture = BoxFuture<'static, BlockProcessResult<BlockStatus>>;
@@ -382,6 +386,16 @@ pub enum ChainAncestorSliceV1 {
 /// from a different block. Only the bool authorizes retention or release.
 pub type PalwMaterialGcObservationV1 = (bool, Option<(Hash64, u64)>, &'static str);
 
+/// One local read of the retained material set at the requested point.
+/// Existing protected manifests carry only the root. Generation exports
+/// additionally declare both counts, including genuine zero counts.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Gc2ReviewedMaterialsV3 {
+    pub root: BlockHash,
+    pub source_references: u64,
+    pub required_source_pairs: u64,
+}
+
 /// Abstracts the consensus external API
 #[allow(unused_variables)]
 pub trait ConsensusApi: Send + Sync {
@@ -393,7 +407,11 @@ pub trait ConsensusApi: Send + Sync {
         Err(std::io::ErrorKind::Unsupported.into())
     }
     /// Reopen all retained sources required at the protected history point.
-    fn gc2_review_materials_v3(&self, _tip: BlockHash, _block: BlockHash) -> std::io::Result<BlockHash> {
+    fn gc2_review_materials_v3(&self, tip: BlockHash, block: BlockHash) -> std::io::Result<BlockHash> {
+        self.gc2_review_material_inventory_v3(tip, block).map(|observed| observed.root)
+    }
+    /// A root-only implementation cannot certify an exported inventory.
+    fn gc2_review_material_inventory_v3(&self, _tip: BlockHash, _block: BlockHash) -> std::io::Result<Gc2ReviewedMaterialsV3> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
     /// Local comparison only. Never exposes safe heads or grants a held
@@ -495,6 +513,75 @@ pub trait ConsensusApi: Send + Sync {
         _unit: u64,
     ) -> Result<
         (crate::palw_positive_source_read_v2::PositiveSourceViewIdV2, crate::palw_positive_source_read_v2::PositiveSourcePaymentV2),
+        crate::palw_positive_source_read_v2::PositiveSourceReadErrorV2,
+    > {
+        Err(crate::palw_positive_source_read_v2::PositiveSourceReadErrorV2::Unavailable)
+    }
+
+    /// Resolve an ordinary secondary input at the same selected publication as the invoice.
+    /// None excludes a coin. Missing authoritative state is an error.
+    fn palw_positive_source_fee_coin_v2(
+        &self,
+        _parent: crate::Hash64,
+        _request: misaka_palw_positive_contract::identity::RequestId,
+        _result: misaka_palw_positive_contract::identity::ResultId,
+        _unit: u64,
+        _point: crate::tx::TransactionOutpoint,
+    ) -> Result<
+        (
+            crate::palw_positive_source_read_v2::PositiveSourceViewIdV2,
+            crate::palw_positive_source_read_v2::PositiveSourcePaymentV2,
+            Option<crate::tx::UtxoEntry>,
+        ),
+        crate::palw_positive_source_read_v2::PositiveSourceReadErrorV2,
+    > {
+        Err(crate::palw_positive_source_read_v2::PositiveSourceReadErrorV2::Unavailable)
+    }
+
+    /// One page from the selected Open, independent of Case receipt status.
+    fn palw_assignment_open_page_v2(
+        &self,
+        _parent: crate::Hash64,
+        _generation: u64,
+        _epoch: u64,
+        _assignment: crate::Hash64,
+        _frame: crate::Hash64,
+        _offset: usize,
+    ) -> Result<
+        (u64, crate::palw_positive_source_read_v2::CaseRelayPageV2),
+        crate::palw_positive_source_read_v2::PositiveSourceReadErrorV2,
+    > {
+        Err(crate::palw_positive_source_read_v2::PositiveSourceReadErrorV2::UnsupportedSource)
+    }
+
+    /// One page of existing originals for an unpaid Case. Operator read only.
+    fn palw_positive_source_relay_page_v2(
+        &self,
+        _parent: crate::Hash64,
+        _request: misaka_palw_positive_contract::identity::RequestId,
+        _result: misaka_palw_positive_contract::identity::ResultId,
+        _unit: u64,
+        _pending: Option<crate::tx::TransactionOutpoint>,
+        _offset: usize,
+    ) -> Result<
+        (
+            crate::palw_positive_source_read_v2::PositiveSourceViewIdV2,
+            crate::palw_positive_source_read_v2::PositiveSourcePaymentV2,
+            crate::palw_positive_source_read_v2::CaseRelayPageV2,
+        ),
+        crate::palw_positive_source_read_v2::PositiveSourceReadErrorV2,
+    > {
+        Err(crate::palw_positive_source_read_v2::PositiveSourceReadErrorV2::Unavailable)
+    }
+
+    /// Find the oldest unpaid first response under the selected Result at one
+    /// publication. This does not acquire or extend the responder duty.
+    fn palw_positive_next_source_payment_v2(
+        &self,
+        _parent: crate::Hash64,
+        _result: misaka_palw_positive_contract::identity::ResultId,
+    ) -> Result<
+        Option<(crate::palw_positive_source_read_v2::PositiveSourceViewIdV2, crate::palw_positive_source_read_v2::PositiveSourcePaymentV2)>,
         crate::palw_positive_source_read_v2::PositiveSourceReadErrorV2,
     > {
         Err(crate::palw_positive_source_read_v2::PositiveSourceReadErrorV2::Unavailable)
@@ -1013,6 +1100,15 @@ pub trait ConsensusApi: Send + Sync {
     fn palw_tb1_check_conflict_packet(&self, _tip: BlockHash, _packet: &[u8]) -> std::io::Result<Option<(BlockHash, u8)>> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
+    /// A collected conflict can be retained before its qualification cut
+    /// is available for funding. Readers without a candidate quote may
+    /// still check ordinary common evidence, but cannot fund SCHEDULE.
+    fn palw_tb1_conflict_funding_preview(&self, tip: BlockHash, packet: &[u8]) -> std::io::Result<Option<(BlockHash, u8)>> {
+        if crate::palw_tb1::release_batch_carrier::common_conflict::is_schedule_evidence(packet) {
+            return Ok(None);
+        }
+        self.palw_tb1_check_conflict_packet(tip, packet)
+    }
     fn palw_tb1_check_duty_key_packet(&self, _tip: BlockHash, _assignment: BlockHash, _seat: u8, _packet: &[u8]) -> std::io::Result<bool> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
@@ -1449,6 +1545,19 @@ pub trait ConsensusApi: Send + Sync {
         crate::palw_state_v2::moe3_order::batch::settlement::Payment,
         crate::palw_fork_choice_rule_e_leaf_v3::PalwCommittedOpeningV2,
     )> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    /// Check a single sale or refund at original coinbase acceptance,
+    /// including outputs that have since been spent. No spending authority.
+    fn palw_market_credit_v1(
+        &self,
+        _tip: BlockHash,
+        _payment: BlockHash,
+        _credit: crate::palw_autonomous_income::credit::PaymentAcceptance,
+        _point: TransactionOutpoint,
+        _row: crate::palw_state_v2::PalwPayoutV2,
+    ) -> std::io::Result<()> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 
@@ -2815,6 +2924,39 @@ pub trait ConsensusApi: Send + Sync {
         complete: bool,
     ) -> PruningImportResult<()> {
         unimplemented!()
+    }
+
+    /// Only the charge preimages belonging to this served pruning snapshot.
+    fn palw_snapshot_relay_charges_v2(
+        &self,
+        _carriage: &crate::palw_state_v2::PalwStateCarriageV2,
+    ) -> std::io::Result<Option<relay_charges::RelayChargesV2>> {
+        Ok(None)
+    }
+
+    fn write_pruning_journals_v2(
+        &self,
+        _carriage: &crate::palw_state_v2::PalwStateCarriageV2,
+        _output: &mut dyn std::io::Write,
+    ) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    fn import_pruning_point_palw_with_charges_v2(
+        &self,
+        session: PruningImportSessionV1,
+        carriage: crate::palw_state_v2::PalwStateCarriageV2,
+        declarations: Vec<(kaspa_hashes::Hash64, Vec<u8>)>,
+        complete: bool,
+        charges: Option<relay_charges::RelayChargesV2>,
+        journals: Option<&mut PruningJournalsV2<'_>>,
+    ) -> PruningImportResult<()> {
+        if charges.is_some() || journals.is_some() {
+            return Err(crate::errors::pruning::PruningImportError::PruningPointImportContextUnavailable(
+                session.point, "native pruning archive import unavailable".into(),
+            ));
+        }
+        self.import_pruning_point_palw_snapshot_for_session(session, carriage, declarations, complete)
     }
 
     fn import_pruning_point_overlay_snapshot_for_session(

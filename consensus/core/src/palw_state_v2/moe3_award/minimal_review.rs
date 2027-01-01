@@ -64,7 +64,7 @@ pub(super) fn bind(b:&mut TransitionBuilder<'_>,claim:Hash64,receipt:&AwardRecei
     let mut s=decode(&old,route.aux.get(&(TABLE,old.clone())).ok_or(invalid.clone())?).map_err(|_|invalid.clone())?;
     if s.awarded||route.aux.contains_key(&(TABLE,new.clone()))||q.claim!=claim
         ||b.state.minimal_review_reward_quote(claim,receipt.coinbase).map_err(|_|invalid.clone())?.as_ref()!=Some(q){return Err(invalid)}
-    if s.confirmation.capacity()!=proof.confirmation().capacity()
+    if s.confirmation.reservation()!=proof.confirmation().reservation()
         || borsh::to_vec(&s.confirmation).map_err(|_|invalid.clone())?.len()
             !=borsh::to_vec(proof.confirmation()).map_err(|_|invalid.clone())?.len(){return Err(invalid)}
     s.confirmation=proof.confirmation().clone();
@@ -77,10 +77,33 @@ pub(super) fn bind(b:&mut TransitionBuilder<'_>,claim:Hash64,receipt:&AwardRecei
 }
 pub(crate) fn checked(route:&crate::palw_kernel_route_v1::PalwKernelRouteStateV1,claim:Hash64,receipt:&AwardReceipt)
     ->Result<Option<MinimalReviewAwardReceiptV2>,&'static str>{
+    Ok(checked_slot(route,claim,receipt)?.map(|s|s.receipt))
+}
+fn checked_slot(route:&crate::palw_kernel_route_v1::PalwKernelRouteStateV1,claim:Hash64,receipt:&AwardReceipt)
+    ->Result<Option<Slot>,&'static str>{
     let k=slot_key(true,claim);let Some(raw)=route.aux.get(&(TABLE,k.clone())) else{return Ok(None)};
     let s=decode(&k,raw).map_err(|_|"invalid minimal award sidecar")?;
     check_slot(&s,claim,receipt)?;
-    Ok(Some(s.receipt))
+    Ok(Some(s))
+}
+#[derive(Clone, Copy)]
+pub(super) struct PositionOrigin {
+    pub offer: Hash64,
+    pub issuance_daa: u64,
+    pub final_position: Option<(Hash64, Hash64)>,
+}
+impl Slot {
+    fn position_origin(&self) -> PositionOrigin {
+        PositionOrigin {
+            offer: self.offer,
+            issuance_daa: self.confirmation.issuance_daa(),
+            final_position: self.confirmation.final_position(self.receipt.quote.claim, self.receipt.work, self.receipt.source),
+        }
+    }
+}
+pub(super) fn position_origin(route:&crate::palw_kernel_route_v1::PalwKernelRouteStateV1,claim:Hash64,receipt:&AwardReceipt)
+    ->Result<Option<PositionOrigin>,&'static str>{
+    Ok(checked_slot(route,claim,receipt)?.map(|s|s.position_origin()))
 }
 fn check_slot(s:&Slot,claim:Hash64,receipt:&AwardReceipt)->Result<(),&'static str>{
     let r=&s.receipt;
@@ -94,10 +117,12 @@ fn check_slot(s:&Slot,claim:Hash64,receipt:&AwardReceipt)->Result<(),&'static st
 /// bounded confirmation is also checked by validate_state below.
 pub(super) fn credit_maturity(route:&crate::palw_kernel_route_v1::PalwKernelRouteStateV1,
     claim:Hash64,receipt:&AwardReceipt)->Result<Option<u64>,&'static str>{
-    let Some(award)=checked(route,claim,receipt)? else{return Ok(None)};
-    let k=slot_key(true,claim);
-    let slot=decode(&k,route.aux.get(&(TABLE,k.clone())).ok_or("missing minimal credit owner")?)
-        .map_err(|_|"invalid minimal credit owner")?;
+    let Some(slot)=checked_slot(route,claim,receipt)? else{return Ok(None)};
+    Ok(Some(credit_maturity_for(route,claim,receipt,&slot)?))
+}
+fn credit_maturity_for(route:&crate::palw_kernel_route_v1::PalwKernelRouteStateV1,
+    claim:Hash64,receipt:&AwardReceipt,slot:&Slot)->Result<u64,&'static str>{
+    let award=&slot.receipt;
     let source=super::super::gc2_original_receipt::read_source(route,claim)
         .map_err(|_|"invalid minimal credit Original")?.ok_or("minimal credit lost its Original")?;
     super::super::fast_jobs::execution::check_source(route,&source)
@@ -115,7 +140,7 @@ pub(super) fn credit_maturity(route:&crate::palw_kernel_route_v1::PalwKernelRout
             .map_err(|_|"invalid minimal credit consumed Work")? {
         return Err("minimal credit differs from first authenticated monetary maturity")
     }
-    Ok(Some(daa))
+    Ok(daa)
 }
 pub(super) fn check_retained_confirmation(
     state: &PalwChainStateV2,
@@ -142,14 +167,11 @@ impl PalwChainStateV2 {
         ->io::Result<Option<serde_json::Value>> {
         let Some(route)=self.kernel_route.as_ref() else{return Ok(None)};
         let Some(receipt)=self.moe3_award_receipt(claim) else{return Ok(None)};
-        let Some(award)=checked(route,claim,&receipt).map_err(io::Error::other)? else{return Ok(None)};
-        let key=slot_key(true,claim);
-        let slot=decode(&key,route.aux.get(&(TABLE,key.clone())).ok_or_else(bad)?)?;
+        let Some(slot)=checked_slot(route,claim,&receipt).map_err(io::Error::other)? else{return Ok(None)};
         // The existing owner check reopens the exact native funding and one-use
         // Work/Attempt consumption. Presence of an award row alone is insufficient.
-        let issuance_daa=credit_maturity(route,claim,&receipt).map_err(io::Error::other)?.ok_or_else(bad)?;
-        let mut view=slot.confirmation.checked_observation(self,claim,award.source,max_refs)?;
-        if slot.confirmation.issuance_daa()!=issuance_daa{return Err(bad())}
+        credit_maturity_for(route,claim,&receipt,&slot).map_err(io::Error::other)?;
+        let mut view=slot.confirmation.checked_observation(self,claim,slot.receipt.source,max_refs)?;
         view["monetaryConsumptionChecked"]=serde_json::Value::Bool(true);
         Ok(Some(view))
     }
@@ -173,9 +195,10 @@ pub(in crate::palw_state_v2) fn validate_state(state:&PalwChainStateV2)->Result<
             let receipt=state.moe3_award_receipt(s.receipt.quote.claim).ok_or(invalid.clone())?;
             receipt.check_minimal_window(&offer.offer.job.quote,s.confirmation.issuance_daa()).map_err(|_|invalid.clone())?;
             check_slot(&s,s.receipt.quote.claim,&receipt).map_err(|_|invalid.clone())?;
-            super::position_fill::resolve(route,s.receipt.quote.claim,&receipt,Some(s.receipt.quote.offer)).map_err(|_|invalid.clone())?;
+            super::position_fill::resolve(route,s.receipt.quote.claim,&receipt,Some(s.position_origin())).map_err(|_|invalid.clone())?;
             if state.minimal_review_reward_quote(s.receipt.quote.claim,receipt.coinbase).map_err(|_|invalid.clone())?
                 !=Some(s.receipt.quote){return Err(invalid)}
+            super::service_replay::check_issuance_queue(state, &receipt, &s.receipt)?;
             if route.aux.contains_key(&(TABLE,row(b'L',s.receipt.quote.claim.as_byte_slice()))){return Err(invalid)}
         } else if s.confirmation!=super::gc2_confirmation::MinimalSourceConfirmationV1::placeholder(state).map_err(|_|invalid.clone())? {
             return Err(invalid)
@@ -195,18 +218,49 @@ pub(in crate::palw_state_v2) fn validate_state(state:&PalwChainStateV2)->Result<
     }
     Ok(())
 }
-pub(in crate::palw_state_v2) fn check_delta(delta:&PalwStateDeltaV2)->Result<(),PalwStateV2Error>{
-    let invalid=PalwStateV2Error::DeltaMismatch("invalid minimal issuance slot transition");
-    for e in &delta.entries{
-        let PalwDeltaEntryV2::KernelRouteRow{table,key:k,old,new}=e else{continue};
-        if !k.starts_with(PREFIX){continue}if *table!=TABLE{return Err(invalid)}
-        match (old,new){
-            (None,Some(raw))=>{let s=decode(k,raw).map_err(|_|invalid.clone())?;
-                if s.awarded&&s.receipt.block!=delta.point.block{return Err(invalid)}},
-            (Some(raw),None)=>{if decode(k,raw).map_err(|_|invalid.clone())?.awarded{return Err(invalid)}},
-            _=>return Err(invalid),
-        }
-    }Ok(())
+// The issuance slot is the last row of fee admission. At award it is
+// rekeyed exactly once by bind(). Only carry its fixed identity between
+// decodes, never retain two variable-sized confirmation vectors.
+pub(in crate::palw_state_v2) fn reserved(k:&[u8],raw:&[u8])->io::Result<(Hash64,Hash64,(Hash64,usize))>{
+    if !k.starts_with(PREFIX) || k.len()!=PREFIX.len()+65 || k[PREFIX.len()]!=0 {return Err(bad())}
+    let slot=decode(k,raw)?;
+    if slot.awarded {return Err(bad())}
+    Ok((slot.offer,slot.lease,slot.confirmation.reservation()))
+}
+
+pub(in crate::palw_state_v2) fn check_binding(
+    at:PalwBlockContextV2, old:(&[u8],&[u8]), new:(&[u8],&[u8]),
+)->io::Result<()>{
+    if !new.0.starts_with(PREFIX) || new.0.len()!=PREFIX.len()+65 || new.0[PREFIX.len()]!=1 || old.1.len()!=new.1.len() {return Err(bad())}
+    let owner=reserved(old.0,old.1)?;
+    let slot=decode(new.0,new.1)?;
+    let receipt=&slot.receipt;
+    if !slot.awarded || owner!=(slot.offer,slot.lease,slot.confirmation.reservation())
+        || receipt.block!=at.block || slot.confirmation.issuance_daa()!=at.daa_score
+        || slot.confirmation.final_position(receipt.quote.claim,receipt.work,receipt.source).is_none()
+    {
+        return Err(bad())
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(in crate::palw_state_v2) fn journal_entry(
+    offer:Hash64,lease:Hash64,profile:Hash64,capacity:usize,block:Option<Hash64>,
+)->PalwDeltaEntryV2{
+    let h=Hash64::from_u64_word;
+    let awarded=block.is_some();
+    let mut receipt=empty();
+    if let Some(block)=block{
+        receipt=MinimalReviewAwardReceiptV2{version:2,source:h(8),block,work:h(6),reservation:h(7),
+            quote:MinimalReviewRewardQuoteV1{version:2,offer,claim:h(2),payer:h(5),fee_finalization:h(9),
+                nominal_sompi:100,panel_budget_sompi:5,paid_service_sompi:3,reimbursement_sompi:3,
+                unissued_sompi:2,issued_sompi:98}};
+    }
+    let confirmation=super::gc2_confirmation::MinimalSourceConfirmationV1::journal_example(profile,capacity,awarded);
+    let key=slot_key(awarded,if awarded{receipt.quote.claim}else{offer});
+    let slot=Slot{offer,lease,awarded,receipt,confirmation};
+    PalwDeltaEntryV2::KernelRouteRow{table:TABLE,key,old:None,new:Some(borsh::to_vec(&slot).unwrap())}
 }
 crate::palw_native_resource_v1::native_struct!(MinimalReviewAwardReceiptV2;version,source,block,work,reservation,quote);
 crate::palw_native_resource_v1::wire::wire_struct!(MinimalReviewAwardReceiptV2;u16,Hash64,Hash64,Hash64,Hash64,MinimalReviewRewardQuoteV1);

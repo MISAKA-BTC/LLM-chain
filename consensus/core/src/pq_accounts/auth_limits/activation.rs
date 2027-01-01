@@ -8,6 +8,7 @@ use crate::{
     config::params::{ForkActivation, Params},
     evm::{F003_VERIFY_GAS, MAX_EVM_ACCEPTED_GAS_PER_CHAIN_BLOCK},
     network::NetworkId,
+    palw_unified_carrier_and_eligibility_v1::schedule::{ScheduleLimits, SchedulePolicy},
 };
 use kaspa_hashes::Hash;
 
@@ -74,7 +75,10 @@ pub(super) const fn legacy_hold(gas: u64) -> bool {
     gas >= F003_VERIFY_GAS
 }
 
-pub(super) fn legacy_capacity(gas: u64) -> Result<(), &'static str> {
+// A coexistence quote is derived from the ORIGINAL gas domain, never
+// appended to the old signed message. The largest outer witness must
+// fit too, even when the internal ceiling alone looks affordable.
+fn legacy_quote(outer: super::Usage, gas: u64) -> Result<super::Declaration, &'static str> {
     let limit = legacy_f003_usage_bound(gas)?;
     if limit.checks > F003_TX_MAX.checks {
         return Err("legacy EVM gas ceiling exceeds eight internal verifications");
@@ -85,13 +89,26 @@ pub(super) fn legacy_capacity(gas: u64) -> Result<(), &'static str> {
     if limit.units > F003_TX_MAX.units {
         return Err("legacy F003 verification ceiling exceeds authorization units");
     }
+    if !outer.add_checked(limit).is_ok_and(|total| total.fits(super::TX_MAX)) {
+        return Err("legacy outer and F003 together exceed the transaction allowance");
+    }
+    Ok(super::Declaration { dynamic: limit, f003: limit })
+}
+
+pub(super) fn legacy_limits(outer: super::Usage, gas: u64) -> Result<super::Declaration, &'static str> {
+    let quote = legacy_quote(outer, gas)?;
     // This transaction bound does not prove compatibility of the
     // accepted stream, including skipped transactions. Preserve the
     // original conservative hold and the waiting-pool reservation.
     if legacy_hold(gas) {
         return Err("legacy F003 coexistence remains on hold");
     }
-    Ok(())
+    Ok(quote)
+}
+
+fn legacy_capacity(gas: u64) -> Result<(), &'static str> {
+    // The dual legacy envelope dominates both other outer witnesses.
+    legacy_limits(super::dual(), gas).map(drop)
 }
 
 // A valid MinimalGC2 source may have a minimal confirmer. Even with
@@ -109,17 +126,27 @@ fn minimal_reward_capacity(profile: u16, active: bool, needs_anchor: bool) -> Re
     Ok(())
 }
 
+// A funded qualification followed by even one signature (the carrier
+// payer or the first C1 vote). This lower bound may refuse an operation,
+// never admit one in lieu of opening its complete selected history.
+pub(super) fn funded_qualification_floor() -> std::io::Result<()> {
+    use crate::palw_state_v2::gc2_dealer_publication::MINIMUM_QUALIFICATION_CHECKS;
+    let unit = super::Scheme::MlDsa87.cost();
+    if !unit.times(MINIMUM_QUALIFICATION_CHECKS)?.add_checked(unit)?.fits(super::TX_MAX) {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "GC2 funded qualification exceeds AUTH_LIMITS_V1"));
+    }
+    Ok(())
+}
+
 // selected_profile closes enrollment, not grants. The signed release
 // deadline and original retention interval belong to each accepted
 // funding contract. IsolatedDealerDescriptor does not bound them by
 // enroll_until_daa. There is no proof of discharge in the release row.
 fn dealer_capacity(version: u16, enroll_until: u64, from: u64) -> Result<(), &'static str> {
-    use crate::palw_state_v2::gc2_dealer_publication::MINIMUM_QUALIFICATION_CHECKS;
     if version != 2 {
         return Ok(());
     }
-    let unit = super::Scheme::MlDsa87.cost();
-    if !unit.times(MINIMUM_QUALIFICATION_CHECKS).and_then(|q| q.add_checked(unit)).is_ok_and(|p| p.fits(super::TX_MAX)) {
+    if funded_qualification_floor().is_err() {
         return Err(if from < enroll_until {
             "new GC2 funded qualifications exceed AUTH_LIMITS_V1"
         } else {
@@ -170,26 +197,66 @@ fn common_joint_capacity(roles: Option<u64>, recovery: Option<u64>) -> Result<()
     Ok(())
 }
 
-// The first child authenticates the four seat/channel pairs once.
+// Creation cannot assume a scored anchor, a retained T13 inventory or
+// the selection of a funded parent. Price the full fallback here.
 // Nine Ready records suffice for a quorum, but a legal four-dealer cut
 // can include every holder for every dealer. checked_opening requires
 // max_ready >= 16. The entire cut must fit one operation even before VSS.
-const SCHEDULE_CUT_REQUIRED_CAPACITY: u64 = 4 * 2 + 4 * 4;
+const SCHEDULE_CUT_REQUIRED_CAPACITY: u64 = 4 * 2 + ScheduleLimits::FULL_READY_ROWS as u64;
 
-fn schedule_capacity(
-    policy: Option<&crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy>,
-) -> Result<(), &'static str> {
-    // The approved plan has no sunset. A later activation can also open
-    // new rounds. Use the same validated policy as the selected reader.
-    if policy.is_none() {
-        return Ok(());
-    }
-    if !super::Scheme::MlDsa87.cost().times(SCHEDULE_CUT_REQUIRED_CAPACITY).is_ok_and(|u| u.fits(super::TX_MAX)) {
+/// A lower bound for one legal full Ready cut, not a charge on the
+/// funding transaction or an estimate of an already published quorum.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleCreationQuote {
+    observed_daa: u64,
+    auth_limits_from_daa: Option<u64>,
+    full_cut_before_vss: super::Usage,
+    operation_limit: super::Usage,
+    full_cut_exceeds_limit: bool,
+}
+
+fn schedule_cut_price() -> Result<super::Usage, &'static str> {
+    super::Scheme::MlDsa87.cost().times(SCHEDULE_CUT_REQUIRED_CAPACITY).map_err(|_| "SCHEDULE qualification price overflow")
+}
+
+fn check_full_cut(price: super::Usage) -> Result<(), &'static str> {
+    if !price.fits(super::TX_MAX) {
         return Err("SCHEDULE first-child qualification exceeds AUTH_LIMITS_V1 before VSS rechecks");
     }
     // A larger operations limit alone cannot establish the maximum for
     // retransmissions, complaint histories or a concurrent publication.
     Err("SCHEDULE replay requires complete qualification and publication bounds before AUTH_LIMITS_V1")
+}
+
+fn schedule_capacity(policy: Option<&SchedulePolicy>) -> Result<(), &'static str> {
+    // The approved plan has no sunset. A later activation can also open
+    // new rounds. Use the same validated policy as the selected reader.
+    if policy.is_some() {
+        check_full_cut(schedule_cut_price()?)?;
+    }
+    Ok(())
+}
+
+fn schedule_quote(observed_daa: u64, from: Option<u64>) -> Result<ScheduleCreationQuote, &'static str> {
+    let price = schedule_cut_price()?;
+    if from.is_some_and(|cut| observed_daa >= cut) {
+        check_full_cut(price)?;
+    }
+    Ok(ScheduleCreationQuote {
+        observed_daa,
+        auth_limits_from_daa: from,
+        full_cut_before_vss: price,
+        operation_limit: super::TX_MAX,
+        full_cut_exceeds_limit: !price.fits(super::TX_MAX),
+    })
+}
+
+/// New local work only. An unfunded candidate may not have a selected
+/// anchor yet, so checking the configured winner alone is insufficient.
+/// A selected tip does not establish the eventual acceptance clock.
+pub fn check_schedule_creation(params: &Params, observed_daa: u64) -> Result<ScheduleCreationQuote, &'static str> {
+    schedule_quote(observed_daa, scheduled(params)?)
 }
 
 // A measured TIR contract with the supplier fence can require a TFO2
@@ -201,13 +268,29 @@ fn family_capacity(public: Option<ForkActivation>, supplier: Option<ForkActivati
     if !measured || [public, supplier].into_iter().any(|at| at.is_none_or(|f| f == ForkActivation::never())) {
         return Ok(());
     }
-    if !Scheme::MlDsa87.cost().times(HISTORY_FAMILY_CHECKS).is_ok_and(|u| u.fits(TX_MAX)) {
-        return Err("TFO2 history and complete family approvals exceed AUTH_LIMITS_V1 before inputs");
+    if !Scheme::MlDsa87.cost().times(HISTORY_FAMILY_CHECKS + 4 + 1 + 1).is_ok_and(|u| u.fits(TX_MAX)) {
+        return Err("TFO2 history and complete family approvals exceed AUTH_LIMITS_V1 with PrefixUse, one export and one funding input");
     }
-    // Even a future increase in limits would still have to account for
-    // the permitted prefix operations and the literal paying inputs.
+    // Four roles with history, PrefixUse, one re-export and a single ML-DSA
+    // input fit. A second export or another input can exceed the ceiling.
     Err("TFO2 coexistence needs full prefix and funding input capacity before AUTH_LIMITS_V1")
 }
+
+// Concrete op12 release probes, all inputs ML-DSA-87. Ordinary validation
+// and Full capture each check the locked input and a separate fee input.
+const PAYMENT_INPUT_CHECKS: u64 = 2 * 2;
+// Quote::close with three original roles, one Open input, no joins and
+// a surviving A lock. Check the old R pair, the registration pair and its
+// Full input, then one successor pair shared by the raw payment owner.
+// The last control (Expire or signed Cancel) is priced separately.
+const CONTINUING_POSTER_CHECKS: u64 = PAYMENT_INPUT_CHECKS + 3 + 1 + 2 + (2 + 1) + 2;
+const TWO_INPUT_CANCEL_CHECKS: u64 = CONTINUING_POSTER_CHECKS + 2 + 2; // signatures and archived inputs
+// Quote::case without relay or joins. Authenticate Result, consent and
+// three roles once. Open has one input and BindResult is read in both
+// journals. Witness, one ExactFrame and Finish each have one Full input.
+// The opening is shared, but the packet is checked in the payment preview,
+// rehearsal and application. This lower bound excludes all P votes.
+const CASE_PAYMENT_FLOOR: u64 = PAYMENT_INPUT_CHECKS + (2 + 3) + (1 + 2) + 3 + 1 + 3;
 
 // Object 176 is selected only by the joint Assignment and Positive
 // fences. They have no sunset. An earlier cut can therefore have open
@@ -219,48 +302,44 @@ fn assignment_capacity(court: ForkActivation, assignment: ForkActivation, relay:
         return Ok(());
     }
     let fits = |checks| Scheme::MlDsa87.cost().times(checks).is_ok_and(|usage| usage.fits(TX_MAX));
-    // One ordinary spending input. Unused Expire needs two walks of
-    // three roles, Open and Expire inputs. A continuing R adds two
-    // package + Full checks per walk and one binding of both signatures.
-    let unused = 1 + 2 * (3 + 1 + 1);
-    if relay != ForkActivation::never() && !fits(unused + 2 * (2 + 1) + 2) {
-        return Err("Assignment op12 continuing R exceeds AUTH_LIMITS_V1 even for unused Expire without joins");
+    if relay != ForkActivation::never() && !fits(TWO_INPUT_CANCEL_CHECKS) {
+        return Err("Assignment op12 continuing R exceeds AUTH_LIMITS_V1 after a two-input Cancel");
     }
-    // Cooperative unused returns can fit. A consumed Case must re-open
-    // both signed bundles (pin and owner), the Open roles, payer and
-    // both miner checks in UTXO qualification and selected application.
-    // This excludes later events and Full inputs.
-    if !fits(1 + 2 * (2 + 2 + 3 + 1 + 2)) {
-        return Err("Assignment op12 Case settlement exceeds AUTH_LIMITS_V1 even before archived inputs");
+    if !fits(CASE_PAYMENT_FLOOR) {
+        return Err("Assignment op12 Case settlement with Witness, ExactFrame and Finish exceeds AUTH_LIMITS_V1 before P votes");
     }
     // Larger ceilings would still need exact variable-length replay
     // and P vote pricing above the current rejection floors.
     Err("Assignment Case replay and P votes need capacity before AUTH_LIMITS_V1")
 }
 
+// Execution knows only the original Genesis. Reject ambiguous rows at
+// configuration time as well, even if they have different network names.
+fn release(rows: &[Release], genesis: Hash64) -> Result<Option<Release>, &'static str> {
+    let mut matches = rows.iter().filter(|r| r.genesis == genesis);
+    let Some(row) = matches.next().copied() else { return Ok(None) };
+    if matches.next().is_some() || row.version != 1 || row.from_daa == u64::MAX {
+        return Err("ambiguous, unsupported or disabled AUTH_LIMITS_V1 release");
+    }
+    Ok(Some(row))
+}
+
 /// Execution receives the selected network's Genesis after normal
 /// parameter validation. A lookup cannot authorize a new envelope by itself.
 pub(super) fn boundary(genesis: Hash64) -> Option<u64> {
-    let mut rows = RELEASES.iter().filter(|r| r.genesis == genesis);
-    let row = rows.next()?;
+    let row = release(RELEASES, genesis).ok()??;
     let from = misaka_pq_auth::evm::metered::boundary(genesis, crate::evm::EVM_CHAIN_ID)?;
-    (rows.next().is_none()
-        && row.version == 1
-        && from == row.from_daa
-        && legacy_capacity(MAX_EVM_ACCEPTED_GAS_PER_CHAIN_BLOCK).is_ok())
-    .then_some(from)
+    (from == row.from_daa && legacy_capacity(MAX_EVM_ACCEPTED_GAS_PER_CHAIN_BLOCK).is_ok()).then_some(from)
 }
 
 pub fn scheduled(params: &Params) -> Result<Option<u64>, &'static str> {
-    let mut rows = RELEASES.iter().filter(|r| r.network == params.net && r.genesis == params.genesis.hash);
-    let Some(row) = rows.next() else {
+    let Some(row) = release(RELEASES, params.genesis.hash)? else {
         if misaka_pq_auth::evm::metered::boundary(params.genesis.hash, crate::evm::EVM_CHAIN_ID).is_some() {
             return Err("metered EVM format without an approved AUTH_LIMITS_V1 release");
         }
         return Ok(None);
     };
-    if rows.next().is_some()
-        || row.version != 1
+    if row.network != params.net
         || row.params != params.consensus_params_id()
         || params.evm_activation_daa_score > row.from_daa
         || crate::pq_accounts::fresh_falcon_profile(params).is_none_or(|p| {
@@ -323,7 +402,7 @@ mod tests {
         }
         assert!(family_capacity(early, early, false).is_ok());
         for (public, supplier) in [(early, early), (early, later), (later, early)] {
-            assert!(family_capacity(public, supplier, true).unwrap_err().contains("complete family approvals"));
+            assert!(family_capacity(public, supplier, true).unwrap_err().contains("full prefix and funding input capacity"));
         }
     }
 
@@ -339,9 +418,30 @@ mod tests {
             assert!(assignment_capacity(first, start, off).unwrap_err().contains("Case settlement"));
             assert!(assignment_capacity(first, start, later).unwrap_err().contains("continuing R"));
         }
-        // Existing, cooperative, unused close under the original table
-        // has no Case reconstruction and no registered successor.
-        assert!(super::super::Scheme::MlDsa87.cost().times(1 + 2 * (3 + 2 + 2)).unwrap().fits(super::super::TX_MAX));
+    }
+
+    #[test]
+    fn assignment_release_distinguishes_shared_close_from_extra_inputs_and_case_replay() {
+        use super::super::{BLOCK_MAX, Scheme, TX_MAX};
+        let ml = Scheme::MlDsa87.cost();
+        // Without R, Cancel reopens three roles, Open and Cancel inputs
+        // and the two cancellation signatures exactly once.
+        let cooperative = ml.times(PAYMENT_INPUT_CHECKS + 3 + 1 + 1 + 2).unwrap();
+        assert_eq!(cooperative.checks, 11);
+        assert!(cooperative.fits(TX_MAX));
+        let expired = ml.times(CONTINUING_POSTER_CHECKS + 1).unwrap();
+        let cancelled = expired.add_checked(ml.times(2).unwrap()).unwrap();
+        assert_eq!(expired.checks, 16);
+        assert_eq!(cancelled.checks, 18);
+        assert!(expired.fits(TX_MAX) && cancelled.fits(TX_MAX));
+        let extra_input = ml.times(TWO_INPUT_CANCEL_CHECKS).unwrap();
+        assert_eq!(extra_input, cancelled.add_checked(ml).unwrap());
+        for probe in [extra_input, ml.times(CASE_PAYMENT_FLOOR).unwrap()] {
+            assert_eq!(probe.checks, 19);
+            assert_eq!(probe.auth_bytes, 137_161);
+            assert!(probe.checks <= TX_MAX.checks && probe.units <= TX_MAX.units);
+            assert!(probe.auth_bytes > TX_MAX.auth_bytes && !probe.fits(TX_MAX) && probe.fits(BLOCK_MAX));
+        }
     }
 
     #[test]
@@ -356,7 +456,13 @@ mod tests {
         assert!(roster.add_checked(ready).unwrap().fits(TX_MAX));
         // The old double-read would reject even the smallest quorum.
         assert!(!roster.add_checked(roster).unwrap().add_checked(ready).unwrap().fits(TX_MAX));
-        let cut = roster.add_checked(signature.times(16).unwrap()).unwrap();
+        // A T13 parent authenticated on funding leaves room for the full
+        // Ready cut but does not promise that all VSS histories will fit.
+        let qualified = signature.times(16).unwrap();
+        assert!(qualified.fits(TX_MAX));
+        assert!(qualified.add_checked(signature.times(2).unwrap()).unwrap().fits(TX_MAX));
+        assert!(!qualified.add_checked(signature.times(3).unwrap()).unwrap().fits(TX_MAX));
+        let cut = roster.add_checked(qualified).unwrap();
         assert_eq!(cut, signature.times(SCHEDULE_CUT_REQUIRED_CAPACITY).unwrap());
         assert!(cut.fits(BLOCK_MAX));
         assert!(cut.checks <= TX_MAX.checks && cut.units <= TX_MAX.units && cut.auth_bytes > TX_MAX.auth_bytes);
@@ -365,6 +471,43 @@ mod tests {
             policy.activation_daa = from;
             assert!(schedule_capacity(Some(&policy)).unwrap_err().contains("first-child"));
         }
+    }
+
+    #[test]
+    fn schedule_creation_prices_unanchored_plans_without_applying_a_future_or_missing_release() {
+        use crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePlan;
+        let (mut candidate, _) = SchedulePlan::two_publication_plans_for_tests();
+        candidate.plan_anchor = Hash64::default();
+        // No winner yet, but an independently supplied proposal still
+        // has the same qualification requirement as the eventual plan.
+        assert!(schedule_capacity(None).is_ok());
+        let quote = check_schedule_creation(&crate::config::params::MAINNET_PARAMS, u64::MAX).unwrap();
+        assert_eq!(quote.auth_limits_from_daa, None);
+        assert_eq!(quote.full_cut_before_vss.checks, 24);
+        assert_eq!(quote.full_cut_before_vss.auth_bytes, 173_256);
+        assert_eq!(quote.operation_limit.auth_bytes, 131_072);
+        assert!(quote.full_cut_exceeds_limit);
+        let parent = schedule_quote(49, Some(50)).unwrap();
+        assert_eq!(parent.full_cut_before_vss, quote.full_cut_before_vss);
+        let held = schedule_capacity(Some(&candidate)).unwrap_err();
+        for observed in [50, 51, u64::MAX] {
+            assert_eq!(schedule_quote(observed, Some(50)), Err(held));
+        }
+    }
+
+    #[test]
+    fn schedule_diagnostic_separates_the_observed_point_from_full_ready_capacity() {
+        let now = schedule_quote(29, None).unwrap();
+        let later = schedule_quote(29, Some(30)).unwrap();
+        let displayed = serde_json::to_value(later).unwrap();
+        assert_eq!(displayed["observedDaa"], 29);
+        assert_eq!(displayed["authLimitsFromDaa"], 30);
+        assert_eq!(displayed["fullCutBeforeVss"]["authBytes"], 173_256);
+        assert_eq!(displayed["operationLimit"]["authBytes"], 131_072);
+        assert_eq!(displayed["fullCutExceedsLimit"], true);
+        let inactive = serde_json::to_value(now).unwrap();
+        assert!(inactive["authLimitsFromDaa"].is_null());
+        assert_eq!(inactive["fullCutBeforeVss"], displayed["fullCutBeforeVss"]);
     }
 
     #[test]
@@ -414,6 +557,43 @@ mod tests {
         }
         assert_eq!(dealer_capacity(1, 150, 149), Ok(()));
     }
+    #[test]
+    fn original_genesis_has_one_execution_and_admission_release_or_none() {
+        let p = &crate::config::params::MAINNET_PARAMS;
+        let genesis = p.genesis.hash;
+        let row = Release { network: p.net, genesis, params: p.consensus_params_id(), from_daa: 50, version: 1 };
+        assert_eq!(release(&[row], genesis).unwrap().unwrap().from_daa, 50);
+        assert!(release(&[row], Hash64::from_u64_word(17)).unwrap().is_none());
+        let other = Release { network: crate::config::params::DEVNET_PARAMS.net, ..row };
+        assert!(release(&[row, other], genesis).is_err());
+        assert!(release(&[Release { version: 2, ..row }], genesis).is_err());
+        assert!(release(&[Release { from_daa: u64::MAX, ..row }], genesis).is_err());
+        assert_eq!(boundary(genesis), None);
+    }
+
+    #[test]
+    fn legacy_inner_work_shares_outer_and_block_limits_without_unlocking_wide_calls() {
+        use super::super::{Block, F003_BLOCK_MAX, Scheme, dual};
+        let gas = |words: u64| 21_000 + F003_VERIFY_GAS + 3 * words + words * words / 512;
+        let falcon = Scheme::Falcon512.cost();
+        let large = legacy_quote(falcon, gas(3072)).unwrap();
+        assert_eq!(large.dynamic.auth_bytes, 98_304);
+        assert!(legacy_quote(dual(), gas(3072)).unwrap_err().contains("together"));
+        assert!(legacy_limits(falcon, gas(3072)).unwrap_err().contains("on hold"));
+        // Synthetic reservation only. No active network admits these calls.
+        let quote = legacy_quote(falcon, gas(2048)).unwrap();
+        assert_eq!(quote.dynamic, quote.f003);
+        assert_eq!(quote.f003.auth_bytes * 8, F003_BLOCK_MAX.auth_bytes);
+        let mut meter = Block::default();
+        for _ in 0..8 {
+            meter.reserve(falcon, quote).unwrap().finish().unwrap();
+        }
+        let used = falcon.add_checked(quote.dynamic).unwrap().times(8).unwrap();
+        assert_eq!(meter.used(), used);
+        assert!(meter.reserve(falcon, quote).is_err());
+        assert_eq!(meter.used(), used);
+    }
+
     #[test]
     fn legacy_f003_bound_debits_one_intrinsic_without_relaxing_the_hold() {
         for n in [1, F003_TX_MAX.checks, F003_TX_MAX.checks + 1] {

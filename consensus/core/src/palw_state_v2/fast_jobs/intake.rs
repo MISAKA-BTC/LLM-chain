@@ -4,7 +4,7 @@ use super::*;
 use crate::palw_state_v2::fast_cycle::FastCycleLeaseReceipt;
 
 impl FastCycleLeaseReceipt {
-    pub(super) fn original_fee_maturity(&self, params: &Params) -> u64 {
+    pub(in crate::palw_state_v2) fn original_fee_maturity(&self, params: &Params) -> u64 {
         if self.lease.independent() { params.coinbase_spend_maturity() } else { params.coinbase_maturity() }
     }
 

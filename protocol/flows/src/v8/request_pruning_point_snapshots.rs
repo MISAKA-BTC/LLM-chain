@@ -272,6 +272,9 @@ impl RequestPruningPointPalwStateFlow {
                 self.router.enqueue(make_message!(Payload::PruningPointPalwState, refused)).await?;
                 continue;
             }
+            if msg.include_journals && (!msg.chunked || self.router.properties().protocol_version < crate::flow_context::PROTOCOL_VERSION_PALW_SNAPSHOT_COMPRESSED) {
+                return Err(ProtocolError::Other("unexpected PALW journal negotiation"));
+            }
             if msg.chunked {
                 self.serve_chunked(msg).await?;
                 continue;
@@ -469,6 +472,18 @@ impl RequestPruningPointPalwStateFlow {
             kaspa_core::debug!("[palw-sidecar] expired chunk sender discarded point={pp}");
             self.chunks = None;
         }
+        // Raw journal packets can only continue a prepaid compressed
+        // snapshot on this connection. Never open a DB lookup by peer root.
+        let continuation = msg.include_journals && codec == 0;
+        if continuation && !self.chunks.as_ref().is_some_and(|s| s.serving_journals_v2() && root == Some(s.root)) {
+            let refused = PruningPointPalwStateMessage { chunked: true, ..Default::default() };
+            self.router.enqueue(make_message!(Payload::PruningPointPalwState, refused)).await?;
+            return Ok(());
+        }
+        if self.chunks.as_ref().is_some_and(|s| s.serving_journals_v2()) && !continuation {
+            self.chunks = None;
+        }
+        let include = msg.include_journals;
         if self.chunks.is_none() {
             if (msg.chunk_index == 0) != root.is_none() {
                 return Err(ProtocolError::Other("PALW snapshot start/resume root and index disagree"));
@@ -492,7 +507,7 @@ impl RequestPruningPointPalwStateFlow {
             let session = self.ctx.consensus().unguarded_session();
             let sender = session
                 .spawn_blocking(move |c| {
-                    if codec == crate::palw_snapshot_chunks::SNAPSHOT_CODEC_ZLIB_V1 && let Some(nonce) = nonce
+                    if !include && codec == crate::palw_snapshot_chunks::SNAPSHOT_CODEC_ZLIB_V1 && let Some(nonce) = nonce
                         && let Some((parent, lease)) = c.pq_pruning_parent_for_serve(pp)
                             .map_err(|_| ServeFailure::new("snapshot_read", "PQ predecessor unavailable"))? {
                         spill.session.hold_native_resource_lease(lease);
@@ -510,14 +525,23 @@ impl RequestPruningPointPalwStateFlow {
                     let declarations = c
                         .palw_class_carriages_for_snapshot_v1(&carriage, nonce.is_some())
                         .map_err(|error| ServeFailure::declaration(&error))?;
-                    match nonce {
+                    let mut sender = match nonce {
                         Some(nonce) if codec == SNAPSHOT_CODEC_ROWS_V1 => {
                             SnapshotSender::encode_row_snapshot(spill, pp, &carriage, &declarations, nonce, c)
                         }
                         Some(nonce) => SnapshotSender::encode_snapshot_compressed(spill, pp, &carriage, &declarations, nonce),
                         None => SnapshotSender::encode_snapshot(spill, pp, &carriage, &declarations),
                     }
-                    .map_err(|error| ServeFailure::encoding(&error))
+                    .map_err(|error| ServeFailure::encoding(&error))?;
+                    if nonce.is_some() {
+                        sender.charges = c.palw_snapshot_relay_charges_v2(&carriage)
+                            .map_err(|e| ServeFailure::io("snapshot relay fees", &e))?;
+                    }
+                    if include {
+                        sender.append_journals_v2(|out| c.write_pruning_journals_v2(&carriage, out))
+                            .map_err(|e| ServeFailure::io("snapshot assignment journals", &e))?;
+                    }
+                    Ok(sender)
                 })
                 .await;
             let mut sender = match sender {
@@ -532,7 +556,14 @@ impl RequestPruningPointPalwStateFlow {
             // Continuations may spend that traversal, but cannot rewind or duplicate a chunk.
             // Compression must not make a large reconstruction cheap to repeat.
             // Charge the larger canonical traversal/wire size before continuation.
-            let traversed = sender.total.max(sender.profile.map_or(0, |p| p.decoded));
+            let extra = sender.extra_bytes_v2();
+            let Ok(traversed) = crate::palw_snapshot_chunks::charge_extent_v2(sender.total, sender.profile, extra) else {
+                let traversed = sender.total.max(sender.profile.map_or(0, |p| p.decoded));
+                self.ctx.palw_gossip().charge_sidecar_serve(peer, traversed + extra as u64);
+                report_palw_refusal(pp, "chunked", ServeFailure::new("canonical_size", "relay_charges"));
+                self.router.enqueue(make_message!(Payload::PruningPointPalwState, refused)).await?;
+                return Ok(());
+            };
             self.ctx.palw_gossip().charge_sidecar_serve(peer, traversed);
             if let Some(root) = root
                 && let Err(error) = sender.resume(pp, root, msg.chunk_index)
@@ -547,6 +578,10 @@ impl RequestPruningPointPalwStateFlow {
         if sender.profile.map(|p| p.nonce) != nonce || sender.profile.map_or(0, |p| p.codec) != codec {
             return Err(ProtocolError::Other("PALW snapshot nonce/codec changed during stream"));
         }
+        if sender.requested_journals_v2() != include {
+            return Err(ProtocolError::Other("PALW journal request changed during stream"));
+        }
+        let root = if continuation && msg.chunk_index == 0 { None } else { root };
         let (reply, _chunk_lease) = sender.reply_message(pp, root, msg.chunk_index).map_err(|why| match why {
             crate::palw_snapshot_chunks::NativeSnapshotDecodeErrorV1::Capacity(why) => {
                 ProtocolError::LocalNativeCapacityUnavailable(why)
@@ -558,7 +593,7 @@ impl RequestPruningPointPalwStateFlow {
                 ProtocolError::Other("invalid PALW snapshot point/root/order")
             }
         })?;
-        if sender.next_index() == sender.count {
+        if sender.next_index() == sender.count && !sender.advance_journals_v2() {
             self.chunks = None;
         }
         self.router.enqueue(make_message!(Payload::PruningPointPalwState, reply)).await?;

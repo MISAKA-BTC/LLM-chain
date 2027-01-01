@@ -34,6 +34,18 @@ fn same_installation(
 }
 
 impl VirtualStateProcessor {
+    // A cold reader has no running service to finish a long ancestry walk.
+    // Resume only a single fixed route, never an entire payment review or
+    // handoff. Unknown holds, changed views and stalled cursors still fail.
+    pub(crate) fn gc2_recovery_route_v3<T>(&self, read: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+        let view = self.palw_historical_view_checked_v1()?;
+        super::super::gc2_ancestry_v1::resume_route(view.chain_history_scope_v1(), || self.gc2_recovery_guard_v1(view), read)
+    }
+
+    pub(crate) fn gc2_recovery_ancestor_v3(&self, low: BlockHash, high: BlockHash) -> io::Result<bool> {
+        self.gc2_recovery_route_v3(|| self.gc2_is_chain_ancestor_checked_v1(low, high))
+    }
+
     // The caller owns a short virtual_stores read guard.
     fn gc2_recovery_row_locked_v3(
         &self,
@@ -53,8 +65,46 @@ impl VirtualStateProcessor {
         version: u64,
         reviewed: Option<Gc2VirtualSidecarV2>,
     ) -> io::Result<Gc2VirtualSidecarV2> {
+        // The final writer confirmation runs under the same issuer gate
+        // as signal_exit. An exit before the first binding must win too.
+        self.check_shutdown_boundary().map_err(|_| io::Error::from(ErrorKind::Interrupted))?;
         let _stores = self.virtual_stores.try_read().ok_or(ErrorKind::WouldBlock)?;
         self.gc2_recovery_row_locked_v3(tip, version, reviewed)
+    }
+
+    // An approved handoff may advance the protected anchor in the same
+    // physical DB. Read all links under one import and pruning scope.
+    pub(crate) fn gc2_check_published_origin_v3(
+        &self,
+        params: &kaspa_consensus_core::config::params::Params,
+        imported: BlockHash,
+        version: u64,
+        row: Gc2VirtualPublication,
+    ) -> io::Result<bool> {
+        self.gc2_checked_history_read_v1(|| {
+            let tip = row.ledger_tip;
+            if !self.gc2_is_chain_ancestor_inner_checked_v1(imported, tip)? {
+                return Ok(false);
+            }
+            use crate::model::stores::gc2_bootstrap::trust;
+            // Only a recovered writer has independent records to inherit.
+            // Keep the state read under the same import/pruning view as the
+            // publication and recheck the physical sidecar after ancestry.
+            let native = trust::recovering(params)?.then(|| self.palw_certificate_state_v1(tip, None)).transpose()?;
+            trust::check_published_prefix(
+                params,
+                row,
+                native.as_ref().map(|point| &**point.state()),
+                |low, high| self.gc2_is_chain_ancestor_inner_checked_v1(low, high),
+                |expected| {
+                    if let Some(point) = &native {
+                        self.check_palw_historical_state_v1(point)?;
+                    }
+                    self.gc2_recovery_publication_v3(tip, version, Some(expected)).map(drop)
+                },
+            )?;
+            Ok(true)
+        })
     }
 
     pub(crate) fn gc2_review_installed_payments_v3(&self, tip: BlockHash, version: u64) -> io::Result<()> {
@@ -81,7 +131,8 @@ impl VirtualStateProcessor {
             let (reviewed, view, cash) = capture(None)?;
             let checked = self
                 .check_selected_payouts_v1(tip, Some(state), &cash, &view)
-                .and_then(|()| self.check_restored_custody_v1(state, &cash, Some(&view)));
+                .and_then(|()| self.check_court_custody_v1(state, &cash, Some(&view)))
+                .and_then(|_| self.check_restored_custody_v1(state, &cash, Some(&view)));
             self.check_palw_historical_state_v1(&native)?;
             self.gc2_clean_generation_v1(profile, version)?;
             capture(Some(reviewed))?;
@@ -94,6 +145,42 @@ impl VirtualStateProcessor {
 mod tests {
     use super::*;
     use crate::model::stores::gc2_ledger::Gc2VirtualSidecarV1;
+
+    #[test]
+    fn a_retired_processor_cannot_confirm_an_initial_recovery_publication() {
+        use crate::consensus::test_consensus::TestConsensus;
+        use kaspa_consensus_core::config::{ConfigBuilder, params::MAINNET_PARAMS};
+        let config = ConfigBuilder::new(MAINNET_PARAMS).skip_proof_of_work().build();
+        let consensus = TestConsensus::new(&config);
+        let handles = consensus.init();
+        let processor = consensus.virtual_processor().clone();
+        consensus.shutdown(handles);
+        // Even with a retained processor handle, exit takes precedence
+        // over any attempt to inspect or publish an installed sidecar.
+        let result = processor.gc2_recovery_publication_v3(config.params.genesis.hash, 1, None);
+        assert_eq!(result.unwrap_err().kind(), ErrorKind::Interrupted);
+    }
+
+    #[test]
+    fn cold_payment_edges_resume_separately_and_reject_a_changed_pruning_point() {
+        use super::super::super::gc2_ancestry_v1::{Gc2RouteContinuationV1, resume_route};
+        use kaspa_consensus_core::api::ChainHistoryScopeV1;
+        let h = BlockHash::from_u64_word;
+        let scope = ChainHistoryScopeV1 { import_epoch: 1, pruning_point: h(2) };
+        let slice = |scope, progress| io::Error::new(ErrorKind::WouldBlock, Gc2RouteContinuationV1 { scope, progress });
+        let mut edges = Vec::new();
+        // Progress is local to one edge. A second payment starts at a
+        // smaller cursor and must never repeat an already observed row.
+        for (block, first) in [(h(3), 20), (h(4), 1)] {
+            let mut attempts = [Err(slice(scope, first)), Err(slice(scope, first + 1)), Ok(block)].into_iter();
+            edges.push(resume_route(scope, || Ok(()), || attempts.next().unwrap()).unwrap());
+        }
+        assert_eq!(edges, [h(3), h(4)]);
+        let moved = ChainHistoryScopeV1 { pruning_point: h(9), ..scope };
+        let mut attempts = [Err(slice(scope, 1)), Err(slice(moved, 2)), Ok(h(5))].into_iter();
+        assert!(resume_route(scope, || Ok(()), || attempts.next().unwrap()).is_err());
+        assert_eq!(attempts.len(), 1);
+    }
 
     #[test]
     fn installed_recovery_requires_the_exact_virtual_binding_even_at_the_same_tip() {
@@ -131,6 +218,7 @@ mod tests {
             (7, Some(publication(Gc2VirtualSidecarV1 { certified_index: h(17), ..base })), h(4)),
             (7, Some(publication(Gc2VirtualSidecarV1 { virtual_binding: h(14), ..base })), h(4)),
             (7, Some(publication(Gc2VirtualSidecarV1 { parent_utxo_commitment: h(13), ..base })), h(4)),
+            (7, Some(publication(Gc2VirtualSidecarV1 { parent_palw_commitment: h(18), ..base })), h(4)),
         ] {
             assert_eq!(same_installation(7, generation, active, stored, tip, None).unwrap_err().kind(), ErrorKind::WouldBlock);
             if let Some(current) = stored {

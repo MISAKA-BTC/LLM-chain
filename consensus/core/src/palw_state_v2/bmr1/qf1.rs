@@ -43,11 +43,11 @@ pub(super) const PRODUCER40: u8 = 22;
 const PRODUCER_RECOVERY: u8 = 23;
 const WORK_FILING: u8 = 24;
 mod work_filing;
-pub(in crate::palw_state_v2) use work_filing::bind_work_filing;
+pub(in crate::palw_state_v2) use work_filing::{WorkDisclosure, bind_work_filing};
 mod producer_award;
 pub(in crate::palw_state_v2) use producer_award::open_producer;
 mod accounting;
-pub(in crate::palw_state_v2) use accounting::{bind_service, service_split, validate_recoveries};
+pub(in crate::palw_state_v2) use accounting::{bind_service, check_recovery_entries, service_split, validate_recoveries};
 pub(super) use accounting::bind_producer;
 use crate::palw_bmr1::{CourtSplit, Finder40Fence};
 use crate::palw_gc2::{public_activation as p2, public_court_activation_v1 as court_stage};
@@ -250,13 +250,16 @@ pub(in crate::palw_state_v2) fn review_limit(state: &PalwChainStateV2, case: Has
     Ok(read(state, review_limit_key(case))?.unwrap_or(review_hold::PRIVATE_UNWIND_UNITS))
 }
 
+pub(in crate::palw_state_v2) fn recovery_key(offence: Hash64) -> Vec<u8> {
+    row(COLLECTION, offence.as_byte_slice())
+}
 fn row(tag: u8, suffix: &[u8]) -> Vec<u8> {
     [PREFIX, &[tag], suffix].concat()
 }
 fn expiry(deadline: u64, claim: Hash64, role: u8) -> Vec<u8> {
     row(EXPIRY, &[deadline.to_be_bytes().as_slice(), claim.as_byte_slice(), &[role]].concat())
 }
-fn balance_key(bond: PalwBondKeyV2) -> Vec<u8> {
+pub(in crate::palw_state_v2) fn balance_key(bond: PalwBondKeyV2) -> Vec<u8> {
     row(BALANCE, &borsh::to_vec(&bond).expect("fixed bond"))
 }
 fn duty(role: u8) -> Result<Duty, PalwStateV2Error> {
@@ -283,7 +286,7 @@ pub(super) fn predecessor_contract_row_v1(k:&[u8],raw:&[u8])->std::io::Result<Op
 }
 
 
-#[derive(Clone, Copy, BorshSerialize, BorshDeserialize, serde::Serialize)]
+#[derive(Clone, Copy, PartialEq, Eq, BorshSerialize, BorshDeserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecoveryReceipt {
     pub claim: Hash64, pub decision: Hash64, pub case: Hash64, pub evidence_case: Hash64, pub evidence: Hash64,
@@ -313,7 +316,7 @@ impl RecoveryReceipt {
         if self.remaining_reserve() != Some(self.finder_reserve) {
             return Err(INVALID);
         }
-        b.write_kernel_row_encoded_v1(TABLE, &row(COLLECTION, offence.as_byte_slice()), Some(self))
+        b.write_kernel_row_encoded_v1(TABLE, &recovery_key(offence), Some(self))
     }
 }
 wire_struct!(RecoveryReceipt; Hash64, Hash64, Hash64, Hash64, Hash64, PalwBondKeyV2, u64, u64, u64, u64, u64, u64, u64, Option<Hash64>, u64, u64);
@@ -582,7 +585,7 @@ impl PalwChainStateV2 {
     }
 
     pub fn qf1_bmr1_recovery(&self, offence: Hash64) -> Option<RecoveryReceipt> {
-        self.kernel_route.as_ref()?.aux_row(TABLE, &row(COLLECTION, offence.as_byte_slice()))
+        self.kernel_route.as_ref()?.aux_row(TABLE, &recovery_key(offence))
     }
     pub fn qf1_bmr1_requires_consent(&self, claim: Hash64) -> bool {
         self.kernel_route.as_ref().is_some_and(|r| r.aux.contains_key(&(TABLE, row(MINER, claim.as_byte_slice()))))
@@ -895,23 +898,24 @@ fn collect_roles(b: &mut TransitionBuilder<'_>, p: &PalwBlockContextV2, claim: H
     Ok(())
 }
 
-fn still_owed(state: &PalwChainStateV2, claim: Hash64, role: u8, c: Contract) -> bool {
+fn still_owed(state: &PalwChainStateV2, claim: Hash64, role: u8, c: Contract) -> Result<bool, PalwStateV2Error> {
     let ms_held=match read::<DutyTermsV1>(state,ms_duty_key(claim,role)) {
         Ok(None)=>false,
         Ok(Some(_))=>state.fast_final_ms_duty_held(claim).ok().flatten().unwrap_or(true),
         Err(_)=>true,
     };
     let supplier_held = role == SUPPLIER
-        && crate::palw_state_v2::qf1_terminal_court::selected_v3::supplier_lock_open(state, claim).unwrap_or(true);
-    ms_held || supplier_held || state.qf1_unresolved_post_final_duty(claim) || review_hold::scheduled_case(state, c.model).is_some()
+        && crate::palw_state_v2::qf1_terminal_court::selected_v3::supplier_lock_open(state, claim)?;
+    Ok(ms_held || supplier_held || state.qf1_unresolved_post_final_duty_checked(claim)?
+        || review_hold::scheduled_case(state, c.model).is_some()
         || (matches!(role, MINER | PANEL) && state.qf1_first_refutation(claim).is_some()
-            && state.qf1_bmr1_recovery(offence_id(claim, role, c)).is_none())
+            && state.qf1_bmr1_recovery(offence_id(claim, role, c)).is_none()))
 }
 
 fn release(b: &mut TransitionBuilder<'_>, claim: Hash64, role: u8, c: Contract) -> Result<(), PalwStateV2Error> {
     let d = duty(role)?;
     if role == SUPPLIER {
-        if crate::palw_state_v2::qf1_terminal_court::selected_v3::supplier_lock_open(&b.state, claim).map_err(|_| INVALID)? {
+        if crate::palw_state_v2::qf1_terminal_court::selected_v3::supplier_lock_open(&b.state, claim)? {
             return Err(INVALID);
         }
         crate::palw_state_v2::qf1_terminal_court::release_supplier_inputs(b, claim)?;
@@ -953,7 +957,7 @@ fn revisit_deferred(b: &mut TransitionBuilder<'_>, now: u64) -> Result<(), PalwS
     let c: Contract = read(&b.state, row(role, claim.as_byte_slice()))?.ok_or(INVALID)?;
     if !b.state.qf1_has_post_final_contract(claim) || now < c.deadline
         || borsh::from_slice::<u64>(raw).map_err(|_| INVALID)? != c.deadline { return Err(INVALID); }
-    if !still_owed(&b.state, claim, role, c) {
+    if !still_owed(&b.state, claim, role, c)? {
         release(b, claim, role, c)?;
         b.write_kernel_row(TABLE, deferred_key(claim,role), None)?;
     }
@@ -984,7 +988,7 @@ pub(in crate::palw_state_v2) fn sweep(b: &mut TransitionBuilder<'_>, now: u64) -
             // A timely notice also carries follow-up filing rights to the signed hard cutoff.
             let followups = b.state.qf1_first_notice(claim).is_some()
                 && b.state.qf1_hard_end(claim).is_some_and(|end| now < end);
-            if followups || still_owed(&b.state, claim, role, c) {
+            if followups || still_owed(&b.state, claim, role, c)? {
                 b.write_kernel_row(TABLE, due, None)?;
                 if now < c.deadline {
                     b.write_kernel_row_encoded_v1(TABLE, &expiry(c.deadline, claim, role), Some(&true))?;
@@ -1136,7 +1140,7 @@ pub(in crate::palw_state_v2) fn has_court_reserve(state: &PalwChainStateV2, id: 
 
 pub(in crate::palw_state_v2) fn finish_distribution(b: &mut TransitionBuilder<'_>, offence: Hash64, amount: u64, payee: Option<Hash64>)
     -> Result<(), PalwStateV2Error> {
-    let key = row(COLLECTION, offence.as_byte_slice());
+    let key = recovery_key(offence);
     let Some(mut receipt) = read::<RecoveryReceipt>(&b.state, key.clone())? else {
         return producer_award::finish(b, offence, amount, payee);
     };
@@ -1294,7 +1298,7 @@ pub(in crate::palw_state_v2) fn public_court_update(extras: &PalwTransitionExtra
 
 /// Selected-branch counters for accounting consumers. A finder award may still
 /// be in the native payout queue. Count its eventual UTXO once at that queue.
-#[derive(Clone, Copy, Default, Debug, BorshSerialize, BorshDeserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug, BorshSerialize, BorshDeserialize)]
 pub struct SupplyTotals {
     pub recovered: u128,
     pub finder_reserved: u128,

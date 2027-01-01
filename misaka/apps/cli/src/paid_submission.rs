@@ -43,6 +43,7 @@ pub(crate) mod gc2_plan;
 pub(crate) mod gc2_deal;
 pub(crate) mod gc2_panel;
 pub(crate) mod gc2_court;
+pub(crate) mod source_payment;
 
 use crate::{CliError, CliResult, node::Ctx, exit, wallet};
 use kaspa_consensus_core::{Hash64, hashing::tx::hash, tx::Transaction};
@@ -1480,8 +1481,11 @@ pub async fn prove_schedule_channel(ctx:&Ctx,pinned:Hash64,path:&Path,seat:u8,cu
     use std::io::Write;
     let body=schedule_body(path)?;
     let node=wallet::connect(ctx).await?;
-    let (view,_)=selected_carriage(&node,pinned).await?;
+    let (view,head)=selected_carriage(&node,pinned).await?;
     if node.client.get_block_dag_info().await.map_err(error)?.sink!=pinned {return Err(error("SCHEDULE enrollment tip changed"));}
+    // The enrollment keys come from the committed parent. Check the
+    // creation boundary at the pinned header, which can already be newer.
+    kaspa_consensus_core::pq_accounts::auth_limits::check_schedule_creation(&node.params, head.daa_score).map_err(error)?;
     let proofs = {
         let _writer = node.writer()?;
         misaka_palw_remote::tb1_exposure::common_keys::sign_schedule_enrollment(&node.params,&view.state,&body,seat,custody).map_err(error)?
@@ -1499,6 +1503,7 @@ pub async fn fund_schedule_plan(ctx:&Ctx,pinned:Hash64,path:&Path,proofs:&[std::
     let node=wallet::connect(ctx).await?;
     let (view,head)=selected_carriage(&node,pinned).await?;
     let body=schedule_body(path)?;
+    let auth = kaspa_consensus_core::pq_accounts::auth_limits::check_schedule_creation(&node.params, head.daa_score).map_err(error)?;
     let signatures:Vec<_>=proofs.iter().map(|path|misaka_cli::paid_hex64::read(path,SCHEDULE_ENROLLMENT_BYTES)).collect::<Result<_,_>>().map_err(error)?;
     let rows:[&[u8];4]=signatures.iter().map(Vec::as_slice).collect::<Vec<_>>().try_into().map_err(|_|error("expected four SCHEDULE enrollment packets in seat order"))?;
     let candidate=candidate.map(|path| {
@@ -1512,7 +1517,7 @@ pub async fn fund_schedule_plan(ctx:&Ctx,pinned:Hash64,path:&Path,proofs:&[std::
     }
     let tx=misaka_cli::paid_hex64::fund(&Config::new(node.params.clone()),input,packet).map_err(error)?;
     save(output,pinned,&node.params,&serde_json::json!({"point":view.parent,"transactions":[tx]}))?;
-    println!("{}",serde_json::json!({"assignment":body.assignment,"round":body.round,"pinnedBlock":pinned,"output":output}));
+    println!("{}",serde_json::json!({"assignment":body.assignment,"round":body.round,"pinnedBlock":pinned,"output":output,"scheduleQualification":auth}));
     Ok(())
 }
 

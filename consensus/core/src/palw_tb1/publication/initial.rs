@@ -114,19 +114,7 @@ pub(crate) fn accepts_job(state: &PalwChainStateV2, lease: &CycleLeaseV1, daa: u
         return Ok(false);
     }
     if let Some(start) = state.tb1_common_direct_start()? {
-        if start.assignment != lease.role_assignment
-            || lease.source_anchor != start.block
-            || !service_open(daa, start.service_from_daa, start.service_until_exclusive, lease)
-            || start.evidence_until_exclusive != lease.original_evidence_until_exclusive_daa
-        {
-            return Ok(false);
-        }
-        let role = CommonVssEpoch::from_state(state)?.ok_or_else(invalid)?;
-        return Ok(role.direct_initial()
-            && role.assignment == start.assignment
-            && role.authority_block() == Some(start.block)
-            && role.authority_id == Some(start.authority)
-            && role.keys.iter().zip(&lease.operational_keys).all(|(k, id)| owner_key_commitment(k) == *id));
+        return direct_job(state, &start, lease, daa);
     }
     let Some(receipt) = state.tb1_common_initial_recovery()? else { return Ok(false) };
     let recovery = &receipt.terms;
@@ -142,6 +130,29 @@ pub(crate) fn accepts_job(state: &PalwChainStateV2, lease: &CycleLeaseV1, daa: u
         && role.epoch_number == 1
         && role.authority_block() == Some(receipt.block)
         && role.capacity_policy.is_some()
+        && role.keys.iter().zip(&lease.operational_keys).all(|(k, id)| owner_key_commitment(k) == *id))
+}
+
+// A selected direct start owns its original ROLE round even after
+// handover. Only accepts_job above can authorize fresh intake.
+pub(crate) fn direct_job(state: &PalwChainStateV2, start: &StartReceipt, lease: &CycleLeaseV1, daa: u64) -> io::Result<bool> {
+    use crate::palw_tb1::{rebootstrap::RecoveryPurpose, vss_public::successor_ready::common_round_ref};
+    if !lease.initial_resident()
+        || start.network != lease.network
+        || start.assignment != lease.role_assignment
+        || lease.source_anchor != start.block
+        || !service_open(daa, start.service_from_daa, start.service_until_exclusive, lease)
+        || start.evidence_until_exclusive != lease.original_evidence_until_exclusive_daa
+    {
+        return Ok(false);
+    }
+    let round = common_round_ref(start.assignment, RecoveryPurpose::Role);
+    let role = CommonVssEpoch::for_role_round(state, round)?.ok_or_else(invalid)?;
+    Ok(role.direct_initial()
+        && role.epoch_number == lease.role_epoch
+        && role.assignment == start.assignment
+        && role.authority_block() == Some(start.block)
+        && role.authority_id == Some(start.authority)
         && role.keys.iter().zip(&lease.operational_keys).all(|(k, id)| owner_key_commitment(k) == *id))
 }
 

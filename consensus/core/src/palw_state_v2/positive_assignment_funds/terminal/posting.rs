@@ -5,7 +5,7 @@
 use super::*;
 use crate::{
     palw_positive_rows_v2::{PositiveRowErrorV2, restore::visit_assigned_sources_v2},
-    palw_state_v2::positive_assignment_case::source::{settle_first_response, source_material},
+    palw_state_v2::positive_assignment_case::source::{payments, settle_first_response, source_material},
 };
 use misaka_palw_positive_contract::rows::ServiceReceiptRow;
 
@@ -184,6 +184,9 @@ impl Changes {
             matches(state, &NativeRowBody::ServiceReceipt(*paid))?;
         }
         let aux = &state.kernel_route_state_v1()?.aux;
+        if let NativeRowBody::Funding(before) = &self.before {
+            payments::cursor::full_predecessor(aux, before, slot.assignment, slot.close.origin).ok()?;
+        }
         for line in &slot.lines {
             batch::check_marker(aux, line, slot.input, Some(slot.origin))?;
         }
@@ -214,17 +217,35 @@ impl Changes {
         if found != keys.len() {
             return None;
         }
+        drop(keys);
         let start = at?;
         let end = start.checked_add(found)?.checked_add(self.responses.len())?.checked_add(1)?;
-        self.check_entries(slot, record::interval(delta, slot.origin, start..end)?)?;
-        // Earlier partial spends in the same block can move this cursor.
-        // Once drained there is no later continuation or second write.
-        let funding = self.after.key().encode();
-        if delta
-            .entries
-            .get(end..)?
+        let interval = record::interval(delta, slot.origin, start..end)?;
+        self.check_entries(slot, interval)?;
+        // Earlier partial spends may move this cursor. After the Full
+        // neither its drained balance nor its paid C receipts may be
+        // overwritten, even if a later write restores the expected bytes.
+        // Borrow only keys from the already checked native interval.
+        let paid: std::collections::BTreeSet<&[u8]> = interval
             .iter()
-            .any(|entry| matches!(entry, PalwDeltaEntryV2::KernelRouteRow {table: KERNEL_AUX_TABLE, key, ..} if *key == funding))
+            .filter_map(|entry| match entry {
+                PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, .. } => Some(key.as_slice()),
+                _ => None,
+            })
+            .collect();
+        // A Full C payment has its own slot. Even a temporary op12
+        // tail for the same Case would give the debit two histories.
+        let frozen = match &self.before {
+            NativeRowBody::Funding(f) => {
+                Some([NativeRowKey::Case(f.consent.case).encode(), NativeRowKey::JournalHead(f.consent.case).encode()])
+            }
+            _ => None,
+        };
+        if paid.len() != self.responses.len().checked_add(1)?
+            || delta.entries.get(end..)?.iter().any(|entry| {
+                matches!(entry, PalwDeltaEntryV2::KernelRouteRow {table: KERNEL_AUX_TABLE, key, ..}
+                    if paid.contains(key.as_slice()) || frozen.as_ref().is_some_and(|keys| keys.contains(key)))
+            })
         {
             return None;
         }
@@ -236,23 +257,85 @@ impl Changes {
     pub(super) fn check_entries(&self, slot: &batch::Full, entries: &[PalwDeltaEntryV2]) -> Option<()> {
         let mut entries = entries.iter();
         let mut pairs = self.responses.iter();
+        let mut previous = None;
+        let (mut paid, mut returned) = (0u64, 0u64);
         for line in &slot.lines {
-            let PalwDeltaEntryV2::KernelRouteRow { table: PALW_SETTLEMENT_ONCE_TABLE_V1, key, old: None, new: Some(bytes) } =
-                entries.next()?
-            else {
-                return None;
+            let once = entries.next()?;
+            let marker = if let (Purpose::CaseC, Some(unit)) = (slot.purpose, line.service) {
+                // The exact Full interval replaces the ordinary Case journal
+                // tail. Its paid receipt pair must still satisfy the same
+                // source-reader checks, including the original accepted duty.
+                let (before, after, marker) =
+                    payments::paid_pair(once, entries.next()?, slot.assignment, slot.input, source_material(slot.origin).ok()?)
+                        .ok()?;
+                if before.response != unit.proof
+                    || before.response.digest != unit.id
+                    || before.provider != unit.party
+                    || unit.amount != marker.amount
+                    || unit.account != slot.original
+                    || unit.purpose != prior::FIRST_RESPONSE
+                    || pairs.next()? != &(before, after)
+                    || previous.is_some_and(|prev| !follows_service(prev, &unit))
+                {
+                    return None;
+                }
+                previous = line.service.as_ref();
+                paid = paid.checked_add(marker.amount)?;
+                marker
+            } else {
+                if slot.purpose == Purpose::CaseC {
+                    if pairs.len() != 0 {
+                        return None;
+                    }
+                    returned = returned.checked_add(line.amount)?;
+                }
+                let PalwDeltaEntryV2::KernelRouteRow { table: PALW_SETTLEMENT_ONCE_TABLE_V1, key, old: None, new: Some(bytes) } = once
+                else {
+                    return None;
+                };
+                let marker: PalwSettlementOnceRowV1 = borsh::from_slice(bytes).ok()?;
+                marker.validate_v1(key).ok()?;
+                marker
             };
-            let marker: PalwSettlementOnceRowV1 = borsh::from_slice(bytes).ok()?;
-            marker.validate_v1(key).ok()?;
             if marker != assignment_marker(line.obligation, slot.input, line.amount, slot.origin.accepted_daa) {
                 return None;
             }
-            if slot.purpose == Purpose::CaseC && line.service.is_some() {
-                let (old, new) = pairs.next()?;
-                check_change(entries.next()?, &NativeRowBody::ServiceReceipt(*old), &NativeRowBody::ServiceReceipt(*new))?;
-            }
         }
         check_change(entries.next()?, &self.before, &self.after)?;
+        if slot.purpose == Purpose::CaseC {
+            let (NativeRowBody::Funding(old), NativeRowBody::Funding(new)) = (&self.before, &self.after) else { return None };
+            // The UTXO coalesces the refund. Its once markers must still
+            // return each original leg in order, including after partial
+            // payments. Equal totals alone cannot identify those rights.
+            let mut refunds = slot.lines.iter().skip(self.responses.len());
+            for (index, (before, after)) in
+                [(old.fee, new.fee), (old.capital, new.capital), (old.surplus, new.surplus)].into_iter().enumerate()
+            {
+                let amount = after.refunded.checked_sub(before.refunded)?;
+                if amount == 0 {
+                    continue;
+                }
+                let line = refunds.next()?;
+                let expected = PalwSettlementObligationV1::assignment_return_v2(
+                    slot.assignment,
+                    old.original_outpoint,
+                    u8::try_from(index + 1).ok()?,
+                    old.consent.payer,
+                    before.refunded,
+                );
+                if line.service.is_some() || line.amount != amount || line.obligation != expected {
+                    return None;
+                }
+            }
+            if refunds.next().is_some()
+                || returned != slot.payment.returned
+                || slot.payment.burned != 0
+                || (returned > 0 && slot.payment.outputs.last() != Some(&(old.consent.refund_payload, returned)))
+            {
+                return None;
+            }
+            payments::check_full_balance(old, new, slot.input, source_material(slot.origin).ok()?, paid, returned).ok()?;
+        }
         (entries.next().is_none() && pairs.next().is_none()).then_some(())
     }
 
@@ -287,6 +370,16 @@ impl Changes {
         Ok(())
     }
 
+    pub(super) fn write_posted(&self, builder: &mut TransitionBuilder<'_>, posted: &record::Posted) -> Result<(), PalwStateV2Error> {
+        if builder.entries.len() != posted.interval.start {
+            return Err(mismatch());
+        }
+        self.write_checked(builder, &posted.slot, |_, written| {
+            posted.interval.start.checked_add(written.len()) == Some(posted.interval.end)
+        })
+    }
+
+    #[cfg(test)]
     pub(super) fn write(&self, builder: &mut TransitionBuilder<'_>, slot: &batch::Full) -> Result<(), PalwStateV2Error> {
         self.write_checked(builder, slot, |_, _| true)
     }
@@ -347,4 +440,4 @@ fn inverse(rev: &PalwDeltaEntryV2, original: &PalwDeltaEntryV2) -> bool {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

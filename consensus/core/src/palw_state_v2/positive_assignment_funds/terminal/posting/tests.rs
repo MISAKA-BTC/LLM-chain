@@ -84,6 +84,32 @@ fn reopen_delta(b: &TransitionBuilder<'_>, from: usize, account: &Account<'_>, s
     assert_eq!(changes.locate(slot, &delta), Some(from..b.entries.len()));
     assert_eq!(record::paid_origin(account, changes.before.clone(), changes.after.clone()), Some(Some(slot.origin)));
     let end = delta.entries.len();
+    if let NativeRowBody::Funding(f) = &changes.before {
+        for key in [NativeRowKey::Case(f.consent.case), NativeRowKey::JournalHead(f.consent.case)] {
+            let encoded = key.encode();
+            let insert = delta.entries[..from]
+                .iter()
+                .find(|row| matches!(row, PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, key, .. } if key == &encoded))
+                .unwrap()
+                .clone();
+            let PalwDeltaEntryV2::KernelRouteRow { table, key, old, new } = insert.clone() else { unreachable!() };
+            delta.entries.push(PalwDeltaEntryV2::KernelRouteRow { table, key, old: new, new: old });
+            delta.entries.push(insert);
+            assert!(changes.locate(slot, &delta).is_none());
+            delta.entries.truncate(end);
+        }
+    }
+    if !changes.responses.is_empty() {
+        let response = delta.entries[from..end]
+            .iter()
+            .find(|e| matches!(e, PalwDeltaEntryV2::KernelRouteRow { table: KERNEL_AUX_TABLE, .. }))
+            .unwrap()
+            .clone();
+        assert_ne!(response, delta.entries[end - 1]);
+        delta.entries.push(response);
+        assert!(changes.locate(slot, &delta).is_none());
+        delta.entries.truncate(end);
+    }
     delta.entries.push(delta.entries[from].clone());
     assert!(changes.locate(slot, &delta).is_none());
     delta.entries.truncate(end);
@@ -141,9 +167,36 @@ fn check_poster_archive(
         entries: entries.to_vec(),
     };
     let interval = start..entries.len();
+    let live = record::Posted::from_live_prefix(slot.clone(), boundary, root, start).unwrap();
     let cold = record::Posted::from_checkpoint(slot.clone(), boundary, interval.end as u64).unwrap();
     let forward = record::Posted::from_accepted(slot.clone(), account, &carrier, &delta).unwrap();
+    // The same native prefix must seed a private writer for both sorts of
+    // recovery. It may not inherit the tip or copy unrelated block entries.
+    let params = params();
+    let rules =
+        PalwOrderedReplayRulesV1 { unavailable_abstains: true, capability_bound: true, uncertified_weightless: true, da_court: true };
+    let extras = PalwTransitionExtrasV1::default();
+    let heap = crate::palw_native_resource_v1::native_delta_replay_requests_v1(prefix, &delta).unwrap().checked_mul(2).unwrap();
+    let expected = &entries[interval.clone()];
+    for original in [&forward, &cold] {
+        let spend = record::Spend { carrier: &carrier, delta: &delta, original };
+        assert!(archive::replay_builder(&spend, &params, rules, &extras, heap - 1).is_err());
+        let mut replay = archive::replay_builder(&spend, &params, rules, &extras, heap).unwrap();
+        assert_eq!(&replay.state, prefix);
+        assert!(replay.entries.is_empty());
+        let changes = account.changes(&replay.state, slot).unwrap();
+        changes.write_verified(&mut replay, slot, expected, |s| s != prefix).unwrap();
+        assert_eq!(replay.entries.as_slice(), expected);
+        assert_eq!(carrier.prefix_state().unwrap(), prefix);
+        assert!(changes.write_verified(&mut replay, slot, expected, |_| true).is_err());
+        changes.undo(&mut replay, slot, expected).unwrap();
+        assert_eq!(&replay.state, prefix);
+        assert_eq!(carrier.prefix_state().unwrap(), prefix);
+    }
+    assert_eq!(borsh::to_vec(&live).unwrap(), borsh::to_vec(&cold).unwrap());
     assert_eq!(borsh::to_vec(&cold).unwrap(), borsh::to_vec(&forward).unwrap());
+    assert!(record::Posted::from_live_prefix(slot.clone(), boundary, root, start + 1).is_none());
+    assert!(record::Posted::from_live_prefix(slot.clone(), boundary, Hash64::from_u64_word(99), start).is_none());
     let mut changed = delta.clone();
     changed.entries.swap(interval.start, interval.start + 1);
     assert!(record::Posted::from_accepted(slot.clone(), account, &carrier, &changed).is_none());
@@ -215,7 +268,27 @@ fn full_poster_debit_rolls_back_a_late_duplicate_and_reopens_only_its_own_balanc
     assert_eq!(collision, b.state.state_root());
     assert_eq!(b.entries.len(), from + 1);
     b.restore(save);
-    changes.write(&mut b, &slot).unwrap();
+    let script = tx.outputs[1].script_public_key.clone();
+    let inputs = [UtxoEntry::new(175, script.clone(), 10, false), UtxoEntry::new(10, script, 10, false)];
+    let boundary = AssignmentControlBoundaryV2::from_actual_data_v2(
+        slot.assignment,
+        slot.origin,
+        Hash64::from_u64_word(15),
+        prior,
+        from,
+        &inputs,
+        10,
+    )
+    .unwrap();
+    let mut posted = record::Posted::from_live_prefix(slot.clone(), boundary, prior, from).unwrap();
+    posted.interval.end += 1;
+    assert!(changes.write_posted(&mut b, &posted).is_err());
+    assert_eq!(b.state.state_root(), prior);
+    assert_eq!(b.entries.len(), from);
+    assert_eq!(origins(&b.state), Some(vec![]));
+    posted.interval.end -= 1;
+    changes.write_posted(&mut b, &posted).unwrap();
+    assert_eq!(posted.interval, from..b.entries.len());
     reopen_delta(&b, from, &account, &slot, &changes);
     check_poster_archive(&original, &tx, &account, &slot, &b.entries, from);
     let paid = b.state.state_root();
@@ -284,8 +357,27 @@ fn worker(a: &misaka_palw_positive_contract::assignment::rows::AssignmentRow) ->
 
 #[test]
 fn full_case_reopens_equal_price_units_in_accepted_order_and_restores_both_receipts() {
-    let (a, ..) = journal_fixture();
-    let (_, _, case, mut f, ..) = crate::palw_positive_rows_v2::tests::signed_bundle_with_refund(10, true);
+    case_interval(true);
+}
+
+#[test]
+fn full_case_refund_only_requires_an_intact_selected_journal_and_all_original_legs() {
+    case_interval(false);
+}
+
+fn case_interval(with_responses: bool) {
+    let (mut a, ..) = journal_fixture();
+    let (_, mut result, mut case, mut f, ..) = crate::palw_positive_rows_v2::tests::signed_bundle_with_refund(10, true);
+    a.status = misaka_palw_positive_contract::assignment::rows::AssignmentStatusV2::Consumed { case: case.case, result: case.result };
+    result.role_assignment = AcceptedMaterial { origin: a.origin, digest: a.id().0 };
+    let head = misaka_palw_positive_contract::rows::JournalHeadRow {
+        case: case.case,
+        sequence: 9,
+        previous: Digest([41; 64]),
+        head: Digest([42; 64]),
+        history: at(f.funding_origin, 9),
+    };
+    case.last_event = head.history.origin;
     f.last_settlement = None;
     let id = a.id();
     let params = params();
@@ -303,6 +395,8 @@ fn full_case_reopens_equal_price_units_in_accepted_order_and_restores_both_recei
         NativeRowBody::Assignment(a),
         NativeRowBody::AssignmentRole(worker.clone()),
         NativeRowBody::AssignmentUse(used),
+        NativeRowBody::Result(result),
+        NativeRowBody::JournalHead(head),
         NativeRowBody::Case(case),
         NativeRowBody::Funding(f.clone()),
     ] {
@@ -310,32 +404,44 @@ fn full_case_reopens_equal_price_units_in_accepted_order_and_restores_both_recei
     }
     let (party, recipient) = fixed_provider(&b.state.kernel_route_state_v1().unwrap().aux, id).unwrap();
     let mut units = Vec::new();
-    for (n, unit) in [(7, 2), (8, 1)] {
-        let response = at(used.origin, n);
-        let row = ServiceReceiptRow {
+    if with_responses {
+        b.write_assignment_aux_v2(NativeRowBody::SourceUnion(misaka_palw_positive_contract::rows::SourceUnionRow {
             case: case.case,
-            result: case.result,
             kind: SourceKind::Input,
             source: Digest([33; 64]),
-            unit,
-            duty: at(used.origin, 6),
-            response,
-            provider: party,
-            bytes: 32,
-            additional_work: 1,
-            settlement: None,
-        };
-        b.write_assignment_aux_v2(NativeRowBody::ServiceReceipt(row)).unwrap();
-        units.push(Unit {
-            account: f.original_outpoint,
-            purpose: prior::FIRST_RESPONSE,
-            id: response.digest,
-            party,
-            recipient,
-            amount: 3,
-            proof: response,
-            position: n.into(),
-        });
+            source_units: 3,
+            requested_units: 2,
+            completed_units: 2,
+            union: at(used.origin, 6),
+        }))
+        .unwrap();
+        for (n, unit) in [(7, 2), (8, 1)] {
+            let response = at(used.origin, n);
+            let row = ServiceReceiptRow {
+                case: case.case,
+                result: case.result,
+                kind: SourceKind::Input,
+                source: Digest([33; 64]),
+                unit,
+                duty: at(used.origin, 6),
+                response,
+                provider: party,
+                bytes: 32,
+                additional_work: 1,
+                settlement: None,
+            };
+            b.write_assignment_aux_v2(NativeRowBody::ServiceReceipt(row)).unwrap();
+            units.push(Unit {
+                account: f.original_outpoint,
+                purpose: prior::FIRST_RESPONSE,
+                id: response.digest,
+                party,
+                recipient,
+                amount: 3,
+                proof: response,
+                position: n.into(),
+            });
+        }
     }
     let empty = BalanceLeg { initial: 0, remaining: 0, burned: 0, paid: 0, refunded: 0 };
     let account = Account {
@@ -356,6 +462,38 @@ fn full_case_reopens_equal_price_units_in_accepted_order_and_restores_both_recei
         close: at(used.origin, 20),
     };
     let slot = prepare(&account, party);
+    if !with_responses {
+        assert_eq!(slot.payment.outputs, vec![(account.refund, 35)]);
+        let changes = account.changes(&b.state, &slot).unwrap();
+        let prefix = b.state.clone();
+        let first = b.entries.len();
+        changes.write(&mut b, &slot).unwrap();
+        reopen_delta(&b, first, &account, &slot, &changes);
+        let entries = b.entries[first..].to_vec();
+        assert_eq!(entries.len(), 4);
+        assert!(payments::visit_groups(&entries, |_, _, _| Ok(())).is_err());
+        let mut swapped = entries.clone();
+        swapped.swap(0, 1);
+        let mut altered = slot.clone();
+        altered.lines.swap(0, 1);
+        assert!(changes.check_entries(&altered, &swapped).is_none());
+        let mut diverted = slot.clone();
+        diverted.payment.outputs[0].0.0[0] ^= 1;
+        assert!(changes.check_entries(&diverted, &entries).is_none());
+        let checkpoint = b.try_checkpoint().unwrap();
+        let mut shifted = head;
+        shifted.history = slot.close;
+        b.write_assignment_aux_v2(NativeRowBody::JournalHead(shifted)).unwrap();
+        assert!(changes.undo(&mut b, &slot, &entries).is_err());
+        b.restore(checkpoint);
+        changes.undo(&mut b, &slot, &entries).unwrap();
+        assert_eq!(prefix, b.state);
+        changes.write_verified(&mut b, &slot, &entries, |_| true).unwrap();
+        assert!(changes.write_verified(&mut b, &slot, &entries, |_| true).is_err());
+        changes.undo(&mut b, &slot, &entries).unwrap();
+        assert_eq!(prefix, b.state);
+        return;
+    }
     assert_eq!(slot.payment.outputs, vec![(recipient, 3), (recipient, 3), (account.refund, 29)]);
     let save = b.try_checkpoint().unwrap();
     let mut changed = worker;
@@ -372,6 +510,30 @@ fn full_case_reopens_equal_price_units_in_accepted_order_and_restores_both_recei
     check_original(&b.state, slot.origin, &account, false);
     reopen_delta(&b, from, &account, &slot, &changes);
     let forward = b.entries[from..].to_vec();
+    // The shared receipt reader accepts this interval only with the
+    // reconstructed slot. Appending unrelated rows cannot manufacture
+    // a missing ordinary journal tail.
+    changes.check_entries(&slot, &forward).unwrap();
+    let mut diverted = slot.clone();
+    diverted.payment.returned -= 1;
+    diverted.payment.burned = 1;
+    assert!(changes.check_entries(&diverted, &forward).is_none());
+    let mut extended = forward.clone();
+    extended.extend_from_slice(&forward[..2]);
+    assert!(payments::visit_groups(&extended, |_, _, _| Ok(())).is_err());
+    let mut repeated = forward.clone();
+    repeated[2..4].clone_from_slice(&forward[..2]);
+    assert!(changes.check_entries(&slot, &repeated).is_none());
+    // Reorder every projected copy together. A matching total, party,
+    // delta and paid receipt vector do not change the accepted order.
+    let mut reversed_slot = slot.clone();
+    reversed_slot.lines.swap(0, 1);
+    let mut reversed = forward.clone();
+    reversed[..4].rotate_left(2);
+    let mut reversed_changes =
+        Changes { before: changes.before.clone(), after: changes.after.clone(), responses: changes.responses.clone() };
+    reversed_changes.responses.reverse();
+    assert!(reversed_changes.check_entries(&reversed_slot, &reversed).is_none());
     let mut swapped = forward.clone();
     swapped.swap(1, 3);
     assert!(changes.undo(&mut b, &slot, &swapped).is_err());
@@ -381,8 +543,11 @@ fn full_case_reopens_equal_price_units_in_accepted_order_and_restores_both_recei
     assert!(account.changes(&b.state, &slot).is_some());
 }
 
-#[test]
-fn retired_join_posts_worker_fee_and_returns_personal_capital_only_to_the_original_payer() {
+pub(in super::super) fn retired_join() -> (
+    misaka_palw_positive_contract::assignment::rows::AssignmentRow,
+    AssignmentRoleRow,
+    misaka_palw_positive_contract::assignment::rows::AssignmentProverFundingRow,
+) {
     use misaka_palw_positive_contract::{
         assignment::{role_actions::AssignmentProverJoinV2, rows::AssignmentProverFundingRow},
         identity::{PUBKEY_BYTES, principal},
@@ -391,7 +556,6 @@ fn retired_join_posts_worker_fee_and_returns_personal_capital_only_to_the_origin
     let id = a.id();
     let payer_key = [77; PUBKEY_BYTES];
     let owner = principal(&payer_key);
-    let refund = Digest(kaspa_hashes::blake2b_512_address_payload(&payer_key).as_bytes());
     let event = at(a.origin, 7);
     let prover = NativeOutpoint { transaction: NativeHash64([55; 64]), index: 1 };
     let coin = NativeOutpoint { transaction: event.origin.carrier_transaction, index: 0 };
@@ -449,6 +613,19 @@ fn retired_join_posts_worker_fee_and_returns_personal_capital_only_to_the_origin
         liability: event,
         last_settlement: None,
     };
+    (a, role, f)
+}
+
+#[test]
+fn retired_join_posts_worker_fee_and_returns_personal_capital_only_to_the_original_payer() {
+    let (a, role, f) = retired_join();
+    let id = a.id();
+    let coin = f.original_outpoint;
+    let event = role.admission;
+    let consent = f.consent;
+    let prover = consent.prover;
+    let owner = consent.payer;
+    let refund = Digest(kaspa_hashes::blake2b_512_address_payload(&f.payer_key).as_bytes());
     let params = params();
     let extras = PalwTransitionExtrasV1::default();
     let mut b = TransitionBuilder::new(&state(), &params, false, false, false, false, &extras);
@@ -473,7 +650,7 @@ fn retired_join_posts_worker_fee_and_returns_personal_capital_only_to_the_origin
         owner,
         refund,
         initial: 20,
-        legs: [leg(0), f.fee, f.capital, f.surplus],
+        legs: [BalanceLeg { initial: 0, remaining: 0, paid: 0, refunded: 0, burned: 0 }, f.fee, f.capital, f.surplus],
         service: std::slice::from_ref(&unit),
         burn: [0; 4],
         outcome: Outcome::Failure,
@@ -526,6 +703,8 @@ fn selected_at(state: &PalwChainStateV2, origin: AcceptedOrigin) -> PalwChainSta
 fn check_original(state: &PalwChainStateV2, origin: AcceptedOrigin, account: &Account<'_>, live: bool) {
     let restored = selected_at(state, origin);
     let point = native_assignment_outpoint_v2(account.original);
+    let locks = SelectedFundingV2::read(&restored).unwrap();
+    assert_eq!(locks.positive_case.contains_key(&point) || locks.assignment_prover.contains_key(&point), live);
     let entry = UtxoEntry::new(account.initial, p2pkh_mldsa87_spk(&account.refund.0), origin.accepted_daa, false);
     for present in [false, true] {
         let result = SelectedFundingV2::check_restored_utxos_v2(&restored, |p| {
@@ -609,6 +788,54 @@ fn selected_assignment_coin_requires_the_original_or_exact_paid_continuation_at_
     b.write_assignment_once_v2(obligation, a.original_outpoint, due.amount, event.accepted_daa).unwrap();
     let after = selected_at(&b.state, event);
     read(&after, false).unwrap();
+    assert!(SelectedFundingV2::read(&after).unwrap().assignment.contains_key(&next));
+    for point in [original, next] {
+        use crate::{palw_funded_escrow_v1::PalwFundedEscrowRowV1, palw_positive_assignment_funds_v2::AssignmentFundsErrorV2};
+        let mut overlap = after.clone();
+        let h = Hash64::from_u64_word;
+        let escrow = PalwFundedEscrowRowV1::fresh_v1(h(1), h(2), point, 170, h(3), h(4), 10, 100, true).unwrap();
+        overlap.funded_escrows.insert(escrow.contract_id, escrow);
+        assert_eq!(SelectedFundingV2::read(&overlap).err(), Some(AssignmentFundsErrorV2::DuplicateLock));
+        assert!(read(&overlap, false).is_err());
+        overlap.funded_escrows.remove(&h(1));
+        assert!(SelectedFundingV2::read(&overlap).is_ok());
+        read(&overlap, false).unwrap();
+    }
+    // The selected tip may advance while this contract stays untouched.
+    // Split the five-unit payment into independently keyed legs. Their
+    // total and debit score must still describe one spend of the original.
+    {
+        use crate::palw_settlement_once_v1::{PALW_SETTLEMENT_ONCE_TABLE_V1, PalwSettlementDebitV1, PalwSettlementOnceRowV1};
+        let split = |first_amount, first_daa, second_amount, second_daa| {
+            let mut s = after.clone();
+            let tip = s.last_point.as_mut().unwrap();
+            tip.blue_score += 1;
+            tip.daa_score += 1;
+            tip.block = Hash64::from_u64_word(91);
+            let aux = &mut s.kernel_route.as_mut().unwrap().aux;
+            let key = (PALW_SETTLEMENT_ONCE_TABLE_V1, obligation.id_v1().to_vec());
+            let mut marker: PalwSettlementOnceRowV1 = borsh::from_slice(&aux[&key]).unwrap();
+            let refund =
+                PalwSettlementObligationV1::assignment_return_v2(a.assignment, a.original_outpoint, 3, a.authorization.payer, 0);
+            assert_ne!(obligation.id_v1(), refund.id_v1());
+            for (id, amount, daa) in [(obligation, first_amount, first_daa), (refund, second_amount, second_daa)] {
+                marker.obligation = id;
+                marker.amount = amount;
+                marker.debit = PalwSettlementDebitV1::NativeUtxo { outpoint: original, amount };
+                marker.settled_daa = daa;
+                marker.validate_v1(&id.id_v1()).unwrap();
+                aux.insert((PALW_SETTLEMENT_ONCE_TABLE_V1, id.id_v1().to_vec()), borsh::to_vec(&marker).unwrap());
+            }
+            read(&s, false)
+        };
+        split(2, 20, 3, 20).unwrap();
+        assert!(split(2, 20, 2, 20).is_err());
+        assert!(split(2, 19, 3, 19).is_err());
+        assert!(split(2, 20, 4, 20).is_err());
+        assert!(split(2, 19, 3, 20).is_err());
+        assert!(split(2, 9, 3, 9).is_err());
+        assert!(split(2, 21, 3, 21).is_err());
+    }
     assert!(read(&after, true).is_err());
     assert!(check(&after, None).is_err());
 
@@ -631,6 +858,30 @@ fn selected_assignment_coin_requires_the_original_or_exact_paid_continuation_at_
     b.write_assignment_aux_v2(NativeRowBody::AssignmentFunding(terminal)).unwrap();
     let final_state = selected_at(&b.state, closed.origin);
     check(&final_state, None).unwrap();
+    // Neither a zero balance nor a missing coin proves that the
+    // continuation actually paid every leg of the terminal refund.
+    {
+        use crate::palw_settlement_once_v1::{PALW_SETTLEMENT_ONCE_TABLE_V1, PalwSettlementDebitV1, PalwSettlementOnceRowV1};
+        let refund = PalwSettlementObligationV1::assignment_return_v2(a.assignment, a.original_outpoint, 3, a.authorization.payer, 0);
+        let key = (PALW_SETTLEMENT_ONCE_TABLE_V1, refund.id_v1().to_vec());
+        let mut broken = final_state.clone();
+        let raw = broken.kernel_route.as_mut().unwrap().aux.remove(&key).unwrap();
+        assert!(check(&broken, None).is_err());
+        let mut last: PalwSettlementOnceRowV1 = borsh::from_slice(&raw).unwrap();
+        for (amount, daa) in [(24, 20), (26, 20), (25, 21)] {
+            last.amount = amount;
+            last.debit = PalwSettlementDebitV1::NativeUtxo { outpoint: next, amount };
+            last.settled_daa = daa;
+            last.validate_v1(&key.1).unwrap();
+            broken.kernel_route.as_mut().unwrap().aux.insert(key.clone(), borsh::to_vec(&last).unwrap());
+            let mut later = broken.clone();
+            let tip = later.last_point.as_mut().unwrap();
+            tip.blue_score += 2;
+            tip.daa_score += 2;
+            tip.block = Hash64::from_u64_word(92);
+            assert!(check(&later, None).is_err());
+        }
+    }
     assert!(read(&final_state, false).is_err());
     b.restore(checkpoint);
     check(&selected_at(&b.state, event), Some(first.clone())).unwrap();

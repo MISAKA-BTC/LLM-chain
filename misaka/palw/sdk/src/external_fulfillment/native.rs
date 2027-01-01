@@ -303,6 +303,35 @@ fn provider_error(error: io::Error) -> io::Error {
     }
 }
 
+// The ledger publication stays pinned across both calls. A local issuer
+// failure blocks the effect. Reserve the journal-wide stop for actual
+// journal, ledger and authenticated provider contradictions.
+fn guarded_handoff<P>(
+    mut acquire: impl FnMut() -> io::Result<Option<P>>,
+    claim: &mut dyn FnMut() -> io::Result<()>,
+    deliver: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    let mut permit = || {
+        acquire().map_err(|error| match error.kind() {
+            ErrorKind::InvalidData | ErrorKind::UnexpectedEof => io::Error::new(ErrorKind::WouldBlock, error),
+            _ => error,
+        })
+    };
+    let guarded = {
+        let initial = permit()?;
+        claim()?;
+        initial.is_some()
+    };
+    // Do not reacquire a node read guard recursively. A stop waiting on
+    // the old reader must be able to drain after the durable claim. Once
+    // consumed, a missing permit leaves only reconciliation on restart.
+    let active = permit()?;
+    if active.is_some() != guarded {
+        return Err(ErrorKind::WouldBlock.into());
+    }
+    deliver()
+}
+
 impl Relayer for NativeRelayer<'_> {
     fn check_after_persist(&self, key: Hash64) -> io::Result<()> {
         self.recheck(key)
@@ -355,11 +384,11 @@ impl Relayer for NativeRelayer<'_> {
             if std::mem::replace(&mut invoked, true) {
                 return Err(ErrorKind::InvalidData.into());
             }
-            // The delivery claim is irreversible. A held local issuer must
-            // leave it unconsumed. Retain both gates through the provider call.
-            let _permit = kaspa_consensus_core::pq_accounts::trust_anchor::signing_permit_for(request.genesis)?;
-            claim()?;
-            service.deliver_once(key, request).map_err(provider_error)
+            guarded_handoff(
+                || kaspa_consensus_core::pq_accounts::trust_anchor::signing_permit_for(request.genesis),
+                claim,
+                || service.deliver_once(key, request).map_err(provider_error),
+            )
         })?;
         if !invoked {
             return Err(ErrorKind::WouldBlock.into());

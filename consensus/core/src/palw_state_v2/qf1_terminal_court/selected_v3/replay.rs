@@ -77,7 +77,7 @@ pub(in crate::palw_state_v2) fn validate_snapshot(route: &Route) -> io::Result<(
             ARCHIVE => {
                 let (_, contract) = registration(route, id)?;
                 let (at, _): (Observed, panel::PoolBookingV2) = borsh::from_slice(raw)?;
-                check_archived_claim(route, id, contract.limits, at)?;
+                let _ = check_archived_claim(route, id, contract.limits, at)?;
             }
             CLAIM => {
                 let row = borsh::from_slice::<Selected>(raw)?;
@@ -107,6 +107,7 @@ pub(in crate::palw_state_v2) fn validate_snapshot(route: &Route) -> io::Result<(
     }
     if !claims.is_empty() {
         supply::funding::check_owner_count(route, held_pairs)?;
+        supply::funding::check_assessments(route)?;
     }
     capacity::check_live(route)?;
     if !slots.is_empty() || court::registration::has_releases() {
@@ -143,14 +144,15 @@ pub(in crate::palw_state_v2) fn validate_snapshot(route: &Route) -> io::Result<(
 
 // A snapshot has no adjacent LastPoint delta. Require the archived
 // parent to cover the actual selected lock, publication and docket too.
-fn check_archived_claim(route: &Route, id: Hash64, limits: court::Limits, at: Observed) -> io::Result<()> {
-    let Some(claim) = read::<Hash64>(route, ISSUED, id)? else { return Ok(()) };
+fn check_archived_claim(route: &Route, id: Hash64, limits: court::Limits, at: Observed) -> io::Result<Option<Selected>> {
+    let Some(claim) = read::<Hash64>(route, ISSUED, id)? else { return Ok(None) };
     let row = read::<Selected>(route, CLAIM, claim)?.ok_or_else(invalid)?;
     if row.reservation != id || row.claim != claim {
         return Err(invalid());
     }
     row.checked_publication(at, limits, docket::published(route, claim)?)?;
-    docket::checked_through(route, &row, at)
+    docket::checked_through(route, &row, at)?;
+    Ok(Some(row))
 }
 
 fn changed(delta: &PalwStateDeltaV2, prefix: &[u8], id: Hash64) -> bool {
@@ -216,6 +218,7 @@ pub(in crate::palw_state_v2) fn check_child(state: &State, delta: &PalwStateDelt
 }
 fn check(state: &State, delta: &PalwStateDeltaV2) -> io::Result<()> {
     let Some(route) = &state.kernel_route else { return Ok(()) };
+    recovery::distribution::check(state, &delta.entries, &delta.point)?;
     if !court::registration::has_releases()
         && !delta
             .entries
@@ -255,7 +258,8 @@ fn check(state: &State, delta: &PalwStateDeltaV2) -> io::Result<()> {
     }
     let now = Observed::new(&delta.point, state)?;
     let previous = clocks::previous(&delta.entries, &delta.point, now)?;
-    supply::replay(route, delta, now)?;
+    supply::replay(state, delta, now)?;
+    let mut debits = recovery::debits::Edges::default();
     let mut inserted = BTreeMap::new();
     let mut required = BTreeSet::new();
     let mut writes = BTreeSet::new();
@@ -313,16 +317,25 @@ fn check(state: &State, delta: &PalwStateDeltaV2) -> io::Result<()> {
                 let scope = panel::scope(pool.protocol_profile, pool.registration, pool.exec_slot)?;
                 let deleted = super::super::public_key(panel::POOL, scope);
                 let before = borsh::to_vec(&pool)?;
-                check_archived_claim(route, id, contract.limits, previous)?;
-                if at != previous
-                    || !contract.limits.past_reservations(at.ms, &contract.reservations)
-                    || pool.reservation != id
-                    || !delta.entries[index + 1..].iter().any(|e| {
+                let tail = &delta.entries[index + 1..];
+                let end = tail
+                    .iter()
+                    .position(|e| {
                         matches!(e,Entry::KernelRouteRow{table:TABLE,key:k,old:Some(prior),new:None}
                         if k==&deleted && prior==&before)
                     })
-                {
+                    .ok_or_else(invalid)?;
+                if at != previous || !contract.limits.past_reservations(at.ms, &contract.reservations) || pool.reservation != id {
                     return Err(invalid());
+                }
+                // Release need not rewrite CLAIM. Reopen the child and
+                // the actual intermediate writes after redo and before undo.
+                if let Some(row) = check_archived_claim(route, id, contract.limits, previous)?
+                    && row.certificate.is_some()
+                    && row.adverse.is_some()
+                {
+                    let (all, p2) = recovery::selected_debits(route, &row, Some(state), Some(&tail[..end]))?;
+                    recovery::release::check(&tail[..end], &row, scope, pool.member_count, &all[p2..])?;
                 }
             }
             SOURCE => {
@@ -362,8 +375,12 @@ fn check(state: &State, delta: &PalwStateDeltaV2) -> io::Result<()> {
                     return Err(invalid());
                 }
                 let (_, contract) = registration(route, row.reservation)?;
-                recovery::read_selected(route, &row, Some(state))?;
+                let actual = recovery::read_selected(route, &row, Some(state))?;
                 let before = old.as_deref().map(borsh::from_slice::<Selected>).transpose()?;
+                if row.adverse.is_some() && before.is_none_or(|parent| parent.adverse.is_none()) {
+                    let filing = crate::palw_state_v2::bmr1::qf1::filing_from_route(route, id)?;
+                    debits.expect(id, filing, actual)?;
+                }
                 if let Some(parent) = before {
                     parent.checked_publication(
                         previous,
@@ -379,6 +396,10 @@ fn check(state: &State, delta: &PalwStateDeltaV2) -> io::Result<()> {
             _ => return Err(invalid()),
         }
     }
+    if writes.iter().any(|&(kind, _)| kind == DOCKET) {
+        docket::check_docket_edges(state, delta)?;
+    }
+    debits.check(delta)?;
     if !inserted.is_empty() {
         capacity::check_live(route)?;
     }

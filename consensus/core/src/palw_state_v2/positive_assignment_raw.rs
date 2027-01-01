@@ -10,7 +10,7 @@ use crate::{
     },
     palw_native_resource_v1::{NativeCoverageV1, NativeDemandLeaseV1, NativeHeapV1},
     palw_positive_assignment_certification_v2::{AssignmentGateCClockErrorV2, AssignmentGateCClockV2},
-    palw_positive_assignment_material_v2::{AssignmentAdmissionMaterialV2, AssignmentRegisteredDescriptorV2},
+    palw_positive_assignment_material_v2::{AssignmentAdmissionMaterialV2, AssignmentRegisteredDescriptorV2, AssignmentRelayOpenV2},
     palw_positive_court_v2::coordinator::assignment_body::AssignmentBodyLimitsV2,
     palw_prompt_ids_v1::PalwPromptIdsFormV1,
 };
@@ -170,9 +170,12 @@ struct PositiveAssignmentRawDataV2 {
     registered_class: Option<AssignmentRegisteredDescriptorV2>,
     relay_carrier_fees: Option<FundingRelayCarrierFeesV2>,
     pending_relay_replay: Option<NativePendingRelayReplayV2>,
+    live_relay_signatures: crate::palw_positive_funding_relay_v2::LiveRelaySignaturesV2,
+    // Only the immutable original Open, never current-prefix roles.
+    original_roles: std::sync::OnceLock<Result<(), crate::palw_positive_assignment_v2::AssignmentBindingErrorV2>>,
     // Transient UTXO diff provenance. Never an authorization to settle.
     poster_debit: bool,
-    case_relay_contract: Option<(AssignmentId, AcceptedMaterial)>,
+    case_relay_contract: Option<(AssignmentId, AssignmentRelayOpenV2)>,
     _transport: Arc<NativeDemandLeaseV1>,
     _decode: Arc<NativeDemandLeaseV1>,
 }
@@ -213,6 +216,8 @@ impl PositiveAssignmentRawActionV2 {
             registered_class: None,
             relay_carrier_fees: None,
             pending_relay_replay: None,
+            live_relay_signatures: Default::default(),
+            original_roles: Default::default(),
             poster_debit: false,
             case_relay_contract: None,
             _transport: Arc::new(transport),
@@ -329,6 +334,10 @@ impl PositiveAssignmentRawActionV2 {
         Ok(self)
     }
 
+    pub(super) fn live_relay_signatures_v2(&self) -> &crate::palw_positive_funding_relay_v2::LiveRelaySignaturesV2 {
+        &self.0.live_relay_signatures
+    }
+
     pub(super) fn pending_relay_replay_v2(&self) -> Option<NativePendingRelayReplayV2> {
         self.0.pending_relay_replay
     }
@@ -346,27 +355,27 @@ impl PositiveAssignmentRawActionV2 {
             && replay.reservation == reservation
             && &replay.physical == physical
             && reservation.origin.in_earlier_block_than(self.origin()))
-            .then_some(replay.fees)
+        .then_some(replay.fees)
     }
 
     pub fn with_case_relay_contract_v2(
         mut self,
         assignment: AssignmentId,
-        material: AcceptedMaterial,
+        open: AssignmentRelayOpenV2,
     ) -> Result<Self, NativeCoverageV1> {
         let invalid = || NativeCoverageV1::unsupported::<Self>("Case relay contract", "wrong operation, clock or owner");
         let data = Arc::get_mut(&mut self.0).ok_or_else(invalid)?;
         if data.case_relay_contract.is_some()
             || data.body[data.index as usize].payload.get(7) != Some(&14)
-            || !material.origin.in_earlier_block_than(data.origin)
+            || !open.material().origin.in_earlier_block_than(data.origin)
         {
             return Err(invalid());
         }
-        data.case_relay_contract = Some((assignment, material));
+        data.case_relay_contract = Some((assignment, open));
         Ok(self)
     }
 
-    pub(super) fn case_relay_contract_v2(&self) -> Option<(AssignmentId, AcceptedMaterial)> {
+    pub(super) fn case_relay_contract_v2(&self) -> Option<(AssignmentId, AssignmentRelayOpenV2)> {
         self.0.case_relay_contract
     }
 
@@ -402,6 +411,11 @@ impl PositiveAssignmentRawActionV2 {
         data.original_open = Some(Arc::new(carriage));
         data._decode.materialized_v1();
         Ok(self)
+    }
+    pub(super) fn original_roles_v2(
+        &self,
+    ) -> &std::sync::OnceLock<Result<(), crate::palw_positive_assignment_v2::AssignmentBindingErrorV2>> {
+        &self.0.original_roles
     }
     pub(super) fn original_open_carriage_v2(&self) -> Option<&NativeAcceptedCaseCarriageV2> {
         self.0.original_open.as_deref()
@@ -593,6 +607,8 @@ impl NativeHeapV1 for PositiveAssignmentRawActionV2 {
             registered_class: _,
             relay_carrier_fees: _,
             pending_relay_replay: _,
+            live_relay_signatures: _,
+            original_roles: _,
             poster_debit: _,
             case_relay_contract: _,
             _transport: _,

@@ -67,6 +67,12 @@ pub struct AssignmentWorkQuantitiesV2 {
 /// Conservative signature precharge beyond the signature carried in the body.
 pub(crate) const ASSIGNED_COURT_ROLE_SIGNATURES_V2: u64 = 3;
 
+/// Packet key at the predecessor, immediate child and selected tip.
+/// The native writer prices the actual row separately.
+pub(crate) fn assigned_frame_reads_v2(roles: u32) -> u64 {
+    u64::from(roles) + 3
+}
+
 impl AssignmentWorkScheduleV2 {
     pub fn id(&self) -> Digest {
         hash(b"misaka/positive/assignment-work-schedule/v2/r1", self)
@@ -224,7 +230,8 @@ impl AssignmentSourcePolicyV2 {
 
 /// Existing currencies only. No network values are assigned here. First-only
 /// service rates are distinct from computation success and ordinary tx fees.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AssignmentCaseFeeScheduleV2 {
     pub version: u16,
     pub revision: u16,
@@ -235,6 +242,16 @@ pub struct AssignmentCaseFeeScheduleV2 {
     pub per_record_byte: u64,
     pub capital_per_retained_byte: u64,
 }
+
+/// Components of one service quote. No recipient or right to spend is implied.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CaseServiceCostsV2 {
+    pub admission: u64,
+    pub record: u64,
+    pub relations: u64,
+    pub total: u64,
+}
+
 impl AssignmentCaseFeeScheduleV2 {
     pub fn id(&self) -> Digest {
         hash(b"misaka/positive/assignment-case-fee-schedule/v2/r1", self)
@@ -256,31 +273,40 @@ impl AssignmentCaseFeeScheduleV2 {
         Ok(())
     }
     pub fn source_unit_due(&self, opening_bytes: u64) -> Result<u64, AssignmentResourceErrorV2> {
-        self.validate()?;
-        opening_bytes
-            .checked_mul(self.per_source_opening_byte)
-            .and_then(|n| n.checked_add(self.per_source_unit))
-            .ok_or(AssignmentResourceErrorV2::Budget)
+        self.source_due(1, opening_bytes)
     }
     /// The whole catalog can earn each unit fee once, even when read by
     /// multiple authorized roles or retransmitted.
     pub(crate) fn source_catalog_due(&self, source: &SourceCatalogQuoteV2) -> Result<u64, AssignmentResourceErrorV2> {
+        self.source_due(source.units, source.opening_bytes)
+    }
+
+    pub(crate) fn source_due(&self, units: u64, opening_bytes: u64) -> Result<u64, AssignmentResourceErrorV2> {
         self.validate()?;
         self.per_source_unit
-            .checked_mul(source.units)
-            .and_then(|n| self.per_source_opening_byte.checked_mul(source.opening_bytes).and_then(|x| n.checked_add(x)))
+            .checked_mul(units)
+            .and_then(|n| self.per_source_opening_byte.checked_mul(opening_bytes).and_then(|x| n.checked_add(x)))
             .ok_or(AssignmentResourceErrorV2::Budget)
     }
 
     /// Use the same tariff for the all-attempt reservation and the observed
     /// prefix. A measured charge alone never identifies a creditor.
     pub(crate) fn case_service_due(&self, relations: u64, record_bytes: u64) -> Result<u64, AssignmentResourceErrorV2> {
+        Ok(self.case_service_costs(relations, record_bytes)?.total)
+    }
+
+    pub(crate) fn case_service_costs(
+        &self,
+        relations: u64,
+        record_bytes: u64,
+    ) -> Result<CaseServiceCostsV2, AssignmentResourceErrorV2> {
+        use AssignmentResourceErrorV2::Budget;
         self.validate()?;
-        self.per_checked_relation
-            .checked_mul(relations)
-            .and_then(|n| self.per_record_byte.checked_mul(record_bytes).and_then(|x| n.checked_add(x)))
-            .and_then(|n| n.checked_add(self.admission))
-            .ok_or(AssignmentResourceErrorV2::Budget)
+        let admission = self.admission;
+        let relations = self.per_checked_relation.checked_mul(relations).ok_or(Budget)?;
+        let record = self.per_record_byte.checked_mul(record_bytes).ok_or(Budget)?;
+        let total = relations.checked_add(record).and_then(|n| n.checked_add(admission)).ok_or(Budget)?;
+        Ok(CaseServiceCostsV2 { admission, record, relations, total })
     }
 
     pub fn quote(
@@ -290,13 +316,25 @@ impl AssignmentCaseFeeScheduleV2 {
         record_bytes: u64,
         retained_bytes: u64,
     ) -> Result<AssignmentCaseMoneyQuoteV2, AssignmentResourceErrorV2> {
-        let fee = self
-            .source_catalog_due(source)?
-            .checked_add(self.case_service_due(attempt_relations, record_bytes)?)
-            .ok_or(AssignmentResourceErrorV2::Budget)?;
+        self.quote_counts(source.units, source.opening_bytes, attempt_relations, record_bytes, retained_bytes).map(|(q, _)| q)
+    }
+
+    /// Reuse the same pricing on the authenticated Open quantities during
+    /// restoration. No missing catalog content can be inferred from a fee.
+    pub(crate) fn quote_counts(
+        &self,
+        source_units: u64,
+        opening_bytes: u64,
+        attempt_relations: u64,
+        record_bytes: u64,
+        retained_bytes: u64,
+    ) -> Result<(AssignmentCaseMoneyQuoteV2, u64), AssignmentResourceErrorV2> {
+        let catalog = self.source_due(source_units, opening_bytes)?;
+        let fee =
+            catalog.checked_add(self.case_service_due(attempt_relations, record_bytes)?).ok_or(AssignmentResourceErrorV2::Budget)?;
         let capital = retained_bytes.checked_mul(self.capital_per_retained_byte).ok_or(AssignmentResourceErrorV2::Budget)?;
         fee.checked_add(capital).ok_or(AssignmentResourceErrorV2::Budget)?;
-        Ok(AssignmentCaseMoneyQuoteV2 { fee, capital, schedule: self.id() })
+        Ok((AssignmentCaseMoneyQuoteV2 { fee, capital, schedule: self.id() }, catalog))
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
@@ -304,6 +342,12 @@ pub struct AssignmentCaseMoneyQuoteV2 {
     pub fee: u64,
     pub capital: u64,
     pub schedule: Digest,
+}
+
+impl AssignmentCaseMoneyQuoteV2 {
+    pub(crate) fn covered_by(&self, fee: u64, capital: u64) -> bool {
+        fee >= self.fee && capital >= self.capital
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
@@ -509,7 +553,7 @@ impl AssignmentDerivedResourcesV2 {
             .court_body_work(frame_bytes)?
             .checked_add(schedule.court_operation_work(
                 1 + ASSIGNED_COURT_ROLE_SIGNATURES_V2,
-                u64::from(assignment.max_role_candidates),
+                assigned_frame_reads_v2(assignment.max_role_candidates),
                 self.check_limits.max_elements_per_leaf,
                 self.check_limits.max_terms_per_leaf,
             )?)

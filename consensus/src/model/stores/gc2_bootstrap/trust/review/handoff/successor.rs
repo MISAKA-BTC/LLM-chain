@@ -24,7 +24,7 @@ fn physical(_: &Path) -> io::Result<Physical> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
-fn pending(root: &Path, m: ManifestV1) -> io::Result<PathBuf> {
+pub(super) fn pending(root: &Path, m: ManifestV1) -> io::Result<PathBuf> {
     Ok(root.join(format!("pending-issuer-{}", m.digest()?)))
 }
 
@@ -40,12 +40,40 @@ pub(super) fn verified(props: &Properties) -> io::Result<&[u8]> {
         .ok_or_else(|| invalid("missing recovered physical owner"))
 }
 
-fn origin(props: &Properties, target: ManifestV1, current: ManifestV1) -> io::Result<(Vec<u8>, Option<(Physical, Physical)>)> {
+// Legacy rows begin with the Borsh length of the original owner (73..=200).
+// Use a disjoint local tag so truncating the new row cannot remove just the clock.
+const TIMED: u8 = 2;
+
+fn decode_link(raw: &[u8]) -> io::Result<(Link, Option<history::Adopted>)> {
+    match raw.split_first() {
+        Some((&TIMED, rest)) if raw.len() <= 529 => {
+            let (clock, link) = borsh::from_slice(rest)?;
+            Ok((link, Some(clock)))
+        }
+        _ if raw.len() <= 512 => Ok((borsh::from_slice(raw)?, None)),
+        _ => Err(invalid("oversized recovery continuity record")),
+    }
+}
+
+fn encode_link(link: Link, clock: Option<history::Adopted>) -> io::Result<Vec<u8>> {
+    match clock {
+        Some(clock) => borsh::to_vec(&(TIMED, clock, link)),
+        None => borsh::to_vec(&link),
+    }
+}
+
+struct Origin {
+    owner: Vec<u8>,
+    bindings: Option<(Physical, Physical)>,
+    clock: Option<history::Adopted>,
+}
+
+fn origin(props: &Properties, target: ManifestV1, current: ManifestV1) -> io::Result<Origin> {
     let owner = verified(props)?;
     match props.get(CONTINUITY) {
-        None if current == target => Ok((owner.to_vec(), None)),
-        Some(raw) if current.generation > target.generation && raw.len() <= 512 => {
-            let (original, active, pin, prior, installed): Link = borsh::from_slice(raw)?;
+        None if current == target => Ok(Origin { owner: owner.to_vec(), bindings: None, clock: Some(history::Adopted::read(props)?) }),
+        Some(raw) if current.generation > target.generation => {
+            let ((original, active, pin, prior, installed), clock) = decode_link(raw)?;
             if active != owner
                 || prior == installed
                 || pin != current.digest()?
@@ -54,14 +82,10 @@ fn origin(props: &Properties, target: ManifestV1, current: ManifestV1) -> io::Re
             {
                 return Err(invalid("recovered successor publication differs from the active owner"));
             }
-            Ok((original, Some((prior, installed))))
+            Ok(Origin { owner: original, bindings: Some((prior, installed)), clock })
         }
         _ => Err(invalid("missing or premature recovered successor binding")),
     }
-}
-
-pub(super) fn original_owner(props: &Properties, target: ManifestV1) -> io::Result<Vec<u8>> {
-    Ok(origin(props, target, head(props)?)?.0)
 }
 
 pub(super) fn record(
@@ -75,14 +99,14 @@ pub(super) fn record(
     let next = head(after)?;
     let prior_owner = verified(before)?;
     let next_owner = verified(after)?;
-    let (original, previous) = origin(before, target, prior)?;
+    let Origin { owner: original, bindings: previous, clock } = origin(before, target, prior)?;
     if next.transition(Some(&prior))? != Decision::Update
         || before.get(HANDOFF).is_none()
         || before.get(HANDOFF) != after.get(HANDOFF)
         || before.get(CONTINUITY) != after.get(CONTINUITY)
         || prior_owner == next_owner
         || original == next_owner
-        || before.get(CUSTODY) != after.get(CUSTODY)
+        || trust::custody_entry(before)? != trust::custody_entry(after)?
     {
         return Err(invalid("recovered adoption must bind a distinct direct successor"));
     }
@@ -93,7 +117,7 @@ pub(super) fn record(
     }
     let staged = pending(archive, next)?;
     staging::prepare_issuer(&staged, next)?;
-    let row = borsh::to_vec(&(original, next_owner, next.digest()?, id, physical(&staged)?))?;
+    let row = encode_link((original, next_owner.to_vec(), next.digest()?, id, physical(&staged)?), clock)?;
     after.insert(CONTINUITY.to_vec(), row);
     Ok(())
 }
@@ -162,24 +186,23 @@ impl Archive {
         self.published_owner(&staged)?;
         let file = File::open(&staged)?;
         file.try_lock().map_err(io::Error::from)?;
-        trust::mounted::same(&file, &staged)?;
-        if read(&staged)? != target || target.transition(Some(&read(path)?))? != Decision::Update {
+        staging::confirm_pending(&file, &staged, target)?;
+        if target.transition(Some(&read(path)?))? != Decision::Update {
             return Err(invalid("successor issuer changed during publication"));
         }
         self.published_owner(&staged)?;
         fs::rename(&staged, path)?;
-        File::open(path.parent().ok_or_else(|| invalid("missing custody directory"))?)?.sync_all()?;
-        File::open(root)?.sync_all()?;
+        // The cold publisher syncs the rename even when resumed after a crash.
         self.published_owner(path)?;
         Ok(file)
     }
 
-    pub(super) fn verify_chain(&self, guard: &Guard, props: &Properties, request: &Request) -> io::Result<()> {
+    pub(super) fn verify_chain(&self, guard: &Guard, props: &Properties, request: &Request) -> io::Result<(Vec<u8>, u64)> {
         trust::check_chain(props, head(props)?)?;
         self.verify_link(guard, props, request)
     }
 
-    pub(super) fn verify_link(&self, guard: &Guard, props: &Properties, request: &Request) -> io::Result<()> {
+    pub(super) fn verify_link(&self, guard: &Guard, props: &Properties, request: &Request) -> io::Result<(Vec<u8>, u64)> {
         let current = head(props)?;
         let next = guard.manifest.transition(Some(&current))?;
         let issued = read(&guard.evidence.join(companion::OWNER))?;
@@ -191,7 +214,7 @@ impl Archive {
         {
             return Err(invalid("issuer does not match the recovered history"));
         }
-        let (original, bindings) = origin(props, self.target, current)?;
+        let Origin { owner: original, bindings, clock } = origin(props, self.target, current)?;
         let live = guard.evidence.join(companion::OWNER);
         let mut selected = live.clone();
         if let Some((prior, installed)) = bindings {
@@ -239,7 +262,7 @@ impl Archive {
         {
             return Err(invalid("successor lost the original physical recovery receipt"));
         }
-        Ok(())
+        Ok((original, self.bind_adoption(clock, props)?))
     }
 }
 
@@ -283,7 +306,34 @@ mod tests {
         updated.insert(HEAD.to_vec(), borsh::to_vec(&m).unwrap());
         updated.insert(trust::key(m.generation), borsh::to_vec(&m).unwrap());
         updated.insert(VERIFIED.to_vec(), vec![m.generation as u8; 80]);
+        updated.insert(PROTECTED.to_vec(), 9u64.to_le_bytes().to_vec());
+        updated.insert(OBSERVED.to_vec(), (m.issued_ms + m.generation).to_le_bytes().to_vec());
         updated
+    }
+
+    #[test]
+    fn legacy_successors_never_invent_a_recovery_clock_and_timed_records_reject_truncation() {
+        let dir = kaspa_database::utils::get_kaspa_tempdir();
+        let target = next(local(dir.path()).manifest);
+        let before = advance(&Properties::new(), target);
+        let current = next(target);
+        let mut after = advance(&before, current);
+        let row: Link =
+            (verified(&before).unwrap().to_vec(), verified(&after).unwrap().to_vec(), current.digest().unwrap(), (1, 1), (1, 2));
+        let legacy = borsh::to_vec(&row).unwrap();
+        after.insert(CONTINUITY.to_vec(), legacy.clone());
+        let clock = origin(&after, target, current).unwrap().clock;
+        assert!(clock.is_none());
+        assert_eq!(encode_link(row.clone(), clock).unwrap(), legacy);
+
+        let saved = origin(&before, target, target).unwrap().clock;
+        let timed = encode_link(row, saved).unwrap();
+        after.insert(CONTINUITY.to_vec(), timed.clone());
+        assert_eq!(origin(&after, target, current).unwrap().clock, saved);
+        for length in [0, 1, legacy.len(), timed.len() - 1] {
+            after.insert(CONTINUITY.to_vec(), timed[..length].to_vec());
+            assert!(origin(&after, target, current).is_err());
+        }
     }
 
     #[test]
@@ -331,6 +381,8 @@ mod tests {
             old: Arc::new(old),
             target: corrected,
             originals,
+            payments: Default::default(),
+            adoption: Default::default(),
             issuer: Default::default(),
             current: Default::default(),
             original_end_ms: corrected.expires_ms,
@@ -365,6 +417,11 @@ mod tests {
             retained.verify_chain(&live, &previous, &request).unwrap();
             let mut published = advance(&previous, candidate);
             record(&previous, &mut published, corrected, &evidence, &archive).unwrap();
+            let (_, first_clock) = decode_link(&published[CONTINUITY]).unwrap();
+            assert!(first_clock.is_some());
+            assert_eq!(retained.bind_adoption(first_clock, &published).unwrap(), corrected.issued_ms + corrected.generation);
+            assert!(retained.bind_adoption(None, &published).is_err());
+            assert!(retained.bind_adoption(Some(history::Adopted::read(&published).unwrap()), &published).is_err());
             assert_eq!(published.get(HANDOFF), Some(&record_id));
             // Crash after the batch, before replacing the issuer. The
             // retained issuer must still be this head's direct predecessor.
@@ -376,6 +433,16 @@ mod tests {
             assert!(retained.verify_chain(&live, &published, &request).is_err());
             assert!(retained.install_successor(&owner, candidate).is_err());
             fs::rename(&displaced, &staged).unwrap();
+            let prepared = retained.current.get().unwrap();
+            staging::confirm_pending(prepared, &staged, candidate).unwrap();
+            fs::hard_link(&staged, &displaced).unwrap();
+            assert!(staging::confirm_pending(prepared, &staged, candidate).is_err());
+            assert!(retained.install_successor(&owner, candidate).is_err());
+            fs::remove_file(&displaced).unwrap();
+            fs::write(&staged, borsh::to_vec(&corrected).unwrap()).unwrap();
+            assert!(staging::confirm_pending(prepared, &staged, candidate).is_err());
+            fs::write(&staged, borsh::to_vec(&candidate).unwrap()).unwrap();
+            staging::confirm_pending(prepared, &staged, candidate).unwrap();
             drop(retained.install_successor(&owner, candidate).unwrap());
             retained.verify_chain(&live, &published, &request).unwrap();
             for key in [HANDOFF, CONTINUITY, VERIFIED] {

@@ -2,6 +2,7 @@
 //! currency. No stored balance, entitlement, issuance or spend authority.
 //! Callers resolve the selected original, cursor and eligible services.
 use crate::tx::{Transaction, TransactionOutpoint, UtxoEntry};
+use misaka_palw_positive_contract::rows::AcceptedOrigin;
 
 /// Applies to cumulative receipts and individual debits. Outstanding
 /// credits remain inside this amount until the selected payout.
@@ -17,8 +18,19 @@ pub(crate) fn available(input: u64, paid: u64, burned: u64, credited: u64) -> Op
 
 /// The same coin must back the selected cursor on restore and at input 0.
 /// Neither this predicate nor a matching current balance proves past payment.
-pub(crate) fn locked_coin(entry: &UtxoEntry, amount: u64, owner: &[u8; 64]) -> bool {
-    !entry.is_coinbase
+/// The creator of a continuation is the preceding accepted spend, not
+/// the original funding event or the earlier registration of its relay.
+pub(crate) fn locked_coin(
+    entry: &UtxoEntry,
+    current: TransactionOutpoint,
+    created: AcceptedOrigin,
+    amount: u64,
+    owner: &[u8; 64],
+) -> bool {
+    amount > 0
+        && current.transaction_id.as_bytes() == created.carrier_transaction.0
+        && entry.block_daa_score == created.accepted_daa
+        && !entry.is_coinbase
         && entry.amount == amount
         && crate::mldsa87_primitives::p2pkh_mldsa87_payload(&entry.script_public_key).is_some_and(|p| p.as_bytes() == *owner)
 }
@@ -30,13 +42,14 @@ pub(crate) fn locked_input(
     tx: &Transaction,
     entries: &[UtxoEntry],
     current: TransactionOutpoint,
+    created: AcceptedOrigin,
     amount: u64,
     owner: &[u8; 64],
 ) -> bool {
     tx.inputs.len() == entries.len()
         && tx.inputs.first().is_some_and(|i| i.previous_outpoint == current)
         && !tx.inputs.iter().skip(1).any(|i| i.previous_outpoint == current)
-        && entries.first().is_some_and(|e| locked_coin(e, amount, owner))
+        && entries.first().is_some_and(|e| locked_coin(e, current, created, amount, owner))
 }
 
 /// One pass over the authorized prefix. The caller supplies each payee

@@ -8,7 +8,7 @@ use crate::palw_native_resource_v1::{
 };
 use misaka_palw_positive_contract::rows::AcceptedOrigin;
 
-struct Images {
+pub(super) struct Images {
     closure: record::Closure,
     posted: Vec<record::Posted>,
     heap: u64,
@@ -45,26 +45,28 @@ impl<'a> History<'a> {
     }
 }
 
+pub(super) fn follows(id: AssignmentId, close: AcceptedMaterial, previous: Option<&record::Posted>, payment: &record::Posted) -> bool {
+    let prior = previous.map_or(close.origin, |p| p.boundary.origin);
+    let b = payment.boundary;
+    b.canonical_bytes().is_ok()
+        && b.assignment == id
+        && payment.slot.assignment == id
+        && payment.slot.close == close
+        && payment.slot.origin == b.origin
+        && b.origin.event_ordinal == 0
+        && precedes(prior, b.origin)
+        && !payment.interval.is_empty()
+        && usize::try_from(b.before_delta_end).ok() == Some(payment.interval.start)
+        && previous.is_none_or(|p| prior.accepting_block != b.origin.accepting_block || payment.interval.start >= p.interval.end)
+}
+
 fn ordered(id: AssignmentId, close: AcceptedMaterial, posted: &[record::Posted]) -> bool {
-    let mut prior = close.origin;
-    let mut end = 0;
+    let mut previous = None;
     for payment in posted {
-        let b = payment.boundary;
-        if b.canonical_bytes().is_err()
-            || b.assignment != id
-            || payment.slot.assignment != id
-            || payment.slot.close != close
-            || payment.slot.origin != b.origin
-            || b.origin.event_ordinal != 0
-            || !precedes(prior, b.origin)
-            || payment.interval.is_empty()
-            || usize::try_from(b.before_delta_end).ok() != Some(payment.interval.start)
-            || (prior.accepting_block == b.origin.accepting_block && payment.interval.start < end)
-        {
+        if !follows(id, close, previous, payment) {
             return false;
         }
-        prior = b.origin;
-        end = payment.interval.end;
+        previous = Some(payment);
     }
     true
 }
@@ -77,7 +79,35 @@ impl<'history> NativeAssignmentFullHistoryV2<'history> {
         if selected.last_point()?.block != parent {
             return None;
         }
-        self.history.full_archive(selected)
+        let mut request = self.history.full_archive(selected)?;
+        request.history.phase.crossing = None;
+        Some(request)
+    }
+
+    /// Reopen the original cut before any database or IBD projection.
+    /// A failed read leaves an unbound request, never a monetary capability.
+    pub fn bind_retention_clock_v2(&mut self, parent: impl FnMut(BlockHash) -> Option<(BlockHash, u64, u64)>) -> Option<()> {
+        if self.images.is_some() || self.loaded.is_some() || self.history.phase.crossing.is_some() {
+            return None;
+        }
+        let mut history = self.history;
+        let rooted = PositiveRowsV2::new(history.prefix).assignment(history.open.assignment).ok()?;
+        let at =
+            rooted.assignment.source_consent.budget.retention_until.checked_sub(history.open.assignment_policy.check_window_daa)?;
+        if at <= history.open.origin.accepted_daa {
+            return None;
+        }
+        history.phase.crossing =
+            Some(metadata::selection::Crossing::trace(history.phase.close.origin, history.prefix.last_point()?, at, parent)?);
+        // close_record derives the entire window from the liability horizon
+        // and rechecks the crossing against it, including every actual receipt.
+        let closure = history.close_record()?;
+        let required = u64::try_from(borsh::object_length(&closure).ok()?).ok()?.checked_add(closure.posted_reservation()?)?;
+        if required > history.phase.reserved {
+            return None;
+        }
+        self.history = history;
+        Some(())
     }
 
     /// A closure without a single payment still has to be a selected
@@ -96,11 +126,7 @@ impl<'history> NativeAssignmentFullHistoryV2<'history> {
         if self.loaded.is_some() || !self.selected(parent, selected) {
             return None;
         }
-        let open = self.history.open;
-        let heap =
-            open.custody.heap_bytes.min(open.assignment_policy.max_heap_bytes).min(open.native_preimages.physical.max_heap_bytes);
-        let work = open.custody.replay_work.min(open.assignment_policy.max_replay_work);
-        [heap, work].iter().all(|n| *n != 0 && *n != u64::MAX).then_some((heap, work))
+        self.history.open.terminal_image_caps()
     }
 
     // A projection is DATA only. It cannot be consumed until native
@@ -117,6 +143,7 @@ impl<'history> NativeAssignmentFullHistoryV2<'history> {
         use NativeDecodeErrorV1 as E;
         let (heap_cap, work_cap) = self.archive_limits_v2(parent, selected).ok_or(E::Decode("terminal projection scope"))?;
         if self.images.is_some()
+            || self.history.phase.crossing.is_none()
             || heap == 0
             || work == 0
             || reserved == 0
@@ -132,7 +159,7 @@ impl<'history> NativeAssignmentFullHistoryV2<'history> {
             }
             let extent = u64::try_from(borsh::object_length(&closure).ok()?).ok()?.checked_add(closure.posted_reservation()?)?;
             let mut left = work.min(work_cap).checked_sub(extent)?;
-            let bytes = closure.projection_heap()?.checked_add(std::mem::size_of::<Images>() as u64)?;
+            let bytes = closure.projection_heap()?;
             if extent > reserved || bytes > heap.min(heap_cap) || completed.len() > closure.capacity() {
                 return None;
             }
@@ -214,9 +241,9 @@ impl<'history> NativeAssignmentFullHistoryV2<'history> {
     /// original physical profile after the ordinary journal allocation.
     /// Spare capacity is only an upper bound, never a grant of storage.
     pub fn native_terminal_headroom_v2(&self) -> Option<u64> {
-        let reserved = self.history.phase.reserved;
-        self.history.open.terminal_reservation_v2(reserved, self.history.phase.fixed.limits)?;
-        Some(reserved)
+        // first_archive validated the full signed inventory, including
+        // unfilled slots. Only the dedicated reservation is available.
+        Some(self.history.phase.reserved)
     }
 
     /// The writer's closure occupies the first position. Its inventory
@@ -252,7 +279,13 @@ impl<'history> NativeAssignmentFullHistoryV2<'history> {
     }
 
     pub fn boundaries_v2(&self) -> impl ExactSizeIterator<Item = AssignmentControlBoundaryV2> + '_ {
-        self.images.as_ref().map_or(&[][..], |i| i.posted.as_slice()).iter().map(|entry| entry.boundary)
+        self.debit_boundaries_v2().map(|(boundary, _)| boundary)
+    }
+
+    /// The exclusive end comes from the frozen account's derived writes.
+    /// A forward importer cannot pick a shorter interval to compare.
+    pub fn debit_boundaries_v2(&self) -> impl ExactSizeIterator<Item = (AssignmentControlBoundaryV2, usize)> + '_ {
+        self.images.as_ref().map_or(&[][..], |i| i.posted.as_slice()).iter().map(|entry| (entry.boundary, entry.interval.end))
     }
 
     fn reopen<'a>(&'a self, selected: &PalwChainStateV2, originals: &'a [Original]) -> Option<record::Recovered<'a>> {
@@ -265,24 +298,40 @@ impl<'history> NativeAssignmentFullHistoryV2<'history> {
             let (original, (carrier, delta)) = slots.next()?;
             (original.boundary.origin == origin && carrier.origin() == origin).then_some(record::Spend { carrier, delta, original })
         })?;
-        (slots.next().is_none() && recovered.pending.checked_add(originals.len())? == images.closure.capacity()).then_some(recovered)
+        (slots.next().is_none() && recovered.pending_after(originals.len())? == recovered.pending).then_some(recovered)
     }
 
     /// Installation is all-or-nothing. Even a fully paid inventory must
     /// still recover its last payment and the exact selected prefix.
+    #[allow(clippy::too_many_arguments)]
     pub fn install_native_originals_v2(
         &mut self,
         parent: BlockHash,
         selected: &PalwChainStateV2,
         records: Vec<(NativeAcceptedCaseCarriageV2, NativeStateDeltaV1)>,
         index: NativeDemandLeaseV1,
-    ) -> Option<usize> {
+        params: &PalwStateParamsV2,
+        rules_at: impl Fn(u64) -> PalwOrderedReplayRulesV1,
+        heap: u64,
+    ) -> Result<usize, PalwStateV2Error> {
+        let missing = || refused("terminal originals differ from the selected closure");
         if self.loaded.is_some() || !self.selected(parent, selected) {
-            return None;
+            return Err(missing());
         }
-        let pending = self.reopen(selected, &records)?.pending;
+        let saved = self.reopen(selected, &records).ok_or_else(missing)?;
+        // Use the exact pre-event image for each transaction. In particular,
+        // a later payment may follow unrelated writes in the same block.
+        // Drop the trial owner on every exit, including a late undo failure.
+        let extras = PalwTransitionExtrasV1::default();
+        for (i, spend) in saved.spends.iter().enumerate() {
+            let rules = rules_at(spend.delta.point.daa_score);
+            let mut builder = replay_builder(spend, params, rules, &extras, heap)?;
+            self.redo_payment(&mut builder, &saved, i)?;
+        }
+        let pending = saved.pending;
+        drop(saved);
         self.loaded = Some(Originals { records, _index: index });
-        Some(pending)
+        Ok(pending)
     }
 
     pub(super) fn retained(&self, selected: &PalwChainStateV2) -> Option<(&History<'_>, record::Recovered<'_>)> {
@@ -291,4 +340,40 @@ impl<'history> NativeAssignmentFullHistoryV2<'history> {
         }
         Some((&self.history, self.reopen(selected, &self.loaded.as_ref()?.records)?))
     }
+}
+
+// The first state and both writer checkpoints can coexist with the
+// retained prefixes. The original native replay quote covers two state
+// generations and the complete delta. Keep two such quotes for both
+// directions, reusing the scratch allowance only after dropping a slot.
+pub(super) fn replay_builder<'a>(
+    spend: &record::Spend<'_>,
+    params: &'a PalwStateParamsV2,
+    rules: PalwOrderedReplayRulesV1,
+    extras: &'a PalwTransitionExtrasV1,
+    heap: u64,
+) -> Result<TransitionBuilder<'a>, PalwStateV2Error> {
+    use crate::palw_native_resource_v1::{NativeTransitionReservationV1, native_delta_replay_requests_v1};
+    let prefix = spend.carrier.prefix_state().map_err(refused)?;
+    let quote = native_delta_replay_requests_v1(prefix, spend.delta).map_err(PalwStateV2Error::NativeResource)?;
+    if quote == 0 || quote > heap / 2 {
+        return Err(PalwStateV2Error::NativeResource(
+            crate::palw_native_resource_v1::NativeCoverageV1::unsupported::<PalwChainStateV2>(
+                "full debit replay",
+                "terminal redo and undo exceed the remaining archive heap",
+            ),
+        ));
+    }
+    let (copy, owner) =
+        NativeTransitionReservationV1::copy_parent_with_pending_owner_v1(prefix).map_err(PalwStateV2Error::NativeResource)?;
+    Ok(TransitionBuilder::from_native_parts_v1(
+        copy,
+        owner,
+        params,
+        rules.unavailable_abstains,
+        rules.capability_bound,
+        rules.uncertified_weightless,
+        rules.da_court,
+        extras,
+    ))
 }

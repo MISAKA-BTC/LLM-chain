@@ -380,11 +380,25 @@ fn run(raw: Vec<String>) -> Result<(), String> {
         if audit_sources.is_some() && isolated.is_none(){return Err("four-DB source inventory requires a pinned GC2 profile".into())}
         if capacity_input.is_some() && isolated.is_none() { return Err("prospective capacity requires its pinned base P2 profile".into()); }
         if minimal_input.is_some() && isolated.is_none() { return Err("MinimalGC2 activation requires its pinned base P2 profile".into()); }
+        // Keep the exact predecessor used to install the pinned profile.
+        // Later capacity and policy files can change the live params ID.
+        // An initial P2 proposal is inspected against the four original
+        // owners before any profile installation. A node or a later
+        // policy instead needs the final settings for the recovery pin.
+        // A release-pinned export must check the final configuration
+        // against the same predecessor before creating any output.
+        let pinned_network = audit_sources.is_some()
+            && kaspa_consensus_core::pq_accounts::trust_anchor::checked_release(params.net, params.genesis.hash)
+                .map_err(|e| e.to_string())?.is_some();
+        let inspect_initial = !pinned_network && mode == "--print-paid-devnet-genesis" && minimal_input.is_none()
+            && capacity_input.is_none() && generation_input.is_none() && role_release_input.is_none()
+            && isolated.is_some_and(|m| m.exec_annex.is_some());
+        let bootstrap_predecessor = audit_sources.as_ref().filter(|_| !inspect_initial).map(|_| params.clone());
         if let Some(manifest) = isolated {
             if manifest.version==2 && mode=="--paid-devnet-node" && audit_sources.is_none(){
                 return Err("new isolated GC2 node requires --gc2-bootstrap-sources FILE SHA256".into());
             }
-            if let Some((path,pin))=audit_sources.as_ref() {
+            if let Some((path,pin))=audit_sources.as_ref().filter(|_| inspect_initial) {
                 let profile=kaspa_consensus_core::palw_gc2::profile::Gc2Profile::adopt(&params,manifest).map_err(|e|format!("{e:?}"))?;
                 let findings=gc2_bootstrap::audit(&params,profile,path,pin,mode=="--paid-devnet-node")?;
                 if mode == "--print-paid-devnet-genesis" && manifest.exec_annex.is_some() && minimal_input.is_none() {
@@ -475,6 +489,13 @@ fn run(raw: Vec<String>) -> Result<(), String> {
                 summary["tb1Generation"]["firstExecV4Daa"] = fence.activation_daa.into();
             }
         }
+        if let (Some(legacy), Some((path, pin))) = (bootstrap_predecessor.as_ref(), audit_sources.as_ref()) {
+            let manifest = isolated.ok_or("missing pinned bootstrap profile")?;
+            let profile = kaspa_consensus_core::palw_gc2::profile::Gc2Profile::adopt(legacy, manifest)
+                .map_err(|e| format!("{e:?}"))?;
+            let findings = gc2_bootstrap::audit_with_installed_profile(legacy, Some(&params), profile, path, pin, mode == "--paid-devnet-node")?;
+            summary["fourDbBootstrapInventory"] = serde_json::to_value(&findings).map_err(|e| e.to_string())?;
+        }
         if let Some(capacity) = params.isolated_gc2_profile().and_then(|p| p.capacity()) {
             summary["prospectiveCapacity"] = capacity.view().map_err(|e| e.to_string())?;
         }
@@ -540,7 +561,7 @@ fn run(raw: Vec<String>) -> Result<(), String> {
             "privateIntegrationConfig": cfg!(feature = "private-integration-config"),
             "privateIntegrationClock": cfg!(feature = "private-integration-clock"),
         });
-        if mode != "--paid-devnet-node" && let Some((path,pin))=audit_sources.as_ref() {
+        if !pinned_network && mode != "--paid-devnet-node" && let Some((path,pin))=audit_sources.as_ref() {
             kaspad_lib::gc2_bootstrap::export_after_audit(&params,path,pin)?;
         }
         if mode == "--paid-devnet-node" {

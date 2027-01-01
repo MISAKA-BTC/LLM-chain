@@ -249,6 +249,8 @@ fn funding_restore_rejects_cross_account_carrier_reuse_and_conflicting_native_po
         carriers.check()
     };
     check(at(5)).unwrap();
+    assert!(check(AcceptedOrigin { accepted_daa: at(5).accepted_daa ^ 1, ..at(5) }).is_err());
+    assert!(check(AcceptedOrigin { accepted_blue_score: at(5).accepted_blue_score ^ 1, ..at(5) }).is_err());
     check(AcceptedOrigin { accepting_block: NativeHash64([55; 64]), accepted_tx_ordinal: 6, ..at(9) }).unwrap();
     assert!(check(at(8)).is_err());
     assert!(check(AcceptedOrigin { accepted_tx_ordinal: 9, ..at(4) }).is_err());

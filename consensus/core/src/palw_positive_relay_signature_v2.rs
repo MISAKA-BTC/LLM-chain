@@ -56,6 +56,31 @@ pub fn assignment_relay_payload_v2(assignment: AssignmentId) -> [u8; ASSIGNMENT_
     bytes
 }
 
+/// Only the exact no-Case, empty-receipt carrier selects Full. This
+/// parses its identity, never the permission to consume any input.
+pub fn assignment_full_request_v2(tx: &Transaction) -> Option<AssignmentId> {
+    if tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE || tx.payload.len() != ASSIGNMENT_RELAY_PAYLOAD_BYTES_V2 {
+        return None;
+    }
+    let id = AssignmentId(misaka_palw_positive_contract::identity::Digest(tx.payload[8..72].try_into().ok()?));
+    (tx.payload == assignment_relay_payload_v2(id)).then_some(id)
+}
+
+/// Compare the canonical 0x82 unlocking bytes without authenticating
+/// them or allocating a second signature script during preflight.
+pub(crate) fn matches_relay_unlock_v2(script: &[u8], signature: &[u8; SIGNATURE_BYTES], key: &[u8; PUBKEY_BYTES]) -> bool {
+    let Some(rest) = script
+        .strip_prefix(&[0x4d])
+        .and_then(|s| s.strip_prefix(&((SIGNATURE_BYTES + 1) as u16).to_le_bytes()))
+        .and_then(|s| s.strip_prefix(signature))
+        .and_then(|s| s.strip_prefix(&[ASSIGNMENT_RELAY_SIGHASH_V2, 0x4d]))
+        .and_then(|s| s.strip_prefix(&(PUBKEY_BYTES as u16).to_le_bytes()))
+    else {
+        return false;
+    };
+    rest == key
+}
+
 pub struct FundingRelaySignatureTemplateV2 {
     transaction: Transaction,
     entry: UtxoEntry,

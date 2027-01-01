@@ -107,6 +107,18 @@ fn p_terminal_case_requires_its_exact_result_scope_and_liability() {
             votes: Vec::new(),
         };
         let pending = borsh::to_vec(&p).unwrap();
+        let at = header.commit_origin;
+        let tip = crate::palw_state_v2::PalwBlockContextV2 {
+            block: crate::Hash64::from_bytes(at.accepting_block.0),
+            daa_score: at.accepted_daa,
+            blue_score: at.accepted_blue_score,
+            subsidy: 0,
+        };
+        let retained = |point| crate::palw_positive_certification_v2::retained_positive_projection_v2(&key.1, &pending, point).is_ok();
+        assert!(retained(&tip));
+        let sibling = crate::palw_state_v2::PalwBlockContextV2 { block: crate::Hash64::from_bytes([95; 64]), ..tip };
+        assert!(!retained(&sibling));
+        assert!(retained(&crate::palw_state_v2::PalwBlockContextV2 { blue_score: tip.blue_score + 1, ..sibling }));
         let last = header.commit_origin.accepted_daa + header.policy.certify_by_daa;
         let mut route = empty_route();
         route.update_positive_aux_indexes_v2(&key, Some(&pending)).unwrap();
@@ -222,6 +234,113 @@ fn p_terminal_case_requires_its_exact_result_scope_and_liability() {
         });
         install(&mut route, &p);
         assert_eq!(p.positive_positions(), 3);
+        {
+            // One physical signature backs three seats. The scheduling
+            // projection alone does not authenticate its literal bytes.
+            use crate::palw_state_v2::PalwBlockContextV2;
+            use libcrux_ml_dsa::ml_dsa_87::portable;
+            use misaka_palw_positive_contract::certification::POSITIVE_ATTESTATION_SIGN_CONTEXT_V2;
+            let mut signed = p.clone();
+            let voter = portable::generate_key_pair([77; 32]);
+            let vote = &mut signed.votes[0];
+            vote.origin.accepted_tx_ordinal += 1;
+            vote.origin.carrier_transaction = NativeHash64([44; 64]);
+            vote.key = *voter.verification_key.as_ref();
+            vote.statement.verifier = principal(&vote.key);
+            let signature =
+                portable::sign(&voter.signing_key, &vote.statement.id().0, POSITIVE_ATTESTATION_SIGN_CONTEXT_V2, [78; 32]).unwrap();
+            vote.signature = *signature.as_ref();
+            let tip = PalwBlockContextV2 {
+                block: crate::Hash64::from_bytes(vote.origin.accepting_block.0),
+                daa_score: vote.origin.accepted_daa,
+                blue_score: vote.origin.accepted_blue_score,
+                subsidy: 0,
+            };
+            signed.authenticate_votes(r).unwrap();
+            let registered = signed.votes[0].key;
+            let read = |row: &PositiveCertificationRowV2| {
+                let bytes = borsh::to_vec(row).unwrap();
+                let (projection, votes, drawn) = retained_positive_projection_v2(&key.1, &bytes, &tip)?;
+                let positions = &row.draw.as_ref().unwrap().positions;
+                assert_eq!(drawn.len(), 64 * positions.len());
+                assert!(drawn.chunks_exact(64).zip(positions).all(|(raw, id)| raw == id.0));
+                assert!(matches!(projection.authenticate_retained_votes(votes, r, |_| None), Err(ContractError::Identity)));
+                assert!(matches!(
+                    projection.authenticate_retained_votes(votes, r, |_| Some(voter_key.as_slice())),
+                    Err(ContractError::Identity)
+                ));
+                projection.authenticate_retained_votes(votes, r, |id| (id == verifier).then_some(registered.as_slice()))?;
+                Ok::<_, ContractError>(projection)
+            };
+            assert_eq!(read(&signed).unwrap().tally.physical_votes, 1);
+            // Source statements and imported journals both bind the actual
+            // registration and meter one physical signature, even for three seats.
+            use crate::{
+                palw_positive_assignment_material_v2::ASSIGNMENT_COHORT_MAGIC_V2,
+                palw_positive_assignment_resources_v2::AssignmentWorkScheduleV2, palw_state_v2::palw_bond_state_from_registration_v2,
+            };
+            let mut roster = ASSIGNMENT_COHORT_MAGIC_V2.to_vec();
+            roster.extend_from_slice(&1u32.to_le_bytes());
+            roster.extend(borsh::to_vec(&verifier_bond).unwrap());
+            let bond =
+                |key: &[u8]| palw_bond_state_from_registration_v2(key, &[44; 32], 100, Default::default(), 1, Default::default());
+            let mut worker = bond(&h.worker_key);
+            worker.operator_id = crate::Hash64::from_bytes(h.worker_operator.0);
+            let voter = bond(&registered);
+            let other = bond(&voter_key);
+            let worker_key = PalwBondKeyV2(crate::palw_positive_assignment_funds_v2::native_assignment_outpoint_v2(h.worker));
+            let schedule = AssignmentWorkScheduleV2 {
+                version: 2,
+                revision: 1,
+                per_codec_step: 1,
+                per_hash_byte: 1,
+                per_signature: 7,
+                per_element: 1,
+                per_term: 1,
+                per_io_byte: 1,
+                per_control: 1,
+            };
+            let auth = |row: &PositiveCertificationRowV2, available, wrong, mut work: u64| {
+                let raw = borsh::to_vec(row).unwrap();
+                let (projection, votes, drawn) = retained_positive_projection_v2(&key.1, &raw, &tip).unwrap();
+                let lookup = |k: &PalwBondKeyV2| {
+                    if *k == worker_key {
+                        Some(&worker)
+                    } else if available && *k == verifier_bond {
+                        Some(if wrong { &other } else { &voter })
+                    } else {
+                        None
+                    }
+                };
+                projection.authenticate_case_seats_v2(votes, drawn, r, &roster, &lookup, &schedule, &mut work)?;
+                Ok::<_, std::io::Error>(work)
+            };
+            let exact = u64::MAX - auth(&signed, true, false, u64::MAX).unwrap();
+            assert_eq!(auth(&signed, true, false, exact).unwrap(), 0);
+            use std::io::ErrorKind::{InvalidData, WouldBlock};
+            assert_eq!(auth(&signed, true, false, exact - 1).unwrap_err().kind(), WouldBlock);
+            assert_eq!(auth(&signed, false, false, exact).unwrap_err().kind(), WouldBlock);
+            assert_eq!(auth(&signed, true, true, exact).unwrap_err().kind(), InvalidData);
+            signed.votes[0].signature[0] ^= 1;
+            assert_eq!(auth(&signed, true, false, exact).unwrap_err().kind(), InvalidData);
+            signed.validate_shape().unwrap();
+            assert!(matches!(read(&signed), Err(ContractError::Signature)));
+            assert!(matches!(signed.authenticate_votes(r), Err(ContractError::Signature)));
+        }
+        // Structural equality of the installed P image is independent
+        // of seat count. It does not authenticate these fixture bytes.
+        let installed = borsh::to_vec(&p).unwrap();
+        let same = |value: &PositiveCertificationRowV2| crate::palw_positive_funding_relay_v2::canonical_equal(value, &installed);
+        assert!(same(&p));
+        let mut changed = p.clone();
+        changed.votes[0].signature[0] ^= 1;
+        assert!(!same(&changed));
+        changed = p.clone();
+        changed.votes[0].liability_amount ^= 1;
+        assert!(!same(&changed));
+        changed = p.clone();
+        changed.draw.as_mut().unwrap().positions.pop();
+        assert!(!same(&changed));
         let project = |raw: &[u8]| checked_positive_projection_v2(&key.1, raw, Some(verifier));
         let projected = project(&borsh::to_vec(&p).unwrap()).unwrap();
         assert_eq!(projected.tally.positive, 3);
@@ -291,12 +410,21 @@ fn p_terminal_case_requires_its_exact_result_scope_and_liability() {
         let mut spent = decided.fixed.clone();
         let terminal = material_at(15);
         spent.finality = Some(PositiveCertificationFinalV2 { origin: terminal.origin, material: terminal, ..finality });
-        let at_spend =
-            |daa| AcceptedOrigin { accepting_block: NativeHash64([99; 64]), accepted_blue_score: 8, accepted_daa: daa, ..origin() };
+        let at_spend = |daa| AcceptedOrigin {
+            accepting_block: NativeHash64([99; 64]),
+            carrier_transaction: NativeHash64([98; 64]),
+            accepted_blue_score: 8,
+            accepted_daa: daa,
+            ..origin()
+        };
         let check = |fixed: &PositiveCertificationFixedV2, paid, origin| {
             check_worker_debit_decision_v2(fixed, &result, &case, terminal, origin, paid)
         };
         assert!(check(&spent, true, at_spend(mature)).is_ok());
+        assert!(
+            check(&spent, true, AcceptedOrigin { carrier_transaction: terminal.origin.carrier_transaction, ..at_spend(mature) })
+                .is_err()
+        );
         assert!(check(&spent, false, at_spend(mature)).is_err());
         assert!(check(&spent, true, at_spend(mature - 1)).is_err());
         let mut reorg = spent.clone();
@@ -332,9 +460,32 @@ fn p_terminal_case_requires_its_exact_result_scope_and_liability() {
             latest_decision_daa: ready_at,
         };
         let mut released = decided.clone();
+        released.votes[0].origin = AcceptedOrigin { accepted_tx_ordinal: 5, carrier_transaction: NativeHash64([44; 64]), ..origin() };
         released.fixed.liability_release = Some(release);
         install(&mut cold, &released);
         assert_eq!(project(&borsh::to_vec(&released).unwrap()).unwrap().tally.reserved, 0);
+        // The payment projection must use the debit position. A later
+        // liability release must not retroactively invalidate that payment.
+        let mut later = released.clone();
+        later.fixed.liability_release.as_mut().unwrap().point.blue_score = 9;
+        let debit = at_spend(mature);
+        let at_debit =
+            |row: &PositiveCertificationRowV2, origin| worker_projection_at_debit_v2(&key.1, &borsh::to_vec(row).unwrap(), origin);
+        assert!(at_debit(&later, debit).is_ok());
+        let mut future_vote = later.clone();
+        future_vote.fixed.liability_release = None;
+        future_vote.votes[0].origin.accepted_blue_score = debit.accepted_blue_score + 1;
+        assert!(project(&borsh::to_vec(&future_vote).unwrap()).is_ok());
+        assert!(at_debit(&future_vote, debit).is_err());
+        let next = AcceptedOrigin { accepted_tx_ordinal: 6, carrier_transaction: NativeHash64([45; 64]), ..origin() };
+        assert!(at_debit(&later, next).is_ok());
+        assert!(at_debit(&later, AcceptedOrigin { event_ordinal: 6, ..later.votes[0].origin }).is_err());
+        assert!(at_debit(&later, AcceptedOrigin { accepted_tx_ordinal: 5, event_ordinal: 6, ..next }).is_err());
+        assert!(at_debit(&p, next).is_err()); // vote in the Finish carrier
+        assert!(at_debit(&p, origin_at(6)).is_err());
+        let mut drawn = p.clone();
+        drawn.votes.clear();
+        assert!(at_debit(&drawn, AcceptedOrigin { accepting_block: debit.accepting_block, ..origin() }).is_err());
         let mut wrong_release = released.clone();
         wrong_release.votes[0].liability_amount = 0;
         reject(&mut cold, borsh::to_vec(&wrong_release).unwrap());
@@ -353,8 +504,16 @@ fn p_terminal_case_requires_its_exact_result_scope_and_liability() {
         let mut sealed_route: PalwKernelRouteStateV1 = borsh::from_slice(&sealed).unwrap();
         assert_eq!(sealed_route.releasable_positive_certification_subjects_v2(u64::MAX).next(), None);
         assert_eq!(borsh::to_vec(&sealed_route).unwrap(), sealed);
+        released.fixed.check_case_release_v2(&case).unwrap();
+        let mut disputed = case;
+        disputed.unresolved_fraud = 1;
+        assert!(released.fixed.check_case_release_v2(&disputed).is_err());
+        disputed = case;
+        disputed.positive_witness = None;
+        assert!(released.fixed.check_case_release_v2(&disputed).is_err());
         let mut future = case;
         future.maturity_daa = release.point.daa + 1;
+        assert!(released.fixed.check_case_release_v2(&future).is_err());
         put(&mut cold, NativeRowBody::Case(future));
         assert!(borsh::from_slice::<PalwKernelRouteStateV1>(&borsh::to_vec(&cold).unwrap()).is_err());
         for bad in [
@@ -386,6 +545,16 @@ fn p_terminal_case_requires_its_exact_result_scope_and_liability() {
             subsidy: 0,
         };
         assert!(check_released_p_snapshot_v2(&sealed_route, Some(Some(&tip))).is_ok());
+        let mut alias = released.clone();
+        alias.votes[0].origin = origin_at(6);
+        alias.validate_shape().unwrap();
+        install(&mut sealed_route, &alias);
+        assert!(check_released_p_snapshot_v2(&sealed_route, None).is_err());
+        assert!(check_released_p_snapshot_v2(&sealed_route, Some(Some(&tip))).is_err());
+        install(&mut sealed_route, &released);
+        let mut wrong_clock = tip;
+        wrong_clock.blue_score += 1;
+        assert!(check_released_p_snapshot_v2(&sealed_route, Some(Some(&wrong_clock))).is_err());
         tip.block = crate::Hash64::from_bytes([96; 64]);
         assert!(check_released_p_snapshot_v2(&sealed_route, Some(Some(&tip))).is_err());
         assert!(check_released_p_snapshot_v2(&sealed_route, Some(None)).is_err());
@@ -465,7 +634,17 @@ pub(super) fn signed_bundle_for_relations(mandatory: u64) -> (ClaimIndexRow, Res
 }
 
 pub(crate) fn signed_bundle_with_refund(
-    mandatory: u64, native: bool,
+    mandatory: u64,
+    native: bool,
+) -> (ClaimIndexRow, ResultRow, CaseRow, FundingRow, WitnessRow, CoverageRow) {
+    signed_bundle_for_assignment(mandatory, native, None, 2)
+}
+
+pub(crate) fn signed_bundle_for_assignment(
+    mandatory: u64,
+    native: bool,
+    assignment: Option<&misaka_palw_positive_contract::assignment::rows::AssignmentRow>,
+    payer_seed: u8,
 ) -> (ClaimIndexRow, ResultRow, CaseRow, FundingRow, WitnessRow, CoverageRow) {
     use libcrux_ml_dsa::ml_dsa_87::*;
     use misaka_palw_positive_contract::funding::*;
@@ -475,13 +654,21 @@ pub(crate) fn signed_bundle_with_refund(
     let bytes: Vec<u8> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect();
     let mut r: MinerResultCommit = borsh::from_slice(&bytes).unwrap();
     let miner = generate_key_pair([1; 32]);
-    let payer = generate_key_pair([2; 32]);
+    let payer = generate_key_pair([payer_seed; 32]);
     let panel = generate_key_pair([3; 32]);
-    let policy = d(31);
-    let fired_fork = d(32);
+    let (policy, fired_fork, dependencies, role_assignment) = if let Some(a) = assignment {
+        r.scope.network = a.bundle.terms.network;
+        r.scope.branch = Digest(a.bundle.terms.branch_anchor.0);
+        r.registered_class = a.bundle.terms.registered_class;
+        r.job = a.job;
+        r.input = a.input;
+        (a.positive_policy, a.fired_rules, a.dependencies, AcceptedMaterial { origin: a.origin, digest: a.id().0 })
+    } else {
+        (d(31), d(32), material(), material())
+    };
     r.scope.ruleset = misaka_palw_positive_contract::native::ruleset_id(fired_fork, policy);
     r.miner = principal(miner.verification_key.as_ref());
-    r.dependencies = material().digest;
+    r.dependencies = dependencies.digest;
     let mut service = MinerServiceContract {
         version: 2,
         revision: 1,
@@ -537,8 +724,8 @@ pub(crate) fn signed_bundle_with_refund(
         policy,
         fired_fork,
         funding_scope: consent.scope,
-        dependencies: material(),
-        role_assignment: material(),
+        dependencies,
+        role_assignment,
         result: r.clone(),
     };
     let point = NativeOutpoint { transaction: origin().carrier_transaction, index: 1 };
@@ -628,6 +815,66 @@ pub(crate) fn signed_bundle_with_refund(
         last_event: origin_at(16),
     };
     (ClaimIndexRow { claim: r.claim_id(), result: r.id(), case: r.case_id() }, result, case, funding, witness, coverage)
+}
+
+#[test]
+fn bind_result_install_requires_the_exact_authenticated_rows_before_certification() {
+    let (index, result, case, funding, ..) = signed_bundle();
+    validate_bundle(&index, &result, &case, &funding).unwrap();
+    let signed = PositiveRowBundleV2 { index, result, case, funding };
+    let image = || PositiveRowBundleV2 { index, result: signed.result.clone(), case, funding: signed.funding.clone() };
+    image().check_install(&signed).unwrap();
+    for field in 0..11 {
+        let mut actual = image();
+        match field {
+            0 => actual.result.miner_key[0] ^= 1,
+            1 => actual.funding.payer_key[0] ^= 1,
+            2 => actual.result.miner_signature[0] ^= 1,
+            3 => actual.funding.payer_signature[0] ^= 1,
+            4 => actual.result.origin.accepted_daa ^= 1,
+            5 => actual.funding.funding_origin.accepted_daa ^= 1,
+            6 => actual.case.service.deadline ^= 1,
+            7 => actual.funding.fee.remaining ^= 1,
+            8 => actual.funding.current_outpoint = None,
+            9 => actual.index.claim.0.0[0] ^= 1,
+            _ => {
+                actual.case.last_event = origin_at(7);
+                actual.check_original(&signed).unwrap();
+            }
+        }
+        assert_eq!(actual.check_install(&signed), Err(PositiveRowErrorV2::InconsistentLinks));
+    }
+}
+
+#[test]
+fn case_prefix_compares_every_original_signature_and_clock_but_rechecks_live_rows() {
+    let (index, result, case, funding, ..) = signed_bundle();
+    validate_bundle(&index, &result, &case, &funding).unwrap();
+    let selected = PositiveRowBundleV2 { index, result, case, funding };
+    let image = || PositiveRowBundleV2 { index, result: selected.result.clone(), case, funding: selected.funding.clone() };
+    let mut prior = image();
+    prior.case.last_event = origin_at(7);
+    prior.check_original(&selected).unwrap();
+    validate_bundle(&prior.index, &prior.result, &prior.case, &prior.funding).unwrap();
+    for n in 0..10 {
+        let mut changed = image();
+        match n {
+            0 => changed.result.miner_signature[1] ^= 1,
+            1 => changed.funding.payer_signature[1] ^= 1,
+            2 => changed.result.miner_key[1] ^= 1,
+            3 => changed.funding.payer_key[1] ^= 1,
+            4 => {
+                changed.result.origin.accepted_daa += 1;
+                changed.funding.funding_origin = changed.result.origin;
+            }
+            5 => changed.case.service.deadline += 1,
+            6 => changed.funding.original_outpoint.index ^= 1,
+            7 => changed.funding.fee.remaining += 1,
+            8 => changed.case.coverage.plan.0.0[0] ^= 1,
+            _ => changed.funding.consent.funding_output_index ^= 1,
+        }
+        assert!(changed.check_original(&selected).is_err(), "field {n}");
+    }
 }
 
 pub(super) fn row_kind(body: &NativeRowBody) -> u8 {

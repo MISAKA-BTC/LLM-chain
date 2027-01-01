@@ -227,7 +227,19 @@ fn prepare(
 /// terminal evidence use the selected Original and close, not a caller hash.
 pub enum Disclosure<'a> {
     Minimal(&'a [u8]),
-    Terminal { packet: &'a [u8], original: &'a kaspa_consensus_core::block::Block, close: &'a kaspa_consensus_core::block::Block },
+    /// The unfunded First payload from Filing::payload and the complete
+    /// local witness. No grant, input or payee can be substituted here.
+    Gc2First {
+        reservation: Hash64,
+        first: &'a [u8],
+        witness: &'a [u8],
+        inputs: kaspa_consensus_core::palw_gc2::court_v3::accepted::FilingInputs<'a>,
+    },
+    Terminal {
+        packet: &'a [u8],
+        original: &'a kaspa_consensus_core::block::Block,
+        close: &'a kaspa_consensus_core::block::Block,
+    },
 }
 
 pub fn commitments(
@@ -247,6 +259,10 @@ pub fn commitments(
                 return Err(invalid("work facts name another Claim"));
             }
             state.minimal_work_reporter_targets(bytes, Some(reporter))?
+        }
+        Disclosure::Gc2First { reservation, first, witness, inputs } => {
+            let chain = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
+            state.gc2_filing_reporter_targets_v3(chain, claim, reservation, daa, reporter, first, witness, inputs)?
         }
         Disclosure::Terminal { packet, original, close } => {
             let domain = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));

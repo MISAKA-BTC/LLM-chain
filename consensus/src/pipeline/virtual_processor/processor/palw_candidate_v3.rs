@@ -412,9 +412,8 @@ impl VirtualStateProcessor {
             .map(|s| self.palw_v2_merged_escrow_withheld_checked_v1(s, &ctx.ghostdag_data, non_daa, &point))
             .transpose()?
             .unwrap_or_default();
-        let permit_view = ctx.annex_fee_view();
         ctx.palw_round_verdicts = state.map(|s| self.palw_round_verdicts_at_v1(
-            s, permit_view.as_ref().unwrap_or(&ctx.ghostdag_data), daa, (!producer).then_some(header.hash),
+            s, &ctx.ghostdag_data, daa, (!producer).then_some(header.hash), ctx.gc2_order(),
         )).transpose()?.flatten();
         #[cfg(feature = "private-integration-config")]
         if state.is_some() && !producer {
@@ -1202,6 +1201,7 @@ impl VirtualStateProcessor {
         let merged_view;
         // Keep the Full admission list charged until after the fold and its reconciliation.
         let (case_source_spends, _case_payments_owner) = ctx.palw_case_payments.take();
+        let (assignment_settlements, _assignment_payments_owner) = ctx.palw_assignment_settlements.take();
         let mut transition_extras = prefix_dependencies.attach_v1(&fp_answers, {
             let mut extras = self.palw_transition_extras_for_objects(state, &point, &objects).into_legacy_extras();
             extras.pq_t12_step = pq_t12_step;
@@ -1517,7 +1517,7 @@ impl VirtualStateProcessor {
             extras.funded_escrow_settlements = ctx.palw_escrow_settlements.clone();
             // Raw op12 still derives settlement at the executed prefix.
             // Compare that outcome with what UTXO acceptance debited.
-            extras.assignment_settlements = std::mem::take(&mut ctx.palw_assignment_settlements);
+            extras.assignment_settlements = assignment_settlements;
             extras.case_source_spends = case_source_spends;
             extras.positive_assignment_actions = assignment_raw_schedule;
             extras.positive_decision_histories = histories;
@@ -1557,6 +1557,16 @@ impl VirtualStateProcessor {
             use kaspa_consensus_core::palw_state_v2::{
                 PalwOrderedReplayBudgetV1, PalwOrderedReplayLimitsV1, PalwOrderedReplayRulesV1,
             };
+            // A projection exits before final application. Strict and
+            // protected-only candidates execute one more ordered pass.
+            if !projecting && let Some(meter) = chunk_auth.as_mut()
+                && meter.reserve_assignment_strict_v2().is_err()
+            {
+                return Ok(PalwCandidateResultV3::Refused {
+                    stage: "ordered Assignment replay",
+                    why: "protected Case rechecks exceed AUTH_LIMITS_V1".into(),
+                });
+            }
             let unavailable = |why| NativeCoverageV1::unsupported::<Self>("protected original ordered admission", why);
             let ledger =
                 protected_physical_v3.ok_or_else(|| unavailable("accepted protected original has no physical candidate ledger"))?;
@@ -1968,6 +1978,7 @@ impl VirtualStateProcessor {
         });
         let class_refusals = court_observation_guard.take_work_refusals();
         let outcome = folded.and_then(|(next, delta, skips, materials)| {
+            state.check_gc2_new_funding_v3(&next, &delta, |block| self.gc2_fee_origin_v3(selected_parent, block))?;
             // One maturity operation includes its confirmations, historical
             // openings and settlement. Earlier selected reads stay charged.
             kaspa_consensus_core::pq_accounts::auth_limits::with_source_preparation(selected_auth.as_mut(), || {
@@ -1978,10 +1989,35 @@ impl VirtualStateProcessor {
             .unwrap_or_else(|_| Err(kaspa_consensus_core::palw_state_v2::PalwStateV2Error::DeltaMismatch(
                 "AUTH_LIMITS_V1 reward maturity exceeds the operation or remaining block capacity",
             )))
-            .map(|(next, delta)| (next, delta, skips, materials))
+            .and_then(|(next, delta)| {
+                next.check_minimal_supplier_exclusivity()?;
+                Ok((next, delta, skips, materials))
+            })
         });
         match outcome {
             Ok((next, delta, merged_skips, assignment_materials)) => {
+                // The own-body UTXO pass ran before the Court fold. Only its
+                // actual result can authorize a use of a dedicated pair.
+                if !projecting && self.native_redemption_params_v33.enforces_minimal_supplier_custody() {
+                    let missing = || PalwLocalTransitionFaultV1::Context(
+                        kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable);
+                    if next.minimal_supplier_custody_active(&self.native_redemption_params_v33, current).map_err(|_| missing())? {
+                        let body = if let Some(input) = template_state.as_ref() {
+                            input.candidate.transactions.clone()
+                        } else if let Some(body) = bmr1_candidate_body.as_ref() {
+                            body.clone()
+                        } else {
+                            self.block_transactions_store.get(current).map_err(|_| missing())?
+                        };
+                        let view = selected_parent_utxo_view.compose(&ctx.mergeset_diff);
+                        if !minimal_supplier::body::check(state, &next, current, &body, &view).map_err(|_| missing())? {
+                            return Ok(PalwCandidateResultV3::Refused {
+                                stage: "Minimal Court supplier",
+                                why: "candidate spends reserved funding outside the selected response pair".into(),
+                            });
+                        }
+                    }
+                }
                 // Every active MDC journal must account for every payable subsidy, including
                 // non-parent blue and red sources. Fees, previously funded payouts and
                 // round blocks do not create a new source. Never trim a signed output.

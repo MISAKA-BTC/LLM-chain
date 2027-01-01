@@ -201,10 +201,27 @@ pub(in crate::palw_state_v2) fn check_delta(
     delta: &PalwStateDeltaV2,
     revert: bool,
 ) -> Result<(), PalwStateV2Error> {
+    minimal_expiry::check_delta(state, delta, revert)?;
     if revert { selected_v3::check_child(state, delta)?; }
     replay(state.kernel_route.as_ref(), delta)
         .and_then(|journal| journal.check(state, &delta.point, revert))
         .map_err(|_| PalwStateV2Error::DeltaMismatch("QF1 replay differs from selected Original or pending obligations"))
+}
+
+/// Reopen the other end after all row swaps, including an undo to the
+/// original live Job. A retained prefix receives only its applied entries.
+pub(in crate::palw_state_v2) fn finish_minimal_expiry(
+    state: &PalwChainStateV2, delta: &PalwStateDeltaV2, revert: bool,
+) -> Result<(), PalwStateV2Error> {
+    minimal_expiry::check_delta(state, delta, !revert)
+}
+
+pub(in crate::palw_state_v2) fn check_minimal_expiry_prefix(
+    parent: &PalwChainStateV2, child: &PalwChainStateV2, point: PalwBlockContextV2,
+    entries: &[PalwDeltaEntryV2],
+) -> Result<(), PalwStateV2Error> {
+    minimal_expiry::check_entries(parent, point, entries, false)?;
+    minimal_expiry::check_entries(child, point, entries, true)
 }
 
 fn replay(route: Option<&Route>, delta: &PalwStateDeltaV2) -> io::Result<anchors::Journal> {

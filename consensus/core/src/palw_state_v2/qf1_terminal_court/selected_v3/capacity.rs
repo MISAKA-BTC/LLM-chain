@@ -49,6 +49,13 @@ impl Active {
         Ok(active)
     }
 
+    // Material turns may have no docket at all. Check the actual inputs
+    // before indexing a new source and again on the restored child.
+    fn with_sources(route: &Route, conflicts: impl Fn(Hash64) -> bool) -> io::Result<Self> {
+        supply::check_fee_sources(route, &conflicts)?;
+        Self::load_all(route, conflicts)
+    }
+
     fn project<'a>(&'a self, calendar: &Calendar, extra: impl Iterator<Item = &'a Booking>) -> io::Result<()> {
         let rows = self.reserved.values().chain(extra);
         if self.starts.is_empty() {
@@ -87,7 +94,7 @@ pub(super) fn check_proposed_start(route: &Route, calendar: &Calendar, booking: 
 pub(super) fn check_live(route: &Route) -> io::Result<()> {
     // The child route already owns the new SOURCE rows on attach and
     // before undo. A new grant must not invalidate an untouched docket.
-    Active::load_all(route, |id| route.aux.contains_key(&(TABLE, key(SOURCE, id))))?.check(&[])
+    Active::with_sources(route, |id| route.aux.contains_key(&(TABLE, key(SOURCE, id))))?.check(&[])
 }
 
 pub(super) fn check_incoming(route: &Route, pending: &[Booking], contract: &Contract) -> io::Result<()> {
@@ -95,7 +102,7 @@ pub(super) fn check_incoming(route: &Route, pending: &[Booking], contract: &Cont
         return Err(invalid());
     }
     let proposed: BTreeSet<_> = contract.sources.iter().map(|s| s.id).collect();
-    Active::load_all(route, |id| proposed.contains(&id))?.incoming(pending, &contract.calendar, &contract.reservations)
+    Active::with_sources(route, |id| proposed.contains(&id))?.incoming(pending, &contract.calendar, &contract.reservations)
 }
 
 impl State {

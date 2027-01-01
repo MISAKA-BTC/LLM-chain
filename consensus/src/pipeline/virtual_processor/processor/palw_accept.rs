@@ -4321,6 +4321,9 @@ impl VirtualStateProcessor {
         ).map_err(|why| Error::new(ErrorKind::InvalidData, why))?;
         #[cfg(feature = "private-integration-config")]
         if self.native_redemption_params_v33.is_paid_devnet() {
+            if self.pq_history_profile_v1().is_some() && state.last_point().map(|p| p.block) != Some(point) {
+                return Err(Error::new(ErrorKind::InvalidData, "paid PQ registry differs from selected checkpoint"));
+            }
             self.native_redemption_params_v33.check_paid_falcon_restore(state)
                 .map_err(|why| Error::new(ErrorKind::InvalidData, why))?;
         }
@@ -5425,6 +5428,7 @@ impl VirtualStateProcessor {
             // a claim bound to any bond outpoint it named — the genesis premine bond among them.
             Self::verify_mldsa87_with_context_bool,
         );
+        let metered_family = self.transaction_validator.source_auth_meter(block_daa).is_some();
         let mut extraction = extraction;
         extraction.objects.retain(|carried| {
             if let Some(pairing) = funded_carriers.get(&carried.carrier)
@@ -5441,9 +5445,16 @@ impl VirtualStateProcessor {
                 }
             }
             let Some(envelope) = tir_public_carriers.get(&carried.carrier) else { return true };
-            if let Err(why) =
-                envelope.pledge.authenticate_transaction_local_v1(&carried.object, Self::verify_mldsa87_with_context_bool)
+            let result = if metered_family
+                && let Some(pair) = funded_carriers.get_mut(&carried.carrier)
+                && !pair.suppliers_v2().is_empty()
+                && pair.public_companion_v3().is_none()
             {
+                pair.authenticate_family_pledges_v1(block, block_daa, &carried.object, history_armed)
+            } else {
+                envelope.pledge.authenticate_transaction_local_v1(&carried.object, Self::verify_mldsa87_with_context_bool)
+            };
+            if let Err(why) = result {
                 info!("[palw-tir-public] original carrier {} pledge refused: {why}", carried.carrier);
                 return false;
             }
@@ -5517,7 +5528,16 @@ impl VirtualStateProcessor {
                     // A plain carrier has no pledge to check; the fold alone decides whether its
                     // claim required one.
                     let Some(pledge) = history_carriers.get(&carried.carrier) else { return true };
-                    if let Err(why) = pledge.authenticate_original_object_v1(&carried.object, Self::verify_mldsa87_with_context_bool) {
+                    let result = if metered_family
+                        && let Some(pair) = funded_carriers.get(&carried.carrier)
+                        && !pair.suppliers_v2().is_empty()
+                        && pair.public_companion_v3().is_none()
+                    {
+                        pair.checked_family_history_v1(block, block_daa, &carried.object, pledge)
+                    } else {
+                        pledge.authenticate_original_object_v1(&carried.object, Self::verify_mldsa87_with_context_bool)
+                    };
+                    if let Err(why) = result {
                         info!("[palw-history] original FP carrier {} pledge refused: {why}", carried.carrier);
                         return false;
                     }

@@ -1,6 +1,7 @@
 //! RFC-0010 §11. Deterministic monetary checks on the writer's selected
 //! originals. This module has no decoder, activation switch or signing API.
 //! The legacy Op12 verifier must never infer closure from an empty receipt list.
+use super::super::positive_assignment_case::source::payments::cursor::full_package as full_case_package;
 use super::*;
 mod accounts;
 mod initial;
@@ -17,32 +18,11 @@ use crate::palw_native_settlement_v1::conditional;
 use crate::palw_positive_assignment_funds_v2::{AssignmentFeeScheduleV2, relay_origin_precedes_v2 as precedes};
 use misaka_palw_positive_contract::rows::BalanceLeg;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct FixedTariff {
-    pub base: u64,
-    pub per_signature: u64,
-    pub per_byte: u64,
-    pub per_replay_byte: u64,
-    pub per_utxo: u64,
-    pub per_retained_byte_daa: u64,
-}
-
-impl From<&AssignmentFeeScheduleV2> for FixedTariff {
-    fn from(s: &AssignmentFeeScheduleV2) -> Self {
-        Self {
-            base: s.admission,
-            per_signature: s.per_signature,
-            per_byte: s.per_admission_byte,
-            per_replay_byte: s.per_replay_byte,
-            per_utxo: s.per_utxo_write,
-            per_retained_byte_daa: s.per_retained_byte_daa,
-        }
-    }
-}
-
-impl FixedTariff {
+impl AssignmentFeeScheduleV2 {
+    // Shared by admission, successor funding and the selected close.
+    // Only measured work may enter the two service units.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn fees(
+    pub(super) fn measured_fees(
         &self,
         signatures: u64,
         bytes: u64,
@@ -52,13 +32,8 @@ impl FixedTariff {
         accepted: u64,
         check_at: u64,
     ) -> Option<(u64, u64)> {
-        if accepted >= check_at
-            || bytes == 0
-            || retained == 0
-            || [self.base, self.per_signature, self.per_byte, self.per_replay_byte, self.per_utxo, self.per_retained_byte_daa]
-                .iter()
-                .any(|n| *n == 0 || *n == u64::MAX)
-        {
+        self.validate().ok()?;
+        if accepted >= check_at || [signatures, bytes, retained, replay, writes].contains(&0) {
             return None;
         }
         self.price(signatures, bytes, replay, writes, retained, check_at.checked_sub(accepted)?)
@@ -68,14 +43,18 @@ impl FixedTariff {
     // duration. Keep those inputs separate even when using the same arithmetic.
     fn price(&self, signatures: u64, admission: u64, replay: u64, writes: u64, retained: u64, duration: u64) -> Option<(u64, u64)> {
         let fee = self
-            .base
+            .admission
             .checked_add(signatures.checked_mul(self.per_signature)?)?
-            .checked_add(admission.checked_mul(self.per_byte)?)?
+            .checked_add(admission.checked_mul(self.per_admission_byte)?)?
             .checked_add(replay.checked_mul(self.per_replay_byte)?)?
-            .checked_add(writes.checked_mul(self.per_utxo)?)?;
-        let retention = retained.checked_mul(duration)?.checked_mul(self.per_retained_byte_daa)?;
+            .checked_add(writes.checked_mul(self.per_utxo_write)?)?;
+        let retention = self.retention_price(retained, duration)?;
         fee.checked_add(retention)?;
         Some((fee, retention))
+    }
+
+    fn retention_price(&self, bytes: u64, duration: u64) -> Option<u64> {
+        bytes.checked_mul(duration)?.checked_mul(self.per_retained_byte_daa)
     }
 }
 
@@ -84,7 +63,7 @@ pub(crate) fn fixed_fees(
     usage: &crate::palw_positive_assignment_funds_v2::AssignmentPhysicalUsageV2,
     duration: u64,
 ) -> Option<u64> {
-    let (a, b) = FixedTariff::from(schedule).price(
+    let (a, b) = schedule.price(
         usage.signatures,
         usage.admission_bytes,
         usage.replay_bytes,
@@ -224,11 +203,9 @@ pub(super) struct Metadata<'a> {
 }
 
 impl Metadata<'_> {
-    // Called only for original A and the *incremental* manifest of each J.
-    // The owner of the original manifest supplies the authenticated originals,
-    // including a complete-history nonperformance finding where applicable.
-    pub(super) fn earned(&self, w: Window) -> Option<(Unit, Option<Unit>)> {
-        self.tariff.validate().ok()?;
+    // Registration funds both units. Compute the actual tariff before the
+    // presentation exists. Only the first unit has been earned at this point.
+    fn priced(&self, w: Window) -> Option<(Unit, u64)> {
         if self.signed_tariff != self.tariff.id()
             || self.admission.origin.carrier_transaction != self.original.transaction
             || self.admission.digest.0 == [0; 64]
@@ -236,7 +213,7 @@ impl Metadata<'_> {
         {
             return None;
         }
-        let (fee, retention) = FixedTariff::from(self.tariff).fees(
+        let (fee, retention) = self.tariff.measured_fees(
             self.signatures,
             self.bytes,
             self.retained_bytes,
@@ -258,6 +235,13 @@ impl Metadata<'_> {
             proof: self.admission,
             position: self.admitted_position,
         };
+        Some((charge, retention))
+    }
+
+    // Only a complete selected presentation or authenticated negative
+    // finding may turn the funded quote into the terminal set of units.
+    pub(super) fn earned(&self, w: Window) -> Option<(Unit, Option<Unit>)> {
+        let (charge, retention) = self.priced(w)?;
         let proof = match self.final_check {
             ServiceEnd::Pending | ServiceEnd::Unavailable => return None,
             ServiceEnd::NotProvided(origin)
@@ -327,6 +311,15 @@ fn follows_service(prev: &Unit, next: &Unit) -> bool {
 }
 
 impl Account<'_> {
+    // Include services paid by earlier partial transactions in the
+    // original inventory, then deduct the selected payments exactly once.
+    fn unpaid_service(&self) -> Option<u64> {
+        let earned = self.service.iter().try_fold(0u64, |n, u| n.checked_add(u.amount))?;
+        let fee = self.legs[1];
+        let due = earned.checked_sub(fee.paid)?;
+        (due <= fee.remaining).then_some(due)
+    }
+
     // Derive each tranche once from its own original balance. The
     // wire outputs combine refunds, while the once markers and funding
     // rows keep the per-leg split. None of these creates a new claim.
@@ -335,13 +328,13 @@ impl Account<'_> {
         if self.outcome == Outcome::Pending || self.burn[0] != 0 || self.burn[3] != 0 {
             return None;
         }
-        let earned = self.service.iter().try_fold(0u64, |n, u| n.checked_add(u.amount))?;
+        let unpaid = self.unpaid_service()?;
         let mut debits = [AssignmentLegDebitV2::default(); 4];
         for (i, leg) in self.legs.iter().enumerate() {
             leg.validate().ok()?;
             let paid = match i {
                 0 if matches!(self.outcome, Outcome::Success(_)) => leg.remaining,
-                1 => earned.checked_sub(leg.paid)?,
+                1 => unpaid,
                 _ => 0,
             };
             let burned = self.burn[i];
@@ -419,6 +412,7 @@ impl Account<'_> {
     fn selected_account(
         &self,
         rows: &PositiveRowsV2<'_>,
+        refund_before: u64,
         r: &misaka_palw_positive_contract::assignment::funding_relay_rows::FundingRelayAuthorizationRowV2,
         custody: &misaka_palw_positive_contract::assignment::funding_relay_rows::FundingRelayCustodyRowV2,
     ) -> Option<()> {
@@ -459,21 +453,9 @@ impl Account<'_> {
                     return None;
                 };
                 f.validate_shape().ok()?;
-                if self.current == self.original {
-                    crate::palw_positive_assignment_funds_v2::check_initial_assignment_relay_target_v2(
-                        &r.terms,
-                        &a.bundle,
-                        f.original_outpoint,
-                        f.initial_locked,
-                        f.funding_origin.accepted_daa,
-                    )
-                    .ok()?;
-                }
-                if f.assignment != id
-                    || f.funding_origin != a.origin
+                if !super::super::positive_assignment::matches_poster_open_v2(&a, &f)
                     || f.authorization.refund_payload != self.refund
-                    || f.reservation != a.reservation
-                    || !super::settlement::retained_reservation(a.reservation, f.last_settlement, custody)
+                    || !super::settlement::poster_package(&a, &f, None, r, custody).ok()?
                 {
                     return None;
                 }
@@ -491,21 +473,9 @@ impl Account<'_> {
             Purpose::CaseC => {
                 let u = used?;
                 let NativeRowBody::Funding(f) = rows.read(NativeRowKey::Funding(u.case)).ok()??.body else { return None };
-                if self.current == self.original {
-                    crate::palw_positive_assignment_funds_v2::check_initial_case_relay_target_v2(
-                        &r.terms,
-                        &a.bundle,
-                        u.result,
-                        &f.consent,
-                        f.original_outpoint,
-                        f.initial_locked,
-                        f.funding_origin.accepted_daa,
-                    )
-                    .ok()?;
-                }
                 let NativeRowBody::Case(case) = rows.read(NativeRowKey::Case(u.case)).ok()??.body else { return None };
                 if case.result != u.result
-                    || !super::settlement::retained_reservation(case.reservation, f.last_settlement, custody)
+                    || !full_case_package(&a, &case, &f, Some(refund_before), r, custody).ok()?
                     || f.consent.case != u.case
                     || f.funding_origin != u.origin
                     || f.consent.refund_payload != self.refund
@@ -547,7 +517,7 @@ impl Account<'_> {
                     }
                 }
                 role.authenticate(&a).ok()?;
-                super::successor::selected_join_capital(rows, &a, &role, &f)?;
+                super::successor::selected_join_capital(rows, &a, refund_before, &role, &f)?;
                 (
                     f.original_outpoint,
                     f.current_outpoint,
@@ -573,12 +543,13 @@ impl Account<'_> {
     fn selected_relay(
         &self,
         state: &PalwChainStateV2,
+        window: Window,
+        spend: Option<(&Transaction, &[UtxoEntry])>,
     ) -> Option<(
         crate::palw_positive_relay_signature_v2::FundingRelaySignatureTemplateV2,
         [u8; misaka_palw_positive_contract::identity::SIGNATURE_BYTES],
     )> {
         use crate::palw_positive_relay_signature_v2::FundingRelaySignatureTemplateV2;
-        use misaka_palw_positive_contract::assignment::funding_relay::RelayTargetV2;
         let rows = PositiveRowsV2::new(state);
         let funding = self.current;
         let purpose = self.purpose;
@@ -591,9 +562,20 @@ impl Account<'_> {
         else {
             return None;
         };
-        c.check_pair(&r).ok()?;
+        // A and C check the full pair against their selected account below.
+        if purpose == Purpose::ProverJoin {
+            c.check_pair(&r).ok()?;
+        }
+        if !crate::palw_positive_assignment_funds_v2::relay_covers_refund_v2(
+            c.covered_until_daa(&r),
+            r.policy.rollback_margin_daa,
+            window.refund_at,
+            Some(window.refund_before),
+        ) {
+            return None;
+        }
         let binding = c.binding?;
-        self.selected_account(&rows, &r, &c)?;
+        self.selected_account(&rows, window.refund_before, &r, &c)?;
         let t = r.terms;
         let amount = self.legs.iter().try_fold(0u64, |n, l| n.checked_add(l.remaining))?;
         if t.assignment != self.assignment
@@ -602,26 +584,17 @@ impl Account<'_> {
             || t.expected_amount != amount
             || t.refund_payload != self.refund
             || t.payer != self.owner
-            || binding.original_funding != self.original
-            || binding.original_contract != self.contract
             || !precedes(binding.origin, self.close.origin)
         {
             return None;
         }
-        match t.target {
-            RelayTargetV2::Continuation { original_funding, predecessor, parent_spend, original_contract }
-                if self.current != self.original
-                    && original_funding == self.original
-                    && original_contract == self.contract
-                    && parent_spend == self.current.transaction
-                    && Some(predecessor) == binding.predecessor
-                    && crate::palw_positive_assignment_funds_v2::check_rotation_carriers_v2(&t, r.origin).is_ok() =>
-            {
-                ()
-            }
-            RelayTargetV2::Continuation { .. } => return None,
-            _ if self.current == self.original && binding.predecessor.is_none() => (),
-            _ => return None,
+        if !relay_cursor(&r, binding, self.original, self.current, self.contract) {
+            return None;
+        }
+        if let Some((tx, entries)) = spend
+            && !conditional::locked_input(tx, entries, native_assignment_outpoint_v2(funding), binding.origin, amount, &self.refund.0)
+        {
+            return None;
         }
         t.authenticate_purpose(&r.payer_key, &r.purpose_signature).ok()?;
         let template =
@@ -635,16 +608,13 @@ impl Account<'_> {
     fn check_current(
         &self,
         state: &PalwChainStateV2,
+        window: Window,
         payment: &Payment,
         tx: &Transaction,
         entries: &[UtxoEntry],
         fee: u64,
     ) -> Option<()> {
-        let amount = self.legs.iter().try_fold(0u64, |n, l| n.checked_add(l.remaining))?;
-        if !conditional::locked_input(tx, entries, native_assignment_outpoint_v2(self.current), amount, &self.refund.0) {
-            return None;
-        }
-        let (template, signature) = self.selected_relay(state)?;
+        let (template, signature) = self.selected_relay(state, window, Some((tx, entries)))?;
         template.verify_spend_signature(tx, entries.first()?, &signature).ok()?;
         if tx.inputs.first()?.signature_script != template.unlock_script(&signature).ok()? {
             return None;
@@ -746,12 +716,17 @@ pub(in crate::palw_state_v2) struct AtClose<'a> {
     close: AcceptedMaterial,
     context: &'a PalwBlockContextV2,
     fixed: metadata::Originals<'a>,
+    // Recomputed from the original Open on every restore. The spendable
+    // prefix excludes later Joins and cannot define physical headroom.
+    terminal: crate::palw_positive_assignment_material_v2::AssignmentTerminalEstimateV2,
+    crossing: Option<metadata::selection::Crossing>,
     reserved: u64,
 }
 
 // Assembled only after the selected original journals have supplied the
 // outcome and account inventory. No input transaction supplies these fields.
 struct Closed<'a> {
+    window: Window,
     prefix: &'a PalwChainStateV2,
     consumed: Option<&'a NativeCommittedAssignedCaseV2>,
     accounts: &'a [Account<'a>],
@@ -760,7 +735,7 @@ struct Closed<'a> {
 fn locked_input(
     tx: &Transaction,
     n: usize,
-    foreign: &std::collections::HashSet<crate::tx::TransactionOutpoint>,
+    state: &PalwChainStateV2,
     mut purpose: impl FnMut(&crate::tx::TransactionOutpoint) -> Option<Purpose>,
 ) -> Option<Purpose> {
     let mut seen = std::collections::HashSet::new();
@@ -768,9 +743,12 @@ fn locked_input(
         return None;
     }
     let first = purpose(&tx.inputs.first()?.previous_outpoint)?;
+    if crate::palw_positive_assignment_funds_v2::foreign_funding_locks_v2(state, tx.inputs.iter().map(|i| i.previous_outpoint)) {
+        return None;
+    }
     for (i, input) in tx.inputs.iter().enumerate() {
         let p = input.previous_outpoint;
-        if !seen.insert(p) || foreign.contains(&p) || (i != 0 && purpose(&p).is_some()) {
+        if !seen.insert(p) || (i != 0 && purpose(&p).is_some()) {
             return None;
         }
     }
@@ -834,13 +812,6 @@ impl History<'_> {
         let replay = self.reconcile(selected, source, Request::Restore)?;
         (&replay.closure == closure).then_some(record::Recovered { closure: replay.closure, spends, pending: replay.pending })
     }
-
-    // Verify completed slots independently of any new transaction. In
-    // particular, the last debit must still be checked on restore and undo.
-    pub(super) fn restore(&self, selected: &PalwChainStateV2, saved: &record::Recovered<'_>) -> Option<usize> {
-        let replay = self.reconcile(selected, record::Source::Cached(&saved.spends), Request::Restore)?;
-        (replay.closure == saved.closure && replay.pending == saved.pending).then_some(replay.pending)
-    }
 }
 
 // The versioned writer, rollback and forward replay consume a retained
@@ -867,80 +838,95 @@ impl NativeAssignmentFullHistoryV2<'_> {
             return Err(missing());
         }
         let (slot, changes) = replay.payment.ok_or_else(missing)?;
-        let start = builder.entries.len();
-        // Record the real pre-event state and native inputs before the
-        // first mutation. The existing DATA recipe grants no r1 authority.
-        let boundary = AssignmentControlBoundaryV2::from_actual_data_v2(
-            slot.assignment,
-            slot.origin,
-            action.selected_parent(),
-            builder.state.state_root(),
-            start,
-            action.entries(),
-            action.fee(),
-        )
-        .map_err(refused)?;
+        // Use the same pre-event root and delta position captured by
+        // apply_positive_assignment_raw_v2 before *any* event writes.
+        // Never move the checkpoint forward to fit an intervening mutation.
+        let boundary = builder.current_assignment_control_boundary_v2(slot.assignment)?;
         boundary.check_populated_data(action.transaction(), action.entries(), action.fee()).map_err(refused)?;
-        changes.write(builder, &slot)?;
-        Ok(record::Posted { slot, boundary, interval: start..builder.entries.len() })
-    }
-
-    /// Reapply exactly the next full slot to the restored pre-event
-    /// builder. Both its literal delta and the independently reopened
-    /// selected history must agree before publishing any index or row.
-    pub(super) fn redo_payment(
-        &self,
-        builder: &mut TransitionBuilder<'_>,
-        selected: &PalwChainStateV2,
-    ) -> Result<(), PalwStateV2Error> {
-        let missing = || refused("terminal redo differs from the retained payment or selected prefix");
-        let (history, saved) = self.retained(selected).ok_or_else(missing)?;
-        let (last, spends) = saved.spends.split_last().ok_or_else(missing)?;
-        let before = last.carrier.prefix_state().map_err(|_| missing())?;
-        if builder.state.state_root() != before.state_root() {
-            return Err(missing());
-        }
-        let checked =
-            history.reconcile(&builder.state, record::Source::Cached(spends), Request::Replay(last.carrier)).ok_or_else(missing)?;
-        let pending = checked.pending.checked_sub(1).ok_or_else(missing)?;
-        let (slot, changes) = checked.payment.ok_or_else(missing)?;
-        let range = changes.locate(&slot, last.delta).ok_or_else(missing)?;
-        last.check(&slot, &range).ok_or_else(missing)?;
-        if checked.closure != saved.closure
-            || pending != saved.pending
-            || builder.entries.as_slice() != last.delta.entries.get(..range.start).ok_or_else(missing)?
+        let root = builder.native_reservation.state_root_v2(&builder.state).map_err(PalwStateV2Error::NativeResource)?;
+        let posted = record::Posted::from_live_prefix(slot, boundary, root, builder.entries.len()).ok_or_else(missing)?;
+        if !saved.closure.fits(&posted)
+            || !archive::follows(posted.slot.assignment, saved.closure.close, saved.spends.last().map(|s| s.original), &posted)
         {
             return Err(missing());
         }
-        let entries = last.delta.entries.get(range).ok_or_else(missing)?;
-        changes.write_verified(builder, &slot, entries, |state| history.restore(state, &saved) == Some(pending))
+        changes.write_posted(builder, &posted)?;
+        Ok(posted)
+    }
+
+    /// Replay in a private builder seeded from the executed prefix. Its
+    /// entries start at the authenticated event boundary, never at block
+    /// zero. Borrow the accepting delta instead of copying its whole prefix.
+    fn redo_payment(
+        &self,
+        builder: &mut TransitionBuilder<'_>,
+        saved: &record::Recovered<'_>,
+        index: usize,
+    ) -> Result<(), PalwStateV2Error> {
+        let missing = || refused("terminal redo differs from the retained payment or selected prefix");
+        let history = &self.history;
+        let next = saved.spends.get(index).ok_or_else(missing)?;
+        let paid = index.checked_add(1).ok_or_else(missing)?;
+        let pending = saved.pending_after(paid).ok_or_else(missing)?;
+        let before = next.carrier.prefix_state().map_err(|_| missing())?;
+        if !builder.entries.is_empty()
+            || &builder.state != before
+            || record::next_debit(saved.spends.iter().map(|s| &s.original.boundary), before.state_root(), next.original.interval.start)
+                != Some(index)
+        {
+            return Err(missing());
+        }
+        let checked = history
+            .reconcile(&builder.state, record::Source::Cached(&saved.spends[..index]), Request::Replay(next.carrier))
+            .ok_or_else(missing)?;
+        let (slot, changes) = checked.payment.ok_or_else(missing)?;
+        let range = changes.locate(&slot, next.delta).ok_or_else(missing)?;
+        next.check(&slot, &range).ok_or_else(missing)?;
+        if checked.closure != saved.closure || checked.pending.checked_sub(1) != Some(pending) || range != next.original.interval {
+            return Err(missing());
+        }
+        let entries = next.delta.entries.get(range).ok_or_else(missing)?;
+        // Detach independently reopens the complete paid image, including
+        // this last payment, before its first inverse write. Do not run the
+        // same closure and signature checks twice on that identical image.
+        changes.write_verified(builder, &slot, entries, |state| state != before)?;
+        self.undo_payment(builder, saved, index)
     }
 
     /// Remove only the final full-spend slot. Recover the forward
     /// interval from the original native block. Earlier slots must
     /// remain valid on the recovered prefix.
-    pub(super) fn undo_payment(
+    fn undo_payment(
         &self,
         builder: &mut TransitionBuilder<'_>,
-        selected: &PalwChainStateV2,
+        saved: &record::Recovered<'_>,
+        expected_index: usize,
     ) -> Result<(), PalwStateV2Error> {
         let missing = || refused("terminal undo does not recover the selected predecessor");
-        let (history, saved) = self.retained(selected).ok_or_else(missing)?;
+        let history = &self.history;
         let replay = history.reconcile(&builder.state, record::Source::Cached(&saved.spends), Request::Detach).ok_or_else(missing)?;
-        if replay.closure != saved.closure || replay.pending != saved.pending {
+        let paid = saved.closure.capacity().checked_sub(replay.pending).ok_or_else(missing)?;
+        if replay.closure != saved.closure || saved.pending_after(paid) != Some(replay.pending) {
             return Err(missing());
         }
         let (slot, changes) = replay.payment.ok_or_else(missing)?;
-        let (last, spends) = saved.spends.split_last().ok_or_else(missing)?;
-        let range = changes.locate(&slot, last.delta).ok_or_else(missing)?;
-        let entries = last.delta.entries.get(range).ok_or_else(missing)?;
-        let expected = last.carrier.prefix_state().map_err(|_| missing())?.state_root();
+        let index = paid.checked_sub(1).ok_or_else(missing)?;
+        let last = saved.spends.get(index).ok_or_else(missing)?;
+        // Closed::replay has just located and checked this exact slot,
+        // interval and pre-event root against the same retained carrier.
+        // Changes::undo checks the inverse against each forward entry.
+        let entries = last.delta.entries.get(last.original.interval.clone()).ok_or_else(missing)?;
+        if index != expected_index || builder.entries.as_slice() != entries {
+            return Err(missing());
+        }
+        let expected = last.carrier.prefix_state().map_err(|_| missing())?;
         let pending = replay.pending.checked_add(1).ok_or_else(missing)?;
         let checkpoint = builder.try_checkpoint()?;
         let result = (|| {
             changes.undo(builder, &slot, entries)?;
-            let prior = history.reconcile(&builder.state, record::Source::Cached(spends), Request::Restore).ok_or_else(missing)?;
-            if builder.state.state_root() != expected || prior.closure != saved.closure || prior.pending != pending {
+            // Replay already validated this entire predecessor, including
+            // earlier slots. Compare the state and its indexes, not only a root.
+            if &builder.state != expected || saved.pending_after(index) != Some(pending) {
                 return Err(missing());
             }
             Ok(())
@@ -955,6 +941,13 @@ impl NativeAssignmentFullHistoryV2<'_> {
 impl History<'_> {
     fn reconcile(&self, selected: &PalwChainStateV2, source: record::Source<'_, '_>, request: Request<'_>) -> Option<Reconciled> {
         self.with_inventory(selected, request, |closed, completed, candidate, frozen, closure| {
+            // Only detach can already have reversed a suffix. Cold
+            // installation and new payments still require the complete,
+            // ordered original set. Never select by a supplied ordinal.
+            let source = match (request, source) {
+                (Request::Detach, record::Source::Cached(records)) => record::Source::Cached(records.get(..completed.len())?),
+                (_, source) => source,
+            };
             let prior_spends = source.open(completed)?;
             let progress = closed.replay(selected, completed, prior_spends, candidate, frozen)?;
             let payment = match request {
@@ -1005,7 +998,7 @@ impl History<'_> {
                 || action.rules().original_material() != Some(row.admission_material)
                 || origin.event_ordinal != 0
                 || action.rules().funding_relay_profile() != &self.open.funding_relay
-                || action.transaction().payload != crate::palw_positive_relay_signature_v2::assignment_relay_payload_v2(row.id())
+                || crate::palw_positive_relay_signature_v2::assignment_full_request_v2(action.transaction()) != Some(row.id())
                 || !precedes(self.phase.close.origin, origin)
             {
                 return None;
@@ -1015,7 +1008,7 @@ impl History<'_> {
             let origin = carrier.origin();
             if carrier.selected_parent() != selected.last_point()?.block
                 || origin.event_ordinal != 0
-                || carrier.transaction().payload != crate::palw_positive_relay_signature_v2::assignment_relay_payload_v2(row.id())
+                || crate::palw_positive_relay_signature_v2::assignment_full_request_v2(carrier.transaction()) != Some(row.id())
                 || !precedes(self.phase.close.origin, origin)
             {
                 return None;
@@ -1034,7 +1027,6 @@ impl History<'_> {
         {
             return None;
         }
-        let plan = self.open.terminal_reservation_v2(self.phase.reserved, self.phase.fixed.limits)?;
         let p = &self.open.assignment_policy;
         let h = AssignmentLiabilityHorizonV2::derive(
             &row.bundle,
@@ -1094,13 +1086,7 @@ impl History<'_> {
                 }
                 (Some(f), Some(record::Case { used: u, head: journal, services, worker }), outcome)
             }
-            (None, Journal::Unused { carrier: open, controls: records, .. }) => {
-                NativeAssignmentRulesV2::from_original_material_data_v2(row, self.open)
-                    .ok()?
-                    .verify_unused_close_v2(self.prefix, row.id(), self.open, open, records)
-                    .ok()?;
-                (None, None, Outcome::Failure)
-            }
+            (None, Journal::Unused { .. }) => (None, None, Outcome::Failure),
             _ => return None,
         };
         let service = super::super::positive_assignment::inventory::closing_service_v2(
@@ -1112,12 +1098,11 @@ impl History<'_> {
         )
         .ok()?;
         let (provider, recipient) = (service.provider, service.recipient);
-        self.phase.fixed.check_admissions(self.journal, &rows, row.id(), provider, recipient)?;
         let case = funding.as_ref().map(|f| f.original_outpoint);
         let service_end = case_record.as_ref().map(|c| c.services);
         let units = self.services(&rooted, window, funding.as_ref().zip(service_end.map(|s| s.source_units)))?;
         let accounts = self.accounts(&rooted, funding.as_ref(), outcome, &units)?;
-        let closed = Closed { prefix: self.prefix, consumed: self.journal.case(), accounts: &accounts };
+        let closed = Closed { window, prefix: self.prefix, consumed: self.journal.case(), accounts: &accounts };
         let start = 1 + usize::from(case.is_some());
         let joined = accounts.get(start..)?;
         if joined.len() != count as usize {
@@ -1146,34 +1131,119 @@ impl History<'_> {
             let original = self.phase.fixed.entries.get(index.checked_add(1)?)?.join?;
             if funds.current_outpoint != Some(account.current)
                 || funds.original_outpoint != account.original
-                || original.lease != funds.reservation
-                || original.liability != funds.liability
-                || original.measured.reserved > funds.consent.max_retained_bytes
+                || !original.matches_lease(&funds, window)
             {
                 return None;
             }
-            prior::fixed_units(account.service, funds.funding_origin, provider, recipient, window)?;
+            let key = NativeRowKey::AssignmentRole {
+                assignment: row.id(),
+                role: misaka_palw_positive_contract::assignment::AssignmentRoleV2::Prover,
+                bond: funds.consent.prover,
+            };
+            let NativeRowBody::AssignmentRole(role) = rows.read(key).ok()??.body else { return None };
+            // This role may have retired. Only its actual Join admission
+            // can identify the fixed unit, not another material at the same
+            // transaction or a second receipt with a different digest.
+            crate::palw_positive_assignment_funds_v2::check_join_owner_v2(row, &role, &funds).ok()?;
+            prior::fixed_units(account.service, role.admission, provider, recipient, window)?;
             joins.push(funds.original_outpoint);
             Some(funds.funding_origin)
         });
-        rows.check_assignment_projection_v2(&rooted, p, self.open.native_assignment_journal_storage_limit_v2(), ordered).ok()?;
+        let decision =
+            rows.check_assignment_projection_v2(&rooted, p, self.open.native_assignment_journal_storage_limit_v2(), ordered).ok()?;
+        let (heap, mut work) = self.open.terminal_image_caps()?;
+        match (self.journal, decision.as_ref()) {
+            (Journal::Used { .. }, None) => {}
+            (Journal::Unused { carrier, controls, legacy_close }, Some(frame)) => {
+                let rules = NativeAssignmentRulesV2::from_original_material_data_v2(row, self.open).ok()?;
+                if let Some(index) = legacy_close {
+                    if u64::try_from(index).ok()?.checked_add(1)? != frame.header.ordinal {
+                        return None;
+                    }
+                    rules.verify_unused_close_v2(self.prefix, row.id(), self.open, carrier, controls).ok()?;
+                } else {
+                    rules.verify_unused_terminal_v2(self.prefix, &rooted, self.open, controls, frame, heap, &mut work).ok()?;
+                }
+            }
+            _ => return None,
+        }
         self.phase.fixed.reconcile(
             &accounts,
             window,
             &self.open.native_preimages.assignment_fees,
             &self.open.native_preimages.physical,
         )?;
-        let (issued, ordinals) =
-            closed.prior_payments(&rooted, window, service_end.as_ref(), &selected.kernel_route_state_v1()?.aux, &completed)?;
+        let payment_count = self.phase.fixed.check_selected(self, &rows, &accounts, (provider, recipient), window, work)?;
+        let (issued, ordinals) = closed.prior_payments(
+            &rooted,
+            window,
+            service_end.as_ref(),
+            &selected.kernel_route_state_v1()?.aux,
+            &completed,
+            prior::Spends {
+                prefix: self.prefix,
+                controls: self.journal.admissions().1,
+                max_payload: p.max_frame_bytes,
+                remaining: payment_count,
+                unused_close: decision,
+            },
+        )?;
         let payments = close_accounts(&accounts, &issued, window, case, &joins)?;
+        let original_aux = &self.prefix.kernel_route_state_v1()?.aux;
+        let selected_aux = &selected.kernel_route_state_v1()?.aux;
         for account in &accounts {
-            let (template, signature) = account.selected_relay(self.prefix)?;
+            // Cover both the cold projection and the live payment, even
+            // when this particular account is not the requested debit.
+            if account.original != account.current {
+                prior::retained_initial(original_aux, selected_aux, account.original, account.purpose, None)?;
+            }
+            let (template, signature) = account.selected_relay(self.prefix, window, None)?;
             template.verify(&signature).ok()?;
         }
         let frozen = batch::Frozen { payments, issued, ordinals, worker: provider };
-        let closure = record::Closure::capture(row.admission_material, rooted.journal, case_record, window, &accounts, &frozen)?;
-        closure.check_terminal_plan(&plan)?;
+        let closure = record::Closure::capture(
+            row.admission_material,
+            rooted.journal,
+            case_record,
+            window,
+            &accounts,
+            &frozen,
+            &self.phase.fixed,
+        )?;
+        closure.check_terminal_plan(&self.phase.terminal)?;
         inspect(closed, &completed, candidate, frozen, closure)
+    }
+}
+
+// Both preflight and final projection require the signed target of the
+// currently selected R/R2. check_pair alone only links the two relay rows
+// to each other, not to this source's original contract.
+pub(super) fn relay_cursor(
+    r: &misaka_palw_positive_contract::assignment::funding_relay_rows::FundingRelayAuthorizationRowV2,
+    binding: misaka_palw_positive_contract::assignment::funding_relay_rows::FundingRelayBindingV2,
+    original: NativeOutpoint,
+    current: NativeOutpoint,
+    contract: Digest,
+) -> bool {
+    use misaka_palw_positive_contract::assignment::funding_relay::RelayTargetV2;
+    if binding.original_funding != original || binding.original_contract != contract {
+        return false;
+    }
+    let t = r.terms;
+    match t.target {
+        RelayTargetV2::Continuation { original_funding, predecessor, parent_spend, original_contract }
+            if current != original
+                && original_funding == original
+                && original_contract == contract
+                && parent_spend == current.transaction
+                && Some(predecessor) == binding.predecessor
+                && crate::palw_positive_assignment_funds_v2::check_rotation_carriers_v2(&t, r.origin).is_ok() =>
+        {
+            true
+        }
+        RelayTargetV2::Continuation { .. } => false,
+        _ if current == original && binding.predecessor.is_none() => true,
+        _ => false,
     }
 }
 
@@ -1192,20 +1262,155 @@ fn classify_lock(
     }
 }
 
-fn foreign_locks(state: &PalwChainStateV2, tx: &Transaction) -> std::collections::HashSet<crate::tx::TransactionOutpoint> {
-    tx.inputs
-        .iter()
-        .map(|input| input.previous_outpoint)
-        .filter(|p| {
-            state.bond(&PalwBondKeyV2(*p)).is_some()
-                || state.funded_escrows_v1().values().any(|row| row.settled_by.is_none() && row.funding_outpoint == *p)
-        })
-        .collect()
+impl crate::palw_positive_assignment_funds_v2::SelectedFundingV2 {
+    /// Identify the sole selected source of an exact Full carrier. No
+    /// signature work, no credit and no spend authorization at this stage.
+    /// The caller must still open the accepted rules and the closure.
+    pub fn full_relay_source_v2(
+        &self,
+        state: &PalwChainStateV2,
+        tx: &Transaction,
+        entry: &UtxoEntry,
+    ) -> Result<Option<AssignmentId>, &'static str> {
+        self.with_full_relay_source_v2(state, tx, entry, |a, cutoff| Ok(cutoff.map(|_| a.id())))
+    }
+
+    /// A missing pair needs the original Open to distinguish cooperative
+    /// funding from lost custody. Some(cutoff) excludes the rollback tail.
+    /// The reader cannot create a spend or supply its own registration.
+    pub fn with_full_relay_source_v2<T>(
+        &self,
+        state: &PalwChainStateV2,
+        tx: &Transaction,
+        entry: &UtxoEntry,
+        read_open: impl FnOnce(
+            &misaka_palw_positive_contract::assignment::rows::AssignmentRow,
+            Option<u64>,
+        ) -> Result<Option<T>, &'static str>,
+    ) -> Result<Option<T>, &'static str> {
+        use crate::palw_positive_relay_signature_v2::{assignment_full_request_v2, matches_relay_unlock_v2};
+        let Some(id) = assignment_full_request_v2(tx) else { return Ok(None) };
+        let Some(first) = tx.inputs.first() else { return Ok(None) };
+        let point = first.previous_outpoint;
+        if tx.version != 0
+            || tx.lock_time != 0
+            || tx.gas != 0
+            || first.sequence != 0
+            || first.sig_op_count != 1
+            || self.coin_mismatch_v2(point, Some(entry))
+        {
+            return Ok(None);
+        }
+        let Some(purpose) = locked_input(tx, tx.inputs.len(), state, |p| classify_lock(self, p)) else { return Ok(None) };
+        let rows = PositiveRowsV2::new(state);
+        let read = |key| rows.read(key).map(|v| v.map(|v| v.body)).map_err(|_| "unreadable selected Full source");
+        // The live map pins the value and index. Read the registration
+        // by the spent outpoint, never a different candidate in the same R set.
+        let funding = crate::palw_positive_assignment_funds_v2::point(point);
+        let auth = read(NativeRowKey::FundingRelayAuthorization { funding, purpose })?;
+        let custody = read(NativeRowKey::FundingRelayCustody { funding, purpose })?;
+        if auth.is_none() && custody.is_none() {
+            // Do not open unrelated history just because the request
+            // names an arbitrary Assignment or a standalone legacy Case.
+            let belongs = match purpose {
+                Purpose::PosterA => self.assignment[&point].0.assignment == id,
+                Purpose::ProverJoin => self.assignment_prover[&point].assignment == id,
+                Purpose::CaseC => matches!(
+                    read(NativeRowKey::AssignmentUse(id))?,
+                    Some(NativeRowBody::AssignmentUse(u)) if u.case == self.positive_case[&point].consent.case
+                ),
+            };
+            if !belongs {
+                return Ok(None);
+            }
+            let Some(NativeRowBody::Assignment(a)) = read(NativeRowKey::Assignment(id))? else {
+                return Err("selected Full Open missing");
+            };
+            return read_open(&a, None);
+        }
+        let (Some(NativeRowBody::FundingRelayAuthorization(r)), Some(NativeRowBody::FundingRelayCustody(c))) = (auth, custody) else {
+            return Err("incomplete selected relay pair");
+        };
+        if r.terms.assignment != id {
+            return Ok(None);
+        }
+        let Some(NativeRowBody::Assignment(a)) = read(NativeRowKey::Assignment(id))? else {
+            return Err("selected Full Open missing");
+        };
+        let terms = &a.bundle.terms;
+        if r.terms.funding_outpoint != funding
+            || r.terms.funding_purpose != purpose
+            || r.terms.expected_amount != entry.amount
+            || r.terms.contract_network != terms.network
+            || r.terms.contract_ruleset != terms.ruleset
+            || r.terms.contract_anchor != terms.branch_anchor
+        {
+            return Err("selected Full registration differs from Open or coin");
+        }
+        let (original, key, contract) = match purpose {
+            Purpose::PosterA => {
+                let row = &self.assignment[&point].0;
+                if !super::super::positive_assignment::matches_poster_open_v2(&a, row)
+                    || !super::settlement::poster_package(&a, row, None, &r, &c)
+                        .map_err(|_| "invalid selected Full poster registration")?
+                {
+                    return Err("selected Full poster differs from Open or binding");
+                }
+                (row.original_outpoint, &row.payer_key, a.bundle.id())
+            }
+            Purpose::CaseC => {
+                use misaka_palw_positive_contract::assignment::rows::AssignmentStatusV2;
+                let row = &self.positive_case[&point];
+                let Some(NativeRowBody::AssignmentUse(used)) = read(NativeRowKey::AssignmentUse(id))? else {
+                    return Err("selected Full Use missing");
+                };
+                let Some(NativeRowBody::Case(case)) = read(NativeRowKey::Case(used.case))? else {
+                    return Err("selected Full Case missing");
+                };
+                if used.assignment != id
+                    || used.case != row.consent.case
+                    || used.origin != row.funding_origin
+                    || case.result != used.result
+                    || a.status != (AssignmentStatusV2::Consumed { case: used.case, result: used.result })
+                    || !full_case_package(&a, &case, row, None, &r, &c).map_err(|_| "invalid selected Full Case registration")?
+                {
+                    return Err("selected Full Case differs from Use or poster");
+                }
+                (row.original_outpoint, &row.payer_key, row.consent.id().0)
+            }
+            Purpose::ProverJoin => {
+                let row = &self.assignment_prover[&point];
+                super::successor::check_bound_join_relay_v2(&a, row, &r, &c, None)
+                    .map_err(|_| "selected Full Join differs from personal registration")?;
+                // A live R2 already checks the protected capital in
+                // check_bound_join_relay_v2. The initial R checks its terms.
+                if !super::settlement::retained_reservation(row.reservation, row.last_settlement, &c)
+                    || (funding == row.original_outpoint && !super::successor::service_lock(row))
+                {
+                    return Err("selected Full Join differs from personal reservation or protected capital");
+                }
+                (row.original_outpoint, &row.payer_key, row.consent.id())
+            }
+        };
+        if &r.payer_key != key || c.binding.is_none_or(|b| !relay_cursor(&r, b, original, funding, contract)) {
+            return Err("selected Full relay differs from its source or reservation");
+        }
+        if !matches_relay_unlock_v2(&first.signature_script, &c.relay_signature, key) {
+            return Ok(None);
+        }
+        let mut cutoff = c.covered_until_daa(&r).checked_sub(r.policy.rollback_margin_daa).ok_or("invalid Full rollback tail")?;
+        if purpose == Purpose::ProverJoin && funding != original {
+            let (_, initial) = super::successor::original_join_relay(&rows, &a, &self.assignment_prover[&point], None)
+                .ok_or("original Full Join registration missing or inconsistent")?;
+            cutoff = cutoff.min(initial);
+        }
+        read_open(&a, Some(cutoff))
+    }
 }
 
 fn selected_input(state: &PalwChainStateV2, tx: &Transaction, n: usize) -> Option<Purpose> {
     let locks = crate::palw_positive_assignment_funds_v2::SelectedFundingV2::read(state).ok()?;
-    locked_input(tx, n, &foreign_locks(state, tx), |point| classify_lock(&locks, point))
+    locked_input(tx, n, state, |point| classify_lock(&locks, point))
 }
 
 impl Closed<'_> {
@@ -1233,7 +1438,7 @@ impl Closed<'_> {
         }
         let proposed = if let Some(action) = candidate {
             let tx = action.tx;
-            let kind = locked_input(tx, action.entries.len(), &foreign_locks(state, tx), &classify)?;
+            let kind = locked_input(tx, action.entries.len(), state, &classify)?;
             let point = tx.inputs.first()?.previous_outpoint;
             let index = self.accounts.iter().position(|v| v.purpose == kind && native_assignment_outpoint_v2(v.current) == point)?;
             if action.origin.carrier_transaction.0 != tx.id().as_bytes() {
@@ -1276,19 +1481,16 @@ impl Closed<'_> {
             {
                 return None;
             }
-            prior::retained_cursor(
-                original_aux,
-                &before.kernel_route_state_v1()?.aux,
-                previous.assignment,
-                previous.current,
-                previous.purpose,
-                false,
-            )?;
-            previous.check_current(before, &record.payment, prior.transaction(), prior.entries(), prior.fee())?;
+            let before_aux = &before.kernel_route_state_v1()?.aux;
+            if previous.original != previous.current {
+                prior::retained_initial(original_aux, current_aux, previous.original, previous.purpose, Some(before_aux))?;
+            }
+            prior::retained_cursor(original_aux, before_aux, previous.assignment, previous.current, previous.purpose, false)?;
+            previous.check_current(before, self.window, &record.payment, prior.transaction(), prior.entries(), prior.fee())?;
         }
         if let Some(action) = candidate {
             let full = progress.next.as_ref()?;
-            self.accounts[proposed?.0].check_current(state, &full.payment, action.tx, action.entries, action.fee)?;
+            self.accounts[proposed?.0].check_current(state, self.window, &full.payment, action.tx, action.entries, action.fee)?;
         }
         Some(progress)
     }
@@ -1330,15 +1532,19 @@ mod tests {
         let (_, mut tx, entries, _) = fixture(&[2; PUBKEY_BYTES]);
         let source = tx.inputs[0].previous_outpoint;
         let other = tx.inputs[1].previous_outpoint;
-        let mut foreign = std::collections::HashSet::new();
+        let mut foreign = PalwChainStateV2::genesis();
         let paid = |p: &crate::tx::TransactionOutpoint| (*p == source).then_some(Purpose::ProverJoin);
         assert_eq!(locked_input(&tx, entries.len(), &foreign, paid), Some(Purpose::ProverJoin));
         assert!(locked_input(&tx, 1, &foreign, paid).is_none());
         assert!(locked_input(&tx, 2, &foreign, |_| Some(Purpose::CaseC)).is_none());
         for point in [other, source] {
-            foreign.insert(point);
+            use crate::palw_funded_escrow_v1::PalwFundedEscrowRowV1;
+            let h = Hash64::from_u64_word;
+            let escrow = PalwFundedEscrowRowV1::fresh_v1(h(1), h(2), point, 170, h(3), h(4), 10, 100, true).unwrap();
+            foreign.funded_escrows.insert(escrow.contract_id, escrow);
             assert!(locked_input(&tx, 2, &foreign, paid).is_none());
-            foreign.clear();
+            foreign.funded_escrows.remove(&h(1));
+            assert_eq!(locked_input(&tx, 2, &foreign, paid), Some(Purpose::ProverJoin));
         }
         tx.inputs.swap(0, 1);
         tx.finalize();

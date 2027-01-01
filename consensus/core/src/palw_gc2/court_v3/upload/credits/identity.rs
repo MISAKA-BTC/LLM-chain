@@ -35,7 +35,7 @@ impl ServiceIds {
         Ok(Self { deposit, terminal })
     }
 
-    pub(super) fn credit_id(&self, c: ServiceCredit, at: Position) -> io::Result<Hash64> {
+    pub(crate) fn credit_id(&self, c: ServiceCredit, at: Position) -> io::Result<Hash64> {
         let (base, role, index) = match c.purpose {
             ServicePurpose::Delivery(i) => (self.deposit, 0u8, i),
             ServicePurpose::Judgment => (self.terminal.ok_or_else(invalid)?, 1, 0),
@@ -128,12 +128,7 @@ impl Book {
 
     pub fn service_records(&self, id: Case) -> io::Result<ServiceRecords<'_>> {
         let e = self.entries.get(&id).ok_or_else(invalid)?;
-        let release = if self.releases.contains_key(&id) {
-            Some(self.checked_release(id)?)
-        } else {
-            self.check_unreleased(id)?;
-            None
-        };
+        let release = self.checked_native_service(id)?;
         Ok(ServiceRecords { entry: e, ids: ServiceIds::derive(self.scope, e, release)?, amounts: release.map(|r| &r.fees.storage) })
     }
 }

@@ -146,7 +146,9 @@ impl VirtualStateProcessor {
         if self.is_consensus_exiting.load(std::sync::atomic::Ordering::Acquire) {
             return Err(io::ErrorKind::Interrupted.into());
         }
-        crate::model::stores::gc2_bootstrap::freshness::ready(&self.native_redemption_params_v33, !self.gc2_archival_reader)?;
+        if !crate::consensus::factory::inspecting_stopped_gc2_owner(&self.db) {
+            crate::model::stores::gc2_bootstrap::freshness::ready(&self.native_redemption_params_v33, !self.gc2_archival_reader)?;
+        }
         self.check_palw_historical_view_v1(&view)
     }
 

@@ -2,6 +2,8 @@
 //! Never require a marker for a pre-fence tranche. After activation every
 //! increment starts at the preceding total and has a distinct payment key.
 use super::*;
+mod drain;
+use crate::palw_bond_budget_v1::PalwBudgetVectorV1;
 use crate::palw_settlement_once_v1::{
     PALW_SETTLEMENT_ONCE_TABLE_V1 as ONCE, PalwSettlementConsumerV1 as Consumer, PalwSettlementDebitV1 as Debit,
     PalwSettlementLegV1 as Leg, PalwSettlementObligationV1 as Obligation, PalwSettlementOnceRowV1 as Marker,
@@ -37,6 +39,31 @@ impl PalwChainStateV2 {
                 return Err(RIGHT);
             }
         }
+        // Individual CCU convictions always enter the ordinary reveal
+        // sweep. They cannot use another contract's immediate priority
+        // payment or forfeit at the inclusive last disclosure point.
+        if let Some(route) = &self.kernel_route {
+            for entry in records(route, row(COLLECTION, &[])) {
+                let (offence, raw) = entry?;
+                let conviction = self.consumed_offence(&offence).ok_or(RIGHT)?;
+                if conviction.kind != PalwOffenceKindV1::CourtConviction {
+                    continue;
+                }
+                let receipt: RecoveryReceipt = borsh::from_slice(raw).map_err(|_| RIGHT)?;
+                if receipt.finder_reserve == 0 {
+                    continue;
+                }
+                let end = conviction.accepted_daa.checked_add(params.window_receipt()).ok_or(RIGHT)?;
+                let award = native_reporter_binding_id_v1(offence);
+                let paid_at = self.bond_budget.as_ref().and_then(|book| book.reporter_income.get(&award)).and_then(|b| b.awarded_daa);
+                if receipt.remaining_reserve() != Some(if now <= end { receipt.finder_reserve } else { 0 })
+                    || self.reward_pending(&offence).is_some() != (now <= end)
+                    || paid_at.is_some_and(|at| at <= end)
+                {
+                    return Err(RIGHT);
+                }
+            }
+        }
         // A migrated old award can have a binding and legacy cash together.
         // Only post-fence awards require the permanent funded debt row.
         if params.reporter_income_active_at(now) {
@@ -45,11 +72,13 @@ impl PalwChainStateV2 {
                 return Err(RIGHT);
             }
             for (award, binding) in &book.reporter_income {
-                if binding.awarded_daa.is_some()
-                    && params.reporter_income_active_at(binding.accepted_daa)
-                    && book.claims.get(award).is_none_or(|r| r.origin != PalwBudgetOriginV1::DeferredReporterIncome)
-                {
-                    return Err(RIGHT);
+                if binding.awarded_daa.is_some() && params.reporter_income_active_at(binding.accepted_daa) {
+                    // The original collection already debited its collateral.
+                    // Staging the award never creates another bond liability.
+                    let debt = book.claims.get(award).ok_or(RIGHT)?;
+                    if debt.origin != PalwBudgetOriginV1::DeferredReporterIncome || debt.liability_sompi != 0 {
+                        return Err(RIGHT);
+                    }
                 }
             }
             for &id in self.consumed_offences.keys() {
@@ -98,6 +127,9 @@ impl PalwChainStateV2 {
                 || o.ordinal != 0
                 || r.accepted_daa > m.settled_daa
                 || m.amount > r.collected
+                || r.kind == PalwOffenceKindV1::CourtConviction
+                    && self.qf1_bmr1_recovery(id).is_some()
+                    && r.accepted_daa.checked_add(params.window_receipt()).is_none_or(|end| m.settled_daa <= end)
                 || self.qf1_bmr1_recovery(id).is_some_and(|receipt| receipt.awarded != m.amount)
                 || producer_award::settled_amount(self, id)?.is_some_and(|amount| amount != m.amount)
                 || self.reward_pending(&id).is_some()
@@ -149,13 +181,22 @@ impl PalwChainStateV2 {
                     || payout.is_some() != receipt.is_some_and(|r| r.live)
                     || payout.is_some_and(|p| p.amount != amount || p.payload != binding.payload)
                     || receipt.is_some_and(|r| {
+                        // This queue is unique to (award, progress). The
+                        // writer starts W at enqueue and only an actual
+                        // drain can advance it. A retained receipt bounds
+                        // the payment clock without proving a coinbase.
+                        let clock = r.reuse_not_before.checked_sub(window);
+                        let valid_clock =
+                            if r.live { clock == Some(daa) } else { clock.is_some_and(|paid| (daa..=now).contains(&paid)) };
                         r.origin != PalwBudgetOriginV1::NativeIncomeQueued
                             || r.bond != debt.bond
                             || !r.in_window
                             || r.open
                             || r.accepted_daa != daa
-                            || r.reuse_not_before < earliest_release
-                            || r.reserved.reward_sompi != amount
+                            || !valid_clock
+                            || r.model.is_some()
+                            || r.liability_sompi != 0
+                            || r.reserved != (PalwBudgetVectorV1 { reward_sompi: amount, ..PalwBudgetVectorV1::ZERO })
                             || r.consumed != r.reserved
                     })
                 {

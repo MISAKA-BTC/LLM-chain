@@ -1,4 +1,4 @@
-//! First-launch Falcon uses the original accepted carriers. A post-state
+//! First-launch native PQ and Falcon use the original accepted carriers. A post-state
 //! alone cannot identify a command superseded later in the same block.
 use super::super::gc2_history_checked_v1::{check_history_header_v1, reachability_error};
 use super::*;
@@ -7,7 +7,7 @@ use kaspa_consensus_core::{
     merkle::chained_accepted_id_root,
     palw_native_resource_v1::{NativeDemandLeaseV1, reserve_native_pending_requests_v1},
     palw_state_v2::PalwStateDeltaV2,
-    pq_accounts::{LaunchRules, auth_limits::Block as ReplayAuth, check_falcon_history, has_authority_delta, is_authority_carrier},
+    pq_accounts::{FreshPqHistory, auth_limits::Block as ReplayAuth, has_authority_delta, is_authority_carrier},
     subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
     tx::Transaction,
 };
@@ -25,7 +25,7 @@ fn retain_authority(meter: &mut Option<ReplayAuth>, tx: &Transaction) -> io::Res
         return Ok(false);
     }
     if let Some(block) = meter {
-        block.reserve_native(tx).map_err(|_| invalid("Falcon replay exceeds the original authorization limits"))?;
+        block.reserve_native(tx).map_err(|_| invalid("PQ replay exceeds the original authorization limits"))?;
     }
     Ok(true)
 }
@@ -34,7 +34,7 @@ fn retain_authority(meter: &mut Option<ReplayAuth>, tx: &Transaction) -> io::Res
 // against the effective order, and positions against the original bodies.
 fn check_ids(parent: BlockHash, prior: Hash64, expected: Hash64, groups: &[Group]) -> io::Result<()> {
     if groups.first().map(|g| g.block_hash) != Some(parent) {
-        return Err(invalid("Falcon acceptance belongs to a different parent"));
+        return Err(invalid("PQ acceptance belongs to a different parent"));
     }
     let n = groups.iter().try_fold(0usize, |n, g| n.checked_add(g.accepted_transactions.len())).ok_or(ErrorKind::OutOfMemory)?;
     let lease = reserve(n.checked_mul(std::mem::size_of::<Hash64>()).ok_or(ErrorKind::OutOfMemory)?)?;
@@ -45,14 +45,14 @@ fn check_ids(parent: BlockHash, prior: Hash64, expected: Hash64, groups: &[Group
         lease.materialized_v1();
     }
     if ids.is_empty() || chained_accepted_id_root(prior, ids) != expected {
-        return Err(invalid("Falcon acceptance differs from original ID commitment"));
+        return Err(invalid("PQ acceptance differs from original ID commitment"));
     }
     Ok(())
 }
 
 fn check_staged_roots(point: BlockHash, root: Hash64, at: BlockHash, restored: Hash64) -> io::Result<()> {
     if (point, root) != (at, restored) {
-        return Err(invalid("Falcon staging snapshot differs from the imported tip"));
+        return Err(invalid("PQ staging snapshot differs from the imported tip"));
     }
     Ok(())
 }
@@ -95,7 +95,7 @@ pub(in super::super) fn walk_fault(error: io::Error) -> PalwStateWalkError {
     }
     if error.kind() == ErrorKind::OutOfMemory {
         return PalwStateWalkError::Resource(NativeCoverageV1::unsupported::<NativeChainStateV1>(
-            "Falcon historical replay",
+            "PQ historical replay",
             &error.to_string(),
         ));
     }
@@ -106,30 +106,30 @@ pub(in super::super) fn walk_fault(error: io::Error) -> PalwStateWalkError {
 }
 
 impl VirtualStateProcessor {
-    pub(in super::super) fn falcon_history_profile_v1(&self) -> Option<LaunchRules> {
-        kaspa_consensus_core::pq_accounts::fresh_falcon_profile(&self.native_redemption_params_v33)
+    pub(in super::super) fn pq_history_profile_v1(&self) -> Option<FreshPqHistory> {
+        FreshPqHistory::from_params(&self.native_redemption_params_v33)
     }
 
     pub(in super::super) fn check_falcon_edge_v1(&self, parent: &NativeChainStateV1, at: BlockHash, delta: &PalwStateDeltaV2) -> io::Result<()> {
-        let Some(profile) = self.falcon_history_profile_v1() else { return Ok(()) };
+        let Some(profile) = self.pq_history_profile_v1() else { return Ok(()) };
         let point = &delta.point;
         let header = self.headers_store.get_header(point.block).map_err(reader_store_io_error)?;
         check_history_header_v1(&header, point.block)?;
         if (header.daa_score, header.blue_score) != (point.daa_score, point.blue_score)
             || parent.last_point().map_or(self.genesis.hash, |p| p.block) != at
         {
-            return Err(invalid("Falcon source clock or selected parent differs"));
+            return Err(invalid("PQ source clock or selected parent differs"));
         }
-        if point.daa_score < profile.activation_daa {
+        if point.daa_score < profile.activation_daa() {
             if has_authority_delta(delta) {
-                return Err(invalid("Falcon journal before activation"));
+                return Err(invalid("PQ journal before activation"));
             }
             return Ok(());
         }
         let prior = self.headers_store.get_header(at).map_err(reader_store_io_error)?;
         check_history_header_v1(&prior, at)?;
         if parent.last_point().is_some_and(|p| (p.daa_score, p.blue_score) != (prior.daa_score, prior.blue_score)) {
-            return Err(invalid("Falcon parent clock differs from signed history"));
+            return Err(invalid("PQ parent clock differs from signed history"));
         }
         let data = self.accepted_data_with_parent_v1(point.block, Some(parent))?;
         check_ids(at, prior.accepted_id_merkle_root, header.accepted_id_merkle_root, &data)?;
@@ -154,7 +154,7 @@ impl VirtualStateProcessor {
             }
             Ok(())
         })?;
-        check_falcon_history(parent, delta, &profile, carriers.iter().map(|(bytes, _)| bytes.as_slice()))
+        profile.check(parent, delta, carriers.iter().map(|(bytes, _)| bytes.as_slice()))
     }
 
     // Called before moving the UTXO diff or publishing a pruning snapshot.
@@ -168,7 +168,7 @@ impl VirtualStateProcessor {
         undo: bool,
     ) -> Result<NativeChainStateV1, PalwStateWalkError> {
         use kaspa_database::prelude::StoreError;
-        if self.falcon_history_profile_v1().is_none() {
+        if self.pq_history_profile_v1().is_none() {
             let (_, delta) = store.delta_of_retained_v1(child).map_err(|e| match e {
                 StoreError::KeyNotFound(_) => PalwStateWalkError::MissingDelta(child),
                 other => PalwStateWalkError::Store(other),
@@ -188,7 +188,7 @@ impl VirtualStateProcessor {
         mut stop: impl FnMut() -> bool,
     ) -> Result<crate::processes::palw_state_walk::PalwStateWalkOutcomeV1, PalwStateWalkError> {
         use crate::processes::palw_state_walk::{PalwStateWalkOutcomeV1 as Outcome, walk_chain_path_retained_until_v1};
-        if self.falcon_history_profile_v1().is_none() {
+        if self.pq_history_profile_v1().is_none() {
             return walk_chain_path_retained_until_v1(store, params, state, removed, added, stop);
         }
         for (blocks, undo) in [(removed, true), (added, false)] {
@@ -206,10 +206,10 @@ impl VirtualStateProcessor {
     // virtual deltas. Its owner holds the import lock across publication.
     // Reopen both durable copies without sharing a speculative tip cache.
     pub(crate) fn validate_falcon_staging_v1(&self, session: PruningImportSessionV1) -> io::Result<()> {
-        if self.falcon_history_profile_v1().is_none() {
+        if self.pq_history_profile_v1().is_none() {
             return Ok(());
         }
-        let params = self.palw_state_params_v2.as_ref().ok_or_else(|| pending("Falcon staging parameters unavailable"))?;
+        let params = self.palw_state_params_v2.as_ref().ok_or_else(|| pending("PQ staging parameters unavailable"))?;
         let view = self.palw_historical_view_checked_v1()?;
         if (view.pruning_point, view.epoch) != (session.point, session.epoch) {
             return Err(pending(HistoryGenerationChanged));
@@ -217,16 +217,16 @@ impl VirtualStateProcessor {
         let store = self
             .palw_state_v2_store
             .try_read()
-            .ok_or_else(|| pending("Falcon staging store busy"))?
+            .ok_or_else(|| pending("PQ staging store busy"))?
             .clone_with_new_cache(kaspa_database::prelude::CachePolicy::Empty);
         let result = (|| {
             let root = {
                 let (tip, state) = store
                     .load_tip_retained_v1(params)
                     .map_err(reader_store_io_error)?
-                    .ok_or_else(|| missing_history_v1("Falcon staging tip missing"))?;
+                    .ok_or_else(|| missing_history_v1("PQ staging tip missing"))?;
                 if tip != session.point {
-                    return Err(invalid("Falcon staging tip differs from import"));
+                    return Err(invalid("PQ staging tip differs from import"));
                 }
                 self.check_pq_restored_state(tip, &state)?;
                 state.state_root()
@@ -234,7 +234,7 @@ impl VirtualStateProcessor {
             let (block, state) = store
                 .load_pruning_snapshot_retained_v1(params)
                 .map_err(reader_store_io_error)?
-                .ok_or_else(|| missing_history_v1("Falcon staging snapshot missing"))?;
+                .ok_or_else(|| missing_history_v1("PQ staging snapshot missing"))?;
             check_staged_roots(session.point, root, block, state.state_root())?;
             self.check_pq_restored_state(block, &state)?;
             self.check_restored_market_v1(&state)?;
@@ -257,14 +257,14 @@ impl VirtualStateProcessor {
     // Before workers start, even a cached exact tip must authenticate its
     // retained suffix. Never ask for ancestors behind the adopted boundary.
     pub(in super::super) fn check_falcon_suffix_v1(&self, tip: BlockHash, state: &Arc<NativeChainStateV1>) -> io::Result<()> {
-        let Some(rules) = self.falcon_history_profile_v1() else { return Ok(()) };
-        let Some(point) = state.last_point() else { return Err(invalid("missing Falcon cold point")) };
+        let Some(rules) = self.pq_history_profile_v1() else { return Ok(()) };
+        let Some(point) = state.last_point() else { return Err(invalid("missing PQ cold point")) };
         let header = self.headers_store.get_header(tip).map_err(reader_store_io_error)?;
         check_history_header_v1(&header, tip)?;
         if (point.block, point.daa_score, point.blue_score) != (tip, header.daa_score, header.blue_score) {
-            return Err(invalid("Falcon cold point differs from header"));
+            return Err(invalid("PQ cold point differs from header"));
         }
-        if point.daa_score < rules.activation_daa || tip == self.genesis.hash {
+        if point.daa_score < rules.activation_daa() || tip == self.genesis.hash {
             return Ok(());
         }
         let params = &self.native_redemption_params_v33;
@@ -275,10 +275,10 @@ impl VirtualStateProcessor {
                 .pruning_depth()
                 .checked_mul(2)
                 .and_then(|n| n.checked_add(2))
-                .ok_or_else(|| invalid("Falcon history budget overflow"))?,
+                .ok_or_else(|| invalid("PQ history budget overflow"))?,
         };
         if limit == 0 {
-            return Err(invalid("empty Falcon history budget"));
+            return Err(invalid("empty PQ history budget"));
         }
         let view = self.palw_historical_view_checked_v1()?;
         let floor = profile.map_or(view.pruning_point, |p| p.manifest().bootstrap.block);
@@ -289,8 +289,8 @@ impl VirtualStateProcessor {
             publication: self.lkg_virtual_state.load_versioned().0,
             sequence: self.db.latest_sequence_number(),
         };
-        let store = self.palw_state_v2_store.try_read().ok_or_else(|| pending("Falcon history store busy"))?.clone();
-        let mut slot = self.palw_history_replays.cold.try_lock().ok_or_else(|| pending("Falcon recovery already in progress"))?;
+        let store = self.palw_state_v2_store.try_read().ok_or_else(|| pending("PQ history store busy"))?.clone();
+        let mut slot = self.palw_history_replays.cold.try_lock().ok_or_else(|| pending("PQ recovery already in progress"))?;
         if slot.as_ref().is_some_and(|old| old.capture != capture) {
             *slot = None;
         }
@@ -305,23 +305,23 @@ impl VirtualStateProcessor {
                 if cursor.at == floor {
                     if let Some(p) = profile {
                         if self.palw_committed_root_v1(&cursor.state) != p.manifest().bootstrap.palw_state {
-                            return Err(invalid("Falcon rewind differs from adopted bootstrap"));
+                            return Err(invalid("PQ rewind differs from adopted bootstrap"));
                         }
                     } else if floor != self.genesis.hash {
                         let snapshot = store
                             .pruning_snapshot_key()
                             .map_err(reader_store_io_error)?
-                            .ok_or_else(|| missing_history_v1("missing Falcon pruning anchor"))?;
+                            .ok_or_else(|| missing_history_v1("missing PQ pruning anchor"))?;
                         if snapshot != (floor, cursor.state.state_root()) {
-                            return Err(invalid("Falcon rewind differs from pruning anchor"));
+                            return Err(invalid("PQ rewind differs from pruning anchor"));
                         }
                     }
                     return self.check_pq_restored_state(cursor.at, &cursor.state);
                 }
                 if cursor.at == self.genesis.hash {
-                    return Err(invalid("Falcon rewind bypassed retained anchor"));
+                    return Err(invalid("PQ rewind bypassed retained anchor"));
                 }
-                if cursor.state.last_point().is_some_and(|p| p.daa_score < rules.activation_daa) {
+                if cursor.state.last_point().is_some_and(|p| p.daa_score < rules.activation_daa()) {
                     return self.check_pq_restored_state(cursor.at, &cursor.state);
                 }
                 let edge = self.historical_edge_v1(cursor.at)?;
@@ -329,7 +329,7 @@ impl VirtualStateProcessor {
                     || edge.parent == BlockHash::default()
                     || !self.reachability_service.try_is_dag_ancestor_of(edge.parent, cursor.at).map_err(reachability_error)?
                 {
-                    return Err(invalid("Falcon rewind parent is not a strict ancestor"));
+                    return Err(invalid("PQ rewind parent is not a strict ancestor"));
                 }
                 let parent = self.historical_fold_v1(&store, &cursor.state, cursor.at, edge, true)?;
                 cursor.at = edge.parent;

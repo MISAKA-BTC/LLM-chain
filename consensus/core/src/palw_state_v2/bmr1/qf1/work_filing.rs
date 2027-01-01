@@ -87,6 +87,96 @@ pub(super) fn check_receipt(state: &PalwChainStateV2, receipt: RecoveryReceipt) 
     Ok(())
 }
 
+// Only an individual CCU collection has this consumed-offence/receipt
+// pair. The aggregate Court contract and other BMR1 collectors do not
+// enter this run. All actors are written by one synchronous bind().
+#[derive(Default)]
+pub(in crate::palw_state_v2) struct WorkDisclosure {
+    filing: Option<(Hash64, Filing)>,
+    claim: Option<Hash64>,
+    offences: [Hash64; 3],
+    used: usize,
+}
+
+fn filing_claim(key: &[u8]) -> Result<Option<Hash64>, PalwStateV2Error> {
+    let Some(id) = key.strip_prefix(PREFIX).and_then(|k| k.strip_prefix(&[WORK_FILING])) else { return Ok(None) };
+    Ok(Some(Hash64::from_bytes(id.try_into().map_err(|_| INVALID)?)))
+}
+
+// Read the child even on detach. A later journal must never substitute
+// another payer or promote a disclosure with no authenticated funding.
+pub(super) fn check_selected(
+    state: &PalwChainStateV2,
+    point: PalwBlockContextV2,
+    entry: &PalwDeltaEntryV2,
+) -> Result<(), PalwStateV2Error> {
+    let PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key, old, new } = entry else { return Ok(()) };
+    let Some(claim) = filing_claim(key)? else { return Ok(()) };
+    let bytes = new.as_ref().ok_or(INVALID)?;
+    if old.is_some()
+        || state.kernel_route.as_ref().and_then(|r| r.aux.get(&(TABLE, key.clone()))) != Some(bytes)
+        || claim_split(state, claim)? != CourtSplit::Finder40
+        || borsh::from_slice::<Filing>(bytes).map_err(|_| INVALID)?.decision != point.block
+    {
+        return Err(INVALID);
+    }
+    Ok(())
+}
+
+impl WorkDisclosure {
+    pub(in crate::palw_state_v2) fn observe(
+        &mut self,
+        entry: &PalwDeltaEntryV2,
+        prior: Option<&PalwDeltaEntryV2>,
+    ) -> Result<(), PalwStateV2Error> {
+        let PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key, old, new } = entry else { return Ok(()) };
+        if let Some(claim) = filing_claim(key)? {
+            if old.is_some() || self.used != 0 || self.filing.is_some() {
+                return Err(INVALID);
+            }
+            let record = borsh::from_slice(new.as_deref().ok_or(INVALID)?).map_err(|_| INVALID)?;
+            self.filing = Some((claim, record));
+            return Ok(());
+        }
+        let Some(PalwDeltaEntryV2::ConsumedOffence { key: id, old: None, new: Some(mark) }) = prior else { return Ok(()) };
+        if mark.kind != PalwOffenceKindV1::CourtConviction || *key != recovery_key(*id) {
+            return Ok(());
+        }
+        let receipt: RecoveryReceipt = borsh::from_slice(new.as_deref().ok_or(INVALID)?).map_err(|_| INVALID)?;
+        if old.is_some()
+            || mark.claim_id != receipt.claim
+            || self.claim.is_some_and(|claim| claim != receipt.claim)
+            || self.filing.is_some_and(|(claim, record)| claim != receipt.claim || !record.matches(receipt))
+            || self.offences[..self.used].contains(id)
+        {
+            return Err(INVALID);
+        }
+        self.claim = Some(receipt.claim);
+        *self.offences.get_mut(self.used).ok_or(INVALID)? = *id;
+        self.used += 1;
+        Ok(())
+    }
+
+    pub(in crate::palw_state_v2) fn judgment(
+        &mut self,
+        claim: Hash64,
+        offences: impl Iterator<Item = Hash64>,
+    ) -> Result<(), PalwStateV2Error> {
+        if self.claim != Some(claim) || self.offences[..self.used].iter().copied().ne(offences) {
+            return Err(INVALID);
+        }
+        *self = Self::default();
+        Ok(())
+    }
+
+    pub(in crate::palw_state_v2) fn finish(self) -> Result<(), PalwStateV2Error> {
+        if self.filing.is_some() || self.used != 0 {
+            return Err(INVALID);
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -129,8 +219,20 @@ mod tests {
                 assert!(read::<Filing>(&b.state, filing_key_for(h(6))).unwrap().is_none());
                 continue;
             }
+            let entry = b.entries.last().unwrap();
+            let point = PalwBlockContextV2 { block: r.decision, daa_score: r.filing_daa, blue_score: 3, subsidy: 0 };
+            check_selected(&b.state, point, entry).unwrap();
+            assert!(check_selected(&b.state, PalwBlockContextV2 { block: h(222), ..point }, entry).is_err());
+            let mut rewritten = entry.clone();
+            let PalwDeltaEntryV2::KernelRouteRow { old, new, .. } = &mut rewritten else { panic!() };
+            *old = new.clone();
+            assert!(check_selected(&b.state, point, &rewritten).is_err());
             let replacement = Qf1FilingSource { transaction: h(15), funding: Some((TransactionOutpoint::new(h(16), 1), h(17))) };
             assert!(bind_work_filing(&mut b, h(6), h(7), h(8), h(9), replacement).is_err());
+            let mut changed = b.state.clone();
+            let other = Filing { decision: r.decision, case: r.case, evidence: r.evidence, source: replacement };
+            changed.kernel_route.as_mut().unwrap().aux.insert((TABLE, filing_key_for(r.claim)), borsh::to_vec(&other).unwrap());
+            assert!(check_selected(&changed, point, b.entries.last().unwrap()).is_err());
             assert_eq!(submitted_work(&b.state, r, h(13)).unwrap(), Some(funded));
             assert_eq!(submitted_work(&b.state, r, h(17)).unwrap(), Some(false));
             check_receipt(&b.state, r).unwrap();
@@ -142,5 +244,73 @@ mod tests {
             }
             assert!(audit_filings(&b.state, b.state.kernel_route.as_ref().unwrap()).is_err());
         }
+    }
+
+    #[test]
+    fn direct_disclosure_pairs_all_individual_debits_before_the_same_judgment() {
+        use crate::palw_state_v2::PalwDeltaEntryV2 as Entry;
+        let h = Hash64::from_u64_word;
+        let claim = h(1);
+        let record =
+            Filing { decision: h(2), case: h(3), evidence: h(4), source: Qf1FilingSource { transaction: h(5), funding: None } };
+        let filing =
+            Entry::KernelRouteRow { table: TABLE, key: filing_key_for(claim), old: None, new: Some(borsh::to_vec(&record).unwrap()) };
+        let step = |trace: &mut WorkDisclosure, n, evidence| {
+            let id = h(n);
+            let funding = PalwBondKeyV2(TransactionOutpoint::new(h(n + 10), 0));
+            let mark = Entry::ConsumedOffence {
+                key: id,
+                old: None,
+                new: Some(PalwConsumedOffenceV1 {
+                    kind: PalwOffenceKindV1::CourtConviction,
+                    accused: funding.0,
+                    amount: 100,
+                    collected: 0,
+                    accepted_daa: 4,
+                    execution_root: h(8),
+                    claim_id: claim,
+                }),
+            };
+            let receipt = RecoveryReceipt {
+                claim,
+                decision: h(2),
+                evidence_case: h(2),
+                case: h(3),
+                evidence,
+                funding,
+                lot: 1,
+                opening_sequence: 0,
+                cap: 100,
+                principal_debit: 0,
+                finder_reserve: 0,
+                initial_burn: 0,
+                filing_daa: 4,
+                finder_output: None,
+                awarded: 0,
+                terminal_burn: 0,
+            };
+            let debit =
+                Entry::KernelRouteRow { table: TABLE, key: recovery_key(id), old: None, new: Some(borsh::to_vec(&receipt).unwrap()) };
+            trace.observe(&debit, Some(&mark))
+        };
+        for original in [None, Some(&filing)] {
+            let mut trace = WorkDisclosure::default();
+            if let Some(row) = original {
+                trace.observe(row, None).unwrap();
+            }
+            step(&mut trace, 10, h(4)).unwrap();
+            assert!(trace.observe(&filing, None).is_err());
+            assert!(step(&mut trace, 10, h(4)).is_err());
+            step(&mut trace, 11, h(4)).unwrap();
+            assert!(trace.judgment(claim, [h(10)].into_iter()).is_err());
+            assert!(trace.judgment(claim, [h(11), h(10)].into_iter()).is_err());
+            assert!(trace.judgment(h(99), [h(10), h(11)].into_iter()).is_err());
+            trace.judgment(claim, [h(10), h(11)].into_iter()).unwrap();
+            trace.finish().unwrap();
+        }
+        let mut detached = WorkDisclosure::default();
+        detached.observe(&filing, None).unwrap();
+        assert!(step(&mut detached, 10, h(99)).is_err());
+        assert!(detached.finish().is_err());
     }
 }

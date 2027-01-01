@@ -2,6 +2,7 @@
 //! independent clocks. The DAA sweep precedes selected Court updates.
 use super::*;
 use crate::palw_kernel_route_v1::PalwKernelRouteStateV1 as Route;
+use crate::palw_state_v2::PalwDeltaEntryV2 as Entry;
 use std::io;
 
 fn invalid() -> io::Error {
@@ -75,7 +76,7 @@ pub(in crate::palw_state_v2) fn revisit_supplier_at_lock(
     if now < c.deadline || at != c.deadline || !b.state.qf1_has_post_final_contract(claim) {
         return Err(INVALID);
     }
-    if !still_owed(&b.state, claim, SUPPLIER, c) {
+    if !still_owed(&b.state, claim, SUPPLIER, c)? {
         release(b, claim, SUPPLIER, c)?;
         b.write_kernel_row(TABLE, retry, None)?;
     }
@@ -153,15 +154,71 @@ fn valid_steps(steps: &[Step], now: u64, end: u64, created: bool, held: bool, lo
     }
 }
 
+// move_hold writes source, lot and pointer. The role counter follows
+// immediately in both directions. Other uses of the same bond before or
+// after these four writes must not offset an incorrect supplier movement.
+fn principal(entries: &[Entry], index: usize, c: Contract, reserve: bool) -> io::Result<()> {
+    let start = index.checked_sub(2).ok_or_else(invalid)?;
+    let [
+        Entry::KernelRouteRow { table: TABLE, key: sk, old: sorig, new: Some(snext) },
+        Entry::KernelRouteRow { table: TABLE, key: lk, old: lorig, new: Some(lnext) },
+        _, // The caller checks the exact Qf1Supplier pointer and direction.
+        Entry::KernelRouteRow { table: TABLE, key: bk, old: borig, new: bnext },
+        ..,
+    ] = entries.get(start..).ok_or_else(invalid)?
+    else {
+        return Err(invalid());
+    };
+    let before = sorig.as_deref().map(borsh::from_slice::<Source>).transpose()?;
+    let after: Source = borsh::from_slice(snext)?;
+    let held = selected_debits::supplier_lot(c, true);
+    let old_lot = lorig.as_deref().map(borsh::from_slice::<Lot>).transpose()?;
+    let balance = borig.as_deref().map(borsh::from_slice::<u64>).transpose()?.unwrap_or(0);
+    let (expected, lot, next) = if reserve {
+        // Admission checks actual collateral. Reopen only the nominal
+        // reservation here, without consulting a later collateral balance.
+        let old = before.unwrap_or(Source { funding: c.bond, owner: c.operator, reserved: 0, sequence: 0 });
+        let source = Source {
+            sequence: old.sequence.checked_add(1).ok_or_else(invalid)?,
+            reserved: old.reserved.checked_add(c.cap).ok_or_else(invalid)?,
+            ..old
+        };
+        if source.sequence != c.index || old_lot.is_some() {
+            return Err(invalid());
+        }
+        (source, held, balance.checked_add(c.cap))
+    } else {
+        if old_lot != Some(held) {
+            return Err(invalid());
+        }
+        let (source, lot) = before.ok_or_else(invalid)?.end_native_hold(held).map_err(|_| invalid())?;
+        (source, lot, balance.checked_sub(c.cap))
+    };
+    let next = next.ok_or_else(invalid)?;
+    if c.cap == 0
+        || *sk != source_key(c.bond)
+        || *lk != lot_key(c.bond, c.index)
+        || *bk != balance_key(c.bond)
+        || (after.funding, after.owner) != (c.bond, c.operator)
+        || after != expected
+        || after.reserved < next
+        || borsh::from_slice::<Lot>(lnext)? != lot
+        || bnext.as_deref().map(borsh::from_slice::<u64>).transpose()? != (next != 0).then_some(next)
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 pub(in crate::palw_state_v2) fn check_supplier_edges(
     state: &PalwChainStateV2,
     delta: &crate::palw_state_v2::PalwStateDeltaV2,
 ) -> io::Result<()> {
-    use crate::palw_state_v2::{PalwDeltaEntryV2 as Entry, qf1_terminal_court::selected_v3};
+    use crate::palw_state_v2::qf1_terminal_court::selected_v3;
     use Step::*;
     let Some(route) = &state.kernel_route else { return Ok(()) };
     let mut events = std::collections::BTreeMap::<Hash64, Vec<Step>>::new();
-    for e in &delta.entries {
+    for (index, e) in delta.entries.iter().enumerate() {
         let Entry::KernelRouteRow { table: TABLE, key, old, new } = e else { continue };
         let insert = new.is_some();
         let (bytes, step) = if crate::palw_bmr1::is_duty_pointer(TABLE, key) && key[1] == Duty::Qf1Supplier.tag() {
@@ -194,6 +251,9 @@ pub(in crate::palw_state_v2) fn check_supplier_edges(
             }
         {
             return Err(invalid());
+        }
+        if matches!(step, Reserve | Release) {
+            principal(&delta.entries, index, c, insert)?;
         }
         let list = events.entry(claim).or_default();
         if list.len() >= 4 {
@@ -234,4 +294,77 @@ fn supplier_release_replays_height_first_lock_first_and_coincident_cuts() {
     assert!(!valid_steps(&[Release, Retire, Release, Retire], 101, 100, false, false, false));
     assert!(!valid_steps(&[Release], 101, 100, false, false, false));
     assert!(!valid_steps(&[Dequeue, Defer], 101, 100, false, false, false));
+}
+
+#[test]
+fn selected_supplier_moves_exact_principal_even_when_other_roles_share_the_source() {
+    use crate::tx::TransactionOutpoint;
+
+    fn change<T: BorshSerialize>(key: Vec<u8>, old: Option<T>, new: Option<T>) -> Entry {
+        Entry::KernelRouteRow {
+            table: TABLE,
+            key,
+            old: old.map(|v| borsh::to_vec(&v).unwrap()),
+            new: new.map(|v| borsh::to_vec(&v).unwrap()),
+        }
+    }
+
+    let h = Hash64::from_u64_word;
+    let bond = PalwBondKeyV2(TransactionOutpoint::new(h(1), 7));
+    let pointer = Duty::Qf1Supplier.key(h(2), bond);
+    let mut c = Contract {
+        block: h(3),
+        execution: h(4),
+        model: h(5),
+        profile: h(6),
+        actor: h(7),
+        operator: h(7),
+        payout_at_acceptance: h(8),
+        bond,
+        index: 1,
+        cap: 31,
+        deadline: 100,
+    };
+    for (reserved, balance) in [(0u64, 0u64), (18, 0), (70, 45)] {
+        let old = Source { funding: bond, owner: c.operator, reserved, sequence: u64::from(reserved > 0) * 2 };
+        let (open, lot) = old.reserve(101, c.model, Purpose::CommonService, c.cap, None).unwrap();
+        let lot = Lot { held: true, ..lot };
+        c.index = lot.index;
+        let id = (bond, lot.index);
+        let create = [
+            change(source_key(bond), (reserved != 0).then_some(old), Some(open)),
+            change(lot_key(bond, c.index), None, Some(lot)),
+            change(pointer.clone(), None, Some(id)),
+            change(balance_key(bond), (balance > 0).then_some(balance), Some(balance + c.cap)),
+        ];
+        principal(&create, 2, c, true).unwrap();
+        assert!(principal(&create[..3], 2, c, true).is_err());
+        assert!(principal(&create, 2, Contract { cap: 30, ..c }, true).is_err());
+        assert!(principal(&create, 2, c, false).is_err());
+
+        // A later non-QF1 reservation changes the shared source but
+        // neither this lot nor the QF1 counter. Its release must not
+        // disguise an incorrect change to the supplier's counter.
+        let (mixed, _) = open.reserve(110, h(9), Purpose::Panel, 9, None).unwrap();
+        let (left, closed) = mixed.end_native_hold(lot).unwrap();
+        let release = [
+            change(source_key(bond), Some(open), Some(mixed)),
+            change(source_key(bond), Some(mixed), Some(left)),
+            change(lot_key(bond, c.index), Some(lot), Some(closed)),
+            change(pointer.clone(), Some(id), None),
+            change(balance_key(bond), Some(balance + c.cap), (balance > 0).then_some(balance)),
+            change(source_key(bond), Some(left), Some(Source { reserved, ..left })),
+        ];
+        principal(&release, 3, c, false).unwrap();
+        for (position, wrong) in [
+            (1, change(source_key(bond), Some(mixed), Some(Source { reserved, ..left }))),
+            (2, change(lot_key(bond, c.index), Some(Lot { remaining: 30, sequence: 1, ..lot }), Some(closed))),
+            (2, change(lot_key(bond, c.index), Some(lot), Some(Lot { sequence: 2, ..closed }))),
+            (4, change(balance_key(bond), Some(balance + c.cap), Some(balance + 1))),
+        ] {
+            let mut altered = release.clone();
+            altered[position] = wrong;
+            assert!(principal(&altered, 3, c, false).is_err());
+        }
+    }
 }

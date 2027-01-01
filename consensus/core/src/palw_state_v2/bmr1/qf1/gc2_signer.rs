@@ -16,7 +16,7 @@ pub(in crate::palw_state_v2) fn recovery_from_route(
     route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1,
     offence: Hash64,
 ) -> std::io::Result<Option<RecoveryReceipt>> {
-    route.aux.get(&(TABLE, row(COLLECTION, offence.as_byte_slice()))).map(|r| borsh::from_slice(r)).transpose()
+    route.aux.get(&(TABLE, recovery_key(offence))).map(|r| borsh::from_slice(r)).transpose()
 }
 pub(in crate::palw_state_v2) fn filing_debits(
     s: &PalwChainStateV2,

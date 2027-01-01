@@ -98,7 +98,13 @@ impl Funding {
         }
     }
 
-    fn check_inputs(&mut self, vp: &VirtualStateProcessor, tx: &Transaction, record: &Carrier, daa: u64) -> io::Result<u64> {
+    fn check_inputs(
+        &mut self,
+        read: &impl Fn(Hash64) -> io::Result<Block>,
+        tx: &Transaction,
+        record: &Carrier,
+        daa: u64,
+    ) -> io::Result<u64> {
         if !(1..=2).contains(&tx.inputs.len()) {
             return Err(invalid("Court funding input count differs"));
         }
@@ -111,7 +117,7 @@ impl Funding {
                 continue;
             }
             let (source, order) = creator.ok_or_else(|| invalid("missing Court creator"))?;
-            let body = vp.restored_body_v1(source)?;
+            let body = read(source)?;
             let prior = body
                 .transactions
                 .get(order as usize)
@@ -136,18 +142,19 @@ impl Funding {
         records: &[Carrier],
         meter: &mut OrdinaryMeter<'_>,
         daa: u64,
+        read: impl Fn(Hash64) -> io::Result<Block>,
     ) -> io::Result<()> {
         self.creators(accepted)?;
         vp.reopen_debits_v3(link, daa, None, self, Funding::observe, |mut funding| {
             for group in records.chunk_by(|a, b| a.position().group == b.position().group) {
                 let source = group[0].accepted_source(link.profile(), link.block(), accepted)?;
-                let body = vp.restored_body_v1(source)?;
+                let body = read(source)?;
                 for record in group {
                     let tx = body
                         .transactions
                         .get(record.position().order as usize)
                         .ok_or_else(|| invalid("Court funding transaction missing"))?;
-                    meter.observe(record, funding.check_inputs(vp, tx, record, daa)?)?;
+                    meter.observe(record, funding.check_inputs(&read, tx, record, daa)?)?;
                 }
             }
             if funding.rows.values().any(|r| !matches!(r, Row::Deposit)) {

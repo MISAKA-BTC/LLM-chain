@@ -135,6 +135,58 @@ fn signed_fee_spend(net: &Net, card: usize, relay: Option<&[u8]>, fee: u64) -> T
 }
 
 #[inline(never)]
+fn check_snapshot_relay_transfer(
+    donor: &crate::model::stores::palw_state_v2::DbPalwStateV2Store,
+    aux: &kaspa_consensus_core::palw_positive_rows_v2::restore::PositiveAuxRowsV2,
+    auth: &FundingRelayAuthorizationRowV2,
+    payload: &[u8],
+) {
+    use crate::model::stores::palw_state_v2::DbPalwStateV2Store;
+    use kaspa_consensus_core::api::relay_charges::RelayChargesV2;
+    use kaspa_database::{create_temp_db, prelude::*};
+    use rocksdb::WriteBatch;
+
+    let page = donor.snapshot_relay_charges_v2(aux).unwrap().unwrap();
+    let (wire, _lease) = page.into_wire();
+    let (_life, db) = create_temp_db!(ConnBuilder::default().with_files_limit(10));
+    let mut target = DbPalwStateV2Store::new(db.clone(), CachePolicy::Count(4));
+    assert!(target.reopen_interrupted_relay_archive_v2(aux).is_err());
+    let mut bad = wire.clone();
+    bad[0] ^= 1;
+    let mut batch = WriteBatch::default();
+    batch.put(b"pruning-snapshot", b"pending");
+    let before = batch.data().to_vec();
+    assert!(matches!(
+        target.stage_snapshot_relays_v2(&mut batch, Some(aux), None),
+        Err(StoreError::KeyNotFound(_))
+    ));
+    assert_eq!(batch.data(), before);
+    for bytes in [bad, wire.repeat(2)] {
+        let bad = RelayChargesV2::receive(bytes).unwrap();
+        assert!(target.stage_snapshot_relays_v2(&mut batch, Some(aux), Some(&bad)).is_err());
+        assert_eq!(batch.data(), before);
+    }
+    let received = RelayChargesV2::receive(wire).unwrap();
+    let read = || target.check_funding_relay_archive_v2(auth, |raw| raw == payload);
+    let ticket = target.stage_snapshot_relays_v2(&mut batch, Some(aux), Some(&received)).unwrap().unwrap();
+    assert!(read().is_err());
+    drop(batch);
+    drop(ticket);
+    assert!(db.get(b"pruning-snapshot").unwrap().is_none());
+    assert!(read().is_err());
+    let mut batch = WriteBatch::default();
+    batch.put(b"pruning-snapshot", b"confirmed");
+    let _ticket = target.stage_snapshot_relays_v2(&mut batch, Some(aux), Some(&received)).unwrap().unwrap();
+    db.write(batch).unwrap();
+    assert_eq!(read().unwrap().archive_bytes().as_slice(), received.bytes());
+    assert_eq!(db.get(b"pruning-snapshot").unwrap().unwrap().as_slice(), b"confirmed");
+    let mut retry = WriteBatch::default();
+    assert!(target.stage_snapshot_relays_v2(&mut retry, Some(aux), Some(&received)).unwrap().is_none());
+    assert!(target.stage_snapshot_relays_v2(&mut retry, Some(aux), None).unwrap().is_none());
+    assert_eq!(retry.len(), 0);
+}
+
+#[inline(never)]
 fn reopen_relay_net(
     net: Net,
     path: &Path,
@@ -181,6 +233,12 @@ fn reopen_relay_net(
     let fees = store.check_funding_relay_archive_v2(auth, |raw| raw == payload).unwrap();
     assert_eq!(fees.gross_fee(), GROSS_FEE);
     assert_eq!(fees.relay_charge(), auth.quote.fee);
+    store
+        .check_restored_relay_material_v2(&state.kernel_route_state_v1().unwrap().aux, auth, custody, || {
+            panic!("present carrier needs no GC exception")
+        })
+        .unwrap();
+    check_snapshot_relay_transfer(&store, &state.kernel_route_state_v1().unwrap().aux, auth, payload);
     // Planning alone cannot release bytes. Reproduce both inclusive edges
     // on the actual reopened, paid preimage without moving the node's cut.
     let snapshot = state.try_carriage_v1().unwrap();
@@ -376,7 +434,7 @@ fn run_relay() -> TestFuture<()> {
         }
         assert_eq!(follower.chain.sink(), tip);
         assert_eq!(root_at(&follower.chain, tip), root_at(&net.chain, tip));
-        let (auth, _) = rooted.expect("the original registration was accepted");
+        let (auth, custody) = rooted.expect("the original registration was accepted");
         let follower_fees =
             follower.chain.vp().palw_state_v2_store.read().check_funding_relay_archive_v2(&auth, |raw| raw == payload).unwrap();
         assert_eq!(follower_fees.relay_charge(), auth.quote.fee);
@@ -390,6 +448,26 @@ fn run_relay() -> TestFuture<()> {
             underpaid_change,
         )
         .await;
+        // End of this isolated fixture. Collect only the duplicate, then
+        // verify that its charge and signed pair survive at the exact cut.
+        {
+            let vp = net.chain.vp();
+            let mut store = vp.palw_state_v2_store.write();
+            let (_, state) = store.load_tip_retained_v1(&net.bundle.state).unwrap().unwrap();
+            let snapshot = state.try_carriage_v1().unwrap();
+            let at = custody.retention_until_daa;
+            let page = store.plan_relay_retirement_v2(&snapshot, at + 1, None).unwrap().unwrap();
+            assert_eq!(store.retire_relay_page_v2(&page).unwrap(), 1);
+            let replay =
+                |cut| store.check_restored_relay_material_v2(&state.kernel_route_state_v1().unwrap().aux, &auth, &custody, || Ok(cut));
+            assert!(matches!(replay(at), Err(kaspa_database::prelude::StoreError::LocalResourceUnavailable(_))));
+            replay(at + 1).unwrap();
+            assert!(store.check_funding_relay_archive_v2(&auth, |_| true).is_err());
+            let aux = &state.kernel_route_state_v1().unwrap().aux;
+            store.reopen_interrupted_relay_archive_v2(aux).unwrap();
+            store.reopen_interrupted_relay_archive_v2(aux).unwrap();
+            assert_eq!(store.check_funding_relay_archive_v2(&auth, |raw| raw == payload).unwrap(), follower_fees);
+        }
         drop(net);
         assert!(previous.upgrade().is_none(), "the last relay connection is also closed");
     })

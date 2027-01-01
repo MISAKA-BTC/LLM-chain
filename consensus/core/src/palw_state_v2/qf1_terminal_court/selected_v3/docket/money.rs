@@ -56,11 +56,20 @@ impl ServiceBalance {
     /// At a missed publication a G14 upload can still be live. Carry its
     /// residual balance, or the storage shares after release, never both.
     pub(super) fn prior(&self, paid: u64, credited: u64) -> io::Result<court::settlement::Prior> {
-        let held = self.retained()?;
-        if self.refund.is_none() && (held == 0 || self.delivery.is_empty()) {
+        let cut = self.deposit()?;
+        if !cut.released && (cut.held == 0 || cut.parts == 0) {
             return Err(invalid());
         }
-        court::settlement::Prior::dedicated(self.opening, self.occupation_burn, held, self.due()?, paid, credited)
+        cut.prior(paid, credited)
+    }
+
+    // Only a selected drain can move an amount out of the queue. The
+    // failure plan cannot add a second right to this dedicated source.
+    pub(in super::super) fn check_prior(&self, paid: u64, prior: court::settlement::Prior) -> io::Result<()> {
+        if self.prior(paid, prior.credited)? != prior {
+            return Err(invalid());
+        }
+        Ok(())
     }
 
     pub(super) fn derive(book: &Book, id: Case) -> io::Result<Self> {
@@ -79,26 +88,17 @@ impl ServiceBalance {
             result.delivery.push((part.accepted, part.fee_recipient, *quote.delivery.get(i).ok_or_else(invalid)?));
         }
         if book.releases.contains_key(&id) {
-            let (release, shares) = book.checked_storage(id)?;
+            // checked_release replays all canonical parts and re-derives
+            // each share and the single refund under the signed quote.
+            // This carrier profile cannot prove individual forfeiture.
+            let release = book.checked_release(id)?;
+            entry.check_native_release(release)?;
             if result.delivery != release.delivery {
                 return Err(invalid());
             }
             result.held = 0;
             result.judgment = release.adjudicator.map(|to| (to, release.fees.adjudication));
-            // Returned shares are already in the original refund. An
-            // unsigned service outcome cannot remove a positive hold.
-            for (recipient, share) in shares {
-                use court::settlement::StorageAllocation;
-                let amount = match share {
-                    StorageAllocation::Zero => 0,
-                    StorageAllocation::Reserved(amount) => amount,
-                    StorageAllocation::Returned(_) => continue,
-                };
-                result.storage.insert(recipient, amount);
-            }
-            if result.storage != release.fees.storage {
-                return Err(invalid());
-            }
+            result.storage.clone_from(&release.fees.storage);
             result.refund = Some((release.refund, release.fees.refund));
         }
         result.checked_due()?;
@@ -106,7 +106,7 @@ impl ServiceBalance {
     }
 }
 
-pub(super) fn derive(book: &Book) -> io::Result<BTreeMap<Hash64, ServiceBalance>> {
+pub(in super::super) fn derive(book: &Book) -> io::Result<BTreeMap<Hash64, ServiceBalance>> {
     let mut balances = BTreeMap::new();
     for (&case, e) in &book.entries {
         if balances.insert(e.start.source, ServiceBalance::derive(book, case)?).is_some() {
@@ -119,6 +119,27 @@ pub(super) fn derive(book: &Book) -> io::Result<BTreeMap<Hash64, ServiceBalance>
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn native_failure_keeps_the_storage_share_even_when_an_extra_refund_would_balance() {
+        let (mut book, last) = court::upload::test_filing_prefix();
+        let id = last.case;
+        let at = Position { block: Hash64::from_u64_word(97), ms: last.accepted.ms + 1, group: u32::MAX, order: u32::MAX };
+        let mut other = book.clone();
+        book.sweep(at, &BTreeMap::from([(id, BTreeSet::new())])).unwrap();
+        let balance = ServiceBalance::derive(&book, id).unwrap();
+        let queued = balance.prior(0, 15).unwrap();
+        assert_eq!(queued.other_obligations, 5);
+        balance.check_prior(0, queued).unwrap();
+        assert!(balance.check_prior(0, court::settlement::Prior { credited: 20, other_obligations: 0, ..queued }).is_err());
+        // A generic sweep can apportion a failed share. The native carrier
+        // still needs evidence, even with the same source and opening.
+        other.sweep(at, &BTreeMap::from([(id, BTreeSet::from([Hash64::from_u64_word(31)]))])).unwrap();
+        let release = other.checked_release(id).unwrap();
+        assert_eq!(release.fees.refund, 15);
+        assert!(release.fees.storage.is_empty());
+        assert!(ServiceBalance::derive(&other, id).is_err());
+    }
+
     #[test]
     fn prior_during_upload_preserves_the_delivery_charge_without_refunding_the_balance() {
         let h = Hash64::from_u64_word;

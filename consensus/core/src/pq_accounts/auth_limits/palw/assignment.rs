@@ -17,10 +17,9 @@ pub(super) fn outer(raw: &[u8]) -> io::Result<Usage> {
                 max_signatures: MAX_SIGNATURES_V2,
             };
             let body = scan_native_body_v2(raw, limits).map_err(|_| invalid())?;
-            // Witness: authenticate_record then open_candidate. Request:
-            // check_source_request_v2 then the native source ledger. The
-            // retained witness, roles, history and votes are selected costs.
-            body.signatures.checked_add(u64::from(matches!(body.kind, 1 | 3))).ok_or_else(invalid)?
+            // One witness opening per execution. The prepared context
+            // binds the same signed bytes. Packets are independent.
+            body.signatures
         }
         Some(8..=13) => {
             // Absolute codec ceilings only. The original signed policy can
@@ -86,7 +85,7 @@ mod tests {
         response.extend([1, 0, 0, 0, 7]);
         let vote = versioned(7, POSITIVE_ATTESTATION_BYTES_V2 as usize + SIGNATURE_BYTES);
         for (mut raw, checks) in
-            [(witness, 2), (frame, 1), (request, 2), (response, 0), (packet(5, 3 * 64), 0), (packet(6, 2 * 64), 0), (vote, 1)]
+            [(witness, 1), (frame, 1), (request, 1), (response, 0), (packet(5, 3 * 64), 0), (packet(6, 2 * 64), 0), (vote, 1)]
         {
             assert_eq!(cost(&raw).unwrap(), Scheme::MlDsa87.cost().times(checks).unwrap());
             assert!(cost(&raw[..raw.len() - 1]).is_err());

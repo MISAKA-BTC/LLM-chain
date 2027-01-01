@@ -35,13 +35,10 @@ struct Opening {
     size: usize,
 }
 
-pub(super) fn check_unspent(journal: &Journal, ordinary: Hash64, deposit: Option<Hash64>) -> io::Result<()> {
+pub(super) fn check_unspent(journal: &Journal, first: Hash64, second: Option<Hash64>) -> io::Result<()> {
     for event in &journal.accepted {
         let retired = event.retired_deposit_source()?;
-        if [Some(event.ordinary), event.locked.map(|v| v.0), retired]
-            .into_iter()
-            .flatten()
-            .any(|id| id == ordinary || Some(id) == deposit)
+        if [Some(event.ordinary), event.locked.map(|v| v.0), retired].into_iter().flatten().any(|id| id == first || Some(id) == second)
         {
             return Err(invalid());
         }
@@ -85,11 +82,7 @@ impl State {
         supply::check_proposed(route, point, deposit)?;
         // A caller-supplied prospective coin is not evidence that this
         // output was never spent by another claim or a retired generation.
-        let dedicated = deposit.map(source).transpose()?;
-        for (_, raw) in rows(route, DOCKET) {
-            check_unspent(&decode(raw)?, ordinary, dedicated)?;
-        }
-        Ok(())
+        check_input_history(route, ordinary, deposit.map(source).transpose()?)
     }
 
     fn filing_context(

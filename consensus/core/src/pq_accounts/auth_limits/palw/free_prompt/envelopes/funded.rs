@@ -74,7 +74,7 @@ fn suppliers(payload: &[u8], consumed: bool) -> io::Result<(&[u8], usize)> {
     }
     // NativeFamilyCarrierInputsV3 independently reopens PrefixUse
     // exactly once when the funded carrier binds family contracts.
-    let extra = n.checked_mul(super::super::SUPPLIER_PAIR).and_then(|n| n.checked_add(usize::from(consumed))).ok_or_else(invalid)?;
+    let extra = super::super::family_checks(n, consumed)?;
     Ok((base, extra))
 }
 
@@ -103,9 +103,14 @@ pub(super) fn quote(payload: &[u8], consumed: bool) -> io::Result<(&[u8], usize)
     if !literal.starts_with(tir::PALW_TIR_PUBLIC_FP_ENVELOPE_MAGIC_V1) {
         return Err(invalid());
     }
-    let (fp, pledge) = custody(literal)?;
-    // PreparedActorCatalogV1::derive_v1 at requirements construction
-    // and again in actor_catalog_v1, then prepare_funding_v1's payer.
-    let checks = pledge.checked_add(super::super::FUNDING).and_then(|n| n.checked_add(extra)).ok_or_else(invalid)?;
+    // A valid TFO2 has at least one supplier pair. Plain TFO1 still
+    // independently verifies the frame and both actor catalog reads.
+    let (source, history, funding) = if extra == 0 {
+        (super::super::TIR_PLEDGE, super::super::TIR_HISTORY, super::super::FUNDING)
+    } else {
+        (super::super::FAMILY_PLEDGE, super::super::FAMILY_HISTORY, super::super::FAMILY_FUNDING)
+    };
+    let (fp, pledge) = custody(literal, source, history)?;
+    let checks = pledge.checked_add(funding).and_then(|n| n.checked_add(extra)).ok_or_else(invalid)?;
     Ok((fp, checks))
 }

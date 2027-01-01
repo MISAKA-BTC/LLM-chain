@@ -87,7 +87,7 @@ fn refund_key(score: u64, txid: Hash64) -> Vec<u8> {
     [DEFERRED, &score.to_be_bytes(), txid.as_byte_slice()].concat()
 }
 
-fn pending_refunds(state: &PalwChainStateV2) -> impl Iterator<Item = (&(u8, Vec<u8>), &Vec<u8>)> {
+pub(super) fn pending_refunds(state: &PalwChainStateV2) -> impl Iterator<Item = (&(u8, Vec<u8>), &Vec<u8>)> {
     state.kernel_route.iter().flat_map(|r| {
         r.aux.range((TABLE, DEFERRED.to_vec())..).take_while(|((table, k), _)| *table == TABLE && k.starts_with(DEFERRED))
     })
@@ -788,7 +788,7 @@ impl PalwChainStateV2 {
         Ok((market.is_some(), self.checked_holdings(model, source, wallet, market.as_ref())?))
     }
 
-    fn checked_holdings(
+    pub(super) fn checked_holdings(
         &self, model: Hash64, source: &[u8], wallet: Option<Hash64>,
         market: Option<&crate::palw_model_market_v1::moe3::MarketAmounts>,
     ) -> Result<u128, PalwStateV2Error> {

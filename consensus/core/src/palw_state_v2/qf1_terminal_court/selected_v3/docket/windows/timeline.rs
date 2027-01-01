@@ -121,6 +121,48 @@ mod tests {
     }
 
     #[test]
+    fn quiet_published_lock_carries_a_material_only_failure_and_preserves_the_paid_request() {
+        use crate::{palw_kernel_route_v1::palw_kernel_route_policy_v1, palw_state_v2::PalwBondKeyV2};
+        let (mut row, _, _) = abandoned(1);
+        let j = super::super::tests::journal();
+        let limits = j.book.times.limits;
+        let lock = Observed { block: h(94), daa: 10, ms: limits.lock_ms };
+        row.g14 = Some((Observed { block: h(9), daa: 2, ms: 1200 }, h(8)));
+        row.certificate = Some((Observed { block: h(15), daa: 4, ms: 1400 }, h(24)));
+        row.locked = Some(lock);
+        let mut route = Route::new(palw_kernel_route_policy_v1(h(1), h(2)), None, Default::default());
+        route.aux.insert((TABLE, key(DOCKET, row.claim)), borsh::to_vec(&borsh::to_vec(&j).unwrap()).unwrap());
+        let mut account = court::MaterialAccount::default();
+        let paid = charge(60, 1700, false);
+        account.charges.insert(h(52), paid);
+        account.duties.insert(
+            h(61),
+            court::MaterialDuty {
+                offence: h(62),
+                bond: PalwBondKeyV2(TransactionOutpoint::new(h(63), 0)),
+                lot: 1,
+                requested: Observed { block: paid.block, daa: paid.daa, ms: paid.ms },
+                deadline_exclusive_daa: 9,
+                reply: None,
+                inconclusive: Some(lock),
+            },
+        );
+        for tip in [Some(lock), None, Some(Observed { block: h(95), daa: 11, ..lock })] {
+            liability::current(&route, &row, limits, tip, &mut account).unwrap();
+            let failure = account.failure.unwrap();
+            assert_eq!((failure.fixed, failure.terminal), (lock, Failure::Inconclusive));
+            assert_eq!((failure.pending_at_cut, failure.inconclusive_at_lock), (1, 1));
+            assert_eq!((failure.native_fees_at_cut, failure.native_fees_after_cut), (paid.amount, 0));
+        }
+        let duty = account.duties.get_mut(&h(61)).unwrap();
+        duty.inconclusive = None;
+        assert!(liability::current(&route, &row, limits, Some(lock), &mut account).is_err());
+        account.duties.get_mut(&h(61)).unwrap().reply = Some(Observed { block: h(70), daa: 7, ms: 1800 });
+        liability::current(&route, &row, limits, Some(lock), &mut account).unwrap();
+        assert!(account.failure.is_none());
+    }
+
+    #[test]
     fn selected_miss_recounts_g14_filings_at_the_first_block_even_after_release_and_undo() {
         use crate::palw_kernel_route_v1::palw_kernel_route_policy_v1;
         let (mut row, _, _) = abandoned(1);
@@ -146,8 +188,9 @@ mod tests {
             for j in [&prefix, &journal, &prefix] {
                 let bytes = borsh::to_vec(&borsh::to_vec(j).unwrap()).unwrap();
                 route.aux.insert((TABLE, key(DOCKET, row.claim)), bytes);
-                let failure =
-                    liability::current(&route, &row, j.book.times.limits, None, &court::MaterialAccount::default()).unwrap().unwrap();
+                let mut account = court::MaterialAccount::default();
+                liability::current(&route, &row, j.book.times.limits, None, &mut account).unwrap();
+                let failure = account.failure.unwrap();
                 assert_eq!(failure.pending_at_cut, expected);
                 assert_eq!(j.book.booked_at_failure(failure).unwrap().len() as u64, expected);
                 let mut missing = j.book.clone();
@@ -206,7 +249,7 @@ mod tests {
             route.aux.insert((TABLE, key(DOCKET, row.claim)), bytes);
             check_observations(&route, &row, j.book.times.limits, account)
         };
-        assert_eq!(restore(&journal, &account).unwrap(), (true, 0));
+        assert_eq!(restore(&journal, &account).unwrap(), (true, 0, 0));
         account.charges.insert(h(91), charge(78, end + 1, true));
         assert!(restore(&journal, &account).is_err());
         let (mut b, p) = upload::test_filing_prefix();
@@ -215,7 +258,7 @@ mod tests {
         account.charges.clear();
         assert!(restore(&journal, &account).is_err());
         journal.book = upload::test_filing_prefix().0;
-        assert_eq!(restore(&journal, &account).unwrap(), (true, 0));
+        assert_eq!(restore(&journal, &account).unwrap(), (true, 0, 0));
     }
 
     #[test]

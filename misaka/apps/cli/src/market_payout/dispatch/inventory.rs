@@ -308,6 +308,27 @@ impl Guard {
         Boundary::Dispatch.consume(&misaka_input_reservations::root().map_err(error)?, self.route, shot.payout, shot.original)
     }
 
+    // Only the invocation that consumed this exact dispatch may enter RPC.
+    // Inspection tolerates missing pre-upgrade slots. An active dispatch
+    // always created its own slot and must still find the original owner.
+    pub(in crate::market_payout) fn verify_dispatch(&self, journal: &Journal, pending: Shot) -> CliResult {
+        journal.check_current().map_err(error)?;
+        let evidence = journal.attempt_evidence().map_err(error)?;
+        let route = read::<Route>(&self.path("route"), 4096)?;
+        let stage = evidence.stages[usize::from(pending.payout)];
+        if !self.check_modern()? || route != Some(self.route)
+            || shot(&self.dir, self.route.request, pending.payout, stage, route)? != (Some(pending), false, false)
+        {
+            return Err(error("payout dispatch changed during observation"));
+        }
+        let root = misaka_input_reservations::root().map_err(error)?;
+        for hold in holds(&self.dir, self.plan, evidence, route, None, false)? {
+            hold.verify(&root).map_err(error)?;
+        }
+        self.check_consumed(evidence)?;
+        Boundary::Dispatch.hold(self.route, pending.payout, pending.original)?.verify(&root).map_err(error)
+    }
+
     pub(super) fn check_consumed(&self, evidence: AttemptEvidence) -> CliResult {
         let root = misaka_input_reservations::root().map_err(error)?;
         check_consumed_at(&root, self.route.request, Some(self.route), evidence)?;

@@ -357,9 +357,108 @@ pub struct PalwFundedOriginalPairingV1 {
     public_hf_descriptor: Option<std::ops::Range<usize>>,
     public_source: Option<Hash64>,
     history_inputs: Option<crate::palw_tfp1_original_history_v1::AcceptedTfp1OriginalInputsV1>,
+    // Transient only. Structural pairing, archives and restored rows cannot
+    // issue this receipt. Each new candidate/replay authenticates its own.
+    family_pledges: Option<CheckedFamilyPledges>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CheckedFamilyPledges {
+    block: Hash64,
+    daa: u64,
+    source: Hash64,
+    history: Option<Hash64>,
+}
+
+// Both pledge IDs omit the signature. Bind every actual verifier input,
+// including lengths and domain. This digest never enters a row or wire.
+pub(crate) fn checked_family_message(key: &[u8], message: &[u8], signature: &[u8], domain: &[u8]) -> Hash64 {
+    let mut digest = blake2b_simd::Params::new().hash_length(64).key(b"palw/tfo2/local-verification/v1").to_state();
+    for bytes in [domain, key, message, signature] {
+        digest.update(&(bytes.len() as u64).to_le_bytes());
+        digest.update(bytes);
+    }
+    Hash64::from_bytes(digest.finalize().as_bytes().try_into().expect("fixed digest"))
+}
+
+impl CheckedFamilyPledges {
+    fn check(
+        block: Hash64,
+        daa: u64,
+        object: &crate::palw_state_v2::PalwConsensusObjectV2,
+        original: &crate::palw_tir_public_fp_envelope_v1::PalwTirPublicFpEnvelopeV1,
+        history_armed: bool,
+    ) -> Result<Self, String> {
+        use crate::palw_constraint_stream_carriage_v1::palw_staged_verify_mldsa87_v1;
+        let verified = std::cell::Cell::new(None);
+        let verify = |key: &[u8], message: &[u8], signature: &[u8], domain: &[u8]| {
+            if !palw_staged_verify_mldsa87_v1(key, message, signature, domain) {
+                return false;
+            }
+            verified.set(Some(checked_family_message(key, message, signature, domain)));
+            true
+        };
+        original.matches_object_v1(object)?;
+        original.pledge.authenticate_transaction_local_v1(object, verify)?;
+        let source = verified.take().ok_or("missing source pledge verification")?;
+        if history_armed && let Some(history) = &original.history_pledge {
+            history.authenticate_original_object_v1(object, verify)?;
+        }
+        Ok(Self { block, daa, source, history: verified.take() })
+    }
+
+    fn at(self, block: Hash64, daa: u64, domain: &[u8]) -> Option<Hash64> {
+        if (self.block, self.daa) != (block, daa) {
+            return None;
+        }
+        if domain == crate::palw_tir_public_custody_v1::PALW_TIR_SOURCE_PLEDGE_CONTEXT_V1 {
+            Some(self.source)
+        } else if domain == crate::palw_history_custody_v1::PALW_HISTORY_PLEDGE_CONTEXT_V1 {
+            self.history
+        } else {
+            None
+        }
+    }
 }
 
 impl PalwFundedOriginalPairingV1 {
+    /// Verify at ingestion, using only this carrier's own literal original.
+    /// A retry cannot turn a prior receipt into permission to skip this step.
+    pub fn authenticate_family_pledges_v1(
+        &mut self,
+        block: Hash64,
+        daa: u64,
+        object: &crate::palw_state_v2::PalwConsensusObjectV2,
+        history_armed: bool,
+    ) -> Result<(), String> {
+        self.family_pledges = None;
+        if self.suppliers.is_empty() || self.public_companion.is_some() {
+            return Err("expected native TFO2".into());
+        }
+        let literal = self.envelope.original_v1()?;
+        self.family_pledges = Some(CheckedFamilyPledges::check(block, daa, object, &literal, history_armed)?);
+        Ok(())
+    }
+
+    /// The history extractor still checks the object binding and the exact
+    /// signed tuple under its ordinary history fence.
+    pub fn checked_family_history_v1(
+        &self,
+        block: Hash64,
+        daa: u64,
+        object: &crate::palw_state_v2::PalwConsensusObjectV2,
+        history: &crate::palw_history_custody_v1::PalwHistoryCustodyPledgeV1,
+    ) -> Result<(), String> {
+        history.authenticate_original_object_v1(object, |key, message, signature, domain| {
+            self.family_pledges.and_then(|p| p.at(block, daa, domain))
+                == Some(checked_family_message(key, message, signature, domain))
+        })
+    }
+
+    pub(crate) fn family_pledge_at(&self, block: Hash64, daa: u64, domain: &[u8]) -> Option<Hash64> {
+        self.family_pledges?.at(block, daa, domain)
+    }
+
     /// Attach only the actual UTXO handoff to the same literal carrier. Native
     /// acceptance supplies origin/parent; repeated identical attachment is inert.
     pub fn bind_history_inputs_v1(
@@ -492,5 +591,6 @@ pub fn palw_funded_original_pairing_payload_v1(tx: &Transaction, payload: &[u8])
         public_hf_descriptor,
         public_source,
         history_inputs: None,
+        family_pledges: None,
     })
 }

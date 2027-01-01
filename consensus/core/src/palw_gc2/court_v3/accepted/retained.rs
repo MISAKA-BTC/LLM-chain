@@ -50,15 +50,20 @@ impl Carrier {
         Ok(group.block_hash)
     }
 
+    /// Resolve the separate fee outpoint in a checked contributor. A
+    /// First uses input one. Never retire an output carrying its change.
+    pub fn retained_ordinary_input(&self, tx: &Transaction) -> io::Result<TransactionOutpoint> {
+        let ordinary = self.record.fee_input(tx).ok_or_else(invalid)?;
+        if tx.id() != self.tx || !tx.id_is_current() || source(ordinary)? != self.ordinary {
+            return Err(invalid());
+        }
+        Ok(ordinary)
+    }
+
     // Use the same debit equation during live admission and recovery.
     pub(super) fn ordinary_charge(&self, tx: &Transaction, entries: &[UtxoEntry], daa: u64) -> io::Result<u64> {
-        let ordinary = self.record.fee_input(tx).ok_or_else(invalid)?;
-        if tx.id() != self.tx
-            || !tx.id_is_current()
-            || entries.len() != tx.inputs.len()
-            || source(ordinary)? != self.ordinary
-            || entries.iter().any(|e| e.block_daa_score > daa)
-        {
+        self.retained_ordinary_input(tx)?;
+        if entries.len() != tx.inputs.len() || entries.iter().any(|e| e.block_daa_score > daa) {
             return Err(invalid());
         }
         let (fee_coin, change) = match (&self.record, self.locked, entries, tx.outputs.as_slice()) {
@@ -104,12 +109,24 @@ impl Carrier {
         tx: &Transaction,
         accepting_payee: &ScriptPublicKey,
     ) -> io::Result<()> {
+        if p2pkh_mldsa87_payload(accepting_payee) != Some(self.receiver) {
+            return Err(invalid());
+        }
+        self.retained_contributor_input(source_block, source_daa, tx).map(|_| ())
+    }
+
+    /// Resolve the ordinary input from the exact accepted contributor.
+    /// The stored actor and payload bind the locator, not the spent
+    /// coin's amount or the accepting block's payout destination.
+    pub fn retained_contributor_input(
+        &self,
+        source_block: Hash64,
+        source_daa: u64,
+        tx: &Transaction,
+    ) -> io::Result<TransactionOutpoint> {
         if self.source_block != source_block
             || self.source_daa != source_daa
             || !matches(tx)
-            || !tx.id_is_current()
-            || tx.id() != self.tx
-            || p2pkh_mldsa87_payload(accepting_payee) != Some(self.receiver)
             || !same_payload(&self.record, &tx.payload)?
         {
             return Err(invalid());
@@ -125,7 +142,7 @@ impl Carrier {
         {
             return Err(invalid());
         }
-        let ordinary = self.record.fee_input(tx).ok_or_else(invalid)?;
+        let ordinary = self.retained_ordinary_input(tx)?;
         match (&self.record, self.locked) {
             (Record::First(start, ..), Some((id, amount))) => {
                 let dedicated = first;
@@ -143,7 +160,37 @@ impl Carrier {
             (Record::Publish(..) | Record::Next { .. }, None) => {}
             _ => return Err(invalid()),
         }
-        if source(ordinary)? != self.ordinary {
+        Ok(ordinary)
+    }
+
+    /// Reopen the dedicated signature of a First from an authenticated
+    /// contributor body. This establishes neither physical removal nor the
+    /// amount of the separate fee input. Both still require the UTXO edge.
+    pub fn check_signed_first(&self, source_block: Hash64, source_daa: u64, tx: &Transaction) -> io::Result<()> {
+        if !matches!(&self.record, Record::First(..)) {
+            return Err(invalid());
+        }
+        self.retained_contributor_input(source_block, source_daa, tx)?;
+        // ALL signs both outpoints and every output but reads only the
+        // current input's amount and script. Native First requires these
+        // to equal output zero. Never populate an invented fee coin.
+        struct Dedicated<'a>(&'a Transaction, UtxoEntry);
+        impl crate::tx::VerifiableTransaction for Dedicated<'_> {
+            fn tx(&self) -> &Transaction {
+                self.0
+            }
+            fn populated_input(&self, index: usize) -> (&crate::tx::TransactionInput, &UtxoEntry) {
+                assert_eq!(index, 0, "First signature uses only its dedicated input");
+                (&self.0.inputs[0], &self.1)
+            }
+            fn utxo(&self, index: usize) -> Option<&UtxoEntry> {
+                (index == 0).then_some(&self.1)
+            }
+        }
+        let deposit = tx.outputs.first().ok_or_else(invalid)?;
+        let witness = Dedicated(tx, UtxoEntry::new(deposit.value, deposit.script_public_key.clone(), 0, false));
+        crate::pq_accounts::auth_limits::rechecks::signatures(1)?;
+        if crate::mldsa87_primitives::authenticated_first_payer_key(&witness).map(|(actor, _)| actor) != Some(self.actor) {
             return Err(invalid());
         }
         Ok(())
@@ -152,16 +199,25 @@ impl Carrier {
 
 impl MaterialCharge {
     pub fn check_signed_debit(&self, tx: &Transaction, id: Hash64) -> io::Result<()> {
+        crate::palw_tb1::panel_material::MaterialPayment { transaction: id, input: self.input, payer: self.payer, fee: self.amount }
+            .check_gc2_signed_debit(tx)
+    }
+}
+
+impl crate::palw_tb1::panel_material::MaterialPayment {
+    /// Reopen the native debit from its original receipt without
+    /// manufacturing a service coordinate or a new charge.
+    pub fn check_gc2_signed_debit(&self, tx: &Transaction) -> io::Result<()> {
         let ([input], [change]) = (tx.inputs.as_slice(), tx.outputs.as_slice()) else {
             return Err(invalid());
         };
-        if !tx.id_is_current() || tx.id() != id || input.previous_outpoint != self.input || self.amount == 0 {
+        if !tx.id_is_current() || tx.id() != self.transaction || input.previous_outpoint != self.input || self.fee == 0 {
             return Err(invalid());
         }
         // Reopen the signed amount even after the funding coin has been spent.
         // ML-DSA commits to the script, input amount, outputs and payload. The
         // creation DAA and coinbase flag are outside this signature projection.
-        let amount = change.value.checked_add(self.amount).ok_or_else(invalid)?;
+        let amount = change.value.checked_add(self.fee).ok_or_else(invalid)?;
         crate::pq_accounts::auth_limits::rechecks::signatures(1)?;
         let source =
             Qf1FilingSource::from_transaction(tx, |_| Some(UtxoEntry::new(amount, change.script_public_key.clone(), 0, false)));
@@ -277,6 +333,9 @@ mod tests {
             record,
         };
         carrier.check_retained_transaction(h(22), 18, &single, &payee).unwrap();
+        assert_eq!(carrier.retained_contributor_input(h(22), 18, &single).unwrap(), single.inputs[0].previous_outpoint);
+        assert!(carrier.retained_contributor_input(h(11), 18, &single).is_err());
+        assert!(carrier.retained_contributor_input(h(22), 17, &single).is_err());
         let input = |n| vec![UtxoEntry::new(n, single.outputs[0].script_public_key.clone(), 17, false)];
         assert_eq!(carrier.check_retained_inputs(&single, input(13), 18).unwrap(), 5);
         for n in [7, 8, 14] {
@@ -286,8 +345,7 @@ mod tests {
         assert!(carrier.check_retained_transaction(h(22), 18, &extra, &payee).is_err());
     }
 
-    #[test]
-    fn retained_first_part_uses_exact_acceptance_group_source_ordinal_and_payee() {
+    fn first_transaction() -> (Carrier, Transaction, u64) {
         let (book, part) = upload::test_filing_prefix();
         let entry = &book.entries[&part.case];
         let mut start = entry.start.clone();
@@ -301,9 +359,7 @@ mod tests {
             &[gross, 3],
             gross,
         );
-        let receiver = part.fee_recipient;
-        let payee = p2pkh_mldsa87_spk(&receiver.as_bytes());
-        let r = Carrier {
+        let carrier = Carrier {
             authenticated_input: None,
             profile: h(3),
             source_daa: 18,
@@ -312,10 +368,49 @@ mod tests {
             tx: tx.id(),
             actor,
             ordinary: source(tx.inputs[1].previous_outpoint).unwrap(),
-            receiver,
+            receiver: part.fee_recipient,
             locked: Some((start.source, gross)),
             record: Record::First(start, vec![], entry.parts[0].data.clone()),
         };
+        (carrier, tx, gross)
+    }
+
+    #[test]
+    fn retired_first_uses_the_committed_fee_input_of_its_distinct_contributor() {
+        let (mut event, mut tx, _) = first_transaction();
+        assert_ne!(event.at.block, event.source_block);
+        let deposit = tx.inputs[0].previous_outpoint;
+        let fee = tx.inputs[1].previous_outpoint;
+        assert_eq!(event.retained_ordinary_input(&tx).unwrap(), fee);
+        event.ordinary = source(deposit).unwrap();
+        assert!(event.retained_ordinary_input(&tx).is_err());
+        tx.inputs[1].previous_outpoint = deposit;
+        tx.finalize();
+        event.tx = tx.id();
+        assert!(event.retained_ordinary_input(&tx).is_err());
+    }
+
+    #[test]
+    fn retained_first_signature_binds_the_dedicated_amount_without_assuming_the_fee_coin() {
+        let (mut carrier, tx, gross) = first_transaction();
+        carrier.check_signed_first(h(22), 18, &tx).unwrap();
+        assert!(carrier.check_signed_first(h(23), 18, &tx).is_err());
+        let (other, _) = transaction(|_| tx.payload.clone(), &[gross + 1, 3], gross);
+        carrier.tx = other.id();
+        assert!(carrier.check_signed_first(h(22), 18, &other).is_err());
+        let mut changed = tx;
+        changed.inputs[1].previous_outpoint.index = 3;
+        changed.finalize();
+        carrier.tx = changed.id();
+        carrier.ordinary = source(changed.inputs[1].previous_outpoint).unwrap();
+        assert!(carrier.check_signed_first(h(22), 18, &changed).is_err());
+    }
+
+    #[test]
+    fn retained_first_part_uses_exact_acceptance_group_source_ordinal_and_payee() {
+        let (r, tx, gross) = first_transaction();
+        let actor = r.actor;
+        let payee = p2pkh_mldsa87_spk(&r.receiver.as_bytes());
         let mut groups = vec![
             MergesetBlockAcceptanceData { block_hash: h(10), accepted_transactions: vec![] },
             MergesetBlockAcceptanceData {

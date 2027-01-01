@@ -70,6 +70,12 @@ impl NativeAcceptedCaseCarriageV2 {
     pub fn prefix_state(&self) -> Result<&PalwChainStateV2, NativeAssignedCaseBackingErrorV2> {
         Ok(&***self.native_prefix_owner_v2()?)
     }
+    /// Compare the literal signed carrier and ordered funding images. A
+    /// transaction id alone does not pin its unlocking scripts. The caller
+    /// checks the event position separately (an admission has a child event).
+    pub fn matches_signed_carrier_v2(&self, tx: &Transaction, inputs: &[UtxoEntry], fee: u64, parent: BlockHash) -> bool {
+        self.selected_parent == parent && self.fee == fee && self.transaction() == tx && self.entries() == inputs
+    }
     pub fn transaction(&self) -> &Transaction {
         &self.transaction
     }
@@ -87,12 +93,16 @@ impl NativeAcceptedCaseCarriageV2 {
     }
 }
 pub struct NativeCommittedCaseRecordV2 {
+    witness: crate::palw_positive_contract_v2::RetainedWitnessSignature,
     raw: Vec<u8>,
     carriage: NativeAcceptedCaseCarriageV2,
 }
 impl NativeCommittedCaseRecordV2 {
+    pub(super) fn witness_signature(&self) -> &crate::palw_positive_contract_v2::RetainedWitnessSignature {
+        &self.witness
+    }
     pub fn from_native_history_v2(raw: Vec<u8>, carriage: NativeAcceptedCaseCarriageV2) -> Self {
-        Self { raw, carriage }
+        Self { raw, carriage, witness: Default::default() }
     }
     pub fn raw(&self) -> &[u8] {
         &self.raw
@@ -149,7 +159,8 @@ pub struct NativeCommittedAssignedCaseV2 {
     material: AssignmentAdmissionMaterialV2,
     open_raw: Vec<u8>,
     open_carriage: NativeAcceptedCaseCarriageV2,
-    pin: CaseJournalPinV2,
+    anchor: Box<AssignedCaseAnchorV2>,
+    signatures: super::positive_assignment_case::OriginalSignaturesV2,
     records: Vec<NativeCommittedCaseRecordV2>,
     assignment_records: Vec<NativeCommittedAssignmentRecordV2>,
     _records_lease: NativeDemandLeaseV1,
@@ -164,7 +175,7 @@ impl NativeCommittedAssignedCaseV2 {
         material: AssignmentAdmissionMaterialV2,
         open_raw: Vec<u8>,
         open_carriage: NativeAcceptedCaseCarriageV2,
-        pin: CaseJournalPinV2,
+        anchor: Box<AssignedCaseAnchorV2>,
         records: Vec<NativeCommittedCaseRecordV2>,
         assignment_records: Vec<NativeCommittedAssignmentRecordV2>,
         records_lease: NativeDemandLeaseV1,
@@ -177,7 +188,8 @@ impl NativeCommittedAssignedCaseV2 {
             material,
             open_raw,
             open_carriage,
-            pin,
+            anchor,
+            signatures: Default::default(),
             records,
             assignment_records,
             _records_lease: records_lease,
@@ -203,7 +215,13 @@ impl NativeCommittedAssignedCaseV2 {
         &self.open_carriage
     }
     pub fn pin(&self) -> &CaseJournalPinV2 {
-        &self.pin
+        self.anchor.pin()
+    }
+    pub(super) fn signatures(&self) -> &super::positive_assignment_case::OriginalSignaturesV2 {
+        &self.signatures
+    }
+    pub(super) fn anchor(&self) -> &AssignedCaseAnchorV2 {
+        &self.anchor
     }
     pub fn records(&self) -> &[NativeCommittedCaseRecordV2] {
         &self.records
@@ -243,7 +261,7 @@ impl NativeHeapV1 for NativeAcceptedCaseCarriageV2 {
 }
 impl NativeHeapV1 for NativeCommittedCaseRecordV2 {
     fn native_heap_v1(&self, path: &str) -> NativeCoverageV1 {
-        let Self { raw, carriage } = self;
+        let Self { raw, carriage, witness: _ } = self;
         raw.native_heap_v1(path).add::<Self>(carriage.native_heap_v1(path), path)
     }
 }
@@ -256,14 +274,15 @@ impl NativeHeapV1 for NativeCommittedAssignedCaseV2 {
             material,
             open_raw,
             open_carriage,
-            pin: _,
+            anchor: _,
+            signatures: _,
             records,
             assignment_records,
             _records_lease: _,
             _open_lease: _,
         } = self;
-        assignment
-            .native_heap_v1(path)
+        NativeCoverageV1::Bounded { bytes: size_of::<AssignedCaseAnchorV2>() as u64 }
+            .add::<Self>(assignment.native_heap_v1(path), path)
             .add::<Self>(material.native_heap_v1(path), path)
             .add::<Self>(open_raw.native_heap_v1(path), path)
             .add::<Self>(open_carriage.native_heap_v1(path), path)
@@ -345,6 +364,43 @@ impl AssignmentControlBoundaryV2 {
         }
         Ok(value)
     }
+    pub(crate) fn checked_inner_v2<'a>(
+        record: &misaka_palw_positive_contract::assignment::journal::AssignmentJournalRecordViewV2<'a>,
+        maximum_payload: u64,
+    ) -> Result<(Self, &'a [u8]), misaka_palw_positive_contract::ContractError> {
+        use misaka_palw_positive_contract::{ContractError, assignment::control_material::AssignmentControlViewV2};
+
+        let envelope = AssignmentControlViewV2::decode(record.payload(), maximum_payload)?;
+        let boundary = Self::decode(envelope.boundary())?;
+        if boundary.assignment != record.header().assignment || boundary.origin != record.header().origin {
+            return Err(ContractError::Identity);
+        }
+        Ok((boundary, envelope.inner()))
+    }
+
+    /// Typed writer DATA only. This is not a lifecycle operation or proof
+    /// of service. The retained transaction and measured counters are
+    /// independently checked by the native reader.
+    pub fn metadata_from_record_data_v2(
+        record: &misaka_palw_positive_contract::assignment::journal::AssignmentJournalRecordViewV2<'_>,
+        maximum_payload: u64,
+    ) -> Result<
+        (Self, misaka_palw_positive_contract::assignment::journal::AssignmentMetadataReceiptV2),
+        misaka_palw_positive_contract::ContractError,
+    > {
+        use misaka_palw_positive_contract::{
+            ContractError,
+            assignment::journal::{AssignmentJournalEventKindV2, AssignmentMetadataReceiptV2},
+        };
+        if record.header().kind != AssignmentJournalEventKindV2::MetadataReceipt {
+            return Err(ContractError::Scope);
+        }
+        let (boundary, inner) = Self::checked_inner_v2(record, maximum_payload)?;
+        let receipt = borsh::from_slice::<AssignmentMetadataReceiptV2>(inner).map_err(|_| ContractError::NonCanonical)?;
+        receipt.check_shape(boundary.assignment)?;
+        Ok((boundary, receipt))
+    }
+
     /// Borrow only the literal body from a checked control journal frame.
     /// This checks framing/subject/origin/op kind, not body semantics, original
     /// acceptance, signatures, custody, or the original policy's body budgets.
@@ -356,27 +412,21 @@ impl AssignmentControlBoundaryV2 {
         use misaka_palw_positive_contract::{
             ContractError,
             assignment::{
-                control_material::AssignmentControlViewV2,
                 journal::AssignmentJournalEventKindV2 as K,
                 open_material::{AssignmentOpenLimitsV2, AssignmentOpenViewV2},
             },
         };
-        let header = record.header();
-        let envelope = AssignmentControlViewV2::decode(record.payload(), maximum_payload)?;
-        let boundary = Self::decode(envelope.boundary())?;
-        if boundary.assignment != header.assignment || boundary.origin != header.origin {
-            return Err(ContractError::Identity);
-        }
-        let (operation, body) = match header.kind {
+        let (boundary, inner) = Self::checked_inner_v2(record, maximum_payload)?;
+        let (operation, body) = match record.header().kind {
             K::Open => {
-                let open = AssignmentOpenViewV2::decode(envelope.inner(), AssignmentOpenLimitsV2::within_payload(maximum_payload))?;
+                let open = AssignmentOpenViewV2::decode(inner, AssignmentOpenLimitsV2::within_payload(maximum_payload))?;
                 (8, open.native_body())
             }
-            K::JoinProver => (13, envelope.inner()),
-            K::Cancel => (10, envelope.inner()),
-            K::Expire => (11, envelope.inner()),
-            K::BindResult => (9, envelope.inner()),
-            K::Settlement => (12, envelope.inner()),
+            K::JoinProver => (13, inner),
+            K::Cancel => (10, inner),
+            K::Expire => (11, inner),
+            K::BindResult => (9, inner),
+            K::Settlement => (12, inner),
             // MetadataReceipt is a distinct typed payload. Its actual receipt
             // owner must map it to carriage; it is never treated as an op body.
             K::MetadataReceipt => return Err(ContractError::Scope),

@@ -21,7 +21,7 @@ fn role_bond(row: &AssignmentRow, role: AssignmentRoleV2) -> NativeOutpoint {
     }
 }
 
-fn role_image(
+pub(in crate::palw_state_v2) fn role_image(
     row: &AssignmentRow,
     role: AssignmentRoleV2,
     key: &[u8],
@@ -47,7 +47,7 @@ fn role_image(
     })
 }
 
-pub(super) fn original_role(
+pub(in crate::palw_state_v2) fn original_role(
     prefix: &PalwChainStateV2,
     row: &AssignmentRow,
     role: AssignmentRoleV2,
@@ -61,7 +61,7 @@ pub(super) fn original_role(
     role_image(row, role, bond.pubkey.as_slice(), signature)
 }
 
-fn check_image(
+pub(in crate::palw_state_v2) fn check_image(
     mut expected: AssignmentRoleRow,
     selected: &AssignmentRoleRow,
     payer: &AssignmentFundingRow,
@@ -107,20 +107,27 @@ pub(in crate::palw_state_v2) fn selected_service_v2(
     row: &AssignmentRow,
     funding: &AssignmentFundingRow,
     mut signatures: &[u8],
-) -> Result<OriginalServiceV2, PalwStateV2Error> {
+) -> Result<(OriginalServiceV2, AssignmentRoleRow), PalwStateV2Error> {
     let rows = PositiveRowsV2::new(selected);
-    for role in [AssignmentRoleV2::Poster, AssignmentRoleV2::Worker, AssignmentRoleV2::Prover] {
+    let mut read = |role| {
         let expected = original_role(prefix, row, role, &mut signatures, missing_assignment_history)?;
         let key = NativeRowKey::AssignmentRole { assignment: row.id(), role, bond: expected.bond };
         let Some(NativeRowBody::AssignmentRole(original)) = rows.read(key).map_err(refusal)?.map(|v| v.body) else {
             return Err(missing_assignment_history());
         };
         check_image(expected, &original, funding)?;
-    }
-    Ok(OriginalServiceV2 {
-        provider: principal(&row.worker_key),
-        recipient: Digest(kaspa_hashes::blake2b_512_address_payload(&row.worker_key).as_bytes()),
-    })
+        Ok(original)
+    };
+    read(AssignmentRoleV2::Poster)?;
+    read(AssignmentRoleV2::Worker)?;
+    let prover = read(AssignmentRoleV2::Prover)?;
+    Ok((
+        OriginalServiceV2 {
+            provider: principal(&row.worker_key),
+            recipient: Digest(kaspa_hashes::blake2b_512_address_payload(&row.worker_key).as_bytes()),
+        },
+        prover,
+    ))
 }
 
 /// The role census of the closing fold has checked each signature. Bind
@@ -136,12 +143,12 @@ pub(in crate::palw_state_v2) fn closing_service_v2(
     let tx = open.transaction();
     let body = tx.payload.strip_prefix(&[1, 0, 176]).ok_or_else(missing_assignment_history)?;
     let prefix = open.prefix_state().map_err(|_| missing_assignment_history())?;
-    let rules = NativeAssignmentRulesV2::from_original_material_data_v2(row, material).map_err(refusal)?;
-    let signatures = open_role_signature_bytes_v2(&rules, row, body)?;
+    NativeAssignmentRulesV2::from_original_material_data_v2(row, material).map_err(refusal)?;
+    let signatures = material.priced_role_signatures_v2(row, body).map_err(refusal)?;
     check_poster_open_v2(state, open, row, funding)?;
     crate::palw_positive_assignment_funds_v2::check_archived_assignment_funding_v2(&row.bundle, funding, tx, &material.money)
         .map_err(refusal)?;
-    selected_service_v2(state, prefix, row, funding, signatures)
+    selected_service_v2(state, prefix, row, funding, signatures).map(|(service, _)| service)
 }
 
 #[cfg(test)]

@@ -25,6 +25,9 @@ pub(in crate::config) struct Release {
     pub dense: Option<Hash64>,
     pub params_id: Hash,
     pub schedule_id: Hash,
+    /// RFC-0012 §13. Only the approved independent Genesis may designate
+    /// its first Minimal contract. Never infer this from a market version.
+    pub minimal_supplier_custody: bool,
 }
 
 pub(in crate::config) const APPROVED: Option<&Release> = None;
@@ -44,7 +47,27 @@ fn independent(hash: Hash64) -> bool {
             .any(|g| g.hash == hash)
 }
 
+fn supplier_scope(network: NetworkId, genesis: Hash64, reviewed: Option<(Hash64, bool)>) -> bool {
+    network == NETWORK && independent(genesis) && reviewed == Some((genesis, true))
+}
+
+pub(crate) fn approved_supplier_genesis() -> Option<Hash64> {
+    let release = APPROVED?;
+    supplier_scope(NETWORK, release.genesis, Some((release.genesis, release.minimal_supplier_custody))).then_some(release.genesis)
+}
+
 impl Params {
+    pub(crate) fn permits_minimal_supplier_custody(&self) -> bool {
+        supplier_scope(self.net, self.genesis.hash, APPROVED.map(|r| (r.genesis, r.minimal_supplier_custody)))
+    }
+
+    /// The reviewed scope alone cannot activate Minimal. The installed
+    /// descriptor and the selected parent's adoption are checked separately.
+    pub fn enforces_minimal_supplier_custody(&self) -> bool {
+        self.permits_minimal_supplier_custody()
+            && self.palw_public_gc2.and_then(|p| p.public_minimal_activation()).is_some_and(|m| m.genesis == self.genesis.hash)
+    }
+
     /// Select the Genesis-card contract without changing the wire network,
     /// address prefix, custody owner, or cryptographic domain.
     pub fn uses_genesis_contract(&self) -> bool {
@@ -172,6 +195,22 @@ pub fn shipped() -> Result<Params, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn supplier_lock_scope_requires_explicit_independent_genesis_and_installed_minimal() {
+        let fresh = Hash64::from_u64_word(75);
+        let review = Some((fresh, true));
+        assert!(supplier_scope(NETWORK, fresh, review));
+        assert!(!supplier_scope(NETWORK, fresh, None));
+        assert!(!supplier_scope(NETWORK, fresh, Some((fresh, false))));
+        assert!(!supplier_scope(NETWORK, Hash64::from_u64_word(76), review));
+        assert!(!supplier_scope(NetworkId::new(NetworkType::Mainnet), fresh, review));
+        assert!(!supplier_scope(NETWORK, PALW_T12_GENESIS.hash, Some((PALW_T12_GENESIS.hash, true))));
+        let mut p = super::super::TESTNET_PARAMS;
+        p.net = NETWORK;
+        p.genesis.hash = fresh;
+        assert!(!p.enforces_minimal_supplier_custody());
+    }
 
     #[test]
     fn t13_has_no_predecessor_or_retired_issuer() {

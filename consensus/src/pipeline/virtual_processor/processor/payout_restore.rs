@@ -16,9 +16,9 @@ use crate::{
 use kaspa_consensus_core::{
     BlockHash,
     block::Block,
-    mldsa87_primitives::p2pkh_mldsa87_spk,
+    mldsa87_primitives::{p2pkh_mldsa87_payload, p2pkh_mldsa87_spk},
     palw_native_resource_v1::{NativeDecodeErrorV1, reserve_native_requests_v1},
-    palw_state_v2::{PALW_V2_MAX_PAYOUTS_PER_BLOCK, PalwChainStateV2, PalwDeltaEntryV2},
+    palw_state_v2::{PALW_V2_MAX_PAYOUTS_PER_BLOCK, PalwChainStateV2, PalwDeltaEntryV2, PalwPayoutV2},
     tx::{Transaction, TransactionOutpoint, TransactionOutput, UtxoEntry},
 };
 use kaspa_database::prelude::{CachePolicy, StoreResultExt};
@@ -112,6 +112,78 @@ fn check_acceptance(
         }
     }
     Ok(())
+}
+
+// One bounded scan of the accepting child's net UTXO change. Queue
+// rank distinguishes identical payments, including a shared payout
+// that legitimately discharges several service obligations.
+pub(super) struct PayoutAdditions {
+    first: TransactionOutpoint,
+    count: usize,
+    pending: [Option<PalwPayoutV2>; PALW_V2_MAX_PAYOUTS_PER_BLOCK + 1],
+}
+
+impl PayoutAdditions {
+    fn single(first: TransactionOutpoint, row: PalwPayoutV2) -> Self {
+        let mut pending = [None; PALW_V2_MAX_PAYOUTS_PER_BLOCK + 1];
+        pending[0] = Some(row);
+        Self { first, count: 1, pending }
+    }
+
+    /// Called only after court_payout_end_v3 verified the entire ordered
+    /// drain. If both endings match, require the union of both runs but
+    /// leave the receipt's index unknown. Never assign the bonus to a key.
+    pub(super) fn drain(coinbase: &Transaction, count: usize, end: Option<u32>) -> io::Result<Self> {
+        if !(1..=PALW_V2_MAX_PAYOUTS_PER_BLOCK).contains(&count) {
+            return Err(invalid("native payout count outside the selected block limit"));
+        }
+        let stop = end.map_or(coinbase.outputs.len(), |n| n as usize);
+        let count = count + usize::from(end.is_none());
+        let start = stop.checked_sub(count).ok_or_else(|| invalid("native payout range underflow"))?;
+        let outputs = coinbase.outputs.get(start..stop).ok_or_else(|| invalid("missing native payout suffix"))?;
+        let first = TransactionOutpoint::new(coinbase.id(), u32::try_from(start).map_err(|_| invalid("payout index overflow"))?);
+        let mut pending = [None; PALW_V2_MAX_PAYOUTS_PER_BLOCK + 1];
+        for (slot, output) in pending.iter_mut().zip(outputs) {
+            let payload = p2pkh_mldsa87_payload(&output.script_public_key).ok_or_else(|| invalid("invalid payout script"))?;
+            *slot = Some(PalwPayoutV2 { payload, amount: output.value });
+        }
+        Ok(Self { first, count, pending })
+    }
+
+    pub(super) fn transaction(&self) -> BlockHash {
+        self.first.transaction_id
+    }
+
+    pub(super) fn observe(
+        &mut self, daa: u64, removed: bool, point: TransactionOutpoint, coin: &UtxoEntry,
+    ) -> Result<(), kaspa_database::prelude::StoreError> {
+        use kaspa_database::prelude::StoreError;
+        if point.transaction_id != self.transaction() {
+            return Ok(());
+        }
+        let mismatch = || StoreError::DataInconsistency("native payment disagrees with original UTXO change".into());
+        if removed {
+            return Err(mismatch());
+        }
+        let Some(offset) = point.index.checked_sub(self.first.index).map(|n| n as usize).filter(|i| *i < self.count) else {
+            return Ok(());
+        };
+        let row = self.pending[offset].ok_or_else(mismatch)?;
+        if !coin.is_coinbase || coin.block_daa_score != daa || coin.amount != row.amount
+            || p2pkh_mldsa87_payload(&coin.script_public_key) != Some(row.payload)
+        {
+            return Err(mismatch());
+        }
+        self.pending[offset] = None;
+        Ok(())
+    }
+
+    pub(super) fn finish(self) -> io::Result<()> {
+        if self.pending.iter().any(Option::is_some) {
+            return Err(invalid("accepted payout missing from original UTXO additions"));
+        }
+        Ok(())
+    }
 }
 
 // Only the consumed rows matter. A key can be credited again by the very
@@ -253,6 +325,55 @@ impl VirtualStateProcessor {
         self.check_payout_drain_v1(state, &block, coinbase)
     }
 
+    /// Queue, body and exact acceptance are checked by the caller on
+    /// one publication. Reopen the original UTXO addition, never the
+    /// current unspent set or the virtual child's provisional DAA.
+    pub(crate) fn check_market_credit_v1(
+        &self,
+        tip: BlockHash,
+        payment: BlockHash,
+        credit: kaspa_consensus_core::palw_autonomous_income::credit::PaymentAcceptance,
+        point: TransactionOutpoint,
+        row: kaspa_consensus_core::palw_state_v2::PalwPayoutV2,
+    ) -> io::Result<()> {
+        use kaspa_database::prelude::StoreError;
+        self.gc2_checked_history_read_v1(|| {
+            let params = &self.native_redemption_params_v33;
+            let limits = params.palw_tx_profile_at(credit.utxo_daa).ok_or(io::ErrorKind::Unsupported)?.market;
+            let profile = params.isolated_gc2_profile_at(credit.utxo_daa).ok_or(io::ErrorKind::Unsupported)?;
+            if !limits.valid() || row.amount == 0 {
+                return Err(invalid("invalid market credit or replay limits"));
+            }
+            let link = self.gc2_accepted_link_inner_checked_v1(credit.block)?;
+            if link.parent() != payment || link.profile() != profile.id()
+                || !self.gc2_is_chain_ancestor_inner_checked_v1(credit.block, tip)?
+            {
+                return Err(invalid("market credit is not on the paying branch"));
+            }
+            let outputs = PayoutAdditions::single(point, row);
+            let maximum = limits.max_io_bytes.min(limits.max_ram_bytes / 2);
+            let start = std::time::Instant::now();
+            let expired = || start.elapsed() > std::time::Duration::from_millis(limits.max_replay_millis);
+            let mut remaining = limits.max_replay_ops;
+            self.reopen_debits_v3(
+                link, credit.utxo_daa, Some(maximum), outputs,
+                |seen, removed, at, coin| {
+                    if remaining == 0 || expired() {
+                        return Err(StoreError::LocalResourceUnavailable("market UTXO replay budget exhausted".into()));
+                    }
+                    remaining -= 1;
+                    seen.observe(credit.utxo_daa, removed, at, &coin)
+                },
+                |seen| {
+                    if expired() {
+                        return Err(unavailable("market UTXO replay timed out"));
+                    }
+                    seen.finish()
+                },
+            )
+        })
+    }
+
     /// The served point has no synthetic virtual child. Check the award,
     /// issuance and payout *instructions* against that point's own body.
     /// A payment already spent later cannot be checked against today's UTXOs.
@@ -284,7 +405,7 @@ impl VirtualStateProcessor {
             if !coinbase.is_coinbase() || !coinbase.id_is_current() {
                 return Err(invalid("independent paid history lacks an authenticated coinbase"));
             }
-            self.check_ordered_outputs_v1(entries, &block, coinbase)?;
+            self.check_retained_drain_v1(state, entries, &block, coinbase)?;
         } else {
             self.check_payout_drain_v1(state, &block, coinbase)?;
         }
@@ -305,7 +426,20 @@ impl VirtualStateProcessor {
         if root != state.state_root() || state.last_point() != Some(&delta.point) || delta.point.block != sink {
             return Err(invalid("payout journal belongs to another selected native state"));
         }
-        self.check_ordered_outputs_v1(&delta.entries, block, coinbase)
+        self.check_retained_drain_v1(state, &delta.entries, block, coinbase)
+    }
+
+    // Keep the same authenticated child on both sides. The award's
+    // progress key is absent from the coinbase itself. The journal joins
+    // the physical output in queue order to this child's income receipt.
+    fn check_retained_drain_v1(
+        &self, state: &PalwChainStateV2, entries: &[PalwDeltaEntryV2], block: &Block, coinbase: &Transaction,
+    ) -> io::Result<()> {
+        self.check_ordered_outputs_v1(entries, block, coinbase)?;
+        if let Some(params) = self.palw_state_params_v2.as_ref() {
+            state.check_restored_reporter_drain_v1(params, entries).map_err(super::bmr1_restore::state_error)?;
+        }
+        Ok(())
     }
 
     /// Return the exclusive end of the native payout run only when
@@ -337,7 +471,7 @@ impl VirtualStateProcessor {
         }
         // The only output after the ordered native run can be the includer's
         // bounty, paid to this miner. Full pricing is checked at acceptance.
-        if self.fee_split_at(block.header.daa_score).is_some()
+        if self.fee_split_at(block.header.daa_score).is_some_and(|s| s.subsidy_worker_inclusion_bps != 0)
             && let Some((last, rest)) = coinbase.outputs.split_last()
             && last.value > 0
         {
@@ -353,7 +487,7 @@ impl VirtualStateProcessor {
 mod tests {
     use super::*;
     use kaspa_consensus_core::{
-        constants::TX_VERSION, palw_state_v2::PalwPayoutV2, subnets::SUBNETWORK_ID_COINBASE, tx::ValidatedTransaction,
+        constants::TX_VERSION, subnets::SUBNETWORK_ID_COINBASE, tx::ValidatedTransaction,
     };
 
     fn output(owner: u64, value: u64) -> TransactionOutput {
@@ -420,6 +554,87 @@ mod tests {
         assert!(!matches_drain(&entries, &[output(8, 23), output(7, 23)]));
         entries.swap(0, 1);
         assert!(!matches_drain(&entries, &tx.outputs));
+    }
+
+    #[test]
+    fn selected_reporter_parts_need_their_own_coinbase_ranks_and_accepted_utxos() {
+        let part = |id, amount| PalwDeltaEntryV2::Payout {
+            key: BlockHash::from_u64_word(id),
+            old: Some(PalwPayoutV2 { payload: BlockHash::from_u64_word(21), amount }),
+            new: None,
+        };
+        let entries = [part(1, 15), part(2, 25)];
+        let pay = |outputs| Transaction::new(TX_VERSION, vec![], outputs, 0, SUBNETWORK_ID_COINBASE, 0, vec![1]);
+        let tx = pay(vec![output(7, 5), output(21, 15), output(21, 25)]);
+        let selected = accept(&tx, 31);
+        let check = |tx: &Transaction, view: &VirtualState| -> io::Result<()> {
+            court_run_end(&entries, &tx.outputs, 0, |_| panic!("no bounty"))?;
+            check_acceptance(tx, view, BlockHash::default(), &[], |point, coin| Ok(view.utxo_diff.add.get(point) == coin))
+        };
+        check(&tx, &selected).unwrap();
+        for other in [
+            pay(vec![output(7, 5), output(21, 40)]),
+            pay(vec![output(7, 5), output(21, 25), output(21, 15)]),
+            pay(vec![output(7, 5), output(21, 15), output(22, 25)]),
+        ] {
+            assert!(check(&other, &accept(&other, 31)).is_err());
+        }
+        let fork = pay(vec![output(8, 5), output(21, 15), output(21, 25)]);
+        assert!(check(&fork, &selected).is_err());
+        check(&fork, &accept(&fork, 31)).unwrap();
+    }
+
+    #[test]
+    fn historical_market_credit_is_the_ranked_addition_at_the_accepting_daa() {
+        let tx = paid();
+        let old = accept(&tx, 28);
+        let replacement = accept(&tx, 34);
+        let target = TransactionOutpoint::new(tx.id(), 1);
+        let sibling = TransactionOutpoint::new(tx.id(), 0);
+        let expected = &old.utxo_diff.add[&target];
+        let single = || PayoutAdditions::single(target, PalwPayoutV2 { payload: BlockHash::from_u64_word(7), amount: 23 });
+        let mut outputs = single();
+        // The same script and amount at a different rank cannot prove this sale.
+        outputs.observe(28, false, sibling, &old.utxo_diff.add[&sibling]).unwrap();
+        assert!(outputs.finish().is_err());
+        let mut outputs = single();
+        assert!(outputs.observe(28, false, target, &replacement.utxo_diff.add[&target]).is_err());
+        assert!(outputs.observe(28, true, sibling, expected).is_err());
+        for wrong in [
+            UtxoEntry { is_coinbase: false, ..expected.clone() },
+            UtxoEntry { amount: 24, ..expected.clone() },
+            UtxoEntry { script_public_key: output(8, 23).script_public_key, ..expected.clone() },
+        ] {
+            assert!(outputs.observe(28, false, target, &wrong).is_err());
+        }
+        outputs.observe(28, false, target, expected).unwrap();
+        assert!(outputs.observe(28, false, target, expected).is_err());
+        let mut fresh = single();
+        fresh.observe(34, false, target, &replacement.utxo_diff.add[&target]).unwrap();
+        fresh.finish().unwrap();
+    }
+
+    #[test]
+    fn court_payouts_check_each_accepted_rank_once_even_when_the_bounty_is_indistinguishable() {
+        let tx = paid();
+        let child = accept(&tx, 27);
+        let at = |i| TransactionOutpoint::new(tx.id(), i);
+        let observe = |out: &mut PayoutAdditions, index| out.observe(27, false, at(index), &child.utxo_diff.add[&at(index)]);
+        for (count, end) in [(2, Some(2)), (1, None)] {
+            let mut incomplete = PayoutAdditions::drain(&tx, count, end).unwrap();
+            observe(&mut incomplete, 1).unwrap();
+            assert!(observe(&mut incomplete, 1).is_err());
+            assert!(incomplete.finish().is_err());
+            let mut complete = PayoutAdditions::drain(&tx, count, end).unwrap();
+            observe(&mut complete, 1).unwrap();
+            observe(&mut complete, 0).unwrap();
+            complete.finish().unwrap();
+        }
+        let mut before_bounty = PayoutAdditions::drain(&tx, 1, Some(1)).unwrap();
+        observe(&mut before_bounty, 1).unwrap();
+        assert!(before_bounty.finish().is_err());
+        assert!(PayoutAdditions::drain(&tx, 2, None).is_err());
+        assert!(PayoutAdditions::drain(&tx, 0, Some(1)).is_err());
     }
 
     #[test]

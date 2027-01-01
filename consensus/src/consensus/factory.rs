@@ -1,5 +1,6 @@
 mod gc2_execution;
 mod gc2_recovery;
+pub(crate) use gc2_recovery::inspecting_stopped_gc2_owner;
 mod startup;
 mod mainnet_history;
 use super::utxo_set_override::{set_genesis_utxo_commitment_from_config, set_initial_utxo_set};
@@ -119,7 +120,7 @@ pub struct MultiConsensusManagementStore {
 
 impl MultiConsensusMetadata {
     fn recovery_owns_generation(&self) -> bool {
-        [gc2_recovery::PENDING, gc2_recovery::VERIFIED, gc2_recovery::CHECKING, gc2_recovery::RETIRING, gc2_recovery::DISCARD]
+        [gc2_recovery::PENDING, gc2_recovery::VERIFIED, gc2_recovery::CHECKING, gc2_recovery::RETIRING, gc2_recovery::DISCARD, gc2_recovery::ARCHIVE]
             .iter()
             .any(|name| self.props.contains_key(*name))
     }
@@ -1203,6 +1204,7 @@ impl ConsensusFactory for Factory {
             })
         };
         let mut db = open(is_new_consensus || recovery.as_ref().is_some_and(|r| r.allow_create), &mut progress)?;
+        let mut reopened = None;
         if let Some(import) = &recovery {
             import.read(self, &db, &mut progress)?;
             progress.stage(Stage::Reopening);
@@ -1214,7 +1216,7 @@ impl ConsensusFactory for Factory {
             import.reopened(self, &db, &mut progress)?;
         } else if crate::model::stores::gc2_bootstrap::recovery::using_pinned_generation(&self.config.params) {
             progress.stage(Stage::CheckingRoots);
-            self.recheck_verified_owner(entry.key, &db, &mut progress)?;
+            reopened = Some(self.recheck_verified_owner(entry.key, &db, &mut progress)?);
         }
         progress.stage(Stage::CheckingExecution);
         self.track_generation(entry.key, &db);
@@ -1239,16 +1241,21 @@ impl ConsensusFactory for Factory {
             import.commit(self, &db, &consensus, &mut progress)?;
         } else if let Some(profile) = self.config.params.isolated_gc2_profile()
             && let Some(generation) = crate::model::stores::gc2_bootstrap::recovery::configured(profile) {
+            let reopen = reopened.as_ref().ok_or_else(|| kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<ConsensusEntry>(
+                "verified GC2 cold reopen", "no matching verified owner"))?;
             progress.retry(|_| gc2_execution::check(&consensus))
                 .map_err(|e|kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<ConsensusEntry>(
                     "verified GC2 executable state", &e.to_string()))?;
             progress.stage(Stage::CheckingHistory);
-            progress.retry(|_| consensus.virtual_processor.verify_recovery_v1(profile, generation.block(), None, Some(&consensus.pruning_processor))
+            progress.retry(|_| consensus.virtual_processor.verify_recovery_v1(profile, generation.block(), reopen.archive_heads, Some(&consensus.pruning_processor))
                 .map_err(crate::model::stores::gc2_bootstrap::recovery::availability::completed_io))
                 .map_err(|e|kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<ConsensusEntry>(
                     "verified GC2 cold reopen", &e.to_string()))?;
-            self.finish_recovery_handoff(entry.key, &db, &consensus, &generation)?;
+            self.finish_recovery_handoff(entry.key, &db, &consensus, &generation, reopen, &mut progress)?;
         }
+
+        // No worker or ordinary startup callback inherits cold inspection.
+        drop(reopened);
 
         // We write the new active entry only once the instance was created successfully.
         // This way we can safely avoid processing genesis in future process runs

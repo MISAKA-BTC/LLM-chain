@@ -8,10 +8,14 @@ use crate::{
 use kaspa_consensus_core::{Hash64, network::NetworkId, pq_accounts::trust_anchor};
 use serde_json::Value;
 
-fn digest(value: &Value) -> Option<Hash64> {
+fn canonical_hash(value: &Value) -> Option<Hash64> {
     let s = value.as_str().filter(|s| s.len() == 128)?;
     let id: Hash64 = s.parse().ok()?;
-    (id != Hash64::default() && s == id.to_string()).then_some(id)
+    (s == id.to_string()).then_some(id)
+}
+
+fn digest(value: &Value) -> Option<Hash64> {
+    canonical_hash(value).filter(|id| *id != Hash64::default())
 }
 
 /// Validate the optional trust extension independently of the rest of the
@@ -35,10 +39,13 @@ pub fn valid_diagnostic(doc: &Value) -> bool {
     {
         return false;
     }
-    if held
-        && (doc["phase"] == "published"
-            || !doc["publication"].is_null()
-                && ["secureHead", "confirmedHead"].iter().any(|k| doc["publication"].get(*k) != Some(&Value::Null)))
+    let publication = &doc["publication"];
+    if doc["phase"] == "published" && (held || !publication["profileFault"].is_boolean()) {
+        return false;
+    }
+    if (held || publication.get("profileFault").is_some_and(|fault| fault.as_bool() != Some(false)))
+        && !publication.is_null()
+        && ["secureHead", "confirmedHead"].iter().any(|k| publication.get(*k) != Some(&Value::Null))
     {
         return false;
     }
@@ -90,9 +97,24 @@ pub struct Sample {
     tip: Hash64,
     secure: Hash64,
     confirmed: Hash64,
+    // Match the installed GC2 sidecar across reads, including a restored
+    // publication with reused counters and the same secure frontier.
+    virtual_daa: u64,
+    network: Hash64,
+    profile: Hash64,
+    effective_order: Hash64,
+    virtual_binding: Hash64,
+    certified_index: Hash64,
+    palw: Hash64,
+    utxo: Hash64,
+    evm: Hash64,
 }
 
 impl Sample {
+    pub(crate) fn virtual_daa(&self) -> u64 {
+        self.virtual_daa
+    }
+
     pub fn anchor(&self) -> (Hash64, u64) {
         (self.digest, self.generation)
     }
@@ -120,6 +142,16 @@ fn sample(doc: &Value, release: &trust_anchor::Release, epoch: u64, expected: Op
         tip,
         secure: digest(&row["secureHead"])?,
         confirmed: digest(&row["confirmedHead"])?,
+        virtual_daa: doc["virtualDaa"].as_u64()?,
+        network: digest(&row["network"])?,
+        profile: digest(&row["profile"])?,
+        effective_order: digest(&row["effectiveOrder"])?,
+        virtual_binding: digest(&row["virtualBinding"])?,
+        certified_index: digest(&row["certifiedIndex"])?,
+        palw: digest(&row["palw"])?,
+        utxo: digest(&row["utxo"])?,
+        // An inactive EVM has an explicit zero root. Absence is different.
+        evm: canonical_hash(&row["evm"])?,
     })
 }
 
@@ -202,10 +234,19 @@ mod tests {
                 "trustAnchor":{"generation":0, "digest":h(3), "distributionMatches":false,
                     "stagedRecoveryDigest":null, "unverifiedSuccessorDigest":h(9), "protectionHold":false, "recovery":null},
                 "publication":{"tip":h(5), "genesis":h(1), "generation":7, "profileFault":false,
+                    "network":h(11), "profile":h(12), "effectiveOrder":h(13), "virtualBinding":h(14),
+                    "certifiedIndex":h(15), "palw":h(16), "utxo":h(17), "evm":Hash64::default(),
                     "secureHead":h(6), "confirmedHead":h(8), "observedSecureHead":h(6), "observedConfirmedHead":h(8)}
             }),
             release,
         )
+    }
+
+    impl Sample {
+        pub(crate) fn position_fixture() -> Self {
+            let (doc, release) = publication();
+            sample(&doc, &release, 4, Some(h(5))).unwrap()
+        }
     }
 
     #[test]
@@ -281,6 +322,29 @@ mod tests {
     }
 
     #[test]
+    fn protected_recovery_reads_cannot_mix_sidecars_at_the_same_tip_and_generation() {
+        let (doc, release) = publication();
+        let read = |v: &Value| sample(v, &release, 4, Some(h(5)));
+        let first = read(&doc).unwrap();
+        for field in ["network", "profile", "effectiveOrder", "virtualBinding", "certifiedIndex", "palw", "utxo", "evm"] {
+            let mut other = doc.clone();
+            other["publication"][field] = json!(h(99));
+            let after = read(&other).unwrap();
+            assert_eq!(after.anchor(), first.anchor());
+            assert_ne!(after, first, "{field}");
+            other["publication"][field] = json!(Hash64::default());
+            assert_eq!(read(&other).is_some(), field == "evm");
+            other["publication"].as_object_mut().unwrap().remove(field);
+            assert!(read(&other).is_none());
+        }
+        let mut after = doc;
+        after["virtualDaa"] = json!(13);
+        assert_ne!(read(&after).unwrap(), first);
+        after["virtualDaa"] = Value::Null;
+        assert!(read(&after).is_none());
+    }
+
+    #[test]
     fn distribution_loss_is_not_a_stop_but_inconsistent_evidence_is_rejected() {
         let (doc, _) = publication();
         assert!(published(&doc));
@@ -292,11 +356,32 @@ mod tests {
         let mut bad = doc.clone();
         bad["trustAnchor"]["distributionMatches"] = json!(true);
         assert!(!valid_diagnostic(&bad));
-        let mut fault = doc;
-        fault["publication"]["profileFault"] = json!(true);
-        assert!(valid_diagnostic(&fault));
-        assert!(!published(&fault));
-        fault["publication"]["profileFault"] = Value::Null;
-        assert!(!valid_diagnostic(&fault));
+    }
+
+    #[test]
+    fn protected_publication_requires_a_profile_result_and_hides_faulted_heads() {
+        let (mut doc, release) = publication();
+        doc["publication"].as_object_mut().unwrap().remove("profileFault");
+        assert!(!valid_diagnostic(&doc));
+        let mut legacy = doc.clone();
+        legacy.as_object_mut().unwrap().remove("trustAnchor");
+        assert!(published(&legacy));
+        doc["publication"]["profileFault"] = json!(true);
+        for key in ["secureHead", "confirmedHead"] {
+            let mut stale = doc.clone();
+            stale["publication"][key] = Value::Null;
+            assert!(!valid_diagnostic(&stale));
+        }
+        doc["publication"]["secureHead"] = Value::Null;
+        doc["publication"]["confirmedHead"] = Value::Null;
+        assert!(valid_diagnostic(&doc));
+        assert!(!published(&doc));
+        assert!(sample(&doc, &release, 4, Some(h(5))).is_none());
+        doc["publication"]["profileFault"] = Value::Null;
+        assert!(!valid_diagnostic(&doc));
+        doc["phase"] = json!("checkpointHold");
+        assert!(valid_diagnostic(&doc));
+        doc["publication"]["secureHead"] = json!(h(6));
+        assert!(!valid_diagnostic(&doc));
     }
 }

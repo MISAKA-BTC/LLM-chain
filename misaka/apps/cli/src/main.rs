@@ -2672,6 +2672,12 @@ enum PalwCmd {
     /// Review selected GC2 Court records. Funding needs a separate exact grant and journal.
     #[cfg(unix)]
     Gc2Court(paid_submission::gc2_court::Args),
+    /// Apply a single private Case grant on paid Devnet. Retain the journal after a branch change.
+    #[cfg(unix)]
+    SourcePayment(paid_submission::source_payment::Args),
+    /// Quote a cancelled or expired unused Assignment at the committed parent. No signing or payment.
+    #[cfg(unix)]
+    AssignmentRefundQuote(paid_submission::source_payment::assignment::Args),
     /// Inspect one page of pending provider storage reservations on the selected GC2 Court ledger.
     #[cfg(unix)]
     Gc2CourtStorage(paid_submission::gc2_court::storage::Args),
@@ -3305,16 +3311,30 @@ enum PalwCmd {
         #[arg(long)]
         claim: Option<kaspa_consensus_core::Hash64>,
     },
-    /// Read one assigned Case source unit and its closure holds on the configured operator node.
+    /// Read a Case source unit or discover the next unpaid response on the configured operator node.
     PositiveSourcePayment {
-        #[arg(long)]
-        request: kaspa_consensus_core::Hash64,
+        #[arg(long, required_unless_present = "next_unpaid")]
+        request: Option<kaspa_consensus_core::Hash64>,
         #[arg(long)]
         result: kaspa_consensus_core::Hash64,
-        #[arg(long)]
-        unit: u64,
+        #[arg(long, required_unless_present = "next_unpaid")]
+        unit: Option<u64>,
+        /// Resolve the oldest unpaid first response from this Result's selected Case.
+        #[arg(long, conflicts_with_all = ["request", "unit", "amounts_only"])]
+        next_unpaid: bool,
         #[arg(long)]
         json: bool,
+        /// Request only the legacy amounts on a node without the original funding breakdown.
+        #[arg(long)]
+        amounts_only: bool,
+        /// Show the unassigned admission, record and relation costs within the original Case fee.
+        #[arg(long, conflicts_with = "amounts_only")]
+        service_costs: bool,
+        /// Prepare one unsigned Case payment payload using selected history. Does not sign or send.
+        #[arg(long, conflicts_with = "amounts_only")]
+        payment_candidate: bool,
+        #[command(flatten)]
+        relay: positive_source::RelayOptions,
     },
     /// Export the local service-income read rules as JSON for Wallet or RpcClient.
     /// Pin this contract in the application. It grants no spending authority.
@@ -4412,8 +4432,9 @@ async fn run_cli() -> std::process::ExitCode {
                     | PalwCmd::ReviewFee(_) | PalwCmd::PendingReviewFees(_)
                     | PalwCmd::DeliveryReceipt(_) | PalwCmd::MarketLock(_) | PalwCmd::MarketPayout(_) | PalwCmd::PositionHoldings { .. }
                     | PalwCmd::TraceCache(_) | PalwCmd::PositionAccount { .. } | PalwCmd::Gc2Sync { .. } | PalwCmd::Gc2Materials { .. } | PalwCmd::Gc2CourtStorage(_)
+                    | PalwCmd::AssignmentRefundQuote(_)
                     | PalwCmd::PositionTransfer { .. } | PalwCmd::PositionApprove { .. } | PalwCmd::PositionTransferFrom { .. }
-                    | PalwCmd::PositionBuy { .. } | PalwCmd::PositionSell { .. } | PalwCmd::PositiveSourcePayment{..} | PalwCmd::ServiceIncomeContract | PalwCmd::ServiceIncome{..} | PalwCmd::MarketCapacity{..} | PalwCmd::MarketCapacityContract
+                    | PalwCmd::PositionBuy { .. } | PalwCmd::PositionSell { .. } | PalwCmd::SourcePayment(_) | PalwCmd::PositiveSourcePayment{..} | PalwCmd::ServiceIncomeContract | PalwCmd::ServiceIncome{..} | PalwCmd::MarketCapacity{..} | PalwCmd::MarketCapacityContract
                     | PalwCmd::PositionResume { .. } | PalwCmd::PositionReceipt { .. } | PalwCmd::OrderReadContract | PalwCmd::OrderSettlement{..} | PalwCmd::AuctionStatus{..} | PalwCmd::PositionLimit{..} | PalwCmd::PositionCancel{..})) {
             eprintln!("paid Devnet profile requires devnet-1, a numeric loopback --rpc and a supported paid operation");
             return std::process::ExitCode::FAILURE;
@@ -5468,6 +5489,10 @@ async fn run_cli() -> std::process::ExitCode {
         }
         Command::Palw(PalwCmd::MaterialSession(cmd)) => Box::pin(async move { palw_material_session::run(ctx, cmd) }),
         #[cfg(unix)]
+        Command::Palw(PalwCmd::SourcePayment(args)) => Box::pin(paid_submission::source_payment::run(ctx,args)),
+        #[cfg(unix)]
+        Command::Palw(PalwCmd::AssignmentRefundQuote(args)) => Box::pin(paid_submission::source_payment::assignment::run(ctx, args)),
+        #[cfg(unix)]
         Command::Palw(PalwCmd::Gc2Court(args)) => Box::pin(paid_submission::gc2_court::run(ctx, args)),
         #[cfg(unix)]
         Command::Palw(PalwCmd::Gc2CourtStorage(args)) => Box::pin(paid_submission::gc2_court::storage::run(ctx, args)),
@@ -5706,8 +5731,12 @@ async fn run_cli() -> std::process::ExitCode {
             Box::pin(async move { palw_position::account(ctx, model, owner, bond.as_deref()).await }),
         Command::Palw(PalwCmd::PositionHoldings { model, owner, bond, claim }) =>
             Box::pin(async move { palw_position::holdings(ctx, model, owner, bond.as_deref(), claim).await }),
-        Command::Palw(PalwCmd::PositiveSourcePayment { request, result, unit, json }) =>
-            Box::pin(positive_source::read(ctx, request, result, unit, json)),
+        Command::Palw(PalwCmd::PositiveSourcePayment {
+            request, result, unit, next_unpaid, json, amounts_only, service_costs, payment_candidate, relay,
+        }) => {
+            let exact = if next_unpaid { None } else { request.zip(unit) };
+            Box::pin(positive_source::read(ctx, result, exact, json, amounts_only, service_costs, payment_candidate, relay))
+        }
         Command::Palw(PalwCmd::ServiceIncomeContract) => Box::pin(palw_position::service_income_contract(ctx)),
         Command::Palw(PalwCmd::ServiceIncome { claim, recipient, successor }) =>
             Box::pin(palw_position::service_income(ctx, claim, recipient, successor)),

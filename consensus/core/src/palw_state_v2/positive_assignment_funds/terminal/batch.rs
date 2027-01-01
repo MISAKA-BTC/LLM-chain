@@ -396,6 +396,20 @@ mod tests {
             let last = history[2].lines.last().unwrap();
             missing.remove(&(PALW_SETTLEMENT_ONCE_TABLE_V1, last.obligation.id_v1().to_vec()));
             assert!(frozen().replay(&accounts, &history, None, &missing).is_none());
+            // Recover every selected prefix in both directions. The
+            // untouched funding slots remain reserved for the same owners.
+            for paid in [3, 2, 1, 0, 1, 2, 3] {
+                let mut prefix = Aux::new();
+                for item in &history[..paid] {
+                    install(&mut prefix, item);
+                }
+                let restored = frozen().replay(&accounts, &history[..paid], None, &prefix).unwrap();
+                assert_eq!(restored.pending, history.len() - paid);
+                if let Some(next) = history.get(paid) {
+                    let slot = frozen().next(&accounts, &history[..paid], order[paid], next.origin, &prefix).unwrap();
+                    assert_eq!(&slot, next);
+                }
+            }
             let mut parent = Aux::new();
             install(&mut parent, &history[0]);
             assert_eq!(frozen().replay(&accounts, &history[..1], None, &parent).unwrap().pending, 2);

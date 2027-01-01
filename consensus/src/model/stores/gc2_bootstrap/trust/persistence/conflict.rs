@@ -6,7 +6,7 @@ use kaspa_consensus_core::config::gc2_input::sha256_reader;
 use std::sync::atomic::Ordering;
 
 pub(super) const RETRY: &str = "retry-v1-";
-const PAIR: &str = "conflicting-manifest-";
+pub(super) const PAIR: &str = "conflicting-manifest-";
 
 // Last completed custody scan. Before the first scan this is unknown.
 // Counts describe retained files, separately from the in-memory queue.
@@ -25,6 +25,16 @@ fn body(file: &File) -> io::Result<Vec<u8>> {
         return Err(invalid("distribution conflict original exceeds its local bound"));
     }
     Ok(raw)
+}
+
+// A failed save and its fallback copy can be interrupted separately.
+// Compare every existing byte without appending. Only a complete copy
+// may ever be used as a source on its own.
+pub(super) fn compare_retry(file: &File, pair: &[u8]) -> io::Result<bool> {
+    let len = usize::try_from(file.metadata()?.len()).map_err(|_| invalid("unbounded conflict retry"))?;
+    let prefix = pair.get(..len).ok_or_else(|| invalid("conflict retry is longer than its original"))?;
+    compare(file, &[prefix], false)?;
+    Ok(len == pair.len())
 }
 
 fn retry_file(path: &Path) -> io::Result<File> {
@@ -87,7 +97,9 @@ impl Guard {
         let path = self.evidence.join(format!("{RETRY}{name}"));
         match self.persist_stop(name, &[pair]) {
             Ok(fresh) => {
-                self.retire_copy(&path, name, pair)?;
+                if regular(&path)? {
+                    self.retire_copy(&path, name, pair, retry_file(&path)?)?;
+                }
                 Ok(fresh)
             }
             Err(error) => {
@@ -116,13 +128,9 @@ impl Guard {
         }
     }
 
-    fn retire_copy(&self, path: &Path, name: &str, pair: &[u8]) -> io::Result<()> {
-        if !regular(path)? {
-            return Ok(());
-        }
+    fn retire_copy(&self, path: &Path, name: &str, pair: &[u8], mut copy: File) -> io::Result<()> {
         self.check_directory()?;
-        let copy = retry_file(path)?;
-        compare(&copy, &[pair], false)?;
+        private(&copy, path)?;
         let pending = Pending::new(&self.evidence, name, &[pair])?;
         let original = File::open(&pending.original)?;
         mounted::same(&original, &pending.original)?;
@@ -133,7 +141,12 @@ impl Guard {
         if regular(&pending.intent)? || regular(&pending.data)? {
             return Err(unavailable("distribution conflict publication remains incomplete"));
         }
+        // The complete original and its directory are now durable. A
+        // shorter retry is redundant only if it matches that exact pair.
+        // Never truncate, repair or replace either file on disagreement.
         self.check_directory()?;
+        copy.rewind()?;
+        compare_retry(&copy, pair)?;
         private(&copy, path)?;
         mounted::same(&original, &pending.original)?;
         fs::remove_file(path)?;
@@ -163,14 +176,6 @@ impl Guard {
         self.check_directory()
     }
 
-    // The live writer latches custody loss when even its intent could not
-    // be reserved. A copy must not erase that fact across a restart, even
-    // when another incident has already been made durable.
-    pub(in super::super) fn conflict_without_intent(&self, label: &str) -> io::Result<bool> {
-        let Some(name) = label.strip_prefix(RETRY).or_else(|| label.strip_prefix(DATA)) else { return Ok(false) };
-        Ok(name.starts_with(PAIR) && !regular(&self.evidence.join(format!("{INTENT}{name}")))? && !regular(&self.evidence.join(name))?)
-    }
-
     // During cold adoption the factory additionally requires the approved
     // original's exact length and digest before finishing an existing save.
     pub(in super::super) fn finish_distribution(&self, name: &str, approved: Option<(&str, u64)>) -> io::Result<()> {
@@ -180,6 +185,7 @@ impl Guard {
         if approved.is_none() && !self.published.load(Ordering::Acquire) {
             return Err(unavailable("distribution retry awaits the verified stopped owner"));
         }
+        let _inventory = self.incident_inventory(super::super::Inventory::Distribution)?;
         let _writer = self.writers.try_write().map_err(|_| unavailable("distribution writer active"))?;
         self.check_stopped_owner()?;
         let copy_path = self.evidence.join(format!("{RETRY}{name}"));
@@ -200,7 +206,22 @@ impl Guard {
         }
         let file = if has_copy { retry_file(path)? } else { File::open(path)? };
         mounted::same(&file, path)?;
-        let pair = body(&file)?;
+        let mut pair = body(&file)?;
+        let mut complete_primary = None;
+        if has_copy && regular(&source)? && fs::symlink_metadata(&source)?.len() > pair.len() as u64 {
+            // A complete stage can outlive a short fallback. Select a
+            // whole retained pair, never assemble two incomplete copies.
+            // The existing intent (or synced original) is checked below.
+            let primary = File::open(&source)?;
+            mounted::same(&primary, &source)?;
+            let retained = body(&primary)?;
+            if !retained.starts_with(&pair) {
+                return Err(invalid("retry differs from the retained distribution conflict"));
+            }
+            mounted::same(&primary, &source)?;
+            pair = retained;
+            complete_primary = Some(primary);
+        }
         review::conflict_pair(self.manifest, name, &pair)?;
         if let Some((digest, length)) = approved
             && (pair.len() as u64 != length || sha256_reader(pair.as_slice())? != digest)
@@ -214,16 +235,34 @@ impl Guard {
             let intent = save.begin(self, true)?;
             self.check_stopped_owner()?;
             if !regular(&save.original)? {
-                save.publish(self, &[&pair])?;
+                if let Some(primary) = &complete_primary {
+                    // This copy was too short to repopulate a lost stage.
+                    // Link only the complete file we actually inspected.
+                    private(primary, &save.data)?;
+                    let mut checked = primary;
+                    checked.rewind()?;
+                    compare(primary, &[&pair], false)?;
+                    primary.sync_all()?;
+                    save.link(primary)?;
+                } else {
+                    save.publish(self, &[&pair])?;
+                }
+            }
+            if let Some(primary) = &complete_primary {
+                mounted::same(primary, &save.original)?;
             }
             let original = File::open(&save.original)?;
             mounted::same(&original, &save.original)?;
             compare(&original, &[&pair], false)?;
             save.finish(self, &intent, &original)?;
         }
-        drop(file);
+        if let Some(primary) = &complete_primary {
+            mounted::same(primary, &save.original)?;
+        }
         self.check_stopped_owner()?;
-        self.retire_copy(&copy_path, name, &pair)?;
+        if has_copy {
+            self.retire_copy(&copy_path, name, &pair, file)?;
+        }
         self.reviewing(review::Progress::Originals);
         Ok(())
     }
@@ -432,6 +471,109 @@ mod tests {
         assert_eq!(reader.clock.lock().unwrap().retry_status.unwrap().unfinished, 0);
         assert_eq!(fs::read(reader.evidence.join("lost-custody-v1")).unwrap(), borsh::to_vec(&prior).unwrap());
         assert!(reader.is_held() && reader.permit().is_err());
+    }
+
+    #[test]
+    fn short_conflict_retry_defers_to_the_exact_staged_linked_or_durable_original() {
+        for state in 0..3 {
+            for cold in [false, true] {
+                let d = get_kaspa_tempdir();
+                let g = local(d.path());
+                g.seal(true).unwrap();
+                g.publish_companion().unwrap();
+                g.mark_stopped().unwrap();
+                let (name, rejected, pair, save) = incident(&g, 1);
+                let copy = g.evidence.join(format!("{RETRY}{name}"));
+                let pin = sha256_reader(pair.as_slice()).unwrap();
+                let approval = Some((pin.as_str(), pair.len() as u64));
+                let intent = save.begin(&g, false).unwrap();
+                let stage = save.stage(&g, &[&pair]).unwrap();
+                if state >= 1 {
+                    save.link(&stage).unwrap();
+                }
+                if state == 2 {
+                    save.finish(&g, &intent, &stage).unwrap();
+                }
+                drop(intent);
+                fs::write(&copy, &pair[..9]).unwrap();
+                if state == 0 {
+                    super::super::staged_conflict(&g.evidence, g.manifest, rejected).unwrap();
+                }
+                drop(g);
+                let reader = local(d.path());
+                reader.held.store(true, Ordering::Release);
+                if cold {
+                    assert!(reader.finish_distribution(&name, Some(("other", pair.len() as u64))).is_err());
+                    assert_eq!(fs::read(&copy).unwrap(), &pair[..9]);
+                    reader.finish_distribution(&name, approval).unwrap();
+                } else {
+                    reader.prepare_stopped_reader();
+                    reader.published.store(true, Ordering::Release);
+                    reader.resume_distributions().unwrap();
+                }
+                mounted::same(&stage, &save.original).unwrap();
+                assert_eq!(fs::read(&save.original).unwrap(), pair);
+                assert!(!copy.exists() && !save.data.exists() && !save.intent.exists());
+                assert!(reader.is_held() && reader.permit().is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn a_short_retry_never_fills_a_partial_pair_or_masks_a_conflict_during_review() {
+        let d = get_kaspa_tempdir();
+        let g = local(d.path());
+        g.seal(true).unwrap();
+        g.publish_companion().unwrap();
+        g.mark_stopped().unwrap();
+        let (name, rejected, pair, save) = incident(&g, 1);
+        let copy = g.evidence.join(format!("{RETRY}{name}"));
+        let pin = sha256_reader(pair.as_slice()).unwrap();
+        let finish = || g.finish_distribution(&name, Some((pin.as_str(), pair.len() as u64)));
+        drop(save.begin(&g, false).unwrap());
+        fs::write(&copy, &pair[..8]).unwrap();
+        fs::write(&save.data, &pair[..16]).unwrap();
+        assert!(super::super::staged_conflict(&g.evidence, g.manifest, rejected).is_err());
+        assert!(finish().is_err());
+        assert_eq!(fs::read(&save.data).unwrap(), &pair[..16]);
+        assert_eq!(fs::read(&copy).unwrap(), &pair[..8]);
+        fs::write(&save.data, &pair).unwrap();
+        let mut wrong = pair[..8].to_vec();
+        wrong[0] ^= 1;
+        fs::write(&copy, &wrong).unwrap();
+        assert!(finish().is_err());
+        assert_eq!(fs::read(&copy).unwrap(), wrong);
+        assert_eq!(fs::read(&save.data).unwrap(), pair);
+        fs::write(&copy, &pair[..8]).unwrap();
+        let reviewing = File::open(&g.evidence).unwrap();
+        reviewing.try_lock().unwrap();
+        assert!(finish().is_err());
+        assert!(copy.exists() && save.intent.exists() && !save.original.exists());
+        drop(reviewing);
+        finish().unwrap();
+        assert_eq!(fs::read(&save.original).unwrap(), pair);
+        assert!(g.permit().is_err());
+    }
+
+    #[test]
+    fn retiring_a_short_retry_cannot_remove_an_identical_replacement() {
+        let d = get_kaspa_tempdir();
+        let g = local(d.path());
+        g.seal(true).unwrap();
+        g.publish_companion().unwrap();
+        g.mark_stopped().unwrap();
+        let (name, _, pair, save) = incident(&g, 1);
+        g.persist_stop(&name, &[&pair]).unwrap();
+        let path = g.evidence.join(format!("{RETRY}{name}"));
+        fs::write(&path, &pair[..8]).unwrap();
+        let copy = retry_file(&path).unwrap();
+        let displaced = g.evidence.join("displaced");
+        fs::rename(&path, &displaced).unwrap();
+        fs::copy(&displaced, &path).unwrap();
+        assert!(g.retire_copy(&path, &name, &pair, copy).is_err());
+        assert_eq!(fs::read(&path).unwrap(), &pair[..8]);
+        assert_eq!(fs::read(&save.original).unwrap(), pair);
+        assert!(g.is_held());
     }
 
     #[test]

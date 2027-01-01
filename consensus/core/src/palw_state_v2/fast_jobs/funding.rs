@@ -325,6 +325,31 @@ impl OriginalPaymentV1 {
     pub fn transaction_hash(&self) -> Hash64 { self.opening.transaction_hash }
 }
 
+/// After structural validation, join a pending proposal to its exact
+/// populated input, or expose the accepted change to the custody reader.
+/// Publication alone never consumes the selected input.
+pub(in crate::palw_state_v2) fn restored_original_change(
+    state: &PalwChainStateV2,
+    row: &AcceptedJobOfferV1,
+    input: Option<&UtxoEntry>,
+) -> io::Result<Option<(TransactionOutpoint, u64, PalwBlockContextV2)>> {
+    validate_offer_payment(state, row)?;
+    if let Some(tx) = row.original_fee_paid {
+        let payment = state.fast_job_original_payment(tx)?.ok_or_else(|| invalid("missing paid Original"))?;
+        if input.is_some() {
+            return Err(invalid("paid Original still has a spendable input"));
+        }
+        return Ok(Some((payment.opening.change, payment.opening.change_amount, payment.accepted)));
+    }
+    if let Some(pending) = read_pending(state, row.id())? {
+        let entry = input.ok_or_else(|| invalid("pending Original lost its selected input"))?;
+        if digest(&borsh::to_vec(entry)?) != pending.entry_hash {
+            return Err(invalid("pending Original input differs from the published entry"));
+        }
+    }
+    Ok(None)
+}
+
 fn read_pending(state: &PalwChainStateV2, offer: Hash64) -> io::Result<Option<OriginalOpening>> {
     state.kernel_route.as_ref().and_then(|r| r.aux.get(&(TABLE, key(PENDING, offer)))).map(|raw| borsh::from_slice(raw)).transpose()
 }

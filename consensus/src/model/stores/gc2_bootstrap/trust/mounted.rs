@@ -41,6 +41,10 @@ pub(super) enum Inspection<'a> {
     CompletePinnedSave(&'a str, u64),
 }
 
+fn fault_intent(label: &str) -> Option<&str> {
+    label.strip_prefix(super::persistence::INTENT)?.strip_prefix(super::persistence::FAULT)
+}
+
 impl Inbox {
     pub(super) fn local(root: PathBuf) -> Self {
         Self { root, directory: std::sync::OnceLock::new(), cursor: Mutex::new(None) }
@@ -89,6 +93,7 @@ impl Inbox {
             let entry = next?;
             let name = entry.file_name();
             let Some(label) = name.to_str() else { continue };
+            let fault = if local { fault_intent(label) } else { None };
             let label = if local {
                 // The intent may be the only surviving name if the process
                 // stopped before it opened the staging file.
@@ -99,7 +104,7 @@ impl Inbox {
             } else {
                 label
             };
-            let Some(suffix) = label.strip_prefix("notice-") else { continue };
+            let Some(suffix) = fault.or_else(|| label.strip_prefix("notice-")) else { continue };
             let Ok(id) = suffix.parse::<Hash64>() else { continue };
             if id != Hash64::default() && id.to_string() == suffix && entry.file_type()?.is_file() {
                 return Ok(Some((id, entry.path())));
@@ -176,7 +181,7 @@ impl Inbox {
         &self,
         guard: &Guard,
         params: &Params,
-        native: &dyn ConsensusApi,
+        reader: review::Reader<'_>,
         id: Hash64,
         inspection: Inspection<'_>,
         after_original: impl FnOnce(Hash64, &[u8]) -> io::Result<()>,
@@ -187,6 +192,13 @@ impl Inbox {
         guard.check_directory()?;
         self.check_mount()?;
         let name = format!("notice-{id}");
+        let native = reader.api();
+        // File completion and inspection of the corrected points must
+        // happen once, outside the native history continuation.
+        let replay = |branch, position, paid, data: &[u8]| {
+            reader.notice_route(guard.manifest.block, branch, |api| api.gc2_review_notice_v3(id, branch, position, paid, data))?;
+            after_original(branch, data)
+        };
         // Pinned review is read-only. Before that review the factory may
         // finish a save only when the actual staged envelope matches both
         // the independent approval and the already durable local intent.
@@ -211,20 +223,43 @@ impl Inbox {
             // A mount is never an authority on the local observation.
             // Before reading its claimed branch from the selected history,
             // require a byte-exact opening of the original local intent.
-            let profile = params.isolated_gc2_profile().ok_or(io::ErrorKind::Unsupported)?;
-            let (activation, bounds) = registration::notice_frame_contract(profile).ok_or(io::ErrorKind::Unsupported)?;
-            if activation.checkpoint != guard.release.digest {
-                return Err(invalid("mounted original has another active checkpoint"));
-            }
-            let maximum = bounds.maximum(activation.max_notice_bytes)?;
-            let frame = profile.manifest().certification.max_certificate_bytes;
-            return source.reacquire(guard, id, maximum, frame, approved.zip(approved_bytes), |branch, position, paid, data| {
-                if original::limits(guard, params, native, branch)? != (maximum, frame) {
-                    return Err(invalid("historical notice bounds changed during reacquisition"));
-                }
-                native.gc2_review_notice_v3(id, branch, position, paid, data)?;
-                after_original(branch, data)
-            });
+            let mut approval = approved.zip(approved_bytes);
+            let (maximum, frame) = source.read_limits(
+                guard,
+                id,
+                || {
+                    if let Some(pin) = approval {
+                        return Ok(pin);
+                    }
+                    // The stopped online reader has no factory pin. Carry
+                    // its independently opened pin into the full read too.
+                    let pin = guard.retained_notice_pin(params, id)?;
+                    approval = Some(pin);
+                    Ok(pin)
+                },
+                |branch| original::limits(guard, params, native, branch),
+                || {
+                    let profile = params.isolated_gc2_profile().ok_or(io::ErrorKind::Unsupported)?;
+                    let (activation, bounds) = registration::notice_frame_contract(profile).ok_or(io::ErrorKind::Unsupported)?;
+                    if activation.checkpoint != guard.release.digest {
+                        return Err(invalid("mounted original has another active checkpoint"));
+                    }
+                    Ok((bounds.maximum(activation.max_notice_bytes)?, profile.manifest().certification.max_certificate_bytes))
+                },
+            )?;
+            return source.reacquire(
+                guard,
+                id,
+                (maximum, frame),
+                approval,
+                |local| reader.notice_reference(guard.manifest.block, local),
+                |branch, position, paid, data| {
+                    if original::limits(guard, params, native, branch)? != (maximum, frame) {
+                        return Err(invalid("historical notice bounds changed during reacquisition"));
+                    }
+                    replay(branch, position, paid, data)
+                },
+            );
         }
         if !fs::symlink_metadata(&path)?.is_file() {
             return Err(invalid("invalid retained notice entry"));
@@ -269,8 +304,7 @@ impl Inbox {
                     }
                     let header = borsh::to_vec(&(guard.manifest, id, branch, position, guard.manifest.roots.liabilities, paid, size))?;
                     guard.restore_notice_suffix(id, Some(&file), &header, &data, || {
-                        native.gc2_review_notice_v3(id, branch, position, paid, &data)?;
-                        after_original(branch, &data)?;
+                        replay(branch, position, paid, &data)?;
                         inbox.check_mount()
                     })
                 })?;
@@ -286,8 +320,7 @@ impl Inbox {
             if let Some(pin) = approved {
                 verify_review_original(pin, guard.manifest, id, branch, position, paid, &data)?;
             }
-            native.gc2_review_notice_v3(id, branch, position, paid, &data)?;
-            after_original(branch, &data)?;
+            replay(branch, position, paid, &data)?;
             if resume {
                 let len = u32::try_from(data.len()).map_err(|_| invalid("oversized interrupted notice"))?;
                 let header = borsh::to_vec(&(guard.manifest, id, branch, position, guard.manifest.roots.liabilities, paid, len))?;
@@ -425,7 +458,7 @@ impl Watch {
     /// is now unavailable or has been replaced.
     pub fn awaiting_selected_reader(self) {
         if self.recovery_requested() {
-            self.0.reviewing(super::review::Progress::AwaitReader);
+            self.0.awaiting_review_reader();
         }
     }
 
@@ -458,7 +491,12 @@ impl Watch {
             // Keep rechecking saved causes, one bounded file at a time,
             // after restart and after each import. This never clears a hold.
             match g.retained.scan(true)? {
-                Some((id, _)) => g.retained.review(g, params, native, id, Inspection::Retained, |_, _| Ok(())).map(|_| ()),
+                Some((block, path)) if path.file_name().and_then(|name| name.to_str()).and_then(fault_intent).is_some() => {
+                    g.retry_stopped_fault(params, native, block)
+                }
+                Some((id, _)) => {
+                    g.retained.review(g, params, review::Reader::Online(native), id, Inspection::Retained, |_, _| Ok(())).map(|_| ())
+                }
                 None => Ok(()),
             }
         } else {
@@ -495,6 +533,23 @@ mod tests {
         let inbox = Inbox::local(root);
         assert_eq!(inbox.next().unwrap(), None);
         assert_eq!(inbox.scan(true).unwrap(), Some((id, path)));
+    }
+
+    #[test]
+    fn only_local_unfinished_fault_intents_share_the_bounded_notice_scan() {
+        let d = get_kaspa_tempdir();
+        let root = d.path().canonicalize().unwrap();
+        let block = Hash64::from_u64_word(34);
+        let name = format!("{}{block}", super::super::persistence::FAULT);
+        for prefix in ["", super::super::persistence::DATA] {
+            fs::write(root.join(format!("{prefix}{name}")), b"existing").unwrap();
+        }
+        let intent = root.join(format!("{}{name}", super::super::persistence::INTENT));
+        fs::write(&intent, b"pending").unwrap();
+        let inbox = Inbox::local(root);
+        assert_eq!(inbox.next().unwrap(), None);
+        assert_eq!(inbox.scan(true).unwrap(), Some((block, intent)));
+        assert_eq!(inbox.scan(true).unwrap(), None);
     }
 
     #[test]

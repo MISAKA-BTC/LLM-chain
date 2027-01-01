@@ -31,10 +31,7 @@ pub(super) fn check(
     debits: &mut [Debit],
 ) -> Result<(), PositiveRowErrorV2> {
     if (f.consent.version, f.consent.revision) != (2, 1)
-        || f.fee.refunded != 0
-        || f.fee.burned != 0
-        || f.capital.remaining != f.capital.initial
-        || f.surplus.remaining != f.surplus.initial
+        || crate::palw_positive_assignment_funds_v2::case_service_position_v2(f).is_err()
     {
         return inconsistent();
     }
@@ -68,10 +65,18 @@ pub(super) fn check(
             (input, AssignmentSettlementLegV2::ServiceFee, d.amount)
         },
         |output, previous, event, remaining| {
-            retained_rotation(reader, assignment, output, previous, event, remaining, RelayFundingPurposeV2::CaseC)
+            retained_rotation(
+                reader,
+                assignment,
+                output,
+                previous,
+                event,
+                remaining,
+                (RelayFundingPurposeV2::CaseC, f.original_outpoint),
+            )
         },
     )?;
-    if totals.service > f.fee.initial || totals.service != f.fee.paid || f.last_settlement.is_some_and(|m| !literal(m)) {
+    if totals.service > f.fee.initial || totals.service != f.fee.paid {
         return inconsistent();
     }
     Ok(())

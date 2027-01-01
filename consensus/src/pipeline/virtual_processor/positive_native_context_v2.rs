@@ -4,8 +4,8 @@
 //! Ordinary UTXO acceptance remains the sole applier of transaction effects.
 //! The second phase must independently resolve notice/origin, current roles,
 //! policy, funding, resource leases and the canonical TransitionBuilder rows.
-use super::BondSpendFilter;
-use crate::model::{services::reachability::ReachabilityService, stores::headers::HeaderStoreReader};
+use super::{BondSpendFilter, PaymentBacking};
+use crate::model::stores::headers::HeaderStoreReader;
 use crate::{
     pipeline::virtual_processor::VirtualStateProcessor,
     processes::transaction_validator::tx_validation_in_utxo_context::TxValidationFlags,
@@ -62,6 +62,7 @@ pub(in crate::pipeline::virtual_processor) struct OwnedPositiveCarrierV2 {
     entries: Vec<UtxoEntry>,
     fee: u64,
     relay_carrier_fees: Option<FundingRelayCarrierFeesV2>,
+    payment: Option<super::PaymentArchive>,
     prefix: NativePrefixStampV2,
     carrier_block: BlockHash,
     index_within_block: u32,
@@ -116,6 +117,7 @@ impl PositiveCarrierCompanionsV2 {
         view: &impl UtxoView,
         registry: Option<&kaspa_consensus_core::palw_kernel_route_v1::PalwKernelRouteStateV1>,
         filter: Option<BondSpendFilter<'_>>,
+        payment: Option<super::PaymentArchive>,
     ) {
         if self.resource_fault.is_some() {
             return;
@@ -183,6 +185,7 @@ impl PositiveCarrierCompanionsV2 {
             entries: validated.entries,
             fee: validated.calculated_fee,
             relay_carrier_fees: None,
+            payment,
             prefix,
             carrier_block: actual_carrier_block,
             index_within_block: index,
@@ -260,6 +263,27 @@ impl PositiveCarrierPhaseTwoV2 {
         &self.carriers
     }
 }
+fn same_payment_history(
+    tx: &Transaction,
+    literal: kaspa_consensus_core::TransactionHash,
+    parent: (BlockHash, u64),
+    original: (BlockHash, u64),
+    root: Option<kaspa_consensus_core::Hash64>,
+    selected: kaspa_consensus_core::Hash64,
+) -> bool {
+    parent == original && root == Some(selected) && tx.id_is_current() && kaspa_consensus_core::hashing::tx::hash(tx) == literal
+}
+
+fn same_payment_output(tx: &Transaction, index: u32, original: u32, current: &UtxoEntry) -> bool {
+    index == original
+        && kaspa_consensus_core::palw_positive_assignment_funds_v2::matches_funding_continuation_v2(
+            &tx.outputs,
+            index,
+            current.amount,
+            Some(current),
+        )
+}
+
 fn verify_current_carrier(validated: &ValidatedTransaction<'_>, view: &impl UtxoView) -> Result<(), NativeContextErrorV2> {
     let tx = validated.tx;
     if tx.is_coinbase() {
@@ -328,6 +352,48 @@ mod tests {
         (tx, View(HashMap::from([(outpoint, entry.clone())])), entry)
     }
     #[test]
+    fn payment_history_requires_the_same_selected_parent_root_and_full_signature_script() {
+        let (mut tx, _, _) = fixture();
+        let parent = Hash64::from_u64_word(1);
+        let root = Hash64::from_u64_word(2);
+        let literal = kaspa_consensus_core::hashing::tx::hash(&tx);
+        let matches = |tx: &Transaction, p, r| same_payment_history(tx, literal, (p, 17), (parent, 17), r, root);
+        assert!(matches(&tx, parent, Some(root)));
+        assert!(!same_payment_history(&tx, literal, (parent, 18), (parent, 17), Some(root), root));
+        assert!(!matches(&tx, root, Some(root)));
+        assert!(!matches(&tx, parent, Some(parent)));
+        assert!(!matches(&tx, parent, None));
+        let original = tx.id();
+        tx.inputs[0].signature_script.push(1);
+        tx.finalize();
+        assert_eq!(tx.id(), original);
+        assert!(!matches(&tx, parent, Some(root)));
+        tx.inputs[0].signature_script.clear();
+        tx.outputs[0].value -= 1;
+        assert!(!matches(&tx, parent, Some(root)));
+    }
+
+    #[test]
+    fn qualified_successor_requires_the_exact_live_continuation_after_all_payees() {
+        let (mut tx, _, mut entry) = fixture();
+        tx.outputs.push(TransactionOutput::new(entry.amount, entry.script_public_key.clone()));
+        tx.outputs.push(tx.outputs[1].clone());
+        tx.finalize();
+        assert!(same_payment_output(&tx, 1, 1, &entry));
+        assert!(same_payment_output(&tx, 2, 2, &entry));
+        assert!(!same_payment_output(&tx, 1, 2, &entry));
+        assert!(!same_payment_output(&tx, 3, 3, &entry));
+        entry.amount -= 1;
+        assert!(!same_payment_output(&tx, 1, 1, &entry));
+        entry.amount += 1;
+        entry.is_coinbase = true;
+        assert!(!same_payment_output(&tx, 1, 1, &entry));
+        entry.is_coinbase = false;
+        entry.script_public_key = ScriptPublicKey::new(0, ScriptVec::from_slice(&[0x52]));
+        assert!(!same_payment_output(&tx, 1, 1, &entry));
+    }
+
+    #[test]
     fn positive_carrier_keeps_an_actual_owner_through_full_and_growth() {
         let mut lease = reserve_native_pending_requests_v1(256).and_then(require_positive_carrier_lease_v2).unwrap();
         lease.materialized_v1();
@@ -366,6 +432,7 @@ mod tests {
             entries: vec![entry],
             fee: 10,
             relay_carrier_fees: None,
+            payment: None,
             prefix: NativePrefixStampV2 {
                 accepting: PalwBlockContextV2 { block: Hash64::from_u64_word(3), daa_score: 8, blue_score: 9, subsidy: 0 },
                 selected_parent: Hash64::from_u64_word(2),
@@ -429,6 +496,7 @@ mod tests {
                 entries: vec![entry],
                 fee: 10,
                 relay_carrier_fees: None,
+                payment: None,
                 prefix: NativePrefixStampV2 {
                     accepting: point,
                     selected_parent: parent,
@@ -474,6 +542,7 @@ pub(in crate::pipeline::virtual_processor) enum AssignmentIngressPrerequisiteV2 
     InvalidNativePreimages,
     WrongNativeRuleScope,
     SignedAnchorNotAncestor,
+    SignedAnchorHistoryUnavailable,
     MissingActualCertificationPolicy,
     PendingFraudReservationOwner,
     NativeAssignmentCheckpointOwner,
@@ -527,31 +596,33 @@ impl VirtualStateProcessor {
         self.verify_pending_relay_archive_v2(parent, state, &auth, &custody, body, Some(payload), workspace).map(Some)
     }
 
-    // Both UTXO qualification and the final native fold reopen the Case R2
-    // from the actual parent. Its index follows ALL paid responses, not the
-    // single-output PosterA convention. The Case machine checks the complete
-    // consent and remaining lock against the then-current prefix.
-    pub(in crate::pipeline::virtual_processor) fn case_source_relay_archive_v2(
+    // The selected registration is authenticated at the actual spend
+    // preview. The fold still binds its live row pair at each prefix.
+    pub(in crate::pipeline::virtual_processor) fn payment_relay_archive_v2(
         &self,
         parent: BlockHash,
         now: u64,
         state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
         assignment: misaka_palw_positive_contract::assignment::AssignmentId,
         tx: &Transaction,
-        index: u32,
+        (purpose, output_point): (
+            misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2,
+            TransactionOutpoint,
+        ),
     ) -> Result<Option<kaspa_consensus_core::palw_state_v2::NativePendingRelayReplayV2>, NativeCoverageV1> {
         use misaka_palw_positive_contract::{
-            assignment::funding_relay::{RelayFundingPurposeV2, RelayTargetV2},
+            assignment::funding_relay::RelayTargetV2,
             rows::{NativeHash64, NativeOutpoint},
         };
+        let index = output_point.index;
         let (Some(input), Some(output)) = (tx.inputs.first(), tx.outputs.get(index as usize)) else {
             return Ok(None);
         };
-        if index == 0 || output.value == 0 || !tx.id_is_current() {
+        if index == 0 || output.value == 0 || output_point.transaction_id != tx.id() || !tx.id_is_current() {
             return Ok(None);
         }
         let point = NativeOutpoint { transaction: NativeHash64(tx.id().as_bytes()), index };
-        self.check_pending_funding_relay_archive_v2(parent, now, state, RelayFundingPurposeV2::CaseC, point, |terms| {
+        self.check_pending_funding_relay_archive_v2(parent, now, state, purpose, point, |terms| {
             terms.assignment == assignment
                 && terms.expected_amount == output.value
                 && now < terms.funding_admission_before_daa
@@ -628,7 +699,6 @@ impl VirtualStateProcessor {
         exact_retry_payload: Option<&[u8]>,
         workspace: u64,
     ) -> Result<kaspa_consensus_core::palw_state_v2::NativePendingRelayReplayV2, NativeCoverageV1> {
-        use crate::model::stores::ghostdag::GhostdagStoreReader;
         use kaspa_consensus_core::{
             config::params::AssignmentFundingRelayProfileV2,
             palw_positive_funding_relay_v2::{
@@ -641,8 +711,7 @@ impl VirtualStateProcessor {
         let (case_contract_material, case_contract_work) = if matches!(
             auth.terms.target,
             RelayTargetV2::InitialCase { .. } | RelayTargetV2::InitialProver { .. } | RelayTargetV2::Continuation { .. }
-        )
-        {
+        ) {
             let (material, work) = self.case_relay_original_contract_v2(parent, state, &auth.terms, &auth.physical, workspace)
                 .map_err(|why| match why {
                     crate::pipeline::virtual_processor::processor::positive_assignment_archive::NativeAssignmentArchiveErrorV2::Resource(why) => why,
@@ -693,8 +762,7 @@ impl VirtualStateProcessor {
         let accepting = BlockHash::from_bytes(origin.accepting_block.0);
         if origin.event_ordinal != 0
             || !self
-                .reachability_service
-                .try_is_chain_ancestor_of(accepting, parent)
+                .gc2_is_chain_ancestor_checked_v1(accepting, parent)
                 .map_err(|_| fault("original relay reachability unavailable"))?
         {
             return Err(fault("original relay origin is outside selected-parent lineage"));
@@ -704,11 +772,10 @@ impl VirtualStateProcessor {
             return Err(fault("original relay accepting header clock differs"));
         }
         let original_parent =
-            self.ghostdag_store.get_selected_parent(accepting).map_err(|_| fault("original relay selected parent unavailable"))?;
+            self.gc2_security_parent_checked_v1(accepting).map_err(|_| fault("original relay selected parent unavailable"))?;
         let anchor = BlockHash::from_bytes(auth.terms.contract_anchor.0);
         if !self
-            .reachability_service
-            .try_is_chain_ancestor_of(anchor, original_parent)
+            .gc2_is_chain_ancestor_checked_v1(anchor, original_parent)
             .map_err(|_| fault("original relay signed anchor reachability unavailable"))?
         {
             return Err(fault("original relay signed anchor is outside the original selected chain"));
@@ -725,11 +792,7 @@ impl VirtualStateProcessor {
             // C's exact original contract is checked at R's actual accepted
             // prefix in the payer replay. Its registration uses R's own policy.
             RelayTargetV2::InitialCase { .. } => true,
-            RelayTargetV2::InitialProver { .. } => case_contract_material.is_some(),
-            RelayTargetV2::Continuation { .. } => {
-                auth.terms.funding_purpose
-                    != misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2::ProverJoin
-            }
+            RelayTargetV2::InitialProver { .. } | RelayTargetV2::Continuation { .. } => case_contract_material.is_some(),
         };
         let profile = AssignmentFundingRelayProfileV2::capture_at_intake(params, origin.accepted_daa)
             .map_err(|_| fault("original relay intake profile unavailable"))?;
@@ -776,6 +839,7 @@ impl VirtualStateProcessor {
             maximum_heap: auth.quote.usage.heap_bytes - workspace,
             acceptance_bytes,
             selected_parent: parent,
+            original_parent,
             state,
             authorization: auth,
             custody,
@@ -849,10 +913,10 @@ impl PositiveCarrierPhaseTwoV2 {
                         return Err(AssignmentIngressPrerequisiteV2::WrongNativeRuleScope);
                     }
                     let anchor = BlockHash::from_bytes(bundle.terms.branch_anchor.0);
-                    if !processor
-                        .reachability_service
-                        .try_is_chain_ancestor_of(anchor, carrier.prefix.selected_parent)
-                        .unwrap_or(false)
+                    if processor
+                        .selected_assignment_anchor_v2(anchor, carrier.prefix.selected_parent)
+                        .map_err(|_| AssignmentIngressPrerequisiteV2::SignedAnchorHistoryUnavailable)?
+                        .is_none()
                     {
                         return Err(AssignmentIngressPrerequisiteV2::SignedAnchorNotAncestor);
                     }
@@ -925,7 +989,8 @@ impl PositiveCarrierPhaseTwoV2 {
         let mut unforwarded_debits =
             self.carriers.iter().filter(|carrier| carrier.relay_carrier_fees.is_some_and(|fees| fees.relay_charge() != 0)).count();
         let mut actions = Vec::new();
-        for carrier in self.carriers {
+        for mut carrier in self.carriers {
+            let payment = carrier.payment.take();
             let tx = carrier.transaction();
             if tx.payload.get(..3) != Some(&[1, 0, 176]) {
                 continue;
@@ -941,7 +1006,12 @@ impl PositiveCarrierPhaseTwoV2 {
             if params.palw_positive_assignment_v2_at(point.daa_score).is_none() {
                 continue;
             }
-            let original = if (9..=13).contains(&kind) {
+            // Only the immutable history of the actual qualified spend
+            // may cross Full validation. Reopen live rows in each fold.
+            if kind == 12 && payment.is_none() {
+                continue;
+            }
+            let original = if kind != 12 && (9..=13).contains(&kind) {
                 let body = &tx.payload[3..];
                 let Ok(id) = scan_assignment_continuation_id_v2(body) else { continue };
                 if let Some(state) = selected_parent_state {
@@ -965,6 +1035,42 @@ impl PositiveCarrierPhaseTwoV2 {
             let (original, open_carriage) = match original {
                 Some((rules, carriage, material)) => (Some(rules), (kind == 9).then_some((carriage, material))),
                 None => (None, None),
+            };
+            let original = if let Some(payment) = &payment {
+                let invalid = || NativeCoverageV1::unsupported::<Self>("payment", "changed qualified carrier or parent");
+                let (parent, root, id) = match &payment.backing {
+                    PaymentBacking::Unused { parent, root, assignment, .. } if tx.payload.get(72) == Some(&0) => {
+                        (*parent, *root, *assignment)
+                    }
+                    PaymentBacking::Case(b)
+                        if tx.payload.get(72) == Some(&1) && tx.payload.get(73..137) == Some(b.pin().case.0.0.as_slice()) =>
+                    {
+                        (b.parent(), b.parent_state_root(), b.assignment().id())
+                    }
+                    _ => return Err(invalid()),
+                };
+                if kind != 12
+                    || tx.payload.get(8..72) != Some(id.0.0.as_slice())
+                    || !same_payment_history(
+                        tx,
+                        payment.literal,
+                        (carrier.prefix.selected_parent, point.daa_score),
+                        (parent, payment.daa),
+                        selected_parent_state.map(|s| s.state_root()),
+                        root,
+                    )
+                {
+                    return Err(invalid());
+                }
+                Some(match &payment.backing {
+                    PaymentBacking::Unused { rules, .. } => (**rules).clone(),
+                    PaymentBacking::Case(b) => {
+                        NativeAssignmentRulesV2::from_original_material_data_v2(b.assignment(), b.material())
+                            .map_err(|_| NativeCoverageV1::unsupported::<Self>("Case settlement", "original admission rules"))?
+                    }
+                })
+            } else {
+                original
             };
             let has_original = original.is_some();
             let Some(rules) = original.or_else(|| {
@@ -1021,17 +1127,13 @@ impl PositiveCarrierPhaseTwoV2 {
             let mut initial_a = None;
             let mut initial_c = None;
             let mut initial_j = None;
-            let mut worker_rotation = None;
-            let mut source_rotation = None;
+            let successor = payment.as_ref().and_then(|archive| archive.successor);
+            let mut rotation = None;
             let output = if let Some(physical) = relay_cap {
                 let Ok(body) = FundingRelayRegistrationBodyV2::decode(&tx.payload[3..], physical.max_frame_bytes) else { continue };
-                let case_relay = matches!(body.terms.funding_purpose, RelayFundingPurposeV2::CaseC | RelayFundingPurposeV2::PosterA);
-                let personal = matches!(body.terms.target, RelayTargetV2::InitialProver { .. });
-                if !personal && !matches!(body.terms.target, RelayTargetV2::InitialAssignment { .. } | RelayTargetV2::InitialCase { .. })
-                    && !(case_relay && matches!(body.terms.target, RelayTargetV2::Continuation { .. }))
-                {
-                    continue;
-                }
+                // Only a first J would install a new seat. A continuation
+                // must instead resolve an existing personal lock below.
+                let initial_join = matches!(body.terms.target, RelayTargetV2::InitialProver { .. });
                 if let Some(state) = selected_parent_state {
                     pending_relay = processor.check_exact_relay_archive_v2(
                         carrier.prefix.selected_parent,
@@ -1043,7 +1145,7 @@ impl PositiveCarrierPhaseTwoV2 {
                 }
                 // Replaying a signed personal R is not a new registration
                 // or an authorization to collect another metadata fee.
-                if personal && pending_relay.is_none() {
+                if initial_join && pending_relay.is_none() {
                     continue;
                 }
                 let decode_profile = pending_relay.as_ref().map_or(&physical, |archive| &archive.physical);
@@ -1052,16 +1154,11 @@ impl PositiveCarrierPhaseTwoV2 {
                 }
                 if pending_relay.is_none() {
                     let anchor = BlockHash::from_bytes(body.terms.contract_anchor.0);
-                    if !processor
-                        .reachability_service
-                        .try_is_chain_ancestor_of(anchor, carrier.prefix.selected_parent)
-                        .unwrap_or(false)
-                    {
+                    let Some(daa) = processor.selected_assignment_anchor_v2(anchor, carrier.prefix.selected_parent).map_err(|_| {
+                        NativeCoverageV1::unsupported::<Self>("funding relay signed ancestor", "selected anchor history unavailable")
+                    })? else {
                         continue;
-                    }
-                    let daa = processor.headers_store.get_daa_score(anchor).map_err(|_| {
-                        NativeCoverageV1::unsupported::<Self>("funding relay signed ancestor", "verified ancestor header unavailable")
-                    })?;
+                    };
                     signed_anchor = Some((anchor, daa));
                     if matches!(body.terms.target, RelayTargetV2::InitialCase { .. } | RelayTargetV2::Continuation { .. })
                         && let Some(state) = selected_parent_state
@@ -1104,16 +1201,11 @@ impl PositiveCarrierPhaseTwoV2 {
                             continue;
                         }
                         let anchor = BlockHash::from_bytes(bundle.terms.branch_anchor.0);
-                        if !processor
-                            .reachability_service
-                            .try_is_chain_ancestor_of(anchor, carrier.prefix.selected_parent)
-                            .unwrap_or(false)
-                        {
+                        let Some(anchor_daa) = processor.selected_assignment_anchor_v2(anchor, carrier.prefix.selected_parent).map_err(|_| {
+                            NativeCoverageV1::unsupported::<Self>("Assignment signed ancestor", "selected anchor history unavailable")
+                        })? else {
                             continue;
-                        }
-                        let anchor_daa = processor.headers_store.get_daa_score(anchor).map_err(|_| {
-                            NativeCoverageV1::unsupported::<Self>("Assignment signed ancestor", "verified ancestor header unavailable")
-                        })?;
+                        };
                         signed_anchor = Some((anchor, anchor_daa));
                         if let Some((state, preimages)) = selected_parent_state.zip(rules.native_preimages()) {
                             let heap = policy.max_heap_bytes.min(preimages.physical.max_heap_bytes).saturating_sub(bytes);
@@ -1142,13 +1234,9 @@ impl PositiveCarrierPhaseTwoV2 {
                         }
                         Some(payload.consent.funding_output_index)
                     }
-                    A::SettleAssignment { assignment, case: None, .. } => {
-                        if rules.funding_relay_profile().requires_relay() {
-                            worker_rotation = Some(*assignment);
-                        }
-                        // A single signed payer receives the aggregate of the
-                        // unused worker and surplus legs. A remains output 1.
-                        worker_rotation.map(|_| 1u32)
+                    A::SettleAssignment { case: None, .. } => {
+                        rotation = rules.funding_relay_profile().requires_relay().then_some(RelayFundingPurposeV2::PosterA);
+                        rotation.map(|_| 1u32)
                     }
                     A::SettleAssignment { assignment, case: Some(case), receipts } => {
                         use kaspa_consensus_core::{
@@ -1167,33 +1255,36 @@ impl PositiveCarrierPhaseTwoV2 {
                                 funding(NativeRowKey::Funding(*case))?,
                                 Some(NativeRowBody::Funding(row)) if row.current_outpoint.is_some_and(spends)
                             );
-                            let worker = !source
-                                && matches!(
-                                    funding(NativeRowKey::AssignmentFunding(*assignment))?,
-                                    Some(NativeRowBody::AssignmentFunding(row)) if row.current_outpoint.is_some_and(spends)
-                                );
-                            if worker && rules.funding_relay_profile().requires_relay() {
-                                worker_rotation = Some(*assignment);
+                            let worker = matches!(
+                                funding(NativeRowKey::AssignmentFunding(*assignment))?,
+                                Some(NativeRowBody::AssignmentFunding(row)) if row.current_outpoint.is_some_and(spends)
+                            );
+                            if source == worker {
+                                return Err(NativeCoverageV1::unsupported::<Self>(
+                                    "Case settlement",
+                                    "missing or ambiguous locked input",
+                                ));
                             }
-                            if source && rules.funding_relay_profile().requires_relay() {
-                                let index = u32::try_from(receipts.len())
-                                    .map_err(|_| NativeCoverageV1::overflow::<Self>("Case response output index"))?;
-                                source_rotation = Some((*assignment, index));
-                            }
-                            if source || worker {
-                                case_backing = processor
-                                    .prepare_committed_case_history_v2(carrier.prefix.selected_parent, state, (*case, None))
-                                    .map_err(|why| match why {
-                                        E::Resource(why) => why,
-                                        why => {
-                                            NativeCoverageV1::unsupported::<Self>("Case settlement predecessor", &format!("{why:?}"))
-                                        }
-                                    })?;
+                            let archive = payment.ok_or_else(|| {
+                                NativeCoverageV1::unsupported::<Self>("Case settlement", "missing qualified archive")
+                            })?;
+                            let PaymentBacking::Case(backing) = archive.backing else {
+                                return Err(NativeCoverageV1::unsupported::<Self>("Case settlement", "missing qualified Case"));
+                            };
+                            case_backing = Some(kaspa_consensus_core::palw_state_v2::NativeAssignedCaseBackingV2::Committed(*backing));
+                            if rules.funding_relay_profile().requires_relay() {
+                                rotation = Some(if worker { RelayFundingPurposeV2::PosterA } else { RelayFundingPurposeV2::CaseC });
                             }
                         }
-                        // A has one payee. C has one output per accepted
-                        // receipt and only the following slot can rotate.
-                        source_rotation.map(|(_, index)| index).or_else(|| worker_rotation.map(|_| 1u32))
+                        // A has one payee. C follows all accepted receipts.
+                        match rotation {
+                            Some(RelayFundingPurposeV2::CaseC) => Some(
+                                u32::try_from(receipts.len())
+                                    .map_err(|_| NativeCoverageV1::overflow::<Self>("Case response output index"))?,
+                            ),
+                            Some(_) => Some(1),
+                            None => None,
+                        }
                     }
                     A::JoinAssignmentProver { consent, .. } => {
                         if has_original && rules.funding_relay_profile().requires_relay() {
@@ -1205,27 +1296,16 @@ impl PositiveCarrierPhaseTwoV2 {
                 }
             };
             let current_output = output.and_then(|index| current_view.get(&TransactionOutpoint::new(tx.id(), index)));
+            // A spent continuation is an ordinary refusal in the A/C fold,
+            // not a missing archive to retry. Do not attach a stale proof.
             if let (Some(index), Some(state), Some(entry)) = (output, selected_parent_state, current_output.as_ref()) {
                 let funding = NativeOutpoint { transaction: NativeHash64(tx.id().as_bytes()), index };
                 let now = point.daa_score;
-                if let Some((assignment, index)) = source_rotation {
-                    pending_relay =
-                        processor.case_source_relay_archive_v2(carrier.prefix.selected_parent, now, state, assignment, tx, index)?;
-                }
-                if let Some(assignment) = worker_rotation {
-                    pending_relay = processor.check_pending_funding_relay_archive_v2(
-                        carrier.prefix.selected_parent,
-                        now,
-                        state,
-                        RelayFundingPurposeV2::PosterA,
-                        funding,
-                        |terms| {
-                            terms.assignment == assignment
-                                && matches!(terms.target, RelayTargetV2::Continuation { .. })
-                                && terms.expected_amount == entry.amount
-                                && now < terms.funding_admission_before_daa
-                        },
-                    )?;
+                if let Some((purpose, original_index, proof)) = successor {
+                    if rotation != Some(purpose) || !same_payment_output(tx, index, original_index, entry) {
+                        return Err(NativeCoverageV1::unsupported::<Self>("payment", "changed successor output or purpose"));
+                    }
+                    pending_relay = Some(proof);
                 }
                 if let Some(bundle) = initial_a {
                     pending_relay = processor.check_pending_funding_relay_archive_v2(

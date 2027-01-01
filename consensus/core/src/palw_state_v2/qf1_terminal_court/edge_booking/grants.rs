@@ -201,6 +201,14 @@ impl Tb1FeeGrants {
     pub fn deferred_exclusions(&self) -> Option<&std::collections::HashSet<TransactionOutpoint>> {
         self.2.as_ref()
     }
+    /// A delayed fee review must retain exclusions through the actual
+    /// verification. The UTXO context owns the matching memory reservation.
+    pub fn try_reserve_deferred_exclusions(&mut self, count: usize) -> Result<(), std::collections::TryReserveError> {
+        if let Some(deferred) = self.2.as_mut() {
+            deferred.try_reserve(count)?;
+        }
+        Ok(())
+    }
     pub fn exclude(&mut self, points: &std::collections::HashSet<TransactionOutpoint>) {
         if let Some(deferred) = self.2.as_mut() {
             deferred.extend(points.iter().copied());

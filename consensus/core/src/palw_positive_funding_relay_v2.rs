@@ -8,7 +8,7 @@ use crate::palw_native_resource_v1::{
 use misaka_palw_positive_contract::{
     ContractError,
     assignment::funding_relay::{FUNDING_RELAY_MAX_BODY_BYTES_V2, FundingRelayRegistrationBodyV2},
-    identity::PUBKEY_BYTES,
+    identity::{PUBKEY_BYTES, SIGNATURE_BYTES},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,39 +105,25 @@ impl ReservedFundingRelayBodyV2 {
     }
 }
 
-/// Authenticate the purpose and the standard settlement template from the
-/// same literal registration. The key must be resolved by the caller's
-/// native state/lineage checks. This grants no admission or custody.
-pub fn verify_funding_relay_package_signatures_v2(
-    body: &FundingRelayRegistrationBodyV2,
-    payer_key: &[u8; PUBKEY_BYTES],
-    maximum_requests: u64,
-) -> Result<(), FundingRelayBodyErrorV2> {
-    use crate::{
-        palw_positive_relay_signature_v2::{ASSIGNMENT_RELAY_PAYLOAD_BYTES_V2, FundingRelaySignatureTemplateV2},
-        tx::{TransactionInput, TransactionOutpoint},
-    };
+// Fixed typed allocations for one template, one input, its literal
+// payload, P2PKH script Vec and ScriptVec copy. No body clone on restore.
+const SIGNATURE_WORKSPACE: usize = size_of::<crate::palw_positive_relay_signature_v2::FundingRelaySignatureTemplateV2>()
+    + size_of::<crate::tx::TransactionInput>()
+    + crate::palw_positive_relay_signature_v2::ASSIGNMENT_RELAY_PAYLOAD_BYTES_V2
+    + 2 * 69;
 
-    let terms = &body.terms;
+fn verify_pair(
+    terms: &misaka_palw_positive_contract::assignment::funding_relay::FundingRelayTermsV2,
+    payer_key: &[u8; PUBKEY_BYTES],
+    purpose: &[u8; SIGNATURE_BYTES],
+    relay: &[u8; SIGNATURE_BYTES],
+    materialized: impl FnOnce(),
+) -> Result<(), ContractError> {
+    use crate::{palw_positive_relay_signature_v2::FundingRelaySignatureTemplateV2, tx::TransactionOutpoint};
     if terms.refund_payload.0 != kaspa_hashes::blake2b_512_address_payload(payer_key).as_bytes() {
-        return Err(FundingRelayBodyErrorV2::Contract(ContractError::Identity));
+        return Err(ContractError::Identity);
     }
-    let mut requests = TirNativeRequestsV1::new();
-    requests.exact_v1::<FundingRelaySignatureTemplateV2>(1)?;
-    requests.exact_v1::<TransactionInput>(1)?;
-    // Literal payload and the P2PKH script Vec plus ScriptVec copy.
-    requests.exact_v1::<u8>((ASSIGNMENT_RELAY_PAYLOAD_BYTES_V2 + 2 * 69) as u64)?;
-    let bytes = requests.bytes_v1();
-    if maximum_requests == u64::MAX || bytes > maximum_requests {
-        return Err(budget());
-    }
-    let lease = reserve_native_pending_requests_v1(bytes)?.ok_or_else(|| {
-        FundingRelayBodyErrorV2::Native(NativeCoverageV1::unsupported::<FundingRelaySignatureTemplateV2>(
-            "relay signature template",
-            "native owner is not armed",
-        ))
-    })?;
-    terms.authenticate_purpose(payer_key, &body.purpose_signature).map_err(FundingRelayBodyErrorV2::Contract)?;
+    terms.authenticate_purpose(payer_key, purpose)?;
     let point = terms.funding_outpoint;
     FundingRelaySignatureTemplateV2::new(
         terms.assignment,
@@ -146,10 +132,88 @@ pub fn verify_funding_relay_package_signatures_v2(
         *payer_key,
     )
     .and_then(|template| {
-        lease.materialized_v1();
-        template.verify(&body.relay_signature)
+        materialized();
+        template.verify(relay)
     })
-    .map_err(|_| FundingRelayBodyErrorV2::Contract(ContractError::Signature))
+    .map_err(|_| ContractError::Signature)
+}
+
+/// Authenticate the purpose and the standard settlement template from the
+/// same literal registration. The key must be resolved by the caller's
+/// native state/lineage checks. This grants no admission or custody.
+pub fn verify_funding_relay_package_signatures_v2(
+    body: &FundingRelayRegistrationBodyV2,
+    payer_key: &[u8; PUBKEY_BYTES],
+    maximum_requests: u64,
+) -> Result<(), FundingRelayBodyErrorV2> {
+    let lease = funding_relay_signature_workspace_v2(maximum_requests)?;
+    verify_pair(&body.terms, payer_key, &body.purpose_signature, &body.relay_signature, || lease.materialized_v1())
+        .map_err(FundingRelayBodyErrorV2::Contract)
+}
+
+/// One raw Open, BindResult or Poster payment owns one live pair. Never
+/// populated from replay data, shared across transactions or persisted.
+/// Neither the archived pair nor current custody checks are replaced.
+#[derive(Default)]
+pub(crate) struct LiveRelaySignaturesV2(std::sync::OnceLock<Result<misaka_palw_positive_contract::identity::Digest, ContractError>>);
+
+impl LiveRelaySignaturesV2 {
+    pub(crate) fn verify(
+        &self,
+        body: &FundingRelayRegistrationBodyV2,
+        payer_key: &[u8; PUBKEY_BYTES],
+        maximum_requests: u64,
+    ) -> Result<(), FundingRelayBodyErrorV2> {
+        use misaka_palw_positive_contract::{assignment::funding_relay::RelayFundingPurposeV2, identity::principal};
+
+        // Even a second fold must own the original workspace. Resource
+        // failures are retryable and never initialize the signature job.
+        let lease = funding_relay_signature_workspace_v2(maximum_requests)?;
+        if !matches!(body.terms.funding_purpose, RelayFundingPurposeV2::PosterA | RelayFundingPurposeV2::CaseC)
+            || principal(payer_key) != body.terms.payer
+        {
+            return Err(FundingRelayBodyErrorV2::Contract(ContractError::Identity));
+        }
+        // material_id covers both signatures and all terms, including the
+        // payer identity, predecessor, spending transaction and output.
+        let id = body.material_id();
+        let checked = self.0.get_or_init(|| {
+            verify_pair(&body.terms, payer_key, &body.purpose_signature, &body.relay_signature, || lease.materialized_v1())?;
+            Ok(id)
+        });
+        if (*checked).map_err(FundingRelayBodyErrorV2::Contract)? != id {
+            return Err(FundingRelayBodyErrorV2::Contract(ContractError::Identity));
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn funding_relay_signature_workspace_v2(maximum_requests: u64) -> Result<NativeDemandLeaseV1, FundingRelayBodyErrorV2> {
+    use crate::palw_positive_relay_signature_v2::FundingRelaySignatureTemplateV2;
+    if maximum_requests == u64::MAX || SIGNATURE_WORKSPACE as u64 > maximum_requests {
+        return Err(budget());
+    }
+    reserve_native_pending_requests_v1(SIGNATURE_WORKSPACE as u64)?.ok_or_else(|| {
+        FundingRelayBodyErrorV2::Native(NativeCoverageV1::unsupported::<FundingRelaySignatureTemplateV2>(
+            "relay signature template",
+            "native owner is not armed",
+        ))
+    })
+}
+
+/// The aux151 reader has finished decoding both rows. Its already charged
+/// per-row wire scratch is free for this single fixed template. Never arm
+/// a new process owner while rebuilding a snapshot or a public reader.
+pub(crate) fn verify_restored_funding_relay_v2(
+    auth: &misaka_palw_positive_contract::assignment::funding_relay_rows::FundingRelayAuthorizationRowV2,
+    custody: &misaka_palw_positive_contract::assignment::funding_relay_rows::FundingRelayCustodyRowV2,
+) -> Result<(), ContractError> {
+    const _: () = assert!(SIGNATURE_WORKSPACE <= misaka_palw_positive_contract::rows::MAX_NATIVE_ROW_BYTES);
+    custody.check_pair(auth)?;
+    if auth.quote.usage.heap_bytes < SIGNATURE_WORKSPACE as u64 {
+        return Err(ContractError::Budget);
+    }
+    verify_pair(&auth.terms, &auth.payer_key, &auth.purpose_signature, &custody.relay_signature, || {})
 }
 
 /// Match canonical carrier framing and every signed byte without allocating a
@@ -189,7 +253,8 @@ pub fn pending_funding_relay_payer_scratch_v2(
     // The current account and both rows of its R coexist while walking
     // backwards. Leave the bounded delta reader a disjoint memory lease.
     let continuation = if matches!(terms.target, RelayTargetV2::Continuation { .. }) {
-        2 * (MAX_NATIVE_ROW_BYTES + MAX_NATIVE_KEY_BYTES) + 4 * size_of::<NativeRowValue>()
+        let extra = usize::from(terms.funding_purpose != RelayFundingPurposeV2::PosterA);
+        (2 + extra) * (MAX_NATIVE_ROW_BYTES + MAX_NATIVE_KEY_BYTES) + (4 + extra) * size_of::<NativeRowValue>()
     } else {
         0
     };
@@ -248,11 +313,13 @@ pub fn check_case_relay_minimum_replay_v2(
         .and_then(|n| n.checked_add(2 * payload))
         .and_then(|n| n.checked_add(6 * aux))
         .ok_or(ContractError::Budget)?;
-    // Original Assignment, predecessor authorization and custody.
-    let continuation_reads = 3 * u64::from(matches!(
-        terms.target,
-        misaka_palw_positive_contract::assignment::funding_relay::RelayTargetV2::Continuation { .. }
-    ));
+    // Assignment, predecessor authorization and custody, plus the Case or personal role.
+    use misaka_palw_positive_contract::assignment::funding_relay::{RelayFundingPurposeV2, RelayTargetV2};
+    let continuation_reads = if matches!(terms.target, RelayTargetV2::Continuation { .. }) {
+        3 + u64::from(terms.funding_purpose != RelayFundingPurposeV2::PosterA)
+    } else {
+        0
+    };
     let minimum_reads =
         RELAY_ARCHIVE_LOOKUP_READS_V2 + CASE_RELAY_OPEN_LOOKUP_READS_V2 + MIN_RELAY_CARRIER_REPLAY_READS_V2 + continuation_reads;
     if physical.max_heap_bytes < minimum_heap || physical.max_replay_reads < minimum_reads || physical.max_replay_work <= minimum_work

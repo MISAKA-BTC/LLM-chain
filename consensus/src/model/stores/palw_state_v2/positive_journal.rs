@@ -8,7 +8,7 @@ use kaspa_consensus_core::{
     palw_positive_court_v2::coordinator::assignment_body::PositiveAssignmentNativeBodyV2,
     palw_positive_journal_chain_v2::CaseJournalSourceV2,
     palw_state_v2::{PalwDeltaEntryV2, PalwStateDeltaV2},
-    subnets::{SUBNETWORK_ID_PALW_LIFECYCLE, SUBNETWORK_ID_SIZE},
+    palw_state_v2::retained_case_transaction_v2,
 };
 use kaspa_database::{
     prelude::{DbKey, StoreError, StoreResult},
@@ -25,7 +25,7 @@ use rocksdb::WriteBatch;
 use std::mem::size_of;
 
 const JOURNAL_SUFFIX: u8 = 0x4a;
-fn journal_key(head: Digest) -> [u8; 66] {
+pub(super) fn journal_key(head: Digest) -> [u8; 66] {
     let mut key = [0; 66];
     key[0] = u8::from(DatabaseStorePrefixes::PalwStateV2Tip);
     key[1] = JOURNAL_SUFFIX;
@@ -121,7 +121,6 @@ struct RecordSlot<'a> {
     header: CaseJournalHeader,
     head: Digest,
     history: AcceptedMaterial,
-    valid_initial: bool,
 }
 const FIXED_ROW_WORKSPACE: usize =
     MAX_NATIVE_ROW_BYTES + MAX_NATIVE_KEY_BYTES + 8 * size_of::<NativeRowValue>() + 2 * size_of::<NativeRowKey>();
@@ -135,55 +134,23 @@ fn decode_row(key: &[u8], bytes: &[u8]) -> StoreResult<Option<RowState>> {
     })
 }
 
-/// Borrow the canonical Borsh Transaction's payload and cached identity without
-/// allocating any inputs, outputs, or scripts from a stored journal record.
-fn initial_assignment_transaction(raw: &[u8]) -> Option<(&[u8], &[u8; 64])> {
-    fn read_count(raw: &mut &[u8]) -> Option<usize> {
-        let (count, remaining) = raw.split_first_chunk::<4>()?;
-        *raw = remaining;
-        usize::try_from(u32::from_le_bytes(*count)).ok()
-    }
-    fn read_vec<'a>(raw: &mut &'a [u8]) -> Option<&'a [u8]> {
-        let count = read_count(raw)?;
-        let (value, remaining) = raw.split_at_checked(count)?;
-        *raw = remaining;
-        Some(value)
-    }
-
-    let mut rest = raw.get(2..)?; // version
-    let inputs = read_count(&mut rest)?;
-    if inputs == 0 {
-        return None;
-    }
-    for _ in 0..inputs {
-        rest = rest.get(64 + 4..)?; // previous outpoint
-        read_vec(&mut rest)?; // signature script
-        rest = rest.get(8 + 1..)?; // sequence and sigop count
-    }
-    let outputs = read_count(&mut rest)?;
-    for _ in 0..outputs {
-        rest = rest.get(8 + 2..)?; // amount and script version
-        read_vec(&mut rest)?;
-    }
-    let (subnetwork, tail) = rest.get(8..)?.split_at_checked(SUBNETWORK_ID_SIZE)?; // lock time and subnetwork
-    let lifecycle: &[u8] = SUBNETWORK_ID_PALW_LIFECYCLE.as_ref();
-    if subnetwork != lifecycle {
-        return None;
-    }
-    rest = tail.get(8..)?; // gas
-    let payload = read_vec(&mut rest)?;
-    Some((payload, rest.get(8..)?.try_into().ok()?)) // mass and exact cached txid
+// Two raw journal identities, plus at most twice the Borsh extent for
+// the native transaction ID (lengths widen from u32 to u64).
+// Reserve before reading a predecessor whose kind is not yet known.
+fn journal_hash_bound(raw: u64, rows: u64) -> StoreResult<u64> {
+    add(mul(raw, 4)?, mul(rows, 4)?)
 }
 
-fn valid_initial_case_record(record: CaseJournalRecordView<'_>) -> bool {
+fn valid_case_carrier(record: CaseJournalRecordView<'_>) -> bool {
     let header = record.header();
     match header.kind {
-        CaseJournalEventKind::NativeBody => record.payload().get(4) == Some(&0),
+        CaseJournalEventKind::NativeBody => header.sequence != 1 || record.payload().get(4) == Some(&0),
         CaseJournalEventKind::NativeTransaction => {
-            let Some((payload, id)) = initial_assignment_transaction(record.payload()) else { return false };
-            header.origin.event_ordinal == 0
-                && id == &header.origin.carrier_transaction.0
-                && payload.get(..8) == Some(&[1, 0, 176, 2, 0, 1, 0, 9])
+            let Some((payload, id)) = retained_case_transaction_v2(record.payload()) else { return false };
+            let op = if header.sequence == 1 { 9 } else { 12 };
+            id == &header.origin.carrier_transaction.0
+                && payload.get(..8) == Some(&[1, 0, 176, 2, 0, 1, 0, op])
+                && (header.sequence != 1 || header.origin.event_ordinal == 0)
                 && preflight_native_value_v1::<PositiveAssignmentNativeBodyV2>(&payload[3..], (payload.len() - 3) as u64).is_ok()
         }
     }
@@ -265,7 +232,7 @@ impl DbPalwStateV2Store {
             }
         }
         let total_raw = add(raw, mul(old_heads, bounds.max_record_bytes)?)?;
-        let hash = add(mul(total_raw, 2)?, mul(row_bytes, 4)?)?;
+        let hash = journal_hash_bound(total_raw, row_bytes)?;
         let index = add(mul(count, size_of::<RecordSlot<'_>>() as u64)?, mul(row_count, size_of::<RowSlot>() as u64)?)?;
         let batch_bytes = add(batch.size_in_bytes() as u64, added)?;
         let workspace = add(
@@ -358,7 +325,7 @@ impl DbPalwStateV2Store {
         let predecessor_bound = mul(old_head_rows, limits.record_limits.max_record_bytes)?;
         bounded(add(raw_bytes, predecessor_bound)?, limits.max_total_raw_bytes, "new/predecessor raw limit")?;
         let hash_bytes =
-            bounded(add(mul(add(raw_bytes, predecessor_bound)?, 2)?, mul(row_bytes, 4)?)?, limits.max_hash_bytes, "hash-work limit")?;
+            bounded(journal_hash_bound(add(raw_bytes, predecessor_bound)?, row_bytes)?, limits.max_hash_bytes, "hash-work limit")?;
         let index_bytes = bounded(
             add(mul(count, size_of::<RecordSlot<'_>>() as u64)?, mul(row_count, size_of::<RowSlot>() as u64)?)?,
             limits.max_index_bytes,
@@ -426,8 +393,10 @@ impl DbPalwStateV2Store {
                 return Err(corrupt("head/history domains were aliased"));
             }
             let header = view.header();
-            let valid_initial = header.sequence == 1 && valid_initial_case_record(view);
-            record_slots.push(RecordSlot { raw, header, head, history, valid_initial });
+            if !valid_case_carrier(view) {
+                return Err(corrupt("invalid Case journal carrier"));
+            }
+            record_slots.push(RecordSlot { raw, header, head, history });
         }
         row_slots.sort_unstable_by_key(|row| (row.case, row.kind, row.order));
         record_slots.sort_unstable_by_key(|record| (record.header.case, record.header.sequence));
@@ -497,7 +466,7 @@ impl DbPalwStateV2Store {
                     }
                 })?;
                 let header = view.header();
-                // Both hashes were conservatively reserved before this DB read.
+                // Both journal hashes and the possible transaction ID were reserved before this read.
                 if view.head() != old.head
                     || view.history() != old.history
                     || header.previous != old.previous
@@ -508,8 +477,8 @@ impl DbPalwStateV2Store {
                 {
                     return Err(corrupt("selected predecessor differs from old native JournalHead/Case"));
                 }
-                if header.sequence == 1 && !valid_initial_case_record(view) {
-                    return Err(corrupt("selected predecessor initial event is invalid"));
+                if !valid_case_carrier(view) {
+                    return Err(corrupt("selected predecessor carrier is invalid"));
                 }
             }
             offset = end;
@@ -623,9 +592,6 @@ fn validate_case(cases: &[RowSlot], heads: &[RowSlot], records: &[RecordSlot<'_>
                 || record.header.result != first.header.result
             {
                 return Err(corrupt("raw record sequence/scope/result/previous mismatch"));
-            }
-            if sequence == 1 && !record.valid_initial {
-                return Err(corrupt("invalid initial Case journal event"));
             }
             previous = record.head;
             offset += 1;

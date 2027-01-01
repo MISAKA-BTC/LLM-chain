@@ -147,6 +147,9 @@ fn supplier(native:&dyn ConsensusApi,params:&Params,tip:Hash64,candidate:u64,w:&
         if bond.pubkey.as_slice()!=key.verification_key.as_slice()||!terms.covers_liability(clocks.liability_until) {
             return Err(invalid("supplier authority or liability window differs"))
         }
+        if !state.minimal_supplier_pair_free(params, funding.inputs).map_err(|_| io::Error::from(io::ErrorKind::WouldBlock))? {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
         let [a,b]=funding.inputs.map(|point|preparation::spendable(native,point));
         let entries=[a?,b?];
         if funding.inputs.iter().any(|p|state.qf1_supplier_input_reserved(*p)) {

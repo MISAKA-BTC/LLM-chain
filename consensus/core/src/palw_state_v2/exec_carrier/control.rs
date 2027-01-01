@@ -112,12 +112,42 @@ impl ReserveOpening {
         let f = &self.freeze;
         let plan = SchedulePlan::read(native, policy, parent, f.generation, f.round)?
             .ok_or_else(|| invalid("reservation lacks approved SCHEDULE round"))?;
-        self.validate_plan(native, parent, blue, state, &plan)
+        self.validate_plan(native, parent, blue, state, &plan)?;
+        Ok(plan.assignment())
+    }
+
+    /// Local V1 fee selection. The committed control below always uses
+    /// validate_plan directly, including for a historical opening.
+    pub fn preview_reservation(
+        &self, native: &dyn ConsensusApi, parent: Hash64, blue: u64, state: &PalwChainStateV2, policy: &SchedulePolicy,
+    ) -> io::Result<Option<Hash64>> {
+        let f = &self.freeze;
+        let plan = SchedulePlan::read(native, policy, parent, f.generation, f.round)?
+            .ok_or_else(|| invalid("reservation lacks approved SCHEDULE round"))?;
+        self.preview_plan(native, parent, blue, state, &plan)
+    }
+
+    fn preview_plan(
+        &self, native: &dyn ConsensusApi, parent: Hash64, blue: u64, state: &PalwChainStateV2, plan: &SchedulePlan,
+    ) -> io::Result<Option<Hash64>> {
+        let before = crate::pq_accounts::auth_limits::ReadMark::current();
+        let keys = self.validate_plan(native, parent, blue, state, plan)?;
+        if let Some(start) = before {
+            let point = state.last_point().ok_or(io::ErrorKind::WouldBlock)?;
+            // The payer and all enrollment attempts remain on the opening.
+            // The child needs a new scan only without the pinned source.
+            let read = start.since()?;
+            let repeated = (!plan.has_selected_enrollment_source(state, parent)?).then_some(read);
+            if !plan.first_child_may_fit(native, parent, point.blue_score, blue, repeated, &keys)? {
+                return Ok(None);
+            }
+        }
+        Ok(Some(plan.assignment()))
     }
 
     fn validate_plan(
         &self, native: &dyn ConsensusApi, parent: Hash64, blue: u64, state: &PalwChainStateV2, plan: &SchedulePlan,
-    ) -> io::Result<Hash64> {
+    ) -> io::Result<[libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey; 4]> {
         let f = &self.freeze;
         let timing = plan.timing();
         if state.last_point().is_none_or(|p| p.block != parent)
@@ -129,8 +159,7 @@ impl ReserveOpening {
             return Err(invalid("reservation differs from the approved plan or short-publication window"));
         }
         plan.check_anchor(native, state)?;
-        plan.roster_keys(state)?;
-        Ok(plan.assignment())
+        plan.roster_keys(state)
     }
 
     /// Read-only quote for a funded TX reservation. An ordinary wait, a
@@ -140,6 +169,22 @@ impl ReserveOpening {
         &self, native: &dyn ConsensusApi, parent: Hash64, blue: u64, state: &PalwChainStateV2,
         policy: &SchedulePolicy, elapsed_ms: u64,
     ) -> io::Result<Option<Hash64>> {
+        let candidate = native.palw_tb1_candidate_clock(parent)?;
+        if candidate.0 != blue {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        self.preview_tx_at(native, parent, candidate, state, policy, elapsed_ms)
+    }
+
+    /// Use the exact child scores from the same selected generation as
+    /// the authorization meter. A merge can skip over the evidence fence.
+    pub fn preview_tx_at(
+        &self, native: &dyn ConsensusApi, parent: Hash64, (blue, daa): (u64, u64), state: &PalwChainStateV2,
+        policy: &SchedulePolicy, elapsed_ms: u64,
+    ) -> io::Result<Option<Hash64>> {
+        if state.last_point().is_none_or(|p| p.block != parent || p.blue_score >= blue || p.daa_score > daa) {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
         let f = &self.freeze;
         if reserve_tag(policy.allocation_policy) != RESERVE_V2 || !matches_carrier_policy(f, policy) {
             return Err(invalid("TX reservation differs from selected policy"));
@@ -159,14 +204,14 @@ impl ReserveOpening {
                 return Ok(None);
             }
             Self::decode(&self.payload()?, policy)?;
-            if state.last_point().is_none_or(|p| p.daa_score >= plan.evidence_until_exclusive_daa())
+            if !market_evidence_live(&plan, daa)
                 || !self.market_children_unused(state)
                 || !policy.market_inventory_fits(self.credits.len(), &eligible_slots(native, parent, state, f, policy)?)
             {
                 return Ok(None);
             }
         }
-        self.validate_plan(native, parent, blue, state, &plan).map(Some)
+        self.preview_plan(native, parent, blue, state, &plan)
     }
 
     fn market_children_unused(&self, state: &PalwChainStateV2) -> bool {
@@ -192,6 +237,10 @@ impl ReserveOpening {
                 !route.aux.contains_key(&(TABLE, lock))
             })
     }
+}
+
+fn market_evidence_live(plan: &SchedulePlan, accepting_daa: u64) -> bool {
+    accepting_daa < plan.evidence_until_exclusive_daa()
 }
 
 fn freeze_window(blue: u64, ready_through: u64, release_from: u64) -> bool {
@@ -367,7 +416,7 @@ fn changes(
             let plan = SchedulePlan::read(native, policy, parent, opening.freeze.generation, opening.freeze.round)?
                 .ok_or_else(|| invalid("missing approved reservation plan"))?;
             if let Some(window) = market {
-                if point.daa_score >= plan.evidence_until_exclusive_daa()
+                if !market_evidence_live(&plan, point.daa_score)
                     || !policy.market_freeze_fits(window.accepting_slot, window.rate_clock_ms, opening.freeze.first_slot)
                 {
                     return Err(invalid("SCHEDULE cannot fit the next protected publication turn"));
@@ -449,6 +498,33 @@ mod tests {
         assert!(freeze_window(94, 93, 100));
         assert!(!freeze_window(95, 93, 100));
         assert!(!freeze_window(u64::MAX, 93, 100));
+    }
+
+    #[test]
+    fn tx_preview_checks_the_accepting_evidence_fence_and_requires_a_matching_child_clock() {
+        struct Clock(Option<(u64, u64)>);
+        impl ConsensusApi for Clock {
+            fn palw_tb1_candidate_clock(&self, _: Hash64) -> io::Result<(u64, u64)> {
+                self.0.ok_or_else(|| io::ErrorKind::WouldBlock.into())
+            }
+        }
+        let (policy, plans) = SchedulePlan::two_publication_plans_for_tests();
+        let plan = &plans[0];
+        let until = plan.evidence_until_exclusive_daa();
+        assert!(market_evidence_live(plan, until - 1));
+        assert!(!market_evidence_live(plan, until));
+        assert!(!market_evidence_live(plan, until + 3));
+        let freeze = ScheduleFreeze {
+            network: Hash64::from_u64_word(1), carrier_network: policy.carrier_network, policy_generation: policy.generation,
+            generation: 2, round: 3, roster: Hash64::from_u64_word(4), purpose_domain: policy.purpose_domain,
+            credit_set: Hash64::default(), reservation: Hash64::from_u64_word(7), allocation_policy: policy.allocation_policy,
+            first_slot: 14, end_slot_exclusive: 24,
+        };
+        let opening = ReserveOpening::new(freeze, BTreeMap::from([(Hash64::from_u64_word(8), ExecPurpose::Transactions)]));
+        for clock in [Clock(None), Clock(Some((94, until)))] {
+            let preview = opening.preview_tx(&clock, Hash64::from_u64_word(9), 93, &PalwChainStateV2::genesis(), &policy, 8000);
+            assert_eq!(preview.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        }
     }
 
     #[test]

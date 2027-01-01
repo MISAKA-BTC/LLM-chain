@@ -128,11 +128,11 @@ fn selected_assignment_cursor_cannot_reappear_as_fee_or_change() {
     let (row, mut tx, entries, _) = fixture(&[17; PUBKEY_BYTES]);
     let current = tx.inputs[0].previous_outpoint;
     let owner = &row.authorization.refund_payload.0;
-    assert!(conditional::locked_input(&tx, &entries, current, 175, owner));
-    assert!(!conditional::locked_input(&tx, &entries, tx.inputs[1].previous_outpoint, 175, owner));
-    assert!(!conditional::locked_input(&tx, &entries, current, 174, owner));
+    assert!(conditional::locked_input(&tx, &entries, current, row.funding_origin, 175, owner));
+    assert!(!conditional::locked_input(&tx, &entries, tx.inputs[1].previous_outpoint, row.funding_origin, 175, owner));
+    assert!(!conditional::locked_input(&tx, &entries, current, row.funding_origin, 174, owner));
     tx.inputs[1].previous_outpoint = current;
-    assert!(!conditional::locked_input(&tx, &entries, current, 175, owner));
+    assert!(!conditional::locked_input(&tx, &entries, current, row.funding_origin, 175, owner));
 }
 
 #[test]
@@ -187,6 +187,13 @@ fn accepted_poster_debit_requires_the_original_lock_and_populated_fee_inputs() {
     assert!(accepted(&entries[..1], 0).is_err());
     assert!(accepted(&entries, 9).is_err());
     let mut changed = entries.clone();
+    let point = tx.inputs[0].previous_outpoint;
+    assert!(poster_funding_coin_matches_v2(&row, point, &entries[0]));
+    assert!(!poster_funding_coin_matches_v2(&row, tx.inputs[1].previous_outpoint, &entries[0]));
+    changed[0].block_daa_score += 1;
+    assert!(!poster_funding_coin_matches_v2(&row, point, &changed[0]));
+    assert!(accepted(&changed, 10).is_err());
+    changed = entries.clone();
     changed[0].is_coinbase = true;
     assert!(accepted(&changed, 10).is_err());
     changed = entries.clone();
@@ -259,7 +266,51 @@ fn payer_signed_partial_op12_projects_without_inventing_acceptance() {
     assert_ne!(frame.payload.digest, plan.body_digest);
     let rooted = plan.accepted_funding_row_v2(&frame, &payload).unwrap();
     assert_eq!(rooted.last_settlement, Some(frame.payload));
+    let cursor = native_assignment_outpoint_v2(rooted.current_outpoint.unwrap());
+    let next = UtxoEntry::new(170, entries[0].script_public_key.clone(), 20, false);
+    let matches = |entry: &UtxoEntry, at| conditional::locked_coin(entry, cursor, at, 170, &row.authorization.refund_payload.0);
+    assert!(matches(&next, frame.payload.origin));
+    assert!(poster_funding_coin_matches_v2(&rooted, cursor, &next));
+    assert!(!poster_funding_coin_matches_v2(&rooted, cursor, &UtxoEntry { block_daa_score: 10, ..next.clone() }));
+    // A continuation retains the owner but was created by op12, not by F.
+    assert!(!matches(&UtxoEntry { block_daa_score: 10, ..next.clone() }, frame.payload.origin));
+    assert!(!matches(&next, AcceptedOrigin { carrier_transaction: row.funding_origin.carrier_transaction, ..frame.payload.origin }));
+
     assert!(qualify_assignment_spend_v2(&rooted, &auth, &transaction, &[170, 10], 20).is_err(), "stale before row cannot spend twice");
+    // Both debits can have the same DAA, but the continuation must
+    // already exist at the selected transaction position.
+    let mut follow = transaction.clone();
+    follow.inputs[0].previous_outpoint = cursor;
+    follow.outputs[0] = TransactionOutput::new(25, next.script_public_key.clone());
+    follow.outputs[1].value = 145;
+    follow.finalize();
+    let mut release = auth.clone();
+    release.before = rooted.clone();
+    release.dues[0] = AssignmentAuthorizedDueV2 {
+        source_leg: 3,
+        kind: AssignmentSettlementLegV2::Refund,
+        party: rooted.authorization.payer,
+        recipient: rooted.authorization.refund_payload,
+        amount: 25,
+        receipt: auth.dues[0].receipt,
+    };
+    release.daa = 19;
+    assert!(qualify_assignment_spend_v2(&rooted, &release, &follow, &[170, 10], 19).is_err());
+    release.daa = 20;
+    let second = qualify_assignment_spend_v2(&rooted, &release, &follow, &[170, 10], 20).unwrap();
+    let post = |ordinal| {
+        let at = AcceptedOrigin {
+            carrier_transaction: NativeHash64(follow.id().as_bytes()),
+            accepted_tx_ordinal: ordinal,
+            ..frame.header.origin
+        };
+        let next_frame =
+            assignment_frame_v2(row.assignment, 2, frame.header.id(), AssignmentJournalEventKindV2::Settlement, at, &payload, cap)
+                .unwrap();
+        second.accepted_funding_row_v2(&next_frame, &payload)
+    };
+    assert!(post(frame.header.origin.accepted_tx_ordinal).is_err());
+    assert_eq!(post(frame.header.origin.accepted_tx_ordinal + 1).unwrap().remaining().unwrap(), 145);
     let mut wrong = frame;
     wrong.payload.origin.carrier_transaction = NativeHash64([9; 64]);
     assert!(plan.accepted_funding_row_v2(&wrong, &payload).is_err());
@@ -307,6 +358,147 @@ fn unconsumed_assignment_refund_preserves_service_and_liability_on_the_continuat
     wrong.finalize();
     assert!(matches!(qualify(&wrong), Err(AssignmentFundsErrorV2::Output)));
     assert!(!plan.matches_cooperative_refund_v2(&row, &wrong, &[175, 10], 20));
+}
+
+#[test]
+fn r1_refund_preview_must_not_spend_the_same_principal_after_an_earlier_decision() {
+    let (mut row, mut tx, _, auth) = fixture(&[17; PUBKEY_BYTES]);
+    let prior = Hash64::from_u64_word(79);
+    let input = TransactionOutpoint::new(prior, 1);
+    let receipt = auth.dues[0].receipt;
+    row.current_outpoint = Some(point(input));
+    row.last_settlement = Some(AcceptedMaterial { origin: origin(prior, 15), digest: Digest([11; 64]) });
+    tx.inputs[0].previous_outpoint = input;
+    let spk = crate::mldsa87_primitives::p2pkh_mldsa87_spk(&row.authorization.refund_payload.0);
+    let preview = |f: &AssignmentFundingRow, amount, retained| {
+        let mut tx = tx.clone();
+        tx.outputs = vec![TransactionOutput::new(amount, spk.clone()), TransactionOutput::new(retained, spk.clone())];
+        tx.finalize();
+        f.validate_shape().unwrap();
+        qualify_unconsumed_assignment_refund_v2(f.clone(), receipt, &tx, &[amount + retained, 10], 20, 16000, 100)
+    };
+    row.fee.paid = 5;
+    row.fee.remaining -= 5;
+    row.earned_service_due = 0;
+    let allowed = preview(&row, 125, 45).unwrap();
+    assert_eq!(allowed.new.fee, row.fee);
+    let mut spent = row.clone();
+    spent.worker.paid = 100;
+    spent.worker.remaining = 0;
+    spent.worker_reserve = 0;
+    spent.earned_service_due = spent.fee.remaining;
+    assert!(matches!(preview(&spent, 25, 45), Err(AssignmentFundsErrorV2::Due)));
+    spent = row.clone();
+    spent.surplus.refunded = 1;
+    spent.surplus.remaining -= 1;
+    assert!(matches!(preview(&spent, 124, 45), Err(AssignmentFundsErrorV2::Due)));
+    spent = row.clone();
+    spent.capital.refunded = 1;
+    spent.capital.remaining -= 1;
+    spent.liability_floor -= 1;
+    assert!(matches!(preview(&spent, 125, 44), Err(AssignmentFundsErrorV2::Due)));
+    assert!(preview(&row, 125, 45).is_ok());
+}
+
+#[test]
+fn unused_refund_reopens_the_exact_populated_coin_and_external_fee_before_posting() {
+    let (row, mut tx, entries, auth) = fixture(&[17; PUBKEY_BYTES]);
+    let script = entries[0].script_public_key.clone();
+    tx.outputs = [125, 50, 7].map(|value| TransactionOutput::new(value, script.clone())).to_vec();
+    tx.finalize();
+    let plan = qualify_unconsumed_assignment_refund_v2(row, auth.dues[0].receipt, &tx, &[175, 10], 20, 16000, 100).unwrap();
+    plan.check_populated_debit_v2(&tx, &entries, 3).unwrap();
+    assert!(plan.check_populated_debit_v2(&tx, &entries, 10).is_err());
+    for coin in [
+        UtxoEntry::new(175, script.clone(), 11, false),
+        UtxoEntry::new(175, script.clone(), 10, true),
+        UtxoEntry::new(175, crate::mldsa87_primitives::p2pkh_mldsa87_spk(&[8; 64]), 10, false),
+        UtxoEntry::new(174, script, 10, false),
+    ] {
+        let mut other = entries.clone();
+        other[0] = coin;
+        assert!(plan.check_populated_debit_v2(&tx, &other, 3).is_err());
+    }
+}
+
+#[test]
+fn unused_refund_binds_the_live_service_lock_before_external_change() {
+    let (row, mut tx, entries, auth) = fixture(&[17; PUBKEY_BYTES]);
+    let script = entries[0].script_public_key.clone();
+    tx.outputs = [125, 50, 7].map(|value| TransactionOutput::new(value, script.clone())).to_vec();
+    tx.finalize();
+    let qualify =
+        |tx: &Transaction| qualify_unconsumed_assignment_refund_v2(row.clone(), auth.dues[0].receipt, tx, &[175, 10], 20, 16000, 100);
+    let plan = qualify(&tx).unwrap();
+    assert_eq!((plan.external_fee, plan.returned_now, plan.continued_now), (3, 125, 50));
+    let next = plan.new.current_outpoint.unwrap();
+    assert_eq!(native_assignment_outpoint_v2(next), TransactionOutpoint::new(tx.id(), 1));
+    let live = UtxoEntry::new(50, script.clone(), 20, false);
+    assert!(matches_funding_continuation_v2(&tx.outputs, next.index, plan.continued_now, Some(&live)));
+    assert!(!matches_funding_continuation_v2(&tx.outputs, next.index, plan.continued_now, None));
+    assert!(!matches_funding_continuation_v2(&tx.outputs, 0, 125, Some(&UtxoEntry::new(125, script, 20, false))));
+    tx.outputs.swap(1, 2);
+    tx.finalize();
+    assert!(qualify(&tx).is_err());
+    assert!(!plan.matches_populated_spend_v2(&row, &tx, &[175, 10], 20));
+}
+
+#[test]
+fn partial_preview_cannot_erase_other_legs_or_duplicate_a_refund_under_another_receipt() {
+    let (row, mut tx, _, mut auth) = fixture(&[17; PUBKEY_BYTES]);
+    let qualify =
+        |tx: &Transaction, auth: &AssignmentSpendAuthorizationV2| qualify_assignment_spend_v2(&row, auth, tx, &[175, 10], 20);
+    qualify(&tx, &auth).unwrap();
+    for index in [0, 2] {
+        let mut reduced = auth.clone();
+        reduced.protected_after[index] -= 1;
+        assert!(matches!(qualify(&tx, &reduced), Err(AssignmentFundsErrorV2::ProtectedFloor)));
+    }
+
+    // The original five units remain payable even after refunding unused
+    // budget. The same combined output can cover two *different* tranches.
+    tx.outputs[0].script_public_key = tx.outputs[1].script_public_key.clone();
+    tx.finalize();
+    auth.protected_after[1] = row.earned_service_due;
+    let due = &mut auth.dues[0];
+    due.kind = AssignmentSettlementLegV2::Refund;
+    due.party = row.authorization.payer;
+    due.recipient = row.authorization.refund_payload;
+    due.amount = 2;
+    let mut other = due.clone();
+    other.amount = 3;
+    other.receipt.digest = Digest([99; 64]);
+    assert_eq!(due.obligation(&row).unwrap(), other.obligation(&row).unwrap());
+    auth.dues.push(other);
+    assert!(matches!(qualify(&tx, &auth), Err(AssignmentFundsErrorV2::Due)));
+    auth.dues[1].source_leg = 3;
+    auth.dues[1].receipt = auth.dues[0].receipt;
+    let valid = qualify(&tx, &auth).unwrap();
+    assert_eq!((valid.returned_now, valid.continued_now, valid.external_fee), (5, 170, 10));
+    assert_eq!((valid.new.fee.refunded, valid.new.surplus.refunded, valid.new.earned_service_due), (2, 3, 5));
+    auth.protected_after[1] = 4;
+    assert!(matches!(qualify(&tx, &auth), Err(AssignmentFundsErrorV2::ProtectedFloor)));
+}
+
+#[test]
+fn partial_preview_cannot_repeat_a_single_burn_across_fee_and_surplus() {
+    let (row, mut tx, _, mut auth) = fixture(&[17; PUBKEY_BYTES]);
+    tx.outputs.remove(0);
+    tx.finalize();
+    auth.protected_after[1] = row.earned_service_due;
+    let due = &mut auth.dues[0];
+    due.kind = AssignmentSettlementLegV2::Burn;
+    due.recipient = Digest([0; 64]);
+    due.amount = 2;
+    let mut extra = due.clone();
+    extra.amount = 3;
+    extra.source_leg = 3;
+    auth.dues.push(extra);
+    let qualify = |auth: &AssignmentSpendAuthorizationV2| qualify_assignment_spend_v2(&row, auth, &tx, &[175, 10], 20);
+    assert!(matches!(qualify(&auth), Err(AssignmentFundsErrorV2::Due)));
+    auth.dues[1].receipt.digest = Digest([77; 64]);
+    let valid = qualify(&auth).unwrap();
+    assert_eq!((valid.burned_now, valid.continued_now, valid.external_fee), (5, 170, 10));
 }
 
 #[test]
@@ -393,6 +585,13 @@ fn archived_assignment_coin_rejects_a_conserving_but_different_initial_split() {
 pub(crate) fn journal_fixture()
 -> (misaka_palw_positive_contract::assignment::rows::AssignmentRow, AssignmentFundingRow, Transaction, AssignmentSpendAuthorizationV2)
 {
+    journal_fixture_for([17; PUBKEY_BYTES])
+}
+
+pub(crate) fn journal_fixture_for(
+    key: [u8; PUBKEY_BYTES],
+) -> (misaka_palw_positive_contract::assignment::rows::AssignmentRow, AssignmentFundingRow, Transaction, AssignmentSpendAuthorizationV2)
+{
     use assignment_fixture::{bundle, d};
     use misaka_palw_positive_contract::{
         assignment::{
@@ -402,7 +601,6 @@ pub(crate) fn journal_fixture()
         messages::AggregateBudget,
         native::ruleset_id,
     };
-    let key = [17; PUBKEY_BYTES];
     let mut b = bundle();
     b.terms.ruleset = ruleset_id(d(31), d(32));
     b.terms.payer = principal(&key);
@@ -474,4 +672,18 @@ pub(crate) fn journal_fixture()
     };
     row.validate_shape().unwrap();
     (row, funds, tx, auth)
+}
+
+#[test]
+fn relay_keeps_the_entire_original_refund_window_before_rollback() {
+    let covers = relay_covers_refund_v2;
+    assert!(covers(117, 5, 100, Some(112)));
+    assert!(!covers(116, 5, 100, Some(112)));
+    assert!(!covers(117, 5, 100, Some(100)));
+    assert!(!covers(4, 5, 0, None));
+    assert!(!covers(105, 5, 100, None));
+    // This pair passes the structural floor only. It cannot fund the spend.
+    assert!(covers(106, 5, 100, None));
+    assert!(!covers(106, 5, 100, Some(112)));
+    assert!(!covers(u64::MAX, 1, u64::MAX - 1, None));
 }

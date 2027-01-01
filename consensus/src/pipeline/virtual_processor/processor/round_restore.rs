@@ -62,6 +62,43 @@ impl<'a> History<'a> {
         Ok(Self { vp, floor: vp.carrier_floor_v1()?, events: Vec::new() })
     }
 
+    /// The same pinned lower bound used by court_event and the reverse walk.
+    pub(super) fn court_history_floor_v3(&self) -> (BlockHash, u64, u64) {
+        self.floor.point
+    }
+
+    // This is an endpoint for a payment rewind, never a carrier. Its
+    // clock must be checked against the committed state at the boundary.
+    pub(super) fn court_payment_floor_v3(&mut self, point: (BlockHash, u64, u64), clock: u64) -> io::Result<()> {
+        if point != self.floor.point { return Err(invalid("Court payment endpoint differs from pinned history")); }
+        self.court_floor_endpoint(Some(CutClock::Schedule(clock)))
+    }
+
+    pub(super) fn court_floor_endpoint(&mut self, clock: Option<CutClock>) -> io::Result<()> {
+        let point = self.floor.point;
+        let quota = reserve_native_requests_v1(4 * size_of::<Event>() as u64).map_err(|e| io::Error::new(ErrorKind::WouldBlock, e))?;
+        self.events.try_reserve(1).map_err(|e| io::Error::new(ErrorKind::OutOfMemory, e))?;
+        self.events.push((point.2, point.0, clock, quota));
+        Ok(())
+    }
+
+    // The oldest event stops the walk before its incoming edge. If the
+    // first payment is itself on that event, include its actual parent
+    // as a stopping point. This adds neither an approval nor a clock.
+    pub(super) fn court_debit_parent_v3(&mut self, block: BlockHash, blue: u64) -> io::Result<()> {
+        if blue <= self.floor.point.2 || block == self.floor.point.0 {
+            return Err(invalid("Court payment cannot cross its retained boundary"));
+        }
+        let parent = self.court_parent(block)?;
+        if parent == self.floor.point.0 {
+            return self.court_floor_endpoint(None);
+        }
+        let prior = self.remember(parent, None, None, None)?.ok_or_else(||
+            super::super::palw_historical_state_v1::missing_history_v1("missing Court payment predecessor"))?;
+        if prior >= blue { return Err(invalid("Court payment did not follow its predecessor")); }
+        Ok(())
+    }
+
     // Court supplies absolute schedule timestamps only for the monotonic
     // clock. Raw V1 observations need the immediate parent's timestamp.
     pub(super) fn court_event(
@@ -143,24 +180,41 @@ impl<'a> History<'a> {
         self.finish_with_edges(block, clock, |_, _| Ok(()))
     }
 
+    // Include the last visited block (without an incoming edge) before
+    // checking the pinned generation, even for an empty schedule.
     pub(super) fn finish_with_edges(
         mut self, block: BlockHash, clock: u64,
-        mut verify: impl FnMut(BlockHash, BlockHash) -> io::Result<()>,
+        mut verify: impl FnMut(BlockHash, Option<BlockHash>) -> io::Result<()>,
     ) -> io::Result<()> {
         let vp = self.vp;
-        let result = walk(self.events, block, clock, |block| {
+        let result = walk_with_boundary(self.events, block, clock, |block| {
             if vp.is_consensus_exiting.load(Ordering::Acquire) { return Err(ErrorKind::Interrupted.into()); }
             let header = vp.headers_store.get_header(block).map_err(reader_store_io_error)?;
             check_history_header_v1(&header, block)?;
             Ok((header.blue_score, header.timestamp))
-        }, |block| {
-            let parent = self.floor.parent(vp, block)?;
-            verify(block, parent)?;
-            Ok(parent)
+        }, |block| self.floor.parent(vp, block), |block, prior| {
+            if vp.is_consensus_exiting.load(Ordering::Acquire) { return Err(ErrorKind::Interrupted.into()); }
+            verify(block, prior)
         });
         self.floor.check(vp)?;
         result
     }
+}
+
+fn walk_with_boundary(
+    events: Vec<Event>, block: BlockHash, clock: u64,
+    read: impl FnMut(BlockHash) -> io::Result<(u64, u64)>,
+    mut parent: impl FnMut(BlockHash) -> io::Result<BlockHash>,
+    mut verify: impl FnMut(BlockHash, Option<BlockHash>) -> io::Result<()>,
+) -> io::Result<()> {
+    let mut last = block;
+    walk(events, block, clock, read, |child| {
+        let prior = parent(child)?;
+        verify(child, Some(prior))?;
+        last = prior;
+        Ok(prior)
+    })?;
+    verify(last, None)
 }
 
 fn walk(
@@ -331,6 +385,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn court_payment_walk_visits_the_original_boundary_once_without_inventing_a_child() {
+        let h = BlockHash::from_u64_word;
+        let mut visited = Vec::new();
+        for has_history in [false, true] {
+            visited.clear();
+            let events = if has_history { vec![(2, h(2), None, None)] } else { vec![] };
+            walk_with_boundary(events, h(4), 100, |b| {
+                Ok((if b == h(4) { 4 } else if b == h(3) { 3 } else { 2 }, 100))
+            }, |b| {
+                assert_ne!(b, h(2));
+                Ok(if b == h(4) { h(3) } else { h(2) })
+            }, |b, parent| {
+                visited.push((b, parent));
+                Ok(())
+            }).unwrap();
+            if has_history {
+                assert_eq!(visited, [(h(4), Some(h(3))), (h(3), Some(h(2))), (h(2), None)]);
+            } else {
+                assert_eq!(visited, [(h(4), None)]);
+            }
+        }
+    }
+
+    #[test]
     fn round_restore_checks_original_consent_version_and_complete_packet() {
         use kaspa_consensus_core::palw_fast_final600::cycle::{CycleLeaseV1, LEASE_TAG};
         let control = |payload| Transaction::new(0, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, payload);
@@ -392,6 +470,63 @@ mod tests {
         run(Some(Raw(54))).unwrap();
         assert_eq!(run(Some(Raw(55))).unwrap_err().kind(), ErrorKind::InvalidData);
         assert_eq!(run(None).unwrap_err().kind(), ErrorKind::WouldBlock);
+    }
+
+    #[test]
+    fn released_unpublished_failure_rewinds_the_original_edge_without_opening_the_floor() {
+        let h = BlockHash::from_u64_word;
+        let replay = |include_parent: bool, available: bool| {
+            // A jumped deadline can record Original, miss and lock at
+            // once. All three point at 7, so none is its predecessor.
+            let mut events = Vec::new();
+            for _ in 0..3 {
+                events.push((7, h(7), Some(CutClock::Schedule(100)), None));
+            }
+            if include_parent { events.push((3, h(3), None, None)); }
+            let mut edges = Vec::new();
+            walk(events, h(8), 100, |id| {
+                Ok(if id == h(8) { (8, 120) } else if id == h(7) { (7, 100) } else { (3, 100) })
+            }, |child| {
+                assert_ne!(child, h(3));
+                if child == h(7) && !available { return Err(pending("missing Original delta")); }
+                edges.push(child);
+                Ok(if child == h(8) { h(7) } else { h(3) })
+            })?;
+            Ok::<_, io::Error>(edges)
+        };
+        assert_eq!(replay(false, true).unwrap(), [h(8)]);
+        assert_eq!(replay(true, false).unwrap_err().kind(), ErrorKind::WouldBlock);
+        assert_eq!(replay(true, true).unwrap(), [h(8), h(7)]);
+    }
+
+    #[test]
+    fn released_supplier_first_on_approval_rewinds_to_its_parent_without_crossing_the_floor() {
+        let h = BlockHash::from_u64_word;
+        let run = |floor_event: bool, available: bool| {
+            // The approval and deposit are both in block 5. The first
+            // lock and a later coinbase follow, with gaps in Blue scores.
+            let mut events = vec![
+                (5, h(5), Some(CutClock::Schedule(50)), None),
+                (5, h(5), Some(CutClock::Schedule(50)), None),
+                (9, h(9), Some(CutClock::Schedule(80)), None),
+                (9, h(9), Some(CutClock::Crossing(75)), None),
+            ];
+            if floor_event { events.push((2, h(2), None, None)); }
+            let mut debits = Vec::new();
+            walk(events, h(10), 80, |b| {
+                Ok(if b == h(10) { (10, 95) } else if b == h(9) { (9, 80) }
+                    else if b == h(5) { (5, 80) } else { (2, 40) })
+            }, |child| {
+                assert_ne!(child, h(2));
+                if child == h(5) && !available { return Err(pending("missing retained deposit")); }
+                debits.push(child);
+                Ok(if child == h(10) { h(9) } else if child == h(9) { h(5) } else { h(2) })
+            })?;
+            Ok::<_, io::Error>(debits)
+        };
+        assert_eq!(run(false, true).unwrap(), [h(10), h(9)]);
+        assert_eq!(run(true, false).unwrap_err().kind(), ErrorKind::WouldBlock);
+        assert_eq!(run(true, true).unwrap(), [h(10), h(9), h(5)]);
     }
 
     #[test]

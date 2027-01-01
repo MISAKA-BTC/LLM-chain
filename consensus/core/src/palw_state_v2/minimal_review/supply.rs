@@ -1,6 +1,7 @@
 //! Authenticated initial publication of independently chosen root openings.
 //! Only the ordinary paid, supplied Material carrier can mint a probe receipt.
 use super::*;
+mod payments;
 use crate::palw_tb1::panel_material::{MaterialCaseOpened,PanelMaterialCase,MaterialPayment,PublicOpening,REPLY_TAG};
 pub(super) const PROBE:&[u8]=b"MinimalReview/v2/supply-probe/";
 pub(super) const SUPPLY_ACTIVE:&[u8]=b"MinimalReview/v2/supply-active/";
@@ -62,11 +63,18 @@ impl PalwChainStateV2 {
         if !open.additional.is_empty()||!open.retain||!open.funded_capacity_notice(){return Ok(false)}
         let Some(work)=self.minimal_work_record(open.original)? else{return Ok(false)};
         let p=&work.set.policy.supply;
-        let total=open.payment.ok_or_else(||invalid("supply fee missing"))?.fee.checked_add(open.reference_payment.ok_or_else(||invalid("supply reference fee missing"))?.fee)
-            .ok_or_else(||invalid("supply fees overflow"))?;
+        let payment = open.payment.ok_or_else(|| invalid("supply fee missing"))?;
+        let reference = open.reference_payment.ok_or_else(|| invalid("supply reference fee missing"))?;
+        let total = payment.fee.checked_add(reference.fee).ok_or_else(|| invalid("supply fees overflow"))?;
         if bytes.len() as u64>p.max_probe_bytes||total>p.max_probe_fee_sompi{return Ok(false)}
-        Ok(self.minimal_supply_probe_coordinates(open.original)?.iter().any(|pos|pos.key(open.original)==open.actor
-            &&open.case.public_position(open.original,open.actor)==Some(*pos)))
+        if !self.minimal_supply_probe_coordinates(open.original)?.iter().any(|pos|pos.key(open.original)==open.actor
+            &&open.case.public_position(open.original,open.actor)==Some(*pos)) { return Ok(false); }
+        // A selected startup coordinate with a conflicting debit must
+        // not fall through to ordinary post-publication request handling.
+        if !payments::available(self, [payment.input, reference.input])? {
+            return Err(invalid("startup payment overlaps a reserved input"));
+        }
+        Ok(true)
     }
 }
 fn payment_equal(a:&MaterialPayment,b:&MaterialPayment)->bool{a.transaction==b.transaction&&a.input==b.input&&a.payer==b.payer&&a.fee==b.fee}
@@ -107,15 +115,11 @@ pub(in crate::palw_state_v2) fn record_probe(b:&mut TransitionBuilder<'_>,point:
     let row=ProbeRecord {lease:work.lease,claim:open.original,approval:approval.receipt().id(),actor:open.actor,case,
         opening:open.supplied.as_ref().ok_or(INVALID)?.0.clone(),payment:open.payment.ok_or(INVALID)?,
         reference:open.reference_payment.ok_or(INVALID)?,accepted:*point,clock_ms:clock};
-    check_probe(b.state.kernel_route.as_ref().ok_or(INVALID)?,&row).map_err(|_|INVALID)?;
-    write(b,work.lease,probe_key(open.original,open.actor),Some(&row))?;
     let route=b.state.kernel_route.as_ref().ok_or(INVALID)?;
     let (_,_,positions)=coordinates(route,open.original).map_err(|_|INVALID)?.ok_or(INVALID)?;
-    let mut probes=Vec::new();
-    for position in positions {
-        let Some(probe):Option<ProbeRecord>=read(route,probe_key(open.original,position.key(open.original))).map_err(|_|INVALID)? else{return Ok(())};
-        check_probe(route,&probe).map_err(|_|INVALID)?;probes.push(probe.id());
-    }
+    let selected = payments::probe_ids(route, open.original, &positions, Some(&row), Some((*point, clock))).map_err(|_| INVALID)?;
+    write(b,work.lease,probe_key(open.original,open.actor),Some(&row))?;
+    let Some(probes) = selected else { return Ok(()) };
     let ready=NativeSupplyStartV1 {version:VERSION,lease:work.lease,claim:open.original,original_block:work.set.source.original_block,
         approval:approval.receipt().id(),opened:*point,opened_ms:clock,probes};
     write(b,work.lease,key(READY,open.original),Some(&ready))?;
@@ -126,23 +130,17 @@ pub(in crate::palw_state_v2) fn authenticated_supply_from_route(route:&PalwKerne
     ->io::Result<Option<NativeSupplyStartV1>>{
     let Some(row):Option<NativeSupplyStartV1>=read(route,key(READY,claim))? else{return Ok(None)};
     let (work,approval,positions)=coordinates(route,claim)?.ok_or_else(||invalid("supply start lost its exact approval"))?;
-    let mut ids=Vec::new();let mut latest=0u64;let mut last_block=false;
-    for position in positions {
-        let p:ProbeRecord=read(route,probe_key(claim,position.key(claim)))?.ok_or_else(||invalid("supply start omits a selected root probe"))?;
-        check_probe(route,&p)?;ids.push(p.id());latest=latest.max(p.clock_ms);last_block|=p.accepted==row.opened;
-        if !super::validation::point_at_or_before(p.accepted,row.opened)
-            || (p.accepted==row.opened && p.clock_ms!=row.opened_ms) {
-            return Err(invalid("supply start predates actual publication or changes its accepting clock"));
-        }
-    }
+    let ids = payments::probe_ids(route, claim, &positions, None, Some((row.opened, row.opened_ms)))?
+        .ok_or_else(|| invalid("supply start omits a selected root probe"))?;
     if row.version!=VERSION||row.claim!=claim||row.lease!=work.lease||row.approval!=approval.receipt.id()
-        ||row.original_block!=work.set.source.original_block||row.probes!=ids||row.opened_ms!=latest||!last_block {
+        ||row.original_block!=work.set.source.original_block||row.probes!=ids {
         return Err(invalid("supply start differs from all actual probe receipts"));
     }Ok(Some(row))
 }
 pub(in crate::palw_state_v2) fn authenticated_startup_probe(route:&PalwKernelRouteStateV1,claim:Hash64,actor:Hash64)
     ->io::Result<Option<(u64,u64)>>{
     let Some(row):Option<ProbeRecord>=read(route,probe_key(claim,actor))? else{return Ok(None)};
+    if row.claim != claim || row.actor != actor { return Err(invalid("selected startup probe changed owner")); }
     check_probe(route,&row)?;
     Ok(Some((row.clock_ms,row.clock_ms)))
 }
@@ -162,7 +160,12 @@ pub(super) fn validate_row(route:&PalwKernelRouteStateV1,k:&[u8],raw:&[u8])->io:
         let work=work_from_route(route,claim)?.ok_or_else(||invalid("pending supply lost Original"))?;
         if borsh::from_slice::<Hash64>(raw)?!=work.lease || approval_from_route(route,claim)?.is_none()
             || read::<NativeSupplyStartV1>(route,key(READY,claim))?.is_some()
-            || route.aux.contains_key(&(TABLE,key(fault::FAULT,claim)))||route.aux.contains_key(&(TABLE,key(failure::FAILED,claim))){return Err(invalid("pending supply lost active exact approval"));}Ok(true)
+            || route.aux.contains_key(&(TABLE,key(fault::FAULT,claim)))||route.aux.contains_key(&(TABLE,key(failure::FAILED,claim))){return Err(invalid("pending supply lost active exact approval"));}
+        let (_, _, positions) = coordinates(route, claim)?.ok_or_else(|| invalid("missing pending startup coordinates"))?;
+        if payments::probe_ids(route, claim, &positions, None, None)?.is_some() {
+            return Err(invalid("complete startup set remains pending"));
+        }
+        Ok(true)
     }else if k.starts_with(PROBE){let row:ProbeRecord=borsh::from_slice(raw)?;
         if k!=probe_key(row.claim,row.actor){return Err(invalid("supply probe row key changed"));}check_probe(route,&row)?;Ok(true)
     }else if k.starts_with(READY){let row:NativeSupplyStartV1=borsh::from_slice(raw)?;

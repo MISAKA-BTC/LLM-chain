@@ -283,6 +283,10 @@ impl ChunkBudget {
         Ok(true)
     }
 
+    pub fn reserve_assignment_strict_v2(&mut self) -> io::Result<()> {
+        self.meter.get_mut().reserve_assignment_strict_v2()
+    }
+
     pub fn exceeded(&self) -> bool {
         self.exceeded.get()
     }

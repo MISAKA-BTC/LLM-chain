@@ -13,15 +13,19 @@ use kaspa_consensus_core::{
     tx::Transaction,
 };
 
+#[path = "gc2_material_turns.rs"]
+mod turns;
+
 // Fixed-size projection of a checked body. Holding this through a walk
 // does not keep the original payload or the input script in memory.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(in super::super) struct Leg {
     pub id: Hash64,
     pub ordinal: u32,
     pub input: TransactionOutpoint,
     payer: Hash64,
     amount: u64,
+    change: u64,
 }
 
 impl Leg {
@@ -43,8 +47,28 @@ impl Leg {
             ordinal: u32::try_from(index).map_err(|_| invalid("material ordinal overflow"))?,
             input: paid.input,
             payer: paid.payer,
+            change: change.value,
             amount: change.value.checked_add(paid.fee).ok_or_else(|| invalid("material change plus fee overflow"))?,
         })
+    }
+
+    pub(in super::super) fn funds(self, next: Self) -> bool {
+        self.provides(next.input, next.payer, next.amount)
+    }
+
+    pub(in super::super) fn provides(self, point: TransactionOutpoint, payer: Hash64, gross: u64) -> bool {
+        point == TransactionOutpoint::new(self.id, 0) && self.payer == payer && self.change == gross
+    }
+
+    pub(in super::super) fn matches_input(self, payer: Hash64, gross: u64) -> bool {
+        self.payer == payer && self.amount == gross
+    }
+
+    pub(in super::super) fn created(self, coin: &UtxoEntry, accepted: u64) -> bool {
+        !coin.is_coinbase
+            && coin.block_daa_score == accepted
+            && coin.amount == self.change
+            && p2pkh_mldsa87_payload(&coin.script_public_key) == Some(self.payer)
     }
 
     pub(in super::super) fn check(&self, coin: &UtxoEntry, daa: u64) -> io::Result<()> {
@@ -58,38 +82,46 @@ impl Leg {
     }
 }
 
+// Carry only the checked transaction projection and the physical coin's
+// origin into the selected walk. These inputs have not been spent yet.
+pub(in super::super) type TipInputs = [Option<(Leg, u64, bool)>; 2];
+
 fn reopen(
     index: usize,
     tx: &Transaction,
     paid: MaterialPayment,
     daa: u64,
     read: &mut impl FnMut(&TransactionOutpoint) -> io::Result<Option<UtxoEntry>>,
-) -> io::Result<()> {
+) -> io::Result<(Leg, u64, bool)> {
     let leg = Leg::read(index, tx, paid)?;
     let coin = read(&leg.input)?.ok_or_else(|| invalid("selected material fee input is absent"))?;
     leg.check(&coin, daa)?;
+    let input = (leg, coin.block_daa_score, coin.is_coinbase);
     let original = Qf1FilingSource::from_transaction(tx, |_| Some(coin));
     if original.funding != Some((leg.input, leg.payer)) {
         return Err(invalid("selected material fee signature differs"));
     }
-    Ok(())
+    Ok(input)
 }
 
 pub(super) fn check_tip(
     vp: &VirtualStateProcessor,
     state: &PalwChainStateV2,
     mut read: impl FnMut(&TransactionOutpoint) -> io::Result<Option<UtxoEntry>>,
-) -> io::Result<()> {
+) -> io::Result<TipInputs> {
     let tip = state.last_point().ok_or_else(|| invalid("missing material funding view"))?;
-    let Some(main) = state.qf1_material_payment(tip.block) else { return Ok(()) };
     if state.gc2_protocol_manifest()?.is_none() {
-        return Ok(());
+        return Ok([None; 2]);
     }
-    let body = vp.restored_body_v1(tip.block)?;
+    // An empty service opportunity can be the last selected block.
+    // It need not include, or ever be followed by, a material payment.
+    turns::check(vp, state, (tip.block, tip.daa_score), &mut read)?;
+    let Some(main) = state.qf1_material_payment(tip.block) else { return Ok([None; 2]) };
+    let body = vp.restored_supplier_body(state, tip.block)?;
     let transactions = &body.transactions;
     let (award, reference) = Moe2AwardSource::from_transactions_with_carrier(transactions.iter()).map_err(|e| invalid(e.reason()))?;
     if state.gc2_selected_court_v3(award.reference.claim)?.is_none() {
-        return Ok(());
+        return Ok([None; 2]);
     }
     let mut candidates = transactions.iter().enumerate().filter(|(_, tx)| {
         tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE
@@ -99,16 +131,16 @@ pub(super) fn check_tip(
     if candidates.next().is_some() || body.header.daa_score != tip.daa_score {
         return Err(invalid("ambiguous selected material receipt or clock"));
     }
-    reopen(index, tx, main, tip.daa_score, &mut read)?;
+    let mut inputs = [Some(reopen(index, tx, main, tip.daa_score, &mut read)?), None];
     if let Some(other) = state.qf1_material_reference_payment(tip.block) {
         if other.input == main.input || other.transaction == main.transaction {
             return Err(invalid("material reference shares the main debit"));
         }
         let index =
             transactions.iter().position(|tx| std::ptr::eq(tx, reference)).ok_or_else(|| invalid("material reference absent"))?;
-        reopen(index, reference, other, tip.daa_score, &mut read)?;
+        inputs[1] = Some(reopen(index, reference, other, tip.daa_score, &mut read)?);
     }
-    Ok(())
+    Ok(inputs)
 }
 
 #[cfg(test)]
@@ -119,7 +151,7 @@ mod tests {
     #[test]
     fn selected_material_input_requires_the_original_gross_owner_and_clock() {
         let h = Hash64::from_u64_word;
-        let leg = Leg { id: h(1), ordinal: 1, input: TransactionOutpoint::new(h(2), 0), payer: h(3), amount: 25 };
+        let leg = Leg { id: h(1), ordinal: 1, input: TransactionOutpoint::new(h(2), 0), payer: h(3), amount: 25, change: 20 };
         let coin = |value, owner: Hash64, daa| UtxoEntry::new(value, p2pkh_mldsa87_spk(&owner.as_bytes()), daa, false);
         leg.check(&coin(25, h(3), 10), 10).unwrap();
         for bad in [coin(24, h(3), 10), coin(25, h(4), 10), coin(25, h(3), 11)] {

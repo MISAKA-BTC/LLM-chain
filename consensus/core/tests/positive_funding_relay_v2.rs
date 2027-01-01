@@ -2,6 +2,7 @@
 //! acceptance, metadata burn, custody, a future output or payment entitlement.
 use kaspa_consensus_core::{
     Hash64,
+    palw_kernel_route_v1::{PalwKernelRouteStateV1 as Route, palw_kernel_route_policy_v1},
     palw_native_resource_v1::{NativeSnapshotResourceLimitsV1, arm_native_logical_limits_v1},
     palw_positive_funding_relay_v2::*,
     palw_positive_relay_signature_v2::FundingRelaySignatureTemplateV2,
@@ -10,6 +11,7 @@ use kaspa_consensus_core::{
 };
 use libcrux_ml_dsa::ml_dsa_87::portable as mldsa;
 use misaka_palw_positive_contract::{
+    ContractError,
     assignment::{AssignmentId, funding_relay::*, funding_relay_policy::*, funding_relay_rows::*},
     identity::*,
     native::KERNEL_AUX_TABLE,
@@ -184,7 +186,7 @@ fn structural_restore_requires_complete_same_material_and_one_purpose_per_outpoi
     rows.insert(k.clone(), v);
     let report = validate_positive_aux_restore_v2(&rows).unwrap();
     assert_eq!(report.rows, 2);
-    assert_eq!(report.signature_checks, 1);
+    assert_eq!(report.signature_checks, 2);
     assert_eq!(report.cases, 0);
     let mut changed = custody.clone();
     changed.relay_signature[0] ^= 1;
@@ -232,50 +234,151 @@ fn structural_restore_requires_complete_same_material_and_one_purpose_per_outpoi
     );
 }
 
+fn relay_route(body: &FundingRelayRegistrationBodyV2, payer: [u8; PUBKEY_BYTES]) -> (Route, AcceptedOrigin) {
+    let origin = AcceptedOrigin {
+        accepting_block: NativeHash64([55; 64]),
+        carrier_block: NativeHash64([56; 64]),
+        carrier_transaction: NativeHash64([57; 64]),
+        accepted_tx_ordinal: 0,
+        event_ordinal: 0,
+        accepted_daa: 50,
+        accepted_blue_score: 50,
+    };
+
+    let (fees, physical, policy) = metadata_preimages();
+    let fee = fees.registration_quote(&policy, &physical, &body.terms, origin.accepted_daa).unwrap().fee;
+    let (auth, custody) = FundingRelayAuthorizationRowV2::registration_rows(
+        body,
+        payer,
+        origin,
+        policy,
+        fees,
+        physical,
+        FundingRelayCarrierFeesV2::new(fee, 0, fee, 0).unwrap(),
+    )
+    .unwrap();
+    // Recreate every dependent digest, reservation and metadata charge.
+    custody.check_pair(&auth).unwrap();
+    let mut route =
+        Route::new(palw_kernel_route_policy_v1(Hash64::from_u64_word(61), Hash64::from_u64_word(62)), None, Default::default());
+    for value in [NativeRowBody::FundingRelayAuthorization(auth), NativeRowBody::FundingRelayCustody(custody)] {
+        let row = NativeRowValue::new(value).unwrap();
+        route.aux.insert((KERNEL_AUX_TABLE, row.body.key().encode()), row.encode().unwrap());
+    }
+    (route, origin)
+}
+
+#[test]
+fn served_relay_rechecks_both_signatures_even_when_all_material_links_and_roots_agree() {
+    use kaspa_consensus_core::palw_positive_rows_v2::PositiveRowErrorV2;
+    let (body, payer) = fixture();
+    let build = |body: &FundingRelayRegistrationBodyV2| relay_route(body, payer).0;
+    let serve = |route: &Route| {
+        Route::from_served_rows_v1(
+            &borsh::to_vec(&route.header).unwrap(),
+            route.aux.iter().map(|((t, k), v)| (*t, k.clone(), v.clone())),
+            &route.ledger_root(),
+            &route.aux_root(),
+        )
+    };
+    let route = build(&body);
+    let recovered = serve(&route).unwrap();
+    assert_eq!(recovered.aux, route.aux);
+    assert_eq!(validate_positive_aux_restore_v2(&recovered.aux).unwrap().signature_checks, 2);
+    for purpose in [false, true] {
+        let mut changed = body.clone();
+        if purpose {
+            changed.purpose_signature[0] ^= 1;
+        } else {
+            changed.relay_signature[0] ^= 1;
+        }
+        let other = build(&changed);
+        assert_eq!(validate_positive_aux_restore_v2(&other.aux), Err(PositiveRowErrorV2::Contract(ContractError::Signature)));
+        let why = serve(&other).unwrap_err();
+        assert!(why.contains("inconsistent Positive aux rows") && why.contains("Signature"), "{why}");
+    }
+    let keys = mldsa::generate_key_pair([51; 32]);
+    for replace_refund in [false, true] {
+        let mut changed = body.clone();
+        if replace_refund {
+            changed.terms.refund_payload = d(86);
+        } else {
+            changed.terms.expected_amount += 1;
+        }
+        // A valid purpose over new terms cannot repurpose the original
+        // pre-signed input or redirect its refund to another payload.
+        changed.purpose_signature =
+            *mldsa::sign(&keys.signing_key, &changed.terms.id().0, FUNDING_RELAY_REGISTER_CONTEXT_V2, [87; 32]).unwrap().as_ref();
+        let other = build(&changed);
+        let error = if replace_refund { ContractError::Identity } else { ContractError::Signature };
+        assert_eq!(validate_positive_aux_restore_v2(&other.aux), Err(PositiveRowErrorV2::Contract(error)));
+        assert!(serve(&other).unwrap_err().contains("inconsistent Positive aux rows"));
+    }
+    // A failed page cannot poison a retry with the original selected pair.
+    assert_eq!(serve(&route).unwrap().aux, recovered.aux);
+}
+
+#[test]
+fn relay_delta_restores_the_same_pair_and_never_installs_an_orphan_or_resigned_image() {
+    use kaspa_consensus_core::palw_state_v2::{
+        PalwBlockContextV2, PalwChainStateV2, PalwDeltaEntryV2 as Entry, PalwStateCarriageV2 as Carriage, PalwStateDeltaV2 as Delta,
+        PalwStateParamsV2, apply_delta_v2, revert_delta_v2,
+    };
+    let (mut body, payer) = fixture();
+    let (mut route, origin) = relay_route(&body, payer);
+    let point = PalwBlockContextV2 {
+        block: Hash64::from_bytes(origin.accepting_block.0),
+        daa_score: origin.accepted_daa,
+        blue_score: origin.accepted_blue_score,
+        subsidy: 0,
+    };
+    let delta = |route: &Route| {
+        let mut entries: Vec<_> = route
+            .aux
+            .iter()
+            .map(|((t, k), v)| Entry::KernelRouteRow { table: *t, key: k.clone(), old: None, new: Some(v.clone()) })
+            .collect();
+        assert_eq!(entries.len(), 2);
+        entries.push(Entry::LastPoint { old: None, new: Some(point) });
+        Delta { point, entries }
+    };
+    let accepted = delta(&route);
+    let selected = route.aux_root();
+    route.aux.clear();
+    let params = PalwStateParamsV2::new(500, 1, 1, 1, 1, 1, Hash64::from_u64_word(5), 2, 1000, 1, 1, 1).unwrap();
+    let mut base = Carriage::from_state(&PalwChainStateV2::genesis());
+    base.kernel_route = Some(route);
+    let parent = base.into_state(&params, None).unwrap();
+    let child = apply_delta_v2(&parent, &accepted, &params).unwrap();
+    assert_eq!(child.kernel_route_state_v1().unwrap().aux_root(), selected);
+    let restarted = Carriage::from_state(&child).into_state(&params, Some(child.state_root())).unwrap();
+    let undone = revert_delta_v2(&restarted, &accepted, &params).unwrap();
+    assert_eq!(undone.state_root(), parent.state_root());
+    assert_eq!(apply_delta_v2(&undone, &accepted, &params).unwrap().state_root(), child.state_root());
+    for index in 0..2 {
+        let mut truncated = accepted.clone();
+        truncated.entries.remove(index);
+        assert!(apply_delta_v2(&parent, &truncated, &params).is_err());
+        assert!(revert_delta_v2(&child, &truncated, &params).is_err());
+    }
+    let mut reordered = accepted.clone();
+    reordered.entries.swap(0, 1);
+    assert!(apply_delta_v2(&parent, &reordered, &params).is_err());
+    let mut displaced = accepted.clone();
+    displaced.point.blue_score += 1;
+    assert!(apply_delta_v2(&parent, &displaced, &params).is_err());
+    body.relay_signature[0] ^= 1;
+    let (other, _) = relay_route(&body, payer);
+    assert!(apply_delta_v2(&parent, &delta(&other), &params).is_err());
+    assert_eq!(restarted.state_root(), child.state_root());
+}
+
+#[path = "support/funding_relay.rs"]
+mod relay_probe;
+
 fn metadata_preimages() -> (FundingRelayFeeScheduleV2, FundingRelayPhysicalProfileV2, FundingRelayPolicyV2) {
-    let fees = FundingRelayFeeScheduleV2 {
-        version: 2,
-        revision: 1,
-        admission: 1,
-        per_signature: 1,
-        per_frame_byte: 1,
-        per_retained_byte_daa: 1,
-        per_database_byte: 1,
-        per_replay_read: 1,
-        per_replay_work: 1,
-        retirement: 1,
-    };
-    let physical = FundingRelayPhysicalProfileV2 {
-        version: 2,
-        revision: 1,
-        max_frame_bytes: 64_000,
-        max_decoded_bytes: 64_000,
-        max_heap_bytes: 128_000,
-        max_retained_bytes: 64_000,
-        max_database_bytes: 128_000,
-        max_batch_bytes: 256_000,
-        max_replay_reads: 100,
-        max_replay_work: 1_000_000,
-        max_signatures: 2,
-    };
-    let policy = FundingRelayPolicyV2 {
-        version: 2,
-        revision: 1,
-        max_pending_global: 100,
-        max_pending_per_poster: 10,
-        max_pending_per_prover: 10,
-        max_account_candidates: 3,
-        max_account_continuations: 5,
-        max_stored_rows: 1000,
-        max_declared_amount: 1_000_000,
-        register_window_daa: 100,
-        funding_window_daa: 300,
-        custody_window_daa: 1000,
-        rollback_margin_daa: 10,
-        metadata_fee_schedule: fees.id(),
-        physical_custody_profile: physical.id(),
-    };
-    (fees, physical, policy)
+    let fence = relay_probe::relay_fence(0);
+    (fence.fees, fence.physical, fence.policy)
 }
 
 #[test]
@@ -359,7 +462,8 @@ fn native_fixed_row_scanner_matches_all_targets_and_optional_bound_package() {
                 (original_funding, Some(predecessor), original_contract)
             }
             RelayTargetV2::InitialAssignment { bundle, .. } => (body.terms.funding_outpoint, None, bundle),
-            _ => (body.terms.funding_outpoint, None, d(74)),
+            RelayTargetV2::InitialCase { consent, .. } => (body.terms.funding_outpoint, None, consent.0),
+            RelayTargetV2::InitialProver { join, .. } => (body.terms.funding_outpoint, None, join),
         };
         let custody = FundingRelayCustodyRowV2 {
             funding_outpoint: body.terms.funding_outpoint,
@@ -378,7 +482,7 @@ fn native_fixed_row_scanner_matches_all_targets_and_optional_bound_package() {
             }),
         };
         custody.check_pair(&auth).unwrap();
-        if variant != 2 {
+        {
             use kaspa_consensus_core::palw_positive_assignment_funds_v2::check_predecessor_package_v2;
             let spend = NativeHash64([81; 64]);
             let next = FundingRelayTermsV2 {
@@ -397,9 +501,19 @@ fn native_fixed_row_scanner_matches_all_targets_and_optional_bound_package() {
             };
             let amount = auth.terms.expected_amount;
             check(&next, &custody, bound_origin, amount).unwrap();
+            let mut foreign = custody.clone();
+            foreign.binding.as_mut().unwrap().original_contract = d(74);
+            let mut substituted = next;
+            if let RelayTargetV2::Continuation { original_contract, .. } = &mut substituted.target {
+                *original_contract = d(74);
+            }
+            // Even two locally agreeing rows cannot relabel the signed F.
+            assert!(check(&substituted, &foreign, bound_origin, amount).is_err());
             let pending = FundingRelayCustodyRowV2 { binding: None, ..custody.clone() };
             assert!(check(&next, &pending, bound_origin, amount).is_err());
-            assert!(check(&next, &custody, AcceptedOrigin { accepting_block: NativeHash64([82; 64]), ..bound_origin }, amount).is_err());
+            assert!(
+                check(&next, &custody, AcceptedOrigin { accepting_block: NativeHash64([82; 64]), ..bound_origin }, amount).is_err()
+            );
             assert!(check(&next, &custody, bound_origin, amount + 1).is_err());
             for wrong in [
                 FundingRelayTermsV2 { expected_amount: amount, ..next },
@@ -446,8 +560,6 @@ fn native_fixed_row_scanner_matches_all_targets_and_optional_bound_package() {
 
 #[test]
 fn case_relay_requires_original_open_and_registration_replay_budget() {
-    use misaka_palw_positive_contract::ContractError;
-
     let (body, _) = fixture();
     let mut terms = body.terms;
     terms.funding_purpose = RelayFundingPurposeV2::CaseC;
@@ -475,14 +587,26 @@ fn case_relay_requires_original_open_and_registration_replay_budget() {
     let prior = terms.funding_outpoint;
     let spend = NativeHash64([86; 64]);
     terms.funding_outpoint = NativeOutpoint { transaction: spend, index: 1 };
-    terms.target = RelayTargetV2::Continuation {
-        original_funding: prior, predecessor: prior, parent_spend: spend, original_contract: d(87),
-    };
+    terms.target =
+        RelayTargetV2::Continuation { original_funding: prior, predecessor: prior, parent_spend: spend, original_contract: d(87) };
     physical.max_replay_work = u64::MAX;
-    for reads in 21..=24 {
-        physical.max_replay_reads = reads;
-        assert_eq!(check_case_relay_minimum_replay_v2(&terms, &physical, payload_bytes).is_ok(), reads == 24);
+    let case_heap = pending_funding_relay_payer_scratch_v2(&terms);
+    for (purpose, minimum) in
+        [(RelayFundingPurposeV2::CaseC, 25), (RelayFundingPurposeV2::ProverJoin, 25), (RelayFundingPurposeV2::PosterA, 24)]
+    {
+        terms.funding_purpose = purpose;
+        if purpose == RelayFundingPurposeV2::ProverJoin {
+            assert_eq!(pending_funding_relay_payer_scratch_v2(&terms), case_heap);
+        }
+        for reads in 21..=minimum {
+            physical.max_replay_reads = reads;
+            assert_eq!(check_case_relay_minimum_replay_v2(&terms, &physical, payload_bytes).is_ok(), reads == minimum);
+        }
     }
+    assert_eq!(
+        case_heap - pending_funding_relay_payer_scratch_v2(&terms),
+        (MAX_NATIVE_ROW_BYTES + MAX_NATIVE_KEY_BYTES + size_of::<NativeRowValue>()) as u64
+    );
 }
 
 #[test]

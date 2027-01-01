@@ -23,31 +23,22 @@ pub(super) fn ordered<'tx>(
             matches!(key_kind(key), Ok(NativeRowKey::Funding(_)))
         })
         .ok_or_else(mismatch)?;
-    let count = u32::try_from(funding_index / 2).map_err(|_| mismatch())?;
-    let header = (2u16, 1u16, 12u8, assignment, Some(case), count);
-    let size = borsh::object_length(&header).map_err(|_| mismatch())?;
-    let (prefix, mut remaining) = tx.payload.get(3..).and_then(|bytes| bytes.split_at_checked(size)).ok_or_else(mismatch)?;
-    if count == 0 || !canonical_equal(&header, prefix) {
-        return Err(mismatch());
-    }
     let mut spend = conditional::Spend::new(tx);
-    for pair_entries in entries[..funding_index].chunks_exact(2) {
+    let rows = entries[..funding_index].chunks_exact(2).map(|pair_entries| {
         let (r, _) = pair(&pair_entries[1], receipt)?;
-        let bytes = borsh::object_length(&r.response).map_err(|_| mismatch())?;
-        let (next, tail) = remaining.split_at_checked(bytes).ok_or_else(mismatch)?;
-        if !canonical_equal(&r.response, next) {
-            return Err(mismatch());
-        }
-        remaining = tail;
         let PalwDeltaEntryV2::KernelRouteRow { table: PALW_SETTLEMENT_ONCE_TABLE_V1, new: Some(raw), .. } = &pair_entries[0] else {
             return Err(mismatch());
         };
         let marker: PalwSettlementOnceRowV1 = borsh::from_slice(raw).map_err(|_| mismatch())?;
         spend.pay(&recipient.0, marker.amount).map_err(|_| mismatch())?;
-    }
-    if !remaining.is_empty() {
-        return Err(mismatch());
-    }
+        Ok((misaka_palw_positive_contract::assignment::rows::AssignmentSettlementLegV2::ServiceFee, r.response))
+    });
+    crate::palw_state_v2::positive_assignment_funds::settlement::receipts::ordered(
+        tx.payload.strip_prefix(&[1, 0, 176]).ok_or_else(mismatch)?,
+        assignment,
+        Some(case),
+        rows,
+    )?;
     Ok(spend)
 }
 
@@ -91,11 +82,19 @@ impl AssignmentCaseBoundaryV2 {
         let NativeRowBody::Funding(f) = required(prefix, NativeRowKey::Funding(self.case))? else { return Err(mismatch()) };
         let locked = crate::palw_positive_assignment_funds_v2::case_cursor_value_v2(&f).map_err(|_| mismatch())?;
         if f.current_outpoint != Some(m.debit)
-            || !conditional::locked_input(tx, populated, native_assignment_outpoint_v2(m.debit), locked, &f.consent.refund_payload.0)
+            || !conditional::locked_input(
+                tx,
+                populated,
+                native_assignment_outpoint_v2(m.debit),
+                f.last_settlement.map_or(f.funding_origin, |s| s.origin),
+                locked,
+                &f.consent.refund_payload.0,
+            )
         {
             return Err(mismatch());
         }
         let tail = spend.finish(populated.iter().map(|e| e.amount), &f.consent.refund_payload.0, 0, 0).map_err(|_| mismatch())?;
+        prefix.check_assignment_debit_points_v2(tx, m.continuation)?;
         if tail.external_fee != self.fee
             || m.continuation != tail.continuation.map(|index| NativeOutpoint { transaction: self.origin.carrier_transaction, index })
         {

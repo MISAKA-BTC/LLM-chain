@@ -4,7 +4,7 @@
 use super::*;
 use crate::model::stores::utxo_set::DbUtxoSetStore;
 use kaspa_consensus_core::{
-    evm::EvmStateSnapshot, palw_native_resource_v1::NativeCoverageV1, palw_state_v2::PalwChainStateV2,
+    constants::EVM_HEADER_VERSION, evm::{EVM_CHAIN_ID, EvmExecutionHeader, EvmStateSnapshot}, palw_native_resource_v1::NativeCoverageV1, palw_state_v2::PalwChainStateV2,
     pq_accounts::registration_address, tx::TransactionOutpoint, utxo::utxo_view::ComposedUtxoView,
 };
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -71,7 +71,37 @@ impl DepositOwners {
     }
 }
 
+// A row with a matching block key alone does not authenticate absence.
+// The header version must actually commit to the selected execution.
+fn check_occupancy_source(
+    tip: BlockHash,
+    daa: u64,
+    header: &Header,
+    execution: &EvmExecutionHeader,
+) -> std::io::Result<()> {
+    super::gc2_history_checked_v1::check_history_header_v1(header, tip)?;
+    if header.version < EVM_HEADER_VERSION
+        || header.daa_score != daa
+        || execution.evm_chain_id != EVM_CHAIN_ID
+        || header.evm_commitment_root != execution.commitment_root()
+    {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "PQ occupancy differs from the selected execution"));
+    }
+    Ok(())
+}
+
 impl VirtualStateProcessor {
+    pub(crate) fn pq_occupancy_source(&self, tip: BlockHash, daa: u64) -> std::io::Result<EvmExecutionHeader> {
+        use crate::consensus::reader_store_io_error;
+        if self.evm_activation_daa_score == u64::MAX || daa < self.evm_activation_daa_score {
+            return Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "PQ occupancy view is inactive"));
+        }
+        let header = self.headers_store.get_header(tip).map_err(reader_store_io_error)?;
+        let execution = self.evm_header_store.get(tip).map_err(reader_store_io_error)?;
+        check_occupancy_source(tip, daa, &header, &execution)?;
+        Ok(execution)
+    }
+
     /// Inspect both the selected UTXO set and newly merged virtual locks.
     /// The same live index and read guard as the candidate path bind the diff.
     pub(crate) fn paid_pq_deposit_locked(
@@ -129,6 +159,28 @@ mod tests {
         let refund = p2pkh_mldsa87_spk(&[id; 64]);
         let script = kaspa_txscript::script_class::evm_deposit_lock_script([recipient; 20], 1234, 1, refund.script());
         (TransactionOutpoint::new(BlockHash::from_bytes([id; 64]), 0), UtxoEntry::new(10, script, 12, false))
+    }
+
+    #[test]
+    fn pq_occupancy_requires_a_committing_header_and_the_selected_execution() {
+        let execution = EvmExecutionHeader { evm_chain_id: EVM_CHAIN_ID, ..Default::default() };
+        let mut header = Header::from_precomputed_hash(BlockHash::default(), vec![BlockHash::from_u64_word(1)]);
+        header.daa_score = 7;
+        header = header.with_evm_commitment(execution.commitment_root());
+        assert!(check_occupancy_source(header.hash, 7, &header, &execution).is_err());
+        header.version = EVM_HEADER_VERSION;
+        header.finalize();
+        let tip = header.hash;
+        check_occupancy_source(tip, 7, &header, &execution).unwrap();
+        assert!(check_occupancy_source(tip, 8, &header, &execution).is_err());
+        let mut other = execution.clone();
+        other.evm_number += 1;
+        assert!(check_occupancy_source(tip, 7, &header, &other).is_err());
+        let sibling = header.clone().with_evm_commitment(other.commitment_root());
+        assert!(check_occupancy_source(tip, 7, &sibling, &other).is_err());
+        other.evm_chain_id += 1;
+        let foreign = header.with_evm_commitment(other.commitment_root());
+        assert!(check_occupancy_source(foreign.hash, 7, &foreign, &other).is_err());
     }
 
     #[test]

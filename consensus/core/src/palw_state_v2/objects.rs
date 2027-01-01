@@ -4077,12 +4077,13 @@ fn apply_object_batch_10_v1(
             if let Some(cut) = builder.extras.current_protocol_cut.filter(|cut| ctx.daa_score >= *cut) {
                 return Err(PalwStateV2Error::FreePromptAdmissionClosed(cut));
             }
-            crate::palw_claim_local_v1::prefix_v1::check_admission_v1(
+            let admission_extras = builder.extras;
+            let checked_exports = crate::palw_claim_local_v1::prefix_v1::check_for_reservation_v1(
                 &builder.state,
                 builder.params,
                 ctx,
                 object,
-                builder.extras.prefix_dependencies_v1.get(claim_id),
+                admission_extras.prefix_dependencies_v1.get(claim_id),
             )?;
             if builder.state.claims.contains_key(claim_id) {
                 return Err(PalwStateV2Error::DuplicateClaim(*claim_id));
@@ -4558,7 +4559,7 @@ fn apply_object_batch_10_v1(
             if let Some(plan) = budget_plan {
                 builder.commit_bond_budget_v1(ctx, *claim_id, plan)?;
             }
-            super::palw_claim_local_prefix_reservation_v1::admit(builder, ctx, *claim_id)?;
+            super::palw_claim_local_prefix_reservation_v1::admit_checked(builder, ctx, *claim_id, checked_exports)?;
             if let Some(ticket) = probation_ticket {
                 super::palw_model_eligibility_fold_v1::eligibility_probation_commit_v1(builder, ctx, claim_id, ticket)?;
             }

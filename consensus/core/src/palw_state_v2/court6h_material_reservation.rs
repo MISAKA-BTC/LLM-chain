@@ -1,9 +1,8 @@
 //! Cross-check durable material obligations against their original selected
 //! requests. The service cursor records all charged turns, even after an answer.
 //! A direct deposit (including a startup probe) has no future turn.
-use super::*;
-use crate::palw_state_v2::qf1_terminal_court::{MATERIAL_PAYMENT, MATERIAL_PENDING, REQUEST_AT};
-use crate::palw_tb1::panel_material::MaterialPayment;
+use super::{payments::Postage, *};
+use crate::palw_state_v2::qf1_terminal_court::{MATERIAL_PENDING, REQUEST_AT};
 use std::collections::BTreeMap;
 
 pub(super) fn batch_end(now: u64, reserved: u64, interval: u64, count: usize) -> Option<u64> {
@@ -34,20 +33,14 @@ pub(super) fn check_receipts(route: &PalwKernelRouteStateV1, clock: &MaterialClo
     // Both a batched request and a direct deposit have one native receipt.
     // An independent reply carries its own debit. The optional reference fee
     // and the supplier's identity must not be inferred from the request payer.
-    let request = read::<MaterialPayment>(route, MATERIAL_PAYMENT, clock.request)?.ok_or_else(invalid)?;
-    if request.fee == 0 {
-        return Err(invalid());
-    }
+    let request = Postage::read_at(route, clock.request)?;
     if clock.deadline_ms != clock.accepted_ms {
         request_at(route, clock)?;
         if read::<u64>(route, RESERVED, clock.claim)?.is_none_or(|end| end < clock.deadline_ms) {
             return Err(invalid());
         }
         if let Some((block, _)) = clock.reply {
-            let reply = read::<MaterialPayment>(route, MATERIAL_PAYMENT, block)?.ok_or_else(invalid)?;
-            if reply.fee == 0 || reply.input == request.input || reply.transaction == request.transaction {
-                return Err(invalid());
-            }
+            Postage::read_at(route, block)?.independent_of(request)?;
         }
     }
     Ok(())
@@ -131,21 +124,33 @@ pub(super) fn check_snapshot(route: &PalwKernelRouteStateV1, claim: Hash64, inte
 /// The replay path visits only the changed coordinates. In either direction
 /// the journal stores the original forward transition in old/new order.
 pub(super) fn check_delta_receipts(route: &PalwKernelRouteStateV1, delta: &PalwStateDeltaV2) -> io::Result<()> {
+    check_receipt_entries(route, delta.point.block, &delta.entries)
+}
+
+pub(super) fn check_receipt_entries(route: &PalwKernelRouteStateV1, at: Hash64, entries: &[PalwDeltaEntryV2]) -> io::Result<()> {
     let mut batch: Option<(Hash64, u64, u64, usize)> = None;
     let mut cursor = None;
     let mut answer = None;
     let mut direct = None;
     let mut pending_owner = None;
-    for entry in &delta.entries {
+    let mut applied = None;
+    for entry in entries {
         let PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key: k, old, new } = entry else { continue };
         if k.starts_with(CASE) {
+            // The retained clock determines the replay direction even if
+            // both optional and mandatory payment rows disappeared together.
+            let current = route.aux.get(&(TABLE, k.clone()));
+            let connected = current == new.as_ref();
+            if !connected && current != old.as_ref() || applied.replace(connected).is_some_and(|previous| previous != connected) {
+                return Err(invalid());
+            }
             let row: MaterialClock = borsh::from_slice(new.as_ref().ok_or_else(invalid)?)?;
             if old.is_some() {
-                if answer.replace(row.claim).is_some() || row.reply.map(|(block, _)| block) != Some(delta.point.block) {
+                if answer.replace((row.claim, row.request)).is_some() || row.reply.map(|(block, _)| block) != Some(at) {
                     return Err(invalid());
                 }
             } else {
-                if row.request != delta.point.block {
+                if row.request != at {
                     return Err(invalid());
                 }
                 if row.deadline_ms == row.accepted_ms {
@@ -185,34 +190,30 @@ pub(super) fn check_delta_receipts(route: &PalwKernelRouteStateV1, delta: &PalwS
     let (claim, change) = match (batch, answer, direct) {
         (None, None, None) if cursor.is_none() && pending_owner.is_none() => return Ok(()),
         (None, None, Some(claim)) => (claim, 0),
-        (None, Some(claim), None) => (claim, -1),
+        (None, Some((claim, _)), None) => (claim, -1),
         (Some((claim, _, _, count)), None, None) => (claim, i64::try_from(count).map_err(|_| invalid())?),
         _ => return Err(invalid()),
     };
     if pending_owner != (change != 0).then_some(claim) {
         return Err(invalid());
     }
-    let mut paid = false;
-    let payment = key(MATERIAL_PAYMENT, delta.point.block);
+    let paid = Postage::from_entries(route, at, entries, applied.ok_or_else(invalid)?)?;
+    if let Some((_, request)) = answer {
+        if request == at {
+            return Err(invalid());
+        }
+        paid.independent_of(Postage::read_at(route, request)?)?;
+    }
     let pending = key(MATERIAL_PENDING, claim);
-    for entry in &delta.entries {
+    for entry in entries {
         let PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key: k, old, new } = entry else { continue };
-        if *k == payment {
-            let receipt: MaterialPayment = borsh::from_slice(new.as_ref().ok_or_else(invalid)?)?;
-            if paid || old.is_some() || receipt.fee == 0 {
-                return Err(invalid());
-            }
-            paid = true;
-        } else if *k == pending {
+        if *k == pending {
             let before: u64 = borsh::from_slice(old.as_ref().ok_or_else(invalid)?)?;
             let after: u64 = borsh::from_slice(new.as_ref().ok_or_else(invalid)?)?;
             if before.checked_add_signed(change) != Some(after) {
                 return Err(invalid());
             }
         }
-    }
-    if !paid {
-        return Err(invalid());
     }
     match (batch, cursor) {
         (None, None) => Ok(()),
@@ -231,7 +232,11 @@ pub(super) fn check_delta_receipts(route: &PalwKernelRouteStateV1, delta: &PalwS
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tx::TransactionOutpoint;
+    use crate::{
+        palw_state_v2::qf1_terminal_court::{MATERIAL_PAYMENT, REFERENCE_PAYMENT},
+        palw_tb1::panel_material::MaterialPayment,
+        tx::TransactionOutpoint,
+    };
 
     fn id(n: u64) -> Hash64 {
         Hash64::from_u64_word(n)
@@ -321,6 +326,127 @@ mod tests {
         PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key: k, old, new: Some(borsh::to_vec(&new).unwrap()) }
     }
     #[test]
+    fn material_fees_preserve_unpaid_job_inputs_and_the_original_supplier_owner() {
+        let mut state = PalwChainStateV2::genesis();
+        state.kernel_route = Some(empty());
+        let fees = Postage::new(Some(debit(30)), Some(debit(31))).unwrap();
+        fees.check_live(&state, None).unwrap();
+        for point in [debit(30).input, debit(31).input] {
+            let owner = crate::palw_state_v2::qf1_terminal_court::supplier_input_key(point);
+            put(state.kernel_route.as_mut().unwrap(), owner.clone(), id(9));
+            assert!(fees.check_live(&state, None).is_err());
+            assert!(fees.check_live(&state, Some((id(10), id(4)))).is_err());
+            assert!(fees.check_live(&state, Some((id(9), id(4)))).is_err());
+            state.kernel_route.as_mut().unwrap().aux.remove(&(TABLE, owner));
+            let review = [b"MinimalReviewFee/v2/lock/".as_slice(), &borsh::to_vec(&point).unwrap()].concat();
+            put(state.kernel_route.as_mut().unwrap(), review.clone(), id(11));
+            assert!(fees.check_live(&state, None).is_err());
+            assert!(fees.check_live(&state, Some((id(9), id(4)))).is_err());
+            state.kernel_route.as_mut().unwrap().aux.remove(&(TABLE, review));
+            fees.check_live(&state, None).unwrap();
+        }
+    }
+
+    #[test]
+    fn one_batch_debit_covers_its_coordinates_but_cannot_fund_their_reply_references() {
+        let mut route = empty();
+        let row = MaterialClock { reply: Some((id(22), 501)), ..clock(11, 20, 100, 121) };
+        let pending = MaterialClock { actor: id(12), reply: None, ..row };
+        record(&mut route, row);
+        record(&mut route, pending);
+        put(&mut route, key(RESERVED, row.claim), 121u64);
+        put(&mut route, key(MATERIAL_PENDING, row.claim), 1u64);
+        put(&mut route, key(MATERIAL_PAYMENT, row.request), debit(30));
+        put(&mut route, key(REFERENCE_PAYMENT, row.request), debit(31));
+        put(&mut route, key(MATERIAL_PAYMENT, id(22)), debit(32));
+        check_snapshot(&route, row.claim, 10).unwrap();
+        check_receipts(&route, &pending).unwrap();
+        check_receipts(&route, &row).unwrap(); // Optional reference absent.
+        for prior in [debit(30), debit(31), debit(32)] {
+            for reused in
+                [MaterialPayment { input: prior.input, ..debit(33) }, MaterialPayment { transaction: prior.transaction, ..debit(33) }]
+            {
+                put(&mut route, key(REFERENCE_PAYMENT, id(22)), reused);
+                assert!(check_receipts(&route, &row).is_err());
+            }
+        }
+        let change = TransactionOutpoint::new(debit(31).transaction, 0);
+        put(&mut route, key(REFERENCE_PAYMENT, id(22)), MaterialPayment { input: change, ..debit(33) });
+        check_receipts(&route, &row).unwrap();
+    }
+
+    #[test]
+    fn supplier_prefix_cannot_borrow_the_pending_count_or_debit_from_later_rows() {
+        let (mut state, c) = super::super::super::tests::fixture(1_000_000);
+        let at = state.last_point().unwrap().block;
+        let route = state.kernel_route.as_mut().unwrap();
+        let prior = MaterialClock { claim: c.claim, ..clock(10, 20, 100, 111) };
+        let reply = MaterialClock { reply: Some((at, 500)), ..prior };
+        put(route, key(MATERIAL_PAYMENT, prior.request), debit(30));
+        put(route, key(REFERENCE_PAYMENT, prior.request), debit(31));
+        let entries = [
+            update(case_key(c.claim, prior.actor), Some(borsh::to_vec(&prior).unwrap()), reply),
+            update(key(REFERENCE_PAYMENT, at), None, debit(33)),
+            update(key(MATERIAL_PAYMENT, at), None, debit(32)),
+            update(key(MATERIAL_PENDING, c.claim), Some(borsh::to_vec(&1u64).unwrap()), 0u64),
+        ];
+        record(route, reply);
+        put(route, key(MATERIAL_PAYMENT, at), debit(32));
+        put(route, key(REFERENCE_PAYMENT, at), debit(33));
+        check_receipt_entries(route, at, &[]).unwrap();
+        for end in 1..entries.len() {
+            assert!(check_receipt_entries(route, at, &entries[..end]).is_err());
+        }
+        check_receipt_entries(route, at, &entries).unwrap();
+        assert!(check_receipt_entries(route, id(55), &entries).is_err());
+    }
+
+    #[test]
+    fn undo_and_redo_reopen_the_same_material_reference_against_the_original_request() {
+        let (mut state, c) = super::super::super::tests::fixture(1_000_000);
+        let point = *state.last_point().unwrap();
+        let route = state.kernel_route.as_mut().unwrap();
+        let prior = MaterialClock { claim: c.claim, ..clock(10, 20, 100, 111) };
+        let reply = MaterialClock { reply: Some((point.block, 500)), ..prior };
+        put(route, key(MATERIAL_PAYMENT, prior.request), debit(30));
+        put(route, key(REFERENCE_PAYMENT, prior.request), debit(31));
+        let material = key(MATERIAL_PAYMENT, point.block);
+        let reference = key(REFERENCE_PAYMENT, point.block);
+        let mut delta = PalwStateDeltaV2 {
+            point,
+            entries: vec![
+                update(case_key(c.claim, prior.actor), Some(borsh::to_vec(&prior).unwrap()), reply),
+                update(key(MATERIAL_PENDING, c.claim), Some(borsh::to_vec(&1u64).unwrap()), 0u64),
+                update(reference.clone(), None, debit(33)),
+                update(material.clone(), None, debit(32)),
+            ],
+        };
+        record(route, prior);
+        check_delta_receipts(route, &delta).unwrap();
+        record(route, reply);
+        assert!(check_delta_receipts(route, &delta).is_err());
+        put(route, material.clone(), debit(32));
+        assert!(check_delta_receipts(route, &delta).is_err());
+        put(route, reference.clone(), debit(33));
+        check_delta_receipts(route, &delta).unwrap();
+        put(route, reference.clone(), MaterialPayment { fee: 2, ..debit(33) });
+        assert!(check_delta_receipts(route, &delta).is_err());
+        record(route, prior);
+        put(route, reference.clone(), debit(33));
+        assert!(check_delta_receipts(route, &delta).is_err());
+        route.aux.remove(&(TABLE, material));
+        route.aux.remove(&(TABLE, reference.clone()));
+        check_delta_receipts(route, &delta).unwrap();
+        for wrong in [debit(30), debit(31), debit(32), MaterialPayment { fee: 0, ..debit(33) }] {
+            delta.entries[2] = update(reference.clone(), None, wrong);
+            assert!(check_delta_receipts(route, &delta).is_err());
+        }
+        delta.entries[2] = update(reference.clone(), None, debit(33));
+        delta.entries.push(update(reference, None, debit(33)));
+        assert!(check_delta_receipts(route, &delta).is_err());
+    }
+
+    #[test]
     fn replay_requires_request_cursor_pending_count_and_payment_in_one_journal() {
         let (state, c) = super::super::super::tests::fixture(1_000_000);
         let route = state.kernel_route.as_ref().unwrap();
@@ -349,10 +475,12 @@ mod tests {
     }
     #[test]
     fn replayed_late_reply_decrements_only_the_answered_claim_without_extending_its_turn() {
-        let (state, c) = super::super::super::tests::fixture(1_000_000);
-        let route = state.kernel_route.as_ref().unwrap();
+        let (mut state, c) = super::super::super::tests::fixture(1_000_000);
         let point = *state.last_point().unwrap();
         let prior = MaterialClock { claim: c.claim, ..clock(10, 20, 100, 111) };
+        let route = state.kernel_route.as_mut().unwrap();
+        put(route, key(MATERIAL_PAYMENT, prior.request), debit(30));
+        record(route, prior);
         let reply = MaterialClock { reply: Some((point.block, 500)), ..prior };
         let change = update(case_key(c.claim, prior.actor), Some(borsh::to_vec(&prior).unwrap()), reply);
         let mut delta = PalwStateDeltaV2 {

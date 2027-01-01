@@ -135,8 +135,24 @@ impl Watch {
                 if retained.try_exists()? {
                     same(&retained, &publisher)?;
                 }
-            } else if read(&retained)? != target {
-                return Err(invalid("missing first corrected writer after normal update"));
+            } else {
+                if read(&retained)? != target {
+                    return Err(invalid("missing first corrected writer after normal update"));
+                }
+                // Inspect the actual edge when the corrected issuer is
+                // the immediate predecessor. For a longer interval only
+                // the publisher can walk the management history. Reject
+                // contradictory endpoints before probing its live lease.
+                if target.generation.checked_add(1) == Some(terminal.generation) {
+                    if terminal.transition(Some(&target))? != Decision::Update {
+                        return Err(invalid("unexpected recovered writer transition"));
+                    }
+                } else {
+                    if terminal.previous == Hash64::default() || terminal.previous == target.digest()? {
+                        return Err(invalid("missing intermediate recovered writer generation"));
+                    }
+                    terminal.check_protected_point(&target)?;
+                }
             }
             publisher = predecessor;
             terminal = stopped;
@@ -386,6 +402,99 @@ mod tests {
     }
 
     #[test]
+    fn recovered_writer_checks_the_normal_successor_and_later_protected_endpoints() {
+        use super::super::ManifestV1;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let active = root.join("live");
+        fs::create_dir(&active).unwrap();
+        let next = |old: ManifestV1| ManifestV1 { generation: old.generation + 1, previous: old.digest().unwrap(), ..old };
+        let corrected = next(fixture());
+        let mut row = record(&root, "a");
+        row.operator_digest = corrected.digest().unwrap();
+        let raw = borsh::to_vec(&corrected).unwrap();
+        fs::write(&row.manifest, &raw).unwrap();
+        fs::write(row.adopt.archive.join(RETAINED), &raw).unwrap();
+        fs::write(active.join(MARKER), corrected.genesis.as_byte_slice()).unwrap();
+        let records = [row];
+        let observe = |terminal: ManifestV1| {
+            fs::write(active.join(OWNER), borsh::to_vec(&terminal).unwrap()).unwrap();
+            let pin = Release {
+                network: terminal.network,
+                genesis: terminal.genesis,
+                params: terminal.params,
+                verifier: terminal.verifier,
+                digest: terminal.digest().unwrap(),
+            };
+            Watch::for_writer(&active, pin, &records)
+        };
+        let ordinary = next(corrected);
+        assert!(observe(ordinary).is_ok());
+        assert!(observe(ManifestV1 { previous: corrected.previous, ..ordinary }).is_err());
+        let later = next(ordinary);
+        assert!(observe(later).is_ok());
+        for bad in [
+            ManifestV1 { previous: Hash64::default(), ..later },
+            ManifestV1 { previous: corrected.digest().unwrap(), ..later },
+            ManifestV1 { position: corrected.position - 1, ..later },
+            ManifestV1 { block: Hash64::from_u64_word(80), ..later },
+            ManifestV1 { issued_ms: corrected.issued_ms - 1, ..later },
+            ManifestV1 { rate_clock_ms: corrected.rate_clock_ms - 1, ..later },
+            ManifestV1 { daa: corrected.daa - 1, ..later },
+        ] {
+            assert!(observe(bad).is_err());
+        }
+        let advanced = ManifestV1 {
+            position: later.position + 1,
+            block: Hash64::from_u64_word(80),
+            rate_clock_ms: later.rate_clock_ms + 1,
+            ..later
+        };
+        assert!(observe(advanced).is_ok());
+    }
+
+    #[test]
+    fn live_lease_cannot_complete_a_writer_review_after_replacing_the_pinned_generation() {
+        use super::super::ManifestV1;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let active = root.join("active");
+        fs::create_dir(&active).unwrap();
+        let previous = fixture();
+        let current = ManifestV1 { generation: previous.generation + 1, previous: previous.digest().unwrap(), ..previous };
+        let release = Release {
+            network: current.network,
+            genesis: current.genesis,
+            params: current.params,
+            verifier: current.verifier,
+            digest: current.digest().unwrap(),
+        };
+        let mut retained = record(&root, "a");
+        retained.operator_digest = release.digest;
+        fs::remove_file(retained.adopt.archive.join(RETAINED)).unwrap();
+        fs::write(&retained.manifest, borsh::to_vec(&current).unwrap()).unwrap();
+        fs::write(active.join(OWNER), borsh::to_vec(&current).unwrap()).unwrap();
+        fs::write(active.join(MARKER), current.genesis.as_byte_slice()).unwrap();
+        let rows = [retained];
+        let watch = || Watch::for_writer(&active, release, &rows).unwrap();
+        let publisher = regular(&active.join(OWNER)).unwrap();
+        publisher.try_lock_shared().unwrap();
+        let daemon = watch();
+        let lease = File::create_new(daemon.path()).unwrap();
+        lease.try_lock().unwrap();
+        let mut reader = Reader::open(active.clone(), release, current.roots.policy).unwrap();
+        reader.recovery = Some(watch());
+        drop(reader.check_against(&[release]).unwrap());
+        let (marker, owner) = reader.review().unwrap();
+        let generation = &rows[0].generation;
+        fs::rename(generation, root.join("retained-generation")).unwrap();
+        fs::write(generation, b"generation").unwrap();
+        daemon.confirm_lease(&lease).unwrap();
+        assert!(reader.finish(marker, owner).is_err());
+        assert!(reader.check_against(&[release]).is_err());
+    }
+
+    #[test]
     fn stopped_signer_and_payment_bindings_require_fresh_readers_and_the_same_recovered_lease() {
         use super::super::{BINDING, Binding, BindingMode, ManifestV1};
         let dir = tempfile::tempdir().unwrap();
@@ -546,14 +655,15 @@ mod tests {
         let held = permit(&signer).unwrap().unwrap();
         let marker = File::open(active.join(MARKER)).unwrap();
         assert!(marker.try_lock().is_err());
-        drop(held);
-        drop(permit(&payment).unwrap().unwrap());
+        drop(held.transfer(Some(&signer), &[release]).unwrap());
+        let outstanding = permit(&payment).unwrap().unwrap();
         // Replace an earlier record by the same bytes. A restarted helper
         // must also fail: the daemon did not lease its new observation.
         let source = &records[0].record;
         fs::rename(source, root.join("saved")).unwrap();
         fs::write(source, b"record").unwrap();
         assert!(watch.confirm().is_err());
+        assert!(outstanding.transfer(Some(&payment), &[release]).is_err());
         assert!(permit(&signer).is_err());
         assert!(permit(&payment).is_err());
         assert_ne!(watch.path(), observe(&records).path());

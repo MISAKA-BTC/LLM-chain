@@ -9,7 +9,7 @@ pub(crate) mod rechecks;
 pub use rechecks::{with_selected_fold, with_selected_preparation, with_selected_rechecks, with_award_preparation, with_source_preparation, with_history_restore, ReadCost, ReadMark};
 mod header;
 pub use header::check_header;
-pub use rechecks::recheck_exec_signature;
+pub use rechecks::{recheck_exec_signature, with_schedule_opening_preview};
 mod palw;
 pub use palw::chunks::ChunkBudget;
 pub use palw::manifest_request_shape;
@@ -17,14 +17,15 @@ pub use palw::fast_cycle::minimal_review_rechecks;
 pub use palw::qf1::{TemplateProbes, TemplateProbes as SupplierProbes};
 pub(crate) use palw::qf1::court_approvals;
 mod source;
-pub use activation::scheduled;
+pub use activation::{ScheduleCreationQuote, check_schedule_creation, scheduled};
 /// A restored Original keeps its own release, irrespective of the replay tip.
 pub(crate) fn original_boundary(genesis: crate::Hash64) -> Option<u64> {
     activation::boundary(genesis)
 }
 pub(super) use source::PoolWindow;
 pub use source::{
-    check_metered_call, evm_static, evm_static_at, native_input_shape, native_static, registered_input, waiting_evm_units,
+    check_legacy_falcon_call, check_metered_call, evm_static, evm_static_at, native_input_shape, native_static, registered_input,
+    waiting_evm_units,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize, serde::Serialize)]
@@ -199,10 +200,39 @@ impl Declaration {
     }
 }
 
+/// Disposable capacity comparison for an optional set of disjoint sources.
+/// The inner CALL limit is a subset of the total. These counters confer no
+/// permits and cannot replace admission against the signed, ordered body.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SourceTotals {
+    used: Usage,
+    f003: Usage,
+}
+
+impl SourceTotals {
+    pub fn include(&mut self, source: &Block) -> bool {
+        let (Ok(used), Ok(f003)) = (self.used.add_checked(source.used), self.f003.add_checked(source.f003)) else {
+            return false;
+        };
+        if !used.fits(BLOCK_MAX) || !f003.fits(F003_BLOCK_MAX) {
+            return false;
+        }
+        *self = Self { used, f003 };
+        true
+    }
+}
+
 #[derive(Clone, Default, Debug)]
 pub struct Block {
     // Paid by the accepting source. Delayed members do not prepare a marker.
     court_source: Option<Usage>,
+    // Physical op7 carriers in this accepting prefix, including merged
+    // members. No selected rows or signature verdicts cross a retry.
+    assignment_votes: std::collections::BTreeMap<misaka_palw_positive_contract::identity::CaseId, u64>,
+    // Extra mutable Case checks if this ordered candidate needs the
+    // protected-original pass. The ordinary two-pass path pays none.
+    assignment_strict: Usage,
+    assignment_strict_overflow: bool,
     material_source: Option<Usage>,
     review_source: Option<(Usage, rechecks::minimal::Admission)>,
     award_source: Option<Usage>,

@@ -78,7 +78,17 @@ impl MinimalSourceConfirmationV1 {
             &&self.confirmations.iter().all(|h|*h==Hash64::default())
     }
     pub fn capacity(&self)->usize{self.confirmations.len()}
+    pub(in crate::palw_state_v2::moe3_award) fn reservation(&self) -> (Hash64, usize) {
+        (self.profile, self.capacity())
+    }
     pub(crate) fn issuance_daa(&self)->u64{self.issuance_daa}
+    pub(in crate::palw_state_v2::moe3_award) fn final_position(
+        &self, claim:Hash64, work:Hash64, source:Hash64,
+    ) -> Option<(Hash64,Hash64)> {
+        (self.version == 1 && self.claim == claim && self.own_work == work && self.selected_parent == source
+            && ![self.final_block,self.final_subject,self.selected_parent].contains(&Hash64::default()))
+            .then_some((self.final_block,self.final_subject))
+    }
     pub fn check_retained(&self,state:&PalwChainStateV2,claim:Hash64,source:Hash64)->io::Result<()> {
         if state.last_point().is_none_or(|p|self.issuance_daa>p.daa_score) {
             return Err(invalid("retained source confirmation precedes its actual accepting DAA"))
@@ -315,6 +325,23 @@ mod tests {
             parent_root:Hash64::default(),issuance_daa:0,total:[0;64],depth:0,count:0,
             confirmations:vec![Hash64::default();capacity]}
     }
+    impl MinimalSourceConfirmationV1 {
+        // Journal structure only. This value cannot pass selected-source validation.
+        pub(in crate::palw_state_v2) fn journal_example(profile:Hash64, capacity:usize, filled:bool)->Self {
+            let mut row=empty(capacity);
+            row.profile=profile;
+            if filled {
+                row.version=1;
+                row.claim=h(2);
+                row.own_work=h(6);
+                row.final_block=h(4);
+                row.final_subject=h(5);
+                row.selected_parent=h(8);
+                row.issuance_daa=10;
+            }
+            row
+        }
+    }
     #[test]
     fn preallocated_confirmation_slot_never_grows_when_filled_or_accepts_truncated_vectors() {
         let blank=empty(3);assert!(blank.is_placeholder());
@@ -325,6 +352,12 @@ mod tests {
         filled.total=Uint512::from(12u64).to_le_bytes();filled.depth=2;filled.count=2;
         filled.confirmations[..2].copy_from_slice(&[h(11),h(12)]);
         let bytes=borsh::to_vec(&filled).unwrap();assert_eq!(before.len(),bytes.len());
+        let reopened:MinimalSourceConfirmationV1=borsh::from_slice(&bytes).unwrap();
+        assert_eq!(reopened.final_position(h(2),h(6),h(8)),Some((h(4),h(5))));
+        assert_eq!(reopened.final_position(h(3),h(6),h(8)),None);
+        assert_eq!(reopened.final_position(h(2),h(7),h(8)),None);
+        assert_eq!(reopened.final_position(h(2),h(6),h(9)),None);
+        assert_eq!(blank.final_position(Hash64::default(),Hash64::default(),Hash64::default()),None);
         let mut reader=NativeWireReaderV1::new(bytes.as_slice(),bytes.len() as u64);
         MinimalSourceConfirmationV1::scan_native_wire_v1(&mut reader).unwrap();assert_eq!(reader.remaining(),0);
         // A decoded shape does not produce the sealed source proof and cannot

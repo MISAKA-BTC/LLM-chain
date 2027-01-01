@@ -17,6 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(super) mod export;
 mod idle;
 pub use idle::{Observation, Watch, watch};
 
@@ -24,12 +25,14 @@ mod issuer;
 mod mounted;
 mod persistence;
 mod review;
-pub(crate) use review::{adopt, check_recovered_cut, permit_successor, record_successor, recovering, retained_notice_anchor};
+mod selection;
+pub(crate) use review::{adopt, check_published_prefix, check_recovered_cut, permit_successor, record_successor, recovering, retained_notice_anchor};
 use kaspa_consensus_core::pq_accounts::trust_anchor::companion;
 const CUSTODY: &[u8] = b"gc2/t13/trust/custody/v1";
+const BOUND_CUSTODY: &[u8] = b"gc2/t13/trust/custody/v2";
 const OBSERVED: &[u8] = b"gc2/t13/trust/utc/v1";
 const HEALTHY: &str = companion::MARKER;
-const HEAD: &[u8] = b"gc2/t13/trust/head/v1";
+pub(crate) const HEAD: &[u8] = b"gc2/t13/trust/head/v1";
 
 fn release(params: &Params) -> io::Result<Option<Release>> {
     kaspa_consensus_core::pq_accounts::trust_anchor::checked_release(params.net, params.genesis.hash)
@@ -63,6 +66,13 @@ fn read(path: &Path) -> io::Result<ManifestV1> {
     ManifestV1::decode(&bytes)
 }
 
+enum Inventory {
+    Notice,
+    Distribution,
+    Maintenance,
+    Review,
+}
+
 #[derive(Debug)]
 struct Clock {
     high_water: u64,
@@ -90,6 +100,9 @@ pub(super) struct Guard {
     evidence: PathBuf,
     clock: Mutex<Clock>,
     held: AtomicBool,
+    // Irreversible for this process. A rejected selected view revokes
+    // both writers without asserting that a stopped marker was persisted.
+    writer_withdrawn: AtomicBool,
     review: Option<review::Request>,
     archived: Option<review::Archive>,
     history: Vec<review::Archive>,
@@ -99,6 +112,12 @@ pub(super) struct Guard {
     inbox: Option<mounted::Inbox>,
     retained: mounted::Inbox,
     companion: Mutex<Option<issuer::Publication>>,
+    selection: selection::Owner<crate::pipeline::virtual_processor::VirtualStateProcessor>,
+    // The first owner seen on cold open may be the direct predecessor.
+    // Only the checked installation can supersede this observation.
+    observed_issuer: std::sync::OnceLock<(File, ManifestV1)>,
+    // Only a local management batch or its checked replay can pin a staged successor.
+    pending_issuer: std::sync::OnceLock<File>,
     // Independent open: preserve identity after dropping the publication lock.
     retained_issuer: std::sync::OnceLock<File>,
     live_marker: std::sync::OnceLock<File>,
@@ -192,6 +211,7 @@ fn open_guard(
             retry_status: None,
         }),
         held: AtomicBool::new(retained_conflict),
+        writer_withdrawn: AtomicBool::new(false),
         review: input.recovery_review.clone().filter(|_| archived.is_none()),
         archived,
         history,
@@ -200,6 +220,9 @@ fn open_guard(
         inbox: input.notice_archive.as_deref().map(|path| mounted::Inbox::open(path, &input.evidence)).transpose()?,
         retained: mounted::Inbox::local(input.evidence.clone()),
         companion: Mutex::new(None),
+        selection: Default::default(),
+        observed_issuer: std::sync::OnceLock::new(),
+        pending_issuer: std::sync::OnceLock::new(),
         retained_issuer: std::sync::OnceLock::new(),
         live_marker: std::sync::OnceLock::new(),
         custody_loss: AtomicBool::new(false),
@@ -219,8 +242,17 @@ fn open_guard(
 }
 
 impl Guard {
-    pub(super) fn is_held(&self) -> bool {
+    fn custody_stopped(&self) -> bool {
         self.corrected.is_some() || self.held.load(Ordering::Acquire)
+    }
+
+    pub(super) fn is_held(&self) -> bool {
+        self.custody_stopped() || self.writer_withdrawn.load(Ordering::Acquire)
+    }
+
+    fn withdraw_writer(&self) {
+        self.writer_withdrawn.store(true, Ordering::Release);
+        self.withdraw_companion();
     }
 
     fn healthy(&self, initial: bool) -> io::Result<bool> {
@@ -251,11 +283,16 @@ impl Guard {
         self.check_directory()?;
         self.confirm_archives()?;
         let mut found = false;
+        let mut issuer = false;
         for entry in fs::read_dir(&self.evidence)? {
             let file = entry?;
             if file.file_name() == companion::OWNER
                 && self.check_companion(&file.path(), allow_prior).unwrap_or(false)
             {
+                issuer = true;
+                continue;
+            }
+            if allow_prior && self.is_unpublished_successor(&file.path()).unwrap_or(false) {
                 continue;
             }
             if file.file_name() != HEALTHY
@@ -268,6 +305,9 @@ impl Guard {
             found = true;
         }
         self.check_directory()?;
+        if !issuer && (self.observed_issuer.get().is_some() || self.retained_issuer.get().is_some()) {
+            return Ok(false);
+        }
         Ok(found || initial && self.live_marker.get().is_none())
     }
 
@@ -290,12 +330,13 @@ impl Guard {
     // generation is being examined. Refusing the replacement alone would
     // leave the old writer lease usable again if those files reappear.
     fn recheck_live_custody(&self) -> io::Result<()> {
-        if self.is_held() {
-            return Err(unavailable("issuer already stopped"));
-        }
         if self.published.load(Ordering::Acquire) && !self.healthy(false).unwrap_or(false) {
             self.save_detected_loss()?;
             return Err(unavailable("live issuer custody lost"));
+        }
+        // Withdrawal can race the archive scan without changing any file.
+        if self.is_held() {
+            return Err(unavailable("issuer already stopped"));
         }
         Ok(())
     }
@@ -382,26 +423,27 @@ impl Guard {
         self.stop_with_reservation(|| Ok(()), |()| save())
     }
 
-    // An incoming notice starts preserving its observation before taking
-    // the local writer lock. Serialize that entire interval against the
-    // final review, including a separately opened stopped reader. Each
-    // entrant needs its own file description, not a clone of evidence_owner.
-    fn notice_inventory(&self, exclusive: bool) -> io::Result<File> {
-        // On a first notice, withdraw both permits before doing more I/O.
-        // A subsequent cause on a stopped reader must enter the shared
-        // scope before rechecking that marker in stop_with_reservation.
-        if !exclusive && !self.is_held() {
+    // Exclude the final review from incident observation through durable
+    // save, including a separately opened stopped reader. Each entrant
+    // needs its own file description, not a clone of evidence_owner.
+    fn incident_inventory(&self, purpose: Inventory) -> io::Result<File> {
+        // A process-only withdrawal still needs its first durable stop
+        // before waiting for inventory access. A subsequent cause on a
+        // stopped reader rechecks its marker inside the shared scope.
+        if matches!(purpose, Inventory::Notice) && !self.custody_stopped() {
             self.mark_stopped()?;
         }
         self.check_directory()?;
         let directory = File::open(&self.evidence)?;
         mounted::same(&directory, &self.evidence)?;
-        if exclusive {
-            directory.try_lock().map_err(io::Error::from)?;
-        } else {
-            // A review never waits for admission. A late notice may wait
-            // only after revocation and without any writer or clock lock.
-            directory.lock_shared()?;
+        match purpose {
+            Inventory::Review => directory.try_lock().map_err(io::Error::from)?,
+            // Maintenance can own factory or history locks and distribution
+            // owns its clock. Never wait for a reviewer needing those locks.
+            Inventory::Distribution | Inventory::Maintenance => directory.try_lock_shared().map_err(io::Error::from)?,
+            // A late notice may wait only after revocation and without
+            // any writer or clock lock.
+            Inventory::Notice => directory.lock_shared()?,
         }
         self.check_directory()?;
         mounted::same(&directory, &self.evidence)?;
@@ -450,7 +492,9 @@ impl Guard {
             return Err(unavailable("unpublished bootstrap cannot sign"));
         }
         let lease = self.writers.read().map_err(|_| unavailable("bootstrap signer lock unavailable"))?;
-        if self.is_held() || !self.healthy(false).unwrap_or(false) {
+        // A virtual commit withdraws the issuer without waiting for this
+        // read lock. Intact custody after that withdrawal is not a permit.
+        if !self.healthy(false).unwrap_or(false) || self.is_held() {
             drop(lease);
             self.save_detected_loss()?;
             return Err(unavailable("local evidence lost or signing stopped"));
@@ -484,15 +528,58 @@ impl Guard {
         {
             return Err(invalid("not a conflict for this protected generation"));
         }
+        // The idle observer holds the inventory before it reads the
+        // distribution. A rejected startup candidate has no such lease.
+        // Keep it stopped if the old reader is already switching custody.
+        let _startup = if self.manifest == rejected {
+            match self.incident_inventory(Inventory::Distribution) {
+                Ok(directory) => Some(directory),
+                Err(error) => {
+                    self.mark_stopped()?;
+                    return Err(error);
+                }
+            }
+        } else {
+            None
+        };
         self.stop_and_save(|| {
             let pair = borsh::to_vec(&(protected, rejected))?;
             self.persist_distribution(&format!("conflicting-manifest-{}", rejected.digest()?), &pair)
         })
     }
 
+    // Called under the distribution inventory lease, including a fresh
+    // observation by the stopped owner between daily checks.
+    fn retain_distribution_conflict(&self, clock: &mut Clock, row: ManifestV1) -> io::Result<()> {
+        let old = self.manifest;
+        if row == old || (row.network, row.genesis, row.generation) != (old.network, old.genesis, old.generation) {
+            return Ok(());
+        }
+        clock.distribution_ok = false;
+        clock.candidate = None;
+        if !clock.pending_conflicts.contains(&row)
+            && let Err(error) = self.stop_conflict(old, row)
+        {
+            clock.pending_conflicts.try_reserve(1).map_err(|e| {
+                self.custody_loss.store(true, Ordering::Release);
+                io::Error::new(io::ErrorKind::OutOfMemory, e)
+            })?;
+            clock.pending_conflicts.push(row);
+            return Err(error);
+        }
+        Err(unavailable("conflicting local bootstrap manifest"))
+    }
+
     // Also check for independent conflicts while the local issuer is held.
     fn refresh_distribution(&self, bootstrap: bool, original_end: u64, observed: Option<u64>) -> io::Result<()> {
         let mut clock = self.clock.lock().map_err(|_| unavailable("bootstrap clock unavailable"))?;
+        // A different stopped reader may be switching this same directory.
+        // Obtain the shared lease before reading any new conflict or
+        // retrying an earlier one. A busy review must not consume our day.
+        let due = clock.last_check.is_none_or(|last| last.elapsed() >= Duration::from_millis(DAY_MS));
+        let _inventory = (due || !clock.pending_conflicts.is_empty())
+            .then(|| self.incident_inventory(Inventory::Distribution))
+            .transpose()?;
         // Retry observed originals independently of the daily distribution
         // read. Neither a busy earlier intent nor an advancing channel may
         // erase or suppress another observed conflict.
@@ -504,26 +591,16 @@ impl Guard {
                 true
             }
         });
-        if clock.last_check.is_none_or(|last| last.elapsed() >= Duration::from_millis(DAY_MS)) {
+        if due {
             clock.last_check = Some(Instant::now());
             clock.distribution_ok = false;
             clock.candidate = None;
-            match read(&self.source) {
+            let distributed = read(&self.source);
+            if let Ok(row) = &distributed {
+                self.retain_distribution_conflict(&mut clock, *row)?;
+            }
+            match distributed {
                 Ok(row) if row == self.manifest => clock.distribution_ok = true,
-                Ok(row) if row.network == self.manifest.network && row.genesis == self.manifest.genesis
-                    && row.generation == self.manifest.generation => {
-                    if !clock.pending_conflicts.contains(&row)
-                        && let Err(error) = self.stop_conflict(self.manifest, row)
-                    {
-                        clock.pending_conflicts.try_reserve(1).map_err(|e| {
-                            self.custody_loss.store(true, Ordering::Release);
-                            io::Error::new(io::ErrorKind::OutOfMemory, e)
-                        })?;
-                        clock.pending_conflicts.push(row);
-                        return Err(error);
-                    }
-                    return Err(unavailable("conflicting local bootstrap manifest"));
-                }
                 Ok(row) if matches!(row.transition(Some(&self.manifest)), Ok(Decision::Update)) => {
                     // A candidate never substitutes for the release, the
                     // independent operator pin, or staged history validation.
@@ -556,8 +633,9 @@ impl Guard {
 }
 
 fn issuer_permit() -> io::Result<std::sync::RwLockReadGuard<'static, ()>> {
-    super::VERIFIED.get().and_then(|proof| proof.anchor.as_deref())
-        .ok_or_else(|| unavailable("no independently verified issuer"))?.permit()
+    let owner = super::VERIFIED.get().and_then(|proof| proof.anchor.as_deref())
+        .ok_or_else(|| unavailable("no independently verified issuer"))?;
+    owner.selection.signing_permit(owner)
 }
 
 /// A signing key alone cannot identify a network. Do not share the
@@ -578,7 +656,7 @@ pub fn install_issuer(params: &Params) -> io::Result<()> {
 
 pub fn require_local_issuer() -> io::Result<()> {
     if let Some(g) = super::VERIFIED.get().and_then(|proof| proof.anchor.as_deref()) {
-        drop(g.permit()?);
+        drop(g.selection.signing_permit(g)?);
     }
     Ok(())
 }
@@ -618,6 +696,19 @@ pub(crate) fn distribution(params: &Params) -> io::Result<Option<(bool, serde_js
     )))
 }
 
+/// Only admit an isolated, independently pinned local archive to the
+/// factory's physical-owner checks. This does not authorize a writer.
+pub fn require_local_archive(params: &Params) -> io::Result<()> {
+    if !params.is_paid_devnet()
+        || params.isolated_gc2_profile().is_none_or(|p| p.public_activation_id().is_some())
+        || !super::recovery::using_pinned_generation(params)
+        || guard(params)?.is_none()
+    {
+        return Err(unavailable("GC2 local archive requires an isolated independently pinned generation"));
+    }
+    Ok(())
+}
+
 pub(crate) fn candidate(params: &Params) -> io::Result<Option<ManifestV1>> {
     Ok(guard(params)?.map(|g| g.manifest))
 }
@@ -633,21 +724,23 @@ pub fn current_anchor(params: &Params) -> io::Result<Option<ManifestV1>> {
 }
 
 // Only the native reader which completed startup may publish an issuer.
-fn published(params: &Params, confirm: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+fn published(
+    params: &Params,
+    confirm: impl FnOnce() -> io::Result<()>,
+    observe: impl FnOnce(&Guard) -> io::Result<()>,
+) -> io::Result<()> {
     if let Some(guard) = guard(params)? {
         if !guard.is_held() {
-            guard.seal(false)?;
+            guard.seal_publication()?;
         }
         if !guard.is_held() {
-            guard.publish_checked_companion(confirm).inspect_err(|_| {
-                guard.held.store(true, Ordering::Release);
-                guard.withdraw_companion();
-            })?;
+            guard.publish_writer(confirm)?;
         }
         // A held reader still needs the origin to validate new causes.
         // Active readers are published under the issuer marker lock.
         if guard.is_held() && !guard.published.load(Ordering::Acquire) {
             guard.prepare_stopped_reader();
+            observe(guard)?;
             guard.published.store(true, Ordering::Release);
         }
     }
@@ -693,6 +786,20 @@ fn check_chain(props: &HashMap<Vec<u8>,Vec<u8>>, mut head: ManifestV1) -> io::Re
     }
 }
 
+// Local management only. The mandatory path and its version are a
+// single entry, so losing every identity row cannot look like a legacy
+// image. A later adoption must preserve the original path and edition.
+fn custody_entry(props: &HashMap<Vec<u8>, Vec<u8>>) -> io::Result<(&'static [u8], &[u8])> {
+    if props.keys().filter(|k| k.starts_with(b"gc2/t13/trust/custody/")).take(2).count() != 1 {
+        return Err(invalid("missing or ambiguous local custody edition"));
+    }
+    match (props.get(CUSTODY), props.get(BOUND_CUSTODY)) {
+        (Some(path), None) => Ok((CUSTODY, path.as_slice())),
+        (None, Some(path)) => Ok((BOUND_CUSTODY, path.as_slice())),
+        _ => Err(invalid("missing or ambiguous local custody edition")),
+    }
+}
+
 /// This is not permission to import, retire, migrate or replace a DB.
 /// Callers must bind the existing physical owner and forbid pending work.
 pub(crate) fn held_reader(params: &Params, props: &HashMap<Vec<u8>, Vec<u8>>) -> io::Result<bool> {
@@ -701,6 +808,18 @@ pub(crate) fn held_reader(params: &Params, props: &HashMap<Vec<u8>, Vec<u8>>) ->
         return Ok(true);
     }
     g.verify_handoff(props)?;
+    // A replacement must check the incumbent before the factory can
+    // mutate its pending or retirement inventory. A cold reopen of the
+    // same owner records a loss only after the physical DB was verified.
+    if let Some(raw) = props.get(HEAD) {
+        let head = ManifestV1::decode(raw)?;
+        if custody_entry(props)?.1 != g.evidence.as_os_str().as_encoded_bytes() {
+            return Err(invalid("issuer custody changed before opening"));
+        }
+        if g.manifest != head {
+            g.verify_local_issuer(props, head)?;
+        }
+    }
     if !g.is_held() { return Ok(false); }
     if let Some((_, owner)) = &g.corrected {
         mounted::same(owner, &g.evidence.join(companion::OWNER))?;
@@ -708,7 +827,30 @@ pub(crate) fn held_reader(params: &Params, props: &HashMap<Vec<u8>, Vec<u8>>) ->
     let Some(raw) = props.get(HEAD) else { return Ok(false) };
     check_chain(props,ManifestV1::decode(raw)?)?;
     Ok(ManifestV1::decode(raw)? == g.manifest && props.get(&key(g.manifest.generation)) == Some(raw)
-        && props.get(CUSTODY).map(Vec::as_slice) == Some(g.evidence.as_os_str().as_encoded_bytes()))
+        && custody_entry(props)?.1 == g.evidence.as_os_str().as_encoded_bytes())
+}
+
+fn management_guard(params: &Params, props: &HashMap<Vec<u8>, Vec<u8>>) -> io::Result<Option<&'static Guard>> {
+    let retained = props.keys().any(|k| k.starts_with(b"gc2/t13/trust/"));
+    if retained && !props.contains_key(HEAD) {
+        return Err(unavailable("bootstrap inventory lost its protected head"));
+    }
+    let Some(guard) = guard(params)? else {
+        if retained {
+            return Err(unavailable("restore the original pinned release"));
+        }
+        return Ok(None);
+    };
+    Ok(Some(guard))
+}
+
+// A restart can finish an interrupted retirement without opening a
+// CheckedCut. The factory already bound the active DB and held_reader
+// verified any archived handoff. Bind the ordinary row too, even if this
+// is the unchanged head whose physical check normally waits for stage().
+pub(crate) fn confirm_retirement(params: &Params, props: &HashMap<Vec<u8>, Vec<u8>>) -> io::Result<()> {
+    let Some(owner) = management_guard(params, props)? else { return Ok(()) };
+    owner.confirm_retiring_issuer(props)
 }
 
 /// The command-line check lacks access to the management DB. Only allow
@@ -725,16 +867,7 @@ pub(crate) fn stage(
     reopening: bool,
     mut ancestry: impl FnMut(Hash64, Hash64) -> io::Result<bool>,
 ) -> io::Result<()> {
-    let retained = props.keys().any(|k| k.starts_with(b"gc2/t13/trust/"));
-    if retained && !props.contains_key(HEAD) {
-        return Err(unavailable("bootstrap inventory lost its protected head"));
-    }
-    let Some(guard) = guard(params)? else {
-        if retained {
-            return Err(unavailable("restore the original pinned release"));
-        }
-        return Ok(());
-    };
+    let Some(guard) = management_guard(params, props)? else { return Ok(()) };
     if guard.pending_handoff(props)? {
         // Only reopen the unchanged VERIFIED reader to repeat native
         // review. Never promote a replacement or issue a marker here.
@@ -745,7 +878,7 @@ pub(crate) fn stage(
     let prior = props.get(HEAD).map(|bytes| ManifestV1::decode(bytes)).transpose()?;
     let custody = guard.evidence.as_os_str().as_encoded_bytes();
     if let Some(old) = prior {
-        if props.get(CUSTODY).map(Vec::as_slice) != Some(custody) {
+        if custody_entry(props)?.1 != custody {
             return Err(unavailable("bootstrap evidence location changed"));
         }
         let high_water = props
@@ -760,6 +893,15 @@ pub(crate) fn stage(
         if old.generation == m.generation && old != m {
             guard.stop_conflict(old, m)?;
             return Err(invalid("same generation has two pinned originals"));
+        }
+        if let Err(error) = guard.verify_local_issuer(props, old) {
+            if !reopening || old != m || !guard.recorded_directory(props, old)? {
+                return Err(error);
+            }
+            // Only the unchanged VERIFIED reader may record this loss.
+            // A copied owner can still be inspected but cannot be adopted.
+            guard.note_custody_loss();
+            guard.save_detected_loss()?;
         }
     }
     let decision = m.transition(prior.as_ref())?;
@@ -783,6 +925,7 @@ pub(crate) fn stage(
             .and_then(|v| v.as_slice().try_into().ok())
             .map(u64::from_le_bytes)
             .ok_or_else(|| unavailable("missing authenticated bootstrap clock on reopen"))?;
+        guard.check_committed_issuer()?;
         if guard.is_held() {
             if header == 0 || header > m.issued_ms || m.issued_ms >= m.expires_ms {
                 return Err(invalid("invalid retained protected header clock"));
@@ -793,11 +936,17 @@ pub(crate) fn stage(
     } else {
         guard.seal(decision == Decision::First)?;
         guard.ready(true, u64::MAX, None)?;
+        if let Some(previous) = prior {
+            guard.check_import_issuer(previous, decision)?;
+        } else {
+            guard.prepare_initial_issuer()?;
+            props.insert(BOUND_CUSTODY.to_vec(), custody.to_vec());
+        }
+        guard.stage_local_issuer(props, decision)?;
         let clock = guard.clock.lock().map_err(|_| unavailable("missing bootstrap clock"))?;
         let Some(authenticated) = clock.authenticated else {
             return Err(unavailable("missing verified protected header timestamp"));
         };
-        props.insert(CUSTODY.to_vec(), custody.to_vec());
         props.insert(OBSERVED.to_vec(), clock.high_water.to_le_bytes().to_vec());
         props.insert(b"gc2/t13/trust/protected/v1".to_vec(), authenticated.to_le_bytes().to_vec());
         let raw = borsh::to_vec(&m)?;
@@ -884,6 +1033,7 @@ mod tests {
                 retry_status: None,
             }),
             held: AtomicBool::new(false),
+            writer_withdrawn: AtomicBool::new(false),
             review: None,
             archived: None,
             history: Vec::new(),
@@ -892,6 +1042,9 @@ mod tests {
             inbox: None,
             retained: mounted::Inbox::local(path.canonicalize().unwrap()),
         companion: Mutex::new(None),
+        selection: Default::default(),
+        observed_issuer: std::sync::OnceLock::new(),
+        pending_issuer: std::sync::OnceLock::new(),
         retained_issuer: std::sync::OnceLock::new(),
         live_marker: std::sync::OnceLock::new(),
         custody_loss: AtomicBool::new(false),
@@ -899,6 +1052,16 @@ mod tests {
             published: AtomicBool::new(false),
         writers: RwLock::new(()),
         }
+    }
+
+    #[test]
+    fn interrupted_retirement_cannot_forget_a_missing_pinned_release() {
+        let mut props = HashMap::new();
+        confirm_retirement(&MAINNET_PARAMS, &props).unwrap();
+        props.insert(CUSTODY.to_vec(), vec![1]);
+        assert!(confirm_retirement(&MAINNET_PARAMS, &props).is_err());
+        props.insert(HEAD.to_vec(), vec![1]);
+        assert!(confirm_retirement(&MAINNET_PARAMS, &props).is_err());
     }
 
     #[test]

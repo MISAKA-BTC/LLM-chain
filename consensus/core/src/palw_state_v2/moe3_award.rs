@@ -646,9 +646,15 @@ impl PalwChainStateV2 {
                     }
                 }
                 if funding.expiry_close_slot.is_some() && let Some(terminal) = receipt.market_terminal {
-                    let terminal_daa = if terminal == receipt.block { included } else { header_daa(terminal)? };
+                    let terminal_daa = if terminal == receipt.block { included } else { header_daa(terminal)? }
+                        .or_else(|| self.last_point().filter(|p| p.block == terminal).map(|p| p.daa_score));
                     if let Some(daa) = terminal_daa {
                         receipt.check_market_terminal_daa(daa).map_err(invalid)?;
+                        if receipt.gross_atoms > 0
+                            && let Some(origin) = minimal_review::position_origin(route, claim, &receipt).map_err(invalid)?
+                        {
+                            position_fill::resolve_at_fill(route, claim, &receipt, Some(origin), Some(daa)).map_err(invalid)?;
+                        }
                         if included.is_some_and(|award_daa| daa < award_daa) {
                             return Err(invalid("MOE3 market terminal predates its award"));
                         }

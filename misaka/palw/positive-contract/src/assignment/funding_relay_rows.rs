@@ -216,6 +216,13 @@ pub struct FundingRelayCustodyRowV2 {
     pub binding: Option<FundingRelayBindingV2>,
 }
 impl FundingRelayCustodyRowV2 {
+    /// Coverage before subtracting the original rollback margin. Additional
+    /// physical retention cannot extend the payer's signed undertaking.
+    /// Callers still check the pair and retain the actual GC deadline.
+    pub fn covered_until_daa(&self, auth: &FundingRelayAuthorizationRowV2) -> u64 {
+        self.retention_until_daa.min(auth.terms.custody_until_daa)
+    }
+
     pub fn validate_shape(&self) -> Result<(), ContractError> {
         if self.retention_until_daa == 0 || self.retention_until_daa == u64::MAX {
             return Err(ContractError::Range);
@@ -249,6 +256,19 @@ impl FundingRelayCustodyRowV2 {
         Ok(self.binding.is_none() && daa < self.retention_until_daa)
     }
 
+    /// Reassemble the two halves of the retained r1 carrier. Callers still
+    /// check the pair and authenticate the original registration separately.
+    pub fn registration_body(&self, auth: &FundingRelayAuthorizationRowV2) -> FundingRelayRegistrationBodyV2 {
+        FundingRelayRegistrationBodyV2 {
+            version: 2,
+            revision: 1,
+            operation: FUNDING_RELAY_OPERATION_V2,
+            terms: auth.terms,
+            purpose_signature: auth.purpose_signature,
+            relay_signature: self.relay_signature,
+        }
+    }
+
     /// Crosslinks and exact literal material only. In particular this does not
     /// authenticate a stored AcceptedOrigin, native custody or a future output.
     pub fn check_pair(&self, auth: &FundingRelayAuthorizationRowV2) -> Result<(), ContractError> {
@@ -263,14 +283,7 @@ impl FundingRelayCustodyRowV2 {
         {
             return Err(ContractError::Identity);
         }
-        let literal = FundingRelayRegistrationBodyV2 {
-            version: 2,
-            revision: 1,
-            operation: FUNDING_RELAY_OPERATION_V2,
-            terms: auth.terms,
-            purpose_signature: auth.purpose_signature,
-            relay_signature: self.relay_signature,
-        };
+        let literal = self.registration_body(auth);
         if literal.material_id() != self.material.digest {
             return Err(ContractError::Identity);
         }
@@ -278,18 +291,18 @@ impl FundingRelayCustodyRowV2 {
             if binding.origin.accepted_daa >= auth.terms.funding_admission_before_daa {
                 return Err(ContractError::Range);
             }
-            match auth.terms.target {
-                RelayTargetV2::Continuation { original_funding, predecessor, original_contract, .. }
-                    if binding.original_funding == original_funding
-                        && binding.predecessor == Some(predecessor)
-                        && binding.original_contract == original_contract => {}
-                RelayTargetV2::InitialAssignment { bundle, .. }
-                    if binding.original_funding == self.funding_outpoint
-                        && binding.predecessor.is_none()
-                        && binding.original_contract == bundle => {}
-                RelayTargetV2::InitialCase { .. } | RelayTargetV2::InitialProver { .. }
-                    if binding.original_funding == self.funding_outpoint && binding.predecessor.is_none() => {}
-                _ => return Err(ContractError::Identity),
+            // Each original purpose already names its contract in the
+            // signed terms. A pending relay grants no such binding.
+            let (original, previous, contract) = match auth.terms.target {
+                RelayTargetV2::InitialAssignment { bundle, .. } => (self.funding_outpoint, None, bundle),
+                RelayTargetV2::InitialCase { consent, .. } => (self.funding_outpoint, None, consent.0),
+                RelayTargetV2::InitialProver { join, .. } => (self.funding_outpoint, None, join),
+                RelayTargetV2::Continuation { original_funding, predecessor, original_contract, .. } => {
+                    (original_funding, Some(predecessor), original_contract)
+                }
+            };
+            if (binding.original_funding, binding.predecessor, binding.original_contract) != (original, previous, contract) {
+                return Err(ContractError::Identity);
             }
         }
         Ok(())

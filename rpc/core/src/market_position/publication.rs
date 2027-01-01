@@ -130,7 +130,9 @@ fn decode_reply(reply: GetPalwFenceScheduleResponse, node: &Publication, tip: Ha
     {
         return Err(diagnostic(tip, true));
     }
-    if node.epoch != Some(epoch) {
+    // The sidecar generation and process-local virtual version are
+    // independent. Both replies do refer to the same virtual DAA.
+    if node.epoch != Some(epoch) || node.protection.as_ref().is_some_and(|p| p.virtual_daa() != virtual_daa) {
         return Err(diagnostic(tip, false));
     }
     Ok(((daa, virtual_daa, generation), wire.wallet))
@@ -291,6 +293,29 @@ mod tests {
         assert!(!live.matches_status(a, b, 0, ""));
         live.node.epoch = None;
         assert!(!live.matches_status(a, b, 0, "local"));
+    }
+
+    #[test]
+    fn protected_position_rejects_a_different_virtual_clock_without_equating_generation_counters() {
+        let tip = Hash64::from_u64_word(5);
+        let node = Publication {
+            protection: Some(crate::gc2_protection::Sample::position_fixture()),
+            network: NetworkId::new(NetworkType::Mainnet),
+            genesis: Hash64::from_u64_word(1).to_string(),
+            params: "a".into(),
+            schedule: "b".into(),
+            epoch: Some(4),
+            salt: String::new(),
+        };
+        let read = |clock: u64| {
+            let wire = json!({"kind":PUBLICATION_VIEW,"network":node.network.to_string(),"genesis":node.genesis,
+                "consensusParamsId":"a","consensusScheduleId":"b","selectedBlock":tip,"selectedDaa":"7",
+                "virtualDaa":clock.to_string(),"importEpoch":"4","virtualGeneration":"9007199254740993"});
+            decode(GetPalwFenceScheduleResponse { available: true, found: true, now_daa: 7, view_json: wire.to_string() }, &node, tip)
+        };
+        assert_eq!(read(12).unwrap(), (7, 12, 9_007_199_254_740_993));
+        assert!(read(11).is_err());
+        assert!(read(13).is_err());
     }
 
     #[test]

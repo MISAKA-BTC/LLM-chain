@@ -8,6 +8,16 @@ use crate::{
 use std::io;
 
 pub(super) fn price(payload: &[u8]) -> io::Result<Option<Usage>> {
+    if payload.starts_with(crate::palw_gc2::certificate::MAGIC) {
+        // A selected C1 is not the unsigned CERT reference below.
+        // with_certificate_assignment reopens the retained PLAN/DEAL
+        // and paid Ready qualification before checking any panel vote.
+        // Reject before decoding vectors, even if enrollment has ended.
+        super::super::activation::funded_qualification_floor()?;
+        // A smaller floor alone could not price the subsequent freeze,
+        // releases and all votes. Never fall through to a generic codec.
+        return Err(invalid());
+    }
     let cost = if plan2::is_plan_payload(payload) {
         plan2::authorization_shape(payload)?;
         seats(5)?
@@ -90,6 +100,25 @@ mod tests {
         assert_eq!(price(&raw).unwrap().unwrap().checks, 1);
         raw[140..144].copy_from_slice(&1u32.to_be_bytes());
         assert!(price(&raw).is_err());
+    }
+
+    #[test]
+    fn selected_c1_cannot_use_the_unsigned_publication_reference_price() {
+        use crate::{palw_gc2::certificate, palw_state_v2::gc2_dealer_publication::MINIMUM_QUALIFICATION_CHECKS};
+        let minimum = Scheme::MlDsa87.cost().times(MINIMUM_QUALIFICATION_CHECKS).unwrap();
+        assert!(minimum.auth_bytes > super::super::TX_MAX.auth_bytes);
+        let mut raw = certificate::MAGIC.to_vec();
+        raw.extend(1u16.to_le_bytes());
+        raw.extend([1; 4 * 64]);
+        raw.extend(1u16.to_le_bytes());
+        assert_eq!(raw.len(), certificate::HEADER_BYTES);
+        raw.resize(raw.len() + certificate::VOTE_BYTES, 1);
+        for frame in [raw.as_slice(), &raw[..certificate::MAGIC.len()]] {
+            let error = price(frame).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            assert_eq!(error.to_string(), "GC2 funded qualification exceeds AUTH_LIMITS_V1");
+            assert!(super::super::price(frame).is_err());
+        }
     }
 
     #[test]

@@ -1,9 +1,23 @@
 //! Derive the first closure's issued set from selected native rows. The
 //! response identifier used for the once marker and the manifest unit's
 //! (purpose, id) need not coincide, e.g. a later retention confirmation.
+mod join;
+mod poster;
+mod spends;
 use super::*;
 use crate::palw_positive_rows_v2::{PositiveRowErrorV2, assignment::PositiveAssignmentRowsV2, restore::visit_assigned_sources_v2};
 use misaka_palw_positive_contract::identity::principal;
+pub(super) use spends::Spends;
+
+// The same fixed A or J account may have earned a later retention
+// confirmation by closure. It cannot fund an earlier payment.
+fn unpaid_fixed(a: &Account<'_>, at: misaka_palw_positive_contract::rows::AcceptedOrigin, paid: u64) -> Option<u64> {
+    a.service
+        .iter()
+        .filter(|u| precedes(u.proof.origin, at) || u.proof.origin == at && at == a.close.origin)
+        .try_fold(0u64, |n, u| n.checked_add(u.amount))?
+        .checked_sub(paid)
+}
 
 fn subject(id: AssignmentId, proof: AcceptedMaterial, party: PrincipalId) -> [u8; 64] {
     PalwSettlementObligationV1::assignment_service_v2(id, proof.digest, party).id_v1()
@@ -86,16 +100,17 @@ impl<'a> Services<'a> {
 // retention check fails. Other services belong to the separate Case.
 pub(super) fn fixed_units(
     units: &[Unit],
-    start: misaka_palw_positive_contract::rows::AcceptedOrigin,
+    admitted: AcceptedMaterial,
     provider: PrincipalId,
     recipient: Digest,
     window: Window,
 ) -> Option<()> {
+    let start = admitted.origin;
     let admission = units.first()?;
     if start.accepted_daa >= window.check_at
         || units.len() > 2
         || admission.purpose != 0
-        || admission.proof.origin != start
+        || admission.proof != admitted
         || admission.id != admission.proof.digest
         || units.iter().any(|u| u.party != provider || u.recipient != recipient || u.id != admission.id)
     {
@@ -103,6 +118,8 @@ pub(super) fn fixed_units(
     }
     if let Some(check) = units.get(1) {
         if check.purpose != 1
+            || check.account != admission.account
+            || check.proof.digest == admission.proof.digest
             || check.position <= admission.position
             || !precedes(start, check.proof.origin)
             || !(window.check_at..window.refund_at).contains(&check.proof.origin.accepted_daa)
@@ -115,10 +132,35 @@ pub(super) fn fixed_units(
 
 type Aux = BTreeMap<(u8, Vec<u8>), Vec<u8>>;
 
-// Full spends have separate fixed slots. Neither their order nor a reorg
-// may silently substitute an older partial payment or a different journal.
-fn retained(prefix: &Aux, selected: &Aux, key: (u8, Vec<u8>)) -> Option<()> {
-    (prefix.get(&key)? == selected.get(&key)?).then_some(())
+use settlement::archive::retained;
+
+// A partial debit replaces the spend cursor, not the identity of its
+// original R. Compare the selected bytes with the authenticated closing
+// prefix and, when available, the actual pre-Full image. A consumed pair
+// may have been collected together. It cannot reappear in a later image.
+// J additionally needs the original personal undertaking at close and
+// at its own debit, including after retirement (selected_join_capital).
+pub(super) fn retained_initial(
+    prefix: &Aux,
+    selected: &Aux,
+    funding: NativeOutpoint,
+    purpose: Purpose,
+    debit: Option<&Aux>,
+) -> Option<()> {
+    let auth = (KERNEL_AUX_TABLE, NativeRowKey::FundingRelayAuthorization { funding, purpose }.encode());
+    let custody = (KERNEL_AUX_TABLE, NativeRowKey::FundingRelayCustody { funding, purpose }.encode());
+    let absent = |aux: &Aux| !aux.contains_key(&auth) && !aux.contains_key(&custody);
+    let personal = purpose == Purpose::ProverJoin;
+    if !personal && absent(prefix) {
+        return (absent(selected) && debit.is_none_or(absent)).then_some(());
+    }
+    if let Some(before) = debit {
+        // The inventory pass has checked the selected pair independently.
+        // If it still exists, it must also exist immediately before Full.
+        spends::retained_pair(prefix, before, funding, purpose, personal || !absent(selected))
+    } else {
+        spends::retained_pair(prefix, selected, funding, purpose, false)
+    }
 }
 
 // Re-read every account on resumption, not just the next debit. Its R
@@ -134,10 +176,8 @@ pub(super) fn retained_cursor(
     settled: bool,
 ) -> Option<()> {
     let auth = NativeRowKey::FundingRelayAuthorization { funding, purpose };
-    let custody = NativeRowKey::FundingRelayCustody { funding, purpose };
-    for key in [auth.encode(), custody.encode()] {
-        retained(prefix, selected, (KERNEL_AUX_TABLE, key))?;
-    }
+    // Frozen closure history also retains the pair after a Full payment.
+    spends::retained_pair(prefix, selected, funding, purpose, true)?;
     if settled {
         return Some(());
     }
@@ -210,6 +250,7 @@ impl Closed<'_> {
         service_end: Option<&super::super::super::positive_assignment_case::CaseServicesV2>,
         selected: &Aux,
         completed: &[(NativeOutpoint, misaka_palw_positive_contract::rows::AcceptedOrigin)],
+        mut spends: Spends<'_>,
     ) -> Option<(Vec<Issued>, batch::Ordinals)> {
         use AssignmentSettlementFundingV2 as F;
         use AssignmentSettlementLegV2 as L;
@@ -219,18 +260,19 @@ impl Closed<'_> {
         let poster = self.accounts.first()?;
         let provider = principal(&a.worker_key);
         let recipient = Digest(kaspa_hashes::blake2b_512_address_payload(&a.worker_key).as_bytes());
-        fixed_units(poster.service, a.origin, provider, recipient, window)?;
+        fixed_units(poster.service, a.admission_material, provider, recipient, window)?;
         let mut joins = BTreeMap::new();
         for (i, account) in self.accounts.iter().enumerate().filter(|(_, acc)| acc.purpose == Purpose::ProverJoin) {
             let key = (account.original.transaction.0, account.original.index);
-            if joins.insert(key, i).is_some() {
+            if joins.insert(key, (i, join::Paid::default())).is_some() {
                 return None;
             }
         }
         let mut services = Services::new(id, self.accounts.iter().map(|a| a.service))?;
         let mut worker = 0u64;
+        let mut partials = poster::Paid::default();
         let mut ordinals = batch::Ordinals::default();
-        if rooted.use_row.is_some() != service_end.is_some() {
+        if rooted.use_row.is_some() != service_end.is_some() || rooted.use_row.is_none() != spends.unused_close.is_some() {
             return None;
         }
         let prefix = settlement_prefix(id);
@@ -280,6 +322,9 @@ impl Closed<'_> {
                 }
             }
             ordinals.issue(s.leg, s.party)?;
+            if s.funding == F::Poster {
+                partials.add(s)?;
+            }
             match s.leg {
                 L::ServiceFee => {
                     let (i, start) = match s.funding {
@@ -290,8 +335,9 @@ impl Closed<'_> {
                             else {
                                 return None;
                             };
-                            let index = *joins.get(&(f.original_outpoint.transaction.0, f.original_outpoint.index))?;
-                            (index, f.funding_origin)
+                            let (index, paid) = joins.get_mut(&(f.original_outpoint.transaction.0, f.original_outpoint.index))?;
+                            paid.add(s.ordinal)?;
+                            (*index, f.funding_origin)
                         }
                     };
                     if !crate::palw_positive_assignment_funds_v2::service_belongs_to_interval_v2(start, s.receipt.origin, s.origin) {
@@ -314,10 +360,27 @@ impl Closed<'_> {
                     }
                     worker = worker.checked_add(s.amount)?;
                 }
-                L::CapitalReturn | L::Refund | L::Burn => {}
+                L::CapitalReturn | L::Refund | L::Burn => {
+                    if s.funding != F::Poster
+                        || (s.leg == L::Refund
+                            && rooted.use_row.is_none()
+                            && !crate::palw_positive_assignment_funds_v2::unused_return_matches_v2(
+                                a.status,
+                                a.bundle.terms.result_before_daa,
+                                spends.unused_close.as_ref()?,
+                                &s,
+                            ))
+                    {
+                        return None;
+                    }
+                }
             }
         }
-        if worker != rooted.funding.worker.paid {
+        partials.check(rooted, poster, &mut spends, &route.aux)?;
+        for (_, (index, paid)) in joins {
+            paid.check(self.accounts.get(index)?, &rows, &mut spends, provider, window.refund_before)?;
+        }
+        if spends.remaining != 0 || worker != rooted.funding.worker.paid {
             return None;
         }
 
@@ -406,6 +469,50 @@ mod tests {
     use super::*;
     use crate::palw_positive_assignment_funds_v2::tentative_tests::fixture;
     use misaka_palw_positive_contract::identity::PUBKEY_BYTES;
+
+    #[test]
+    fn rotated_full_preserves_the_original_pair_and_personal_undertaking_across_collection() {
+        let (f, ..) = fixture(&[7; PUBKEY_BYTES]);
+        let funding = f.original_outpoint;
+        let current = NativeOutpoint { index: funding.index ^ 1, ..funding };
+        for purpose in [Purpose::PosterA, Purpose::CaseC, Purpose::ProverJoin] {
+            let pair = |funding| {
+                [
+                    (KERNEL_AUX_TABLE, NativeRowKey::FundingRelayAuthorization { funding, purpose }.encode()),
+                    (KERNEL_AUX_TABLE, NativeRowKey::FundingRelayCustody { funding, purpose }.encode()),
+                ]
+            };
+            let [auth, custody] = pair(funding);
+            let [r2, hold] = pair(current);
+            let collected = Aux::from([(r2, vec![3]), (hold, vec![4])]);
+            let mut close = collected.clone();
+            close.insert(auth.clone(), vec![1]);
+            close.insert(custody.clone(), vec![2]);
+            let check = |prefix: &Aux, before: &Aux, now: &Aux| {
+                spends::retained_pair(prefix, now, current, purpose, true)?;
+                retained_initial(prefix, now, funding, purpose, None)?;
+                retained_initial(prefix, now, funding, purpose, Some(before))
+            };
+            check(&close, &close, &close).unwrap();
+            check(&close, &close, &collected).unwrap();
+            assert_eq!(check(&close, &collected, &collected).is_some(), purpose != Purpose::ProverJoin);
+            assert_eq!(check(&collected, &collected, &collected).is_some(), purpose != Purpose::ProverJoin);
+            assert!(check(&collected, &close, &collected).is_none());
+            assert!(check(&close, &collected, &close).is_none());
+            for key in [auth, custody] {
+                let mut changed = close.clone();
+                changed.insert(key.clone(), vec![5]);
+                assert!(check(&close, &close, &changed).is_none());
+                assert!(check(&close, &changed, &collected).is_none());
+                changed.remove(&key);
+                assert!(check(&close, &close, &changed).is_none());
+                assert!(check(&close, &changed, &collected).is_none());
+                assert!(check(&changed, &collected, &collected).is_none());
+            }
+            // Undo returns to the original projection. No new R is issued.
+            check(&close, &close, &close).unwrap();
+        }
+    }
 
     #[test]
     fn settled_and_pending_cursors_cannot_lose_their_selected_relay_pair() {
@@ -523,7 +630,7 @@ mod tests {
     #[test]
     fn fixed_metadata_remains_with_the_initial_worker_across_every_join() {
         let (row, ..) = fixture(&[2; PUBKEY_BYTES]);
-        let start = row.funding_origin;
+        let start = row.reservation;
         let window = Window::new(30, 40, 10, 5, 40, 30, 29).unwrap();
         let first = Unit {
             account: row.original_outpoint,
@@ -543,6 +650,16 @@ mod tests {
         let valid = |units: &[Unit]| fixed_units(units, start, first.party, first.recipient, window).is_some();
         assert!(valid(&[first]));
         assert!(valid(&[first, retained]));
+        let mut alias = first;
+        alias.proof.digest.0[0] ^= 1;
+        alias.id = alias.proof.digest;
+        assert!(!valid(&[alias]));
+        let mut wrong = retained;
+        wrong.account.index += 1;
+        assert!(!valid(&[first, wrong]));
+        wrong = retained;
+        wrong.proof.digest = first.proof.digest;
+        assert!(!valid(&[first, wrong]));
         assert!(!valid(&[]));
         assert!(!valid(&[retained]));
         assert!(!valid(&[first, Unit { party: PrincipalId(Digest([88; 64])), ..retained }]));

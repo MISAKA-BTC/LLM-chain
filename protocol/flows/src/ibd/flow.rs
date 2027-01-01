@@ -26,7 +26,7 @@ use kaspa_consensus_core::{
         pruning::PruningImportError,
     },
     header::Header,
-    pruning::{PruningImportSessionV1, PruningPointProof, PruningPointsList, PruningProofMetadata},
+    pruning::{PruningImportSessionV1, PruningPointProof, PruningPointsList, PruningProofMetadata, pruning_point_requires_evm_state},
     trusted::TrustedBlock,
     tx::Transaction,
 };
@@ -78,6 +78,20 @@ async fn recent_context_points(consensus: &ConsensusProxy, point: BlockHash) -> 
     consensus.clone().spawn_blocking(move |api| api.ibd_recent_pruning_points_v1(point, 4)).await.map_err(Into::into)
 }
 
+// Legacy peers can omit either archive when the receiver already owns
+// the selected originals. Only the importer can establish a shortfall.
+fn palw_snapshot_import_error(error: PruningImportError) -> ProtocolError {
+    match error {
+        PruningImportError::MissingPalwRelayCharges(point) => {
+            ProtocolError::PruningSidecarUnavailable("PALW relay charges", point.to_string())
+        }
+        PruningImportError::MissingPalwAssignmentJournals(point) => {
+            ProtocolError::PruningSidecarUnavailable("PALW assignment journals", point.to_string())
+        }
+        other => other.into(),
+    }
+}
+
 pub(super) async fn import_context_header(consensus: &ConsensusProxy, hash: BlockHash) -> Result<Arc<Header>, ProtocolError> {
     consensus.async_get_header(hash).await.map_err(|error| match error {
         ConsensusError::History(..) => error.into(),
@@ -119,9 +133,17 @@ fn known_ancestor(read: Result<bool, ConsensusError>) -> Result<bool, ProtocolEr
 
 fn local_history(error: &ProtocolError) -> Option<HistoryReadV1> {
     match error {
-        ProtocolError::ConsensusError(ConsensusError::History(kind, _)) => Some(*kind),
+        ProtocolError::ConsensusError(ConsensusError::History(kind, _))
+        | ProtocolError::PruningImportError(PruningImportError::PruningUtxoResourceWait(_, kind, _)) => Some(*kind),
         _ => None,
     }
+}
+
+// A verified sidecar can be reused on a capacity retry, subject to the
+// instance, point and active session check. Missing custody history needs
+// the ordinary sidecar fetch again. Never synthesize it from UTXOs.
+fn refresh_import_sources(error: &ProtocolError) -> bool {
+    matches!(local_history(error), Some(HistoryReadV1::GenerationChanged | HistoryReadV1::Source))
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -595,7 +617,7 @@ impl IbdFlow {
                             return Err(e);
                         }
                         if e.is_local_native_resource_unavailable() {
-                            if local_history(&e) == Some(HistoryReadV1::GenerationChanged) {
+                            if refresh_import_sources(&e) {
                                 self.prepared_utxo_import_v1 = None;
                             }
                             if self.ctx.finish_ibd_after_local_resource_failure() || self.control_range_open {
@@ -3079,8 +3101,8 @@ impl IbdFlow {
             // the donor's per-peer allowance for the rest of the window.
             self.sync_pruning_point_overlay_snapshot(consensus, import_session).await?;
             self.sync_pruning_point_evm_state(consensus, import_session).await?;
-            if let Some((carriage, declarations)) = self.request_pruning_point_palw_state(consensus, pruning_point).await? {
-                self.import_pruning_point_palw_state(consensus, import_session, carriage, declarations).await?;
+            if let Some(snapshot) = self.request_pruning_point_palw_state(consensus, pruning_point).await? {
+                self.import_pruning_point_palw_state(consensus, import_session, snapshot).await?;
             }
         }
         Ok(import_session)
@@ -3272,7 +3294,9 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
     ) -> Result<(), ProtocolError> {
         let pruning_point = import_session.point;
         let point_header = import_context_header(consensus, pruning_point).await?;
-        let evm_active = self.ctx.config.is_evm_active(point_header.daa_score);
+        if !pruning_point_requires_evm_state(pruning_point, &point_header, self.ctx.config.evm_activation_daa_score)? {
+            return Ok(());
+        }
         self.router
             .enqueue(make_message!(
                 Payload::RequestPruningPointEvmState,
@@ -3281,13 +3305,8 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
             .await?;
         let msg = dequeue_with_timeout!(self.incoming_route, Payload::PruningPointEvmState, Duration::from_secs(600))?;
         if !msg.found {
-            if evm_active {
-                // Named, not `Other` (audit3 H2/H9): a peer that cannot serve a sidecar is not a
-                // statement about the chain this node just committed, and the caller must be able
-                // to tell those apart before it decides to fail closed forever.
-                return Err(ProtocolError::PruningSidecarUnavailable("EVM state", pruning_point.to_string()));
-            }
-            return Ok(()); // EVM-inactive network — no EVM state to import.
+            // A missing peer sidecar is retryable and cannot downgrade an active chain.
+            return Err(ProtocolError::PruningSidecarUnavailable("EVM state", pruning_point.to_string()));
         }
         // Audit H-03: bound the accepted bytes BEFORE deserializing so a malicious
         // IBD peer cannot send a near-1-GiB (P2P decode ceiling) or gzip-bomb-
@@ -3383,7 +3402,7 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
         consensus: &ConsensusProxy,
         pruning_point: BlockHash,
     ) -> Result<
-        Option<(kaspa_consensus_core::palw_state_v2::PalwStateCarriageV2, Vec<(kaspa_consensus_core::Hash64, Vec<u8>)>)>,
+        Option<super::palw_snapshot_chunks::ReceivedSnapshotV2>,
         ProtocolError,
     > {
         let palw_active = matches!(
@@ -3431,6 +3450,8 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
             return Err(ProtocolError::PruningSidecarUnavailable("PALW state", pruning_point.to_string()));
         }
         if msg.chunked
+            || !msg.relay_charges.is_empty()
+            || !msg.journal_root.is_empty()
             || !msg.snapshot_root.is_empty()
             || msg.chunk_count != 0
             || msg.total_bytes != 0
@@ -3484,7 +3505,7 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
                 declarations.len()
             );
         }
-        Ok(Some((carriage, declarations)))
+        Ok(Some(((carriage, declarations), None, None)))
     }
 
     /// Install a carriage fetched earlier by [`Self::request_pruning_point_palw_state`].
@@ -3492,8 +3513,7 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
         &mut self,
         consensus: &ConsensusProxy,
         import_session: PruningImportSessionV1,
-        carriage: kaspa_consensus_core::palw_state_v2::PalwStateCarriageV2,
-        declarations: Vec<(kaspa_consensus_core::Hash64, Vec<u8>)>,
+        ((carriage, declarations), charges, mut journals): super::palw_snapshot_chunks::ReceivedSnapshotV2,
     ) -> Result<(), ProtocolError> {
         let pruning_point = import_session.point;
         let complete = self.router.properties().protocol_version >= crate::flow_context::PROTOCOL_VERSION_PALW_SNAPSHOT_COMPRESSED;
@@ -3502,8 +3522,9 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
             // Keep the decoded snapshot charged while the blocking importer
             // owns it, including when its async waiter is cancelled.
             let _receive_lease = receive_lease;
-            api.import_pruning_point_palw_snapshot_for_session(import_session, carriage, declarations, complete)
-        }).await?;
+            let mut reader = journals.as_mut().map(|archive| archive.reader());
+            api.import_pruning_point_palw_with_charges_v2(import_session, carriage, declarations, complete, charges, reader.as_mut())
+        }).await.map_err(palw_snapshot_import_error)?;
         info!("imported PALW state and validated class material for pruning point {}", pruning_point);
         Ok(())
     }
@@ -3566,30 +3587,20 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
     }
     async fn sync_qf1_original_material(&mut self, consensus: &ConsensusProxy, tip: BlockHash) -> Result<(), ProtocolError> {
         self.checkpoint.ready(consensus)?;
-        let mut after = if self.checkpoint.enabled() {
-            consensus.clone().spawn_blocking(move |c| c.gc2_material_resume_v1(tip)).await
-                .map_err(|error| ProtocolError::LocalNativeResourceUnavailable(format!("QF1 Original resume: {error}")))?
+        let (scan, mut after) = if self.checkpoint.enabled() {
+            let (scan, after) = consensus.clone().spawn_blocking(move |c| super::material_scan::MaterialScan::resume(c, tip)).await?;
+            (Some(scan), after)
         } else {
-            None
+            (None, None)
         };
         let mut passes = 0;
         loop {
             self.checkpoint.ready(consensus)?;
-            let checkpoint = self.checkpoint;
-            let (scope, (missing, next)) = consensus.clone().spawn_blocking(move |c| {
-                let scope = checkpoint.enabled().then(|| c.gc2_material_scope_v1(tip)).transpose()?;
-                let page = c.palw_qf1_missing_original_page(tip, after)?;
-                if let Some(expected) = scope {
-                    // A concurrent recheck can revoke a previously verified
-                    // prefix. The last page alone never completes an import.
-                    let terminal = page.0.is_empty() && page.1.is_none();
-                    if c.gc2_material_scope_v1(tip)? != expected || (terminal && c.gc2_material_refill_needed_v1(expected.0)) {
-                        return Err(std::io::Error::from(std::io::ErrorKind::WouldBlock));
-                    }
-                }
-                Ok((scope, page))
-            }).await
-                .map_err(|error| ProtocolError::LocalNativeResourceUnavailable(format!("QF1 Original inventory: {error}")))?;
+            let (missing, next) = consensus.clone().spawn_blocking(move |c| match scan {
+                Some(scan) => scan.page(c, after).map_err(ProtocolError::from),
+                None => c.palw_qf1_missing_original_page(tip, after)
+                    .map_err(|error| ProtocolError::LocalNativeResourceUnavailable(format!("QF1 Original inventory: {error}"))),
+            }).await?;
             // A legacy EXEC becomes discoverable only after retrieving
             // the authenticated Original. Reopen this same page after
             // each batch, including the last one, before advancing.
@@ -3612,9 +3623,12 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
                 use kaspa_consensus_core::api::gc2_fetch::Step;
                 // GC2 requests are serialized one source per message. Keep
                 // the guard in the flow across send, receive and native I/O.
-                let mut attempt = scope.and_then(|(epoch, _)| {
+                if let Some(scan) = scan {
+                    consensus.clone().spawn_blocking(move |c| scan.check(c, after)).await?;
+                }
+                let mut attempt = scan.and_then(|scan| {
                     let [(claim, source)] = chunk else { return None };
-                    consensus.with_consensus_api_v1(|c| c.gc2_material_fetch_v1(epoch, tip, *claim, *source))
+                    consensus.with_consensus_api_v1(|c| c.gc2_material_fetch_v1(scan.epoch(), tip, *claim, *source))
                 });
                 self.router.enqueue(make_message!(Payload::RequestIbdBlocks, RequestIbdBlocksMessage {
                     hashes: chunk.iter().map(|(_, hash)| hash.into()).collect()
@@ -3631,21 +3645,19 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
                     self.checkpoint.ready(consensus)?;
                     if let Some(a) = &attempt { a.step(Step::Importing); }
                     consensus.clone().spawn_blocking(move |c| {
-                        if let Some(expected) = scope {
-                            c.gc2_checkpoint_ready_v1()?;
-                            if c.gc2_material_scope_v1(tip)? != expected { return Err(std::io::ErrorKind::WouldBlock.into()); }
+                        if let Some(scan) = scan { scan.check(c, after)?; }
+                        if !kaspa_utils::storage_budget::global_writable() {
+                            return Err(ProtocolError::LocalNativeResourceUnavailable("QF1 Original storage unavailable".into()));
                         }
-                        if !kaspa_utils::storage_budget::global_writable() { return Err(std::io::ErrorKind::WouldBlock.into()); }
-                        c.palw_qf1_import_original(tip, claim, block)?;
-                        if let Some(expected) = scope && c.gc2_material_scope_v1(tip)? != expected {
-                            return Err(std::io::ErrorKind::WouldBlock.into());
-                        }
-                        Ok::<(),std::io::Error>(())
-                    }).await
-                        .map_err(|error| match error.kind() {
+                        let result = c.palw_qf1_import_original(tip, claim, block);
+                        if let Some(scan) = scan { scan.after_import(c, after, &result)?; }
+                        result.map_err(|error| match error.kind() {
                             std::io::ErrorKind::InvalidData => ProtocolError::OtherOwned(format!("invalid QF1 Original: {error}")),
+                            _ if scan.is_some() => ConsensusError::History(c.history_read_kind_v1(&error), format!("QF1 Original import: {error}")).into(),
                             _ => ProtocolError::LocalNativeResourceUnavailable(format!("QF1 Original import: {error}")),
                         })?;
+                        Ok::<(), ProtocolError>(())
+                    }).await?;
                     if let Some(a) = attempt.take() { a.confirm(); }
                 }
             }
@@ -3893,6 +3905,21 @@ mod switch_budget_tests {
     }
 
     #[test]
+    fn pruning_custody_source_loss_discards_prepared_sidecars_without_retrying_the_same_utxo_write() {
+        use super::{BlockHash, HistoryReadV1::*, ProtocolError, PruningImportError, local_history, refresh_import_sources};
+        let point = BlockHash::from_u64_word(57);
+        for kind in [Memory, Storage, Source, GenerationChanged, Continue] {
+            let wait = PruningImportError::PruningUtxoResourceWait(point, kind, "same detail".into());
+            assert_eq!(super::super::gc2_bootstrap::same_utxo_step(point, &wait), matches!(kind, Memory | Storage));
+            let error = ProtocolError::from(wait);
+            assert_eq!(local_history(&error), Some(kind));
+            assert_eq!(refresh_import_sources(&error), matches!(kind, Source | GenerationChanged));
+            assert!(error.is_local_native_resource_unavailable());
+            assert!(!error.can_send_outgoing_message());
+        }
+    }
+
+    #[test]
     fn pending_ancestry_never_becomes_a_negative_checkpoint_or_lineage_verdict() {
         use super::{known_ancestor, local_history, BlockHash, ConsensusError, HistoryReadV1::*};
         for kind in [Continue, Memory, Storage, Source, GenerationChanged, Interrupted, InvalidData, Unavailable] {
@@ -4005,6 +4032,28 @@ mod switch_budget_tests {
         IbdFlow::receive_proof_reply(&mut route, &mut pending, deadline, budget, &valid).await.unwrap();
         assert!(!pending);
         assert!(route.is_empty());
+    }
+
+    #[test]
+    fn only_missing_palw_originals_request_another_snapshot_donor() {
+        use super::{BlockHash, ProtocolError, PruningImportError, palw_snapshot_import_error};
+
+        let point = BlockHash::from_u64_word(78);
+        for missing in [
+            PruningImportError::MissingPalwRelayCharges(point),
+            PruningImportError::MissingPalwAssignmentJournals(point),
+        ] {
+            let error = palw_snapshot_import_error(missing);
+            assert!(!error.is_local_native_resource_unavailable());
+            assert!(matches!(error, ProtocolError::PruningSidecarUnavailable(_, id) if id == point.to_string()));
+        }
+        let wait = PruningImportError::PruningPointImportContextUnavailable(point, "missing local capacity".into());
+        assert!(palw_snapshot_import_error(wait).is_local_native_resource_unavailable());
+        let invalid = PruningImportError::ImportedPalwStateInvalid(point, point, "wrong journal".into());
+        assert!(matches!(
+            palw_snapshot_import_error(invalid),
+            ProtocolError::PruningImportError(PruningImportError::ImportedPalwStateInvalid(..))
+        ));
     }
 
     #[tokio::test]

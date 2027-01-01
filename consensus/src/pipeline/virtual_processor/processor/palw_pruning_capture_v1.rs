@@ -348,7 +348,7 @@ impl VirtualStateProcessor {
         if state.last_point().is_some_and(|last| last.block != point) || (state.last_point().is_none() && point != self.genesis.hash) {
             return Err(PalwPruningCaptureFaultV1::Context("reconstructed snapshot last point differs"));
         }
-        if self.falcon_history_profile_v1().is_some() {
+        if self.pq_history_profile_v1().is_some() {
             self.check_pq_restored_state(point, &state)
                 .map_err(super::palw_historical_state_v1::falcon::walk_fault)
                 .map_err(PalwPruningCaptureFaultV1::walk)?;

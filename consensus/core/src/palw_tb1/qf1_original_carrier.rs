@@ -398,7 +398,7 @@ impl Qf1OriginalAdmission {
             funding.response_turns(terms, Some(local)).ok_or("supplier fees do not cover the signed local opening quota")?;
             if registration.court_v3.is_some() {
                 parent.gc2_court_response_inputs_v3(reference.reservation, funding.inputs)
-                    .map_err(|_| "supplier response inputs conflict with the selected GC2 Court plan")?;
+                    .map_err(|e| owned::PreparationError::from_io(e, "supplier response inputs conflict with the selected GC2 Court plan"))?;
             }
         }
         let fast_court_consents=super::fast_court_consent::original(parent,&block.transactions,registration.fast_final,

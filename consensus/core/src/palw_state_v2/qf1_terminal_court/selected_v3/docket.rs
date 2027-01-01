@@ -9,11 +9,14 @@ use court::{
 };
 mod disburse;
 pub use disburse::CourtPaymentAuditV3;
+pub(super) use disburse::check_docket_edges;
 mod filing;
 mod headroom;
 mod issuer;
 mod money;
-use money::ServiceBalance;
+pub(super) use money::ServiceBalance;
+#[cfg(test)]
+pub(super) use money::derive as service_balances;
 mod history;
 mod selected;
 mod ruling;
@@ -97,8 +100,12 @@ impl Selected {
     }
 }
 
+fn terminal_position(block: Hash64, ms: u64) -> Position {
+    Position { block, ms, group: u32::MAX, order: u32::MAX }
+}
+
 fn judgment_position(at: Position) -> Position {
-    Position { group: u32::MAX, order: u32::MAX, ..at }
+    terminal_position(at.block, at.ms)
 }
 
 impl Journal {
@@ -148,15 +155,24 @@ impl Journal {
         self.check_filing(c, row, s, commitment, record.ordinary, value)
     }
 
-    fn check_filing(&self, c: &Contract, row: &Selected, s: &upload::Start, commitment: Hash64, ordinary: Hash64, value: u64) -> io::Result<()> {
+    fn check_filing(
+        &self,
+        c: &Contract,
+        row: &Selected,
+        s: &upload::Start,
+        commitment: Hash64,
+        ordinary: Hash64,
+        value: u64,
+    ) -> io::Result<()> {
         let src = c.sources.iter().find(|r| r.id == s.source).ok_or_else(invalid)?;
         s.check_original(row.claim, row.original.block, commitment)?;
         s.check_service(src, ordinary, value)?;
+        self.check_price(src, s)
+    }
+
+    fn check_price(&self, src: &court::settlement::Source, s: &upload::Start) -> io::Result<()> {
         let idx = self.lease.quotes.binary_search_by_key(&s.bytes, |r| r.0).map_err(|_| invalid())?;
-        if src.currency != self.lease.currency
-            || src.burn != self.lease.burn
-            || self.lease.quotes[idx].1 != s.quote
-        {
+        if src.currency != self.lease.currency || src.burn != self.lease.burn || self.lease.quotes[idx].1 != s.quote {
             return Err(invalid());
         }
         Ok(())
@@ -279,16 +295,46 @@ impl Journal {
         }
         Ok(())
     }
+    // The journal keeps a price table for First and two supply receipts
+    // separately from the accepted carriers. Window replay alone allows
+    // an earlier supply start. Native Publish fixes it to the first
+    // acceptance, including when an economic publication follows later.
+    // Check both projections before releasing funds or custody.
+    fn check_storage_receipts(&self) -> io::Result<()> {
+        let first = self.accepted.first().ok_or_else(invalid)?;
+        let Record::Publish(a, _) = &first.record else { return Err(invalid()) };
+        let economic = self.accepted.iter().find_map(|c| match &c.record {
+            Record::Publish(p, _) => p.economic.map(|(id, start)| (id, start, c.at)),
+            _ => None,
+        });
+        if a.economic.is_some()
+            || (a.claim, a.original, a.lease.manifest) != (self.g14.claim, self.g14.original, self.g14.manifest)
+            || a.lease != self.lease
+            || self.g14.accepted != first.at
+            || self.g14.supply_start != first.at
+            || self.economic.is_some_and(|p| p.supply_start != first.at)
+            || self.economic.map(|p| (p.certificate, p.supply_start, p.accepted)) != economic
+        {
+            return Err(invalid());
+        }
+        let times = &self.book.times;
+        times.check_receipts(Some(self.g14), self.economic, times.failure == Some(Failure::Inconclusive))
+    }
+
     fn finish(&mut self, now: Observed) -> io::Result<()> {
-        let cut = Position { block: now.block, group: u32::MAX, order: u32::MAX, ms: now.ms };
+        let cut = terminal_position(now.block, now.ms);
         // Pending provider shares remain exclusively bound and cannot be
         // paid out on missing evidence. This is the gross reserve before
         // any proved non-performance, not a successful delivery receipt.
         let pending = self.book.slots.values().filter(|s| s.released.is_none()).map(|s| (s.case, BTreeSet::new())).collect();
         self.book.sweep(cut, &pending)?;
         self.book.check_snapshot()?;
+        self.check_storage_receipts()?;
         self.balances = money::derive(&self.book)?;
-        Ok(())
+        // Before posting any refund, bind this edge's residual custody
+        // charges to the signed Publish and the actual First debit. Reuse
+        // the selected audit join without reopening retired generations.
+        disburse::visit_holds(&self.book, &self.accepted, &self.balances, Some(cut), |_| Ok(()))
     }
 }
 struct Environment<'a> {
@@ -320,6 +366,21 @@ pub(super) fn check_consumed(route: &Route, spent: &mut supply::Spent) -> io::Re
     Ok(())
 }
 
+// Both a prospective filing and a supplier's new response pair must
+// exclude past native fees, dedicated inputs and the First outputs
+// consumed in place. Reopen one selected journal at a time, including
+// archived claims. The current UTXO lookup remains a separate obligation.
+pub(super) fn check_input_history(route: &Route, first: Hash64, second: Option<Hash64>) -> io::Result<()> {
+    for (claim, raw) in rows(route, DOCKET) {
+        let journal = decode(raw)?;
+        if journal.book.times.claim != claim {
+            return Err(invalid());
+        }
+        filing::check_unspent(&journal, first, second)?;
+    }
+    Ok(())
+}
+
 fn read_book(route: &Route, claim: Hash64) -> io::Result<Option<Journal>> {
     route.aux.get(&(TABLE, key(DOCKET, claim))).map(|raw| decode(raw)).transpose()
 }
@@ -342,7 +403,35 @@ pub(super) fn pending(route: &Route, claim: Hash64) -> io::Result<bool> {
     if j.book.times.claim != claim || j.book.entries.len() < j.book.releases.len() {
         return Err(invalid());
     }
-    Ok(j.book.entries.len() != j.book.releases.len())
+    if j.book.entries.len() != j.book.releases.len() {
+        return Ok(true);
+    }
+    // A freed slot is not sufficient for the material owner to unlock.
+    // The same edge must have moved every old generation's balance into
+    // the signed refund, service credits and separate custody reserves.
+    // The early sweep may see a newer response than the mirrored
+    // supplier state. Use the selected docket and its own lock witness.
+    if j.balances.len() != j.book.entries.len() || j.book.spent.len() != j.book.entries.len() {
+        return Err(invalid());
+    }
+    // A complete upload still unresolved at L can only be discharged on
+    // the branch's selected lock edge. The release clock alone also fits
+    // another block at that time. Preserve any earlier publication miss
+    // and wait for the matching row on reattachment. An abandonment or
+    // judgment before L does not require a future lock.
+    if j.book.times.failure == Some(Failure::Inconclusive) || j.book.releases.values().any(|r| r.status == Status::Inconclusive) {
+        let row = read::<Selected>(route, CLAIM, claim)?.ok_or_else(invalid)?;
+        if row.claim != claim || row.original.block != j.book.times.original {
+            return Err(invalid());
+        }
+        selected::check_dispositions(&j.book, &row)?;
+        liability::locked_cases(&row, &j.book)?;
+    }
+    j.check_storage_receipts()?;
+    disburse::visit_holds(&j.book, &j.accepted, &j.balances, None, |_| Ok(()))?;
+    // Correctly segregated reserves survive material release. They are
+    // neither provider performance nor grounds for a second payer refund.
+    Ok(false)
 }
 
 /// Each original acceptance consumes an ingress unit even after the
@@ -394,6 +483,12 @@ fn project_carriers(
         {
             return Err(invalid());
         }
+    }
+    // Reopen the opposite direction too: a new filing may follow an
+    // older material debit on another claim. Quiet folds have no new
+    // inputs of their own. Same-block fees also run through Spent::edge.
+    if added.iter().any(|event| event.claim() == claim) {
+        supply::check_carried(route, &txs, &consumed)?;
     }
     // Use the actual parent prefix here. During replay the route can
     // already contain this claim's new journal. Never exempt its prefix
@@ -573,6 +668,17 @@ fn check_frame(limits: court::Limits, old: u64, frame: u64, tail: u64, payout: u
     Ok(())
 }
 
+// First controls the dedicated deposit only. A closed Publish can still
+// carry paid material turns, a missed publication or a collection. Keep
+// the existing pre-lock exclusion for an empty, nonterminal journal.
+fn post_custody_history(row: &Selected, book: &Book, visit: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+    if row.locked.is_none() && book.entries.is_empty() {
+        return Ok(());
+    }
+    liability::locked_cases(row, book)?;
+    visit()
+}
+
 impl State {
     /// UTXO trial, before removing the dedicated output. Invalid prefixes
     /// leave the output in its original owner's script and do not consume
@@ -603,6 +709,45 @@ impl State {
         let row = self.gc2_selected_court_v3(claim)?.ok_or_else(invalid)?;
         let contract = history::check(route, &row, &j)?;
         Ok(Some((j, contract)))
+    }
+
+    /// Cold restore walks live material owners separately. After custody,
+    /// the immutable docket can still own positive reserves, even if the
+    /// slot now belongs to a later generation. A publication with no First
+    /// still needs the original material charges and recovery history.
+    pub fn visit_gc2_post_custody_holds_v3(
+        &self,
+        mut visit: impl FnMut(Selected, &Book, &[Carrier], &Contract) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let Some(route) = self.kernel_route.as_ref() else { return Ok(()) };
+        for (claim, raw) in rows(route, DOCKET) {
+            if self.qf1_material_required_at_tip(claim)? {
+                continue;
+            }
+            let j = decode(raw)?;
+            let row = self.gc2_selected_court_v3(claim)?.ok_or_else(invalid)?;
+            let contract = history::check(route, &row, &j)?;
+            post_custody_history(&row, &j.book, || visit(row, &j.book, &j.accepted, &contract))?;
+        }
+        Ok(())
+    }
+
+    /// The standalone preflight has no transaction stream to authenticate
+    /// a new Publish. Reopen the selected one before quoting a First.
+    /// In-block Publish + First still go through Journal::append together.
+    pub(super) fn check_published_price_v3(
+        &self,
+        book: &Book,
+        s: &upload::Start,
+        g14: Publication,
+        economic: Option<Publication>,
+    ) -> io::Result<()> {
+        let (journal, contract) = self.checked_docket_v3(book.times.claim)?.ok_or(io::ErrorKind::WouldBlock)?;
+        if journal.g14 != g14 || journal.economic != economic || &journal.book != book {
+            return Err(invalid());
+        }
+        let source = contract.sources.iter().find(|r| r.id == s.source).ok_or_else(invalid)?;
+        journal.check_price(source, s)
     }
 
     /// The retained reader must also open the accepting blocks, contributing
@@ -714,4 +859,77 @@ pub(super) fn checked_through(route: &Route, row: &Selected, now: Observed) -> i
         return Err(invalid());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod post_custody_tests {
+    use super::*;
+
+    #[test]
+    fn released_publish_without_first_reopens_the_material_cut_and_retries_missing_history() {
+        let h = Hash64::from_u64_word;
+        let (mut book, _) = upload::test_filing_at(Some(Position { block: h(33), ms: 2001, group: 0, order: 1 }));
+        let observed = |block, ms| Observed { block, daa: 7, ms };
+        let lock = observed(h(44), book.times.limits.lock_ms);
+        let (certificate, at) = book.times.certified.unwrap();
+        let row = Selected {
+            reservation: book.scope.reservation,
+            claim: book.times.claim,
+            original: observed(book.times.original, book.times.limits.exec_ms),
+            work: h(41),
+            g14: Some((observed(h(42), book.times.limits.latest_g14_ms), h(43))),
+            certificate: Some((observed(at.block, at.ms), certificate)),
+            adverse: None,
+            missed: Some((observed(h(33), 2001), Failure::CertifiedUnsettled)),
+            locked: Some(lock),
+        };
+        // An unfinished funded First must still have its live owner.
+        assert!(post_custody_history(&row, &book, || panic!("unreleased deposit")).is_err());
+        book.entries.clear();
+        book.slots.clear();
+        book.spent.clear();
+        book.check_snapshot().unwrap();
+        let before = Selected { locked: None, ..row };
+        post_custody_history(&before, &book, || panic!("no terminal cut")).unwrap();
+        let missing = post_custody_history(&row, &book, || Err(io::ErrorKind::WouldBlock.into())).unwrap_err();
+        assert_eq!(missing.kind(), io::ErrorKind::WouldBlock);
+        let mut restored = None;
+        post_custody_history(&row, &book, || {
+            assert!(money::derive(&book)?.is_empty());
+            let mut account = court::MaterialAccount::default();
+            account.duties.insert(
+                h(48),
+                court::MaterialDuty {
+                    offence: h(49),
+                    bond: crate::palw_state_v2::PalwBondKeyV2(crate::tx::TransactionOutpoint::new(h(50), 0)),
+                    lot: 1,
+                    requested: observed(h(33), 2001),
+                    deadline_exclusive_daa: 8,
+                    reply: Some(observed(h(34), 2001)),
+                    inconclusive: None,
+                },
+            );
+            for (id, response, block, amount) in [(51, false, 33, 7), (52, true, 34, 3)] {
+                account.charges.insert(
+                    h(id),
+                    court::MaterialCharge {
+                        block: h(block),
+                        daa: 7,
+                        ms: 2001,
+                        response,
+                        reference: false,
+                        input: crate::tx::TransactionOutpoint::new(h(id + 10), 0),
+                        payer: h(47),
+                        amount,
+                    },
+                );
+            }
+            restored = liability::reconstruct(&row, book.times.limits, Some(lock), &account)?;
+            Ok(())
+        })
+        .unwrap();
+        let fixed = restored.unwrap();
+        assert_eq!((fixed.native_fees_at_cut, fixed.native_fees_after_cut, fixed.pending_at_cut), (7, 3, 1));
+        assert!(post_custody_history(&Selected { missed: None, ..row }, &book, || panic!("lost miss")).is_err());
+    }
 }

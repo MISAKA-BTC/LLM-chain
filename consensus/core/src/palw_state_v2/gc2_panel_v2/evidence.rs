@@ -116,17 +116,24 @@ fn check_vote(route: &PalwKernelRouteStateV1, src: &OriginalSource, r: &Retained
     {
         return Err(invalid("unverified P2 positive vote or original"));
     }
-    for (i, pos) in r.vote.positions.iter().enumerate() {
-        let local = u16::try_from(i).map_err(|_| invalid("P2 position overflow"))?;
-        let index = r.first_lot.checked_add(u64::from(local)).ok_or_else(|| invalid("P2 lot index overflow"))?;
-        if pos.reservation.resource_slot != r.terms.reservation_slot(local)?
-            || pos.reservation.liability_lot != digest(b"MISAKA/PALW/GC2/common-panel-native-lot/v2", &(r.terms.bond, index))?
-        {
-            return Err(invalid("P2 vote not signed for this exact reserved lot"));
-        }
+    for i in 0..r.vote.positions.len() {
+        signed_slot(r, i)?;
     }
     Ok(())
 }
+
+fn signed_slot(r: &RetainedVote, i: usize) -> io::Result<Hash64> {
+    let pos = r.vote.positions.get(i).ok_or_else(|| invalid("P2 position absent"))?;
+    let local = u16::try_from(i).map_err(|_| invalid("P2 position overflow"))?;
+    let index = r.first_lot.checked_add(u64::from(local)).ok_or_else(|| invalid("P2 lot index overflow"))?;
+    if pos.reservation.resource_slot != r.terms.reservation_slot(local)?
+        || pos.reservation.liability_lot != digest(b"MISAKA/PALW/GC2/common-panel-native-lot/v2", &(r.terms.bond, index))?
+    {
+        return Err(invalid("P2 vote not signed for this exact reserved lot"));
+    }
+    Ok(pos.reservation.resource_slot)
+}
+
 pub(in crate::palw_state_v2) fn fold_evidence(
     b: &mut TransitionBuilder<'_>,
     parent: &PalwChainStateV2,
@@ -278,6 +285,7 @@ pub(in crate::palw_state_v2) fn append_court_debits(
     route: &PalwKernelRouteStateV1,
     claim: Hash64,
     entries: &mut Vec<(Hash64, Hash64, super::super::bmr1::qf1::RecoveryReceipt)>,
+    mut check: impl FnMut(Hash64, Hash64, Hash64, &super::super::bmr1::qf1::RecoveryReceipt) -> io::Result<()>,
 ) -> io::Result<()> {
     let src = super::super::gc2_original_receipt::read_source(route, claim)?.ok_or_else(|| invalid("missing P2 original"))?;
     let cfg = super::super::gc2_protocol_profile::read(route)?.ok_or_else(|| invalid("missing P2 profile"))?;
@@ -296,6 +304,7 @@ pub(in crate::palw_state_v2) fn append_court_debits(
             .ok_or_else(|| invalid("P2 positions exceed the selected capacity"))?;
         for j in 0..vote.vote.positions.len() {
             let debit = detail(route, &src, &vote, j)?.ok_or_else(|| invalid("missing P2 debit"))?;
+            check(signed_slot(&vote, j)?, vote.terms.model, vote.operator, &debit)?;
             entries.push((offence(&src, &vote, j)?, vote.operator, debit));
         }
     }
@@ -325,6 +334,55 @@ pub(in crate::palw_state_v2) fn position_debit(
     let src = super::super::gc2_original_receipt::read_source(route, claim)?.ok_or_else(|| invalid("P2 proof lacks Original"))?;
     Ok(detail(route, &src, &r, j as usize)?.map_or(0, |x| x.principal_debit))
 }
+
+impl PalwChainStateV2 {
+    /// Candidate keys only. Use the same retained, independently signed
+    /// positions and the same offence derivation as settle_evidence. A
+    /// future C1 or a panel's unsigned capacity contributes no targets.
+    pub(in crate::palw_state_v2) fn gc2_unsettled_vote_keys(
+        &self,
+        claim: Hash64,
+        evidence: Hash64,
+        daa: u64,
+    ) -> io::Result<Vec<Hash64>> {
+        use super::super::bmr1::{CourtLot, Duty};
+        let route = self.kernel_route.as_ref().ok_or_else(|| invalid("missing P2 vote route"))?;
+        let src = self.gc2_original_source(claim)?.ok_or_else(|| invalid("missing P2 Original"))?;
+        let manifest = self.gc2_protocol_manifest()?.ok_or_else(|| invalid("missing P2 profile"))?;
+        let max = manifest.certification.max_positions;
+        if manifest.version != 2 || archived(route, claim)? {
+            return Err(invalid("expected live P2 positions"));
+        }
+        let union = union_digest(route, claim, max)?;
+        if route.aux_row::<(u16, Hash64)>(TABLE, &key(UNION, claim)) != Some(union) {
+            return Err(invalid("P2 commitment targets lack their selected signer union"));
+        }
+        check_first_certificate_votes(route, claim, &manifest)?;
+        let mut ids = Vec::with_capacity(usize::from(union.0));
+        for (_, raw) in rows(route, key(VOTE, claim)) {
+            let r = read_vote(raw, max)?;
+            check_vote(route, &src, &r)?;
+            // A commitment must strictly precede its disclosure.
+            if daa >= r.terms.retention_until_daa {
+                return Err(invalid("no remaining P2 disclosure window"));
+            }
+            for (j, pos) in r.vote.positions.iter().enumerate() {
+                let id = offence(&src, &r, j)?;
+                let grant = CourtLot {
+                    duty: Duty::Gc2GateC,
+                    bond: r.terms.bond,
+                    index: r.first_lot.checked_add(j as u64).ok_or_else(|| invalid("P2 lot overflow"))?,
+                    maximum: r.terms.position_liability(j as u16)?,
+                };
+                if self.gc2_possible_finder_v3(claim, evidence, id, pos.reservation.resource_slot, r.terms.model, r.operator, grant)? {
+                    ids.push(id);
+                }
+            }
+        }
+        Ok(ids)
+    }
+}
+
 pub(in crate::palw_state_v2) fn reporter_for_vote(
     state: &PalwChainStateV2,
     off: Hash64,

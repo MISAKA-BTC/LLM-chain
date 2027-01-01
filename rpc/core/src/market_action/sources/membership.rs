@@ -74,13 +74,70 @@ pub async fn read_verified_sources(
     params: &Params,
     accepting: &Header,
 ) -> RpcResult<Vec<Hash64>> {
+    verified_locations(client, view, params, accepting, None).await.map(|(blocks, _)| blocks)
+}
+
+/// Bind an ordinal on the caller's own acceptance page to the committed
+/// carrier and its body index. Verify the full body and publication separately.
+pub async fn read_verified_source_slot(
+    client: &(impl RpcApi + ?Sized),
+    view: &PositionPublication,
+    params: &Params,
+    accepting: &Header,
+    page: &Page,
+    ordinal: u32,
+    transaction: Hash64,
+) -> RpcResult<(Hash64, u32)> {
+    read_verified_source_scope(client, view, params, accepting, page, ordinal, transaction).await.map(|(slot, _, _)| slot)
+}
+
+/// Reopen the complete committed GC2 order on the caller's existing
+/// acceptance page. Empty groups are significant. Locations authenticate
+/// indices and transaction IDs, not the signed bodies at those indices.
+pub async fn read_verified_source_scope(
+    client: &(impl RpcApi + ?Sized),
+    view: &PositionPublication,
+    params: &Params,
+    accepting: &Header,
+    page: &Page,
+    ordinal: u32,
+    transaction: Hash64,
+) -> RpcResult<((Hash64, u32), Vec<Hash64>, Locations)> {
+    let (blocks, locations) = verified_locations(client, view, params, accepting, Some(page)).await?;
+    let slot = requested_slot(page, ordinal, transaction, &locations)?;
+    Ok((slot, blocks, locations))
+}
+
+fn requested_slot(page: &Page, ordinal: u32, transaction: Hash64, locations: &Locations) -> RpcResult<(Hash64, u32)> {
+    let row = page
+        .chain_block_accepted_transactions
+        .first()
+        .and_then(|g| g.accepted_transactions.get(ordinal as usize))
+        .and_then(|tx| tx.verbose_data.as_ref())
+        .ok_or_else(changed)?;
+    let location = locations.get(&transaction).copied().ok_or_else(changed)?;
+    if row.transaction_id != Some(transaction) || row.block_hash != Some(location.0) {
+        return Err(changed());
+    }
+    Ok(location)
+}
+
+async fn verified_locations(
+    client: &(impl RpcApi + ?Sized),
+    view: &PositionPublication,
+    params: &Params,
+    accepting: &Header,
+    page: Option<&Page>,
+) -> RpcResult<(Vec<Hash64>, Locations)> {
     let blocks = read_hint(client, view, params, accepting).await?.ok_or_else(changed)?;
     let profile = params.isolated_gc2_profile_at(accepting.daa_score).ok_or_else(changed)?;
     let parent = accepting.gc2_extension.security_parent;
     if blocks.len() > profile.manifest().history.max_merge_groups as usize {
         return Err(changed());
     }
-    let ids = {
+    let ids = if let Some(page) = page {
+        origins(page, accepting.hash, accepting.gc2_extension)?
+    } else {
         let page = client.get_virtual_chain_from_block_v2(parent, Some(RpcDataVerbosityLevel::Low), Some(0)).await?;
         origins(&page, accepting.hash, accepting.gc2_extension)?
     };
@@ -108,7 +165,7 @@ pub async fn read_verified_sources(
         return Err(changed());
     }
     CheckedOrder::reopen(profile, accepting, parent, &blocks, &headers, &locations).map_err(|e| RpcError::General(e.to_string()))?;
-    Ok(blocks)
+    Ok((blocks, locations))
 }
 
 #[cfg(test)]
@@ -151,6 +208,11 @@ mod tests {
             .into(),
         };
         let original = page(vec![tx(5, 2), tx(6, 7)]);
+        let locations = Locations::from([(h(6), (h(7), 9))]);
+        assert_eq!(requested_slot(&original, 1, h(6), &locations).unwrap(), (h(7), 9));
+        assert!(requested_slot(&original, 0, h(6), &locations).is_err());
+        assert!(requested_slot(&original, 9, h(6), &locations).is_err());
+        assert!(requested_slot(&page(vec![tx(5, 2), tx(6, 2)]), 1, h(6), &locations).is_err());
         assert_eq!(origins(&original, h(4), extension).unwrap()[&h(6)], Origin { source: h(7), ordinal: 1 });
         assert!(origins(&original, h(4), Gc2HeaderExtension { ordered_acceptance_root: h(9), ..extension }).is_err());
         assert!(origins(&page(vec![tx(5, 2), tx(5, 7)]), h(4), extension).is_err());

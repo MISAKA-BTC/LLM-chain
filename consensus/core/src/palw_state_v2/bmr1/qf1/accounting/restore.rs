@@ -274,6 +274,7 @@ fn disbursements(state: &PalwChainStateV2) -> Checked<()> {
     let mut pending_rows = 0usize;
     let mut vested_rows = 0usize;
     let mut known_awards = 0u128;
+    let mut known_forgone = 0u128;
     let mut pending_sum = 0u128;
     let mut recovered = 0u128;
     let count = state.kernel_route.as_ref().map_or(0, |route| {
@@ -351,13 +352,25 @@ fn disbursements(state: &PalwChainStateV2) -> Checked<()> {
         if payable > record.collected || pending.is_some() && payable != 0 {
             return Err(RIGHT);
         }
-        known_awards = known_awards.checked_add(u128::from(payable)).ok_or(RIGHT)?;
+        // A drained legacy payment may leave only the collection
+        // receipt. Count each known award once and keep forfeited finder
+        // reserves separate from the burn at conviction.
+        let mut awarded = payable;
+        if let Some(receipt) = state.qf1_bmr1_recovery(id) {
+            if payable != 0 && payable != receipt.awarded {
+                return Err(RIGHT);
+            }
+            awarded = receipt.awarded;
+            known_forgone = known_forgone.checked_add(u128::from(receipt.terminal_burn)).ok_or(RIGHT)?;
+        }
+        known_awards = known_awards.checked_add(u128::from(awarded)).ok_or(RIGHT)?;
         check_disbursement(state, id, payable, cash.map(|p| p.payload), None)?;
     }
     let counters = state.reporter_counters;
     if pending_rows != state.reward_pending.len()
         || vested_rows != state.reporter_rewards.len()
         || known_awards > counters.awarded_sompi
+        || known_forgone > counters.forgone_sompi
         || counters
             .awarded_sompi
             .checked_add(counters.forgone_sompi)

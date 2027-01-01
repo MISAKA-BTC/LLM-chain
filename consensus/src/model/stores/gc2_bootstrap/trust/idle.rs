@@ -154,6 +154,7 @@ impl Guard {
         if self.custody_loss.load(Ordering::Acquire) || self.interrupted_custody_loss()? {
             // A transient I/O failure leaves the latch set. Retry only in
             // the same custody directory, never regenerate a healthy marker.
+            let _inventory = self.incident_inventory(super::Inventory::Maintenance)?;
             self.stop("lost-custody-v1", &borsh::to_vec(&self.manifest)?)?;
             self.custody_loss.store(false, Ordering::Release);
         }
@@ -197,24 +198,56 @@ impl Guard {
     // interval. This is only called after the factory proved the old owner.
     pub(super) fn prepare_stopped_reader(&self) {
         self.observe_stopped_custody();
-        let has_original_or_intent = || -> io::Result<bool> {
+        // Do not mutate the directory while enumerating the original
+        // inventory. Only queue local intent identifiers, never file bytes.
+        let mut interrupted_faults = Vec::new();
+        let mut unfinished = false;
+        let mut has_original_or_intent = || -> io::Result<bool> {
             self.check_directory()?;
             let mut found = false;
+            let mut lost = false;
             for entry in fs::read_dir(&self.evidence)? {
-                let name = entry?.file_name();
+                let entry = entry?;
+                let name = entry.file_name();
                 if name != super::companion::OWNER && name != "stopped-v1" {
-                    if let Some(label) = name.to_str()
-                        && self.conflict_without_intent(label)?
-                    {
-                        return Ok(false);
+                    let Some(label) = name.to_str() else { continue };
+                    // A failed lookup cannot vouch for a copy or supply
+                    // the first stop. Still queue other complete saves.
+                    lost |= self.unbacked_copy(label).unwrap_or(true);
+                    if !found {
+                        found = super::persistence::retained_entry(&self.evidence, &entry, label, self.manifest).unwrap_or(false);
                     }
-                    found = true;
+                    if self.corrected.is_none()
+                        && let Some(id) =
+                            label.strip_prefix(super::persistence::INTENT).and_then(|s| s.strip_prefix(super::persistence::FAULT))
+                        && let Ok(block) = id.parse::<Hash64>()
+                        && block != Hash64::default()
+                        && block.to_string() == id
+                    {
+                        if interrupted_faults.try_reserve(1).is_ok() {
+                            interrupted_faults.push(block);
+                        } else {
+                            unfinished = true;
+                        }
+                    }
                 }
             }
-            Ok(found)
+            self.check_directory()?;
+            Ok(found && !lost)
         };
-        if !has_original_or_intent().unwrap_or(false) {
+        let inventory = has_original_or_intent();
+        if !matches!(inventory, Ok(true)) {
             self.custody_loss.store(true, Ordering::Release);
+        }
+        if inventory.is_ok() {
+            // Do not skip other complete incidents after a short write.
+            for block in interrupted_faults {
+                unfinished |= self.finish_retained_fault(block).is_err();
+            }
+        }
+        if unfinished {
+            // Only the subsequent native read can supply missing bytes.
+            self.reviewing(super::review::Progress::IncompleteOriginal);
         }
         // The factory can still own the management lock. Do not wait for
         // old signers or rename a live marker here. Only save an additional
@@ -222,6 +255,7 @@ impl Guard {
         // latch for the ordinary monitor and blocks a recovery handoff.
         if self.custody_loss.load(Ordering::Acquire) {
             let save = || -> io::Result<()> {
+                let _inventory = self.incident_inventory(super::Inventory::Maintenance)?;
                 let _writer = self.writers.try_write().map_err(|_| unavailable("stopped writer still active"))?;
                 self.check_directory()?;
                 let marker = self.evidence.join("stopped-v1");
@@ -253,7 +287,10 @@ impl Guard {
 
     pub(super) fn check_custody(&self) -> io::Result<()> {
         if self.published.load(Ordering::Acquire) {
-            if self.is_held() {
+            // A selection veto drops the lease but leaves the original
+            // marker in place. Monitor that marker and the archived inputs
+            // until a real stop or loss requires stopped-reader custody.
+            if self.custody_stopped() {
                 self.observe_stopped_custody();
             } else {
                 // healthy() latches even on an I/O error. Persist below so a
@@ -310,7 +347,7 @@ mod tests {
                 guard.seal(true).unwrap();
                 guard.publish_companion().unwrap();
                 guard.published.store(true, Ordering::Release);
-                guard.stop("first", b"one").unwrap();
+                guard.stop_conflict(guard.manifest, super::super::ManifestV1 { expires_ms: 19, ..guard.manifest }).unwrap();
                 if restart {
                     drop(guard);
                     guard = local(dir.path());
@@ -354,6 +391,38 @@ mod tests {
         assert_eq!(fs::read(reader.evidence.join("lost-custody-v1")).unwrap(), borsh::to_vec(&reader.manifest).unwrap());
         assert_eq!(fs::read(reader.evidence.join("next")).unwrap(), b"later");
         assert!(reader.permit().is_err());
+    }
+
+    #[test]
+    fn a_foreign_file_torn_intent_or_wrong_original_cannot_fill_a_marker_only_restart() {
+        use super::super::{ManifestV1, persistence};
+        let block = Hash64::from_u64_word(75);
+        for name in [
+            "unrelated".to_owned(),
+            format!("{}notice-{block}", persistence::INTENT),
+            format!("{}{block}", persistence::FAULT),
+            format!("notice-{block}"),
+        ] {
+            let dir = get_kaspa_tempdir();
+            let guard = local(dir.path());
+            guard.seal(true).unwrap();
+            guard.publish_companion().unwrap();
+            guard.mark_stopped().unwrap();
+            let path = guard.evidence.join(name);
+            fs::write(&path, b"incomplete").unwrap();
+            drop(guard);
+
+            let reader = local(dir.path());
+            reader.held.store(true, Ordering::Release);
+            reader.prepare_stopped_reader();
+            assert_eq!(fs::read(&path).unwrap(), b"incomplete");
+            fs::remove_file(path).unwrap();
+            reader.published.store(true, Ordering::Release);
+            let pin = reader.manifest;
+            reader.stop_conflict(pin, ManifestV1 { expires_ms: pin.expires_ms + 1, ..pin }).unwrap();
+            assert_eq!(fs::read(reader.evidence.join("lost-custody-v1")).unwrap(), borsh::to_vec(&pin).unwrap());
+            assert!(reader.is_held() && reader.permit().is_err());
+        }
     }
 
     #[test]

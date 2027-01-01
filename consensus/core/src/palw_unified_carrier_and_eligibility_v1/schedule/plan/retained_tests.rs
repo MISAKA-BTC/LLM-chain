@@ -76,6 +76,20 @@ fn projection(entries: u64, bodies: &[&SchedulePlanBody]) -> ScheduleAcceptance 
 }
 
 #[test]
+fn borrowed_conflict_roster_requires_every_enrolled_key_in_the_same_seat() {
+    let keys = |seats: [u8; 4]| seats.map(|n| MLDSA87VerificationKey::new([n; 2592]));
+    let enrolled = keys([1, 2, 3, 4]);
+    let coords = Tb1BootstrapPlan::coordinates();
+    let check = |holder_keys: &[MLDSA87VerificationKey]| {
+        SchedulePlan::match_enrolled_keys(&enrolled, Tb1Roster { coordinates: &coords, holder_keys, f: 1 })
+    };
+    check(&keys([1, 2, 3, 4])).unwrap();
+    assert!(check(&keys([1, 3, 2, 4])).is_err());
+    assert!(check(&keys([1, 2, 3, 5])).is_err());
+    assert!(check(&enrolled[..3]).is_err());
+}
+
+#[test]
 fn enrollment_trials_keep_both_signatures_and_share_the_ready_operation_limit() {
     use crate::pq_accounts::auth_limits::{Block, Scheme, rechecks, with_source_preparation};
     let (_, body) = fixture();
@@ -162,6 +176,25 @@ fn scan_bound_charges_omitted_rows_and_retransmissions_keep_all_votes() {
     let mut conflict = body.clone();
     conflict.reservation_intent = Hash64::from_u64_word(9);
     assert!(read(2, &[&body, &conflict]).is_err());
+}
+
+#[test]
+fn enrollment_reuse_binds_the_entire_selected_packet_sequence() {
+    let (policy, body) = fixture();
+    let mut rows = projection(4, &[&body, &body]);
+    let plans = SchedulePlan::from_projection(projection(4, &[&body, &body]), &policy, BLUE, mass()).unwrap();
+    let plan = &plans[0];
+    assert!(plan.matches_retained_votes(&rows).unwrap());
+    rows.rows.swap(0, 1);
+    assert!(!plan.matches_retained_votes(&rows).unwrap());
+    rows.rows.swap(0, 1);
+    *rows.rows[1].3.last_mut().unwrap() ^= 1;
+    assert!(!plan.matches_retained_votes(&rows).unwrap());
+    rows.rows.pop();
+    assert!(!plan.matches_retained_votes(&rows).unwrap());
+    let mut other = body.clone();
+    other.cohort_authority = Hash64::from_u64_word(88);
+    assert!(!plan.matches_retained_votes(&projection(4, &[&other, &other])).unwrap());
 }
 
 #[test]

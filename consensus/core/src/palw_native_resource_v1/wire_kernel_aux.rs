@@ -1429,6 +1429,11 @@ pub(crate) fn scan_native_aux_row_v1<R: Read>(
             u64::from(crate::palw_bmr1::is_duty_pointer(table, key)),
             size_of::<typed::BTreeNodeEnvelopeV1<crate::palw_bmr1::DutyLot, crate::palw_bmr1::DutyOwner>>(),
         )?
+        // One derived source lookup per native main or reference payment.
+        .allocation(
+            u64::from(crate::palw_kernel_route_v1::PalwKernelRouteStateV1::court_fee_key(table, key).is_some()),
+            size_of::<typed::BTreeNodeEnvelopeV1<(crate::Hash64, crate::Hash64, u8), ()>>(),
+        )?
         // Reserve market and owner keys and both continuous deadlines on
         // full restore and when an individual journal row is materialized.
         .allocation(

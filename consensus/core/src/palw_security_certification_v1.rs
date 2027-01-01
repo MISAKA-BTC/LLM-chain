@@ -826,9 +826,20 @@ pub fn palw_certification_pool_admits_v1(
     operator: &EligDigestV1,
 ) -> bool {
     active
-        && registered_daa.saturating_add(policy.verifier_maturity_daa) <= committed_daa
         && collateral >= policy.verifier_min_collateral_sompi.max(1)
-        && operator != producer_principal
+        && palw_certification_registration_admits_v1(policy, committed_daa, producer_principal, registered_daa, operator)
+}
+
+/// Immutable registration constraints only. Historical status and stake
+/// still have to be checked against the original selected execution prefix.
+pub(crate) fn palw_certification_registration_admits_v1(
+    policy: &PalwSecurityCertificationPolicyV1,
+    committed_daa: u64,
+    producer_principal: &EligDigestV1,
+    registered_daa: u64,
+    operator: &EligDigestV1,
+) -> bool {
+    registered_daa.saturating_add(policy.verifier_maturity_daa) <= committed_daa && operator != producer_principal
 }
 
 /// `m` stake-weighted positions with replacement over the pool (the RFC-0017 / R7-ECON draw). `None` on an empty pool.

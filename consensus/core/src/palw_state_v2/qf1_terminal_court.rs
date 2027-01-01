@@ -4,6 +4,7 @@ pub(super) mod selected_v3;
 mod shared_openings;
 pub(super) use shared_openings::check_fast_material_bytes;
 mod supplier_turn;
+pub(super) mod supplier_inputs;
 mod shared_parameters;
 mod split_duties;
 mod direct;
@@ -282,7 +283,7 @@ const WINNER_CLOSE_ASSIGNMENT: &[u8; 8] = b"TB1WCLS1";
 pub(super) const CLOCKS: &[u8; 8] = b"G14CLK01";
 use crate::palw_tb1::panel_material::MaterialPayment;
 wire_struct!(MaterialPayment; Hash64, crate::tx::TransactionOutpoint, Hash64, u64);
-const REFERENCE_PAYMENT: &[u8; 8] = b"G14RFee1";
+pub(super) const REFERENCE_PAYMENT: &[u8; 8] = b"G14RFee1";
 pub(super) const MATERIAL_PAYMENT: &[u8; 8] = b"G14MPAY1";
 const SPLIT_FILING_CONTRACT: &[u8; 8] = crate::palw_tb1::exec_registration::SPLIT_FILING_TAG;
 pub(super) const POST_FINAL_SUBJECT: &[u8; 8] = b"G14PFID1";
@@ -537,11 +538,11 @@ const COVERED_MATERIAL_SERVICE: &[u8; 8] = b"G14MSRV2";
 const MATERIAL_SERVICE: &[u8; 8] = b"G14MSRV1";
 const MATERIAL_RESERVED_UNTIL: &[u8; 8] = b"G14MRSV1";
 pub(super) const MATERIAL_PENDING: &[u8; 8] = b"G14MPND1";
-const SUPPLIER_TERMS: &[u8;8] = b"G14SCNT1";
+pub(super) const SUPPLIER_TERMS: &[u8;8] = b"G14SCNT1";
 use crate::palw_tb1::material_supplier::{SupplierFunding, SupplierTerms};
-const SUPPLIER_CHANGE: &[u8;8] = b"G14SCH02";
+pub(super) const SUPPLIER_CHANGE: &[u8;8] = b"G14SCH02";
 const SUPPLIER_INPUT_OWNER: &[u8;8] = b"G14SOWN2";
-const SUPPLIER_FUNDING: &[u8;8] = b"G14SFND2";
+pub(super) const SUPPLIER_FUNDING: &[u8;8] = b"G14SFND2";
 const SUPPLIER_DEFAULT_DUE: &[u8;8] = b"G14SDUE2";
 const SUPPLIER_DEFAULT: &[u8;8] = b"G14SDEF2";
 impl PalwStateCarriageV2 {
@@ -611,8 +612,8 @@ const MATERIAL_FUNDED_INPUTS: &[u8;8] = b"G14MFI02";
 const MATERIAL_FUNDED_BLOCK: &[u8;8] = b"G14MFB02";
 wire_struct!(SupplierFunding; u64, u64, u64, u64, crate::tx::TransactionOutpoint, crate::tx::TransactionOutpoint, u64, u64, bool);
 wire_struct!(SupplierTerms; PalwBondKeyV2, u64, u64, u64, u64);
-const REQUEST_SUPPLIER: &[u8;8] = b"G14MSUP1";
-const SUPPLIER_FEE_REMAINING: &[u8;8] = b"G14SFEE1";
+pub(super) const REQUEST_SUPPLIER: &[u8;8] = b"G14MSUP1";
+pub(super) const SUPPLIER_FEE_REMAINING: &[u8;8] = b"G14SFEE1";
 const MATERIAL_TURN_DUE: &[u8;8] = b"G14MTD01";
 const MATERIAL_EMPTY_BLOCK: &[u8;8] = b"G14MEB01";
 // A catch-up marker is a scheduling hint for an already funded coordinate.
@@ -3704,18 +3705,24 @@ impl PalwChainStateV2 {
     }
 
     pub(super) fn qf1_material_obligation_open(&self, original: Hash64) -> bool {
-        self.kernel_route.as_ref().is_some_and(|route| {
-            checked_first_refutation(route, original).is_err()
-                || CourtStatus::read(route, original).map_or(true, |status| {
-                    if !selected_v3::protected(self,original) {return self.qf1_court_holds_open(original,&status)}
-                    // Keep the original M rows and deadline for replay. Only
-                    // the signed and individually closed supply hold expires.
-                    status.pending!=0 || selected_v3::split_pending(route,original).unwrap_or(true)
-                        || selected_v3::supply::pending(self,original).unwrap_or(true)
-                        || [Qf1TerminalRelation::Stop, Qf1TerminalRelation::End, Qf1TerminalRelation::EarlyEos]
-                            .into_iter().any(|relation|self.qf1_panel_mismatch_pending(original,relation))
-                })
-        })
+        self.qf1_material_obligation_checked(original).unwrap_or(true)
+    }
+
+    // A boolean eligibility query may withhold permission on a failed
+    // lookup. A release writer must retry the same edge, not journal a
+    // deferral or skip a due release based on this node's free memory.
+    pub(super) fn qf1_material_obligation_checked(&self, original: Hash64) -> Result<bool, PalwStateV2Error> {
+        let Some(route) = self.kernel_route.as_ref() else { return Ok(false) };
+        let Ok(status) = CourtStatus::read(route, original) else { return Ok(true) };
+        if checked_first_refutation(route, original).is_err() { return Ok(true); }
+        if !selected_v3::protected_route(route, original) {
+            return Ok(self.qf1_court_holds_open(original, &status));
+        }
+        // Keep the original M rows and deadline for replay. Only the
+        // signed and individually closed supply hold expires.
+        Ok(status.pending != 0 || selected_v3::release_pending(self, route, original)?
+            || [Qf1TerminalRelation::Stop, Qf1TerminalRelation::End, Qf1TerminalRelation::EarlyEos]
+                .into_iter().any(|relation| self.qf1_panel_mismatch_pending(original, relation)))
     }
 
     /// Strong, positive release witness for operator-managed local journals.
@@ -3775,7 +3782,7 @@ impl PalwChainStateV2 {
             .map_err(|_| PalwStateV2Error::DeltaMismatch("invalid certified TRACE cache clock"))?
             else { return Ok(None) };
         if terms.certified_block.is_none() || terms.clock_holds
-            || self.qf1_unresolved_post_final_duty(claim) || self.qf1_has_valid_refutation(claim)
+            || self.qf1_unresolved_post_final_duty_checked(claim)? || self.qf1_has_valid_refutation(claim)
             || self.gc2_panel_fault_holds(claim)? || self.claim_lot_pins_material(claim, point.daa_score)?
             || self.pending_trace_disclosure(claim, point.daa_score)? {
             return Ok(None);
@@ -3797,8 +3804,10 @@ impl PalwChainStateV2 {
         }
         let retention = self.gc2_trace_retention(claim, now)
             .map_err(|_| PalwStateV2Error::DeltaMismatch("invalid post-certification TRACE retention contract"))?;
-        if retention.is_some_and(|r| r.clock_holds || self.qf1_unresolved_post_final_duty(claim))
-            || self.gc2_panel_fault_holds(claim)? || self.qf1_material_obligation_open(claim)
+        if retention.is_some_and(|r| r.clock_holds)
+            || (retention.is_some() && self.qf1_unresolved_post_final_duty_checked(claim)?)
+            || self.gc2_panel_fault_holds(claim)?
+            || (retention.is_none() && self.qf1_material_obligation_checked(claim)?)
             || self.claim_lot_pins_material(claim, now)? {
             return Ok(true);
         }
@@ -3833,8 +3842,12 @@ impl PalwChainStateV2 {
     /// Court eligibility for a new economic effect; settled blocks and payments
     /// keep their existing receipts if a later challenge succeeds.
     pub(super) fn qf1_unresolved_post_final_duty(&self, claim: Hash64) -> bool {
-        self.qf1_material_obligation_open(claim) || self.qf1_split_open(claim)
-            || self.qf1_opening_exhaustion(claim).is_some()
+        self.qf1_unresolved_post_final_duty_checked(claim).unwrap_or(true)
+    }
+
+    pub(super) fn qf1_unresolved_post_final_duty_checked(&self, claim: Hash64) -> Result<bool, PalwStateV2Error> {
+        Ok(self.qf1_material_obligation_checked(claim)? || self.qf1_split_open(claim)
+            || self.qf1_opening_exhaustion(claim).is_some())
     }
 
     /// A Final entry is retained even if its Court later refutes the work.
@@ -4360,21 +4373,30 @@ pub(super) fn close_elapsed_winner_cases(builder: &mut TransitionBuilder<'_>, po
     Ok(())
 }
 
-fn supplier_input_key(input: crate::tx::TransactionOutpoint) -> Vec<u8> {
+pub(super) fn supplier_input_key(input: crate::tx::TransactionOutpoint) -> Vec<u8> {
     [SUPPLIER_INPUT_OWNER.as_slice(), input.transaction_id.as_byte_slice(), &input.index.to_be_bytes()].concat()
 }
 
 /// Release only the fee-input assignments of this expiring liability. The
 /// contract and selected-turn observation remain available to historical reads.
 pub(super) fn release_supplier_inputs(builder: &mut TransitionBuilder<'_>, claim: Hash64) -> Result<(), PalwStateV2Error> {
-    if let Some(funding) = builder.state.qf1_supplier_funding(claim) {
-        for input in funding.inputs {
-            let key = supplier_input_key(input);
-            if builder.state.kernel_route.as_ref().and_then(|route| route.aux_row::<Hash64>(TABLE, &key)) != Some(claim) {
-                return Err(PalwStateV2Error::DeltaMismatch("supplier fee input belongs to a different liability"));
-            }
-            builder.write_kernel_row(TABLE, key, None)?;
-        }
+    let invalid = || PalwStateV2Error::DeltaMismatch("inconsistent supplier input release");
+    let route = builder.state.kernel_route.as_ref().ok_or_else(invalid)?;
+    let funding = if builder.state.fast_final_contract_exists(claim).map_err(|_| invalid())?
+        && supplier_inputs::minimal_source(route, claim).map_err(|_| invalid())?
+    {
+        supplier_inputs::release_pair(&builder.state, claim).map_err(|_| invalid())?
+    } else {
+        // Historical supplier consent could be unfunded.
+        let Some(funding) = builder.state.qf1_supplier_funding(claim) else { return Ok(()) };
+        funding
+    };
+    let keys = funding.inputs.map(supplier_input_key);
+    if keys[0] == keys[1] || keys.iter().any(|key| route.aux_row::<Hash64>(TABLE, key) != Some(claim)) {
+        return Err(invalid());
+    }
+    for key in keys {
+        builder.write_kernel_row(TABLE, key, None)?;
     }
     Ok(())
 }
@@ -4465,7 +4487,7 @@ pub(super) fn release_fast_winner_material(
     if released_block != point.block {
         return Err(PalwStateV2Error::DeltaMismatch("fast release belongs to another transition"));
     }
-    if builder.state.qf1_unresolved_post_final_duty(claim) {
+    if builder.state.qf1_unresolved_post_final_duty_checked(claim)? {
         return Err(PalwStateV2Error::DeltaMismatch("timely unresolved case still pins the required evidence"));
     }
     if let Some(clock) = builder.state.qf1_deadlines(claim) {

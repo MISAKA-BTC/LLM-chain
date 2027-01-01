@@ -9,7 +9,7 @@
 //! their disjoint nonce-index allowances to order a single Assignment's or
 //! Case's debits. Neither scratch array survives its own account walk.
 //! Carrier and once ID sorts share the unused witness allowance on funding
-//! frames, Assignment settlements and paid assigned Case receipts.
+//! frames, relay authorizations, Assignment settlements and paid assigned Case receipts.
 use super::PositiveRowErrorV2;
 use misaka_palw_positive_contract::{
     ContractError,
@@ -20,10 +20,14 @@ use misaka_palw_positive_contract::{
     rows::*,
 };
 mod assignment;
-pub(crate) use assignment::source::visit_assigned_sources_v2;
+pub(crate) use assignment::source::{assigned_receipt_count_v2, check_replayed_unions_v2, visit_assigned_sources_v2};
+pub(crate) use assignment::{check_replayed_join_service_v2, check_replayed_poster_service_v2};
 mod funding_relay;
+mod tenure;
+pub(crate) use funding_relay::{check_replayed_case_funding_v2, check_replayed_custody_v2};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound::{Included, Unbounded};
+pub(crate) use tenure::check_replayed_witness_v2;
 
 pub type PositiveAuxRowsV2 = BTreeMap<(u8, Vec<u8>), Vec<u8>>;
 
@@ -44,6 +48,8 @@ pub struct PositiveRestoreReportV2 {
     pub matched_case_rotations: u64,
     pub retained_poster_rotations: u64,
     pub matched_poster_rotations: u64,
+    pub retained_join_rotations: u64,
+    pub matched_join_rotations: u64,
 }
 fn add(value: &mut u64, n: u64) -> Result<(), PositiveRowErrorV2> {
     *value = value.checked_add(n).ok_or(ContractError::Budget)?;
@@ -169,14 +175,15 @@ impl Reader<'_> {
         // the actual accepted-history backend. Do not alias one to the other.
         Ok(())
     }
-    fn case_union_status(&mut self, case: &CaseRow) -> Result<(), PositiveRowErrorV2> {
-        let mut prefix =
-            NativeRowKey::SourceUnion { case: case.case, kind: SourceKind::ArtifactInventory, source: Digest([0; 64]) }.encode();
+    fn visit_case_unions(
+        &mut self,
+        case: CaseId,
+        mut visit: impl FnMut(SourceUnionRow) -> Result<(), PositiveRowErrorV2>,
+    ) -> Result<(), PositiveRowErrorV2> {
+        let mut prefix = NativeRowKey::SourceUnion { case, kind: SourceKind::ArtifactInventory, source: Digest([0; 64]) }.encode();
         // Kind and source follow the case. Both SourceKind variants are in this
         // one lexicographic prefix; no source-catalog membership is inferred.
         prefix.truncate(prefix.len() - 65);
-        let mut requested = false;
-        let mut complete = true;
         let aux = self.aux;
         for ((table, key), value) in aux.range((Included((KERNEL_AUX_TABLE, prefix.clone())), Unbounded)) {
             if *table != KERNEL_AUX_TABLE || !key.starts_with(&prefix) {
@@ -186,12 +193,21 @@ impl Reader<'_> {
             let NativeRowBody::SourceUnion(union) = self.decode(key, value)? else {
                 return Err(PositiveRowErrorV2::WrongRowKind);
             };
-            if union.case != case.case {
+            if union.case != case {
                 return inconsistent();
             }
+            visit(union)?;
+        }
+        Ok(())
+    }
+    fn case_union_status(&mut self, case: &CaseRow) -> Result<(), PositiveRowErrorV2> {
+        let mut requested = false;
+        let mut complete = true;
+        self.visit_case_unions(case.case, |union| {
             requested |= union.requested_units != 0;
             complete &= union.completed_units == union.requested_units;
-        }
+            Ok(())
+        })?;
         if match case.miner_data {
             MinerDataStatus::NotRequested => requested,
             MinerDataStatus::Pending => !requested || complete,
@@ -271,7 +287,7 @@ impl Reader<'_> {
             NativeRowBody::Result(row) => self.validate_result_row(row),
             NativeRowBody::ClaimIndex(row) => self.validate_claim_index_row(row),
             NativeRowBody::Case(row) => self.validate_case_row(row),
-            NativeRowBody::Witness(row) => self.validate_witness_row(row, attempts),
+            NativeRowBody::Witness(row) => self.validate_witness_row(row, attempts, &mut carriers.tenures),
             NativeRowBody::Coverage(row) => self.validate_coverage_row(row),
             NativeRowBody::SourceUnion(row) => self.validate_source_union_row(row),
             NativeRowBody::ServiceReceipt(row) => self.validate_service_receipt_row(row),
@@ -288,9 +304,12 @@ impl Reader<'_> {
             }
             NativeRowBody::AssignmentRole(row) => self.validate_assignment_role_row(row),
             NativeRowBody::AssignmentJournalHead(row) => self.validate_assignment_journal_head_row(row),
-            NativeRowBody::AssignmentJournalFrame(row) => self.validate_assignment_journal_frame_row(row),
+            NativeRowBody::AssignmentJournalFrame(row) => self.validate_assignment_journal_frame_row(row, carriers),
             NativeRowBody::AssignmentProverFunding(row) => self.validate_assignment_prover_funding_row(row),
-            NativeRowBody::FundingRelayAuthorization(row) => self.validate_funding_relay_authorization_row(row),
+            NativeRowBody::FundingRelayAuthorization(row) => {
+                self.validate_funding_relay_authorization_row(row)?;
+                carriers.push(row.origin)
+            }
             NativeRowBody::FundingRelayCustody(row) => self.validate_funding_relay_custody_row(row),
         }
     }
@@ -343,7 +362,12 @@ impl Reader<'_> {
         Ok(())
     }
     #[inline(never)]
-    fn validate_witness_row(&mut self, row: &WitnessRow, attempts: &mut BTreeSet<(CaseId, u32)>) -> Result<(), PositiveRowErrorV2> {
+    fn validate_witness_row(
+        &mut self,
+        row: &WitnessRow,
+        attempts: &mut BTreeSet<(CaseId, u32)>,
+        tenures: &mut tenure::Tenures,
+    ) -> Result<(), PositiveRowErrorV2> {
         add(&mut self.report.witnesses, 1)?;
         let case = self.case(row.witness.case)?;
         let result = self.result(row.witness.result)?;
@@ -355,7 +379,7 @@ impl Reader<'_> {
             return inconsistent();
         }
 
-        Ok(())
+        tenures.witness(self, &result, row, &coverage)
     }
     #[inline(never)]
     fn validate_coverage_row(&mut self, row: &CoverageRow) -> Result<(), PositiveRowErrorV2> {
@@ -511,6 +535,7 @@ impl JoinCarriers {
 // Each A/J spend is represented by one frame, each C spend by one group.
 #[derive(Default)]
 struct FundingCarriers {
+    tenures: tenure::Tenures,
     events: Vec<AcceptedOrigin>,
     once: Vec<[u8; 64]>,
 }
@@ -567,11 +592,12 @@ impl FundingCarriers {
             return inconsistent();
         }
         self.events.sort_unstable_by_key(|o| (o.accepting_block.0, o.accepted_tx_ordinal));
-        if self
-            .events
-            .windows(2)
-            .any(|w| w[0].accepting_block == w[1].accepting_block && w[0].accepted_tx_ordinal == w[1].accepted_tx_ordinal)
-        {
+        if self.events.windows(2).any(|w| {
+            w[0].accepting_block == w[1].accepting_block
+                && (w[0].accepted_tx_ordinal == w[1].accepted_tx_ordinal
+                    || w[0].accepted_daa != w[1].accepted_daa
+                    || w[0].accepted_blue_score != w[1].accepted_blue_score)
+        }) {
             return inconsistent();
         }
         Ok(())
@@ -605,17 +631,15 @@ fn validate_positive_aux_present_v2(aux: &PositiveAuxRowsV2) -> Result<PositiveR
                 if f.header.kind == Kind::JoinProver {
                     joins.observe(f.header.origin, JoinCarriers::FRAME)?;
                 }
-                // BindResult already represents the C opening. Never add
-                // the corresponding funding or use rows a second time.
-                if matches!(f.header.kind, Kind::Open | Kind::BindResult | Kind::JoinProver | Kind::Settlement) {
-                    carriers.push(f.header.origin)?;
-                }
             }
+            NativeRowBody::AssignmentRole(role) if role.role == AssignmentRoleV2::Prover => carriers.tenures.role(role)?,
+            NativeRowBody::AssignmentUse(used) => carriers.tenures.binding(used)?,
             NativeRowBody::AssignmentProverFunding(f) => joins.observe(f.funding_origin, JoinCarriers::ACCOUNT)?,
             _ => {}
         }
         reader.validate_row(&row, &mut attempts, &mut carriers)?;
     }
+    carriers.tenures.check(&mut reader)?;
     carriers.check_markers(aux, &mut reader.report.reference_reads)?;
     carriers.check()?;
     if !joins.complete() {
@@ -625,6 +649,7 @@ fn validate_positive_aux_present_v2(aux: &PositiveAuxRowsV2) -> Result<PositiveR
     // the exact Assignment and original contract. An extra retained bound
     // successor therefore cannot hide behind another Case's payment.
     if reader.report.retained_case_rotations != reader.report.matched_case_rotations
+        || reader.report.retained_join_rotations != reader.report.matched_join_rotations
         || reader.report.retained_poster_rotations != reader.report.matched_poster_rotations
     {
         return inconsistent();

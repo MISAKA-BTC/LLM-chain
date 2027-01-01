@@ -163,6 +163,19 @@ fn conflicting_releases_count_both_signatures_and_schedule_needs_its_selected_cu
 }
 
 #[test]
+fn unqualified_schedule_conflict_skips_funding_without_using_the_next_fee_allowance() {
+    let state = PalwChainStateV2::genesis();
+    let packet = |tag: &[u8; 8]| [common_conflict::TAG.as_slice(), &releases(tag, &[1, 2])].concat();
+    let mut quote = Block::default();
+    let schedule = packet(b"TB1REL01");
+    assert!(!quote.preview_conflict_fee_v1(&state, &schedule).unwrap());
+    assert!(!quote.preview_conflict_fee_v1(&state, &schedule[..schedule.len() - 1]).unwrap());
+    assert_eq!(quote.used(), Default::default());
+    assert!(quote.preview_conflict_fee_v1(&state, &packet(release::COMMON_BATCH_TAG)).unwrap());
+    assert_eq!(quote.used(), Scheme::MlDsa87.cost().times(3).unwrap());
+}
+
+#[test]
 fn published_certificate_reopens_every_release_without_repricing_the_inputs() {
     for (tag, common) in [(publication::EXEC_CERTIFICATE_TAG, false), (publication::PANEL_CERTIFICATE_TAG, true)] {
         let trigger = tx(packet(tag, 8 + 2 * 64));

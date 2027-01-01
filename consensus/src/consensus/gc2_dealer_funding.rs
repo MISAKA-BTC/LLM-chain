@@ -31,12 +31,12 @@ impl Consensus {
                 let original_plan = self.virtual_processor.palw_historical_parent_checked_v1(&plan_link)?;
                 let checked = (|| -> io::Result<VerifiedPlanOrigin> {
                     let limits = context.profile().manifest().history;
-                    let location = self.acceptance_data_store.with_gc2_acceptance_v1(plan_block, limits,
-                        |acceptance| context.plan_source(acceptance)).map_err(history_error)??
+                    let location = self.virtual_processor.with_gc2_payment_acceptance_v1(plan_block, limits,
+                        |acceptance| context.plan_source(acceptance))?
                         .ok_or_else(|| Error::new(ErrorKind::InvalidData, "PLAN2 authorization lost its source"))?;
                     let body = self.virtual_processor.qf1_source_block_at(state, location.source_block).map_err(history_error)?;
-                    let origin = self.acceptance_data_store.with_gc2_acceptance_v1(plan_block, limits,
-                        |acceptance| context.read_plan_origin(acceptance, &body)).map_err(history_error)??
+                    let origin = self.virtual_processor.with_gc2_payment_acceptance_v1(plan_block, limits,
+                        |acceptance| context.read_plan_origin(acceptance, &body))?
                         .ok_or_else(|| Error::new(ErrorKind::InvalidData, "PLAN2 source lost its authorization"))?;
                     origin.verify(self, original_plan.state())
                 })();
@@ -51,13 +51,13 @@ impl Consensus {
             // decoding. Do not replace this with the unbounded generic getter.
             let limits = context.profile().manifest().history;
             let verified = (|| -> io::Result<()> {
-                let location = self.acceptance_data_store.with_gc2_acceptance_v1(
+                let location = self.virtual_processor.with_gc2_payment_acceptance_v1(
                     accepted, limits, |acceptance| context.funding_source(acceptance),
-                ).map_err(history_error)??;
+                )?;
                 let source = self.virtual_processor.qf1_source_block_at(state, location.source_block).map_err(history_error)?;
-                self.acceptance_data_store.with_gc2_acceptance_v1(accepted, limits, |acceptance| {
+                self.virtual_processor.with_gc2_payment_acceptance_v1(accepted, limits, |acceptance| {
                     context.verify_funding_origin(self, original.state(), acceptance, &source).map(|_| ())
-                }).map_err(history_error)??;
+                })?;
                 Ok(())
             })();
             // Keep the actual parent owner through the last signature check.

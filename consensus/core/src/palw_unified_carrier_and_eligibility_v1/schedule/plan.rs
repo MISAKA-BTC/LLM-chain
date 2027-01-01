@@ -45,6 +45,10 @@ pub struct ScheduleLimits {
 }
 
 impl ScheduleLimits {
+    // The same complete four-dealer cut must fit carriage, the
+    // candidate's declared inventory, and first-child qualification.
+    pub(crate) const FULL_READY_ROWS: u32 = 4 * 4;
+
     pub fn publication(self) -> PublicationLimits {
         PublicationLimits {
             records: 4,
@@ -139,7 +143,7 @@ impl SchedulePlanBody {
             || self.limits.max_span < deadline_exclusive - exchange_through
             || self.limits.max_entries < self.limits.max_ready
             || self.limits.max_entries < 96
-            || self.limits.max_ready < 16
+            || self.limits.max_ready < ScheduleLimits::FULL_READY_ROWS
             || self.limits.max_release_message < (4 + 3 * 64 + 8 + 4 * 70)
             || (self.limits.max_matrix_cells as usize)
                 < 4 * crate::palw_tb1::reconstruction::matrix_cells(1, 1, 4)
@@ -288,7 +292,7 @@ impl SchedulePlan {
             (1, 48u64, broadcast + 4 + 2 * 66, cuts[1] - cuts[0]),
             (2, 16, broadcast + 4 + 4 * 66, cuts[2] - cuts[1]),
             (3, 16, broadcast, cuts[3] - cuts[2]),
-            (4, 16, ready, cuts[4] - cuts[3]),
+            (4, u64::from(ScheduleLimits::FULL_READY_ROWS), ready, cuts[4] - cuts[3]),
             (5, 1, freeze, 1),
             (6, 1, release, 1),
             (7, 1, Self::RELEASE_REFERENCE_BYTES, 1),
@@ -488,7 +492,43 @@ impl SchedulePlan {
         Ok(())
     }
 
+    /// The anchor projection must still contain the exact packet sequence
+    /// including failed earlier attempts and randomized retransmissions.
+    fn matches_retained_votes(&self, rows: &crate::palw_state_v2::exec_carrier::history::ScheduleAcceptance) -> io::Result<bool> {
+        if rows.entries > u64::from(self.policy.max_plan_entries) || rows.rows.len() as u64 > rows.entries {
+            return Ok(false);
+        }
+        let mut remaining = self.votes.as_slice();
+        for (_, _, _, packet) in &rows.rows {
+            let (body, votes) = SchedulePlanBody::decode_funded(packet)?;
+            if (body.generation, body.round) != (self.body.generation, self.body.round) { continue; }
+            if body != self.body { return Ok(false); }
+            let Some(rest) = remaining.strip_prefix(votes) else { return Ok(false) };
+            remaining = rest;
+        }
+        Ok(!self.votes.is_empty() && remaining.is_empty())
+    }
+
+    pub(crate) fn has_selected_enrollment_source(&self, state: &PalwChainStateV2, parent: Hash64) -> io::Result<bool> {
+        if state.schedule_enrollment_tip(&self.policy)? != Some(parent)
+            || state.schedule_plan_blue_at(parent, self.policy.plan_anchor)? != Some(self.anchor_blue) {
+            return Ok(false);
+        }
+        let Some(rows) = state.retained_schedule_plans(self.policy.plan_anchor)? else { return Ok(false) };
+        self.matches_retained_votes(&rows)
+    }
+
+    fn has_funded_enrollment(&self, state: &PalwChainStateV2, block: Hash64) -> io::Result<bool> {
+        Ok(self.has_selected_enrollment_source(state, block)?
+            && state.schedule_cut(self.round.round_ref())?.is_none()
+            && state.has_enrolled_opening(&self.policy, block, (self.body.generation, self.body.round), self.reservation_intent())?)
+    }
+
     pub fn roster_keys(&self, state: &PalwChainStateV2) -> io::Result<[MLDSA87VerificationKey; 4]> {
+        self.checked_keys(state, None)
+    }
+
+    fn checked_keys(&self, state: &PalwChainStateV2, first_child_of: Option<Hash64>) -> io::Result<[MLDSA87VerificationKey; 4]> {
         let point = state.last_point().ok_or_else(|| invalid("missing SCHEDULE duty state"))?;
         let epoch = self.epoch(state)?;
         let first = state.tb1_common_duty_keys(self.body.assignment, 0)?.ok_or_else(|| invalid("missing common seat binding"))?;
@@ -513,6 +553,13 @@ impl SchedulePlan {
         if !stage_capacity::existing_duties_fit(state, partition)? {
             return Err(invalid("existing duties still occupy the proposed SCHEDULE partition"));
         }
+        // Only the native first-child checkpoint can consume the enrollment
+        // authenticated when this very freeze was funded. Check live duty,
+        // cohort, key independence and roster root again in either case.
+        let enrolled = match first_child_of {
+            Some(block) => self.has_funded_enrollment(state, block)?,
+            None => false,
+        };
         let channel_ids = self.body.channel_keys.each_ref().map(crate::palw_tb1::common_keys::channel_commitment);
         let mut keys = Vec::with_capacity(4);
         for seat in 0..4 {
@@ -523,7 +570,7 @@ impl SchedulePlan {
                 return Err(invalid("SCHEDULE channel is not independent of the selected duty keys"));
             }
             let signing = MLDSA87VerificationKey::new(epoch.keys[seat]);
-            if !self.body.has_enrollment(seat, &signing, &self.votes) {
+            if !enrolled && !self.body.has_enrollment(seat, &signing, &self.votes) {
                 return Err(invalid("missing valid SCHEDULE channel enrollment"));
             }
             keys.push(signing);
@@ -539,6 +586,15 @@ impl SchedulePlan {
         Ok(keys)
     }
 
+    // A borrowed roster is not evidence of enrollment. Compare all four
+    // seats in order against the keys authenticated in this invocation.
+    fn match_enrolled_keys(verified: &[MLDSA87VerificationKey; 4], roster: Tb1Roster<'_>) -> io::Result<()> {
+        if verified.iter().map(|key| key.as_slice()).ne(roster.holder_keys.iter().map(|key| key.as_slice())) {
+            return Err(invalid("SCHEDULE roster differs from enrolled keys"));
+        }
+        Ok(())
+    }
+
     pub fn prepare_on_branch<'a>(
         &self,
         native: &dyn ConsensusApi,
@@ -547,11 +603,18 @@ impl SchedulePlan {
         roster: Tb1Roster<'a>,
         round_ref: &'a [u8; 64],
     ) -> io::Result<SchedulePreparation<'a>> {
+        self.prepare_branch(native, freeze_block, state, roster, round_ref, false)
+    }
+
+    pub(super) fn prepare_branch<'a>(
+        &self, native: &dyn ConsensusApi, freeze_block: Hash64, state: &PalwChainStateV2,
+        roster: Tb1Roster<'a>, round_ref: &'a [u8; 64], first_child: bool,
+    ) -> io::Result<SchedulePreparation<'a>> {
         if !native.is_chain_ancestor_of(self.policy.plan_anchor, freeze_block).map_err(io::Error::other)? {
             return Err(invalid("SCHEDULE freeze does not descend from its plan"));
         }
         self.check_anchor(native, state)?;
-        self.roster_keys(state)?;
+        Self::match_enrolled_keys(&self.checked_keys(state, first_child.then_some(freeze_block))?, roster)?;
         let limits = self.limits();
         let mut prepared = self.round.prepare_cut(
             native,

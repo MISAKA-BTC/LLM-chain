@@ -30,7 +30,7 @@
 
 ①の初代Job再照合 `09a8ed59f1` は同会期の支払元・選択取引・分割を読む。StudioとGatewayの全入口での共用見積や、全経路の最初のPの観測をこの結果だけで合格にしない。T12からの移行・目録・実値待ちは含まない。
 
-## 現在の判定
+## 統合87時点の判定（[第282回再集計](#coverage282)を参照）
 
 | 現行台帳 | 採択 | 実装確認 | 実装残 | 接続待ち | 仕様決定待ち | 対象外 |
 |:---|---:|---:|---:|---:|---:|---:|
@@ -39,7 +39,7 @@
 | [RFC 0010](t13-recovery-closure-0010.md) | 201 | 186 | 8 | 7 | 0 | 43 |
 | [RFC 0012](t13-recovery-closure-0012.md) | 103 | 100 | 1 | 2 | 0 | 3 |
 | [RFC 0018](t13-recovery-closure-0018.md) | 80 | 77 | 1 | 2 | 0 | 5 |
-| **最新集計** | 686 | 608 | 27 | 51 | 0 | 94 |
+| **統合87集計** | 686 | 608 | 27 | 51 | 0 | 94 |
 
 ①の統合87と照合後、[隔離復旧](t13-recovery-isolated-host.md)、[選択された事件と未決資金](t13-recovery-closure-0009.md)、[閉鎖・精算](t13-recovery-closure-0010-terminal.md)、[拠点別の配送](t13-recovery-closure-0010.md)の差分を追加した。供給元・実支出・全通常入口の接続が残るため判定数は据え置いた。
 
@@ -150,3 +150,277 @@
 第170回 LLMarket `a2bde2f1e6 fd80b4c598 44cb948785 106808e543 451f87c018 b0aaab5bf5`、Studio `59a809a` 維持。[共通出力検査、C役務枠、Court保管原資、認可・復旧、Wallet残高](t13-implementation-finish92-handoff.md#handoff170)。0001・0009・0010・0012・0016・0018・0020に対応。19行の要修正判定を維持。
 
 第171回 LLMarket `1badf4f491 a9fabcd7c7 cf5648729c 9a1d6ebd72 1116f48394 69d8709a0f f8df532319 1d1a8f0efd`、Studio `59a809a` 維持。[交代時の原本、Case使用量、旧保管者、認可・復旧、Wallet宛先](t13-implementation-finish92-handoff.md#handoff171)。0001・0009・0010・0012・0016・0018・0020に対応。19行の要修正判定を維持。
+
+第172回 LLMarket `1f75b92a3c 4cf55694b4 c18dcef6af 98868d84e9 f52a67f8dc dae55c41db`、Studio `59a809a` 維持。[署名済み提出履歴、未決応答予約、返金、EXEC上限、独立復旧](t13-implementation-finish92-handoff.md#handoff172)。0001・0009・0010・0012・0018・0020に対応。19行の要修正判定を維持。
+
+第173回 LLMarket `18781c37d3 8afdd56d95 bcd113cf0c 5ad021b9a9`、Studio `e99ccd4`。[C口の原料金・実拘束と余剰、資料料の釣銭、EXEC候補、復旧承認の共通区間](t13-implementation-finish92-handoff.md#handoff173)。0001・0009・0010・0012・0018・0020に対応。19行の要修正判定を維持。
+
+第174回 LLMarket `988720dc27 e92d3331f1 5b7ec026fb 42c34eaf59 e6f0e45294`、Studio `e99ccd4`。[Wallet遅延購入、Court検査量、資料保持、GC2実効順序、復旧の保全記録](t13-implementation-finish92-handoff.md#handoff174)。0001・0009・0010・0012・0016・0018・0020に対応。19行の要修正判定を維持。
+
+第175回 LLMarket `4a90b145a9 31b035e0fd 9ebc83e2be 932f0a4f81 5ee3b694a8 e84bb2a585`、Studio `e99ccd4`。[WalletとCourtのFinal、C口支払と資料の留保、認可と復旧](t13-implementation-finish92-handoff.md#handoff175)。0001・0009・0010・0012・0016・0018・0020に対応。19行の要修正判定を維持。
+
+第176回 LLMarket `b5fd97d09d b8fc51d70c e9ff408cd2 e01ac3e765 cf8f74c761 d7c0165629 c9d22554ad`、Studio `e99ccd4`。[拘束出力と候補、資料期限と復旧](t13-implementation-finish92-handoff.md#handoff176)。0001・0009・0010・0012・0018・0020に対応。19行の要修正判定を維持。
+
+第177回 LLMarket `edcd5219dd 47d1ca9cbf 2293e34e4c 1b3db294e8 c6849e50a8 769867bae0 1f38ea9425`、Studio `e99ccd4`。[支払位置・Court不成功履歴・認可量・発行元と成熟時の残高検査](t13-implementation-finish92-handoff.md#handoff177)。0001・0009・0010・0012・0016・0018・0020に対応。19行の要修正判定を維持。
+
+第178回 LLMarket `dba3e3241c 82aebe1aa2 e1d5175355 bf2034a33d 63a0c9d61e`、Studio `e99ccd4`。[原契約の返金期限、資料対価の位置、認可量と復旧履歴](t13-implementation-finish92-handoff.md#handoff178)。0001・0009・0010・0012・0016・0018・0020に対応。要修正19行の判定を維持。
+
+第179回 LLMarket `6b00fa347c ec14545529 2384dd1bbb 9272dd1034 2c78f6fbaa`、Studio `e99ccd4`。[先代の原予約、保管料の留保、SCHEDULEの見積、署名停止とWalletへの付与](t13-implementation-finish92-handoff.md#handoff179)。0001・0009・0010・0012・0016・0018・0020。要修正19行を継続。
+
+第180回 LLMarket `bfc8f04ff4 7431dd35ec b0a04c3788 fa035f911d dfce1c21e8 379555656d`、Studio `5760f2d`。[A・C・Jの元出力、Courtの加算と払出し、認可引当て、署名停止と残高再読](t13-implementation-finish92-handoff.md#handoff180)。0001・0009・0010・0012・0016・0018・0020。要修正19行を継続。
+
+第181回 LLMarket `cbc39c0215 9cb8ed4249 0497a1afcc 790639affa af8790a505`、Studio `5760f2d`。[A・C・Jの拘束原本、Courtの署名済み配分、認可合算、送信停止と売り予約中の直接付与](t13-implementation-finish92-handoff.md#handoff181)。0001・0009・0010・0012・0016・0018・0020。要修正19行を継続。
+
+第182回 LLMarket `e7749b42b9 fef882411b 002f2e5a8e a8e4af20fb b2b8e6f792`、Studio `5760f2d`。[支出位置とR2、返金履歴、認可の事前検査、P2払出しと直接付与時の予約復元](t13-implementation-finish92-handoff.md#handoff182)。0001・0009・0010・0012・0016・0018・0020。要修正19行を継続。
+
+第183回 LLMarket `28b55ceeb8 4c42afded5 e7feffc890 a4791e23b4 90343f3f4e 57118afcef`、Studio `5760f2d`。[登録と実原資の再生、配送原本、SCHEDULEと隔離P2の復帰](t13-implementation-finish92-handoff.md#handoff183)。0001・0009・0010・0012・0018。要修正19行を継続。
+
+第184回 LLMarket `bafe14242b 879ad5f6ec 1dde2edefe 8da65d8fdd 241809cf01`、Studio `5760f2d`。[署名の集約、交代と終了、解放後の支払原本、SCHEDULEの初回と復旧writer](t13-implementation-finish92-handoff.md#handoff184)。0001・0009・0010・0012・0018。要修正19行を継続。
+
+第185回 LLMarket `2ab7a56b2d ef433f15b2 ecfed8e311 2fc4c50514 c0cfc35023`、Studio `5760f2d`。[支払前のP、資料解放の再試行、TFO2の実検証数と復旧後の初回発行](t13-implementation-finish92-handoff.md#handoff185)。0001・0009・0010・0012・0018。要修正19行を継続。
+
+第186回 LLMarket `b1561a7dd3 bbd86108ff dc8bcff5f0 55bcfc03bb 595d5e845d`、Studio `690996f`。[C口の全要求、解放後の留保、TFO2、復旧後の選択履歴とWallet購入待ち](t13-implementation-finish92-handoff.md#handoff186)。0001・0009・0010・0012・0018。要修正19行を継続。
+
+第187回 LLMarket `de65ed8707 b0261b68df 6f976a2bf5 2f9b5f582c 553f183a9a`、Studio `9bd839f`。[J交代、C口の数量、GC2履歴下限、TFO2、復旧審査とWallet購入](t13-implementation-finish92-handoff.md#handoff187)。0001・0009・0010・0012・0018。要修正19行を継続。
+
+第188回 LLMarket `8a3abd13c0 e395fdcc8c 17b14682c6 fae497468c c7cbe966b8`、Studio `0a3d95b`。[A口の留保、継続原資、放棄と返金、VSS、復旧とWallet補填](t13-implementation-finish92-handoff.md#handoff188)。0001・0009・0010・0012・0018。99行は実装確認78、要修正18、検証のみ1、外部待ち2。R07の範囲は放棄記録と未使用額の同時返還。
+
+第189回 LLMarket `6e78b0760e 2cd93db66b c1e30207ae d0de6e2372 da7cadf7ec de63b706d6 8c86093d87 c983120619 e9a2e1d5d3`、Studio `0a3d95b`。[A・J返金、役務交代、要求期限、認可、隔離Archival、Wallet付与順](t13-implementation-finish92-handoff.md#handoff189)。0001・0009・0010・0012・0016・0018。99行は実装確認80、要修正16、検証のみ1、外部待ち2。R03・R04は承認表の空欄と容量不足時の発効保留を含む静的判断。
+
+第190回 LLMarket `47d9ed14b0 a7ad5f414c 6c235057c4 6972e79566 83d2e0cd15 a6bd8920fb 093e2bf62c`、Studio `0a3d95b`。[J口履歴、全口の終了枠、資料費、隔離復旧、Wallet付与時刻](t13-implementation-finish92-handoff.md#handoff190)。0001・0009・0010・0012・0016・0018。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第191回 LLMarket `eea706fb61 2439d9284c 240dabf3ae 9a6ec3e54d 6eb491cde7 85db5a0cf0`、Studio `0a3d95b`。[交代の原資・供給観測・終了原本・隔離復旧・Wallet付与の途中復元](t13-implementation-finish92-handoff.md#handoff191)。0001・0009・0010・0012・0016・0018。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第192回 LLMarket `7d56114a78 08caba6a7e 82ca7c9e36 c817f07ff8`、Studio `0a3d95b`。[Open受付の全差分・保管料控除・供給者の2口・独立復旧の固定世代](t13-implementation-finish92-handoff.md#handoff192)。0001・0009・0010・0012・0016・0018。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第193回 LLMarket `75041ad2d8 9e50560693 2d748c7c7b 98bf8c9306`、Studio `0a3d95b`。[J口のR2・Case支払・供給者の提供点照合・独立復旧候補](t13-implementation-finish92-handoff.md#handoff193)。0001・0009・0010・0012・0016・0018。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第194回 LLMarket `1b8a37b939 e6eafb2923 cb4ae0f1c6 feffb2ebcf c9add75a2a`、Studio `0a3d95b`。[J口の支出と未結合候補・供給開始原本・復帰後の支払履歴](t13-implementation-finish92-handoff.md#handoff194)。0001・0009・0010・0012・0016・0018。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第195回 LLMarket `7676c68345 762a7c3136 25505514fd f9f1ff7790`、Studio `0a3d95b`。[A・Jの既払と重複本文、明細外の返金、選択確定前の発行許可撤回](t13-implementation-finish92-handoff.md#handoff195)。0001・0009・0010・0012・0016・0018。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第196回 LLMarket `1b99faf572 0653f66ca7 aaf9cfe0a9 962d2314f1`、Studio `0a3d95b`。[全額支払差分の復元、保管不成立、返金と送信中の発行停止](t13-implementation-finish92-handoff.md#handoff196)。0001・0009・0010・0012・0016・0018。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第197回 LLMarket `1798c6ada7 8c6ada2d20 7fc26fed55 60e437e98b`、Studio `0a3d95b`。[受領票の順序、保管確認、提供者の登録と未払履歴](t13-implementation-finish92-handoff.md#handoff197)。0001・0009・0010・0012・0016・0018。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第198回 LLMarket `8d03436cd9 02ab10a795 87ae16f422 d0036e25e3 c209e4e823`、Studio `0a3d95b`。[手数料入力、保管確認点、Jの部分支払、継続供給と復旧時の保護点](t13-implementation-finish92-handoff.md#handoff198)。0001・0009・0010・0012・0016・0018。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第199回 LLMarket `e5264514b5 e9e8345e3e 31961e1e12`、Studio `0a3d95b`。[Open原本、交代枠、同期切替と退役再開](t13-implementation-finish92-handoff.md#handoff199)。0001・0009・0010・0012・0016・0018。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第200回 LLMarket `490deb16a5 0a6ac8b57b 69f517d801 4033886c12`、Studio `0a3d95b`。[J支払の復元、個別担保回収と世代別の既払照合](t13-implementation-finish92-handoff.md#handoff200)。0001・0009・0010・0012・0016・0018。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第201回 LLMarket `287924a0ca 81a42e228f 2812de807d fcb3976c2b 0f33e52f00 c93eabc257`、Studio `0a3d95b`。[CaseとJの支払履歴、復元上限、分割申立てと復旧許可](t13-implementation-finish92-handoff.md#handoff201)。0001・0009・0010・0012・0016・0018。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第202回 LLMarket `ef609c3ab1 bf48beee4d 34e1e1f337 3e7bd04e23 a21c074294 1b0ed32003`、Studio `0a3d95b`。[Caseの署名再照合、資料要求と応答の認可上限、立証者の事前登録と復旧](t13-implementation-finish92-handoff.md#handoff202)。0001・0009・0010・0012・0016・0018。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第203回 LLMarket `94bb55a8fb 151c235ec5 722ddb29d3`、Studio `0a3d95b`。[A・C精算の原本共有と手数料入力、GC2支払履歴、復旧審査の排他](t13-implementation-finish92-handoff.md#handoff203)。0001・0009・0010・0012・0016・0018。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第204回 LLMarket `654ab2764c 1226d6571b 2a7ec2733e`、Studio `0a3d95b`。[Court投票・成熟・解除の認可計算、GC2失敗時の担保履歴、後継発行元の保全](t13-implementation-finish92-handoff.md#handoff204)。0001・0009・0010・0012・0016・0018。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第205回 LLMarket `40c0617319 473462b55a d097d6ac8d`、Studio `0a3d95b`。[未消費返金とA・C後継登録、無配当の裁定と担保回収、選択履歴の一時保留](t13-implementation-finish92-handoff.md#handoff205)。0001・0009・0010・0012・0016・0018。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第206回 LLMarket `35b0fc6690 9f0d2af668`、Studio `0a3d95b`。[署名付き取消の後継原資、許可中の撤回とnative市場の確認範囲](t13-implementation-finish92-handoff.md#handoff206)。0001・0009・0010・0012・0016・0018。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第207回 LLMarket `38759e2848 d84daf284c 46e663bc03 ff2ff65f61 a90020b02b 34c7a6a262`、Studio `0a3d95b`。[A・C・Jの拘束照合、保管解除後の履歴、再認証と発行者の復元](t13-implementation-finish92-handoff.md#handoff207)。0001・0009・0010・0012・0016・0018。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第208回 LLMarket `5763632421 6897429e45 9f158b89e4 d01f8c9f53`、Studio `0a3d95b`。[Fullの元予約、Publishなしの復元、原本認証と履歴再試行](t13-implementation-finish92-handoff.md#handoff208)。0001・0009・0010・0012・0016・0018。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第209回 LLMarket `d44300a2cc 48ed67f786 d5a40ebe78 eac58f8099 5054b3755a`、Studio `0a3d95b`。[R2支出の原資別復元、J初回登録、資料要求順と停止中の移設](t13-implementation-finish92-handoff.md#handoff209)。0001・0009・0010・0012・0016・0018。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第210回 LLMarket `c39496a707 4b09598f23 16e5969955 f88e11526c`、Studio `0a3d95b`。[未使用Aの返金根拠、J役務料、資料回答期限と停止中の既払原本](t13-implementation-finish92-handoff.md#handoff210)。0001・0009・0010・0012・0016・0018。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第211回 LLMarket `b5fc09eac6 3feff006bd cb3414c4a9 59458b77f1 bcebd8b2e6`、Studio `0a3d95b`。[Jの継続署名、資料費と契約原資、復帰起点、初代Jobの復元](t13-implementation-finish92-handoff.md#handoff211)。0001・0006・0009・0010・0012・0015・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第212回 LLMarket `5fadb2c768 407b2cb259 b579ba1e7f`、Studio `0a3d95b`。[交代前の試行と継続提出、応答枠の既払照合、復旧時の未払予約](t13-implementation-finish92-handoff.md#handoff212)。0001・0009・0010・0012・0018。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第213回 LLMarket `67cf8bbd5f da7e884819 e2f9c39f21 8adf76cce2`、Studio `0a3d95b`。[再試行と資料要求の順序、立証者留保、復旧起点の内部ルート](t13-implementation-finish92-handoff.md#handoff213)。0001・0009・0010・0012・0018。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第214回 LLMarket `900abca7d6 ecd9d46f08 bb1442c7d9 68958ffdb7`、Studio `0a3d95b`。[C口返金と履歴件数、立証者の実支払、復旧区間の署名対象](t13-implementation-finish92-handoff.md#handoff214)。0001・0009・0010・0012・0018。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第215回 LLMarket `0b0330e262 4a2014195b 531375e10e 8e76ebb6bf`、Studio `867deae`。[C口の内訳、保管原本、復帰後の既払記録とEVM非搭載時の起動条件](t13-implementation-finish92-handoff.md#handoff215)。0001・0009・0010・0012・0018。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第216回 LLMarket `768821a6bb fed2eb0dba d8a0823966 6751900662`、Studio `867deae`。[J口の一括保存と役務料、旧報奨と再開後の支払](t13-implementation-finish92-handoff.md#handoff216)。0001・0009・0010・0012・0018。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第217回 LLMarket `e9baf5ffde 5fdf0b0400 d546608825 1d440eb561 7d233694de 65b951554a`、Studio `867deae`。[役務料と分割支払、失敗時の原本、復旧時の受理位置とTB1初代履歴](t13-implementation-finish92-handoff.md#handoff217)。0001・0006・0009・0010・0012・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第218回 LLMarket `a0e74bed35 7f248657a6 c326d62f1b bd392b1abb 807c4d5662`、Studio `867deae`。[EVM未発効時の同期と市場復元、受領票の実検査量、供給原資と復旧時の支払履歴](t13-implementation-finish92-handoff.md#handoff218)。0001・0009・0010・0012・0016・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第219回 LLMarket `c0726d2bb0 ccc45e7531 37198f4cf4 82a0b7a98a bd91bcf10d`、Studio `867deae`。[受付票の同時保存と復元、保存下限後の供給取引、独立承認間の支払照合](t13-implementation-finish92-handoff.md#handoff219)。0001・0009・0010・0012・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第220回 LLMarket `2248c4e535 99f8e0cf0b 569ec63efd c22b5b5c1c`、Studio `867deae`。[原資別の拘束・予約、受付票の連続性と保管料留保](t13-implementation-finish92-handoff.md#handoff220)。0001・0009・0010・0012・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第221回 LLMarket `760f1aeeb1 189c1ff2e7 18183cbec0`、Studio `867deae`。[A・Jの役務原本とGC2支払の受取先](t13-implementation-finish92-handoff.md#handoff221)。0009・0010・0012・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第222回 LLMarket `4d4e990474 4161fced3f 54d83dbf22`、Studio `867deae`。[受付票の復元、Aの通算と供給担当の継続](t13-implementation-finish92-handoff.md#handoff222)。0009・0010・0012・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第223回 LLMarket `d118f78a90 621a3731b4 188b0febfb 689d809170`、Studio `867deae`。[受付票の上限、供給枠と独立した停止理由](t13-implementation-finish92-handoff.md#handoff223)。0001・0009・0010・0012・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第224回 LLMarket `ad8065ef14 f4ca4bea4f f71a335a96`、Studio `867deae`。[選択履歴の取引位置、供給の原期限と停止原本の再取得](t13-implementation-finish92-handoff.md#handoff224)。0001・0009・0010・0012・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第225回 LLMarket `2527c2ff49 5f3c8a5005 6815988db3 f9bf68f735 0b7deb6194`、Studio `867deae`。[Caseの原資、応答料の残枠と再編時の未払予約](t13-implementation-finish92-handoff.md#handoff225)。0001・0009・0010・0012・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第226回 LLMarket `4400d228cb fe8303dcd6 1e7ef1c64c 594cfe96bd`、Studio `867deae`。[初期C・後継登録、保管解放後の応答料と書出後の支払位置](t13-implementation-finish92-handoff.md#handoff226)。0001・0009・0010・0012・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第227回 LLMarket `17fe242087 1c7de53d08 ba9fe5fadd dbdbd02477`、Studio `867deae`。[拘束原資の原本復元、G14以降の提供費と復帰後の決済](t13-implementation-finish92-handoff.md#handoff227)。0001・0009・0010・0012・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第228回 LLMarket `0a33203c29 26af0b974e b757232f58`、Studio `867deae`。[登録料金原本の同期、公開後の実入金と復帰前の通知照合](t13-implementation-finish92-handoff.md#handoff228)。0001・0009・0010・0012・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第229回 LLMarket `8ba19d8b4e f634e1e053 94a6860ee3`、Studio `867deae`。[選択履歴の同期、公開履歴の下限と再編後の障害原本保存](t13-implementation-finish92-handoff.md#handoff229)。0001・0009・0010・0012・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第230回 LLMarket `91d88bd670 bf1110a829 aa828b33ce 167340bde8 55eeb71374`、Studio `867deae`。[C口の実取引、公開時の原資と復帰時刻](t13-implementation-finish92-handoff.md#handoff230)。0001・0009・0010・0012・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第231回 LLMarket `a8ec7ecb6a a4bb99c003 72407e6fd2 0178f38d8c 72d111634c`、Studio `867deae`。[請求と初回応答、下限前の公開、再受理後の支払と隔離PQの発効条件](t13-implementation-finish92-handoff.md#handoff231)。0001・0009・0010・0012・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第232回 LLMarket `0074368dda bfc7fc7790 8fe62a893d`、Studio `867deae`。[旧Joinの全体、下限前の両公開、再受理時の未払予約](t13-implementation-finish92-handoff.md#handoff232)。0001・0009・0010・0012・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第233回 LLMarket `206c93d460 6046d60102 61fed32004`、Studio `867deae`。[現在Rの署名期限、既入金後の支払、再停止時の保護点](t13-implementation-finish92-handoff.md#handoff233)。0001・0009・0010・0012・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第234回 LLMarket `e5aa80890b 5cf727b1c2 951a9a4016`、Studio `867deae`。[部分支払の受領書、下限後の給付、独立承認の原期限](t13-implementation-finish92-handoff.md#handoff234)。0001・0009・0010・0012・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第235回 LLMarket `cbe0c88dc5 5dcbba660e 6df1c8b716 ecc883a72e f899a274f9`、Studio `867deae`。[取消と検査明細、下限上の給付、停止中の原本再取得](t13-implementation-finish92-handoff.md#handoff235)。0001・0009・0010・0012・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第236回 LLMarket `995866da29 bb13c663d7 3987b14902 4a9444d4fc`、Studio `867deae`。[Caseの使用量とP確定履歴、退役済みFirst、支払再予約](t13-implementation-finish92-handoff.md#handoff236)。0001・0009・0010・0012・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第237回 LLMarket `536f6331eb 48922c9e04 aa01499fbf 842da8b974 0ded7e6bb0`、Studio `867deae`。[交代前の提出量と署名、Firstの実入力、不成功時の役務残高、停止中の未払予約](t13-implementation-finish92-handoff.md#handoff237)。0001・0009・0010・0012・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第238回 LLMarket `de79040780 fdfb713538 6377e5f96e 313014a051`、Studio `867deae`。[資料要求の署名、部分支払、保存下限後の裁定と再編時の既払](t13-implementation-finish92-handoff.md#handoff238)。0001・0009・0010・0012・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第239回 LLMarket `4f2608002d 98955e43c6 e337f979b2 b3f29f8785 cb960f67c6 7bc2b77068`、Studio `867deae`。[C口の取引IDと原見積、P登録鍵、J初回、First署名と復旧世代](t13-implementation-finish92-handoff.md#handoff239)。0001・0009・0010・0012・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第240回 LLMarket `7687c734db 68f1efa01c f1d013e826 d2e8973858`、Studio `867deae`。[選択Cの実費と独立再計算、旧裁定の一括払、復旧原本の読取条件](t13-implementation-finish92-handoff.md#handoff240)。0001・0009・0010・0012・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第241回 LLMarket `7ccd254c3f 0ee4e85380 364528ffdc 351302e9d6 e83442e349`、Studio `867deae`。[Case受付順と未払候補、回収時の拘束、復旧時の再計算結果](t13-implementation-finish92-handoff.md#handoff241)。0001・0009・0010・0012・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第242回 LLMarket `d7a9f897bb beaa04dc78 ceb8ecc0ad 8f20893f4b ac1f48c09c 867c1dd688`、Studio `867deae`。[未払の自動選択とR2の再開、Firstの発効順、再編前の払出列](t13-implementation-finish92-handoff.md#handoff242)。0001・0009・0010・0012・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第243回 LLMarket `a93270beed ece9654969 8e16716d25 e6136f52af`、Studio `867deae`。[C口の精算原本取得、P2席の担保解放と共有親の払出列](t13-implementation-finish92-handoff.md#handoff243)。0001・0009・0010・0012・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第244回 LLMarket `616d16d045 b813dd82a4 57717f5672 3832b86da0 7dfbec8a54 79d99c886e`、Studio `867deae`。[C口の外部手数料、P2解放履歴と保存中断時の原本復旧](t13-implementation-finish92-handoff.md#handoff244)。0001・0009・0010・0012・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第245回 LLMarket `edd2519ddb 779d80fc85 3959f41c83 9dfd81bfb4 34c663458c`、Studio `867deae`。[C口登録と部分払い、旧First原資の保護と通知復元](t13-implementation-finish92-handoff.md#handoff245)。0001・0009・0010・0012・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第246回 LLMarket `adbb8436c6 32a78d337c b928a52d58 6da7bbb87e`、Studio `867deae`。[C口の複数単位精算、別Claimの原資保護と旧版通知の再取得](t13-implementation-finish92-handoff.md#handoff246)。0001・0009・0010・0012・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第247回 LLMarket `f187070318 03e73cda29 5d7a1c8a59 2a5b1e1144`、Studio `867deae`。[交代前後の提出上限、供給者担保と連続復旧の共通履歴](t13-implementation-finish92-handoff.md#handoff247)。0001・0009・0010・0012・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第248回 LLMarket `47e3823447 68a7094147 6a21c7b0f1 8bc8461a38 fb68a88f4e`、Studio `867deae`。[資料ごとの支払、保存下限後の精算と旧世代の復旧設定](t13-implementation-finish92-handoff.md#handoff248)。0001・0009・0010・0012・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第249回 LLMarket `1439f788be e37d954fc3 b3b8c2bc22`、Studio `867deae`。[既払時の継続出力、裁定前の費用、復旧時の親列とEVM非搭載時の起動条件](t13-implementation-finish92-handoff.md#handoff249)。0001・0009・0010・0012・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第250回 LLMarket `ca0342839d 34e070b001 22347b25fb 9f8846d8d8 f0e51577d7`、Studio `867deae`。[未使用A口の返金見積と実入力、GC2の保存下限後の実費、初回復旧時の時計](t13-implementation-finish92-handoff.md#handoff250)。0001・0009・0010・0012・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第251回 LLMarket `89b43e36c8 a62eb73b30 8d13a20175 dc0aa134c0`、Studio `867deae`。[未署名返金案と選択履歴、GC2下限の支出、停止中の配布競合](t13-implementation-finish92-handoff.md#handoff251)。0001・0009・0010・0012・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第252回 LLMarket `5640b60fc7 52fcf7bae4 c8983e1d6a c52b11a28b d3112c4683`、Studio `867deae`。[A口後継登録と支払履歴、J口請求上限、GC2保持原本、復旧直後の支払列](t13-implementation-finish92-handoff.md#handoff252)。0001・0009・0010・0012・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第253回 LLMarket `b480d65ac7 6a1c6a57c0 25febfc7a9 8765db62cf`、Studio `867deae`。[A口の返金履歴、交代後の両行、GC2の実入力、復旧時のV1未決拘束](t13-implementation-finish92-handoff.md#handoff253)。0001・0009・0010・0012・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第254回 LLMarket `3fe054d496 35d0be8393 34f8d88bc5`、Studio `867deae`。[A/J受理票の復元、保存下限前の資料費、復旧時の共通親](t13-implementation-finish92-handoff.md#handoff254)。0001・0009・0010・0012・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第255回 LLMarket `009647610e e02cb4a9ef a5301c2bdd 5d5c489409`、Studio `867deae`。[返金の元決定と登録入力、解除後の応答枠、再受理した未決依頼](t13-implementation-finish92-handoff.md#handoff255)。0001・0009・0010・0012・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第256回 LLMarket `bf915c8234 d4475a965b 96fd20f4ea d609110db2`、Studio `867deae`。[Caseの原本と交代順、資料費の実入力と釣銭、復旧時の審査対象](t13-implementation-finish92-handoff.md#handoff256)。0001・0009・0010・0012・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第257回 LLMarket `08defe02ef e0a04f1f3d bbb558d592 fa30d768c3`、Studio `867deae`。[閉鎖原本と役務交代、C口登録料、Claim間の釣銭](t13-implementation-finish92-handoff.md#handoff257)。0001・0009・0010・0012・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第258回 LLMarket `6bb77709fa 4e2212a545 0c0cb71ba8 b6da940470`、Studio `867deae`。[交代直後の原資と役務、既払A、未使用の釣銭と再受理V1](t13-implementation-finish92-handoff.md#handoff258)。0001・0009・0010・0012・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第259回 LLMarket `7becef8183 6dac54b330 ec0069c945 d199e0d892`、Studio `867deae`。[支払原本と提供者、他Claimの釣銭、復旧時の原本](t13-implementation-finish92-handoff.md#handoff259)。0001・0009・0010・0012・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第260回 LLMarket `c5366fbd30 4fb0ef8219 56710b3fa2 f15294ef4d`、Studio `867deae`。[通常経路と復元時の支払順、未消費の釣銭、保存再試行](t13-implementation-finish92-handoff.md#handoff260)。0001・0009・0010・0012・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第261回 LLMarket `bf2b415c16 fb8cde11e4 d77c912078`、Studio `867deae`。[資料解放・釣銭の生成時点と過去のC口精算](t13-implementation-finish92-handoff.md#handoff261)。0001・0009・0010・0012・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第262回 LLMarket `de94fbe271 b978459c69 0e695933b7 b4c442c235 e8bd19644a`、Studio `867deae`。[原資別の役務料・既払Cの開示・給付留保と停止原因](t13-implementation-finish92-handoff.md#handoff262)。0001・0009・0010・0012・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第263回 LLMarket `a568e90409 9f01f6fac8 898554f6ec d60624a8ec b270a5bf2f`、Studio `867deae`。[役務観測・釣銭の原本・未発行枠・既払履歴と再停止](t13-implementation-finish92-handoff.md#handoff263)。0001・0009・0010・0012・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第264回 LLMarket `6d6520de81 50a104366b 869851d8c6 f408edf794 b3cbe99da8`、Studio `867deae`。[採択親、Aの返金、Court不成功と合意処理終了時の権限](t13-implementation-finish92-handoff.md#handoff264)。0001・0009・0010・0012・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第265回 LLMarket `0ca290cbdc 84a9922d0b b1ec4fe69a 68b3a7caa8 9e06bb16ca`、Studio `867deae`。[市場の受領UTXO、原資の一意性、Aの実費、立証者報酬と通知原本](t13-implementation-finish92-handoff.md#handoff265)。0001・0009・0010・0012・0016・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第266回 LLMarket `2e990fe554 fef4f18efd 6d92220bcc 2cb909c6b5`、Studio `867deae`。[市場とCourtの入金、資料費、立証者報酬の帰属、J口と独立復旧の原本](t13-implementation-finish92-handoff.md#handoff266)。0001・0009・0010・0012・0016・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第267回 LLMarket `5c9ec60bb5 59012a8ef8 2839caa81c 5b76b22c62 842d21871b e446b8d8f6`、Studio `867deae`。[精算出力の受理順、JのFull明細、立証者留保と旧復旧記録の支払](t13-implementation-finish92-handoff.md#handoff267)。0001・0009・0010・0012・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第268回 LLMarket `3d9a91d609 a3655d31d2 9792337f1b 21338a1ab2`、Studio `867deae`。[AとJのOpen原本、保管契約と復旧時の既払](t13-implementation-finish92-handoff.md#handoff268)。0001・0009・0010・0012・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第269回 LLMarket `ece270b13b ade456252f 15610335c9 dc87886f12`、Studio `867deae`。[未発行枠、交代前の原本、Jの支払と復旧時の入力](t13-implementation-finish92-handoff.md#handoff269)。0001・0009・0010・0012・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第270回 LLMarket `73966044c6 2ef6e10410 c6f485dcb5 b9169dc76d`、Studio `867deae`。[native市場の範囲と初期署名、保管量、復旧時計](t13-implementation-finish92-handoff.md#handoff270)。0001・0009・0010・0012・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第271回 LLMarket `99b11e48dc 799e648928 96bf7c04aa 8077cb2f5e 6945e7de13`、Studio `867deae`。[途中のR2、期限後の納入、復旧時の署名原本](t13-implementation-finish92-handoff.md#handoff271)。0001・0009・0010・0012・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第272回 LLMarket `c39c4d4fc0 9d2a931d1b 96647b6c2a 0fb3001567`、Studio `867deae`。[交代元の保管量と途中支出、供給枠、復旧予約](t13-implementation-finish92-handoff.md#handoff272)。0001・0009・0010・0012・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第273回 LLMarket `533dc4ceac 2483a68337 13360c922f fd9878321f`、Studio `867deae`。[交代後の予約と既払、直接納入、復旧原本の重複区間](t13-implementation-finish92-handoff.md#handoff273)。0001・0009・0010・0012・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第274回 LLMarket `ac51d072bf f157c2852d 9e64fe33ba 4e6f7463e9`、Studio `867deae`。[試行記録の控除、Cの支払直後、直接納入の保存下限、復旧時のDAA](t13-implementation-finish92-handoff.md#handoff274)。0001・0009・0010・0012・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第275回 LLMarket `50ba16cbad edab6b476b 6ede394a82 73748d884a a7b085f916 f43c70f8c7`、Studio `867deae`。[交代前の提出量と原期限、同時支出、差替、復旧時の留保](t13-implementation-finish92-handoff.md#handoff275)。0001・0009・0010・0012・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第276回 LLMarket `6b8921454c a95dc1b440 3667fbe4b1 1b3731874a 3b3db18b64`、Studio `867deae`。[投票と支払順、手数料原資、保存下限の差替、旧契約の留保](t13-implementation-finish92-handoff.md#handoff276)。0001・0009・0010・0012・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第277回 LLMarket `bab79b8432 9549838585 c72f5894d6 1e1783cebc 0df6fe665f 9f66ab62c3`、Studio `867deae`。[Pの登録・解除、登録取引の全入力、直接納入の支払、分岐後の未払予約](t13-implementation-finish92-handoff.md#handoff277)。0001・0009・0010・0012・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第278回 LLMarket `bec13c86cd c2add254c4 99d661105a 09b50a0644`、Studio `867deae`。[P撤回、同時登録と釣銭、差替費用、復旧予約の原資](t13-implementation-finish92-handoff.md#handoff278)。0001・0009・0010・0012・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第279回 LLMarket `cd12dfa493 bca63f907f 076649ec55 236ac3a0b6 0aa08c7a8c`、Studio `867deae`。[退任者のJ支出、同時受付の搬送原本、差替費用の再利用防止、署名時点の釣銭](t13-implementation-finish92-handoff.md#handoff279)。0001・0009・0010・0012・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第280回 LLMarket `43f4da43cb 8790581de3 d982f328bd b34a99c174`、Studio `867deae`。[A口の各支払前後、容量不足申告の両費用、原本再取得と停止中の読取審査](t13-implementation-finish92-handoff.md#handoff280)。0001・0009・0010・0012・0018・0020。99行は実装確認80、要修正16、検証のみ1、外部待ち2。新規交代の署名原本、提供者別の全期間履行と独立承認経路は未完。
+
+第281回 LLMarket実装末尾 `65ec919fdf`、Studio `867deae`。[有償native PQの履歴・占有状態、A口の実支払とJ口の順序、GC2解決時の両費用、復帰後の元予約照合](t13-implementation-finish92-handoff.md#handoff281)。RFC-0001・0009・0010・0012・0015・0016・0018・0020。[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、外部待ち2。EVM非搭載の有償PQ起動、交代の新契約と全額精算、全期間履行、独立配布・承認は未完。
+
+第282回 LLMarket実装末尾 `5cd07d6493`、Studio `867deae`。[Court交代時の実提出量、共通通し番号と一回消費、GC2の保存点、復旧審査の停止原因](t13-implementation-finish92-handoff.md#handoff282)。RFC-0001・0009・0010・0012・0018・0019。[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、外部待ち2。全口閉鎖、個別保管の全期間履行・失権と独立承認後の復帰は未完。
+
+<a id="coverage282"></a>
+### 第282回の台帳再集計
+
+`python3 -B scripts/drills/t13_closure_coverage.py` で元の5表の要件IDと行番号、[現在の99行](t13-implementation-finish92.md)の元行・親・試験IDを確認。R01〜R78の78件は該当する元行の判定だけを置き換えた。統合87の集計後、既に元表で実装確認に変わったR03・R04・R07も各1件として数えた。未変更の行は元の判定を継承。後続の追加条件は該当する親課題で追跡し、採択母数に加算しない。実行結果や新たな独立監査を示す値ではない。
+
+| RFC | 採択 | 実装確認 | 要修正 | 検証のみ | 承認・外部入力待ち | 対象外 | 実装確認以外の採択ID |
+|---|---:|---:|---:|---:|---:|---:|---|
+| 0001 | 174 | 170 | 2 | 1 | 1 | 40 | R05・R30・R63・R66 |
+| 0009 | 128 | 122 | 5 | 0 | 1 | 3 | R09・R10・R13・R14・R17・R19 |
+| 0010 | 201 | 193 | 8 | 0 | 0 | 43 | R01・R02・R20〜R25 |
+| 0012 | 103 | 102 | 1 | 0 | 0 | 3 | R26 |
+| 0018 | 80 | 80 | 0 | 0 | 0 | 5 | なし |
+| 計 | 686 | 667 | 16 | 1 | 2 | 94 | 19件 |
+
+全20行の復元表は元判定で実装確認17、接続待ち2（0001の隔離原本・外部保管、0019の端末別保管と復帰）、実装残1（0010の終了と全額精算）。99行のR05系・R01系と重なる。Pruned・Archivalの同一候補での一致は①で確認する。
+
+第283回 LLMarket実装末尾 `49ddc0012f`、Studio `867deaeae5`。[個人別予算の再読、A口の支払、資料解放、復旧時の支払順](t13-implementation-finish92-handoff.md#handoff283)。RFC-0001・0009・0010・0012・0018・0019。[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。全口精算、保管者別の全期間履行・失権、独立承認後の復帰は未完。 [第282回集計](#coverage282)と同じ母数で再照合。5表の採択686件のうち実装確認667。全20行の復元表は実装確認17、接続待ち2、実装残1。再編・再起動・両IBDの実動判定は①が行う。
+
+第284回 LLMarket実装末尾 `88b8dcb5ad`、Studio `867deaeae5`。[初回構成と共通R30・R05の回帰](t13-implementation-finish92-handoff.md#handoff284)。RFC-0001・0009・0010・0012・0018・0019。[99行](t13-implementation-finish92.md)の実装確認80、要修正16、検証のみ1、承認・外部入力待ち2を保持。最小GC2で両追加契約の発効予定と継承債務がなければ14行を条件付きで分離し、85行中80行が静的確認済み。 [第282回集計](#coverage282)と同じ5表の採択686件中667件が実装確認。全20行の復元表は実装確認17、接続待ち2、実装残1。実動判定は①。
+
+第285回 LLMarket実装末尾 `f7bebdf065`、Studio `867deaeae5`。[選択UTXOと独立復帰の再照合](t13-implementation-finish92-handoff.md#handoff285)。RFC-0001・0009・0012・0015・0018。[全99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、外部2。両追加契約が適用外なら85行中80行が静的確認済み、R30・R05は継続。 [第282回の母集団](#coverage282)の採択686件中667件を実装確認。全20行の復元表は実装確認17、接続待ち2、実装残1。
+
+第286回 LLMarket実装末尾 `1ce79e82ec`、Studio `867deaeae5`。[最小GC2の回収・解放と復帰時の停止原因](t13-implementation-finish92-handoff.md#handoff286)。RFC-0001・0009・0010・0012・0015・0018。[全99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、外部2。両追加契約が適用外なら85行中80行が静的確認済み、R30・R05は継続。 [第282回の母集団](#coverage282)の採択686件中667件を実装確認。全20行の復元表は実装確認17、接続待ち2、実装残1。
+
+第287回 LLMarket実装末尾 `edd047f276`、Studio `867deaeae5`。[供給者の実支払・原資選択、未発行枠の返却と独立復帰](t13-implementation-finish92-handoff.md#handoff287)。RFC-0001・0009・0010・0012・0015・0018。[全99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、外部2。両追加契約が適用外なら85行中80行が静的確認済み、R30・R05は継続。 [第282回の母集団](#coverage282)の採択686件中667件を実装確認。全20行の復元表は実装確認17、接続待ち2、実装残1。
+
+第288回 LLMarket実装末尾 `c7c8d2f18e`、Studio `867deaeae5`。[供給者の支払条件、受理後の拘束と独立復旧時の停止](t13-implementation-finish92-handoff.md#handoff288)。RFC-0001・0009・0010・0012・0015・0018。[全99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、外部2。両追加契約が適用外なら85行中80行が静的確認済み、R30・R05は継続。 [第282回の母集団](#coverage282)の採択686件中667件を実装確認。全20行の復元表は実装確認17、接続待ち2、実装残1。
+
+第289回 LLMarket実装末尾 `bebe02a190`、Studio `867deaeae5`。[供給者の候補入力・役務費・発行枠の履歴と独立停止の保全](t13-implementation-finish92-handoff.md#handoff289)。RFC-0001・0009・0010・0012・0015・0018。[全99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、外部2。両追加契約が適用外なら85行中80行が静的確認済み、R30・R05は継続。 [第282回の母集団](#coverage282)の採択686件中667件を実装確認。全20行の復元表は実装確認17、接続待ち2、実装残1。
+
+第290回 LLMarket実装末尾 `f98137d646`、Studio `867deaeae5`。[原本の再取得、最小GC2の回収・支払と独立復旧の履歴照合](t13-implementation-finish92-handoff.md#handoff290)。RFC-0001・0009・0010・0012・0015・0018。[全99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、外部2。両追加契約が適用外なら85行中80行が静的確認済み、R30・R05は継続。 [第282回の母集団](#coverage282)の採択686件中667件を実装確認。全20行の復元表は実装確認17、接続待ち2、実装残1。
+
+第291回 LLMarket実装末尾 `6c78f319a0`、Studio `867deaeae5`。[最小GC2の受理原本と立証者支払の復元、独立復旧の最終同期](t13-implementation-finish92-handoff.md#handoff291)。RFC-0001・0009・0010・0012・0015・0018。[全99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、外部2。両追加契約が適用外なら85行中80行が静的確認済み、R30・R05は継続。 [第282回の母集団](#coverage282)の採択686件中667件を実装確認。全20行の復元表は実装確認17、接続待ち2、実装残1。
+
+第292回 LLMarket実装末尾 `88c39bfbeb`、Studio `867deaeae5`。[過去の部分受理、供給者支払、補填と返金、独立承認原本の分割読取](t13-implementation-finish92-handoff.md#handoff292)。RFC-0001・0009・0010・0012・0015・0018。[全99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、外部2。両追加契約が適用外なら85行中80行が静的確認済み、R30・R05は継続。 [第282回の母集団](#coverage282)の採択686件中667件を実装確認。全20行の復元表は実装確認17、接続待ち2、実装残1。
+
+第293回 LLMarket実装末尾 `7e20536b74`、Studio `867deaeae5`。[初回申告と担保回収、取込世代の再検査、復旧時の支払履歴](t13-implementation-finish92-handoff.md#handoff293)。RFC-0001・0009・0010・0012・0015・0018。[全99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、外部2。両追加契約が適用外なら85行中80行が静的確認済み、R30・R05は継続。 [第282回の母集団](#coverage282)の採択686件中667件を実装確認。全20行の復元表は実装確認17、接続待ち2、実装残1。
+
+第294回 LLMarket実装末尾 `4e59a0f453`、Studio `867deaeae5`。[最小GC2の釣銭、部分受理の全入力、独立復旧後の通常更新](t13-implementation-finish92-handoff.md#handoff294)。RFC-0001・0009・0010・0012・0015・0018。[全99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、外部2。両追加契約が適用外なら85行中80行が静的確認済み、R30・R05は継続。 [第282回の母集団](#coverage282)の採択686件中667件を実装確認。全20行の復元表は実装確認17、接続待ち2、実装残1。
+
+第295回 LLMarket実装末尾 `e476072dfb`、Studio `867deaeae5`。[最小GC2の差分欠落、停止中の再試行、既払の時点](t13-implementation-finish92-handoff.md#handoff295)。RFC-0001・0009・0010・0012・0015・0018。[全99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、外部2。両追加契約が適用外なら85行中80行が静的確認済み、R30・R05は継続。 [第282回の母集団](#coverage282)の採択686件中667件を実装確認。全20行の復元表は実装確認17、接続待ち2、実装残1。
+
+第296回 LLMarket実装末尾 `5cb740a0ed`、Studio `867deaeae5`。[取込時の供給者支払復元と復旧原本の原資照合](t13-implementation-finish92-handoff.md#handoff296)。RFC-0001・0009・0010・0012・0015・0018。[全99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、外部2。両追加契約が適用外なら85行中80行が静的確認済み、R30・R05は継続。 [第282回の母集団](#coverage282)の採択686件中667件を実装確認。全20行の復元表は実装確認17、接続待ち2、実装残1。
+
+第297回 LLMarket実装末尾 `15f28d838c`、Studio `b5d33419d0`。[Courtの再評価と独立復旧後の接続](t13-implementation-finish92-handoff.md#handoff297)。RFC-0001・0009・0010・0012・0015・0018。[全99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、外部2。両追加契約が適用外なら85行中80行が静的確認済み、R30・R05は継続。 [第282回の母集団](#coverage282)の採択686件中667件を実装確認。全20行の復元表は実装確認17、接続待ち2、実装残1。
+
+第298回 LLMarket実装末尾 `7ca6c92165`、Studio `b5d33419d0`。[欠落した支払履歴の再読と中間出力の照合](t13-implementation-finish92-handoff.md#handoff298)。RFC-0001・0009・0010・0012・0015・0018。[全99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、外部2。両追加契約が適用外なら85行中80行が静的確認済み、R30・R05は継続。 [第282回の母集団](#coverage282)の採択686件中667件を実装確認。全20行の復元表は実装確認17、接続待ち2、実装残1。
+
+第299回 LLMarket実装末尾 `fec9068014`、Studio `b5d33419d0`。[再編の差分復元と復旧前後の観測](t13-implementation-finish92-handoff.md#handoff299)。RFC-0001・0009・0010・0012・0015・0016・0018・0019。[全99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、外部2。両追加契約が適用外なら85行中80行が静的確認済み、R30・R05は継続。 [第282回の母集団](#coverage282)の採択686件中667件を実装確認。全20行の復元表は実装確認17、接続待ち2、実装残1。
+
+第300回　[初回対象の別集計](t13-implementation-finish92-mainnet.md)と[①への引継ぎ](t13-implementation-finish92-handoff.md#handoff300)。両追加契約が適用外なら85行中、実装確認80、要修正0、検証のみ2（R30・R66）、承認・外部入力待ち3（R05・R19・R63）。99行・全契約の採択686件・復元20行の原判定を維持。配布版固有処理の実装と承認後の復帰実証は未了。

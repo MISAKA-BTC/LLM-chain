@@ -30,6 +30,7 @@ mod timing;
 pub(super) use timing::DeltaTime;
 #[path = "court6h_material.rs"]
 mod material;
+pub(super) use material::history::{check_supplier_parent, check_supplier_prefix};
 pub(super) use job_capacity::{release_job_capacity, reserve_job_capacity, job_capacity_row_growth, check_job_capacity, job_capacity_hold};
 pub(super) use material::{accept_material_reply, reserve_material_batch, startup_material_receipt_matches};
 
@@ -335,6 +336,14 @@ impl PayloadReleaseReceiptV1 {
 }
 
 fn checked_contract(route: &PalwKernelRouteStateV1, claim: Hash64) -> io::Result<Option<Contract>> {
+    Ok(checked_source(route, claim)?.map(|(contract, _)| contract))
+}
+
+pub(super) fn is_minimal_court(route: &PalwKernelRouteStateV1, claim: Hash64) -> io::Result<bool> {
+    Ok(checked_source(route, claim)?.is_some_and(|(_, minimal)| minimal))
+}
+
+fn checked_source(route: &PalwKernelRouteStateV1, claim: Hash64) -> io::Result<Option<(Contract, bool)>> {
     let Some(c): Option<Contract> = read(route, CONTRACT, claim)? else { return Ok(None) };
     c.terms.validate().map_err(|_| invalid())?;
     c.court.validate().map_err(|_| invalid())?;
@@ -358,7 +367,7 @@ fn checked_contract(route: &PalwKernelRouteStateV1, claim: Hash64) -> io::Result
     {
         return Err(invalid());
     }
-    Ok(Some(c))
+    Ok(Some((c, source.version == crate::palw_gc2::registration::MINIMAL_REVIEW_VERSION)))
 }
 
 fn absolute_clock(c: &Contract, elapsed: u64) -> io::Result<u64> {
@@ -1233,6 +1242,7 @@ pub(super) fn validate_completed_state(state: &PalwChainStateV2) -> io::Result<(
 /// silently discard the clock/index half of a transition.
 pub(super) fn check_delta(state: &PalwChainStateV2, delta: &PalwStateDeltaV2, revert: bool) -> Result<(), PalwStateV2Error> {
     let mut changed = false;
+    if !revert { check_supplier_parent(state, delta)?; }
     let mut public_final = None;
     let mut native_final = None;
     for entry in &delta.entries {
@@ -1317,6 +1327,35 @@ pub(super) fn check_delta(state: &PalwChainStateV2, delta: &PalwStateDeltaV2, re
     Ok(())
 }
 
+fn selected_final(route: &PalwKernelRouteStateV1, claim: Hash64) -> io::Result<Option<Final>> {
+    let finality = read::<Final>(route, FINAL, claim)?;
+    let selected = read::<Hash64>(route, super::qf1_terminal_court::POST_FINAL_SUBJECT, claim)?;
+    if selected != finality.map(|f| f.subject) {
+        return Err(invalid());
+    }
+    Ok(finality)
+}
+
+// Read-only cross-check for the already issued reward. This grants no
+// approval and cannot replace minimal_native_final_receipt at issuance.
+pub(super) fn retained_final_position(route: &PalwKernelRouteStateV1, claim: Hash64) -> io::Result<Option<(Hash64, Hash64)>> {
+    Ok(selected_final(route, claim)?.map(|f| (f.block, f.subject)))
+}
+
+fn validate_supplier_reservations(route: &PalwKernelRouteStateV1, claim: Hash64) -> io::Result<()> {
+    use super::qf1_terminal_court::{MATERIAL_PENDING, supplier_inputs};
+    if !supplier_inputs::minimal_source(route, claim)? {
+        return Ok(());
+    }
+    let pending = read::<u64>(route, MATERIAL_PENDING, claim)?.ok_or_else(invalid)?;
+    let active = read::<bool>(route, ACTIVE_STOCK, claim)? == Some(true);
+    if pending != 0 && !active {
+        return Err(invalid());
+    }
+    supplier_inputs::pair(route, claim, active)?;
+    Ok(())
+}
+
 fn validate_claim_snapshot(route: &PalwKernelRouteStateV1, claim: Hash64) -> io::Result<()> {
     validate_claim_snapshot_for(route, claim, None)
 }
@@ -1330,11 +1369,7 @@ fn validate_claim_snapshot_for(
         return Err(invalid());
     }
     let now = absolute_clock(&c, clock.elapsed_ms)?;
-    let finality = read::<Final>(route, FINAL, claim)?;
-    let selected = read::<Hash64>(route, super::qf1_terminal_court::POST_FINAL_SUBJECT, claim)?;
-    if selected != finality.map(|f| f.subject) {
-        return Err(invalid());
-    }
+    let finality = selected_final(route, claim)?;
     if let Some(f) = finality {
         let approval = window_approval(route, claim, review)?;
         let public = read::<super::qf1_terminal_court::PublicFinalReceipt>(
@@ -1386,6 +1421,7 @@ fn validate_claim_snapshot_for(
     {
         return Err(invalid());
     }
+    validate_supplier_reservations(route, claim)?;
     if let Some(r) = release {
         let w = window.ok_or_else(invalid)?;
         if r.version != 3
@@ -1419,8 +1455,12 @@ pub(super) fn finish_delta(state: &PalwChainStateV2, delta: &PalwStateDeltaV2) -
     let Some(route) = state.kernel_route.as_ref() else { return Ok(()) };
     material::finish_delta(route, delta).map_err(bad)?;
     job_capacity::finish_delta(state, delta).map_err(bad)?;
+    let mut supplier_claims = std::collections::BTreeSet::new();
     for entry in &delta.entries {
-        let PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key: k, .. } = entry else { continue };
+        let PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key: k, old, new } = entry else { continue };
+        material::history::check_assignment(route, k, delta.point.block).map_err(bad)?;
+        let touched = super::qf1_terminal_court::supplier_inputs::touched(k, old.as_deref(), new.as_deref()).map_err(bad)?;
+        supplier_claims.extend(touched.into_iter().flatten());
         let claim = if let Some(p) =
             [CONTRACT, FINAL, TERMINAL, RELEASE, PUBLIC_WINDOW, NOTICE, ACTIVE_SERVICE, ACTIVE_STOCK].iter().find(|p| k.starts_with(p))
         {
@@ -1431,12 +1471,20 @@ pub(super) fn finish_delta(state: &PalwChainStateV2, delta: &PalwStateDeltaV2) -
         if let Some(claim) = claim {
             if read::<Contract>(route, CONTRACT, claim).map_err(bad)?.is_some() {
                 validate_claim_snapshot(route, claim).map_err(bad)?;
+                if k.starts_with(CONTRACT) && old.is_none() {
+                    material::history::check_initial(route, claim).map_err(bad)?;
+                }
             } else if [FINAL, TERMINAL, RELEASE, PUBLIC_WINDOW, NOTICE, ACTIVE_SERVICE, ACTIVE_STOCK]
                 .iter()
                 .any(|p| route.aux.contains_key(&(TABLE, key(p, claim))))
             {
                 return Err(bad("orphan fast claim after replay"));
             }
+        }
+    }
+    for claim in supplier_claims {
+        if route.aux.contains_key(&(TABLE, key(CONTRACT, claim))) {
+            validate_supplier_reservations(route, claim).map_err(bad)?;
         }
     }
     Ok(())
@@ -1615,6 +1663,15 @@ mod tests {
         overflow.opened_ms = u64::MAX - 21_599_999;
         assert!(!overflow.valid());
     }
+    #[test]
+    fn pre_minimal_fast_source_keeps_its_original_supplier_contract() {
+        let (state, c) = fixture(0);
+        let route = state.kernel_route.as_ref().unwrap();
+        assert!(state.fast_final_contract_exists(c.claim).unwrap());
+        assert!(!super::super::qf1_terminal_court::supplier_inputs::minimal_source(route, c.claim).unwrap());
+        validate_supplier_reservations(route, c.claim).unwrap();
+    }
+
     #[test]
     fn time_alone_never_ends_obligations_or_grants_new_work_credit() {
         let (mut state, c) = fixture(0);

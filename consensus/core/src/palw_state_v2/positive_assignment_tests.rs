@@ -167,3 +167,47 @@ fn missing_or_changed_registry_and_worker_key_never_use_result_supplied_expectat
     );
     assert_eq!(r.miner, before.admission().expected_miner);
 }
+
+#[test]
+fn retained_source_reopens_original_prompt_form_and_rejects_same_size_wrong_data() {
+    use crate::{
+        palw_positive_source_geometry_v2::{StoredUnitV2, TirSourceCatalogV2},
+        palw_prompt_ids_v1::{prompt_ids_opening_v1, prompt_token_ids_commitment_v1},
+    };
+    use misaka_palw_positive_contract::messages::{SourceKind, SourceRequest};
+    let (state, terms, layout) = fixture();
+    let binding = AssignmentJobBindingV2::derive(&state, terms, &layout, limits(), PalwPromptIdsFormV1::Flat).unwrap();
+    let mut result = result(&binding);
+    let prompt: Vec<u32> = (0..65).collect();
+    result.prefill = 65;
+    result.max_context = 128;
+    for form in [PalwPromptIdsFormV1::Flat, PalwPromptIdsFormV1::MerkleV1] {
+        result.input = Digest(prompt_token_ids_commitment_v1(form, &prompt).unwrap().as_bytes());
+        let end = TirSourceCatalogV2::input_units(form, result.prefill);
+        let request = SourceRequest {
+            version: 2,
+            revision: 1,
+            case: result.case_id(),
+            contract: result.service_contract,
+            source: result.input,
+            kind: SourceKind::Input,
+            first: end - 1,
+            end,
+        };
+        let bytes = |values: &[u32]| match form {
+            PalwPromptIdsFormV1::Flat => borsh::to_vec(values).unwrap(),
+            PalwPromptIdsFormV1::MerkleV1 => borsh::to_vec(&prompt_ids_opening_v1(values, 64).unwrap()).unwrap(),
+        };
+        let raw = bytes(&prompt);
+        let (index, unit) = StoredUnitV2::decode_opening(form, result.prefill, &request, &raw).unwrap();
+        assert_eq!(index, end - 1);
+        assert!(unit.authenticates(&result, &request, index, end));
+        let mut changed = prompt.clone();
+        changed[64] ^= 1;
+        let other = bytes(&changed);
+        assert_eq!(other.len(), raw.len());
+        let (_, unit) = StoredUnitV2::decode_opening(form, result.prefill, &request, &other).unwrap();
+        assert!(!unit.authenticates(&result, &request, index, end));
+        assert!(StoredUnitV2::decode_opening(form, result.prefill, &request, &raw[..raw.len() - 1]).is_err());
+    }
+}

@@ -50,6 +50,106 @@ fn contents(entries: &[Fixed<'_>]) -> Option<()> {
     Some(())
 }
 
+// Necessary journal floor for the new reservation, never applied to
+// old admissions. Allow both writer receipts per A/J, each Join, and
+// a BindResult or Cancel/Expire. Closing images occupy separate storage.
+// The actual Join extensions, Result, and partial spends still have to
+// pass the full frame and cumulative byte checks when supplied.
+const MIN_JOIN_BODY: u64 = 5 + 64 + SIGNATURE_BYTES as u64;
+
+fn journal_floor(first: u64, joins: u64, max_payload: u64) -> Option<(u64, u64)> {
+    admission_floor(first, 0, joins, true, max_payload)
+}
+
+// All earlier accounts still need their retention check. Only the arriving
+// account needs an admission receipt. BindResult uses the decision slot.
+fn admission_floor(first: u64, previous: u64, joins: u64, decision: bool, max_payload: u64) -> Option<(u64, u64)> {
+    use misaka_palw_positive_contract::assignment::{
+        control_material::{ASSIGNMENT_CONTROL_OVERHEAD_BYTES_V2, ASSIGNMENT_METADATA_CONTROL_BYTES_V2},
+        journal::ASSIGNMENT_JOURNAL_HEADER_BYTES_V2,
+    };
+
+    let header = ASSIGNMENT_JOURNAL_HEADER_BYTES_V2 as u64;
+    let control = ASSIGNMENT_CONTROL_OVERHEAD_BYTES_V2 as u64;
+    let receipt = ASSIGNMENT_METADATA_CONTROL_BYTES_V2 as u64;
+    // The shortest closing operation is Expire. A Join also needs at
+    // least the new prover's signature. Do not guess a future wire size.
+    let expire = control.checked_add(5 + 64)?;
+    let join = control.checked_add(MIN_JOIN_BODY)?;
+    let payload = first.checked_sub(header)?;
+    if payload > max_payload
+        || (previous != 0 && payload < join)
+        || receipt > max_payload
+        || (decision && expire > max_payload)
+        || (joins != 0 && join > max_payload)
+    {
+        return None;
+    }
+    let receipts = joins.checked_add(1)?.checked_mul(2)?.checked_add(previous)?;
+    let frames = receipts.checked_add(joins)?.checked_add(1 + u64::from(decision))?;
+    let bytes = first
+        .checked_add(if decision { header.checked_add(expire)? } else { 0 })?
+        .checked_add(header.checked_add(receipt)?.checked_mul(receipts)?)?
+        .checked_add(header.checked_add(join)?.checked_mul(joins)?)?;
+    Some((frames, bytes))
+}
+
+// Reserve the proposed literal Join and its outstanding obligations.
+// The existing projection walk measures the actual preceding journal.
+pub(in super::super) fn before_join(
+    material: &AssignmentAdmissionMaterialV2,
+    catalogues: usize,
+    ordinal: usize,
+    decision_pending: bool,
+    frames_before: u64,
+    payload: u64,
+) -> Option<u64> {
+    if ordinal == 0 {
+        return None;
+    }
+    let policy = &material.assignment_policy;
+    let header = misaka_palw_positive_contract::assignment::journal::ASSIGNMENT_JOURNAL_HEADER_BYTES_V2 as u64;
+    let (frames, bytes) = admission_floor(
+        header.checked_add(payload)?,
+        u64::try_from(ordinal).ok()?,
+        u64::try_from(catalogues.checked_sub(ordinal)?).ok()?,
+        decision_pending,
+        policy.max_frame_bytes,
+    )?;
+    if frames_before.checked_add(frames)? > u64::from(policy.max_history_frames) {
+        return None;
+    }
+    material.native_assignment_journal_storage_limit_v2().checked_sub(bytes)
+}
+
+// Check whether the authorized suffix could fit even at the last
+// permissible DAA with the smallest positive measured quantities.
+// Never debit this projection, grant an entitlement, or use these
+// quantities in place of the actual signed Join and reservation.
+fn prefix_allowance(
+    entries: &[Fixed<'_>],
+    accepted: usize,
+    mut limits: Addition,
+    prices: AssignmentFeeScheduleV2,
+    check_at: u64,
+) -> Option<Addition> {
+    // The accepted prefix will debit actual quantities. Temporarily set
+    // aside only the unfilled suffix. This never creates a future claim.
+    for item in entries.get(accepted..)? {
+        let floor = Measured {
+            signatures: 1,
+            replay: 1,
+            writes: 1,
+            bytes: MIN_JOIN_BODY,
+            retained_bytes: item.retained_bytes,
+            reserved: item.retained_bytes,
+            liability: 0,
+        };
+        limits = limits.debit(floor.charge(prices, check_at.checked_sub(1)?, check_at)?.0)?;
+    }
+    Some(limits)
+}
+
 impl AssignmentAdmissionMaterialV2 {
     /// Local Open preflight over canonical bytes, also used when restoring
     /// the original reservation. The caller supplies the complete Open
@@ -85,6 +185,11 @@ impl AssignmentAdmissionMaterialV2 {
                 candidate.additional_replay,
             )
             .ok_or_else(bad)?;
+        let joins = u64::try_from(candidate.catalogues.len()).map_err(refused)?;
+        let (frames, bytes) = journal_floor(first_record_bytes, joins, self.assignment_policy.max_frame_bytes).ok_or_else(bad)?;
+        if frames > u64::from(self.assignment_policy.max_history_frames) || bytes > allocation.journal_bytes {
+            return Err(bad());
+        }
         // A material-bearing addition cannot fit a zero replay allowance.
         if !candidate.catalogues.is_empty() && candidate.additional_replay == 0 {
             return Err(bad());
@@ -107,7 +212,7 @@ impl AssignmentAdmissionMaterialV2 {
             candidate.fixed,
             candidate.poster_manifest,
             candidate.catalogues,
-            self.custody.retained_bytes.min(allocation.ordinary_retained_bytes),
+            self.money.usage.retained_bytes.min(self.custody.retained_bytes).min(allocation.ordinary_retained_bytes),
             candidate.additional_retained,
         )
         .ok_or_else(bad)?;
@@ -129,6 +234,21 @@ impl AssignmentAdmissionMaterialV2 {
 }
 
 impl OriginalJoin<'_> {
+    // Called after native_join_inventory_v2 has checked the complete
+    // catalogue and charged its bounded scan. The selected reservation
+    // may have less space than a fresh allocation under the same policy.
+    pub(super) fn check_reserved_suffix(&self, first: u64, retention: u64, accepted: usize) -> Option<Addition> {
+        let m = self.material;
+        let (_, additions) = self.fixed.split_first()?;
+        let count = u64::try_from(additions.len()).ok()?;
+        let (_, bytes) = journal_floor(first, count, m.assignment_policy.max_frame_bytes)?;
+        let check_at = retention.checked_sub(m.assignment_policy.check_window_daa)?;
+        if bytes > m.native_assignment_journal_storage_limit_v2() || m.origin.accepted_daa >= check_at {
+            return None;
+        }
+        prefix_allowance(additions, accepted, self.limits, m.native_preimages.assignment_fees, check_at)
+    }
+
     // Reopen the same ordinal at intake, on later joins and at close.
     // An equal fee is not evidence of the correct quantity or catalogue.
     pub(in super::super) fn incremental(&self, ordinal: usize, id: Digest, usage: Measured) -> Option<()> {
@@ -149,6 +269,128 @@ impl OriginalJoin<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn open_leaves_room_for_both_receipts_per_account_and_one_closing_control() {
+        use misaka_palw_positive_contract::assignment::journal::ASSIGNMENT_JOURNAL_HEADER_BYTES_V2;
+        let max = 1 << 16;
+        let first = max + ASSIGNMENT_JOURNAL_HEADER_BYTES_V2 as u64;
+        let (frames, bytes) = journal_floor(first, 0, max).unwrap();
+        assert_eq!(frames, 4);
+        let (frames, one) = journal_floor(first, 1, max).unwrap();
+        assert_eq!(frames, 7);
+        assert!(one > bytes + SIGNATURE_BYTES as u64);
+        assert_eq!(journal_floor(first, 2, max), Some((10, one + (one - bytes))));
+        assert!(journal_floor(first, 0, max - 1).is_none());
+        assert!(journal_floor(first, u64::MAX, max).is_none());
+        assert!(journal_floor(u64::MAX, 1, u64::MAX).is_none());
+    }
+
+    #[test]
+    fn unfilled_catalogues_must_fit_the_original_fee_and_capital_even_at_the_last_daa() {
+        let j = Fixed { manifest: Digest([2; 64]), items: &[b"two"], split: &[b"two"], retained_bytes: 3 };
+        let k = Fixed { manifest: Digest([3; 64]), items: &[b"four"], split: &[b"four"], retained_bytes: 4 };
+        let prices = AssignmentFeeScheduleV2 {
+            version: 2,
+            revision: 1,
+            admission: 2,
+            per_signature: 3,
+            per_admission_byte: 2,
+            per_retained_byte_daa: 2,
+            per_replay_byte: 1,
+            per_utxo_write: 3,
+            capital_per_retained_byte: 5,
+        };
+        // Each admission includes a signed body and nine fixed units.
+        // Seven byte-DAA at 2, seven reserved at 5.
+        let total = Addition {
+            signatures: 2,
+            bytes: 2 * MIN_JOIN_BODY,
+            retained_bytes: 7,
+            replay: 2,
+            writes: 2,
+            reserved: 7,
+            liability: 0,
+            fee: 32 + 4 * MIN_JOIN_BODY,
+            capital: 35,
+        };
+        let check = |limit| prefix_allowance(&[j, k], 0, limit, prices, 50);
+        assert_eq!(check(total), Some(Addition::default()));
+        assert!(check(Addition { fee: total.fee - 1, ..total }).is_none());
+        assert!(check(Addition { capital: 34, ..total }).is_none());
+        assert!(check(Addition { replay: 1, ..total }).is_none());
+        assert!(prefix_allowance(&[j], 0, total, prices, 0).is_none());
+        assert!(prefix_allowance(&[Fixed { retained_bytes: u64::MAX, ..j }], 0, total, prices, 50).is_none());
+    }
+
+    #[test]
+    fn actual_join_charges_leave_the_unfilled_signed_suffix_in_every_dimension() {
+        let j = Fixed { manifest: Digest([2; 64]), items: &[b"a"], split: &[b"a"], retained_bytes: 1 };
+        let k = Fixed { manifest: Digest([3; 64]), items: &[b"bc"], split: &[b"bc"], retained_bytes: 2 };
+        let prices = AssignmentFeeScheduleV2 {
+            version: 2,
+            revision: 1,
+            admission: 1,
+            per_signature: 1,
+            per_admission_byte: 1,
+            per_retained_byte_daa: 1,
+            per_replay_byte: 1,
+            per_utxo_write: 1,
+            capital_per_retained_byte: 1,
+        };
+        let measured =
+            Measured { signatures: 2, bytes: MIN_JOIN_BODY + 7, retained_bytes: 1, replay: 9, writes: 2, reserved: 3, liability: 2 };
+        let (actual, _) = measured.charge(prices, 46, 50).unwrap();
+        let limits = Addition {
+            signatures: 3,
+            bytes: measured.bytes + MIN_JOIN_BODY,
+            retained_bytes: 3,
+            replay: 10,
+            writes: 3,
+            reserved: 5,
+            liability: 2,
+            fee: actual.fee + MIN_JOIN_BODY + 6,
+            capital: 7,
+        };
+        let left = |n| prefix_allowance(&[j, k], n, limits, prices, 50);
+        assert_eq!(left(1), Some(actual));
+        assert_eq!(left(2), Some(limits));
+        assert!(left(3).is_none());
+        assert_eq!(left(1).unwrap().debit(actual), Some(Addition::default()));
+        for used in [
+            Addition { fee: actual.fee + 1, ..actual },
+            Addition { capital: actual.capital + 1, ..actual },
+            Addition { replay: actual.replay + 1, ..actual },
+            Addition { reserved: actual.reserved + 1, ..actual },
+            Addition { bytes: actual.bytes + 1, ..actual },
+        ] {
+            assert!(limits.debit(used).is_some());
+            assert!(left(1).unwrap().debit(used).is_none());
+        }
+    }
+
+    #[test]
+    fn joins_reserve_retired_receipts_and_release_only_the_existing_bind_slot() {
+        use misaka_palw_positive_contract::assignment::{
+            control_material::{ASSIGNMENT_CONTROL_OVERHEAD_BYTES_V2, ASSIGNMENT_METADATA_CONTROL_BYTES_V2},
+            journal::ASSIGNMENT_JOURNAL_HEADER_BYTES_V2,
+        };
+        let header = ASSIGNMENT_JOURNAL_HEADER_BYTES_V2 as u64;
+        let control = ASSIGNMENT_CONTROL_OVERHEAD_BYTES_V2 as u64;
+        let join = header + control + MIN_JOIN_BODY;
+        let receipt = header + ASSIGNMENT_METADATA_CONTROL_BYTES_V2 as u64;
+        let close = header + control + 69;
+        let max = 1 << 16;
+        // The earlier Open and Join have both already posted admission.
+        // They and the arriving Join still need a retention receipt.
+        let open = admission_floor(join + 9, 2, 1, true, max).unwrap();
+        assert_eq!(open, (9, 2 * join + 9 + 6 * receipt + close));
+        assert_eq!(admission_floor(join + 9, 2, 1, false, max), Some((8, open.1 - close)));
+        assert_eq!(admission_floor(join, 3, 0, false, max), Some((6, join + 5 * receipt)));
+        assert!(admission_floor(join - 1, 2, 1, false, max).is_none());
+        assert!(admission_floor(join, u64::MAX, 0, false, max).is_none());
+        assert!(admission_floor(join, 1, u64::MAX, true, max).is_none());
+    }
 
     #[test]
     fn fixed_inventory_checks_the_unfilled_suffix_without_charging_the_poster_twice() {

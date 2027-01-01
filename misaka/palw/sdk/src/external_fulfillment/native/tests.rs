@@ -594,3 +594,120 @@ fn a_verified_deep_reorg_stops_even_when_the_displaced_frontier_cannot_be_opened
     assert_eq!(review_delivery(dir.path(), req, &ledger, lookup).unwrap().status, Status::SafetyStop);
     assert_eq!(std::fs::read(path).unwrap(), prior);
 }
+
+#[test]
+fn tx07_issuer_loss_blocks_the_effect_without_inventing_a_payment_fault() {
+    use std::cell::Cell;
+    let busy = Cell::new(false);
+    struct Lease<'a>(&'a Cell<bool>);
+    impl Drop for Lease<'_> {
+        fn drop(&mut self) {
+            assert!(self.0.replace(false));
+        }
+    }
+    for lost_at in [0, 1, 2] {
+        let attempts = Cell::new(0);
+        let claimed = Cell::new(false);
+        let delivered = Cell::new(false);
+        let result = guarded_handoff(
+            || {
+                let attempt = attempts.get();
+                attempts.set(attempt + 1);
+                assert!(!busy.get(), "a stop must be able to drain the previous reader");
+                if attempt == lost_at {
+                    return Err(ErrorKind::InvalidData.into());
+                }
+                busy.set(true);
+                Ok(Some(Lease(&busy)))
+            },
+            &mut || {
+                assert!(busy.get());
+                assert!(!claimed.replace(true));
+                Ok(())
+            },
+            || {
+                assert!(busy.get() && claimed.get());
+                assert!(!delivered.replace(true));
+                Ok(())
+            },
+        );
+        assert!(!busy.get());
+        assert_eq!(claimed.get(), lost_at != 0);
+        assert_eq!(delivered.get(), lost_at == 2);
+        if lost_at < 2 {
+            assert_eq!(result.unwrap_err().kind(), ErrorKind::WouldBlock);
+        } else {
+            result.unwrap();
+        }
+    }
+}
+
+#[test]
+fn tx07_claim_cannot_switch_issuer_scope_or_mask_an_actual_journal_conflict() {
+    for initial in [None, Some(())] {
+        let mut scopes = [initial, initial.is_none().then_some(())].into_iter();
+        let result = guarded_handoff(|| Ok(scopes.next().unwrap()), &mut || Ok(()), || panic!("changed binding"));
+        assert_eq!(result.unwrap_err().kind(), ErrorKind::WouldBlock);
+    }
+    let failure = guarded_handoff(|| Ok(None::<()>), &mut || Err(ErrorKind::InvalidData.into()), || panic!("bad claim"));
+    assert_eq!(failure.unwrap_err().kind(), ErrorKind::InvalidData);
+    let failure = guarded_handoff(|| Ok(Some(())), &mut || Ok(()), || Err(ErrorKind::InvalidData.into()));
+    assert_eq!(failure.unwrap_err().kind(), ErrorKind::InvalidData);
+}
+
+#[test]
+fn tx07_recovery_reopens_only_the_ready_handoff_and_never_reissues_an_attempt() {
+    use super::super::{Handoff, Phase, read, run_journal};
+
+    // Drive the real journal and native history reader, pausing the issuer
+    // on either side of its durable claim. No mutable process issuer fixture.
+    struct Paused<'a>(NativeRelayer<'a>, bool);
+    impl Relayer for Paused<'_> {
+        fn observe(&mut self, previous: Option<Prefix>, original: Option<Prefix>, request: &Request) -> io::Result<Observation> {
+            self.0.observe(previous, original, request)
+        }
+        fn lookup(&mut self, key: Hash64) -> io::Result<Option<Receipt>> {
+            self.0.lookup(key)
+        }
+        fn check_after_persist(&self, key: Hash64) -> io::Result<()> {
+            self.0.check_after_persist(key)
+        }
+        fn deliver_once(&mut self, _: Hash64, _: &Request, claim: &mut dyn FnMut() -> io::Result<()>) -> io::Result<()> {
+            guarded_handoff(
+                || {
+                    if std::mem::take(&mut self.1) { Ok(Some(())) } else { Err(ErrorKind::UnexpectedEof.into()) }
+                },
+                claim,
+                || panic!("stopped issuer reached provider"),
+            )
+        }
+    }
+
+    for consumed in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new();
+        let req = ledger.reservation.request;
+        let mut provider = LocalService::default();
+        let relay =
+            NativeRelayer { ledger: &ledger, provider: Provider::Active(&mut provider), observed: None, history: (None, None) };
+        let result = run_journal(dir.path(), req, &mut Paused(relay, consumed));
+        assert_eq!(result.unwrap_err().kind(), ErrorKind::WouldBlock);
+        assert!(!dir.path().join("safety-stop-v1").exists());
+        let path = dir.path().join(format!("handoff-v1-{}", req.source));
+        let original = read::<Handoff>(&path).unwrap().unwrap();
+        assert!(original.phase == if consumed { Phase::Attempted } else { Phase::Ready });
+        assert_eq!(provider.sent, 0);
+        // An ordinary restart first reconciles the retained provider record.
+        assert_eq!(reconcile_delivery(dir.path(), req, &ledger, &mut provider).unwrap(), Status::AwaitingReceipt);
+        assert_eq!(provider.sent, 0);
+        let resumed = fulfill(dir.path(), req, &ledger, &mut provider).unwrap();
+        if consumed {
+            assert_eq!(resumed, Status::AwaitingReceipt);
+            assert_eq!(provider.sent, 0);
+            assert!(read::<Handoff>(&path).unwrap() == Some(original));
+        } else {
+            assert!(matches!(resumed, Status::Fulfilled(_)));
+            assert_eq!(provider.sent, 1);
+        }
+    }
+}

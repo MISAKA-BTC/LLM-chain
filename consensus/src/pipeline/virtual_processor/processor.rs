@@ -88,7 +88,7 @@ use kaspa_consensus_core::{
     header::Header,
     merkle::calc_hash_merkle_root,
     mining_rules::MiningRules,
-    pruning::PruningPointsList,
+    pruning::{PruningPointsList, pruning_point_requires_evm_state},
     tx::{MutableTransaction, Transaction, TransactionId, TransactionOutpoint, UtxoEntry},
     utxo::{
         utxo_diff::{ImmutableUtxoDiff, UtxoDiff},
@@ -480,6 +480,61 @@ fn reserve_import_page<T: serde::Serialize>(
         .map_err(|error| pruning_utxo_io_fault(point, "page reservation", availability::native(error)))
 }
 
+// Only the relay partition lookup emits KeyNotFound when neither source
+// supplies the original. Do not apply this rule to other snapshot stores.
+fn pruning_relay_stage_fault(
+    point: BlockHash,
+    supplied: bool,
+    error: StoreError,
+    context: impl FnOnce(StoreError) -> PruningImportError,
+) -> PruningImportError {
+    match error {
+        StoreError::KeyNotFound(_) if !supplied => PruningImportError::MissingPalwRelayCharges(point),
+        other => context(other),
+    }
+}
+
+fn pruning_journal_stage_fault(
+    point: BlockHash,
+    expected_root: kaspa_hashes::Hash64,
+    supplied: bool,
+    error: std::io::Error,
+) -> PruningImportError {
+    use std::io::ErrorKind;
+    match error.kind() {
+        ErrorKind::NotFound if !supplied => PruningImportError::MissingPalwAssignmentJournals(point),
+        ErrorKind::InvalidData => PruningImportError::ImportedPalwStateInvalid(point, expected_root, error.to_string()),
+        _ => PruningImportError::PruningPointImportContextUnavailable(point, error.to_string()),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn pruning_missing_legacy_originals_are_distinct_from_capacity_and_invalid_records() {
+    use kaspa_database::prelude::DbKey;
+    use std::io::ErrorKind;
+
+    let point = BlockHash::from_u64_word(17);
+    let missing = || StoreError::KeyNotFound(DbKey::new(&[1], [2; 64]));
+    let relay = |supplied, error| {
+        pruning_relay_stage_fault(point, supplied, error, |e| {
+            PruningImportError::PruningPointImportContextUnavailable(point, e.to_string())
+        })
+    };
+    let journal = |supplied, kind: ErrorKind| pruning_journal_stage_fault(point, BlockHash::from_u64_word(18), supplied, kind.into());
+    assert!(matches!(relay(false, missing()), PruningImportError::MissingPalwRelayCharges(p) if p == point));
+    assert!(matches!(journal(false, ErrorKind::NotFound), PruningImportError::MissingPalwAssignmentJournals(p) if p == point));
+    for error in [
+        relay(true, missing()),
+        relay(false, StoreError::LocalResourceUnavailable("archive busy".into())),
+        journal(true, ErrorKind::NotFound),
+        journal(false, ErrorKind::WouldBlock),
+    ] {
+        assert!(matches!(error, PruningImportError::PruningPointImportContextUnavailable(p, _) if p == point));
+    }
+    assert!(matches!(journal(true, ErrorKind::InvalidData), PruningImportError::ImportedPalwStateInvalid(p, _, _) if p == point));
+}
+
 fn pruning_utxo_store_fault(point: BlockHash, stage: &str, error: StoreError) -> PruningImportError {
     pruning_utxo_io_fault(point, stage, crate::consensus::reader_store_io_error(error))
 }
@@ -559,6 +614,23 @@ fn virtual_palw_parent_requires_the_matching_tip_for_armed_money() {
         virtual_palw_parent_from_tip_v2(Err(StoreError::DataInconsistency("test bad PALW tip".into())), parent, true),
         Err(RuleError::LocalNativeStateContextUnavailable(Fault::StoreUnreadable))
     ));
+}
+
+#[test]
+fn stale_empty_lock_projection_defers_until_the_guarded_ledger_matches() {
+    use kaspa_consensus_core::errors::tx::TxRuleError;
+    let parent = BlockHash::from_u64_word(1);
+    let other = BlockHash::from_u64_word(2);
+    let gate = PalwMempoolBondGate {
+        tb1_fees: (parent, Default::default()),
+        locked: Default::default(),
+        burns: Default::default(),
+        case_source_parent: None,
+        escrow: Default::default(),
+    };
+    assert!(gate.check_ledger_tip_v2(parent).is_ok());
+    assert!(matches!(gate.check_ledger_tip_v2(other), Err(TxRuleError::LocalNativeCapacityUnavailable(_))));
+    assert!(gate.check_ledger_tip_v2(parent).is_ok());
 }
 
 struct PalwUtxoCommitV2 {
@@ -1531,6 +1603,7 @@ mod gc2_reopen;
 mod gc2_history_notifications;
 mod gc2_maturity_rewind_v1;
 mod minimal_reward_source_v1;
+mod minimal_supplier;
 pub(super) use minimal_reward_source_v1::MinimalSourceBlocksV1;
 mod gc2_history_checked_v1;
 mod gc2_pruned_bootstrap_v1;
@@ -2733,7 +2806,8 @@ impl VirtualStateProcessor {
                     }
                 }
             }
-            let mergeset_diff = self.utxo_diffs_store.get(current).map_err(|error| self.gc2_wake.read_fault(error))?;
+            let (mergeset_diff, _replay_owner) = self.walk_utxo_step_v1(stores, diff, current, true)?
+                .ok_or_else(|| gc2_virtual_v1::local("reverse walk requires a complete accepted UTXO step"))?;
             // Apply the diff in reverse
             compose_virtual_diff_v1(diff, &mergeset_diff.as_reversed())?;
             if track_bonds {
@@ -2778,8 +2852,8 @@ impl VirtualStateProcessor {
                 continue;
             }
 
-            match self.utxo_diffs_store.get(current) {
-                Ok(mergeset_diff) => {
+            match self.walk_utxo_step_v1(stores, diff, current, false)? {
+                Some((mergeset_diff, _replay_owner)) => {
                     if self.native_redemption_params_v33.isolated_gc2_profile_at(
                         self.headers_store.get_daa_score(current).map_err(native_store_capacity_v1)?
                     ).is_some() {
@@ -2790,7 +2864,7 @@ impl VirtualStateProcessor {
                         }
                     }
                     // Unit C, forward leg: this block was validated before, so its delta is on
-                    // disk and re-applying it reproduces the transition bit-for-bit. Re-running
+                    // disk or recovered from both authenticated endpoints. Re-running
                     // the transition here instead would be a second computation of one fact, and
                     // a second chance to disagree with what the chain already committed to.
                     //
@@ -2852,8 +2926,23 @@ impl VirtualStateProcessor {
                         bond_view.apply(&self.dns_bond_mutations_for_chain_block(current, bond_view));
                     }
                 }
-                Err(StoreError::KeyNotFound(_)) => {
-                    if self.statuses_store.read().get(current).map_err(|error| self.gc2_wake.read_fault(error))? == StatusDisqualifiedFromChain {
+                None => {
+                    let status = self.statuses_store.read().get(current).map_err(|error| self.gc2_wake.read_fault(error))?;
+                    let header = self.headers_store.get_header(current).map_err(|error| self.gc2_wake.read_fault(error))?;
+                    let pov_daa_score = header.daa_score;
+                    let profile = self.native_redemption_params_v33.isolated_gc2_profile_at(pov_daa_score);
+                    // A missing delta on an accepted branch is a history gap.
+                    // Never enter first execution and repeat the PALW, payment
+                    // and notification writers against an existing commitment.
+                    if (profile.is_some() || header.version == kaspa_consensus_core::header::GC2_HEADER_VERSION)
+                        && !gc2_history_v1::may_execute_without_delta(status)
+                    {
+                        warn!("Holding GC2 forward walk at {diff_point}: UTXO history for {current} ({status:?}) is missing");
+                        return Err(PalwLocalTransitionFaultV1::Context(
+                            kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable,
+                        ));
+                    }
+                    if status == StatusDisqualifiedFromChain {
                         // A persisted disqualified status is only a cache of a past validation result. Re-run the
                         // deterministic checks when the block becomes a selected-chain candidate again so nodes can
                         // recover after liveness-first rule changes without wiping their local DAG state. Blocks that
@@ -2861,10 +2950,7 @@ impl VirtualStateProcessor {
                         debug!("Revalidating previously disqualified selected-chain block {}", current);
                     }
 
-                    let header = self.headers_store.get_header(current).map_err(|error| self.gc2_wake.read_fault(error))?;
                     let mergeset_data = self.ghostdag_store.get_data(current).map_err(|error| self.gc2_wake.read_fault(error))?;
-                    let pov_daa_score = header.daa_score;
-                    let profile = self.native_redemption_params_v33.isolated_gc2_profile_at(pov_daa_score);
                     let (gc2_order, mergeset_data, exec_resolved) = if let Some(profile) = profile {
                         let raw = self.gc2_effective_order(profile, selected_parent, header.direct_parents())?;
                         let body = self.block_transactions_store.get(current).map_err(gc2_virtual_v1::local)?;
@@ -3394,7 +3480,6 @@ impl VirtualStateProcessor {
                         chain_block_counter += 1;
                     }
                 }
-                Err(err) => return Err(self.gc2_wake.read_fault(err)),
             }
         }
         self.check_shutdown_boundary()?;
@@ -3583,6 +3668,7 @@ impl VirtualStateProcessor {
     #[cfg(feature = "evm")]
     fn maybe_spawn_evm_pipeline(&self, split_point: BlockHash, to: BlockHash) -> Option<crate::processes::evm::EvmPipeline> {
         use crate::processes::evm::{EvmPipeline, EvmPipelineItem};
+        use auth_limits::EvmPipelineStep;
         const MIN_PIPELINE_RUN: usize = 8;
         if self.evm_activation_daa_score == u64::MAX {
             return None;
@@ -3606,8 +3692,13 @@ impl VirtualStateProcessor {
             if statuses.get(current).unwrap() == StatusDisqualifiedFromChain {
                 continue;
             }
-            if self.headers_store.get_daa_score(current).unwrap() < self.evm_activation_daa_score {
-                continue; // pre-activation block: the step is inert for it
+            let daa = self.headers_store.get_daa_score(current).unwrap();
+            match auth_limits::evm_pipeline_step(&self.transaction_validator, self.evm_activation_daa_score, daa) {
+                EvmPipelineStep::Inert => continue,
+                EvmPipelineStep::Queue => {}
+                // Retain only the unmetered prefix. The worker chains from
+                // the preceding item and cannot skip a pending parent.
+                EvmPipelineStep::Inline => break,
             }
             let chain_from_prev = prev_pending == Some(selected_parent);
             pending.push(EvmPipelineItem { block: current, selected_parent, chain_from_prev });
@@ -4194,8 +4285,8 @@ impl VirtualStateProcessor {
             .map_err(|why| NativeCoverageV1::unsupported::<Self>("Positive carrier phase-two provenance", &format!("{why:?}")))?
             .into_assignment_raw_actions_v2(self, &selected_parent_utxo_view.compose(&ctx.mergeset_diff), state)?;
         for (outpoint, entry) in &ctx.mergeset_diff.remove {
-            let case = ctx.palw_escrow_locks.positive_case.contains_key(outpoint);
-            let poster = ctx.palw_escrow_locks.assignment.get(outpoint);
+            let case = ctx.palw_escrow_locks.funding.positive_case.contains_key(outpoint);
+            let poster = ctx.palw_escrow_locks.funding.assignment.get(outpoint);
             if !case && poster.is_none() {
                 continue;
             }
@@ -4449,7 +4540,7 @@ impl VirtualStateProcessor {
         // ADR-0125: virtual accepts exactly the round blocks the block built on it will accept.
         ctx.palw_round_verdicts = virtual_palw_state
             .as_ref()
-            .map(|state| self.palw_round_verdicts_v1(state, &virtual_ghostdag_data, daa))
+            .map(|state| self.palw_round_verdicts_at_v1(state, &virtual_ghostdag_data, daa, None, ctx.gc2_order()))
             .transpose()
             .map_err(PalwLocalTransitionFaultV1::into_rule_error_v1)?
             .flatten();
@@ -6513,6 +6604,7 @@ impl VirtualStateProcessor {
         // block path's own rule (`palw_bond_burn_paid`).
         let bond_gate = self.palw_mempool_bond_gate(virtual_daa_score).map_err(PalwLocalTransitionFaultV1::into_tx_rule_error_v1)?;
         if let Some(gate) = bond_gate.as_ref() {
+            gate.check_ledger_tip_v2(selected_parent)?;
             self.check_gc2_relay_lock(&mutable_tx.tx,virtual_utxo_view,virtual_blue_score,virtual_daa_score,selected_parent,gate)?;
         }
         // **The 2026-09-23 Position route matrix, P-B3:** a seed or a buy the fold would refuse on its
@@ -6545,6 +6637,11 @@ impl VirtualStateProcessor {
             bond_gate.as_ref().map(|gate| &gate.burns),
             bond_gate.as_ref().map(|gate| &gate.escrow),
             case_source.map(|(parent, state)| (*parent, &***state)),
+        )?;
+        let _ = self.checked_supplier_leg(
+            &mutable_tx.tx, virtual_daa_score,
+            case_source.map(|(parent, state)| (*parent, &***state)),
+            mutable_tx.entries.first().and_then(Option::as_ref), virtual_utxo_view,
         )?;
         // Only after the payer scripts and fees have passed. Reuse the
         // guarded parent and populated input; do not load history here.
@@ -6600,7 +6697,8 @@ impl VirtualStateProcessor {
             virtual_state.ghostdag_data.blue_score,
             virtual_daa_score,
             virtual_state.past_median_time,
-            virtual_state.ghostdag_data.selected_parent,
+            self.gc2_virtual_ledger_tip_v1(&virtual_state)
+                .map_err(kaspa_consensus_core::errors::tx::TxRuleError::LocalNativeCapacityUnavailable)?,
             &Default::default(),
         )
     }
@@ -6701,8 +6799,13 @@ impl VirtualStateProcessor {
         }
         let virtual_read = self.virtual_stores.read();
         let virtual_state = virtual_read.state.get().unwrap();
+        let parent = if self.native_redemption_params_v33.isolated_gc2_profile_at(header.daa_score).is_some() {
+            self.gc2_virtual_ledger_tip_v1(&virtual_state).map_err(RuleError::LocalNativeCapacityUnavailable)?
+        } else {
+            virtual_state.ghostdag_data.selected_parent
+        };
         let built_on_this_virtual = virtual_state.daa_score == header.daa_score
-            && virtual_state.ghostdag_data.selected_parent == template.selected_parent_hash
+            && parent == template.selected_parent_hash
             && virtual_state.parents.len() == header.direct_parents().len()
             && virtual_state.parents.iter().all(|p| header.direct_parents().contains(p));
         if !built_on_this_virtual {
@@ -6728,12 +6831,27 @@ impl VirtualStateProcessor {
             transactions: payload.transactions.clone(),
             system_ops: claims,
         };
+        // A restamp is a separate trial. Rebuild its mandatory prefix
+        // against the captured parent rather than reusing a prior permit.
+        let permits = if self.transaction_validator.source_auth_meter(header.daa_score).is_some() {
+            let pruning = self.template_parent_pruning_guard_v1();
+            let prepared = self.prepare_template_parent_v1(&virtual_state).map_err(template::template_parent_fault_v1)?;
+            drop(pruning);
+            self.check_supplied_template_auth(
+                &virtual_state,
+                prepared.state.as_ref().filter(|_| prepared.checked.is_ok()).map(|(hash, state)| (*hash, &***state)),
+                &template.block.transactions,
+                &evm_template_data,
+            )?
+        } else {
+            None
+        };
         // The builder's starting point: the virtual's multiset, before the lane folds the bridge's
         // effects in (`evm_template_fields` re-folds them when there are any).
         let mut restamped = template.block.header.clone();
         restamped.utxo_commitment = virtual_state.multiset.clone().finalize();
         let (restamped, payload, stale_claims) =
-            self.evm_template_fields(restamped, &virtual_state, evm_template_data, prepared_claims)?;
+            self.evm_template_fields(restamped, &virtual_state, evm_template_data, prepared_claims, permits)?;
         if payload != template.block.evm_payload || !stale_claims.is_empty() {
             return Err(RuleError::EvmTemplateExecutionFailed(format!(
                 "the heartbeat adapter stamped this template for its slot ({built_at} -> {}), and the EVM payload it carries no longer \
@@ -7688,9 +7806,11 @@ impl VirtualStateProcessor {
         {
             return Err(mismatch("overlay snapshot does not match the import target"));
         }
-        let heads_read = self.evm_heads_store.try_read().ok_or_else(|| busy("EVM heads are changing; retry"))?;
         let header = self.headers_store.get_header(point).map_err(|e| unavailable("L1 header", e))?;
-        if point != self.genesis.hash && header.daa_score >= self.evm_activation_daa_score {
+        // Retain the active head guard through marker commit. A native-only
+        // import neither requests a snapshot nor waits for an unrelated writer.
+        let _heads_read = if point != self.genesis.hash && pruning_point_requires_evm_state(point, &header, self.evm_activation_daa_score)? {
+            let heads_read = self.evm_heads_store.try_read().ok_or_else(|| busy("EVM heads are changing; retry"))?;
             let execution = self.evm_header_store.get(point).map_err(|e| unavailable("EVM execution", e))?;
             if execution.commitment_root() != header.evm_commitment_root
                 || heads_read.get().map_err(|e| unavailable("EVM heads", e))?.latest != point
@@ -7698,7 +7818,10 @@ impl VirtualStateProcessor {
                 return Err(mismatch("EVM execution or latest head does not match the import target"));
             }
             self.evm_state_store.get(point).map_err(|e| unavailable("EVM snapshot", e))?;
-        }
+            Some(heads_read)
+        } else {
+            None
+        };
         let mut meta_write = self.pruning_meta_stores.try_write().ok_or_else(|| busy("UTXO import is changing; retry"))?;
         if meta_write.utxoset_position().map_err(|e| unavailable("UTXO position", e))? != point {
             return Err(mismatch("UTXO position does not match the import target"));
@@ -7777,6 +7900,10 @@ impl VirtualStateProcessor {
         let got = evm_header.commitment_root();
         if got != l1_header.evm_commitment_root {
             return Err(PruningImportError::ImportedEvmCommitmentMismatch(pruning_point, got, l1_header.evm_commitment_root));
+        }
+
+        if !pruning_point_requires_evm_state(pruning_point, &l1_header, self.evm_activation_daa_score)? {
+            return Err(PruningImportError::ImportedEvmSnapshotInvalid(pruning_point, "EVM inactive at import target".into()));
         }
 
         // (2) The state snapshot must reproduce the EVM header's keccak-MPT state root.
@@ -8019,6 +8146,17 @@ impl VirtualStateProcessor {
         carriage: kaspa_consensus_core::palw_state_v2::PalwStateCarriageV2,
         declarations: Option<(Vec<(kaspa_hashes::Hash64, Vec<u8>)>, bool)>,
     ) -> PruningImportResult<()> {
+        self.import_pruning_point_palw_archive(pruning_point, carriage, declarations, None, None)
+    }
+
+    pub(crate) fn import_pruning_point_palw_archive(
+        &self,
+        pruning_point: BlockHash,
+        carriage: kaspa_consensus_core::palw_state_v2::PalwStateCarriageV2,
+        declarations: Option<(Vec<(kaspa_hashes::Hash64, Vec<u8>)>, bool)>,
+        charges: Option<kaspa_consensus_core::api::relay_charges::RelayChargesV2>,
+        journals: Option<&mut kaspa_consensus_core::api::PruningJournalsV2<'_>>,
+    ) -> PruningImportResult<()> {
         let Some(params) = self.palw_state_params_v2.as_ref() else {
             return Ok(()); // not a ConsensusV2 network — nothing reads this store.
         };
@@ -8257,6 +8395,15 @@ impl VirtualStateProcessor {
         // hop, and a young network would have exactly one node able to serve.
         let _native_snapshot_write =
             store.set_pruning_snapshot_batch_tracked_v1(&mut batch, pruning_point, &state).map_err(context_error)?;
+        // Only the witness-checked state can select fee preimages and
+        // registration bytes. Abandon the entire batch on any mismatch.
+        let _relay_write = store
+            .stage_snapshot_relays_v2(&mut batch, state.kernel_route_state_v1().map(|route| &route.aux), charges.as_ref())
+            .map_err(|error| pruning_relay_stage_fault(pruning_point, charges.is_some(), error, context_error))?;
+        let supplied_journals = journals.is_some();
+        let _journal_write = self
+            .stage_pruning_journals_v2(&store, &state, journals, &mut batch)
+            .map_err(|error| pruning_journal_stage_fault(pruning_point, expected_root, supplied_journals, error))?;
         // The PALW sidecar is installed before IBD replaces the UTXO set. An OS
         // crash between those steps must leave a durable incomplete-import flag.
         let mut pruning_meta_write = self.pruning_meta_stores.write();
@@ -8834,6 +8981,21 @@ pub(super) struct PalwMempoolBondGate {
     /// provisional lock; a chained spend of a not-yet-accepted TFO1 output is refused at the merge by the provisional lock).
     pub(super) case_source_parent: Option<(BlockHash, Arc<kaspa_consensus_core::palw_native_resource_v1::NativeChainStateV1>)>,
     pub(super) escrow: super::utxo_validation::PalwEscrowSpendLocksV1,
+}
+
+impl PalwMempoolBondGate {
+    /// Even an empty lock set must be from the same branch. The new branch
+    /// may have restricted a previously free input.
+    fn check_ledger_tip_v2(&self, parent: BlockHash) -> TxResult<()> {
+        if self.tb1_fees.0 != parent || self.case_source_parent.as_ref().is_some_and(|(tip, _)| *tip != parent) {
+            return Err(kaspa_consensus_core::errors::tx::TxRuleError::LocalNativeCapacityUnavailable(
+                kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>(
+                    "selected funds", "lock projection differs from the guarded ledger tip",
+                ),
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// ADR-0109 Decision 3: the first input of `tx` that spends a locked PALW bond, if any.

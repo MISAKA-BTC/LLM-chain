@@ -53,8 +53,11 @@ pub fn p2pkh_mldsa87_spk(payload: &[u8; 64]) -> ScriptPublicKey {
 /// script its own carrier's change output pays, and the payout plumbing can only pay a payload.
 /// Everything else — the sink's `OP_RETURN`, a P2SH, a script of another version — is `None`.
 pub fn p2pkh_mldsa87_payload(spk: &ScriptPublicKey) -> Option<Hash64> {
-    let script = spk.script();
-    if spk.version() != 0 || script.len() != 69 {
+    p2pkh_mldsa87_script_payload(spk.version(), spk.script())
+}
+
+pub(crate) fn p2pkh_mldsa87_script_payload(version: u16, script: &[u8]) -> Option<Hash64> {
+    if version != 0 || script.len() != 69 {
         return None;
     }
     // `OpDup ‖ OpBlake2b512 ‖ OpData64 ‖ <payload64> ‖ OpEqualVerify ‖ OpCheckSigMlDsa87`.

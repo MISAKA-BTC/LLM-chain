@@ -7,33 +7,55 @@ use super::*;
 use crate::palw_tb1::winner_clock::Deadlines;
 
 mod edges;
+mod observations;
+pub(super) use edges::visit_held;
 pub(in crate::palw_state_v2::qf1_terminal_court::selected_v3) use edges::{check_edge, check_owner_count};
+pub(in crate::palw_state_v2::qf1_terminal_court::selected_v3) use observations::{check_assessments, check_calendar};
 
 type Pair = [TransactionOutpoint; 2];
 pub(in crate::palw_state_v2::qf1_terminal_court::selected_v3) type Frozen =
     (Hash64, [u8; crate::mldsa87_primitives::MLDSA87_PUBKEY_LEN], SupplierTerms, SupplierFunding);
 
-// The same contract must not pledge a response input (or its reused
-// change) as a separate source in the signed failure plan. This check
-// never reserves or freezes an unrelated owner's native output.
-fn separate(route: &Route, reservation: Hash64, point: TransactionOutpoint) -> io::Result<()> {
+// An assignment may not duplicate its own signed plan. A paid material
+// fee has consumed the output and must be separate from every plan.
+#[derive(Clone, Copy)]
+enum InputUse {
+    Assigned(Hash64),
+    Paid,
+}
+
+fn separate(route: &Route, usage: InputUse, point: TransactionOutpoint) -> io::Result<Hash64> {
     let id = court::accepted::source(point)?;
-    if read::<Hash64>(route, SOURCE, id)? == Some(reservation) {
+    if let Some(owner) = read::<Hash64>(route, SOURCE, id)? {
+        match usage {
+            InputUse::Assigned(reservation) if owner != reservation => {}
+            _ => return Err(invalid()),
+        }
+    }
+    Ok(id)
+}
+
+pub(super) fn paid_source(route: &Route, point: TransactionOutpoint) -> io::Result<Hash64> {
+    separate(route, InputUse::Paid, point)
+}
+
+fn check_assignment(route: &Route, reservation: Hash64, pair: Pair) -> io::Result<[Hash64; 2]> {
+    if pair[0] == pair[1] || !route.aux.contains_key(&(TABLE, key(REGISTER, reservation))) {
         return Err(invalid());
     }
-    Ok(())
+    let usage = InputUse::Assigned(reservation);
+    Ok([separate(route, usage, pair[0])?, separate(route, usage, pair[1])?])
 }
 
 impl State {
     pub(crate) fn gc2_court_response_inputs_v3(&self, reservation: Hash64, pair: Pair) -> io::Result<()> {
         let route = self.kernel_route.as_ref().ok_or_else(invalid)?;
-        if pair[0] == pair[1] || !route.aux.contains_key(&(TABLE, key(REGISTER, reservation))) {
-            return Err(invalid());
-        }
-        for point in pair {
-            separate(route, reservation, point)?;
-        }
-        Ok(())
+        let [main, reference] = check_assignment(route, reservation, pair)?;
+        // Original preflight sees the parent, before the new pair is held.
+        // Another reservation's source pointer need not be a debit. Its
+        // selected First is, even after the slot was released or reassigned.
+        check_proposed(route, pair[0], Some(pair[1]))?;
+        docket::check_input_history(route, main, Some(reference))
     }
 }
 
@@ -56,7 +78,9 @@ pub(in crate::palw_state_v2::qf1_terminal_court::selected_v3) fn capture(state: 
     if grant.inputs.contains(&terms.bond.0) {
         return Err(invalid());
     }
-    state.gc2_court_response_inputs_v3(row.reservation, grant.inputs)?;
+    // The selected writer and replay check all new pairs and fees together
+    // against the child in Spent::check_edge, once per accepting block.
+    check_assignment(route, row.reservation, grant.inputs)?;
     Ok((row.original.block, key, terms, grant))
 }
 
@@ -110,6 +134,16 @@ fn original(route: &Route, row: &Selected) -> io::Result<(Frozen, Hash64, bool, 
     let (offence, held) = crate::palw_state_v2::bmr1::qf1::supplier_origin(route, claim, block, end, terms)?;
     crate::palw_state_v2::bmr1::qf1::check_supplier_schedule(route, claim, end, held, row.locked.is_some())?;
     Ok(((block, key, terms, grant), offence, held, turns))
+}
+
+// Same eligibility for advancing an assignment and reopening the pair
+// observed in an older, still outstanding service interval.
+fn response_handoff(grant: SupplierFunding, payer: Hash64, main: court::MaterialCharge, reference: court::MaterialCharge) -> bool {
+    grant.reuse_response_change
+        && !main.reference
+        && reference.reference
+        && (main.block, main.daa, main.ms) == (reference.block, reference.daa, reference.ms)
+        && [main, reference].iter().enumerate().all(|(i, p)| p.response && p.payer == payer && p.amount <= grant.fees[i])
 }
 
 impl Account {
@@ -178,31 +212,7 @@ impl Account {
             let target = if payment.payer == payer { &mut own } else { &mut other };
             *target = target.checked_add(payment.amount).ok_or_else(invalid)?;
         }
-        // The physical input succession is independent of IBD page order.
-        // Reuse the authenticated debit index, including the exact position
-        // and role of each transaction. No extra per-turn map is required.
-        let mut inputs = grant.inputs;
-        let mut last: Option<Observed> = None;
-        let mut remaining = self.inputs.len();
-        while let [Some((a, main)), Some((b, reference))] = inputs.map(|input| self.by_input(input)) {
-            if Some(main.block) == omit
-                || Some(reference.block) == omit
-                || !grant.reuse_response_change
-                || main.reference
-                || !reference.reference
-                || (main.block, main.daa, main.ms) != (reference.block, reference.daa, reference.ms)
-                || [main, reference].iter().enumerate().any(|(i, p)| !p.response || p.payer != payer || p.amount > grant.fees[i])
-            {
-                break;
-            }
-            let at = Observed { block: main.block, daa: main.daa, ms: main.ms };
-            if last.is_some_and(|p| p.block == at.block || !at.follows(p)) {
-                return Err(invalid());
-            }
-            remaining = remaining.checked_sub(1).ok_or_else(invalid)?;
-            last = Some(at);
-            inputs = [a, b].map(|id| TransactionOutpoint::new(id, 0));
-        }
+        let inputs = self.handoffs(payer, grant, omit, |_| {})?;
         Ok(court::ResponseFunding {
             payer,
             original: grant.inputs,
@@ -214,6 +224,35 @@ impl Account {
             third_party_paid: other,
             held,
         })
+    }
+
+    // Only a simultaneous spend of the currently assigned pair rotates
+    // the reservation. A voluntary payment by the same owner still counts
+    // against the allowance, but cannot create a new assigned pair.
+    fn handoffs(
+        &self,
+        payer: Hash64,
+        grant: SupplierFunding,
+        omit: Option<Hash64>,
+        mut visit: impl FnMut([Hash64; 2]),
+    ) -> io::Result<Pair> {
+        let mut inputs = grant.inputs;
+        let mut last: Option<Observed> = None;
+        let mut remaining = self.inputs.len() / 2;
+        while let [Some((a, main)), Some((b, reference))] = inputs.map(|input| self.by_input(input)) {
+            if Some(main.block) == omit || Some(reference.block) == omit || !response_handoff(grant, payer, main, reference) {
+                break;
+            }
+            let at = Observed { block: main.block, daa: main.daa, ms: main.ms };
+            if last.is_some_and(|p| p.block == at.block || !at.follows(p)) {
+                return Err(invalid());
+            }
+            remaining = remaining.checked_sub(1).ok_or_else(invalid)?;
+            last = Some(at);
+            visit([a, b]);
+            inputs = [a, b].map(|id| TransactionOutpoint::new(id, 0));
+        }
+        Ok(inputs)
     }
 }
 
@@ -237,7 +276,7 @@ fn current(route: &Route, claim: Hash64, info: court::ResponseFunding) -> io::Re
 }
 
 impl Account {
-    pub(super) fn finish(&mut self, route: &Route, row: &Selected) -> io::Result<()> {
+    pub(super) fn finish(&mut self, route: &Route, row: &Selected, now: Option<Observed>) -> io::Result<()> {
         let ((_, key, terms, grant), offence, held, turns) = original(route, row)?;
         let payer = kaspa_hashes::blake2b_512_address_payload(&key);
         if self.receipts.duties.len() as u64 > turns
@@ -251,15 +290,24 @@ impl Account {
         if !held && self.receipts.pending() {
             return Err(invalid());
         }
+        let last_funded = observations::check(route, row.claim, grant, self, payer, now)?;
         let info = self.derive(payer, terms, grant, held)?;
-        for point in info.original.into_iter().chain(info.current).chain(self.inputs.keys().map(|k| k.0)) {
-            separate(route, row.reservation, point)?;
+        let assigned = info.original.into_iter().chain(info.current).map(|p| (p, InputUse::Assigned(row.reservation)));
+        let paid = self.inputs.keys().map(|k| (k.0, InputUse::Paid));
+        for (point, usage) in assigned.chain(paid) {
+            separate(route, usage, point)?;
             if !info.current.contains(&point) && get::<Hash64>(route, supplier_input_key(point))? == Some(row.claim) {
                 return Err(invalid());
             }
         }
         current(route, row.claim, info)?;
         self.receipts.responses = Some(info);
+        if let Some(daa) = last_funded {
+            // Only strictly earlier DAA scores prove order in an unordered
+            // account. check_pair checks the exact edge, and retained
+            // payment replay resolves ties using the selected headers.
+            self.receipts.check_funded_response_allowance_v3(grant, daa, |_| Ok(false))?;
+        }
         self.receipts.paid()?;
         Ok(())
     }

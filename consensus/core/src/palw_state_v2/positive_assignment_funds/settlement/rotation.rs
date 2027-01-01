@@ -2,14 +2,96 @@
 //! installed continuation at the AssignmentFunding compare-and-swap.
 use super::*;
 use crate::palw_positive_assignment_funds_v2::{
-    assignment_relay_rotation_reservation_v2, check_assignment_relay_continuation_account_v2, relay_origin_precedes_v2,
-    relay_registered_before_funding_v2,
+    assignment_relay_rotation_reservation_v2, check_assignment_relay_continuation_account_v2, r1_service_reserve_v2,
+    relay_origin_precedes_v2, relay_registered_before_funding_v2,
 };
 use misaka_palw_positive_contract::assignment::{
     funding_relay::RelayFundingPurposeV2::PosterA,
     funding_relay_rows::{FundingRelayBindingV2, FundingRelayCustodyRowV2},
     rows::AssignmentRow,
 };
+
+fn covers_poster_reserve(a: &AssignmentRow, until: u64, margin: u64) -> bool {
+    until.checked_sub(margin).is_some_and(|end| end >= a.bundle.terms.reserve_until_daa)
+}
+
+impl crate::palw_positive_assignment_material_v2::AssignmentRelayOpenV2 {
+    // Only the pending R2 insertion and its undo expose this exact cursor.
+    // A competing registration may legitimately outlive that cursor at a tip.
+    // The original Open reader still checks the full refund deadline.
+    #[inline(never)]
+    pub(crate) fn check_replayed_predecessor_v2(
+        aux: &Aux,
+        next: &misaka_palw_positive_contract::assignment::funding_relay_rows::FundingRelayAuthorizationRowV2,
+    ) -> Result<(), PalwStateV2Error> {
+        use crate::palw_positive_assignment_funds_v2::check_case_relay_continuation_account_v2;
+        use crate::palw_state_v2::positive_assignment_case::source::payments::cursor::full_package;
+        use misaka_palw_positive_contract::assignment::{
+            funding_relay::{RelayFundingPurposeV2::CaseC, RelayTargetV2},
+            rows::AssignmentStatusV2,
+        };
+        let terms = &next.terms;
+        let RelayTargetV2::Continuation { predecessor: funding, .. } = terms.target else { return Err(mismatch()) };
+        let id = terms.assignment;
+        let Some(NativeRowBody::Assignment(a)) = get(aux, NativeRowKey::Assignment(id))? else { return Err(mismatch()) };
+        let purpose = terms.funding_purpose;
+        let margin = next.policy.rollback_margin_daa;
+        match purpose {
+            PosterA => {
+                let Some(NativeRowBody::AssignmentFunding(f)) = get(aux, NativeRowKey::AssignmentFunding(id))? else {
+                    return Err(mismatch());
+                };
+                check_assignment_relay_continuation_account_v2(terms, &a, &f, next.origin).map_err(|_| mismatch())?;
+                if next.payer_key != f.payer_key
+                    || !covers_poster_reserve(&a, terms.custody_until_daa, margin)
+                    || !bound(aux, &a, &f, None)?
+                {
+                    return Err(mismatch());
+                }
+            }
+            CaseC => {
+                let AssignmentStatusV2::Consumed { case, .. } = a.status else { return Err(mismatch()) };
+                let Some(NativeRowBody::Funding(f)) = get(aux, NativeRowKey::Funding(case))? else { return Err(mismatch()) };
+                check_case_relay_continuation_account_v2(terms, &a, &f, next.origin).map_err(|_| mismatch())?;
+                let Some(NativeRowBody::Case(c)) = get(aux, NativeRowKey::Case(case))? else { return Err(mismatch()) };
+                let Some(NativeRowBody::FundingRelayAuthorization(old)) =
+                    get(aux, NativeRowKey::FundingRelayAuthorization { funding, purpose })?
+                else {
+                    return Err(mismatch());
+                };
+                let Some(NativeRowBody::FundingRelayCustody(hold)) = get(aux, NativeRowKey::FundingRelayCustody { funding, purpose })?
+                else {
+                    return Err(mismatch());
+                };
+                if next.payer_key != f.payer_key || !full_package(&a, &c, &f, None, &old, &hold)? {
+                    return Err(mismatch());
+                }
+            }
+            _ => return Err(mismatch()),
+        }
+        Ok(())
+    }
+
+    /// Use the settlement owner's full bound package checks at R2 as well.
+    /// The new registration cannot repair a detached or expired A reservation.
+    pub fn check_poster_predecessor_v2(
+        self,
+        a: &AssignmentRow,
+        f: &AssignmentFundingRow,
+        next: &misaka_palw_positive_contract::assignment::funding_relay::FundingRelayTermsV2,
+        next_margin: u64,
+        auth: &misaka_palw_positive_contract::assignment::funding_relay_rows::FundingRelayAuthorizationRowV2,
+        custody: &FundingRelayCustodyRowV2,
+    ) -> Result<(), PalwStateV2Error> {
+        if self.material != a.admission_material
+            || !covers_poster_reserve(a, next.custody_until_daa, next_margin)
+            || !poster_package(a, f, None, auth, custody)?
+        {
+            return Err(mismatch());
+        }
+        Ok(())
+    }
+}
 
 fn expect_binding(
     a: &AssignmentRow,
@@ -20,6 +102,7 @@ fn expect_binding(
     let at = after.last_settlement.ok_or_else(mismatch)?.origin;
     let previous = f.last_settlement.map_or(f.funding_origin, |e| e.origin);
     if f.current_outpoint.is_none()
+        || !r1_service_reserve_v2(f, after.fee.paid, after.earned_service_due)
         || Some(package.funding_outpoint) != after.current_outpoint
         || package.purpose != PosterA
         || !relay_origin_precedes_v2(previous, package.material.origin)
@@ -87,9 +170,24 @@ fn bound(
         (Some(NativeRowBody::FundingRelayCustody(c)), Some(NativeRowBody::FundingRelayAuthorization(r))) => (c, r),
         _ => return Err(mismatch()),
     };
-    custody.check_pair(&auth).map_err(|_| mismatch())?;
+    poster_package(a, f, prior, &auth, &custody)
+}
+
+// Preview and forward or reverse replay must apply identical rules to
+// the same bound cursor. Callers keep their own missing-row semantics.
+pub(in crate::palw_state_v2) fn poster_package(
+    a: &AssignmentRow,
+    f: &AssignmentFundingRow,
+    prior: Option<&AssignmentFundingRow>,
+    auth: &misaka_palw_positive_contract::assignment::funding_relay_rows::FundingRelayAuthorizationRowV2,
+    custody: &FundingRelayCustodyRowV2,
+) -> Result<bool, PalwStateV2Error> {
+    custody.check_pair(auth).map_err(|_| mismatch())?;
     let Some(binding) = custody.binding else { return Ok(false) };
-    if !retained_reservation(a.reservation, f.last_settlement, &custody)
+    if f.reservation != a.reservation
+        || f.current_outpoint != Some(custody.funding_outpoint)
+        || custody.purpose != PosterA
+        || !retained_reservation(a.reservation, f.last_settlement, custody)
         || auth.terms.assignment != a.id()
         || auth.terms.expected_amount != f.remaining().map_err(|_| mismatch())?
         || auth.payer_key != f.payer_key
@@ -97,10 +195,7 @@ fn bound(
         || binding.original_funding != f.original_outpoint
         || binding.original_contract != a.bundle.id()
         || !relay_registered_before_funding_v2(auth.origin, binding.origin)
-        || custody
-            .retention_until_daa
-            .checked_sub(auth.policy.rollback_margin_daa)
-            .is_none_or(|end| end < a.bundle.terms.reserve_until_daa)
+        || !covers_poster_reserve(a, custody.covered_until_daa(auth), auth.policy.rollback_margin_daa)
     {
         return Err(mismatch());
     }
@@ -133,7 +228,7 @@ fn bound(
     }
     if let Some(before) = prior {
         check_assignment_relay_continuation_account_v2(&auth.terms, a, before, auth.origin).map_err(|_| mismatch())?;
-        expect_binding(a, before, f, &custody)?;
+        expect_binding(a, before, f, custody)?;
     }
     Ok(true)
 }
@@ -143,7 +238,7 @@ fn bound(
 // A restored balance therefore needs the very same selected original,
 // including the end of the journal that preceded this payment.
 #[inline(never)]
-fn previous_cursor(
+pub(super) fn previous_cursor(
     aux: &Aux,
     a: &AssignmentRow,
     before: &AssignmentFundingRow,
@@ -178,12 +273,16 @@ fn previous_cursor(
     {
         return Err(mismatch());
     }
-    if frame.header.kind == AssignmentJournalEventKindV2::Settlement {
-        if before.last_settlement != Some(frame.payload) {
+    let settlement = frame.header.kind == AssignmentJournalEventKindV2::Settlement;
+    if !settlement || before.last_settlement != Some(frame.payload) {
+        if before.last_settlement.is_some_and(|last| !relay_origin_precedes_v2(last.origin, head.origin)) {
             return Err(mismatch());
         }
-    } else if before.last_settlement.is_some_and(|last| !relay_origin_precedes_v2(last.origin, head.origin)) {
-        return Err(mismatch());
+        if settlement {
+            // A may follow a J payment, but only the actual bound
+            // personal successor can explain an intervening debit.
+            super::personal::at_frame(aux, id, frame.payload)?;
+        }
     }
     match (a.status, get(aux, NativeRowKey::AssignmentUse(id))?) {
         (Status::Consumed { case, result }, Some(NativeRowBody::AssignmentUse(u)))
@@ -196,8 +295,15 @@ fn previous_cursor(
         {
             Ok(())
         }
-        (Status::Cancelled, None) if frame.header.kind == AssignmentJournalEventKindV2::Cancel => Ok(()),
-        (Status::ExpiredUnconsumed, None) if frame.header.kind == AssignmentJournalEventKindV2::Expire => Ok(()),
+        (status @ (Status::Cancelled | Status::ExpiredUnconsumed), None)
+            if crate::palw_positive_assignment_funds_v2::unused_close_status_v2(
+                frame.header.kind,
+                frame.header.origin.accepted_daa,
+                a.bundle.terms.result_before_daa,
+            ) == Some(status) =>
+        {
+            Ok(())
+        }
         (Status::Open, None)
             if !matches!(
                 frame.header.kind,
@@ -216,6 +322,13 @@ pub(super) fn replay(aux: &Aux, id: AssignmentId, key: &[u8], old: &[u8], new: O
     let NativeRowBody::AssignmentFunding(after) = native(key, new.ok_or_else(mismatch)?)? else { return Err(mismatch()) };
     let Some(NativeRowBody::Assignment(a)) = get(aux, NativeRowKey::Assignment(id))? else { return Err(mismatch()) };
     previous_cursor(aux, &a, &before, &after)?;
+    // Pre-relay A has no binding to reopen at this CAS.
+    if !r1_service_reserve_v2(&before, after.fee.paid, after.earned_service_due) {
+        return Err(mismatch());
+    }
+    if after.current_outpoint.is_some() {
+        check_worker_reserves(a.status, &before, &after)?;
+    }
     let original_bound = bound(aux, &a, &before, None)?;
     // Pre-relay A remains pre-relay. A live R cannot silently disappear
     // at a partial payment, nor can pending custody authorize a successor.
@@ -280,6 +393,13 @@ mod tests {
         assert!(retained_reservation(initial, Some(last), &custody));
         assert!(!retained_reservation(initial, None, &custody));
         assert!(!retained_reservation(pending, Some(last), &custody));
+        custody.purpose = misaka_palw_positive_contract::assignment::funding_relay::RelayFundingPurposeV2::ProverJoin;
+        let personal = AcceptedMaterial { digest: Digest([72; 64]), ..initial };
+        assert!(!retained_reservation(personal, Some(last), &custody));
+        custody.binding.as_mut().unwrap().reservation = assignment_relay_rotation_reservation_v2(at, personal, pending);
+        assert!(retained_reservation(personal, Some(last), &custody));
+        assert!(!retained_reservation(initial, Some(last), &custody));
+        custody.binding.as_mut().unwrap().reservation = assignment_relay_rotation_reservation_v2(at, initial, pending);
         custody.purpose = CaseC;
         assert!(!retained_reservation(initial, Some(last), &custody));
         custody.binding.as_mut().unwrap().reservation = case_relay_rotation_reservation_v2(at, initial, pending);
@@ -344,6 +464,10 @@ mod tests {
             transition(&entry, &a, &f, &after)
         };
         apply(&old, &bound).unwrap();
+        let mut stale = after.clone();
+        stale.earned_service_due = 1;
+        stale.validate_shape().unwrap();
+        assert!(expect_binding(&a, &f, &stale, &bound).is_err());
         assert!(apply(&bound, &bound).is_err());
         let mut changed = bound.clone();
         changed.relay_signature[0] ^= 1;

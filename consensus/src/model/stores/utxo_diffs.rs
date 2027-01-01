@@ -148,6 +148,11 @@ impl<'a> UtxoArchiveViewV2<'a> {
         Ok(Self { added, removed })
     }
 
+    pub(crate) fn byte_len_v2(&self) -> u64 {
+        // new() retains the complete validated row starting at the added map.
+        self.added.len() as u64
+    }
+
     /// Replay in the original mapping. The caller caps the entire serialized
     /// delta before parsing, so even the largest individual script is bounded.
     pub(super) fn replay_multiset(&self, sum: &mut kaspa_muhash::MuHash) -> Result<(), StoreError> {
@@ -208,7 +213,59 @@ impl<'a> UtxoArchiveViewV2<'a> {
         Ok(changed)
     }
 
-    pub(crate) fn find_removed_v2(&self, point: TransactionOutpoint) -> Result<Option<ArchiveUtxoEntryV2<'a>>, StoreError> {
+    /// Account for the physical outputs of one original transaction. A
+    /// later accepted spend in this same block cancels its addition in
+    /// the net diff. The caller must resolve every remaining false slot
+    /// from that suffix before accepting any of these observations.
+    pub(crate) fn original_outputs_v2(
+        &self,
+        tx: &kaspa_consensus_core::tx::Transaction,
+        daa: u64,
+        seen: &mut [bool],
+    ) -> Result<(), StoreError> {
+        let mismatch = || StoreError::DataInconsistency("archived UTXO differs from original output".into());
+        if seen.len() != tx.outputs.len() || seen.iter().any(|v| *v) {
+            return Err(mismatch());
+        }
+        let id = tx.id();
+        let mut removed = self.removed;
+        visit_utxo_map_v2(&mut removed, |at, _| {
+            if at.transaction_id == id {
+                return Err(mismatch());
+            }
+            Ok(())
+        })?;
+        let mut added = self.added;
+        visit_utxo_map_v2(&mut added, |at, coin| {
+            if at.transaction_id != id {
+                return Ok(());
+            }
+            let index = at.index as usize;
+            let output = tx.outputs.get(index).ok_or_else(mismatch)?;
+            if seen[index]
+                || coin.daa != daa
+                || coin.coinbase != tx.is_coinbase()
+                || coin.amount != output.value
+                || coin.version != output.script_public_key.version()
+                || coin.script != output.script_public_key.script()
+            {
+                return Err(mismatch());
+            }
+            seen[index] = true;
+            Ok(())
+        })
+    }
+
+    /// A consumed input cannot remain in the additions, including a
+    /// same-prefix creation which must cancel out of both maps.
+    pub(crate) fn spent_input_v2(&self, point: TransactionOutpoint) -> Result<Option<ArchiveUtxoEntryV2<'a>>, StoreError> {
+        let mut added = self.added;
+        visit_utxo_map_v2(&mut added, |at, _| {
+            if at == point {
+                return Err(StoreError::DataInconsistency("spent input remains in UTXO additions".into()));
+            }
+            Ok(())
+        })?;
         let mut raw = self.removed;
         let mut found = None;
         visit_utxo_map_v2(&mut raw, |at, entry| {
@@ -267,6 +324,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn original_assignment_outputs_keep_their_indices_scripts_and_acceptance_clock() {
+        use kaspa_consensus_core::{
+            subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+            tx::{Transaction, TransactionOutput},
+        };
+        let script = ScriptPublicKey::new(3, [0x51; 9].as_slice().into());
+        let out = TransactionOutput::new(23, script.clone());
+        let tx = Transaction::new(0, vec![], vec![out.clone(), out], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, vec![]);
+        let at = |i| TransactionOutpoint::new(tx.id(), i);
+        let coin = UtxoEntry::new(23, script, 27, false);
+        let check = |add: Vec<(TransactionOutpoint, UtxoEntry)>, remove: Vec<(TransactionOutpoint, UtxoEntry)>| {
+            let raw = bincode::serialize(&(add, remove)).unwrap();
+            let mut seen = [false; 2];
+            UtxoArchiveViewV2::new(&raw).unwrap().original_outputs_v2(&tx, 27, &mut seen).map(|_| seen)
+        };
+        let row = |index| (at(index), coin.clone());
+        assert_eq!(check(vec![row(1), row(0)], vec![]).unwrap(), [true, true]);
+        assert_eq!(check(vec![row(1)], vec![]).unwrap(), [false, true]);
+        assert!(check(vec![row(1), row(1)], vec![]).is_err());
+        assert!(check(vec![row(2)], vec![]).is_err());
+        assert!(check(vec![row(0)], vec![row(1)]).is_err());
+        for changed in [
+            UtxoEntry { amount: 24, ..coin.clone() },
+            UtxoEntry { block_daa_score: 26, ..coin.clone() },
+            UtxoEntry { is_coinbase: true, ..coin.clone() },
+            UtxoEntry { script_public_key: ScriptPublicKey::new(4, [0x51; 9].as_slice().into()), ..coin.clone() },
+            UtxoEntry { script_public_key: ScriptPublicKey::new(3, [0x52; 9].as_slice().into()), ..coin.clone() },
+        ] {
+            assert!(check(vec![row(0), (at(1), changed)], vec![]).is_err());
+        }
+    }
+
+    #[test]
+    fn assignment_spent_input_cannot_survive_the_net_change_at_the_same_index() {
+        let point = TransactionOutpoint::new(BlockHash::from_u64_word(7), 2);
+        let mut diff = UtxoDiff::default();
+        diff.add.insert(point, UtxoEntry::default());
+        diff.remove.insert(point, UtxoEntry::default());
+        let raw = bincode::serialize(&diff).unwrap();
+        let archive = UtxoArchiveViewV2::new(&raw).unwrap();
+        assert!(archive.spent_input_v2(point).is_err());
+        assert!(archive.spent_input_v2(TransactionOutpoint::new(point.transaction_id, 1)).unwrap().is_none());
+    }
+
+    #[test]
     fn pinned_utxo_archive_reopens_and_reads_only_original_inputs() {
         let hash = |byte| BlockHash::from_bytes([byte; 64]);
         let added = TransactionOutpoint::new(hash(1), 0);
@@ -280,14 +382,15 @@ mod tests {
         assert!(view.touches_any_v2(&[added]).unwrap());
         assert!(view.touches_any_v2(&[removed]).unwrap());
         assert!(!view.touches_any_v2(&[TransactionOutpoint::new(hash(1), 1)]).unwrap());
-        assert!(view.find_removed_v2(added).unwrap().is_none());
-        assert_eq!(view.find_removed_v2(removed).unwrap().unwrap().to_entry_v2(), entry);
+        assert!(view.spent_input_v2(added).is_err());
+        assert!(view.spent_input_v2(TransactionOutpoint::new(hash(1), 1)).unwrap().is_none());
+        assert_eq!(view.spent_input_v2(removed).unwrap().unwrap().to_entry_v2(), entry);
         assert!(UtxoArchiveViewV2::new(&raw[..raw.len() - 1]).is_err());
         let mut bad = raw.clone();
         *bad.last_mut().unwrap() = 2;
         assert!(UtxoArchiveViewV2::new(&bad).is_err());
         let duplicate = bincode::serialize(&(diff.add.clone(), vec![(removed, entry.clone()), (removed, entry.clone())])).unwrap();
-        assert!(UtxoArchiveViewV2::new(&duplicate).unwrap().find_removed_v2(removed).is_err());
+        assert!(UtxoArchiveViewV2::new(&duplicate).unwrap().spent_input_v2(removed).is_err());
 
         let dir = kaspa_database::utils::get_kaspa_tempdir();
         let open = |create| {
@@ -307,7 +410,7 @@ mod tests {
         let restored = store
             .with_utxo_archive_v2(block, raw.len() as u64, |view, bytes| {
                 assert_eq!(bytes, raw.len() as u64);
-                view.find_removed_v2(removed).unwrap().unwrap().to_entry_v2()
+                view.spent_input_v2(removed).unwrap().unwrap().to_entry_v2()
             })
             .unwrap();
         assert_eq!(restored, entry);

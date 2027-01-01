@@ -58,6 +58,42 @@ pub fn transaction_output_estimated_serialized_size(output: &TransactionOutput) 
     size
 }
 
+/// Production relay policy shared by node and wallet preflight. Block
+/// validity and test configurations continue to use their own parameters.
+pub const PQ_PRODUCTION_MINIMUM_RELAY_TRANSACTION_FEE: u64 = 10_000;
+
+/// Two PUSHDATA2 prefixes, ML-DSA-87 ALL signature with hash type and key.
+pub const MLDSA87_P2PKH_UNLOCK_BYTES: usize =
+    3 + crate::mldsa87_primitives::MLDSA87_SIGNATURE_LEN + 1 + 3 + crate::mldsa87_primitives::MLDSA87_PUBKEY_LEN;
+
+/// Minimum relay fee in sompi for compute mass in grams. Rate is per kg.
+pub fn minimum_relay_fee_for_mass(mass: u64, rate: u64) -> u64 {
+    let scaled = u128::from(mass) * u128::from(rate) / 1000;
+    let minimum = if scaled == 0 { u128::from(rate) } else { scaled };
+    minimum.min(u128::from(crate::constants::MAX_SOMPI)) as u64
+}
+
+/// Price only the economic dust threshold. The node handles script
+/// eligibility and market sink exceptions before calling this function.
+pub fn below_native_dust_threshold(output: &TransactionOutput, rate: u64) -> bool {
+    // Outpoint, signature length, unlock and sequence total 7310 bytes.
+    let input = outpoint_estimated_serialized_size() + 8 + MLDSA87_P2PKH_UNLOCK_BYTES as u64 + 8;
+    let bytes = input + transaction_output_estimated_serialized_size(output);
+    u128::from(output.value) * 1000 < 3 * u128::from(bytes) * u128::from(rate)
+}
+
+#[test]
+fn relay_costs_preserve_the_signed_native_dust_boundary_and_full_width_fee_cap() {
+    let mut output = TransactionOutput::new(221_910, crate::mldsa87_primitives::p2pkh_mldsa87_spk(&[4; 64]));
+    assert!(!below_native_dust_threshold(&output, PQ_PRODUCTION_MINIMUM_RELAY_TRANSACTION_FEE));
+    output.value -= 1;
+    assert!(below_native_dust_threshold(&output, PQ_PRODUCTION_MINIMUM_RELAY_TRANSACTION_FEE));
+    assert!(!below_native_dust_threshold(&output, 1_000));
+    assert_eq!(minimum_relay_fee_for_mass(0, 1_000), 1_000);
+    assert_eq!(minimum_relay_fee_for_mass(782, 2_550), 1_994);
+    assert_eq!(minimum_relay_fee_for_mass(u64::MAX, u64::MAX), crate::constants::MAX_SOMPI);
+}
+
 /// Returns the UTXO storage "plurality" for this script public key.
 /// i.e., how many 100-byte "storage units" it occupies.
 ///

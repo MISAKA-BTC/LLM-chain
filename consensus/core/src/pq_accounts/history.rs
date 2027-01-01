@@ -16,6 +16,41 @@ pub fn fresh_falcon_profile(params: &crate::config::params::Params) -> Option<La
     wallet::reader_launch(params)
 }
 
+/// A history reader is not a launch permission. Select the same pinned
+/// account contract as the original writer, including native-only trials.
+/// In particular, an arbitrary launch without a Falcon schedule is not a
+/// native trial. T12 continues to use its adoption receipt.
+#[derive(Clone, Copy, Debug)]
+pub struct FreshPqHistory {
+    profile: LaunchRules,
+    network: Hash64,
+}
+
+impl FreshPqHistory {
+    pub fn from_params(params: &crate::config::params::Params) -> Option<Self> {
+        let profile = if params.native_pq_v1.is_some() {
+            wallet::Reader::Native.launch(params)?
+        } else {
+            fresh_falcon_profile(params)?
+        };
+        let network = crate::palw_attempt_v2::palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
+        Some(Self { profile, network })
+    }
+
+    pub fn activation_daa(&self) -> u64 {
+        self.profile.activation_daa
+    }
+
+    pub fn check<'a>(
+        &self,
+        parent: &PalwChainStateV2,
+        delta: &PalwStateDeltaV2,
+        carriers: impl IntoIterator<Item = &'a [u8]>,
+    ) -> Result<()> {
+        check_history(parent, delta, &self.profile, Some(self.network), carriers)
+    }
+}
+
 /// Common restore checks for a fresh registry. The caller has already
 /// verified the selected checkpoint, network identity and installed rules.
 pub fn check_fresh_falcon_restore(
@@ -174,14 +209,27 @@ pub fn check_falcon_history<'a>(
     profile: &LaunchRules,
     carriers: impl IntoIterator<Item = &'a [u8]>,
 ) -> Result<()> {
+    if profile.falcon.is_none() {
+        return Err(invalid("missing Falcon history profile"));
+    }
+    check_history(parent, delta, profile, None, carriers)
+}
+
+fn check_history<'a>(
+    parent: &PalwChainStateV2,
+    delta: &PalwStateDeltaV2,
+    profile: &LaunchRules,
+    network: Option<Hash64>,
+    carriers: impl IntoIterator<Item = &'a [u8]>,
+) -> Result<()> {
     let mut bodies = carriers.into_iter().peekable();
     if !has_authority_delta(delta) && bodies.peek().is_none() {
         return Ok(());
     }
     let previous = parent.last_point().ok_or_else(|| invalid("missing selected PQ parent"))?;
     selected_edge(parent, delta)?;
-    if profile.falcon.is_none() || delta.point.daa_score < profile.activation_daa {
-        return Err(invalid("unexpected Falcon history outside first launch"));
+    if delta.point.daa_score < profile.activation_daa {
+        return Err(invalid("unexpected PQ history before activation"));
     }
     // Activation can coincide with the first route writer. Absence alone
     // is never evidence of an empty registry. Only the authenticated
@@ -203,6 +251,9 @@ pub fn check_falcon_history<'a>(
             _ => return Err(missing()),
         }
     };
+    if network.is_some_and(|expected| source.header.policy.network_domain != expected.as_bytes()) {
+        return Err(invalid("PQ history belongs to a different genesis"));
+    }
     if source.pq_t12_receipt()?.is_some() {
         return Err(invalid("unexpected prior adoption at first launch"));
     }
@@ -235,11 +286,20 @@ fn replay<'a>(
     if let Some(raw) = source.aux.get(&freeze) {
         staged.aux.insert(freeze, raw.clone());
     }
-    staged.check_fresh_registry(profile, previous.daa_score)?;
+    let check_registry = |registry: &PalwKernelRouteStateV1, daa| {
+        if profile.falcon.is_some() {
+            registry.check_fresh_registry(profile, daa)
+        } else {
+            registry.check_fresh_native_registry(profile, daa)
+        }
+    };
+    check_registry(&staged, previous.daa_score)?;
     let mut rows = authority_rows(delta);
     for body in carriers {
-        if !is_authority_carrier(body) || legacy_direct_recovery(body) {
-            return Err(invalid("unexpected carrier under first Falcon launch"));
+        // Match TransactionValidator::check_owner_recovery_profile. The
+        // legacy native contract retains its own signed freeze recovery.
+        if !is_authority_carrier(body) || (profile.falcon.is_some() && legacy_direct_recovery(body)) {
+            return Err(invalid("unexpected carrier under first PQ launch"));
         }
         load_owner(&mut staged, source, network, profile, previous.daa_score, body)?;
         let Ok(change) = staged
@@ -262,7 +322,7 @@ fn replay<'a>(
     if rows.next().is_some() {
         return Err(invalid("PQ effect has no accepted original"));
     }
-    staged.check_fresh_registry(profile, delta.point.daa_score)
+    check_registry(&staged, delta.point.daa_score)
 }
 
 #[cfg(test)]
@@ -506,6 +566,27 @@ pub(super) mod tests {
         assert!(check_falcon_history(&parent, &delta, &inactive, [FREEZE_MAGIC.as_slice()]).is_err());
     }
 
+    #[test]
+    fn native_history_checks_opening_domain_and_original_recovery_contract() {
+        let mut parent = PalwStateCarriageV2::from_state(&PalwChainStateV2::genesis());
+        parent.last_point = Some(point(7));
+        let parent = parent.into_state(&state_params(), None).unwrap();
+        let mut d = edge();
+        let header = registry().header;
+        let network = Hash64::from_bytes(header.policy.network_domain);
+        let native = FreshPqHistory { network, profile: LaunchRules { falcon: None, activation_daa: 8, ..rules() } };
+        let command = [misaka_pq_auth::account::COMMAND_MAGIC.as_slice(), &[2]].concat();
+        let read = |reader: &FreshPqHistory, d: &PalwStateDeltaV2| reader.check(&parent, d, [command.as_slice()]);
+        assert_eq!(read(&native, &d).unwrap_err().kind(), ErrorKind::WouldBlock);
+        d.entries.push(PalwDeltaEntryV2::KernelRouteHeader { old: None, new: Some(header) });
+        // A malformed native recovery carrier is fee-only. It cannot create
+        // an account or be used under a different registration contract.
+        read(&native, &d).unwrap();
+        assert!(read(&FreshPqHistory { network: h(98), ..native }, &d).is_err());
+        assert!(read(&FreshPqHistory { profile: LaunchRules { activation_daa: 9, ..native.profile }, ..native }, &d).is_err());
+        assert!(check_falcon_history(&parent, &d, &native.profile, [command.as_slice()]).is_err());
+    }
+
     // Called by the existing signed-carriage fixture. Reuses its exact bytes,
     // including the exchange that keeps the same transaction nonce.
     pub(in crate::pq_accounts) fn signed_sequence(
@@ -538,6 +619,19 @@ pub(super) mod tests {
         let mut early = delta.clone();
         early.entries.truncate(2);
         assert!(replay(&early, &[enrollment, first]).is_err());
+        // The native reader must reopen the same signed enrollment, while
+        // an unrelated Falcon command cannot install a secondary binding.
+        let native = FreshPqHistory {
+            network: Hash64::from_bytes(route.header.policy.network_domain),
+            profile: LaunchRules { falcon: None, ..*profile },
+        };
+        native.check(&parent, &early, [enrollment, enrollment, first]).unwrap();
+        assert!(native.check(&parent, &early, []).is_err());
+        assert!(native.check(&parent, &delta, [enrollment, first, exchange]).is_err());
+        let mut changed = enrollment.to_vec();
+        *changed.last_mut().unwrap() ^= 1;
+        assert!(native.check(&parent, &early, [changed.as_slice()]).is_err());
+        native.check(&parent, &edge(), [enrollment]).unwrap();
         let mut expired = edge();
         expired.point = point(9);
         expired.entries[0] = PalwDeltaEntryV2::LastPoint { old: Some(point(7)), new: Some(point(9)) };

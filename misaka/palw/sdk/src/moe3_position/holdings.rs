@@ -64,6 +64,18 @@ fn describe_position(
     requested.or_else(|| recipient.is_none().then_some(receipt.miner))
 }
 
+// The Minimal contract has no deferred custody row. Its checked issuance
+// is the maturity event. Use the same display phases as deferred awards,
+// without fabricating a lock, a debit or a balance for a pending purchase.
+fn direct_issuance_phase(r: &AwardReceipt) -> Result<DeferredCustodyPhase, String> {
+    match (r.market_terminal, r.gross_atoms) {
+        (None, 0) => Ok(DeferredCustodyPhase::Matured),
+        (Some(_), 0) => Ok(DeferredCustodyPhase::MarketExpiredV2),
+        (Some(_), _) => Ok(DeferredCustodyPhase::MarketFilled),
+        (None, _) => Err("direct POSITION purchase lacks its terminal block".into()),
+    }
+}
+
 fn checked_allocation(
     state: &PalwChainStateV2,
     claim: Hash64,
@@ -104,6 +116,7 @@ fn checked_allocation(
     // leaves the legacy AwardReceipt.market_terminal unchanged.
     let (phase, terminal) = match state.moe3_deferred_custody_view(claim).map_err(reason)? {
         Some(c) => (Some(c.phase), c.market_terminal.map(|point| point.block)),
+        None if recipient.is_some() && retained.is_some() => (Some(direct_issuance_phase(&r)?), r.market_terminal),
         None => (None, r.market_terminal),
     };
     doc["marketTerminalBlock"] = json!(terminal);
@@ -147,6 +160,16 @@ fn check_account(live: &GetMoe3PositionResponse, committed: &PositionView, profi
         return Err("POSITION contract changed or latest holdings await the next header commitment".into());
     }
     Ok(())
+}
+
+// A safe prefix may contain the Wallet but predate a legacy Bond. The
+// balances and settlement phases can differ. A safety stop is never an
+// ordinary pending response, even when both omit the safe prefix.
+fn same_publication(wallet: &GetMoe3PositionResponse, bond: &GetMoe3PositionResponse) -> bool {
+    let cut = |r: &GetMoe3PositionResponse| {
+        r.settlement.as_ref().map(|s| (s.profile, s.safe, s.status == PositionStatus::SafetyStop))
+    };
+    wallet.root == bond.root && wallet.next_nonce == bond.next_nonce && cut(wallet) == cut(bond)
 }
 
 fn book_capacity(wallet: u128, lot_atoms: u128, max_lots: u64, next_nonce: u64, status: Option<PositionStatus>) -> Result<Value, String> {
@@ -234,17 +257,14 @@ pub async fn read_holdings(
         let held = state.moe3_position_view(model, owner, owner, Some(b)).map_err(reason)?;
         let current = account(client, tip, model, owner, Some(b)).await?;
         check_account(&current, &held, profile)?;
-        if current.root != live.root
-            || current.next_nonce != live.next_nonce
-            || current.settlement.as_ref().map(|s| s.safe) != live.settlement.as_ref().map(|s| s.safe)
-        {
+        if !same_publication(&live, &current) {
             return Err("wallet and bond POSITION roots, settlement or nonce disagree".into());
         }
-        Some((b, held.balance, current.settlement))
+        Some((b, held, current.settlement))
     } else {
         None
     };
-    let bond_atoms = held.as_ref().map_or(0, |(_, n, _)| *n);
+    let bond_atoms = held.as_ref().map_or(0, |(_, view, _)| view.balance);
     let total = released
         .balance
         .checked_add(reserved)
@@ -287,11 +307,10 @@ pub async fn read_holdings(
     if again.root != live.root || again.settlement != live.settlement {
         return Err("wallet POSITION publication changed during review".into());
     }
-    if let Some((b, balance, settlement)) = &held {
+    if let Some((b, committed, settlement)) = &held {
         let again = account(client, tip, model, owner, Some(*b)).await?;
-        if again.root != live.root || &again.settlement != settlement || again.balance_atoms != balance.to_string()
-            || again.next_nonce != live.next_nonce || market_amounts(&again)? != released.market
-        {
+        check_account(&again, committed, profile)?;
+        if !same_publication(&live, &again) || &again.settlement != settlement {
             return Err("bond POSITION publication changed during review".into());
         }
     }
@@ -331,8 +350,8 @@ pub async fn read_holdings(
         "walletReleasedAtoms":live.balance_atoms,"walletSettlement":live.settlement,
         "selectedBook":board,"selectedListingOrigin":opening,"openSellAtoms":selected_reserved.map(|n|n.to_string()),
         "committedOpenSellAtoms":reserved.to_string(),"committedTotalForShownAccountsAtoms":total.to_string(),
-        "bond":held.map(|(b,n,s)|json!({"transactionId":b.0.transaction_id,"index":b.0.index,
-            "releasedAtoms":n.to_string(),"settlement":s})),
+        "bond":held.map(|(b,view,s)|json!({"transactionId":b.0.transaction_id,"index":b.0.index,
+            "releasedAtoms":view.balance.to_string(),"settlement":s})),
         "newSellWalletCapacity":capacity,"marketIssuedAtoms":live.issued_atoms,
         "marketHolderAtoms":live.holder_atoms,"marketInventoryAtoms":live.inventory_atoms,
         "marketRetiredAtoms":live.retired_atoms
@@ -395,6 +414,34 @@ mod tests {
             assert!(doc["positionRecipient"].is_null());
             assert!(doc["custodyPhase"].is_null());
         }
+    }
+
+    #[test]
+    fn direct_issuance_reports_maturity_before_purchase_and_expiry_without_credit() {
+        let mut r = award();
+        let observe = |r: &AwardReceipt| {
+            let mut doc = allocation(r, 97, 3).unwrap();
+            describe_position(&mut doc, r, Some(h(70)), Some(direct_issuance_phase(r).unwrap()), None);
+            doc
+        };
+        let filled = observe(&r);
+        assert_eq!(filled["custodyPhase"], "market-filled");
+        assert_eq!(filled["marketFilled"], true);
+        r.market_terminal = None;
+        assert!(direct_issuance_phase(&r).is_err());
+        r.gross_atoms = 0;
+        r.lp_atoms = 0;
+        r.miner_atoms = 0;
+        let waiting = observe(&r);
+        assert_eq!(waiting["custodyPhase"], "matured");
+        assert_eq!(waiting["marketFilled"], false);
+        r.market_terminal = Some(h(9));
+        r.unallocated_cash = 90;
+        let expired = observe(&r);
+        assert_eq!(expired["custodyPhase"], "market-expired-v2");
+        assert_eq!(expired["marketFilled"], false);
+        assert_eq!(waiting["positionRecipient"], expired["positionRecipient"]);
+        assert_eq!(expired["minerAtoms"], "0");
     }
 
     #[test]
@@ -479,6 +526,26 @@ mod tests {
     }
 
     #[test]
+    fn wallet_and_legacy_bond_must_agree_on_a_publication_stop_even_without_a_safe_prefix() {
+        let wallet = GetMoe3PositionResponse {
+            root: h(1).to_string(),
+            next_nonce: "7".into(),
+            settlement: Some(PositionSettlement {
+                profile: h(2), safe: None, settled: None, settled_atoms: None,
+                external_atoms: "0".into(), status: PositionStatus::Pending,
+            }),
+            ..Default::default()
+        };
+        let mut bond = wallet.clone();
+        bond.balance_atoms = "4".into();
+        assert!(same_publication(&wallet, &bond));
+        bond.settlement.as_mut().unwrap().status = PositionStatus::SafetyStop;
+        assert!(!same_publication(&wallet, &bond));
+        assert!(!same_publication(&bond, &wallet));
+        assert!(same_publication(&bond, &bond));
+    }
+
+    #[test]
     fn latest_account_must_match_the_committed_owner_and_selected_settlement_contract() {
         let committed = PositionView {
             root: h(1),
@@ -515,6 +582,9 @@ mod tests {
         });
         assert!(check_account(&live, &committed, Some(h(2))).is_ok());
         assert!(check_account(&live, &committed, Some(h(3))).is_err());
+        live.allowance_atoms = "1".into();
+        assert!(check_account(&live, &committed, Some(h(2))).is_err());
+        live.allowance_atoms = "0".into();
         live.balance_atoms = "4".into();
         assert!(check_account(&live, &committed, Some(h(2))).is_err());
         live.balance_atoms = "3".into();

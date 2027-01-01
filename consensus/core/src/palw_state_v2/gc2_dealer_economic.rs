@@ -151,7 +151,7 @@ pub(in crate::palw_state_v2) fn release_clean_gc2_dealer_principal(builder:&mut 
     }
     if now<=until || route.aux.contains_key(&(TABLE,key(super::gc2_dealer_reader::ACTIVE_SLOT_PREFIX,slot)))
         || state.tb1_stage_has_open_case(reservation) || state.court_service_holds_claim_v1(&reservation)
-        || state.qf1_unresolved_post_final_duty(reservation){return Ok(false);}
+        || state.qf1_unresolved_post_final_duty_checked(reservation)?{return Ok(false);}
     let original:OriginalLots=route.aux_row(TABLE,&key(ORIGINAL_LOTS,reservation)).ok_or_else(fail)?;
     if original.reservation!=reservation || original.until_daa!=until || original.principal_per_seat==0{return Err(fail());}
     for seat in &original.seats{

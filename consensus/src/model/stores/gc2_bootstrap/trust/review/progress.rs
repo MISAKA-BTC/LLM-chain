@@ -15,11 +15,15 @@ pub(in crate::model::stores::gc2_bootstrap::trust) enum Progress {
     PhysicalInputs,
     PhysicalPayments,
     ExternalPayments,
+    PriorPayments,
+    ProtectedPayments,
+    AcceptedPayments,
     FinalRecheck,
     CorrectedProfile,
     SelectedHistory,
     Notices,
     PaymentBinding,
+    PaymentReader,
     PaidCommitment,
     Obligations,
     Payments,
@@ -48,11 +52,14 @@ impl Progress {
             Self::PhysicalInputs => "bothGenerationsAndRecoveryOriginals",
             Self::PhysicalPayments => "paymentEdgesThroughStagedExport",
             Self::ExternalPayments => "externalPaymentsAtStagedExport",
+            Self::PriorPayments => "externalPaymentsAtStoppedOrigin",
+            Self::ProtectedPayments => "externalPaymentsAtSignedHistoryPoint",
+            Self::AcceptedPayments => "externalPaymentsAtAcceptancePoint",
             Self::FinalRecheck => "finalCustodyAndGenerationRecheck",
             Self::CorrectedProfile => "correctedProfileAndVerifier",
             Self::SelectedHistory => "stableSelectedHistory",
             Self::Notices => "originalNoticeReplay",
-            Self::PaidCommitment => "independentPaidCommitmentVerifier",
+            Self::PaymentReader | Self::PaidCommitment => "independentPaidCommitmentVerifier",
             Self::PaymentBinding => "independentPaidOriginals",
             Self::Obligations => "retainedObligationsAndExternalReservations",
             Self::Payments => "originalPaymentEdges",
@@ -76,6 +83,22 @@ impl Guard {
         *self.review_progress.lock().unwrap_or_else(|e| e.into_inner()) = progress;
     }
 
+    // A missing history permit invalidates selected observations, but
+    // cannot supply absent local originals or a missing release reader.
+    pub(in crate::model::stores::gc2_bootstrap::trust) fn awaiting_review_reader(&self) {
+        let mut step = self.review_progress.lock().unwrap_or_else(|e| e.into_inner());
+        if !matches!(
+            *step,
+            Progress::Originals
+                | Progress::IncompleteOriginal
+                | Progress::PhysicalInputs
+                | Progress::PaymentBinding
+                | Progress::PaymentReader
+        ) {
+            *step = Progress::AwaitReader;
+        }
+    }
+
     pub(in crate::model::stores::gc2_bootstrap::trust) fn review_status(&self) -> serde_json::Value {
         if !self.is_held() {
             return serde_json::Value::Null;
@@ -84,8 +107,10 @@ impl Guard {
             None => "explicitPinnedRecoveryRecord",
             Some(request) => match self.approval(request) {
                 Err(_) => Progress::Approval.key(),
-                Ok(record) if record.decoder.is_none() => Progress::RecordReader.key(),
-                Ok(_) => self.review_progress.lock().map(|v| v.key()).unwrap_or("localCustodyUnavailable"),
+                Ok(record) => match super::payments::missing_reader(record) {
+                    Some(step) => step.key(),
+                    None => self.review_progress.lock().map(|v| v.key()).unwrap_or("localCustodyUnavailable"),
+                },
             },
         };
         serde_json::json!({
@@ -185,6 +210,7 @@ mod tests {
 
     #[test]
     fn staged_review_compares_all_four_roots_on_the_exact_owner_cut() {
+        use kaspa_consensus_core::api::Gc2ReviewedMaterialsV3;
         let h = Hash64::from_u64_word;
         let mut export = ReviewTip {
             block: h(2),
@@ -196,7 +222,7 @@ mod tests {
             inner: h(5),
             palw: h(6),
             liabilities: h(7),
-            materials: h(8),
+            materials: Gc2ReviewedMaterialsV3 { root: h(8), source_references: 4, required_source_pairs: 2 },
             predecessor: h(1),
             schedule: String::new(),
             certified_index: h(10),

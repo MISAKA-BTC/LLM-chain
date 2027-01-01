@@ -11,6 +11,8 @@ use crate::{
 };
 use sha3::{Digest, Sha3_512};
 
+mod commitments;
+
 struct Prepared {
     parent: Observed,
     now: Observed,
@@ -25,6 +27,34 @@ pub(in crate::palw_state_v2) struct PaidCases(BTreeMap<Hash64, Prepared>);
 
 fn fingerprint(route: &Route, claim: Hash64) -> Option<Hash64> {
     route.aux.get(&(TABLE, key(DOCKET, claim))).map(|raw| Hash64::from_bytes(Sha3_512::digest(raw).into()))
+}
+
+// Borsh omits the populated input. Before enqueue, reconcile every new
+// receipt with the actual admissions, including filings that never win.
+// The authenticated parent prefix has already lost its transient inputs.
+fn check_admissions(claim: Hash64, added: &[Carrier], records: &[Carrier]) -> io::Result<()> {
+    let mut saved = added.iter();
+    for event in records.iter().filter(|event| event.claim() == claim) {
+        let receipt = saved.next().ok_or_else(invalid)?;
+        if !receipt.same_retained(event) {
+            return Err(invalid());
+        }
+        let input = event.authenticated_input.ok_or_else(invalid)?;
+        match &receipt.record {
+            Record::Publish(..) => {
+                if receipt.locked.is_some() || receipt.ordinary != court::accepted::source(input)? {
+                    return Err(invalid());
+                }
+            }
+            Record::First(..) | Record::Next { .. } => {
+                funding(receipt, input)?;
+            }
+        }
+    }
+    if added.is_empty() || saved.next().is_some() {
+        return Err(invalid());
+    }
+    Ok(())
 }
 
 impl PaidCases {
@@ -51,9 +81,11 @@ impl PaidCases {
                 return Err(invalid());
             }
         }
+        let prefix = prior.len();
         let old_len = old.as_ref().map(borsh::object_length).transpose()?.unwrap_or(0);
         let previous = old.map(|j| j.balances).unwrap_or_default();
         let mut next: Journal = borsh::from_slice(&p.bytes)?;
+        check_admissions(row.claim, next.accepted.get(prefix..).ok_or_else(invalid)?, records)?;
         if let Some((id, at)) = row.certificate_position()
             && next.book.times.certified.is_none()
         {
@@ -117,7 +149,7 @@ fn first(j: &Journal) -> io::Result<Option<(&Carrier, Case)>> {
     Ok(None)
 }
 
-fn funding(event: &Carrier, input: TransactionOutpoint) -> io::Result<Qf1FilingSource> {
+pub(super) fn funding(event: &Carrier, input: TransactionOutpoint) -> io::Result<Qf1FilingSource> {
     let source = court::accepted::source(input)?;
     match &event.record {
         Record::First(s, ..) if s.source == source && s.payer == event.actor && event.locked.is_some_and(|v| v.0 == source) => (),
@@ -132,11 +164,7 @@ fn derive(route: &Route, j: &Journal, event: &Carrier, id: Case, input: Transact
     let clock: native::Deadlines = route.aux_row(TABLE, &native::public_key(native::CLOCKS, claim)).ok_or_else(invalid)?;
     let e = j.book.entries.get(&id).ok_or_else(invalid)?;
     let m = e.start.manifest(clock.hard_until)?;
-    let mut h = m.evidence_hasher();
-    for p in &e.parts {
-        h.update(&p.data)
-    }
-    let evidence = Hash64::from_bytes(h.finalize().into());
+    let evidence = commitments::evidence(&m, e.parts.iter().map(|p| p.data.as_slice()));
     let block = event.at.block;
     let receipt = Qf1RefutationReceipt {
         case: block,
@@ -328,8 +356,7 @@ pub(in crate::palw_state_v2) fn reporter_for_paid(
     Ok(Some(
         receipt.decision == r.receipt.decision
             && receipt.evidence_case == r.receipt.case
-            && r.claimant == actor
-            && r.prover == payload,
+            && commitments::recipient(r.claimant, r.prover, actor, payload),
     ))
 }
 
@@ -348,14 +375,13 @@ mod tests {
         assert!(check_prefix(&[write(0, None), write(1, None), write(2, None), write(2, None)], &expected).is_err());
     }
 
-    #[test]
-    fn paid_refutation_reopens_the_locked_first_input_and_the_ordinary_continuation() {
+    fn paid_first() -> (Carrier, TransactionOutpoint, TransactionOutpoint, Part) {
         let (book, last) = upload::test_filing_prefix();
         let mut start = book.entries[&last.case].start.clone();
         let deposit = TransactionOutpoint::new(start.source, 0);
         let fee = TransactionOutpoint::new(start.source, 1);
         start.source = court::accepted::source(deposit).unwrap();
-        let mut event = Carrier {
+        let event = Carrier {
             profile: book.scope.profile,
             source_daa: 6,
             at: last.accepted,
@@ -364,10 +390,51 @@ mod tests {
             actor: start.payer,
             ordinary: court::accepted::source(fee).unwrap(),
             receiver: last.fee_recipient,
-            locked: Some((start.source, 1)),
+            locked: Some((start.source, start.quote.total().unwrap())),
             authenticated_input: Some(deposit),
             record: Record::First(start, vec![], vec![]),
         };
+        (event, deposit, fee, last)
+    }
+
+    #[test]
+    fn prepared_receipts_match_the_exact_populated_first_and_continuation_before_enqueue() {
+        let (first, deposit, fee, last) = paid_first();
+        let claim = first.claim();
+        let mut next = first.clone();
+        next.tx = Hash64::from_u64_word(128);
+        next.at.order += 1;
+        next.locked = None;
+        let ordinary = TransactionOutpoint::new(deposit.transaction_id, 2);
+        next.ordinary = court::accepted::source(ordinary).unwrap();
+        next.authenticated_input = Some(ordinary);
+        next.record =
+            Record::Next { case: last.case, generation: last.generation, index: last.index, origin: last.origin, data: last.data };
+        let mut live = [first, next];
+        let mut saved: [Carrier; 2] = borsh::from_slice(&borsh::to_vec(&live).unwrap()).unwrap();
+        assert!(saved.iter().all(|c| c.authenticated_input.is_none()));
+        check_admissions(claim, &saved, &live).unwrap();
+        assert!(check_admissions(claim, &saved, &live[..1]).is_err());
+        assert!(check_admissions(claim, &saved[..1], &live).is_err());
+        assert!(check_admissions(claim, &saved, &saved).is_err());
+        saved.swap(0, 1);
+        assert!(check_admissions(claim, &saved, &live).is_err());
+        saved.swap(0, 1);
+        live[0].authenticated_input = Some(fee);
+        assert!(check_admissions(claim, &saved, &live).is_err());
+        live[0].authenticated_input = Some(deposit);
+        live[1].authenticated_input = Some(deposit);
+        assert!(check_admissions(claim, &saved, &live).is_err());
+        live[1].authenticated_input = Some(ordinary);
+        // Only the newly admitted suffix needs an input witness.
+        check_admissions(claim, &saved[1..], &live[1..]).unwrap();
+        saved[1].receiver = Hash64::from_u64_word(129);
+        assert!(check_admissions(claim, &saved, &live).is_err());
+    }
+
+    #[test]
+    fn paid_refutation_reopens_the_locked_first_input_and_the_ordinary_continuation() {
+        let (mut event, deposit, fee, last) = paid_first();
         assert!(funding(&event, fee).is_err());
         let raw = borsh::to_vec(&event).unwrap();
         let retained = borsh::from_slice::<Carrier>(&raw).unwrap();

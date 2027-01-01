@@ -265,6 +265,43 @@ mod tests {
         assert_eq!(bad_signature_shape.encode_v1(), Err(R::Signature));
     }
     #[test]
+    fn checked_exports_bind_the_exact_admission_bond_producer_and_signed_envelope() {
+        use crate::palw_state_v2::{PalwBlockContextV2, PalwBondKeyV2};
+        let point = PalwBlockContextV2 { block: h(22), daa_score: 30, blue_score: 40, subsidy: 0 };
+        let bond = PalwBondKeyV2(crate::tx::TransactionOutpoint::new(h(23), 0));
+        let keys = libcrux_ml_dsa::ml_dsa_87::generate_key_pair([81; 32]);
+        let pk = keys.verification_key.as_ref();
+        let (mut intent, _, _) = contracts();
+        let claim = intent.base_commitment;
+        intent.producer_key_id = crate::mldsa87_primitives::mldsa87_key_id(pk);
+        let sig =
+            libcrux_ml_dsa::ml_dsa_87::sign(&keys.signing_key, intent.id_v1().as_byte_slice(), PREFIX_EXPORT_CONTEXT_V1, [82; 32]).unwrap();
+        intent.verify_signature_v1(pk, sig.as_ref()).unwrap();
+        let envelope = PalwPrefixDependencyEnvelopeV1 {
+            inner: vec![1],
+            exports: vec![PalwSignedPrefixExportV1 { intent, signature: sig.as_ref().to_vec() }],
+            consumed: None,
+        };
+        let receipt = || CheckedExportsV1 { point, claim, bond, executor: pk, envelope: &envelope };
+        assert!(receipt().matches(&point, claim, bond, pk, &envelope));
+        for other in [
+            PalwBlockContextV2 { block: h(21), ..point },
+            PalwBlockContextV2 { daa_score: 31, ..point },
+            PalwBlockContextV2 { blue_score: 41, ..point },
+        ] {
+            assert!(!receipt().matches(&other, claim, bond, pk, &envelope));
+        }
+        let other = PalwBondKeyV2(crate::tx::TransactionOutpoint::new(h(23), 1));
+        assert!(!receipt().matches(&point, claim, other, pk, &envelope));
+        assert!(!receipt().matches(&point, h(29), bond, pk, &envelope));
+        assert!(!receipt().matches(&point, claim, bond, &pk[1..], &envelope));
+        let mut copy = envelope.clone();
+        assert!(!receipt().matches(&point, claim, bond, pk, &copy));
+        copy.exports[0].signature[0] ^= 1;
+        assert!(!receipt().matches(&point, claim, bond, pk, &copy));
+    }
+
+    #[test]
     fn rfc40_prefix_contract_real_signatures_bind_all_fields_without_acceptance_cycle() {
         let keys = libcrux_ml_dsa::ml_dsa_87::generate_key_pair([71; 32]);
         let pk = keys.verification_key.as_ref();
@@ -437,6 +474,56 @@ impl super::PalwClaimLocalAdmissionContextV1 {
             },
         )))
     }
+}
+
+// Never persisted or cloned. The dispatcher holds this borrow only until
+// it reserves collateral for the very same checked carrier. PrefixUse,
+// upstream signatures and other purposes have no authority here.
+pub(crate) struct CheckedExportsV1<'a> {
+    point: crate::palw_state_v2::PalwBlockContextV2,
+    claim: Hash64,
+    bond: crate::palw_state_v2::PalwBondKeyV2,
+    executor: &'a [u8],
+    envelope: &'a PalwPrefixDependencyEnvelopeV1,
+}
+
+impl CheckedExportsV1<'_> {
+    pub(crate) fn matches(
+        self,
+        point: &crate::palw_state_v2::PalwBlockContextV2,
+        claim: Hash64,
+        bond: crate::palw_state_v2::PalwBondKeyV2,
+        producer: &[u8],
+        envelope: &PalwPrefixDependencyEnvelopeV1,
+    ) -> bool {
+        self.point == *point
+            && self.claim == claim
+            && self.bond == bond
+            && self.executor == producer
+            && std::ptr::eq(self.envelope, envelope)
+    }
+}
+
+pub(crate) fn check_for_reservation_v1<'a>(
+    state: &crate::palw_state_v2::PalwChainStateV2,
+    params: &crate::palw_state_v2::PalwStateParamsV2,
+    point: &crate::palw_state_v2::PalwBlockContextV2,
+    object: &'a crate::palw_state_v2::PalwConsensusObjectV2,
+    envelope: Option<&'a PalwPrefixDependencyEnvelopeV1>,
+) -> Result<Option<CheckedExportsV1<'a>>, crate::palw_state_v2::PalwStateV2Error> {
+    use crate::palw_state_v2::PalwConsensusObjectV2;
+    check_admission_v1(state, params, point, object, envelope)?;
+    let (Some(envelope), PalwConsensusObjectV2::FreePromptCommitted { claim, bond, executor_pubkey, .. }) = (envelope, object)
+    else {
+        return Ok(None);
+    };
+    Ok((!envelope.exports.is_empty()).then_some(CheckedExportsV1 {
+        point: *point,
+        claim: *claim,
+        bond: *bond,
+        executor: executor_pubkey,
+        envelope,
+    }))
 }
 
 /// Validate the same-carrier dependency against actual admitted source history.

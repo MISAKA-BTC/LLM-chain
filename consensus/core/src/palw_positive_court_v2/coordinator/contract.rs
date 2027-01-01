@@ -220,6 +220,30 @@ impl<C: CourtCheckerV2, V: CarrierVerifierV2> ContractCourtV2<C, V> {
     ) -> Result<Self, CourtErrorV2<C::Error, V::Error>> {
         rooted.check(ClaimForm::PositiveResultV2, &result).map_err(CourtErrorV2::Contract)?;
         result.authenticate(miner_key, signature).map_err(CourtErrorV2::Contract)?;
+        Self::from_authenticated(checker, verifier, result, service, limits, now)
+    }
+
+    pub(crate) fn for_assigned_case(
+        checker: C,
+        verifier: V,
+        rooted: &AdmissionContext,
+        selected: &crate::palw_state_v2::AssignedCaseAnchorV2,
+        limits: CourtLimitsV2,
+        now: u64,
+    ) -> Result<Self, CourtErrorV2<C::Error, V::Error>> {
+        let result = &selected.result.result;
+        rooted.check(ClaimForm::PositiveResultV2, result).map_err(CourtErrorV2::Contract)?;
+        Self::from_authenticated(checker, verifier, result.clone(), selected.case.service, limits, now)
+    }
+
+    fn from_authenticated(
+        checker: C,
+        verifier: V,
+        result: MinerResultCommit,
+        service: MinerServiceContract,
+        limits: CourtLimitsV2,
+        now: u64,
+    ) -> Result<Self, CourtErrorV2<C::Error, V::Error>> {
         service.validate(&result, now).map_err(CourtErrorV2::Contract)?;
         if now >= limits.deadline || limits.deadline > service.deadline {
             return Err(CourtErrorV2::Deadline);
@@ -267,6 +291,19 @@ impl<C: CourtCheckerV2, V: CarrierVerifierV2> ContractCourtV2<C, V> {
     pub fn last_attempt(&self) -> Option<ContractAttemptV2> {
         self.last_attempt
     }
+    /// Read the exact ID inserted by submit_frame after signature and
+    /// relation verification. Never derive a receipt from a caller's cursor.
+    pub(crate) fn checked_frame_id(&self, witness: WitnessId, first: u64) -> Option<EvidencePartId> {
+        let candidate = self.candidate.as_ref()?;
+        if candidate.witness.id() != witness
+            || candidate.next != first.checked_add(1)?
+            || candidate.receipts.len() as u64 != candidate.next
+        {
+            return None;
+        }
+        candidate.receipts.last().copied()
+    }
+
     pub fn reserved_receipt_bytes(&self) -> u64 {
         self.candidate.as_ref().map_or(0, |x| x.receipts.capacity() as u64 * std::mem::size_of::<EvidencePartId>() as u64)
     }
@@ -290,6 +327,47 @@ impl<C: CourtCheckerV2, V: CarrierVerifierV2> ContractCourtV2<C, V> {
     ) -> Result<CandidateOpenV2, CourtErrorV2<C::Error, V::Error>> {
         self.check_open(now)?;
         witness.authenticate(&self.result, panel_key, signature).map_err(CourtErrorV2::Contract)?;
+        self.open_checked_candidate(witness, context, now)
+    }
+
+    pub(crate) fn open_prepared_candidate(
+        &mut self,
+        witness: PanelWitnessCommit,
+        panel_key: &[u8; PUBKEY_BYTES],
+        signature: &[u8; SIGNATURE_BYTES],
+        context: crate::palw_positive_contract_v2::CheckContext,
+        now: u64,
+    ) -> Result<CandidateOpenV2, CourtErrorV2<C::Error, V::Error>>
+    where
+        C: NodeChecker<Context = crate::palw_positive_contract_v2::CheckContext>,
+    {
+        self.check_open(now)?;
+        if !context.matches_signed_witness(&self.result, &witness, panel_key, signature) {
+            return Err(CourtErrorV2::Contract(ContractError::Identity));
+        }
+        self.open_checked_candidate(witness, context, now)
+    }
+
+    pub(crate) fn matches_opened_witness(
+        &self,
+        witness: &PanelWitnessCommit,
+        panel_key: &[u8; PUBKEY_BYTES],
+        signature: &[u8; SIGNATURE_BYTES],
+    ) -> bool
+    where
+        C: NodeChecker<Context = crate::palw_positive_contract_v2::CheckContext>,
+    {
+        self.candidate.as_ref().is_some_and(|active| {
+            active.witness == *witness && active.context.matches_signed_witness(&self.result, witness, panel_key, signature)
+        })
+    }
+
+    fn open_checked_candidate(
+        &mut self,
+        witness: PanelWitnessCommit,
+        context: C::Context,
+        now: u64,
+    ) -> Result<CandidateOpenV2, CourtErrorV2<C::Error, V::Error>> {
         self.verifier.authorize_candidate(&self.result, &witness).map_err(CourtErrorV2::Carrier)?;
         if self.checker.context_witness_id(&context) != witness.id() {
             return Err(CourtErrorV2::Contract(ContractError::Identity));

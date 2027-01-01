@@ -13,6 +13,9 @@ use crate::palw_native_resource_v1::{
 };
 use crate::palw_state_v2::court6h::PayloadPinsV1;
 
+mod custody;
+pub(super) use custody::{check_delta, check_entries};
+
 fn mismatch() -> PalwStateV2Error {
     PalwStateV2Error::DeltaMismatch("minimal deferred expiry lost its adopted native contract")
 }
@@ -63,14 +66,27 @@ fn selected_contract(
     let route = state.kernel_route.as_ref().ok_or_else(mismatch)?;
     let source = state.gc2_original_source(claim).map_err(|_| mismatch())?.ok_or_else(mismatch)?;
     let accepted = source_offer(route, value, &source, claim, reservation, expires_at).map_err(|_| mismatch())?;
-    if let Some(row) = state.bond_budget().and_then(|b| b.claim_row(&reservation)) {
+    // Rebinding moved the whole Job reserve to one EXEC. An issued or
+    // partially consumed right is never an unissued expiry, even after GC.
+    let budget = state.bond_budget().ok_or_else(mismatch)?;
+    if budget.claim_row(&accepted.reward_reservation).is_some()
+        || state.moe3_consumed_slot(reservation)?.is_some()
+        || state.confirmation_award(claim).map_err(|_| mismatch())?.is_some()
+        || state.private_moe2_exec_settlement(&claim).is_some()
+    { return Err(mismatch()); }
+    if let Some(row) = budget.claim_row(&reservation) {
         let PalwBudgetOriginV1::FastExecBound { close, slot, expires_at: bound,
             offer, offer_accepted_daa, source_anchor } = row.origin else { return Err(mismatch()); };
         if close != source.work.execution_anchor || slot != source.work.exec_slot
             || offer != accepted.id() || offer_accepted_daa != accepted.accepted.daa_score
             || row.accepted_daa != accepted.accepted.daa_score || source_anchor != accepted.offer.source_anchor
             || accepted.offer.job.quote.deadline.checked_add(1) != Some(bound) || expires_at > bound
+            || row.bond != accepted.offer.job.quote.funding_bond
+            || row.model.is_none_or(|(model, _)| model != accepted.offer.job.quote.model)
+            || row.reserved.claims != 1 || row.consumed != crate::palw_bond_budget_v1::PalwBudgetVectorV1::ZERO
+            || (row.reserved.reward_sompi != 0 && row.reserved.reward_sompi != accepted.reserved_reward_sompi)
         { return Err(mismatch()); }
+        budget.unissued_exec_views(reservation, row).map_err(|_| mismatch())?;
     }
     // A collected budget row cannot remove the retained native source owners.
     Ok(accepted.id())
@@ -217,11 +233,18 @@ fn pending_contract(
     claim: Hash64, reservation: Hash64, expires_at: u64,
 ) -> Result<(Hash64, bool), PalwStateV2Error> {
     let offer = selected_contract(state, value, claim, reservation, expires_at)?;
+    if state.last_point().is_none_or(|point| point.daa_score < expires_at)
+        && state.bond_budget().and_then(|book| book.claim_row(&reservation)).is_none()
+    {
+        // The signed EXEC lasts at least until this cutoff. Ordinary
+        // budget GC cannot have removed it on an earlier parent.
+        return Err(mismatch());
+    }
     let route = state.kernel_route.as_ref().ok_or_else(mismatch)?;
     let due = scoped_deferred_award_due_key(MINIMAL_DEFERRED_AWARD_DUE, expires_at, claim);
     if pending_deferred_award_due(route, expires_at, claim).map_err(|_| mismatch())? != Some((due, reservation))
         || state.qf1_deferred_award_window(claim) != Some((reservation, expires_at))
-        || state.moe3_award_receipt(claim).is_some() || state.qf1_expired_award(claim).is_some()
+        || route.aux.contains_key(&(TABLE, public_key(DEFERRED_AWARD_EXPIRED, claim)))
     { return Err(mismatch()); }
     let accepted = state.fast_cycle_offer(offer).map_err(|_| mismatch())?.ok_or_else(mismatch)?;
     let _read_workspace = review_read_workspace(route, &accepted, claim)?;
@@ -235,7 +258,7 @@ fn pending_contract(
     }
     let held = obligations_required(pins, failed.is_some());
     if held && state.bond_budget().and_then(|budget| budget.claim_row(&reservation)).is_none_or(|row|
-        !row.open || !row.live || row.consumed != crate::palw_bond_budget_v1::PalwBudgetVectorV1::ZERO)
+        !row.open || !row.live || row.reserved.reward_sompi != accepted.reserved_reward_sompi)
     {
         // A compact source authenticates history, but cannot recreate released money.
         return Err(mismatch());

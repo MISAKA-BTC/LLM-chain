@@ -1,6 +1,7 @@
 //! Current-prefix money derivation and the same native checkpoint's settlement
 //! writer. A persisted pass, caller boolean or arbitrary provider trait cannot
 //! create the authenticated P/service/liability replay session.
+pub(super) mod retained;
 pub(super) mod settlement;
 pub(super) mod successor;
 pub(super) mod terminal;
@@ -11,7 +12,7 @@ use crate::tx::Transaction;
 use crate::{
     palw_positive_assignment_funds_v2::{AssignmentAuthorizedDueV2, AssignmentSpendPlanV2, native_assignment_outpoint_v2},
     palw_positive_court_v2::coordinator::assignment_body::{
-        PositiveAssignmentNativeBodyV2, PositiveAssignmentNativeOperationV2, decode_assignment_body_v2,
+        PositiveAssignmentNativeBodyV2, PositiveAssignmentNativeOperationV2, scan_assignment_body_v2,
     },
     palw_positive_rows_v2::PositiveRowsV2,
     palw_settlement_once_v1::{
@@ -59,7 +60,14 @@ pub(super) fn check_partial_receipt_v2(
     now: u64,
     retention_until: u64,
 ) -> Result<(), PalwStateV2Error> {
-    if supplied != [accepted] || now < accepted.origin.accepted_daa || now >= retention_until || retention_until == u64::MAX {
+    if supplied != [accepted] {
+        return Err(refused("partial op12 requires the exact accepted receipt in its original journal window"));
+    }
+    check_partial_window_v2(accepted, now, retention_until)
+}
+
+pub(super) fn check_partial_window_v2(accepted: AcceptedMaterial, now: u64, retention_until: u64) -> Result<(), PalwStateV2Error> {
+    if now < accepted.origin.accepted_daa || now >= retention_until || retention_until == u64::MAX {
         return Err(refused("partial op12 requires the exact accepted receipt in its original journal window"));
     }
     Ok(())
@@ -79,7 +87,9 @@ impl PalwSettlementObligationV1 {
         )
     }
 
-    pub(crate) fn assignment_service_v2(assignment: AssignmentId, response: Digest, provider: PrincipalId) -> Self {
+    /// Recompute the service subject from an authenticated response. This
+    /// does not establish performance, recipient eligibility or payment.
+    pub fn assignment_service_v2(assignment: AssignmentId, response: Digest, provider: PrincipalId) -> Self {
         Self::with_party(
             PalwSettlementLegV1::AssignmentServiceFee,
             palw_settlement_subject_v1(b"assignment-service/v2", &[&assignment.0.0, &response.0]),
@@ -90,7 +100,7 @@ impl PalwSettlementObligationV1 {
 
     /// The cursor is denominated in returned sompi for one original
     /// funding leg, independent of the account's current UTXO or row key.
-    pub(crate) fn assignment_return_v2(
+    pub fn assignment_return_v2(
         assignment: AssignmentId,
         original: NativeOutpoint,
         source: u8,
@@ -104,9 +114,28 @@ impl PalwSettlementObligationV1 {
         );
         Self::with_party(leg, subject, party.0.0, returned)
     }
+
+    /// Resolve a return against the four cursors *before* this spend.
+    /// Several legs share one payment output, never a cursor advanced by
+    /// another row from the same transaction.
+    pub(crate) fn assignment_return_source_v2(
+        assignment: AssignmentId,
+        original: NativeOutpoint,
+        party: PrincipalId,
+        leg: AssignmentSettlementLegV2,
+        before: [u64; 4],
+        once: Digest,
+    ) -> Option<u8> {
+        use AssignmentSettlementLegV2::{CapitalReturn, Refund};
+        (0..4u8).find(|&source| {
+            leg == (if source == 2 { CapitalReturn } else { Refund })
+                && Self::assignment_return_v2(assignment, original, source, party, before[source as usize]).id_v1() == once.0
+        })
+    }
 }
 
-pub(super) fn settlement_prefix(id: AssignmentId) -> Vec<u8> {
+/// Native key prefix for all settlement rows belonging to one Assignment.
+pub fn settlement_prefix(id: AssignmentId) -> Vec<u8> {
     let mut prefix = NativeRowKey::AssignmentSettlement {
         assignment: id,
         leg: AssignmentSettlementLegV2::WorkerPayment,
@@ -119,37 +148,38 @@ pub(super) fn settlement_prefix(id: AssignmentId) -> Vec<u8> {
     prefix
 }
 
-/// Service/worker/burn identity is independent of which funding account pays
-/// it. Refund tranches instead bind the original actual coin and previous
-/// refunded quantity. No caller-chosen settlement-row ordinal resets the once.
-pub(super) fn obligation(
-    row: &AssignmentFundingRow,
-    due: &AssignmentAuthorizedDueV2,
-) -> Result<PalwSettlementObligationV1, PalwStateV2Error> {
-    use AssignmentSettlementLegV2 as L;
-    let (leg, subject, ordinal) = match due.kind {
-        L::WorkerPayment => return Ok(PalwSettlementObligationV1::assignment_worker_v2(row.assignment, due.party)),
-        L::ServiceFee => return Ok(PalwSettlementObligationV1::assignment_service_v2(row.assignment, due.receipt.digest, due.party)),
-        L::Burn => (
-            PalwSettlementLegV1::AssignmentContractualBurn,
-            palw_settlement_subject_v1(b"assignment-burn/v2", &[&row.assignment.0.0, &due.receipt.digest.0]),
-            0,
-        ),
-        L::CapitalReturn | L::Refund => {
-            let returned = source_leg(row, due.source_leg)?.refunded;
-            if (due.kind == L::CapitalReturn) != (due.source_leg == 2) {
-                return Err(refused("return does not match its original funding leg"));
+impl AssignmentAuthorizedDueV2 {
+    /// Service/worker/burn identity is independent of which funding account pays
+    /// it. Refund tranches instead bind the original actual coin and previous
+    /// refunded quantity. No caller-chosen settlement-row ordinal resets the once.
+    pub(crate) fn obligation(&self, row: &AssignmentFundingRow) -> Result<PalwSettlementObligationV1, PalwStateV2Error> {
+        use AssignmentSettlementLegV2 as L;
+        let (leg, subject, ordinal) = match self.kind {
+            L::WorkerPayment => return Ok(PalwSettlementObligationV1::assignment_worker_v2(row.assignment, self.party)),
+            L::ServiceFee => {
+                return Ok(PalwSettlementObligationV1::assignment_service_v2(row.assignment, self.receipt.digest, self.party));
             }
-            return Ok(PalwSettlementObligationV1::assignment_return_v2(
-                row.assignment,
-                row.original_outpoint,
-                due.source_leg,
-                due.party,
-                returned,
-            ));
-        }
-    };
-    Ok(PalwSettlementObligationV1::with_party(leg, subject, due.party.0.0, ordinal))
+            L::Burn => (
+                PalwSettlementLegV1::AssignmentContractualBurn,
+                palw_settlement_subject_v1(b"assignment-burn/v2", &[&row.assignment.0.0, &self.receipt.digest.0]),
+                0,
+            ),
+            L::CapitalReturn | L::Refund => {
+                let returned = source_leg(row, self.source_leg)?.refunded;
+                if (self.kind == L::CapitalReturn) != (self.source_leg == 2) {
+                    return Err(refused("return does not match its original funding leg"));
+                }
+                return Ok(PalwSettlementObligationV1::assignment_return_v2(
+                    row.assignment,
+                    row.original_outpoint,
+                    self.source_leg,
+                    self.party,
+                    returned,
+                ));
+            }
+        };
+        Ok(PalwSettlementObligationV1::with_party(leg, subject, self.party.0.0, ordinal))
+    }
 }
 
 // Canonical aux140 projection shared by the checkpoint writer, retained
@@ -171,9 +201,9 @@ pub(super) fn assignment_marker(
     }
 }
 
-// Every retained A, C or J debit uses the same aux140 projection.
-// The caller also checks the leg-specific subject and evidence.
-pub(super) fn checked_assignment_marker(key: &[u8], bytes: &[u8], debit: NativeOutpoint, daa: u64) -> Option<PalwSettlementOnceRowV1> {
+/// Check the shared aux140 projection for an A, C or J debit. Callers
+/// must independently match the original obligation, amount and payment.
+pub fn checked_assignment_marker(key: &[u8], bytes: &[u8], debit: NativeOutpoint, daa: u64) -> Option<PalwSettlementOnceRowV1> {
     let marker: PalwSettlementOnceRowV1 = borsh::from_slice(bytes).ok()?;
     marker.validate_v1(key).ok()?;
     (marker.amount != 0 && marker == assignment_marker(marker.obligation, debit, marker.amount, daa)).then_some(marker)
@@ -219,8 +249,10 @@ impl TransitionBuilder<'_> {
         }
         let limits = action.rules().body_limits().map_err(refused)?;
         let literal_body = tx.payload.get(3..).ok_or_else(|| refused("missing exact op12 payload"))?;
-        let decoded = decode_assignment_body_v2(literal_body, limits).map_err(refused)?;
-        if &decoded != body {
+        // The dispatcher's bounded decode is still live. Compare its canonical
+        // bytes without allocating a second copy of every accepted receipt.
+        let summary = scan_assignment_body_v2(literal_body, limits).map_err(refused)?;
+        if !crate::palw_positive_funding_relay_v2::canonical_equal(body, literal_body) {
             return Err(refused("raw op12 body changed"));
         }
         if let PositiveAssignmentNativeOperationV2::SettleAssignment { assignment, case: Some(case), receipts } = &body.operation
@@ -230,7 +262,7 @@ impl TransitionBuilder<'_> {
                 tx.inputs.first().is_some_and(|input| input.previous_outpoint == native_assignment_outpoint_v2(point))
             })
         {
-            return self.apply_case_source_settlement_v2(ctx, action, *assignment, *case, receipts);
+            return self.apply_case_source_settlement_v2(ctx, action, *assignment, *case, receipts, summary);
         }
         if self.native_writers_tracking_v1() {
             let mut quote = native_writers::NativeWriteQuoteV1::new("Assignment settlement input amount workspace");
@@ -252,13 +284,19 @@ impl TransitionBuilder<'_> {
 
     fn next_assignment_settlement_ordinal_v2(
         &mut self,
-        id: AssignmentId,
-        leg: AssignmentSettlementLegV2,
-        party: misaka_palw_positive_contract::identity::PrincipalId,
+        funds: &AssignmentFundingRow,
+        due: &AssignmentAuthorizedDueV2,
+        origin: misaka_palw_positive_contract::rows::AcceptedOrigin,
     ) -> Result<u64, PalwStateV2Error> {
+        let (id, leg, party) = (funds.assignment, due.kind, due.party);
+        let mut checked = settlement::Paid::default();
+        let mut paying = 0;
         if self.native_writers_tracking_v1() {
             let mut quote = native_writers::NativeWriteQuoteV1::new("Assignment settlement ordinal prefix keys");
             quote.exact::<u8>(2 * 142)?;
+            if leg == AssignmentSettlementLegV2::ServiceFee {
+                quote.exact::<u8>(64)?; // The prior unit's once key.
+            }
             self.admit_native_write_v1(quote)?;
         }
         let mut prefix = NativeRowKey::AssignmentSettlement { assignment: id, leg, party, ordinal: 0 }.encode();
@@ -277,6 +315,11 @@ impl TransitionBuilder<'_> {
             if row.assignment != id || row.leg != leg || row.party != party {
                 return Err(refused("different settlement sequence"));
             }
+            // The ordinal spans A and all J. Reuse this scan to reconcile
+            // A alone, including earlier outputs of the current carrier.
+            if leg == AssignmentSettlementLegV2::ServiceFee {
+                checked.prior_service(&route.aux, funds, row, origin, due.recipient, &mut paying)?;
+            }
             next = next.max(row.ordinal.checked_add(1).ok_or_else(|| refused("settlement ordinal exhausted"))?);
             count = count.checked_add(1).ok_or_else(|| refused("settlement count exhausted"))?;
         }
@@ -284,6 +327,9 @@ impl TransitionBuilder<'_> {
         // The canonical keys are unique, so count == max + 1 excludes holes.
         if count != next {
             return Err(refused("missing settlement predecessor"));
+        }
+        if leg == AssignmentSettlementLegV2::ServiceFee {
+            checked.proposed(funds, due.receipt, due.amount, paying)?;
         }
         Ok(next)
     }
@@ -301,6 +347,7 @@ impl TransitionBuilder<'_> {
         if rooted.funding != plan.old || plan.transaction != tx.id() || plan.daa != ctx.daa_score {
             return Err(refused("settlement CAS or actual transaction changed"));
         }
+        plan.check_populated_debit_v2(tx, action.entries(), action.fee()).map_err(refused)?;
         if !self.params.settlement_once_active_at(ctx.daa_score) {
             return Err(refused("actual settlement-once owner is dormant"));
         }
@@ -333,21 +380,19 @@ impl TransitionBuilder<'_> {
         )
         .map_err(refused)?;
         let new = plan.accepted_funding_row_v2(&frame, &payload).map_err(refused)?;
-        if let Some(point) = new.current_outpoint {
-            self.require_assignment_output_unlocked_v2(point)?;
-        }
+        self.state.check_assignment_debit_points_v2(tx, new.current_outpoint)?;
         let successor = self.bind_poster_successor_v2(ctx, action, &rooted.assignment, plan)?;
         let checkpoint = self.try_checkpoint()?;
         let result = (|| {
             for due in &plan.authorization.dues {
-                let obligation = obligation(&plan.old, due)?;
+                let obligation = due.obligation(&plan.old)?;
                 self.write_assignment_once_v2(
                     obligation,
                     plan.old.current_outpoint.ok_or_else(|| refused("drained before debit"))?,
                     due.amount,
                     ctx.daa_score,
                 )?;
-                let ordinal = self.next_assignment_settlement_ordinal_v2(id, due.kind, due.party)?;
+                let ordinal = self.next_assignment_settlement_ordinal_v2(&plan.old, due, origin)?;
                 let row = AssignmentSettlementRow {
                     assignment: id,
                     funding: AssignmentSettlementFundingV2::Poster,
@@ -392,7 +437,7 @@ impl TransitionBuilder<'_> {
 // different person. Retirement never transfers a completed unit to the
 // successor. Role and signature authentication remain the journal owner's job.
 pub(super) fn fixed_provider(aux: &BTreeMap<(u8, Vec<u8>), Vec<u8>>, assignment: AssignmentId) -> Option<(PrincipalId, Digest)> {
-    use misaka_palw_positive_contract::assignment::{AssignmentRoleV2, rows::AssignmentRoleAuthorizationV2};
+    use misaka_palw_positive_contract::assignment::AssignmentRoleV2;
     let read = |key: NativeRowKey| {
         let key = (KERNEL_AUX_TABLE, key.encode());
         Some(NativeRowValue::decode(&key.1, aux.get(&key)?).ok()?.body)
@@ -400,20 +445,7 @@ pub(super) fn fixed_provider(aux: &BTreeMap<(u8, Vec<u8>), Vec<u8>>, assignment:
     let NativeRowBody::Assignment(a) = read(NativeRowKey::Assignment(assignment))? else { return None };
     let key = NativeRowKey::AssignmentRole { assignment, role: AssignmentRoleV2::Worker, bond: a.bundle.terms.worker };
     let NativeRowBody::AssignmentRole(worker) = read(key)? else { return None };
-    if worker.authorization != AssignmentRoleAuthorizationV2::Initial
-        || worker.key != a.worker_key
-        || worker.origin != a.origin
-        || worker.lease != a.reservation
-        || worker.admission != a.admission_material
-        || worker.bundle != a.bundle.id()
-        || worker.funding.is_some()
-    {
-        return None;
-    }
-    Some((
-        misaka_palw_positive_contract::identity::principal(&worker.key),
-        Digest(kaspa_hashes::blake2b_512_address_payload(&worker.key).as_bytes()),
-    ))
+    crate::palw_positive_assignment_funds_v2::fixed_service_provider_v2(&a, &worker)
 }
 
 /// Validate the original payer and role on every selected J reference.

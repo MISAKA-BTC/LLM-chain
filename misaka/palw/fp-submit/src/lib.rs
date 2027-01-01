@@ -613,20 +613,28 @@ fn check_payment(
 // handed the original bytes to the transport even when it returned Pending.
 async fn poll_authorized<G, T>(
     expected: String,
-    mut acquire: impl FnMut() -> std::io::Result<G>,
+    mut acquire: impl FnMut() -> std::io::Result<Option<G>>,
     dispatch: impl Future<Output = T>,
 ) -> Result<T, FpSubmitError> {
     use std::task::Poll;
     let mut dispatch = std::pin::pin!(dispatch);
-    let mut started = false;
+    let mut protected = None;
     std::future::poll_fn(|cx| {
-        let _guard = match acquire() {
-            Ok(guard) => guard,
-            Err(_) if started => return Poll::Ready(Err(FpSubmitError::DispatchUnresolved { expected: expected.clone() })),
-            Err(error) => return Poll::Ready(Err(FpSubmitError::Rpc { call: "local issuer", error: error.to_string() })),
+        let unresolved = || Poll::Ready(Err(FpSubmitError::DispatchUnresolved { expected: expected.clone() }));
+        let guard = match acquire() {
+            Ok(guard) if protected.is_none_or(|prior| prior == guard.is_some()) => guard,
+            Err(error) if protected.is_none() => return Poll::Ready(Err(FpSubmitError::Rpc { call: "local issuer", error: error.to_string() })),
+            _ => return unresolved(),
         };
-        started = true;
-        dispatch.as_mut().poll(cx).map(Ok)
+        protected = Some(guard.is_some());
+        let result = dispatch.as_mut().poll(cx);
+        // A node permit may use a read lock. Never reacquire recursively
+        // when an issuer stop is already draining that reader.
+        drop(guard);
+        if result.is_ready() && protected == Some(true) && !matches!(acquire(), Ok(Some(_))) {
+            return unresolved();
+        }
+        result.map(Ok)
     })
     .await
 }
@@ -1686,7 +1694,7 @@ mod tests {
         });
         let held = futures::executor::block_on(poll_authorized(
             plan.txid.clone(),
-            || Err::<(), _>(std::io::Error::other("stopped")),
+            || Err::<Option<()>, _>(std::io::Error::other("stopped")),
             submit,
         ));
         assert!(matches!(held, Err(FpSubmitError::Rpc { .. })));
@@ -1700,7 +1708,7 @@ mod tests {
                     assert!(lock.try_write().is_ok(), "no guard across a pending poll");
                     return Err(std::io::Error::other("stopped"));
                 }
-                Ok(lock.read().unwrap())
+                Ok(Some(lock.read().unwrap()))
             },
             std::future::poll_fn(|cx| {
                 assert_eq!(polls.replace(1), 0, "no retry after handoff");
@@ -1710,6 +1718,22 @@ mod tests {
         );
         let interrupted = futures::executor::block_on(handoff_with(&plan, Some(&dir), dispatch));
         assert!(matches!(interrupted, Err(FpSubmitError::DispatchUnresolved { expected }) if expected == plan.txid));
+        let (name, original) = plan.material.as_ref().unwrap();
+        assert!(!dir.join(name).exists());
+        assert_eq!(std::fs::read(dir.join(format!("{name}.partial"))).unwrap().as_slice(), original.as_slice());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn withdrawal_in_the_final_broadcast_poll_keeps_the_original_staged_files() {
+        let (_, bytes) = sample_payload();
+        let tx = commitment_tx(bytes, SUBNETWORK_ID_PALW_FP_COMMITMENT);
+        let dir = tempdir("final-dispatch-stop");
+        let plan = plan_submission(&tx, &FpStaging { retention_dir: Some(&dir), ..Default::default() }, 0).unwrap();
+        let mut lease = Some(());
+        let reply = poll_authorized(plan.txid.clone(), || Ok(lease.take()), async { plan.txid.clone() });
+        let outcome = futures::executor::block_on(handoff_with(&plan, Some(&dir), reply));
+        assert!(matches!(outcome, Err(FpSubmitError::DispatchUnresolved { expected }) if expected == plan.txid));
         let (name, original) = plan.material.as_ref().unwrap();
         assert!(!dir.join(name).exists());
         assert_eq!(std::fs::read(dir.join(format!("{name}.partial"))).unwrap().as_slice(), original.as_slice());

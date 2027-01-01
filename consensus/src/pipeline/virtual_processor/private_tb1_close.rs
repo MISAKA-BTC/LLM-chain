@@ -146,8 +146,7 @@ impl ConsensusApi for CloseHistory<'_> {
     }
     fn palw_with_gc2_acceptance_v1(&self, block: Hash64, limits: kaspa_consensus_core::palw_gc2::profile::HistoryLimits,
         visit: &mut dyn FnMut(&kaspa_consensus_core::acceptance_data::AcceptanceData) -> std::io::Result<()>) -> std::io::Result<()> {
-        self.0.acceptance_data_store.with_gc2_acceptance_v1(block, limits, |data| visit(data))
-            .map_err(crate::consensus::reader_store_io_error)?
+        self.0.with_gc2_payment_acceptance_v1(block, limits, |data| visit(data))
     }
 
     fn palw_schedule_plan_blue_at(&self, parent: Hash64, anchor: Hash64) -> std::io::Result<Option<u64>> {
@@ -701,6 +700,10 @@ impl VirtualStateProcessor {
             if view.ghostdag_data.selected_parent != parent || view.parents.len() != parents.len()
                 || !parents.iter().all(|hash| view.parents.contains(hash)) {
                 return Err(RuleError::LocalNativeStateContextUnavailable(HistoryUnavailable));
+            }
+            if !state.minimal_supplier_pair_free(&self.native_redemption_params_v33, funding.inputs)
+                .map_err(|_| RuleError::LocalNativeStateContextUnavailable(HistoryUnavailable))? {
+                return Ok(None);
             }
             if !funding.covers_registration(&self.native_redemption_params_v33, &state, terms, local, |point| stores.utxo_set.get(point)) {
                 return Ok(None);

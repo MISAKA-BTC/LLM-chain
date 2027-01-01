@@ -218,6 +218,30 @@ pub(super) fn check_history(route: &Route, required: bool) -> io::Result<()> {
     Ok(())
 }
 
+// At the LP row both directions see the pre-purchase market and Wallet:
+// redo has yet to write the two following rows, undo has restored both.
+// Use only the supplied prefix. The child-level check_credit separately
+// authenticates this account against the accepted contract and Final.
+#[inline]
+pub(in crate::palw_state_v2) fn check_fill_backing(
+    state: &PalwChainStateV2,
+    tail: &[PalwDeltaEntryV2],
+) -> Result<(), PalwStateV2Error> {
+    let Some(PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key, .. }) = tail.first() else { return Ok(()) };
+    if !key.starts_with(PREFIX) {
+        return Ok(());
+    }
+    let Some(PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key, .. }) = tail.get(2) else { return Ok(()) };
+    let Some(data) = key.strip_prefix(b"MOE3h") else { return Ok(()) };
+    if data.len() != 128 {
+        return Err(BAD);
+    }
+    let model = Hash64::from_bytes(data[..64].try_into().map_err(|_| BAD)?);
+    let recipient = Hash64::from_bytes(data[64..].try_into().map_err(|_| BAD)?);
+    let (present, _) = state.moe3_wallet_status(model, recipient)?;
+    present.then_some(()).ok_or(BAD)
+}
+
 // The same forward entries are available before undo and after redo. Check
 // the *intermediate* balances, even when another swap touches this pool in
 // the same block. No traversal of earlier awards or balances.
@@ -226,8 +250,10 @@ pub(crate) fn check_replay(
     point: PalwBlockContextV2,
     entries: &[PalwDeltaEntryV2],
 ) -> Result<(), PalwStateV2Error> {
-    let mut recorded = std::collections::BTreeSet::new();
-    let mut filled = std::collections::BTreeSet::new();
+    // Every writer records LP, pool and beneficiary before completing
+    // the receipt. MDC and service rows can intervene. Keep the consumed
+    // source in this one index so a repeated pair cannot reopen it.
+    let mut credits = std::collections::BTreeMap::new();
     for (i, entry) in entries.iter().enumerate() {
         let PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key: k, old, new } = entry else { continue };
         if k.starts_with(b"MOE3r") && k.len() == 69 {
@@ -251,10 +277,14 @@ pub(crate) fn check_replay(
             }
             if let Some(award) = next.filter(|r| r.gross_atoms > 0) {
                 let route = state.kernel_route.as_ref().ok_or(BAD)?;
-                if award.market_terminal == Some(point.block) && route.aux.contains_key(&(TABLE, id(award.source))) {
+                if route.aux.contains_key(&(TABLE, id(award.source))) {
+                    // Only a purchase at issuance can create the receipt. A
+                    // deferred fill must consume its original unfilled image
+                    // so undo restores the pending award, including its Bond.
                     let (actual, selected) = owner(route, award.source).map_err(|_| BAD)?;
-                    if actual != claim || prior.is_some_and(|r| !follows(r, &award))
-                        || !follows(award.clone(), &selected) || !filled.insert(award.source) {
+                    if actual != claim || award.market_terminal != Some(point.block)
+                        || prior.map_or(award.block != point.block, |r| !follows(r, &award))
+                        || !follows(award.clone(), &selected) || credits.insert(award.source, true) != Some(false) {
                         return Err(BAD);
                     }
                 } else if destination(route, claim, &award).map_err(|_| BAD)?.is_some() {
@@ -268,13 +298,15 @@ pub(crate) fn check_replay(
         let route = state.kernel_route.as_ref().ok_or(BAD)?;
         let (claim, award) = owner(route, source).map_err(|_| BAD)?;
         let raw = new.as_ref().ok_or(BAD)?;
-        if !recorded.insert(source) || old.is_some() || award.market_terminal != Some(point.block) || route.aux.get(&(TABLE, k.clone())) != Some(raw) {
+        if credits.insert(source, false).is_some() || old.is_some() || award.market_terminal != Some(point.block) || route.aux.get(&(TABLE, k.clone())) != Some(raw) {
             return Err(BAD);
         }
-        let fill = reopen(route, claim, &award, raw).map_err(|_| BAD)?;
+        let issuance = minimal_review::position_origin(route, claim, &award).map_err(|_| BAD)?;
+        let wallet = resolve_at_fill(route, claim, &award, issuance, Some(point.daa_score)).map_err(|_| BAD)?;
+        let fill = reopen_for(route, &award, raw, wallet).map_err(|_| BAD)?;
         check_credit(entries, i, &award, fill.before, fill.after, fill.wallet)?;
     }
-    if filled != recorded {
+    if credits.values().any(|&consumed| !consumed) {
         return Err(BAD);
     }
     Ok(())
@@ -297,8 +329,8 @@ pub(super) fn check_credit(
         || account != &super::account(award, wallet)
         || borsh::from_slice::<MarketAmounts>(prev).map_err(|_| BAD)? != before
         || borsh::from_slice::<MarketAmounts>(next).map_err(|_| BAD)? != after
-        || prior > before.holders
-        || prior.checked_add(award.miner_atoms) != Some(borsh::from_slice::<u128>(credited).map_err(|_| BAD)?)
+        || miner_balance_after(prior, before.holders, award.miner_atoms).map_err(|_| BAD)?
+            != borsh::from_slice::<u128>(credited).map_err(|_| BAD)?
     {
         return Err(BAD);
     }

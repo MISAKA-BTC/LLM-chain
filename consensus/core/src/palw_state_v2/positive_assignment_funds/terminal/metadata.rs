@@ -4,20 +4,36 @@
 use super::super::successor::{Addition, Earlier};
 use super::*;
 use crate::palw_positive_assignment_funds_v2::{AssignmentPhysicalProfileV2, AssignmentPhysicalUsageV2};
+use crate::palw_positive_assignment_resources_v2::{AssignmentWorkQuantitiesV2, AssignmentWorkScheduleV2};
 use misaka_palw_positive_contract::rows::AcceptedOrigin;
 use std::collections::BTreeSet;
+mod receipt;
+pub(super) mod selection;
 
 pub(in super::super) struct Confirmation<'a> {
     pub before: AcceptedOrigin,
     pub first: AcceptedOrigin,
     pub parts: &'a [Part<'a>],
     pub max_parts: u32,
+    // Mandatory work reconstructed by the native presentation owner.
+    // It is checked against the writer receipt, never used as a price.
+    pub checks: AssignmentWorkQuantitiesV2,
+}
+
+// A separately recorded admission receipt is evidence of the existing
+// Open/Join charge. It does not confer a second service or choose a price.
+#[derive(Clone, Copy)]
+pub(in super::super) struct AdmissionReceipt {
+    pub position: u64,
+    pub accepted: AcceptedMaterial,
+    pub checks: AssignmentWorkQuantitiesV2,
 }
 
 pub(in super::super) struct Original<'a> {
     pub join: Option<Earlier>,
     pub measured: Metadata<'a>,
     pub admission: &'a [u8],
+    pub admission_receipt: Option<AdmissionReceipt>,
     // One canonical original per item, independent of transport boundaries.
     pub items: &'a [&'a [u8]],
     pub manifest: Digest,
@@ -26,6 +42,71 @@ pub(in super::super) struct Original<'a> {
 }
 
 impl Original<'_> {
+    // The Open and each accepted Join have exactly one admission. Their
+    // transaction may have other native events; the *journal* has no gap.
+    fn admission_position(&self) -> Option<u64> {
+        let record = self.admission_receipt?;
+        let ordinal = self.measured.admitted_position.checked_add(1)?;
+        (record.position == ordinal).then_some(ordinal)
+    }
+
+    pub(super) fn check_admission_slot(&self, journal: Journal<'_>, rows: &PositiveRowsV2<'_>, id: AssignmentId) -> Option<()> {
+        let ordinal = self.admission_position()?;
+        let (open, controls) = journal.admissions();
+        let at = usize::try_from(self.measured.admitted_position).ok()?;
+        let parent = match at {
+            0 => open,
+            n => controls.get(n - 1)?.carriage(),
+        };
+        // Open is separate from controls. The Admission immediately
+        // following physical ordinal n is at controls[n].
+        let carrier = controls.get(at)?.carriage();
+        let key = NativeRowKey::AssignmentJournalFrame { assignment: id, ordinal };
+        let NativeRowBody::AssignmentJournalFrame(frame) = rows.read(key).ok()??.body else { return None };
+        if frame.header.ordinal != ordinal
+            || frame.header.assignment != id
+            || frame.header.origin != carrier.origin()
+            || frame.payload != self.admission_receipt?.accepted
+            || self.measured.admission.origin != parent.origin()
+            || !frame.header.is_receipt_of(parent.origin())
+            || !parent.matches_signed_carrier_v2(carrier.transaction(), carrier.entries(), carrier.fee(), carrier.selected_parent())
+        {
+            return None;
+        }
+        Some(())
+    }
+}
+
+// An unearned retention fee has no Unit or once marker. Retain the
+// native negative finding itself so equal payouts cannot substitute a
+// different manifest, event or decision position during recovery.
+#[derive(Debug, PartialEq, Eq, borsh::BorshSerialize)]
+pub(super) struct RetentionFailure {
+    pub manifest: Digest,
+    pub finding: AcceptedMaterial,
+    pub position: u64,
+}
+
+impl Original<'_> {
+    // Called after the selected journal and signed prices are reconciled.
+    // Never infer a negative finding from a missing second payment.
+    pub(super) fn retention_failure(&self, account: &Account<'_>) -> Option<Option<RetentionFailure>> {
+        let m = &self.measured;
+        let admission = account.service.first()?;
+        if m.original != account.original || admission.proof != m.admission || admission.position != m.admitted_position {
+            return None;
+        }
+        match (m.final_check, self.confirmation.is_some(), account.service) {
+            (ServiceEnd::Supplied(proof), true, [_, retained]) if retained.proof == proof && retained.position == m.check_position => {
+                Some(None)
+            }
+            (ServiceEnd::NotProvided(finding), false, [_]) => {
+                Some(Some(RetentionFailure { manifest: self.manifest, finding, position: m.check_position }))
+            }
+            _ => None,
+        }
+    }
+
     /// Only the literal Open body, its verification count and its owned
     /// writes are exact quote inputs. Retention and replay reserve a
     /// maximum, never bill that maximum for a smaller actual manifest.
@@ -80,18 +161,59 @@ fn same_admission(origin: AcceptedOrigin, position: u64, bytes: &[u8], actual: A
 }
 
 impl Originals<'_> {
-    /// Match canonical admission bytes to independently selected carriers
-    /// before pricing. This does not manufacture the signed catalogue or a
-    /// confirmation from the ordinary Open custody preimages.
-    pub(super) fn check_admissions(
+    /// Match each repriced unit against the independently selected
+    /// originals before any paid amount can be deducted. A/J admissions
+    /// use Open and Join themselves. Only a complete re-presentation
+    /// can consume a native retention receipt, in actual journal order.
+    pub(super) fn check_selected(
         &self,
-        journal: Journal<'_>,
+        history: &History<'_>,
         rows: &PositiveRowsV2<'_>,
-        assignment: AssignmentId,
-        provider: PrincipalId,
-        recipient: Digest,
-    ) -> Option<()> {
-        let (open, controls) = journal.admissions();
+        accounts: &[Account<'_>],
+        worker: (PrincipalId, Digest),
+        window: Window,
+        mut remaining_work: u64,
+    ) -> Option<usize> {
+        let (provider, recipient) = worker;
+        let assignment = accounts.first()?.assignment;
+        let (open, controls) = history.journal.admissions();
+        let max_payload = history.open.assignment_policy.max_frame_bytes;
+        let NativeRowBody::AssignmentJournalHead(head) = rows.read(NativeRowKey::AssignmentJournalHead(assignment)).ok()??.body else {
+            return None;
+        };
+        let selected = selection::Selection::read(history, head, window)?;
+        let schedule = &history.open.native_preimages.source_policy.work;
+        // A and all J receipts share the original replay ceiling. A
+        // reservation alone never certifies any completed checks.
+        // Continue from the same allowance as the unused tenure replay.
+        let mut positions = Vec::new();
+        let confirmations = self.entries.iter().filter(|e| e.confirmation.is_some()).count();
+        let count = confirmations.checked_add(self.entries.len())?;
+        if count > controls.len() {
+            return None;
+        }
+        positions.try_reserve_exact(count).ok()?;
+        let mut fixed = self.entries.iter();
+        for account in accounts {
+            if account.purpose == Purpose::CaseC {
+                continue;
+            }
+            let entry = fixed.next()?;
+            positions.push((entry.admission_position()?, account.service.first()?, entry));
+            if let Some(unit) = account.service.get(1) {
+                entry.confirmation.as_ref()?;
+                positions.push((unit.position, unit, entry));
+            } else if !matches!(entry.measured.final_check, ServiceEnd::NotProvided(_)) || entry.confirmation.is_some() {
+                return None;
+            }
+        }
+        if fixed.next().is_some() {
+            return None;
+        }
+        // Orders of joining and confirming need not agree. Never use
+        // dense account numbers as Assignment journal ordinals.
+        positions.sort_unstable_by_key(|(position, _, _)| *position);
+        let mut due = positions.into_iter();
         let mut originals = self.entries.iter();
         let mut check = |ordinal: u64, carrier: &NativeAcceptedCaseCarriageV2| {
             let original = originals.next()?;
@@ -114,6 +236,10 @@ impl Originals<'_> {
             }
             Some(())
         };
+        let mut payments = 0usize;
+        let mut prefix_bytes = 0u64;
+        let mut joins = 0usize;
+        let mut decision_pending = true;
         let carriers = std::iter::once(open).chain(controls.iter().map(|r| r.carriage()));
         for (index, carrier) in carriers.enumerate() {
             let ordinal = u64::try_from(index).ok()?;
@@ -123,11 +249,54 @@ impl Originals<'_> {
                 return None;
             }
             match frame.header.kind {
-                AssignmentJournalEventKindV2::Open | AssignmentJournalEventKindV2::JoinProver => check(ordinal, carrier)?,
+                AssignmentJournalEventKindV2::Open => check(ordinal, carrier)?,
+                AssignmentJournalEventKindV2::JoinProver => {
+                    joins = joins.checked_add(1)?;
+                    let before = super::super::successor::catalogue::before_join(
+                        history.open,
+                        self.catalogues.len(),
+                        joins,
+                        decision_pending,
+                        ordinal,
+                        u64::from(frame.header.payload_bytes),
+                    )?;
+                    if prefix_bytes > before {
+                        return None;
+                    }
+                    check(ordinal, carrier)?;
+                }
+                AssignmentJournalEventKindV2::BindResult => decision_pending = false,
+                AssignmentJournalEventKindV2::Settlement => payments = payments.checked_add(1)?,
+                AssignmentJournalEventKindV2::MetadataReceipt => {
+                    let record = controls.get(index.checked_sub(1)?)?;
+                    let (position, service, entry) = due.next()?;
+                    if position != ordinal {
+                        return None;
+                    }
+                    if service.purpose == 0 {
+                        entry.check_admission_slot(history.journal, rows, assignment)?;
+                    }
+                    let receipt = receipt::retained(&frame, record, max_payload)?;
+                    remaining_work = receipt::check(&frame, &receipt, entry, service, window, schedule, remaining_work)?;
+                    if service.purpose == 1 {
+                        selected.check(entry, Some((frame.payload, ordinal)))?;
+                    }
+                }
                 _ => {}
             }
+            prefix_bytes = prefix_bytes
+                .checked_add(misaka_palw_positive_contract::assignment::journal::ASSIGNMENT_JOURNAL_HEADER_BYTES_V2 as u64)?
+                .checked_add(u64::from(frame.header.payload_bytes))?;
         }
-        originals.next().is_none().then_some(())
+        if originals.next().is_some() || due.next().is_some() {
+            return None;
+        }
+        // The entire prefix has now been matched, including confirmations
+        // interleaved with different accounts' settlements and handovers.
+        for entry in self.entries.iter().filter(|e| e.confirmation.is_none()) {
+            selected.check(entry, None)?;
+        }
+        Some(payments)
     }
 
     pub(super) fn reconcile(
@@ -171,7 +340,9 @@ impl Originals<'_> {
                 (ServiceEnd::Supplied(proof), Some(c)) => {
                     // A and all accepted J share one Open clock and the
                     // same first selected position crossing its threshold.
-                    if check_anchor.replace(c.first).is_some_and(|anchor| anchor != c.first) {
+                    if c.checks.signatures == 0
+                        || check_anchor.replace((c.before, c.first)).is_some_and(|anchor| anchor != (c.before, c.first))
+                    {
                         return None;
                     }
                     let last = window.presentation(
@@ -348,10 +519,17 @@ mod tests {
             join: None,
             measured,
             admission: b"xy",
+            admission_receipt: None,
             items: &[b"x"],
             manifest: part.manifest,
             split: &[b"x"],
-            confirmation: Some(Confirmation { before: row.reservation.origin, first: anchor, parts: &parts, max_parts: 1 }),
+            confirmation: Some(Confirmation {
+                before: row.reservation.origin,
+                first: anchor,
+                parts: &parts,
+                max_parts: 1,
+                checks: receipt::checks(1),
+            }),
         };
         let check = |account: &Account<'_>, entry: &Original<'_>| {
             Originals { entries: std::slice::from_ref(entry), catalogues: &[], limits: Addition::default() }.reconcile(
@@ -362,6 +540,7 @@ mod tests {
             )
         };
         check(&account, &entry).unwrap();
+        assert_eq!(entry.retention_failure(&account), Some(None));
         let usage = AssignmentPhysicalUsageV2 {
             signatures: 1,
             admission_bytes: 2,
@@ -393,8 +572,13 @@ mod tests {
         assert!(check(&account, &entry).is_none());
         entry.measured.final_check = ServiceEnd::NotProvided(close);
         assert!(check(&account, &entry).is_none());
+        assert!(entry.retention_failure(&account).is_none());
         account.service = &units[..1];
         check(&account, &entry).unwrap();
+        assert_eq!(
+            entry.retention_failure(&account),
+            Some(Some(RetentionFailure { manifest: part.manifest, finding: close, position: 8 }))
+        );
         account.legs[1] = leg(107);
         assert!(check(&account, &entry).is_none());
         account.legs[1] = leg(108);
@@ -423,6 +607,7 @@ mod tests {
             join: Some(join),
             measured: Metadata { original, admission: admitted, admitted_position: 8, check_position: 9, ..entry.measured },
             admission: b"yz",
+            admission_receipt: None,
             items: &[b"y"],
             manifest: catalogue,
             split: &[b"y"],

@@ -139,11 +139,13 @@ pub(super) fn prepare(args: &Args, config: &Config, app: &Path, enrollment: bool
     }
     if !enrollment
         && kaspa_consensus::model::stores::gc2_bootstrap::recovery::using_pinned_generation(p)
-        && (args.reset_db || args.palw_verified_resync || config.is_archival || args.rocksdb_wal_dir.is_some())
     {
-        return Err(
-            "GC2 recovery requires the incumbent DB, pruning and a generation-local WAL without reset or separate resync".into()
-        );
+        if args.reset_db || args.palw_verified_resync || args.rocksdb_wal_dir.is_some() {
+            return Err("GC2 recovery requires the incumbent DB and a generation-local WAL without reset or separate resync".into());
+        }
+        if config.is_archival {
+            kaspa_consensus::model::stores::gc2_bootstrap::trust::require_local_archive(p).map_err(|e| e.to_string())?;
+        }
     }
     inspect(args, config, app, selected)
 }

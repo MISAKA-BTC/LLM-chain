@@ -67,7 +67,15 @@ impl VirtualStateProcessor {
         let mut scratch = diff.clone();
         let mut view = bonds.clone();
         for &block in path {
-            let delta = self.utxo_diffs_store.get(block).map_err(pending)?;
+            // Restoring an accepted link calls annex_plan with no live
+            // state, so it cannot recursively enter this disposable fold.
+            let (delta, _owner) = match self.utxo_diffs_store.get(block) {
+                Ok(delta) => (delta, None),
+                Err(error @ StoreError::KeyNotFound(_)) => self
+                    .replay_gc2_walk_step_v1(&stores.utxo_set, &scratch, block, true)?
+                    .ok_or_else(|| pending(error))?,
+                Err(error) => return Err(pending(error)),
+            };
             scratch.with_diff_in_place(&delta.as_reversed()).map_err(|_| pending("EXEC parent UTXO history"))?;
             if self.dns_params.is_some() {
                 view.revert(&self.dns_bond_mutations_for_chain_block(block, &view));
@@ -200,32 +208,36 @@ impl VirtualStateProcessor {
     pub(super) fn pick_annex_payload(
         &self,
         profile: Gc2Profile,
-        header: &Header,
-        payload: &[u8],
+        block: &kaspa_consensus_core::block::MutableBlock,
         state: &PalwChainStateV2,
         stores: &VirtualStores,
         warm: &VirtualState,
         bonds: &ActiveBondView,
-    ) -> Option<Vec<u8>> {
+    ) -> Result<Option<Vec<u8>>, RuleError> {
+        let header = &block.header;
+        let Some(coinbase) = block.transactions.first() else { return Ok(None) };
+        let payload = coinbase.payload.as_slice();
         if !profile.exec_annex_at(header.daa_score)
             || !is_palw_attempt_algo_id(header.pow_algo_id)
-            || palw_exec_v2_anchor_split(payload).ok()?.1.is_some()
+            || !matches!(palw_exec_v2_anchor_split(payload), Ok((_, None)))
         {
-            return None;
+            return Ok(None);
         }
         let parent = header.gc2_extension.security_parent;
-        let raw = self.gc2_effective_order(profile, parent, header.direct_parents()).ok()?;
-        let lane = self.palw_execution_lane_at(header.daa_score)?;
-        let (limit, hops) = frontier::trial_bounds(profile.manifest().history, raw.blocks().len(), lane.max_per_mergeset, |count| {
+        let Ok(raw) = self.gc2_effective_order(profile, parent, header.direct_parents()) else { return Ok(None) };
+        let Some(lane) = self.palw_execution_lane_at(header.daa_score) else { return Ok(None) };
+        let Some((limit, hops)) = frontier::trial_bounds(profile.manifest().history, raw.blocks().len(), lane.max_per_mergeset, |count| {
             raw.annex_path_budget(profile, count)
-        })?;
+        }) else { return Ok(None) };
         let span = lane.schedule_span_daa_at(header.daa_score);
-        let page = self.annex_frontier(state, profile, parent, hops, header.daa_score, span)?;
+        let Some(page) = self.annex_frontier(state, profile, parent, hops, header.daa_score, span) else { return Ok(None) };
         let mut tips = page.tips();
         if tips.len() == 0 {
             page.finish(&self.gc2_annex_cursor, 0);
-            return None;
+            return Ok(None);
         }
+        let fixed = self.annex_body_auth(block, state)?;
+        let mut failure = None;
         let reverse = warm.utxo_diff.clone().to_reversed();
         let mut members = Vec::new();
         let mut chosen = None;
@@ -239,6 +251,7 @@ impl VirtualStateProcessor {
             Some((PalwExecV2MemberV1 { hash, key }, priority))
         });
         exec_tip_selection::prioritize(candidates, limit, |member| {
+            if failure.is_some() { return false; }
             let mut trial = members.clone();
             trial.push(member);
             trial.sort();
@@ -253,19 +266,35 @@ impl VirtualStateProcessor {
             else {
                 return false;
             };
-            let mut view = warm.ghostdag_data.clone();
-            view.selected_parent = parent;
-            kaspa_consensus_core::blockhash::BlockHashes::make_mut(&mut view.mergeset_reds)
-                .extend(order.exec_blocks().iter().copied());
-            let Ok(Some(v)) = self.palw_round_verdicts_v1(state, &view, header.daa_score) else { return false };
+            let v = match self.palw_round_verdicts_at_v1(state, &warm.ghostdag_data, header.daa_score, None, Some(&order)) {
+                Ok(Some(v)) => v,
+                Err(why) if fixed.is_some() => {
+                    failure = Some(why.into_rule_error_v1());
+                    return false;
+                }
+                _ => return false,
+            };
             if !exec_tip_selection::scheduled_heads(&heads, v.scheduled.iter().map(|row| row.block()), |id| v.permitted.contains(id)) {
                 return false;
+            }
+            if let Some(totals) = fixed {
+                match self.annex_auth_fits(totals, &order, &v, state, header.daa_score) {
+                    Ok(true) => {}
+                    Ok(false) => return false, // Keep the last fitting closure.
+                    Err(why) => {
+                        failure = Some(why);
+                        return false;
+                    }
+                }
             }
             chosen = Some(bytes);
             members = closure.members;
             true
         });
+        if let Some(why) = failure {
+            return Err(why);
+        }
         page.finish(&self.gc2_annex_cursor, tips.len());
-        chosen
+        Ok(chosen)
     }
 }

@@ -22,14 +22,12 @@ impl VirtualStateProcessor {
         if !self.gc2_is_chain_ancestor_inner_checked_v1(block, tip)? {
             return Err(invalid("C1 not selected"));
         }
-        let (source, offset, id) = self
-            .acceptance_data_store
-            .with_gc2_acceptance_v1(block, profile.manifest().history, |accepted| {
-                let group = accepted.get(group as usize).ok_or_else(|| invalid("missing C1 acceptance group"))?;
-                let entry = group.accepted_transactions.get(index as usize).ok_or_else(|| invalid("missing C1 order"))?;
-                Ok::<_, Error>((group.block_hash, entry.index_within_block, entry.transaction_id))
-            })
-            .map_err(reader_store_io_error)??;
+        let (parent, source, offset, id) = self.with_accepted_link_inner_v1(block, |link, accepted| {
+            if link.profile() != profile.id() { return Err(invalid("C1 profile changed")); }
+            let group = accepted.get(group as usize).ok_or_else(|| invalid("missing C1 acceptance group"))?;
+            let entry = group.accepted_transactions.get(index as usize).ok_or_else(|| invalid("missing C1 order"))?;
+            Ok((link.parent(), group.block_hash, entry.index_within_block, entry.transaction_id))
+        })?;
         let (body, _) = self
             .block_transactions_store
             .archive_transaction_with_limits_v2(source, offset, 64 << 20, 16 << 20)
@@ -43,7 +41,6 @@ impl VirtualStateProcessor {
         {
             return Err(invalid("notification does not contain the accepted C1"));
         }
-        let parent = self.gc2_accepted_link_inner_checked_v1(block)?.parent();
         let before = self.palw_certificate_state_v1(parent, None)?;
         let after = self.palw_certificate_state_v1(block, None)?;
         if before.state().gc2_selected_certification_receipt(n.work())?.is_some()

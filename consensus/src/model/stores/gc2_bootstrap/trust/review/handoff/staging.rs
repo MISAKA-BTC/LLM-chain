@@ -31,6 +31,70 @@ fn regular(_: fs::Metadata) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
+// The management batch names the file prepared for a writer, not just
+// its bytes. Only publication under the exclusive marker can move it.
+// After an interrupted publication it may already be the live owner.
+pub(super) fn confirm_pending(file: &File, staged: &Path, target: ManifestV1) -> io::Result<()> {
+    trust::mounted::same(file, staged)?;
+    regular(file.metadata()?)?;
+    if read(staged)? != target {
+        return Err(invalid("prepared issuer changed before generation switch"));
+    }
+    trust::mounted::same(file, staged)
+}
+
+impl Guard {
+    pub(in crate::model::stores::gc2_bootstrap::trust) fn confirm_retiring_issuer(&self, props: &Properties) -> io::Result<()> {
+        let head = successor::head(props)?;
+        if self.archived.is_none() {
+            trust::check_chain(props, head)?;
+            self.verify_local_issuer(props, head)?;
+        }
+        self.check_import_issuer(head, self.manifest.transition(Some(&head))?)?;
+        self.confirm_switch_custody()
+    }
+
+    pub(super) fn confirm_switch_custody(&self) -> io::Result<()> {
+        if self.published.load(std::sync::atomic::Ordering::Acquire) {
+            return self.recheck_live_custody();
+        }
+        self.confirm_prepared_custody()
+    }
+
+    // Also called under the publication gate before the issuer rename.
+    // Inspect only files here: a live lease check would reacquire the gate.
+    pub(in crate::model::stores::gc2_bootstrap::trust) fn confirm_prepared_custody(&self) -> io::Result<()> {
+        // First adoption has already sealed the marker. During an update
+        // the existing marker and incumbent must remain the originals.
+        if self.is_held() || !self.inspect_marker_files(false, true)? {
+            return Err(invalid("issuer custody lost during generation switch"));
+        }
+        let (file, staged) = if let Some(archive) = &self.archived {
+            // A direct update has no selected successor until its local
+            // continuity entry is prepared. Never follow historical owners.
+            let Some(file) = archive.current.get() else { return Ok(()) };
+            if archive.target == self.manifest {
+                return archive.published_owner(&self.evidence.join(companion::OWNER));
+            }
+            let root = archive.old.evidence.parent().ok_or_else(|| invalid("missing successor archive"))?;
+            (file, successor::pending(root, self.manifest)?)
+        } else if let Some(file) = self.pending_issuer.get() {
+            (file, self.evidence.join(ordinary::STAGING))
+        } else {
+            return Ok(());
+        };
+        let issued = self.check_known_issuer()?.ok_or_else(|| invalid("missing incumbent before generation switch"))?;
+        match self.manifest.transition(Some(&issued))? {
+            Decision::Update => confirm_pending(file, &staged, self.manifest),
+            Decision::Resume => {
+                interrupted::absent(&staged)?;
+                trust::mounted::same(file, &self.evidence.join(companion::OWNER))
+            }
+            _ => Err(invalid("unrelated prepared issuer")),
+        }
+    }
+}
+
 fn inspect(path: &Path, expected: &[u8]) -> io::Result<usize> {
     regular(fs::symlink_metadata(path)?)?;
     let f = File::open(path)?;

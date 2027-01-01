@@ -315,6 +315,7 @@ fn handoff_open(policy: &SchedulePolicy, clock_ms: u64, closed: Option<u64>, fir
 
 fn prepare(
     state: &PalwChainStateV2,
+    observed_daa: u64,
     node: &wallet::NodeView,
     policy: &SchedulePolicy,
     assignment: Hash64,
@@ -428,6 +429,9 @@ fn prepare(
     if candidates.is_empty() {
         return Ok(result);
     }
+    // Frozen windows and existing packets above retain the original
+    // checks. Only prospective handoffs need capacity for a new cut.
+    kaspa_consensus_core::pq_accounts::auth_limits::check_schedule_creation(&node.params, observed_daa).map_err(error)?;
     let budgets = state.reservable_exec_tx_permits(policy, node.params.palw_current_protocol_cut()).map_err(error)?;
     let inventory = Inventory::new(&budgets)?;
     // Exact commitments for a later live round constrain discovery in
@@ -497,8 +501,8 @@ pub(super) async fn run(
     loop {
         let tip = selected_tip(&node).await?;
         if previous != Some(tip) {
-            let observed = paid_submission::selected_carriage(&node, tip).await.and_then(|(view, _)| {
-                let prepared = prepare(&view.state, &node, &policy, assignment, &targets, &output)?;
+            let observed = paid_submission::selected_carriage(&node, tip).await.and_then(|(view, head)| {
+                let prepared = prepare(&view.state, head.daa_score, &node, &policy, assignment, &targets, &output)?;
                 Ok((view.parent, prepared))
             });
             // If the pinned view disappeared during acquisition, discard

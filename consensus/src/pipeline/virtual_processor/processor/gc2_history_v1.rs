@@ -18,6 +18,24 @@ fn pending(why: impl AsRef<str>) -> NativeCoverageV1 {
     NativeCoverageV1::unsupported::<VirtualStateProcessor>("GC2 execution history", why.as_ref())
 }
 
+// Disqualified bodies retain their normal revalidation path. A prior
+// accepted status, missing body or invalid block never grants a new fold.
+pub(super) fn may_execute_without_delta(status: kaspa_consensus_core::blockstatus::BlockStatus) -> bool {
+    use kaspa_consensus_core::blockstatus::BlockStatus::*;
+    matches!(status, StatusUTXOPendingVerification | StatusDisqualifiedFromChain)
+}
+
+#[cfg(test)]
+#[test]
+fn missing_gc2_utxo_history_cannot_reenter_payment_execution() {
+    use kaspa_consensus_core::blockstatus::BlockStatus::*;
+    for status in [StatusUTXOValid, StatusInvalid, StatusHeaderOnly] {
+        assert!(!may_execute_without_delta(status));
+    }
+    assert!(may_execute_without_delta(StatusUTXOPendingVerification));
+    assert!(may_execute_without_delta(StatusDisqualifiedFromChain));
+}
+
 pub(super) struct LedgerChainPathV1 {
     pub(super) path: ChainPath,
     pub(super) _owner: Option<NativeDemandLeaseV1>,
@@ -38,6 +56,36 @@ impl std::ops::Deref for LedgerChainPathV1 {
 }
 
 impl VirtualStateProcessor {
+    // Only a missing physical row permits reconstruction. A decode or
+    // storage failure remains a local fault. None is first execution on
+    // the forward leg and is never returned for an accepted GC2 step.
+    pub(super) fn walk_utxo_step_v1(
+        &self, stores: &VirtualStores, overlay: &UtxoDiff, current: BlockHash, reverse: bool,
+    ) -> Result<Option<(Arc<UtxoDiff>, Option<NativeDemandLeaseV1>)>, PalwLocalTransitionFaultV1> {
+        let missing = match self.utxo_diffs_store.get(current) {
+            Ok(step) => return Ok(Some((step, None))),
+            Err(error @ StoreError::KeyNotFound(_)) => error,
+            Err(error) => return Err(self.gc2_wake.read_fault(error)),
+        };
+        let status = self.statuses_store.read().get(current).map_err(|e| self.gc2_wake.read_fault(e))?;
+        if !reverse && may_execute_without_delta(status) {
+            return Ok(None);
+        }
+        let header = self.headers_store.get_header(current).map_err(|e| self.gc2_wake.read_fault(e))?;
+        if self.native_redemption_params_v33.isolated_gc2_profile_at(header.daa_score).is_none() {
+            if !reverse && header.version != kaspa_consensus_core::header::GC2_HEADER_VERSION {
+                return Ok(None);
+            }
+        } else if status == StatusUTXOValid {
+            let recovered = self.replay_gc2_walk_step_v1(&stores.utxo_set, overlay, current, reverse)
+                .map_err(|e| self.gc2_wake.history_fault(e))?;
+            if recovered.is_some() {
+                return Ok(recovered);
+            }
+        }
+        Err(self.gc2_wake.read_fault(missing))
+    }
+
     pub(super) fn prepare_gc2_accepted_link_v1(
         &self, header: &Header, ctx: &UtxoProcessingContext<'_>,
         parent: Option<&kaspa_consensus_core::palw_native_resource_v1::NativeChainStateV1>,

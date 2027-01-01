@@ -21,6 +21,9 @@ pub(super) struct Progress {
     complete_epoch: Option<u64>,
     completed_at: u64,
     gap_version: u64,
+    // A real inventory gap can block virtual processing after the last
+    // block arrived. Preserve it across intermediate pages, never on disk.
+    refill_cut: Option<Cut>,
     pending: bool,
     cut: Option<Cut>,
     next: Option<BlockHash>,
@@ -69,6 +72,7 @@ impl Progress {
             }
             self.pending = true;
             self.reason = Some(("missingSourceOrPayload", H::Source));
+            self.refill_cut = Some(cut);
             self.missing = missing.len();
             self.first = missing.first().copied();
         }
@@ -90,6 +94,15 @@ impl Progress {
             self.reason = Some(("checkingRemainingPages", H::Continue));
         }
         Ok(())
+    }
+    // Only the end of a contiguous, rechecked inventory may wake the
+    // worker. A stale observation cannot clear a newer gap or authorize
+    // execution. The worker independently loads the current commitments.
+    fn take_completed_refill(&mut self, cut: Cut) -> bool {
+        if self.held(cut.epoch) || self.cut != Some(cut) || self.next.is_some() || self.completed_at != cut.version {
+            return false;
+        }
+        self.refill_cut.take() == Some(cut)
     }
     fn suspend(&mut self, cut: Cut, after: Option<BlockHash>, wait: Wait) {
         let (why, kind) = match wait {
@@ -153,7 +166,11 @@ impl Progress {
     }
     // An RPC can discover a gap after cold start. It cannot advance any
     // cursor or clear a hold. Repeated polling must not starve a refill.
-    pub(super) fn report_gap(&mut self, epoch: u64, claim: Option<BlockHash>) {
+    pub(super) fn report_gap(&mut self, epoch: u64, version: u64, tip: BlockHash, claim: Option<BlockHash>) {
+        // The original may be back before the first IBD page is read.
+        // Arm the same one-shot notification as a missing inventory row.
+        // A different publication cannot consume this as its own repair.
+        self.refill_cut = Some(Cut { epoch, version, tip });
         self.gap_version = self.gap_version.wrapping_add(1);
         if !self.held(epoch) || self.next.is_some_and(|checked| claim.is_none_or(|id| id <= checked)) {
             self.refuse("missingSourceOrPayload", H::Source);
@@ -165,6 +182,11 @@ impl Progress {
             self.reason = Some(("selectedChainChanged", H::GenerationChanged));
         }
         self
+    }
+    // Staging has no peer worker. It must initiate the same recheck as
+    // live IBD even when a detach leaves both the epoch and tip unchanged.
+    pub(super) fn needs_scan(self, epoch: u64, detached: u64) -> bool {
+        self.at_detach(detached).held(epoch)
     }
     pub(super) fn held(self, epoch: u64) -> bool {
         self.pending || self.complete_epoch != Some(epoch)
@@ -213,21 +235,40 @@ fn read_publication<T>(
     Ok(result)
 }
 
+// Reconstructing a live assignment can take longer than the lifetime of
+// a writer. Recheck before entering its callback and again before returning
+// anything to the caller. Never replay a partially completed callback.
+pub(super) fn selected_worker<T>(
+    check: impl Fn() -> io::Result<()>,
+    prepare: impl FnOnce(&dyn Fn() -> io::Result<()>) -> io::Result<T>,
+) -> io::Result<T> {
+    check()?;
+    let result = prepare(&check);
+    check()?;
+    result
+}
+
 fn issue_receipt(
     progress: Progress,
     epoch: u64,
     detached: u64,
     fresh: impl FnOnce() -> io::Result<()>,
+    writer: impl FnOnce() -> io::Result<()>,
     action: &mut dyn FnMut() -> io::Result<()>,
 ) -> io::Result<()> {
-    if progress.at_detach(detached).held(epoch) {
+    if progress.needs_scan(epoch, detached) {
         return Err(io::ErrorKind::WouldBlock.into());
     }
     fresh()?;
+    writer()?;
     action()
 }
 
 impl Consensus {
+    pub(super) fn require_gc2_writer(&self) -> io::Result<()> {
+        crate::model::stores::gc2_bootstrap::VerifiedBootstrapV1::check_publication_owner(&self.config.params, &self.virtual_processor)
+    }
+
     pub(super) fn read_external_publication<T>(&self, expected: u64, read: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
         if self.virtual_processor.issuing_market_receipt_v1() {
             return Err(io::ErrorKind::WouldBlock.into());
@@ -264,7 +305,8 @@ impl Consensus {
             }
             let guard = self.material_gate.progress.try_lock().ok_or(busy)?;
             issue_receipt(*guard, cut.epoch, self.lkg_virtual_state.last_gc2_detach(),
-                || crate::model::stores::gc2_bootstrap::freshness::ready(&self.config.params, !self.config.is_archival), action)
+                || crate::model::stores::gc2_bootstrap::freshness::ready(&self.config.params, !self.config.is_archival),
+                || self.require_gc2_writer(), action)
         }).map(|_| ())
     }
 
@@ -315,7 +357,15 @@ impl Consensus {
         let started = self.material_gate.progress.lock().gap_version;
         let result = read();
         let current = self.material_cut();
-        self.material_gate.progress.lock().observe(started, cut, after, result, current)
+        let mut progress = self.material_gate.progress.lock();
+        let page = progress.observe(started, cut, after, result, current)?;
+        let resume = progress.take_completed_refill(cut);
+        drop(progress);
+        drop(_reader);
+        if resume {
+            self.virtual_processor.request_gc2_resolution();
+        }
+        Ok(page)
     }
 
     // Called before the first external observer. Interrupted imports are
@@ -342,8 +392,9 @@ impl Consensus {
         if cut.version != version {
             return Err(generation_changed("GC2 Court material generation changed during recovery"));
         }
-        if self.material_gate.progress.lock().held(cut.epoch) {
-            let mut after = self.material_gate.progress.lock().resume(cut);
+        let progress = *self.material_gate.progress.lock();
+        if progress.needs_scan(cut.epoch, self.lkg_virtual_state.last_gc2_detach()) {
+            let mut after = progress.resume(cut);
             loop {
                 if self.is_consensus_exiting.load(std::sync::atomic::Ordering::Acquire) {
                     return Err(io::ErrorKind::Interrupted.into());
@@ -406,6 +457,68 @@ mod tests {
     }
 
     #[test]
+    fn selected_worker_never_enters_a_callback_after_a_stop_or_returns_work_from_a_retired_writer() {
+        use std::cell::Cell;
+        for at in 0..=3 {
+            let check = Cell::new(0);
+            let mut prepared = false;
+            let mut actions = 0;
+            let result = selected_worker(
+                || {
+                    let observed = check.get();
+                    check.set(observed + 1);
+                    if observed == at { Err(io::ErrorKind::WouldBlock.into()) } else { Ok(()) }
+                },
+                |confirm| {
+                    prepared = true;
+                    confirm()?;
+                    actions += 1;
+                    Ok(37)
+                },
+            );
+            assert_eq!(prepared, at > 0);
+            assert_eq!(actions, if at >= 2 { 1 } else { 0 });
+            assert_eq!(result.ok(), (at == 3).then_some(37));
+        }
+    }
+
+    #[test]
+    fn selected_worker_rechecks_the_writer_even_after_an_ambiguous_callback_error_without_reentry() {
+        use std::cell::Cell;
+        let checks = Cell::new(0);
+        let mut actions = 0;
+        let error = selected_worker::<()>(
+            || {
+                checks.set(checks.get() + 1);
+                Ok(())
+            },
+            |confirm| {
+                confirm()?;
+                actions += 1;
+                Err(io::Error::other("journal result unknown"))
+            },
+        ).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Other);
+        assert_eq!((checks.get(), actions), (3, 1));
+    }
+
+    #[test]
+    fn a_local_hold_suppresses_both_dag_heads_even_when_the_published_tip_is_unchanged() {
+        use std::cell::Cell;
+        let held = Cell::new(false);
+        let ready = || if held.get() { Err(io::ErrorKind::WouldBlock.into()) } else { Ok(7) };
+        let read = || super::super::gc2_reportable_heads(Some(false), h(1), Some(h(2)));
+        assert_eq!(read_publication(7, ready, || Ok(read())).unwrap(), (Some(h(1)), Some(h(2))));
+        let result = read_publication(7, ready, || {
+            let heads = read();
+            held.set(true);
+            Ok(heads)
+        });
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert!(read_publication::<()>(7, ready, || panic!("held before reading heads")).is_err());
+    }
+
+    #[test]
     fn receipt_rechecks_age_and_materials_before_one_ambiguous_journal_write() {
         let mut p = Progress::default();
         p.page(Cut { epoch: 1, version: 2, tip: h(1) }, None, &[], None).unwrap();
@@ -414,14 +527,31 @@ mod tests {
             calls += 1;
             Err(io::Error::other("journal result uncertain"))
         };
-        assert!(issue_receipt(p, 2, 2, || Ok(()), &mut action).is_err());
-        assert!(issue_receipt(p, 1, 3, || Ok(()), &mut action).is_err());
-        assert!(issue_receipt(p, 1, 2, || Err(io::ErrorKind::WouldBlock.into()), &mut action).is_err());
-        let err = issue_receipt(p, 1, 2, || Ok(()), &mut action).unwrap_err();
+        assert!(issue_receipt(p, 2, 2, || Ok(()), || panic!(), &mut action).is_err());
+        assert!(issue_receipt(p, 1, 3, || Ok(()), || panic!(), &mut action).is_err());
+        assert!(issue_receipt(p, 1, 2, || Err(io::ErrorKind::WouldBlock.into()), || panic!(), &mut action).is_err());
+        let err = issue_receipt(p, 1, 2, || Ok(()), || Ok(()), &mut action).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::Other);
-        p.report_gap(1, None);
-        assert!(issue_receipt(p, 1, 2, || Ok(()), &mut action).is_err());
+        p.report_gap(1, 2, h(1), None);
+        assert!(issue_receipt(p, 1, 2, || Ok(()), || Ok(()), &mut action).is_err());
         assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn receipt_rejects_a_retired_writer_after_freshness_before_the_journal_callback() {
+        let mut p = Progress::default();
+        p.page(Cut { epoch: 1, version: 2, tip: h(1) }, None, &[], None).unwrap();
+        let active = std::cell::Cell::new(true);
+        let result = issue_receipt(
+            p, 1, 2,
+            || {
+                active.set(false);
+                Ok(())
+            },
+            || if active.get() { Ok(()) } else { Err(io::ErrorKind::WouldBlock.into()) },
+            &mut || panic!("retired writer must not enter the journal"),
+        );
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::WouldBlock);
     }
 
     #[test]
@@ -434,9 +564,9 @@ mod tests {
         for changed in [Cut { version: 5, ..cut }, Cut { epoch: 2, ..cut }, Cut { tip: h(7), ..cut }] {
             assert_eq!(p.resume(changed), None);
         }
-        p.report_gap(1, Some(h(5)));
+        p.report_gap(cut.epoch, cut.version, cut.tip, Some(h(5)));
         assert_eq!(p.resume(cut), Some(h(3)));
-        p.report_gap(1, Some(h(2)));
+        p.report_gap(cut.epoch, cut.version, cut.tip, Some(h(2)));
         assert_eq!(p.resume(cut), None);
         p.page(cut, Some(h(3)), &[], None).unwrap();
         assert!(p.held(1));
@@ -474,7 +604,7 @@ mod tests {
         assert_eq!(p.at_detach(3).status(1)["reason"], "selectedChainChanged");
         let next = Cut { version: 4, ..cut };
         let start = p.gap_version;
-        p.report_gap(1, Some(h(2)));
+        p.report_gap(next.epoch, next.version, next.tip, Some(h(2)));
         assert!(p.observe(start, next, None, Ok((vec![], None)), Ok(next)).is_err());
         assert!(p.at_detach(3).held(1));
         p.observe(p.gap_version, next, None, Ok((vec![], None)), Ok(next)).unwrap();
@@ -521,6 +651,87 @@ mod tests {
     }
 
     #[test]
+    fn rpc_only_gap_wakes_once_if_sources_return_before_the_first_inventory_page() {
+        let cut = Cut { epoch: 2, version: 3, tip: h(1) };
+        let mut progress = Progress::default();
+        progress.page(cut, None, &[], None).unwrap();
+        let stale = progress.gap_version;
+        progress.report_gap(cut.epoch, cut.version, cut.tip, Some(h(8)));
+        assert!(progress.needs_scan(cut.epoch, 0));
+        assert!(!progress.take_completed_refill(cut));
+        assert!(progress.observe(stale, cut, None, Ok((vec![], None)), Ok(cut)).is_err());
+        let version = progress.gap_version;
+        progress.observe(version, cut, Some(h(9)), Ok((vec![], None)), Ok(cut)).unwrap();
+        assert!(!progress.take_completed_refill(cut));
+        progress.observe(version, cut, None, Ok((vec![], Some(h(5)))), Ok(cut)).unwrap();
+        assert!(!progress.take_completed_refill(cut));
+        progress.suspend(cut, Some(h(5)), Wait::Memory);
+        assert_eq!(progress.resume(cut), Some(h(5)));
+        progress.observe(version, cut, Some(h(5)), Ok((vec![], None)), Ok(cut)).unwrap();
+        assert!(progress.take_completed_refill(cut));
+        assert!(!progress.take_completed_refill(cut));
+        for replacement in [Cut { version: 4, ..cut }, Cut { epoch: 3, ..cut }, Cut { tip: h(9), ..cut }] {
+            progress.report_gap(cut.epoch, cut.version, cut.tip, Some(h(8)));
+            progress.page(replacement, None, &[], None).unwrap();
+            assert!(!progress.take_completed_refill(replacement));
+            progress.page(cut, None, &[], None).unwrap();
+            assert!(!progress.take_completed_refill(cut));
+        }
+    }
+
+    #[test]
+    fn staging_rechecks_after_a_detach_without_waiting_for_a_peer_or_reusing_a_cursor() {
+        let old = Cut { epoch: 7, tip: h(8), version: 21 };
+        let new = Cut { version: 23, ..old };
+        let mut progress = Progress::default();
+        progress.page(old, None, &[], None).unwrap();
+        assert!(!progress.needs_scan(old.epoch, old.version));
+        progress.page(old, None, &[], Some(h(3))).unwrap();
+        assert!(progress.needs_scan(new.epoch, 22));
+        assert_eq!(progress.resume(new), None);
+        progress.page(new, Some(h(3)), &[], None).unwrap();
+        assert!(progress.needs_scan(new.epoch, 22));
+        progress.page(new, None, &[], Some(h(4))).unwrap();
+        assert!(progress.needs_scan(new.epoch, 22));
+        assert_eq!(progress.resume(new), Some(h(4)));
+        progress.page(new, Some(h(4)), &[], None).unwrap();
+        assert!(!progress.needs_scan(new.epoch, 22));
+        assert!(!progress.take_completed_refill(new));
+        assert!(progress.needs_scan(new.epoch + 1, 22));
+    }
+
+    #[test]
+    fn court_inventory_wakes_virtual_once_after_the_last_verified_refill_page() {
+        let cut = Cut { epoch: 2, version: 3, tip: h(1) };
+        let mut p = Progress::default();
+        p.page(cut, None, &[], None).unwrap();
+        assert!(!p.take_completed_refill(cut));
+        p.page(cut, None, &[(h(4), h(6))], Some(h(5))).unwrap();
+        p.page(cut, Some(h(5)), &[], None).unwrap();
+        assert!(!p.take_completed_refill(cut));
+        p.page(cut, None, &[], Some(h(5))).unwrap();
+        assert!(!p.take_completed_refill(cut));
+        let start = p.gap_version;
+        p.report_gap(cut.epoch, cut.version, cut.tip, Some(h(8)));
+        assert!(p.observe(start, cut, Some(h(5)), Ok((vec![], None)), Ok(cut)).is_err());
+        assert!(!p.take_completed_refill(cut));
+        p.observe(p.gap_version, cut, Some(h(5)), Ok((vec![], None)), Ok(cut)).unwrap();
+        assert!(p.take_completed_refill(cut));
+        assert!(!p.take_completed_refill(cut));
+        for replacement in [
+            Cut { epoch: 4, ..cut },
+            Cut { version: 5, ..cut },
+            Cut { tip: h(9), ..cut },
+        ] {
+            p.page(cut, None, &[(h(4), h(6))], None).unwrap();
+            p.page(replacement, None, &[], None).unwrap();
+            assert!(!p.take_completed_refill(replacement));
+            p.page(cut, None, &[], None).unwrap();
+            assert!(!p.take_completed_refill(cut));
+        }
+    }
+
+    #[test]
     fn material_hold_requires_an_unbroken_scan_and_exact_cursor() {
         let cut = Cut { epoch: 2, version: 3, tip: h(1) };
         let mut p = Progress::default();
@@ -544,12 +755,12 @@ mod tests {
         let cut = Cut { epoch: 1, version: 1, tip: h(1) };
         let mut p = Progress::default();
         p.page(cut, None, &[], None).unwrap();
-        p.report_gap(1, Some(h(3)));
+        p.report_gap(cut.epoch, cut.version, cut.tip, Some(h(3)));
         assert!(p.held(1));
         p.page(cut, None, &[], Some(h(2))).unwrap();
-        p.report_gap(1, Some(h(3)));
+        p.report_gap(cut.epoch, cut.version, cut.tip, Some(h(3)));
         assert_eq!(p.next, Some(h(2)));
-        p.report_gap(1, Some(h(2)));
+        p.report_gap(cut.epoch, cut.version, cut.tip, Some(h(2)));
         assert_eq!(p.next, None);
         p.page(cut, Some(h(2)), &[], None).unwrap();
         assert!(p.held(1));

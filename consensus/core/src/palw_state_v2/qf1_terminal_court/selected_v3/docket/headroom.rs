@@ -453,6 +453,56 @@ mod tests {
     }
 
     #[test]
+    fn original_response_pair_reopens_retired_first_funding_and_keeps_unspent_change() {
+        use crate::{palw_kernel_route_v1::palw_kernel_route_policy_v1, tx::TransactionOutpoint};
+        let h = Hash64::from_u64_word;
+        let point = |n| TransactionOutpoint::new(h(n), 0);
+        let (mut book, last) = upload::test_filing_prefix();
+        let source = court::accepted::source(point(101)).unwrap();
+        let e = book.entries.get_mut(&last.case).unwrap();
+        e.start.source = source;
+        e.ordinary_source = court::accepted::source(point(102)).unwrap();
+        book.spent = BTreeSet::from([source]);
+        let mut first = first_carrier(&book, last.case);
+        first.tx = h(103);
+        let cut = terminal_position(h(105), last.accepted.ms + 1);
+        book.sweep(cut, &[(last.case, BTreeSet::new())].into()).unwrap();
+        let (mut journal, _) = both_publications();
+        journal.accepted[0].ordinary = court::accepted::source(point(104)).unwrap();
+        journal.accepted.push(first);
+        journal.balances = money::derive(&book).unwrap();
+        assert_eq!(journal.balances[&source].storage[&h(31)], 5);
+        journal.book = book;
+        let mut route = Route::new(palw_kernel_route_policy_v1(h(1), h(2)), None, Default::default());
+        let reservation = h(106);
+        let row = (TABLE, key(DOCKET, journal.book.times.claim));
+        let raw = borsh::to_vec(&borsh::to_vec(&journal).unwrap()).unwrap();
+        // A foreign plan alone does not consume the input. Selection of
+        // the actual First does. These are retained projections, not a
+        // signed grant or a provider performance certificate.
+        route.aux.insert((TABLE, key(REGISTER, reservation)), vec![]);
+        route.aux.insert((TABLE, key(SOURCE, source)), borsh::to_vec(&h(107)).unwrap());
+        let mut state = State::genesis();
+        state.kernel_route = Some(route);
+        let check = |state: &State, pair| state.gc2_court_response_inputs_v3(reservation, pair);
+        let change = TransactionOutpoint::new(h(103), 1);
+        check(&state, [point(101), change]).unwrap();
+        state.kernel_route.as_mut().unwrap().aux.insert(row.clone(), raw.clone());
+        for n in 101..=104 {
+            for pair in [[point(n), change], [change, point(n)]] {
+                assert!(check(&state, pair).is_err());
+            }
+        }
+        check(&state, [point(108), change]).unwrap();
+        state.kernel_route.as_mut().unwrap().aux.remove(&row);
+        check(&state, [point(101), change]).unwrap();
+        state.kernel_route.as_mut().unwrap().aux.insert(row.clone(), raw);
+        assert!(check(&state, [point(101), change]).is_err());
+        state.kernel_route.as_mut().unwrap().aux.insert(row, vec![1]);
+        assert!(check(&state, [point(108), change]).is_err());
+    }
+
+    #[test]
     fn restored_material_debit_distinguishes_closed_deposit_from_change() {
         use crate::tx::TransactionOutpoint;
         let h = Hash64::from_u64_word;
@@ -522,7 +572,7 @@ mod tests {
             );
             let mut spent = supply::Spent::default();
             spent.edge(&account, at, original).unwrap();
-            spent.check_dockets(route)
+            spent.check_edge(route, at)
         };
         route.aux.insert(row.clone(), borsh::to_vec(&borsh::to_vec(&journal).unwrap()).unwrap());
         for at in [original, paid] {

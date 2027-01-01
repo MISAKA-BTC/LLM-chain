@@ -1673,7 +1673,9 @@ fn owner_index_follows_selected_originals_and_rejects_in_place_owner_change() {
 // buyer funding output before exercising the existing selected book fixture.
 // Block carriage and coinbase payout are separate integration checks.
 impl PalwChainStateV2 {
-    pub(in crate::palw_state_v2) fn check_direct_award_sale_fixture(&self, model: Hash64, seller: Hash64) -> PalwChainStateV2 {
+    pub(in crate::palw_state_v2) fn check_direct_award_sale_fixture(
+        &self, model: Hash64, seller: Hash64, check_open: impl Fn(&PalwChainStateV2, u128),
+    ) -> PalwChainStateV2 {
         use crate::{
             hashing::{
                 sighash::{Mldsa87SigHashReusedValuesUnsync, calc_mldsa87_signature_hash},
@@ -1788,10 +1790,12 @@ impl PalwChainStateV2 {
         assert_eq!(b.state.moe3_wallet_atoms(model, seller), 1);
         assert_eq!(reserved_wallet_atoms(&b.state, model, seller).unwrap(), 2);
         assert_eq!(b.state.moe3_wallet_status(model, seller).unwrap(), (true, 1));
+        check_open(&b.state, 2);
         let (bid, buyer, taker) = signed(92, 501, limit(true, 1));
         accept_order(&mut b, &ctx(16), bid, buyer, taker).unwrap();
         assert_eq!(b.state.moe3_wallet_atoms(model, buyer), 1);
         assert_eq!(reserved_wallet_atoms(&b.state, model, seller).unwrap(), 1);
+        check_open(&b.state, 1);
         let (cancel, signer, id) = signed(91, 502, Side::Cancel { period: CONTINUOUS, target: maker, nonce: 1 });
         accept_order(&mut b, &ctx(16), cancel, signer, id).unwrap();
         assert_eq!(b.state.moe3_wallet_atoms(model, seller), 2);

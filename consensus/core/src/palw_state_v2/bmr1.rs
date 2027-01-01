@@ -207,7 +207,7 @@ pub(super) fn close_receipt(builder: &mut TransitionBuilder<'_>, id: Hash64, nex
     Ok(())
 }
 
-fn source_key(bond: PalwBondKeyV2) -> Vec<u8> {
+pub(in crate::palw_state_v2) fn source_key(bond: PalwBondKeyV2) -> Vec<u8> {
     let mut bytes = vec![b'F'];
     bytes.extend_from_slice(bond.0.transaction_id.as_byte_slice());
     bytes.extend_from_slice(&bond.0.index.to_be_bytes());

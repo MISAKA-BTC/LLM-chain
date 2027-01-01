@@ -6,12 +6,13 @@ use super::*;
 use kaspa_consensus_core::{
     BlockHash,
     palw_native_resource_v1::reserve_native_pending_requests_v1,
+    palw_positive_assignment_material_v2::AssignmentTerminalEstimateV2,
     palw_state_v2::{AssignmentControlBoundaryV2, NativeAssignmentFullHistoryV2, PalwChainStateV2},
 };
 use misaka_palw_positive_contract::rows::AcceptedOrigin;
 use std::io::{self, Write};
 
-const KEY_BYTES: usize = 66 + 64 + 4 + 4;
+const KEY_BYTES: usize = AssignmentTerminalEstimateV2::IMAGE_KEY_BYTES;
 type Key = [u8; KEY_BYTES];
 
 fn location(head: Digest, at: AcceptedOrigin) -> Key {
@@ -86,8 +87,7 @@ fn measure(images: &impl Images, index: usize) -> StoreResult<u64> {
 }
 
 fn put_size(bytes: u64) -> StoreResult<u64> {
-    let key_len = KEY_BYTES as u64;
-    add(1 + varint(key_len) + key_len + varint(bytes), bytes)
+    AssignmentTerminalEstimateV2::image_put_bytes_v2(bytes).ok_or_else(|| capacity("terminal put size"))
 }
 
 type Pending = (Key, Vec<u8>);
@@ -121,12 +121,10 @@ fn estimate(
         }
     }
     let total = bound(add(batch.unwrap_or(0) as u64, added)?, limits.batch)?;
-    let index = mul(images.count() as u64, size_of::<Pending>() as u64)?;
-    // Two measurements, one encoding and two pinned reads. Include
-    // all source bytes, copies and the aggregate batch before allocation.
-    let index_work = mul(index, 2 + u64::from(images.count().ilog2()))?;
-    let work = bound(add(mul(bytes, 5)?, index_work)?, limits.work)?;
-    let heap = bound(add(add(mul(bytes, 2)?, index)?, total)?, limits.heap)?;
+    let (heap, work) = AssignmentTerminalEstimateV2::image_store_resources_v2(images.count() as u64, bytes, total)
+        .ok_or_else(|| capacity("terminal store resources"))?;
+    bound(work, limits.work)?;
+    bound(heap, limits.heap)?;
     Ok(Quote { bytes, reserved, work, heap, added })
 }
 
@@ -402,6 +400,28 @@ mod tests {
     }
 
     #[test]
+    fn terminal_image_preflight_prices_the_same_index_and_only_fresh_batch_bytes() {
+        for n in [1, 127, 128, 16_383, 16_384, u32::MAX as u64] {
+            let key = KEY_BYTES as u64;
+            assert_eq!(put_size(n).unwrap(), 1 + varint(key) + key + varint(n) + n);
+        }
+        let full = Fixture { branch: 1, rows: &[b"closed", b"paid-A", b"paid-B"], duplicate: false };
+        let all = estimate_new(&full, LIMITS, Some(24)).unwrap();
+        let cold = estimate_new(&full, LIMITS, None).unwrap();
+        let seen = estimate(&full, LIMITS, Some(24), |_| Ok(true)).unwrap();
+        let index = 3 * size_of::<Pending>() as u64;
+        assert_eq!(all.added, 3 * put_size(6).unwrap());
+        assert_eq!(seen.added, 0);
+        assert_eq!(cold.heap, 2 * cold.bytes + index);
+        assert_eq!(seen.heap, cold.heap + 24);
+        assert_eq!(all.heap, seen.heap + all.added);
+        assert_eq!(all.work, 5 * all.bytes + 3 * index);
+        assert_eq!((seen.work, cold.work), (all.work, all.work));
+        assert!(AssignmentTerminalEstimateV2::image_store_resources_v2(0, 1, 0).is_none());
+        assert!(AssignmentTerminalEstimateV2::image_store_resources_v2(1, 1, u64::MAX).is_none());
+    }
+
+    #[test]
     fn terminal_reserves_pending_slots_before_the_first_debit_and_bounds_the_whole_batch() {
         let closed = Fixture { branch: 1, rows: &[b"closed"], duplicate: false };
         let quote = estimate_new(&closed, LIMITS, Some(24)).unwrap();
@@ -425,6 +445,47 @@ mod tests {
         let excess = Fixture { rows: &[b"closed", b"paid-A", b"paid-B", b"extra"], ..closed };
         assert!(estimate_new(&excess, LIMITS, None).is_err());
         assert!(estimate_new(&closed, LIMITS, Some(usize::MAX)).is_err());
+    }
+
+    #[test]
+    fn terminal_undo_and_redo_select_exact_paid_prefix_without_releasing_pending_slots() {
+        let (_life, db) = create_temp_db!(ConnBuilder::default().with_files_limit(10));
+        let store = DbPalwStateV2Store::new(db.clone(), CachePolicy::Count(0));
+        static ROWS: &[&[u8]] = &[b"closed", b"paid-A", b"paid-B"];
+        let view = |n: usize| Fixture { branch: 1, rows: &ROWS[..n], duplicate: false };
+        for count in 1..=3 {
+            assert!(store.terminal_images(&view(count), LIMITS, None).is_err());
+            let mut batch = WriteBatch::default();
+            let (quote, ticket) = store.terminal_images(&view(count), LIMITS, Some(&mut batch)).unwrap();
+            assert_eq!((quote.reserved, quote.added), (18, put_size(6).unwrap()));
+            db.write(batch).unwrap();
+            drop(ticket);
+        }
+        // Detached originals stay immutable and do not grant the shorter
+        // selection a payment or free the remainder of its reservation.
+        for count in [3, 2, 1, 2, 3] {
+            let (cold, _) = store.terminal_images(&view(count), LIMITS, None).unwrap();
+            assert_eq!((cold.bytes, cold.reserved), (6 * count as u64, 18));
+            let mut batch = WriteBatch::default();
+            let before = batch.size_in_bytes();
+            let (replay, _) = store.terminal_images(&view(count), LIMITS, Some(&mut batch)).unwrap();
+            assert_eq!((replay.added, batch.size_in_bytes()), (0, before));
+        }
+        db.delete(view(3).key(1).unwrap()).unwrap();
+        assert!(store.terminal_images(&view(1), LIMITS, None).is_ok());
+        assert!(store.terminal_images(&view(3), LIMITS, None).is_err());
+        // IBD may recover the earlier original only after the last one
+        // compares byte for byte. A stale tail cannot stage a partial repair.
+        let changed = Fixture { rows: &[b"closed", b"paid-A", b"paid-X"], ..view(3) };
+        let mut batch = WriteBatch::default();
+        let before = batch.size_in_bytes();
+        assert!(store.terminal_images(&changed, LIMITS, Some(&mut batch)).is_err());
+        assert_eq!(batch.size_in_bytes(), before);
+        let (repair, ticket) = store.terminal_images(&view(3), LIMITS, Some(&mut batch)).unwrap();
+        assert_eq!(repair.added, put_size(6).unwrap());
+        db.write(batch).unwrap();
+        drop(ticket);
+        assert!(store.terminal_images(&view(3), LIMITS, None).is_ok());
     }
 
     #[test]

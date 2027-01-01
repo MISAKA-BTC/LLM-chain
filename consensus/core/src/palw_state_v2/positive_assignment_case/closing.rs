@@ -2,23 +2,24 @@
 //! selected journal. No transaction, auxiliary row or caller can supply this
 //! result. Keep progress, missing history and unresolved per-service rights
 //! distinct from an actual release.
-use super::super::positive_assignment_certification::{
-    approve_positive_worker_payment_v2, failed_worker_condition_v2, reserve_p_workspace,
-};
+use super::super::positive_assignment_certification::reserve_p_workspace;
 use super::*;
 use crate::{
     palw_positive_assignment_funds_v2::{AssignmentAuthorizedDueV2, relay_origin_precedes_v2 as precedes},
     palw_positive_assignment_horizon_v2::AssignmentLiabilityHorizonV2,
+    palw_positive_assignment_resources_v2::CaseServiceCostsV2,
     palw_positive_certification_v2::{
-        PositiveCertificationOutcomeV2, check_positive_certification_result_links_v2, checked_positive_projection_v2,
-        positive_certification_row_bytes_v2, positive_subject_key_v2,
+        PositiveCertificationOutcomeV2, check_assigned_certification_links_v2, check_positive_certification_result_links_v2,
+        positive_certification_row_bytes_v2, positive_subject_key_v2, retained_positive_projection_v2,
     },
     palw_positive_common_replay_v2::LocalCourtOutcomeV2 as Outcome,
     palw_positive_court_v2::coordinator::native_body::PositiveNativeOperationV2 as Operation,
+    palw_positive_source_read_v2::SourceQuantityV2,
 };
 use misaka_palw_positive_contract::{
     messages::{ClaimStatus, MinerDataStatus, WitnessStatus},
     native::certification_subject,
+    rows::FundingRow,
 };
 
 pub(in crate::palw_state_v2) enum CaseEndV2 {
@@ -52,11 +53,104 @@ pub(in crate::palw_state_v2) struct CaseServicesV2 {
 pub(super) struct ServiceReplayV2 {
     attempts: u32,
     checked_relations: u64,
-    record_bytes: u64,
+    pub(super) record_bytes: u64,
     terminal: Option<AcceptedOrigin>,
 }
 
+impl NativeAssignedCourtV2 {
+    // Reopen both dimensions of the original all-attempt quote. Unused
+    // record capacity cannot finance extra checked relations or vice versa.
+    pub(super) fn check_service_reserve(
+        &self,
+        assignment: &AssignmentRow,
+        material: &AssignmentAdmissionMaterialV2,
+    ) -> Result<(u64, u64, u64), PalwStateV2Error> {
+        self.checked_service_costs(assignment, material).map(|(limits, _)| limits)
+    }
+
+    // All consumers of the selected archive see the same actual work and
+    // the same first deliveries, including a Case with no source requests.
+    pub(super) fn check_selected_service_reserve(
+        &self,
+        assignment: &AssignmentRow,
+        material: &AssignmentAdmissionMaterialV2,
+        rooted: &PositiveRowBundleV2,
+        totals: &SourceTotals,
+    ) -> Result<(), PalwStateV2Error> {
+        self.services.check_attempts(&rooted.case, rooted.result.result.decode)?;
+        let (frames, limit) = crate::palw_positive_assignment_funds_v2::assignment_submission_window_v2(assignment, &rooted.case)
+            .ok_or_else(|| refuse("Case transport differs from original submission limits"))?;
+        if frames != self.court.charged_wire_bytes() || add(frames, self.services.record_bytes)? > limit {
+            return Err(refuse("replayed frames or records differ from the Case transport allowance"));
+        }
+        let (_, costs) = self.checked_service_costs(assignment, material)?;
+        let catalog = SourceQuantityV2 { units: material.source.units, opening_bytes: material.source.opening_bytes };
+        totals.check_cover(catalog, costs, &rooted.funding)
+    }
+
+    fn checked_service_costs(
+        &self,
+        assignment: &AssignmentRow,
+        material: &AssignmentAdmissionMaterialV2,
+    ) -> Result<((u64, u64, u64), CaseServiceCostsV2), PalwStateV2Error> {
+        self.services.check_submissions(
+            self.prover_usage,
+            self.court.charged_wire_bytes(),
+            assignment.prover_consent.max_submitted_bytes,
+        )?;
+        let (max_record_bytes, retained_bytes) = crate::palw_positive_assignment_horizon_v2::case_record_and_retention_v2(
+            &assignment.source_consent,
+            &material.positive_policy,
+            &material.funding_relay,
+            material.job.exact_decode_tokens,
+        )
+        .map_err(refuse)?;
+        let max_relations = self
+            .prepared
+            .descriptor()
+            .mandatory_relations
+            .checked_mul(u64::from(material.positive_policy.max_attempts))
+            .ok_or_else(|| refuse("Case relation capacity overflow"))?;
+        let costs =
+            self.services.check_reserve(&material.native_preimages.case_fees, self.fee_reserve, max_relations, max_record_bytes)?;
+        Ok(((max_relations, max_record_bytes, retained_bytes), costs))
+    }
+}
+
 impl ServiceReplayV2 {
+    // The personal cursor restarts at a new admission. The op8 envelope
+    // covers every record and signed frame, including a retired prover's
+    // late rejection. ContractCourt already includes the packet signature.
+    fn check_submissions(&self, current: Option<ProverUsage>, signed_frames: u64, limit: u64) -> Result<(), PalwStateV2Error> {
+        let total = add(self.record_bytes, signed_frames)?;
+        let consistent = match current {
+            None => self.attempts == 0 && total == 0,
+            Some(p) => p.attempts > 0 && p.submitted > 0 && p.case_totals() == Some((self.attempts, total)),
+        };
+        if !consistent || total > limit {
+            return Err(refuse("assigned submissions differ from the personal cursor or exceed the original cap"));
+        }
+        Ok(())
+    }
+
+    // The r1 record codec fixes the exact size of each admitted attempt.
+    // Failed attempts retain their record, but a rejected frame never
+    // counts as a completed relation. Unused attempts have no actual cost.
+    fn check_attempts(&self, case: &CaseRow, decode: u32) -> Result<(), PalwStateV2Error> {
+        let attempts = u64::from(self.attempts);
+        let bytes = misaka_palw_positive_contract::record::wire_size(decode).map_err(refuse)?;
+        let relations = case.coverage.mandatory_relations;
+        if self.attempts != case.usage.witness_attempts
+            || self.attempts > case.service.budget.witness_attempts
+            || bytes.checked_mul(attempts) != Some(self.record_bytes)
+            || relations.checked_mul(attempts).is_none_or(|n| self.checked_relations > n)
+            || (case.status == ClaimStatus::PositivePassed && self.checked_relations < relations)
+        {
+            return Err(refuse("Case service quantities differ from the accepted attempts"));
+        }
+        Ok(())
+    }
+
     /// check_selected_source_receipts_v2 retains the entire non-catalog
     /// reserve even after a partial debit. Count work across replacements
     /// against that reserve alone, never against unrequested source units.
@@ -64,12 +158,17 @@ impl ServiceReplayV2 {
         &self,
         prices: &crate::palw_positive_assignment_resources_v2::AssignmentCaseFeeScheduleV2,
         reserve: source::CaseFeeReserve,
-    ) -> Result<(), PalwStateV2Error> {
-        let measured = prices.case_service_due(self.checked_relations, self.record_bytes).map_err(refuse)?;
-        if !reserve.covers_services(measured) {
+        max_relations: u64,
+        max_record_bytes: u64,
+    ) -> Result<CaseServiceCostsV2, PalwStateV2Error> {
+        if self.checked_relations > max_relations || self.record_bytes > max_record_bytes {
+            return Err(refuse("Case work exceeds its original relation or record limit"));
+        }
+        let measured = prices.case_service_costs(self.checked_relations, self.record_bytes).map_err(refuse)?;
+        if !reserve.covers_services(measured.total) {
             return Err(refuse("Case work exceeds its original non-source fee reserve"));
         }
-        Ok(())
+        Ok(measured)
     }
 
     /// Single pass on the selected Case. Price each holding against its
@@ -81,8 +180,9 @@ impl ServiceReplayV2 {
         bundle: &PositiveRowBundleV2,
         finish: Option<AcceptedMaterial>,
         now: u64,
+        work: u64,
     ) -> Result<crate::palw_positive_source_read_v2::PositiveSourceCloseV2, PalwStateV2Error> {
-        use crate::palw_positive_source_read_v2::{PositiveSourceCloseV2, SourceCertificationV2 as P};
+        use crate::palw_positive_source_read_v2::PositiveSourceCloseV2;
         let a = backing.assignment();
         let m = backing.material();
         if self.terminal != finish.map(|f| f.origin) || self.terminal.is_some_and(|t| t.accepted_daa > now) {
@@ -90,43 +190,10 @@ impl ServiceReplayV2 {
         }
         let selected = state.last_point().ok_or_else(missing)?;
         let latest = self.terminal.map(|f| add(f.accepted_daa, m.certification_policy.prosecution_window_daa)).transpose()?;
-        let subject = certification_subject(&bundle.result.result);
-        let certification = match positive_certification_row_bytes_v2(state, subject).map_err(PalwStateV2Error::NativeResource)? {
-            None => P::Unavailable,
-            Some(bytes) => {
-                let row = checked_positive_projection_v2(&positive_subject_key_v2(subject), bytes, None).map_err(refuse)?;
-                let fixed = &row.fixed;
-                check_positive_certification_result_links_v2(&fixed.header, &bundle.result, &bundle.case).map_err(refuse)?;
-                if fixed.header.assignment != a.id()
-                    || fixed.header.worker != a.bundle.terms.worker
-                    || fixed.header.worker_gain != a.bundle.terms.worker_reward
-                    || fixed.header.policy != m.certification_policy
-                    || fixed.finality.is_some_and(|f| Some(f.material) != finish || f.material.origin != f.origin)
-                    || !row.within_point(selected.daa_score, selected.blue_score)
-                    || selected.daa_score > now
-                {
-                    return Err(refuse("source accounting differs from the original P contract or selected clock"));
-                }
-                let liable = row.tally.liable;
-                if fixed.liability_release.is_some() {
-                    release_status(
-                        liable,
-                        fixed.liability_release,
-                        finish.ok_or_else(missing)?,
-                        latest.ok_or_else(missing)?,
-                        bundle.case.maturity_daa,
-                        selected,
-                    )?;
-                    P::ReleaseRecorded
-                } else if fixed.outcome.is_none() {
-                    P::Pending
-                } else if liable {
-                    P::AwaitingRelease
-                } else {
-                    P::DecisionRecorded
-                }
-            }
-        };
+        if selected.daa_score > now {
+            return Err(refuse("source accounting precedes its selected point"));
+        }
+        let certification = source_certification(state, backing, bundle, finish, latest, selected, work)?;
         Ok(PositiveSourceCloseV2 {
             now_daa: now,
             retention_until_daa: a.source_consent.budget.retention_until,
@@ -165,19 +232,24 @@ impl ServiceReplayV2 {
                 self.attempts = self.attempts.checked_add(1).ok_or_else(|| refuse("attempt overflow"))?;
                 self.record_bytes = add(self.record_bytes, record.len() as u64)?;
             }
-            (Outcome::FrameChecked, Operation::ExactFrame { .. }) => {
+            (outcome, Operation::ExactFrame { .. }) => {
                 let step = event.panel.as_ref().ok_or_else(missing)?;
                 let active = event.before.last_attempt.ok_or_else(missing)?;
                 if self.terminal.is_some()
                     || active.status != WitnessStatus::Checking
                     || active.author != step.author
                     || step.origin != origin
-                    || event.before.cursor.checked_add(1) != Some(event.after.cursor)
+                    || !(event.rejected_frame()
+                        || (matches!(outcome, Outcome::FrameChecked)
+                            && event.before.cursor.checked_add(1) == Some(event.after.cursor)))
                 {
                     return Err(refuse("different Panel, frame or checked relation"));
                 }
-                self.checked_relations = add(self.checked_relations, 1)?;
+                if matches!(outcome, Outcome::FrameChecked) {
+                    self.checked_relations = add(self.checked_relations, 1)?;
+                }
             }
+            (_, Operation::Finish { .. }) if self.terminal.is_none() && event.rejected_finish() => {}
             (Outcome::Finished(TerminalKindV2::PositivePassed), Operation::Finish { .. })
             | (Outcome::Expired, Operation::Expire { .. }) => {
                 if self.terminal.replace(origin).is_some() {
@@ -198,57 +270,77 @@ fn add(a: u64, b: u64) -> Result<u64, PalwStateV2Error> {
     a.checked_add(b).ok_or_else(|| refuse("Case service arithmetic overflow"))
 }
 
-fn checked_worker(
-    state: &PalwChainStateV2,
-    ctx: &PalwBlockContextV2,
-    backing: &NativeCommittedAssignedCaseV2,
-    bundle: &PositiveRowBundleV2,
-    machine: &NativeAssignedCourtV2,
-    receipt: AcceptedMaterial,
-) -> Result<Option<AssignmentAuthorizedDueV2>, PalwStateV2Error> {
-    let id = backing.assignment().id();
-    let pin = backing.pin();
-    let session =
-        (bundle.case.status == ClaimStatus::PositivePassed).then(|| machine.certification_session(state, ctx, backing)).transpose()?;
-    if failed_worker_condition_v2(state, ctx, backing, bundle, receipt, session.as_ref())? {
-        return Ok(None);
-    }
-    let payment = approve_positive_worker_payment_v2(state, ctx, session.as_ref().ok_or_else(missing)?)?;
-    if payment.assignment() != id || payment.case() != pin.case || payment.result() != pin.result {
-        return Err(refuse("close certification differs from selected Use or Finish"));
-    }
-    let original = backing.records().first().ok_or_else(missing)?.carriage();
-    let due = payment.due_v2(original.prefix_state().map_err(|_| missing())?)?;
-    if due.receipt != receipt {
-        return Err(refuse("close worker due is for a different Finish"));
-    }
-    Ok(Some(due))
-}
-
 #[derive(Default)]
-struct SourceTotals {
-    requested: u64,
-    completed: u64,
-    delivered: u64,
-    earned: u64,
-    unfilled: u64,
-    outstanding: u64,
+pub(super) struct SourceTotals {
+    pub(super) requested: u64,
+    pub(super) completed: u64,
+    pub(super) paid_units: SourceQuantityV2,
+    pub(super) unpaid_units: SourceQuantityV2,
+    pub(super) earned: u64,
+    pub(super) reserved: SourceQuantityV2,
+    pub(super) outstanding: u64,
 }
 impl SourceTotals {
-    fn reconcile(&self, status: MinerDataStatus, charged: u64, paid: u64, remaining: u64) -> Result<u64, PalwStateV2Error> {
-        let expected = if self.unfilled != 0 {
+    // Price and quantity are independent. A shorter delivered opening
+    // leaves bytes, not additional canonical units. Neither protected
+    // capital nor surplus can make up a shortfall in the fee leg.
+    fn check_cover(&self, catalog: SourceQuantityV2, costs: CaseServiceCostsV2, funding: &FundingRow) -> Result<(), PalwStateV2Error> {
+        let mut left = catalog;
+        for q in [self.paid_units, self.unpaid_units, self.reserved] {
+            if (q.units == 0) != (q.opening_bytes == 0) || q.units > q.opening_bytes {
+                return Err(refuse("invalid first-response quantities"));
+            }
+            left.units = left.units.checked_sub(q.units).ok_or_else(|| refuse("too many selected source units"))?;
+            left.opening_bytes =
+                left.opening_bytes.checked_sub(q.opening_bytes).ok_or_else(|| refuse("source openings exceed catalog"))?;
+        }
+        // The selected receipt walk authenticated each provider and paid
+        // output. Deduct its paid part once. A pending request protects
+        // funding here but does not create a payment at closure.
+        let protected_sources = source::source_floor(self.earned, funding.fee.paid, 0, self.outstanding)
+            .ok_or_else(|| refuse("Case service debits exceed actual provision"))?;
+        let fee = funding.fee;
+        if left.units > left.opening_bytes
+            || add(protected_sources, costs.total)? > fee.remaining
+            || add(fee.remaining, fee.paid)? != funding.basis.required_fee
+            || funding.capital.remaining != funding.basis.required_capital
+            || funding.capital.remaining != funding.capital.initial
+            || funding.surplus.remaining != funding.surplus.initial
+        {
+            return Err(refuse("Case fees, outstanding work and protected balances differ from the funded lock"));
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_prices(
+        &self,
+        prices: &crate::palw_positive_assignment_resources_v2::AssignmentCaseFeeScheduleV2,
+        paid: u64,
+    ) -> Result<(), PalwStateV2Error> {
+        let due = |q: SourceQuantityV2| prices.source_due(q.units, q.opening_bytes).map_err(refuse);
+        if due(self.paid_units)? != paid
+            || add(paid, due(self.unpaid_units)?)? != self.earned
+            || due(self.reserved)? != self.outstanding
+        {
+            return Err(refuse("source quantities differ from original first response and pending fees"));
+        }
+        Ok(())
+    }
+
+    pub(super) fn reconcile(&self, status: MinerDataStatus, charged: u64, paid: u64, remaining: u64) -> Result<u64, PalwStateV2Error> {
+        let expected = if self.reserved.units != 0 {
             MinerDataStatus::Pending
-        } else if self.delivered != 0 {
+        } else if self.completed != 0 {
             MinerDataStatus::Complete
         } else {
             MinerDataStatus::NotRequested
         };
         let unpaid = source::source_floor(self.earned, paid, 0, 0).ok_or_else(|| refuse("Case overpayment"))?;
-        if self.completed != self.delivered
-            || add(self.completed, self.unfilled)? != self.requested
+        if self.completed != add(self.paid_units.units, self.unpaid_units.units)?
+            || add(self.completed, self.reserved.units)? != self.requested
             || expected != status
             || charged != self.earned
-            || (self.unfilled == 0) != (self.outstanding == 0)
+            || (self.reserved.units == 0) != (self.outstanding == 0)
             || add(unpaid, self.outstanding)? > remaining
         {
             return Err(refuse("selected source union, obligations and first deliveries disagree"));
@@ -257,66 +349,73 @@ impl SourceTotals {
     }
 }
 
-fn source_totals(
-    state: &PalwChainStateV2,
-    a: &AssignmentRow,
-    bundle: &PositiveRowBundleV2,
-    machine: &NativeAssignedCourtV2,
-) -> Result<SourceTotals, PalwStateV2Error> {
-    let mut total = SourceTotals::default();
-    let Some(ledger) = &machine.source_ledger else { return Ok(total) };
-    let funding = &bundle.funding;
-    if ledger.result() != &bundle.result.result
-        || ledger.service() != &bundle.case.service
-        || ledger.usage().fee != bundle.case.usage.fee
-        || funding.consent.scope
-            != misaka_palw_positive_contract::funding::funding_scope(ledger.result(), ledger.service(), &funding.basis)
-    {
-        return Err(refuse("different source totals or funding scope"));
-    }
-    let provider = machine.original_service.provider;
-    let cutoff = a.source_consent.service_before_daa.min(bundle.case.service.deadline);
-    for union in ledger.retained_unions_v2() {
-        let key = NativeRowKey::SourceUnion { case: bundle.case.case, kind: union.kind, source: union.source };
-        if required(state, key)? != NativeRowBody::SourceUnion(union) || union.union.origin.accepted_daa >= cutoff {
-            return Err(refuse("selected source union or cutoff differs from accepted requests"));
-        }
-        total.requested = add(total.requested, union.requested_units)?;
-        total.completed = add(total.completed, union.completed_units)?;
-    }
-    // Both enumerations are keyed by the union of canonical opening units,
-    // irrespective of request multiplicity, Panel replacements or P readers.
-    for receipt in ledger.retained_receipts_v2() {
-        let price = ledger.unit_quote_v2(receipt.kind, receipt.source, receipt.unit).ok_or_else(missing)?;
-        if price.schedule != funding.basis.schedule
-            || price.funding_scope != funding.consent.scope
-            || receipt.provider != provider
-            || receipt.response.origin.accepted_daa >= cutoff
-            || !precedes(receipt.duty.origin, receipt.response.origin)
-        {
-            return Err(refuse("first unit belongs to another Case, provider or deadline"));
-        }
-        total.delivered = add(total.delivered, 1)?;
-        total.earned = add(total.earned, price.amount)?;
-    }
-    for duty in ledger.pending_units_v2() {
-        if duty.fee.schedule != funding.basis.schedule || duty.fee.funding_scope != funding.consent.scope || duty.fee.amount == 0 {
-            return Err(refuse("missing original price for an unfilled unit"));
-        }
-        total.unfilled = add(total.unfilled, 1)?;
-        total.outstanding = add(total.outstanding, duty.fee.amount)?;
-    }
-    if total.outstanding != ledger.pending_fee_v2() {
-        return Err(refuse("unfilled units differ from the retained source reservations"));
-    }
-    Ok(total)
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum AttestorState {
     Waiting,
     NeedsRelease,
     Released,
+}
+
+/// A source unit remains observable when the independent P evidence is
+/// unavailable. A contradictory signature or selected position is an error.
+/// The fee statement never grants a worker payment or releases collateral.
+fn source_certification(
+    state: &PalwChainStateV2,
+    backing: &NativeCommittedAssignedCaseV2,
+    bundle: &PositiveRowBundleV2,
+    finish: Option<AcceptedMaterial>,
+    latest: Option<u64>,
+    selected: &PalwBlockContextV2,
+    work: u64,
+) -> Result<crate::palw_positive_source_read_v2::SourceCertificationV2, PalwStateV2Error> {
+    use crate::palw_positive_source_read_v2::SourceCertificationV2 as P;
+    let subject = certification_subject(&bundle.result.result);
+    let Some(bytes) = positive_certification_row_bytes_v2(state, subject).map_err(PalwStateV2Error::NativeResource)? else {
+        return Ok(P::Unavailable);
+    };
+    let m = backing.material();
+    let schedule = &m.native_preimages.source_policy.work;
+    let scan = schedule.court_body_work(bytes.len() as u64).map_err(refuse)?;
+    let Some(mut work) = work.checked_sub(scan) else { return Ok(P::Unavailable) };
+    let (row, votes, drawn) = retained_positive_projection_v2(&positive_subject_key_v2(subject), bytes, selected).map_err(refuse)?;
+    let fixed = &row.fixed;
+    check_assigned_certification_links_v2(fixed, &bundle.result, &bundle.case, backing.assignment(), &m.certification_policy)
+        .map_err(refuse)?;
+    if fixed.finality.is_some_and(|f| Some(f.material) != finish || f.material.origin != f.origin)
+        || (bundle.case.status == ClaimStatus::EndedUnverified
+            && finish.is_none_or(|f| fixed.outcome.map(|(_, at)| at) != Some(f.origin.accepted_daa)))
+    {
+        return Err(refuse("source accounting differs from the original P terminal"));
+    }
+    let roster = if drawn.is_empty() {
+        &[][..]
+    } else {
+        let Some(roster) = metered_verifier_roster_bytes_v2(backing, &mut work)? else { return Ok(P::Unavailable) };
+        roster
+    };
+    if let Err(e) =
+        row.authenticate_case_seats_v2(votes, drawn, &bundle.result.result, roster, &|key| state.bond(key), schedule, &mut work)
+    {
+        return if e.kind() == std::io::ErrorKind::WouldBlock { Ok(P::Unavailable) } else { Err(refuse(e)) };
+    }
+    let liable = row.tally.liable;
+    Ok(if fixed.liability_release.is_some() {
+        release_status(
+            liable,
+            fixed.liability_release,
+            finish.ok_or_else(missing)?,
+            latest.ok_or_else(missing)?,
+            bundle.case.maturity_daa,
+            selected,
+        )?;
+        P::ReleaseRecorded
+    } else if fixed.outcome.is_none() {
+        P::Pending
+    } else if liable {
+        P::AwaitingRelease
+    } else {
+        P::DecisionRecorded
+    })
 }
 
 /// Authenticate actual P outcome and any positive-vote collateral release at
@@ -332,21 +431,8 @@ fn attestors(
     let subject = certification_subject(&bundle.result.result);
     let policy = &backing.material().certification_policy;
     let bytes = positive_certification_row_bytes_v2(state, subject).map_err(PalwStateV2Error::NativeResource)?.ok_or_else(missing)?;
-    let row = checked_positive_projection_v2(&positive_subject_key_v2(subject), bytes, None).map_err(refuse)?;
-    if &row.fixed.header.policy != policy {
-        return Err(refuse("P policy differs from the accepted registration"));
-    }
-    if !row.within_point(ctx.daa_score, ctx.blue_score) {
-        return Err(refuse("P row exceeds the selected Case close point"));
-    }
-    let h = &row.fixed.header;
-    check_positive_certification_result_links_v2(h, &bundle.result, &bundle.case).map_err(refuse)?;
-    if h.assignment != backing.assignment().id()
-        || h.worker != backing.assignment().bundle.terms.worker
-        || h.worker_gain != backing.assignment().bundle.terms.worker_reward
-    {
-        return Err(refuse("foreign assignment certification"));
-    }
+    let (row, ..) = retained_positive_projection_v2(&positive_subject_key_v2(subject), bytes, ctx).map_err(refuse)?;
+    check_assigned_certification_links_v2(&row.fixed, &bundle.result, &bundle.case, backing.assignment(), policy).map_err(refuse)?;
     let Some((outcome, decided)) = row.fixed.outcome else { return Ok(AttestorState::Waiting) };
     if row.fixed.finality.is_some_and(|f| f.material != finish || f.origin != finish.origin) {
         return Err(refuse("P decision does not precede the selected Case close"));
@@ -394,12 +480,14 @@ struct CloseReplay {
     worker: Option<AssignmentAuthorizedDueV2>,
     attestors: AttestorState,
     services: CaseServicesV2,
+    capital: u64,
 }
 
 fn replay_for_close(
     state: &PalwChainStateV2,
     ctx: &PalwBlockContextV2,
     backing: &NativeCommittedAssignedCaseV2,
+    close: AcceptedOrigin,
 ) -> Result<Option<CloseReplay>, PalwStateV2Error> {
     use crate::palw_positive_assignment_resources_v2::{AssignmentSourceReleaseV2, AssignmentSourceResponsibilityV2};
     let id = backing.assignment().id();
@@ -436,8 +524,8 @@ fn replay_for_close(
     super::super::positive_assignment::check_poster_open_v2(state, backing.open_carriage(), &a, &rooted.funding)?;
     TransitionBuilder::assignment_role_accounts_v2_at(state, &a, policy.max_role_candidates, policy.max_prover_joins)?;
     reject_legacy_aliases(state, &a, &bundle.result.result)?;
-    let mut replay = ServiceReplayV2::default();
-    let machine = replay_with_services_v2(state, backing, &bundle, Some(&mut replay))?;
+    let (machine, totals) = replay_assigned_court_and_sources_v2(state, backing, &bundle)?;
+    let replay = &machine.services;
     match bundle.case.status {
         ClaimStatus::ResultCommitted | ClaimStatus::Pending => return Ok(None),
         ClaimStatus::PositivePassed | ClaimStatus::EndedUnverified => {}
@@ -447,7 +535,6 @@ fn replay_for_close(
     }
     let finish = machine.accepted_finish.ok_or_else(missing)?;
     if replay.terminal != Some(finish.origin)
-        || replay.attempts != bundle.case.usage.witness_attempts
         || machine
             .court
             .last_attempt()
@@ -463,15 +550,14 @@ fn replay_for_close(
     if attestors == AttestorState::Waiting {
         return Ok(None);
     }
-    let worker = checked_worker(state, ctx, backing, &bundle, &machine, finish)?;
-    let totals = source_totals(state, &a, &bundle, &machine)?;
+    let worker = checked_worker(state, ctx, backing, &bundle, &machine, finish, Some(close))?;
     let fund = &bundle.funding;
     let unpaid = totals.reconcile(bundle.case.miner_data, bundle.case.usage.fee, fund.fee.paid, fund.fee.remaining)?;
     let prices = &m.native_preimages.case_fees;
-    prices.validate().map_err(refuse)?;
-    if prices.id() != fund.basis.schedule
+    // The closing fold also needs every unused part of the original
+    // catalog and the retention tail, just like a restored open Case.
+    if !source::retained_fee_reserve(m, &a, &bundle.case, fund)
         || fund.liability != bundle.case.liability
-        || fund.capital.remaining != fund.capital.initial
         || fund.capital.remaining == 0
     {
         return Err(refuse("Case fee or capital changed outside selected payments"));
@@ -484,8 +570,8 @@ fn replay_for_close(
         earned: totals.earned,
         paid: fund.fee.paid,
         unpaid,
-        source_units: totals.delivered,
-        unfilled_units: totals.unfilled,
+        source_units: totals.completed,
+        unfilled_units: totals.reserved.units,
         attempts: replay.attempts,
         checked_relations: replay.checked_relations,
         record_bytes: replay.record_bytes,
@@ -496,7 +582,7 @@ fn replay_for_close(
         liability: fund.liability,
         finish,
     };
-    Ok(Some(CloseReplay { worker, attestors, services }))
+    Ok(Some(CloseReplay { worker, attestors, services, capital: fund.capital.remaining }))
 }
 
 impl CaseServicesV2 {
@@ -525,7 +611,7 @@ pub(in crate::palw_state_v2) fn case_at_assignment_close_v2(
     {
         return Err(refuse("invalid Case close position"));
     }
-    let replay = match replay_for_close(state, ctx, backing) {
+    let replay = match replay_for_close(state, ctx, backing, close) {
         Err(PalwStateV2Error::NativeContextUnavailable(HistoryUnavailable)) => return Ok(CaseEndV2::Missing),
         Err(error) => return Err(error),
         Ok(None) => return Ok(CaseEndV2::Pending),
@@ -534,13 +620,14 @@ pub(in crate::palw_state_v2) fn case_at_assignment_close_v2(
     if replay.attestors != AttestorState::Released {
         return Ok(CaseEndV2::Pending);
     }
-    let NativeRowBody::Funding(f) = required(state, NativeRowKey::Funding(head.case))? else {
-        return Err(refuse("different Case funding at close"));
-    };
-    Ok(replay.services.complete(head, replay.worker, f.capital.remaining))
+    Ok(replay.services.complete(head, replay.worker, replay.capital))
 }
 
-pub(super) fn check_case_archive(state: &PalwChainStateV2, backing: &NativeCommittedAssignedCaseV2) -> Result<(), PalwStateV2Error> {
+pub(super) fn check_case_archive(
+    state: &PalwChainStateV2,
+    backing: &NativeCommittedAssignedCaseV2,
+    rooted: &PositiveRowBundleV2,
+) -> Result<(), PalwStateV2Error> {
     // Even a missing intermediate prefix forbids using absence as evidence of
     // nonperformance. The initial record also authenticates Assignment Bind.
     if (backing.records().len() as u64) < backing.pin().head.sequence {
@@ -550,6 +637,7 @@ pub(super) fn check_case_archive(state: &PalwChainStateV2, backing: &NativeCommi
     drop(NativeAssignedArchiveV2::new(
         state,
         backing,
+        rooted,
         CaseJournalLimits {
             max_record_bytes: p.max_case_journal_bytes,
             max_payload_bytes: p.max_case_journal_bytes,
@@ -625,9 +713,12 @@ impl TransitionBuilder<'_> {
             let _heads = reserve_p_workspace(workspace.bytes_v1())?;
             let (before, original, pin) = rooted_bundle(parent, fixed.header.assignment)?;
             check_positive_certification_result_links_v2(&fixed.header, &original.result, &original.case).map_err(refuse)?;
-            let (assignment, bundle, current) = rooted_bundle(&self.state, fixed.header.assignment)?;
-            if pin != current
-                || before != assignment
+            // Same signed parent image. Still compare every live row and
+            // keep a different journal head pending until its own archive.
+            let Some((assignment, bundle, _)) = original.reopen_if_current(&self.state, fixed.header.assignment)? else {
+                return Ok(false);
+            };
+            if before != assignment
                 || original.index != bundle.index
                 || original.funding != bundle.funding
                 || original.case != bundle.case
@@ -652,11 +743,8 @@ impl TransitionBuilder<'_> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn replayed_case_work_cannot_spend_unused_catalog_or_borrow_on_rotation() {
-        use crate::palw_positive_assignment_resources_v2::AssignmentCaseFeeScheduleV2;
-        use crate::palw_positive_source_geometry_v2::SourceCatalogQuoteV2;
-        let prices = AssignmentCaseFeeScheduleV2 {
+    fn test_prices() -> crate::palw_positive_assignment_resources_v2::AssignmentCaseFeeScheduleV2 {
+        crate::palw_positive_assignment_resources_v2::AssignmentCaseFeeScheduleV2 {
             version: 2,
             revision: 1,
             admission: 7,
@@ -665,22 +753,126 @@ mod tests {
             per_checked_relation: 5,
             per_record_byte: 2,
             capital_per_retained_byte: 1,
+        }
+    }
+
+    #[test]
+    fn selected_source_repricing_distinguishes_equal_totals_across_debit_and_reservation() {
+        let prices = test_prices();
+        let one = |opening_bytes| SourceQuantityV2 { units: 1, opening_bytes };
+        let mut totals = SourceTotals {
+            requested: 3,
+            completed: 2,
+            paid_units: one(11),
+            unpaid_units: one(13),
+            earned: 42,
+            reserved: one(15),
+            outstanding: 24,
         };
+        totals.check_prices(&prices, 20).unwrap();
+        assert_eq!(totals.reconcile(MinerDataStatus::Pending, 42, 20, 46).unwrap(), 22);
+        std::mem::swap(&mut totals.paid_units, &mut totals.unpaid_units);
+        assert!(totals.check_prices(&prices, 20).is_err());
+        totals.paid_units = SourceQuantityV2 { units: 2, opening_bytes: 24 };
+        totals.unpaid_units = SourceQuantityV2::default();
+        totals.check_prices(&prices, 42).unwrap();
+        assert_eq!(totals.reconcile(MinerDataStatus::Pending, 42, 42, 24).unwrap(), 0);
+        totals.reserved.opening_bytes -= 1;
+        assert!(totals.check_prices(&prices, 42).is_err());
+        totals.reserved.opening_bytes = u64::MAX;
+        assert!(totals.check_prices(&prices, 42).is_err());
+    }
+
+    #[test]
+    fn case_costs_require_the_exact_records_and_checked_relations_of_accepted_attempts() {
+        let (_, result, mut case, ..) = crate::palw_positive_rows_v2::tests::signed_bundle();
+        let decode = result.result.decode;
+        let bytes = misaka_palw_positive_contract::record::wire_size(decode).unwrap();
+        let mandatory = case.coverage.mandatory_relations;
+        case.usage.witness_attempts = 1;
+        let mut work = ServiceReplayV2 { attempts: 1, record_bytes: bytes, checked_relations: mandatory, terminal: None };
+        work.check_attempts(&case, decode).unwrap();
+        work.checked_relations -= 1;
+        assert!(work.check_attempts(&case, decode).is_err());
+        case.status = ClaimStatus::Pending;
+        work.check_attempts(&case, decode).unwrap();
+        work.checked_relations = mandatory + 1;
+        assert!(work.check_attempts(&case, decode).is_err());
+        // One prior failed attempt with a real record and one successful
+        // retry. Neither the complete first record nor its checks vanish.
+        case.status = ClaimStatus::PositivePassed;
+        case.usage.witness_attempts = 2;
+        work.attempts = 2;
+        assert!(work.check_attempts(&case, decode).is_err());
+        work.record_bytes += bytes;
+        work.check_attempts(&case, decode).unwrap();
+        work.record_bytes += 1;
+        assert!(work.check_attempts(&case, decode).is_err());
+    }
+
+    #[test]
+    fn case_close_distinguishes_paid_source_pending_and_measured_work_at_the_fee_boundary() {
+        let (_, _, _, mut f, ..) = crate::palw_positive_rows_v2::tests::signed_bundle();
+        let prices = crate::palw_positive_assignment_resources_v2::AssignmentCaseFeeScheduleV2 {
+            admission: 1,
+            per_source_unit: 1,
+            ..test_prices()
+        };
+        let costs = prices.case_service_costs(0, 0).unwrap();
+        let one = SourceQuantityV2 { units: 1, opening_bytes: 2 };
+        let catalog = SourceQuantityV2 { units: 3, opening_bytes: 7 };
+        let totals =
+            SourceTotals { requested: 3, completed: 2, paid_units: one, unpaid_units: one, earned: 6, reserved: one, outstanding: 3 };
+        f.fee.paid = 3;
+        f.fee.remaining -= 3;
+        totals.check_prices(&prices, f.fee.paid).unwrap();
+        // 3 paid, 3 owed, 3 pending, 1 unresolved admission. Extra
+        // catalog bytes cannot be exchanged for a fourth unit.
+        totals.check_cover(catalog, costs, &f).unwrap();
+        assert!(totals.check_cover(SourceQuantityV2 { units: 2, ..catalog }, costs, &f).is_err());
+        assert!(totals.check_cover(SourceQuantityV2 { units: 5, ..catalog }, costs, &f).is_err());
+        assert!(totals.check_cover(catalog, prices.case_service_costs(1, 0).unwrap(), &f).is_err());
+        let mut moved = f.clone();
+        moved.capital.remaining -= 1;
+        moved.surplus.remaining += 1;
+        assert!(totals.check_cover(catalog, costs, &moved).is_err());
+        let missing = SourceTotals { reserved: SourceQuantityV2 { units: 0, opening_bytes: 3 }, ..totals };
+        assert!(missing.check_cover(catalog, costs, &f).is_err());
+        let overflow = SourceTotals { outstanding: u64::MAX, reserved: one, ..missing };
+        assert!(overflow.check_cover(catalog, costs, &f).is_err());
+    }
+
+    #[test]
+    fn equal_service_cost_cannot_exchange_record_and_relation_limits() {
+        let prices = test_prices();
+        let reserve = source::CaseFeeReserve::new(84, 38).unwrap();
+        for (checked_relations, record_bytes) in [(1, 17), (5, 7)] {
+            let replay = ServiceReplayV2 { checked_relations, record_bytes, ..Default::default() };
+            assert_eq!(prices.case_service_due(checked_relations, record_bytes).unwrap(), 46);
+            replay.check_reserve(&prices, reserve, checked_relations, record_bytes).unwrap();
+            assert!(replay.check_reserve(&prices, reserve, 3, 12).is_err());
+        }
+    }
+
+    #[test]
+    fn replayed_case_work_cannot_spend_unused_catalog_or_borrow_on_rotation() {
+        use crate::palw_positive_source_geometry_v2::SourceCatalogQuoteV2;
+        let prices = test_prices();
         let catalog = SourceCatalogQuoteV2 { digest: Digest([1; 64]), units: 2, data_bytes: 10, opening_bytes: 20, max_unit_bytes: 5 };
         let quote = prices.quote(&catalog, 3, 12, 9).unwrap();
         assert_eq!((quote.fee, quote.capital), (84, 9));
         let reserve = source::CaseFeeReserve::new(quote.fee, prices.source_catalog_due(&catalog).unwrap()).unwrap();
         let mut replay = ServiceReplayV2 { attempts: 2, checked_relations: 3, record_bytes: 12, terminal: None };
-        replay.check_reserve(&prices, reserve).unwrap();
+        replay.check_reserve(&prices, reserve, 3, 12).unwrap();
         replay.record_bytes += 1;
-        assert!(replay.check_reserve(&prices, reserve).is_err());
+        assert!(replay.check_reserve(&prices, reserve, 3, 12).is_err());
         replay.record_bytes -= 1;
         replay.checked_relations += 1;
-        assert!(replay.check_reserve(&prices, reserve).is_err());
+        assert!(replay.check_reserve(&prices, reserve, 3, 12).is_err());
         replay.checked_relations = u64::MAX;
-        assert!(replay.check_reserve(&prices, reserve).is_err());
+        assert!(replay.check_reserve(&prices, reserve, 3, 12).is_err());
         let admission_only = source::CaseFeeReserve::new(44, 38).unwrap();
-        assert!(ServiceReplayV2::default().check_reserve(&prices, admission_only).is_err());
+        assert!(ServiceReplayV2::default().check_reserve(&prices, admission_only, 3, 12).is_err());
     }
     use crate::palw_positive_common_replay_v2::LocalCourtSnapshotV2;
     use crate::palw_positive_court_v2::coordinator::contract::ContractAttemptV2;
@@ -765,8 +957,77 @@ mod tests {
     }
 
     #[test]
+    fn late_retired_frames_stay_in_the_original_submission_limit_after_handover() {
+        let mut replay = ServiceReplayV2::default();
+        replay.check_submissions(None, 0, 30_000).unwrap();
+        let mut first = checked_attempt().1.panel.unwrap();
+        first.admission = material(1);
+        first.origin = material(2).origin;
+        let opened = first.opening(None, 6_000).unwrap();
+        let mut next = checked_attempt().1.panel.unwrap();
+        next.admission = material(3);
+        next.origin = material(5).origin;
+        first.origin = material(4).origin;
+        let late = first.frame(opened, first.admission, opened.opened, 9_000).unwrap();
+        replay.attempts = 1;
+        replay.record_bytes = 6_000;
+        replay.check_submissions(Some(late), 9_000, 30_000).unwrap();
+        assert!(replay.check_submissions(Some(opened), 9_000, 30_000).is_err());
+        let replacement = next.opening(Some(late), 6_000).unwrap();
+        next.origin = material(6).origin;
+        let last = next.frame(replacement, next.admission, replacement.opened, 9_000).unwrap();
+        replay.attempts = 2;
+        replay.record_bytes = 12_000;
+        assert_eq!((last.attempts, last.submitted), (1, 15_000));
+        replay.check_submissions(Some(last), 18_000, 30_000).unwrap();
+        assert!(replay.check_submissions(Some(last), 18_000, 29_999).is_err());
+        assert!(replay.check_submissions(None, 18_000, 30_000).is_err());
+        assert!(replay.check_submissions(Some(last), u64::MAX, u64::MAX).is_err());
+        // A different selected prefix contains only the original opening.
+        replay.attempts = 1;
+        replay.record_bytes = 6_000;
+        replay.check_submissions(Some(opened), 0, 6_000).unwrap();
+    }
+
+    #[test]
+    fn case_submissions_reconcile_every_retired_prefix_after_two_handovers_and_a_retry() {
+        let step = |admission, origin| NativeAssignedPanelStepV2 {
+            admission: material(admission),
+            origin: material(origin).origin,
+            ..checked_attempt().1.panel.unwrap()
+        };
+        let first = step(1, 2).opening(None, 6000).unwrap();
+        let late = step(1, 4).frame(first, first.admission, first.opened, 9000).unwrap();
+        let second = step(3, 5).opening(Some(late), 6000).unwrap();
+        let retry = step(3, 6).opening(Some(second), 6000).unwrap();
+        let last = step(7, 8).opening(Some(retry), 6000).unwrap();
+        assert_eq!(retry.case_totals(), Some((3, 27000)));
+        assert_eq!((last.prior_attempts, last.prior_submitted), (3, 27000));
+        let replay = ServiceReplayV2 { attempts: 4, record_bytes: 24000, ..Default::default() };
+        replay.check_submissions(Some(last), 9000, 33000).unwrap();
+        for changed in [
+            ProverUsage { prior_submitted: 18000, ..last },
+            ProverUsage { prior_attempts: 2, ..last },
+            ProverUsage { attempts: 2, ..last },
+            ProverUsage { submitted: 5999, ..last },
+            ProverUsage { prior_attempts: u32::MAX, ..last },
+            ProverUsage { prior_submitted: u64::MAX, ..last },
+        ] {
+            assert!(replay.check_submissions(Some(changed), 9000, 33000).is_err());
+        }
+        // Replaying the fork before the last Join must drop its opening.
+        let earlier = ServiceReplayV2 { attempts: 3, record_bytes: 18000, ..Default::default() };
+        earlier.check_submissions(Some(retry), 9000, 33000).unwrap();
+        assert!(earlier.check_submissions(Some(last), 9000, 33000).is_err());
+    }
+
+    #[test]
     fn continued_frames_keep_original_admission_and_personal_caps_across_replacement() {
-        let position = |ordinal: u32| AcceptedOrigin { accepted_tx_ordinal: ordinal, ..material(1).origin };
+        let position = |ordinal: u32| AcceptedOrigin {
+            accepted_tx_ordinal: ordinal,
+            carrier_transaction: NativeHash64([ordinal as u8; 64]),
+            ..material(1).origin
+        };
         let old = material(1);
         let replacement = AcceptedMaterial { origin: position(3), ..material(4) };
         let step = |admission, ordinal| NativeAssignedPanelStepV2 {
@@ -775,11 +1036,12 @@ mod tests {
             author: principal(&[3; PUBKEY_BYTES]),
             admission,
             origin: position(ordinal),
-            max_attempts: 2,
-            max_submitted_bytes: 30_000,
             max_signed_bytes: 10_000,
-            before_daa: 9,
+            limits: ProverLimits { max_attempts: 2, max_submitted_bytes: 30_000, before_daa: 9 },
         };
+        let mut duplicate = step(old, 2);
+        duplicate.origin.carrier_transaction = old.origin.carrier_transaction;
+        assert!(duplicate.opening(None, 6_000).is_none());
         let first = step(old, 2).opening(None, 6_000).unwrap();
         let old_frame = step(old, 4);
         let second = old_frame.frame(first, old, position(2), 9_000).unwrap();
@@ -803,6 +1065,53 @@ mod tests {
         assert_eq!(full.submitted, 30_000);
         assert!(step(old, 7).frame(full, old, position(5), 1).is_none());
         assert!(step(old, 7).opening(Some(second), u64::MAX).is_none());
+    }
+
+    #[test]
+    fn successor_frames_preserve_pending_source_transport_work_and_retention_until_delivery() {
+        use misaka_palw_positive_contract::{messages::AggregateBudget, reservations::RemainingCapacity};
+        let budget = AggregateBudget {
+            rounds: 1,
+            unique_source_bytes: 5,
+            transmitted_bytes: 12000,
+            additional_work: 40,
+            retained_bytes: 900,
+            retention_until: 30,
+            fee: 10,
+            witness_attempts: 2,
+        };
+        let held = AssignedSourceJournalReserveV2 {
+            frames: 1,
+            bytes: 800 + crate::palw_state_v2::positive_assignment_materials::ASSIGNED_CASE_FOLLOWUP_RECORD_OVERHEAD_V2 as u64,
+            capacity: RemainingCapacity { transmitted_bytes: 800, additional_work: 30, retained_bytes: 800 },
+        };
+        let (_, frame) = checked_attempt();
+        let before = AggregateUsage {
+            rounds: 1,
+            transmitted_bytes: 200,
+            additional_work: 10,
+            retained_bytes: 100,
+            witness_attempts: 2,
+            ..Default::default()
+        };
+        let charged = frame.project_usage(before, &budget).unwrap();
+        assert_eq!(charged.transmitted_bytes, 10200);
+        held.protect(charged, &budget, 1000, 30).unwrap();
+        assert!(held.protect(charged, &budget, 1001, 30).is_err());
+        assert!(held.protect(charged, &budget, 1000, 29).is_err());
+        assert!(held.protect(charged, &budget, u64::MAX, 30).is_err());
+        for over in [
+            AggregateUsage { transmitted_bytes: 10201, ..charged },
+            AggregateUsage { retained_bytes: 101, ..charged },
+            AggregateUsage { additional_work: 11, ..charged },
+        ] {
+            assert!(held.protect(over, &budget, 1000, 30).is_err());
+        }
+        let delivered = AggregateUsage { transmitted_bytes: 11000, additional_work: 40, retained_bytes: 900, fee: 10, ..charged };
+        assert!(held.protect(delivered, &budget, 1000, 30).is_err());
+        AssignedSourceJournalReserveV2::EMPTY.protect(delivered, &budget, 1000, 0).unwrap();
+        // Detaching the response reinstates its original reservation.
+        held.protect(charged, &budget, 1000, 30).unwrap();
     }
 
     #[test]
@@ -883,9 +1192,7 @@ mod tests {
                 author,
                 key,
                 max_signed_bytes: 10000,
-                max_attempts: 2,
-                max_submitted_bytes: 12000,
-                before_daa: 9,
+                limits: ProverLimits { max_attempts: 2, max_submitted_bytes: 12000, before_daa: 9 },
                 admission: material(1),
                 origin: material(2).origin,
             }))),
@@ -916,6 +1223,170 @@ mod tests {
         assert!(audit.observe(&event, &op, material(2).origin).is_err());
     }
 
+    fn checked_attempt() -> (CoverageRow, NativeAssignedCourtAdvanceV2) {
+        use misaka_palw_positive_contract::{identity::WitnessId, rows::CoverageState};
+        let d = Digest([7; 64]);
+        let key = [1; PUBKEY_BYTES];
+        let author = principal(&key);
+        let active = ContractAttemptV2 { ordinal: 0, witness: WitnessId(d), author, status: WitnessStatus::Checking };
+        let before = LocalCourtSnapshotV2 {
+            status: ClaimStatus::Pending,
+            attempts: 1,
+            cursor: 1,
+            last_attempt: Some(active),
+            charged_wire_bytes: 10_000,
+            charged_elements: 3,
+            charged_terms: 2,
+            reserved_receipt_bytes: 128,
+        };
+        let coverage = CoverageRow {
+            witness: active.witness,
+            case: CaseId(d),
+            result: ResultId(d),
+            plan: PlanId(d),
+            mandatory_relations: 3,
+            next_relation: 1,
+            frame_bytes: 10_000 - SIGNATURE_BYTES as u64,
+            signatures: 1,
+            elements: 3,
+            terms: 2,
+            state: CoverageState::Checking,
+            last_event: material(2).origin,
+        };
+        let step = NativeAssignedPanelStepV2 {
+            result: coverage.result,
+            author,
+            key,
+            max_signed_bytes: 10_000,
+            limits: ProverLimits { max_attempts: 3, max_submitted_bytes: 40_000, before_daa: 10 },
+            admission: material(1),
+            origin: material(3).origin,
+        };
+        let after = LocalCourtSnapshotV2 { cursor: 2, charged_wire_bytes: 20_000, ..before };
+        (coverage, NativeAssignedCourtAdvanceV2 { panel: Some(step), before, after, outcome: Outcome::FrameChecked })
+    }
+
+    #[test]
+    fn source_payments_cannot_rebase_active_or_retired_attempt_costs_at_the_same_cursor() {
+        use misaka_palw_positive_contract::rows::CoverageState;
+        let (previous, event) = checked_attempt();
+        let frame = misaka_palw_positive_contract::identity::EvidencePartId(Digest([4; 64]));
+        let (charged, _) = exact_frame_rows_v2(previous, Some(frame), &event, previous.frame_bytes, material(3).origin).unwrap();
+        for state in [CoverageState::Checking, CoverageState::Matched, CoverageState::Mismatched, CoverageState::EndedUnverified] {
+            let expected = CoverageRow { state, ..charged };
+            let saved = NativeRowBody::Coverage(expected);
+            check_attempt_images_v2(expected, &saved, None).unwrap();
+            check_attempt_images_v2(expected, &saved, Some(&saved)).unwrap();
+            for changed in [
+                CoverageRow { frame_bytes: previous.frame_bytes, ..expected },
+                CoverageRow { signatures: previous.signatures, ..expected },
+                CoverageRow { elements: expected.elements + 1, ..expected },
+                CoverageRow { terms: expected.terms + 1, ..expected },
+                CoverageRow { last_event: material(4).origin, ..expected },
+                CoverageRow { witness: misaka_palw_positive_contract::identity::WitnessId(Digest([8; 64])), ..expected },
+            ] {
+                assert_eq!(changed.next_relation, expected.next_relation);
+                let other = NativeRowBody::Coverage(changed);
+                assert!(check_attempt_images_v2(expected, &other, None).is_err());
+                assert!(check_attempt_images_v2(expected, &saved, Some(&other)).is_err());
+                assert!(check_attempt_images_v2(expected, &other, Some(&other)).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn rejected_signed_relation_keeps_the_attempt_and_charge_without_a_receipt_or_claim_decision() {
+        use crate::{
+            palw_positive_check_v2::CheckError, palw_positive_common_replay_v2::LocalCourtErrorV2,
+            palw_positive_contract_v2::AdapterError,
+        };
+        use misaka_palw_positive_contract::{
+            identity::EvidencePartId,
+            rows::{CoverageState, NativeRowValue},
+        };
+        let (previous, mut event) = checked_attempt();
+        let at = material(3).origin;
+        let bytes = 10_000 - SIGNATURE_BYTES as u64;
+        // Projection after the checker, with no signature verifier replaced.
+        let operation = Operation::ExactFrame { frame: vec![1; bytes as usize], panel_signature: [1; SIGNATURE_BYTES] };
+        let failure = |why| Outcome::SemanticError(LocalCourtErrorV2::Check(AdapterError::Check(why)));
+        event.outcome = failure(CheckError::PanelEvidence);
+        event.after.cursor = event.before.cursor;
+        event.after.last_attempt.as_mut().unwrap().status = WitnessStatus::Rejected;
+        event.after.reserved_receipt_bytes = 0;
+        let mut replay = ServiceReplayV2 { attempts: 1, checked_relations: 1, record_bytes: 88, terminal: None };
+        replay.observe(&event, &operation, at).unwrap();
+        assert_eq!((replay.checked_relations, replay.record_bytes, replay.terminal), (1, 88, None));
+        let (row, packet) = exact_frame_rows_v2(previous, None, &event, bytes, at).unwrap();
+        assert!(packet.is_none());
+        assert_eq!((row.next_relation, row.frame_bytes, row.signatures), (1, 2 * bytes, 2));
+        assert_eq!(row.state, CoverageState::EndedUnverified);
+        NativeRowValue::new(NativeRowBody::Coverage(row)).unwrap();
+        let supplied = Some(EvidencePartId(Digest([4; 64])));
+        assert!(exact_frame_rows_v2(previous, supplied, &event, bytes, at).is_err());
+        assert!(exact_frame_rows_v2(previous, None, &event, bytes + 1, at).is_err());
+        for error in [CheckError::Unverified, CheckError::Budget, CheckError::Incomplete] {
+            event.outcome = failure(error);
+            assert!(replay.observe(&event, &operation, at).is_err());
+        }
+        event.outcome = failure(CheckError::PanelEvidence);
+        event.after.last_attempt.as_mut().unwrap().status = WitnessStatus::Incomplete;
+        assert!(!event.rejected_frame());
+        event.after.last_attempt.as_mut().unwrap().status = WitnessStatus::Rejected;
+        event.after.charged_wire_bytes = event.before.charged_wire_bytes;
+        assert!(!event.rejected_frame());
+        event.after.charged_wire_bytes += 10_000;
+        event.after.status = ClaimStatus::ClaimRefuted;
+        assert!(!event.rejected_frame());
+    }
+
+    #[test]
+    fn rejecting_a_complete_witness_does_not_create_a_terminal_service_or_renew_attempts() {
+        let (row, mut event) = checked_attempt();
+        event.before.cursor = row.mandatory_relations;
+        event.after = event.before;
+        event.after.last_attempt.as_mut().unwrap().status = WitnessStatus::Rejected;
+        event.outcome = Outcome::Finished(TerminalKindV2::WitnessRejected);
+        event.panel = None;
+        let finish = Operation::Finish { case: row.case, result: row.result, witness: row.witness };
+        let mut replay = ServiceReplayV2 { attempts: 1, checked_relations: row.mandatory_relations, record_bytes: 88, terminal: None };
+        replay.observe(&event, &finish, material(4).origin).unwrap();
+        assert_eq!((replay.attempts, replay.checked_relations, replay.terminal), (1, row.mandatory_relations, None));
+        event.after.attempts = 0;
+        assert!(replay.observe(&event, &finish, material(4).origin).is_err());
+        event.after.attempts = 1;
+        event.after.last_attempt.as_mut().unwrap().ordinal += 1;
+        assert!(replay.observe(&event, &finish, material(4).origin).is_err());
+    }
+
+    #[test]
+    fn checked_relation_records_its_exact_packet_with_the_original_author_and_signed_size() {
+        use misaka_palw_positive_contract::{identity::EvidencePartId, rows::NativeRowValue};
+        let (previous, mut event) = checked_attempt();
+        let frame = EvidencePartId(Digest([9; 64]));
+        let at = material(3).origin;
+        let bytes = 10_000 - SIGNATURE_BYTES as u64;
+        let project = |e: &NativeAssignedCourtAdvanceV2, n, origin| exact_frame_rows_v2(previous, Some(frame), e, n, origin);
+        let (coverage, packet) = project(&event, bytes, at).unwrap();
+        let packet = packet.unwrap();
+        assert_eq!((coverage.next_relation, coverage.signatures, coverage.frame_bytes), (2, 2, 2 * bytes));
+        assert_eq!((packet.first_relation, packet.signed_bytes, packet.frame, packet.origin), (1, 10_000, frame, at));
+        assert_eq!(packet.author, event.before.last_attempt.unwrap().author);
+        let key = NativeRowKey::PacketReceipt { witness: coverage.witness, first_relation: 1 };
+        let value = NativeRowValue::new(NativeRowBody::PacketReceipt(packet)).unwrap();
+        let raw = borsh::to_vec(&value).unwrap();
+        assert_eq!(NativeRowValue::decode(&key.encode(), &raw).unwrap(), value);
+        let wrong = NativeRowKey::PacketReceipt { witness: coverage.witness, first_relation: 0 };
+        assert!(NativeRowValue::decode(&wrong.encode(), &raw).is_err());
+        assert!(project(&event, bytes + 1, at).is_err());
+        assert!(project(&event, bytes, material(4).origin).is_err());
+        event.after.cursor = 3;
+        assert!(project(&event, bytes, at).is_err());
+        event.after.cursor = 2;
+        event.panel.as_mut().unwrap().author = principal(&[2; PUBKEY_BYTES]);
+        assert!(project(&event, bytes, at).is_err());
+    }
+
     #[test]
     fn a_decision_or_clock_cannot_replace_the_exact_attestor_release() {
         use crate::palw_positive_certification_v2::{PositiveCertificationDrawOriginV2, PositiveCertificationLiabilityReleaseV2};
@@ -943,14 +1414,23 @@ mod tests {
 
     #[test]
     fn first_source_payment_and_unfilled_reservations_conserve_the_selected_union() {
-        let totals = SourceTotals { requested: 3, completed: 2, delivered: 2, earned: 15, unfilled: 1, outstanding: 7 };
+        let one = SourceQuantityV2 { units: 1, opening_bytes: 1 };
+        let totals =
+            SourceTotals { requested: 3, completed: 2, paid_units: one, unpaid_units: one, earned: 15, reserved: one, outstanding: 7 };
         assert_eq!(totals.reconcile(MinerDataStatus::Pending, 15, 8, 14).unwrap(), 7);
         assert!(totals.reconcile(MinerDataStatus::Complete, 15, 8, 14).is_err());
         assert!(totals.reconcile(MinerDataStatus::Pending, 15, 8, 13).is_err());
         assert!(totals.reconcile(MinerDataStatus::Pending, 15, 16, 14).is_err());
-        let missing = SourceTotals { delivered: 1, ..totals };
+        let missing = SourceTotals { unpaid_units: SourceQuantityV2::default(), ..totals };
         assert!(missing.reconcile(MinerDataStatus::Pending, 15, 8, 14).is_err());
-        let final_response = SourceTotals { requested: 3, completed: 3, delivered: 3, earned: 22, unfilled: 0, outstanding: 0 };
+        let final_response = SourceTotals {
+            requested: 3,
+            completed: 3,
+            paid_units: one,
+            unpaid_units: SourceQuantityV2 { units: 2, opening_bytes: 2 },
+            earned: 22,
+            ..Default::default()
+        };
         assert_eq!(final_response.reconcile(MinerDataStatus::Complete, 22, 8, 14).unwrap(), 14);
         assert!(final_response.reconcile(MinerDataStatus::Complete, 15, 8, 14).is_err());
         assert_eq!(SourceTotals::default().reconcile(MinerDataStatus::NotRequested, 0, 0, 12).unwrap(), 0);

@@ -135,6 +135,16 @@ impl CheckedCaseJournalLinksV2 {
         source: &S,
         mut visitor: impl FnMut(CaseJournalRecordView<'_>) -> Result<(), V>,
     ) -> Result<(), CaseJournalVisitErrorV2<S::Error, V>> {
+        self.visit_forward_with_id(source, |_, record| visitor(record))
+    }
+
+    /// Expose the already verified storage key to the private writer.
+    /// The caller must still discard all writes on any later failure.
+    pub fn visit_forward_with_id<S: CaseJournalSourceV2, V>(
+        &self,
+        source: &S,
+        mut visitor: impl FnMut(Digest, CaseJournalRecordView<'_>) -> Result<(), V>,
+    ) -> Result<(), CaseJournalVisitErrorV2<S::Error, V>> {
         let mut raw = 0u64;
         let mut workspace = 0u64;
         for (offset, &head) in self.reverse_heads.iter().rev().enumerate() {
@@ -156,7 +166,7 @@ impl CheckedCaseJournalLinksV2 {
                     if sequence == self.pin.head.sequence {
                         check_latest(record, history, self.pin).map_err(CaseJournalVisitErrorV2::Chain)?;
                     }
-                    visitor(record).map_err(CaseJournalVisitErrorV2::Visitor)
+                    visitor(head, record).map_err(CaseJournalVisitErrorV2::Visitor)
                 })
                 .map_err(|error| CaseJournalVisitErrorV2::Chain(CaseJournalChainErrorV2::Source(error)))??;
         }
@@ -174,6 +184,17 @@ pub fn check_case_journal_links_v2<S: CaseJournalSourceV2>(
     pin: CaseJournalPinV2,
     limits: CaseJournalChainLimitsV2,
 ) -> Result<CheckedCaseJournalLinksV2, CaseJournalChainErrorV2<S::Error>> {
+    check_case_journal_links_with_requests_v2(source, pin, limits).map(|(links, _)| links)
+}
+
+/// Count candidate op3 records in the already bounded backward pass. This
+/// sizes the private replay index only. The forward walk still has to check
+/// the literal bodies and their identities before using a single request.
+pub fn check_case_journal_links_with_requests_v2<S: CaseJournalSourceV2>(
+    source: &S,
+    pin: CaseJournalPinV2,
+    limits: CaseJournalChainLimitsV2,
+) -> Result<(CheckedCaseJournalLinksV2, usize), CaseJournalChainErrorV2<S::Error>> {
     limits.record_limits.validate().map_err(|_| CaseJournalChainErrorV2::LocalBudget(CaseJournalBudgetV2::Limits))?;
     if limits.max_events == 0 || limits.max_total_record_bytes == 0 || limits.max_hash_bytes == 0 || limits.max_index_bytes == 0 {
         return Err(CaseJournalChainErrorV2::LocalBudget(CaseJournalBudgetV2::Limits));
@@ -201,6 +222,7 @@ pub fn check_case_journal_links_v2<S: CaseJournalSourceV2>(
     debug_assert!(actual_index >= index_bytes);
     let mut raw = 0u64;
     let mut workspace = 0u64;
+    let mut requests = 0usize;
     let mut expected = pin.head.head;
     for sequence in (1..=events).rev() {
         let previous = source
@@ -209,6 +231,9 @@ pub fn check_case_journal_links_v2<S: CaseJournalSourceV2>(
                 let (record, history) = checked_record(bytes, expected, sequence, pin, limits.record_limits, &mut workspace)?;
                 if sequence == events {
                     check_latest(record, history, pin)?;
+                }
+                if record.header().kind == CaseJournalEventKind::NativeBody && record.payload().get(4) == Some(&3) {
+                    requests = requests.checked_add(1).ok_or(CaseJournalChainErrorV2::LocalBudget(CaseJournalBudgetV2::Events))?;
                 }
                 Ok(record.header().previous)
             })
@@ -226,7 +251,7 @@ pub fn check_case_journal_links_v2<S: CaseJournalSourceV2>(
         retained_inline_bytes: size_of::<CheckedCaseJournalLinksV2>() as u64,
         decode_workspace_bytes: workspace,
     };
-    Ok(CheckedCaseJournalLinksV2 { pin, limits, reverse_heads, quote })
+    Ok((CheckedCaseJournalLinksV2 { pin, limits, reverse_heads, quote }, requests))
 }
 
 fn account_record<E>(bytes: &[u8], raw: &mut u64, limits: CaseJournalChainLimitsV2) -> Result<(), CaseJournalChainErrorV2<E>> {
@@ -434,6 +459,20 @@ mod tests {
         };
         source.records.borrow_mut().insert(pin.head.head, bytes);
         pin
+    }
+
+    #[test]
+    fn backward_case_request_count_uses_only_linked_native_bodies_without_a_third_read() {
+        let (source, initial, _) = fixture(1);
+        let second = pin_single(&source, record(2, initial.head.head, CaseJournalEventKind::NativeBody, 3));
+        let third = pin_single(&source, record(3, second.head.head, CaseJournalEventKind::NativeTransaction, 3));
+        let last = pin_single(&source, record(4, third.head.head, CaseJournalEventKind::NativeBody, 3));
+        let (links, requests) = check_case_journal_links_with_requests_v2(&source, last, limits()).unwrap();
+        assert_eq!(requests, 2);
+        assert_eq!(source.reads.get(), 4);
+        links.visit_forward(&source, |_| Ok::<(), ()>(())).unwrap();
+        assert_eq!(source.reads.get(), 8);
+        assert_eq!(check_case_journal_links_with_requests_v2(&source, second, limits()).unwrap().1, 1);
     }
 
     #[test]

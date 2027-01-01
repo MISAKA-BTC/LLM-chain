@@ -158,10 +158,18 @@ impl PalwChainStateV2 {
         Ok(Some(row.allocation))
     }
     pub fn minimal_review_signed_approval(&self, claim: Hash64, role: ReviewRoleV1) -> io::Result<Option<Vec<u8>>> {
+        Ok(self.minimal_review_signed_at(claim, role)?.map(|(signed, _)| signed))
+    }
+    // Fee transfers are verified against the parent. Preserve the
+    // acceptance point alongside the very same replay used to price it.
+    pub(super) fn minimal_review_signed_at(
+        &self, claim: Hash64, role: ReviewRoleV1,
+    ) -> io::Result<Option<(Vec<u8>, PalwBlockContextV2)>> {
         let Some(route) = &self.kernel_route else { return Ok(None); };
         if !route.aux.contains_key(&(TABLE, role_key(REPLAY, claim, role))) { return Ok(None); }
         let work = self.minimal_work_record(claim)?.ok_or_else(|| invalid("review approval lost native work"))?;
-        Ok(Some(retained_replay(route, &work, role)?.1.signed))
+        let (_, replay) = retained_replay(route, &work, role)?;
+        Ok(Some((replay.signed, replay.accepted)))
     }
     pub fn verified_minimal_approval(&self, claim: Hash64) -> io::Result<Option<VerifiedMinimalApprovalV1>> {
         let Some(route) = &self.kernel_route else { return Ok(None); };

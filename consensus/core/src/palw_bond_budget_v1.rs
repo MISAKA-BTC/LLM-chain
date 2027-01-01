@@ -3500,6 +3500,31 @@ impl PalwBondBudgetStateV1 {
     pub(crate) fn expire_unawarded_exec_reward(
         &mut self, key: &Hash64, j: &mut Vec<PalwBudgetWriteV1>,
     ) -> Result<u64, PalwBudgetRefusalV1> {
+        self.release_unawarded_exec_reward(key, true, j)
+    }
+
+    /// A failed Court can preclude the reward before the original DAA
+    /// expiry. Return only its unused issuance room. The live reservation,
+    /// liability, non-reward dimensions and both release clocks stay put.
+    pub(crate) fn return_unissued_exec_reward(
+        &mut self, key: &Hash64, j: &mut Vec<PalwBudgetWriteV1>,
+    ) -> Result<u64, PalwBudgetRefusalV1> {
+        self.release_unawarded_exec_reward(key, false, j)
+    }
+
+    /// The award can refund only its own allocation epoch. Dedicated
+    /// first-EXEC room never becomes a credit against an ordinary model.
+    pub(crate) fn unissued_exec_model(&self, claim: &PalwBudgetClaimRowV1) -> Option<(Hash64, PalwModelBudgetRowV1)> {
+        let (model, epoch) = claim.model?;
+        if epoch == first_lead::DEDICATED_DEBIT && epoch > claim.accepted_daa {
+            return None;
+        }
+        self.model_row(&model).copied().filter(|row| row.epoch == epoch).map(|row| (model, row))
+    }
+
+    fn release_unawarded_exec_reward(
+        &mut self, key: &Hash64, expire: bool, j: &mut Vec<PalwBudgetWriteV1>,
+    ) -> Result<u64, PalwBudgetRefusalV1> {
         let Some(mut claim) = self.claims.get(key).copied() else { return Ok(0) };
         if !matches!(claim.origin, PalwBudgetOriginV1::Moe2ExecBound { .. } | PalwBudgetOriginV1::FastJobOffer { .. } | PalwBudgetOriginV1::FastExecBound { .. })
             || claim.consumed != PalwBudgetVectorV1::ZERO {
@@ -3507,15 +3532,15 @@ impl PalwBondBudgetStateV1 {
         }
         let released = claim.reserved.reward_sompi;
         if !claim.live && released == 0 { return Ok(0); }
+        // Both expiry and a Court return must validate the short windows
+        // before the first write. A clamped shrink could leave a partial debit.
+        self.unissued_exec_views(*key, &claim)?;
         let freed = PalwBudgetVectorV1 { reward_sompi: released, ..PalwBudgetVectorV1::ZERO };
         let mut bond = self.bonds.get(&claim.bond).copied().unwrap_or_default();
         if claim.in_window {
             bond.window = bond.window.checked_sub(freed).ok_or(PalwBudgetRefusalV1::Overflow)?;
         }
-        if let Some((model, epoch)) = claim.model
-            && !(epoch == first_lead::DEDICATED_DEBIT && epoch > claim.accepted_daa)
-            && let Some(mut row) = self.model_row(&model).copied().filter(|row| row.epoch == epoch)
-        {
+        if let Some((model, mut row)) = self.unissued_exec_model(&claim) {
             row.reserved_sompi = row.reserved_sompi.checked_sub(released).ok_or(PalwBudgetRefusalV1::Overflow)?;
             put(&mut self.models, PALW_BUDGET_TABLE_MODELS_V1, &model, Some(row), j);
         }
@@ -3525,7 +3550,9 @@ impl PalwBondBudgetStateV1 {
         claim.reserved.reward_sompi = 0;
         self.put_claim(key, Some(claim), j);
         self.shrink_hold_shadows_v1(key, &freed, j);
-        self.forget(key, j);
+        if expire {
+            self.forget(key, j);
+        }
         Ok(released)
     }
 

@@ -593,20 +593,65 @@ pub(super) fn derive_family_supplier_plan_v1(
     material_until: u64,
     consent: &SignedFamilySupplierV1,
 ) -> Result<FamilySupplierPlanV1, PalwStateV2Error> {
-    derive_family_supplier_plan_inner_v1(state, ctx, inventory, allocation, material_until, consent, true)
+    let origin = FamilyPlanOrigin::Admission { state, accepted_daa: ctx.daa_score, allocation, material_until, consent };
+    derive_family_supplier_plan_inner_v1(inventory, origin)
 }
+
+// One immutable restore walk, no persisted flag or cross-state cache.
+// Only the prefix that passed both signature checks can be used to
+// reconstruct either the individual packets or the full claim calendar.
+struct RestoredFamilyRows<'a> {
+    state: &'a PalwChainStateV2,
+    rows: &'a [(Hash64, FamilySupplierRowV1)],
+    checked: usize,
+}
+
+impl RestoredFamilyRows<'_> {
+    fn authenticate_next(&mut self, index: usize) -> Result<(), PalwStateV2Error> {
+        if index != self.checked {
+            return Err(refused("family restored consent order"));
+        }
+        let (_, row) = self.rows.get(index).ok_or_else(|| refused("family restored consent missing"))?;
+        let t = &row.consent.terms;
+        let supplier = self.state.bond(&t.supplier).ok_or(PalwStateV2Error::MissingBond(t.supplier))?;
+        let sponsor = self.state.bond(&t.sponsor).ok_or(PalwStateV2Error::MissingBond(t.sponsor))?;
+        row.consent.verify_retained_v1(row.accepted_daa, &supplier.pubkey, &sponsor.pubkey).map_err(refused)?;
+        self.checked += 1;
+        Ok(())
+    }
+}
+
+enum FamilyPlanOrigin<'a> {
+    Admission {
+        state: &'a PalwChainStateV2,
+        accepted_daa: u64,
+        allocation: Hash64,
+        material_until: u64,
+        consent: &'a SignedFamilySupplierV1,
+    },
+    Restore(&'a RestoredFamilyRows<'a>, usize),
+}
+
 fn derive_family_supplier_plan_inner_v1(
-    state: &PalwChainStateV2,
-    ctx: &PalwBlockContextV2,
     inventory: &NativeFamilyInventoryV1,
-    allocation: Hash64,
-    material_until: u64,
-    consent: &SignedFamilySupplierV1,
-    admission: bool,
+    origin: FamilyPlanOrigin<'_>,
 ) -> Result<FamilySupplierPlanV1, PalwStateV2Error> {
     use crate::palw_g14_values_v1 as g;
+    let (state, accepted_daa, allocation, material_until, consent, admission) = match origin {
+        FamilyPlanOrigin::Admission { state, accepted_daa, allocation, material_until, consent } => {
+            (state, accepted_daa, allocation, material_until, consent, true)
+        }
+        FamilyPlanOrigin::Restore(verified, index) => {
+            let (_, row) = verified
+                .rows
+                .get(index)
+                .filter(|_| index < verified.checked)
+                .ok_or_else(|| refused("unchecked family restored consent"))?;
+            (verified.state, row.accepted_daa, row.allocation, row.consent.terms.material_until_daa, &row.consent, false)
+        }
+    };
     let hard =
-        ctx.daa_score.checked_add(crate::palw_court_policy_v1::DISPUTE_WINDOW_DAA).ok_or_else(|| refused("family hard overflow"))?;
+        accepted_daa.checked_add(crate::palw_court_policy_v1::DISPUTE_WINDOW_DAA).ok_or_else(|| refused("family hard overflow"))?;
     let mut expected = consent.terms.clone();
     expected.version = 1;
     expected.claim = inventory.claim_v1();
@@ -649,19 +694,24 @@ fn derive_family_supplier_plan_inner_v1(
         .checked_sub(retention_nodes_v1(inventory)?)
         .ok_or_else(|| refused("new primary holding node count"))?;
     let packet_count = add(add(inventory.packet_count_v1().map_err(refused)?, retention_nodes_v1(inventory)?)?, extra_nodes)?;
-    let supplier = state.bond(&expected.supplier).ok_or(PalwStateV2Error::MissingBond(expected.supplier))?;
-    let sponsor = state.bond(&expected.sponsor).ok_or(PalwStateV2Error::MissingBond(expected.sponsor))?;
-    if admission
-        && (!matches!(supplier.status, PalwBondStatusV2::Active)
+    if admission {
+        let supplier = state.bond(&expected.supplier).ok_or(PalwStateV2Error::MissingBond(expected.supplier))?;
+        let sponsor = state.bond(&expected.sponsor).ok_or(PalwStateV2Error::MissingBond(expected.sponsor))?;
+        if !matches!(supplier.status, PalwBondStatusV2::Active)
             || !matches!(sponsor.status, PalwBondStatusV2::Active)
             || supplier.operator_id != palw_operator_id_v2(&supplier.pubkey)
-            || sponsor.operator_id != palw_operator_id_v2(&sponsor.pubkey))
-    {
-        return Err(refused("family supplier/sponsor current authority"));
+            || sponsor.operator_id != palw_operator_id_v2(&sponsor.pubkey)
+        {
+            return Err(refused("family supplier/sponsor current authority"));
+        }
+        consent.verify_v1(&expected, accepted_daa, &supplier.pubkey, &sponsor.pubkey).map_err(refused)?;
+    } else {
+        // Signatures bind the retained terms. Re-derive and compare all
+        // fields, including the native inventory, prices and original DAA.
+        consent.check_terms_v1(&expected, accepted_daa).map_err(refused)?;
     }
-    consent.verify_v1(&expected, ctx.daa_score, &supplier.pubkey, &sponsor.pubkey).map_err(refused)?;
     let id = consent.id_v1().map_err(refused)?;
-    let first = add(ctx.daa_score, 1)?;
+    let first = add(accepted_daa, 1)?;
     let mut packets = Vec::new();
     let mut targets = Vec::new();
     // Counts and every nested packet/target allocation are admitted before fill.
@@ -728,7 +778,7 @@ fn derive_family_supplier_plan_inner_v1(
             version: 1,
             consent: consent.clone(),
             allocation,
-            accepted_daa: ctx.daa_score,
+            accepted_daa,
             targets,
             completed: BTreeMap::new(),
             defaulted_daa: None,
@@ -1330,7 +1380,9 @@ pub(crate) fn validate_family_suppliers_v1(state: &PalwChainStateV2, params: &Pa
     let _claims_lease =
         crate::palw_native_resource_v1::reserve_native_requests_v1(q.bytes_v1()).map_err(PalwStateV2Error::NativeResource)?;
     let mut live_claims = std::collections::BTreeSet::new();
-    for (id, row) in rows.iter() {
+    let mut restored = RestoredFamilyRows { state, rows: rows.as_slice(), checked: 0 };
+    for (index, (id, row)) in rows.iter().enumerate() {
+        let _operation = crate::pq_accounts::auth_limits::rechecks::operation();
         let t = &row.consent.terms;
         if !params.family_supplier_active_at(row.accepted_daa)
             || !params.settlement_once_active_at(row.accepted_daa)
@@ -1339,9 +1391,7 @@ pub(crate) fn validate_family_suppliers_v1(state: &PalwChainStateV2, params: &Pa
         {
             return Err(refused("family supplier restored cohort/capacity/default clock"));
         }
-        let supplier = state.bond(&t.supplier).ok_or(PalwStateV2Error::MissingBond(t.supplier))?;
-        let sponsor = state.bond(&t.sponsor).ok_or(PalwStateV2Error::MissingBond(t.sponsor))?;
-        row.consent.verify_v1(t, row.accepted_daa, &supplier.pubkey, &sponsor.pubkey).map_err(refused)?;
+        restored.authenticate_next(index)?;
         if crate::palw_court_family_supplier_v1::signed_profile_generation_v3(t).map_err(refused)? == 3 {
             let key = family_carrier_projection_key_v3(*id);
             let raw = state
@@ -1404,9 +1454,7 @@ pub(crate) fn validate_family_suppliers_v1(state: &PalwChainStateV2, params: &Pa
             if frame.plan_v1().allocation_id != row.allocation || frame.plan_v1().terms.accepted_daa != row.accepted_daa {
                 return Err(refused("family restored original birth/allocation differs"));
             }
-            let ctx = PalwBlockContextV2 { block: Hash64::default(), daa_score: row.accepted_daa, blue_score: 0, subsidy: 0 };
-            let expected =
-                derive_family_supplier_plan_inner_v1(state, &ctx, &inv, row.allocation, t.material_until_daa, &row.consent, false)?;
+            let expected = derive_family_supplier_plan_inner_v1(&inv, FamilyPlanOrigin::Restore(&restored, index))?;
             if expected.row.targets != row.targets {
                 return Err(refused("family restored packet inventory differs"));
             }
@@ -1476,17 +1524,14 @@ pub(crate) fn validate_family_suppliers_v1(state: &PalwChainStateV2, params: &Pa
         }
     }
     for claim in live_claims {
-        validate_original_family_universe_v2(state, claim, rows.as_slice())?;
+        validate_original_family_universe_v2(&restored, claim)?;
     }
     Ok(())
 }
 /// Historical restore checks the immutable birth universe, not current actor
 /// eligibility or whether its already-consumed funding is free a second time.
-fn validate_original_family_universe_v2(
-    state: &PalwChainStateV2,
-    claim: Hash64,
-    rows: &[(Hash64, FamilySupplierRowV1)],
-) -> Result<(), PalwStateV2Error> {
+fn validate_original_family_universe_v2(restored: &RestoredFamilyRows<'_>, claim: Hash64) -> Result<(), PalwStateV2Error> {
+    let state = restored.state;
     let frame = crate::palw_tir_public_claim_v1::palw_tir_public_claim_v1(state, claim)
         .ok_or_else(|| refused("family original disappeared inside material horizon"))?;
     let plan = frame.plan_v1();
@@ -1578,7 +1623,7 @@ fn validate_original_family_universe_v2(
     ];
     let mut seen = [false; 4];
     let mut family = Vec::with_capacity(4);
-    for (_, row) in rows.iter().filter(|(_, r)| r.consent.terms.claim == claim) {
+    for (index, (_, row)) in restored.rows.iter().enumerate().filter(|(_, (_, r))| r.consent.terms.claim == claim) {
         let role = row.consent.terms.role as usize;
         if seen[role] || !required[role] {
             return Err(refused("family restored original duplicate or extraneous supplier role"));
@@ -1586,16 +1631,7 @@ fn validate_original_family_universe_v2(
         seen[role] = true;
         let inventory =
             crate::palw_court_family_material_v1::derive_contract_family_inventory_classified_v3(state, row).map_err(map_native)?;
-        let ctx = PalwBlockContextV2 { block: Hash64::default(), daa_score: row.accepted_daa, blue_score: 0, subsidy: 0 };
-        family.push(derive_family_supplier_plan_inner_v1(
-            state,
-            &ctx,
-            &inventory,
-            row.allocation,
-            row.consent.terms.material_until_daa,
-            &row.consent,
-            false,
-        )?);
+        family.push(derive_family_supplier_plan_inner_v1(&inventory, FamilyPlanOrigin::Restore(restored, index))?);
     }
     if seen != required {
         return Err(refused("family restored original missing native supplier role"));

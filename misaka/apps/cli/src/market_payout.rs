@@ -1,6 +1,7 @@
 //! Four independent local readers of one adopted P2 policy. No
 //! signing from an unsigned packet or operator-supplied settlement flag.
 mod dispatch;
+mod submission;
 pub(crate) use dispatch::enrollment_holds;
 use crate::{
     CliError, CliResult, exit,
@@ -280,6 +281,9 @@ struct ReaderPoint {
     virtual_daa: u64,
     epoch: u64,
     generation: u64,
+    // Per-observer witness only. Equal tip and virtual clocks do not
+    // guarantee that the approved checkpoint or protected heads survived.
+    protection: Option<kaspa_rpc_core::gc2_protection::Sample>,
 }
 
 impl ReaderPoint {
@@ -297,7 +301,7 @@ impl ReaderPoint {
             return Err(error("payout observer identity or profile changed"));
         }
         view.check_again(&view, daa, dag.virtual_daa_score).map_err(error)?;
-        Ok(Self { tip, daa, virtual_daa:dag.virtual_daa_score, epoch, generation })
+        Ok(Self { tip, daa, virtual_daa:dag.virtual_daa_score, epoch, generation, protection:view.protection() })
     }
 
     fn display(self) -> serde_json::Value {
@@ -663,6 +667,9 @@ pub(crate) async fn run(ctx: &Ctx, cmd: Command) -> CliResult {
                 return journal.stop().map_err(error);
             }
         }
+        let protected_readers = if points.iter().all(Option::is_some) {
+            Some(submission::protected(points.map(|point| point.and_then(|p| p.protection).map(|s| s.anchor())))?)
+        } else { None };
         let tips = points.map(|point| point.map(|p|p.tip));
         let publications = points.map(|point|point.map(ReaderPoint::display));
         let Some((plan, owner, escrow)) = signing.as_ref() else {
@@ -734,27 +741,51 @@ pub(crate) async fn run(ctx: &Ctx, cmd: Command) -> CliResult {
                     let phase = if tx.payload.starts_with(LOCK_TAG) { "lock" } else { "payout" };
                     trace_payout(plan, phase, Some(tx.id().to_string()), misaka_palw_remote::host_monotonic_ns());
                 }
-                // The request may be durable and reserved before the
-                // independently pinned issuer stops. Never dispatch on a
-                // stale permit, nor erase the original to authorize retry.
-                let lease = match kaspa_consensus_core::pq_accounts::trust_anchor::companion::permit() {
-                    Ok(lease) => lease,
-                    Err(reason) => {
-                        guard.withhold(shot)?;
-                        return Err(error(format!("payout held by local issuer: {reason}")));
+                // A fresh publication at the same selected tip can follow
+                // recovery. Keep physical witnesses local to each observer.
+                let wire = RpcTransaction::from(tx);
+                let permit = || {
+                    let lease = kaspa_consensus_core::pq_accounts::trust_anchor::companion::permit().map_err(error)?;
+                    if nodes.iter().zip(&sessions).any(|(n, s)| !n.client.same_read_session(s)) {
+                        return Err(error("observer reconnected during payout"));
+                    }
+                    Ok(lease)
+                };
+                let Some(protected) = protected_readers else {
+                    guard.withhold(shot)?;
+                    return Err(error("missing payout observer publication"));
+                };
+                let submit = async {
+                    let send = submission::once(protected, || {
+                        guard.verify_dispatch(&journal, shot)?;
+                        wallet::ordinary_locks::check_local(&nodes[0], &inputs)?;
+                        permit()
+                    }, async { nodes[0].client.submit_transaction(wire, false).await });
+                    if protected {
+                        tokio::time::timeout(Duration::from_secs(30), send).await.unwrap_or(Ok(None))
+                    } else {
+                        send.await
                     }
                 };
-                let submission = nodes[0].client.submit_transaction(RpcTransaction::from(tx), false);
-                let reply = if lease.is_some() {
-                    tokio::time::timeout(Duration::from_secs(30), submission).await.ok()
-                } else {
-                    Some(submission.await)
+                let reply = match submit.await {
+                    Ok(reply) => reply,
+                    Err(reason) => {
+                        guard.withhold(shot)?;
+                        return Err(reason);
+                    }
                 };
-                drop(lease);
                 match reply {
                     _ if !nodes[0].client.same_read_session(&sessions[0]) => "submissionUnknown",
                     Some(Ok(id)) if id != tx.id() => return journal.stop().map_err(error),
-                    Some(Ok(_)) => {guard.acknowledge(shot)?; "submitted"},
+                    Some(Ok(_)) if !refresh(&nodes, &ids, &sessions, &points).await.into_iter().all(|fresh| fresh) => "submissionUnknown",
+                    Some(Ok(_)) => {
+                        guard.verify_dispatch(&journal, shot)?;
+                        if submission::acknowledge(protected, permit, || guard.acknowledge(shot))? {
+                            "submitted"
+                        } else {
+                            "submissionUnknown"
+                        }
+                    },
                     Some(Err(_)) | None => "submissionUnknown",
                 }
             }
@@ -820,7 +851,7 @@ mod tests {
 
     #[test]
     fn same_tip_payout_requires_the_original_session_and_import_generation() {
-        let before = super::ReaderPoint {tip:super::Hash64::from_u64_word(3),daa:38,virtual_daa:40,epoch:6,generation:9_007_199_254_740_993};
+        let before = super::ReaderPoint {tip:super::Hash64::from_u64_word(3),daa:38,virtual_daa:40,epoch:6,generation:9_007_199_254_740_993,protection:None};
         assert!(before.matches(true,before));
         assert_eq!(before.display()["virtualGeneration"], "9007199254740993");
         assert!(!before.matches(false,before));

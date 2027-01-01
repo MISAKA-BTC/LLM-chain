@@ -5,7 +5,7 @@ use crate::config::{gc2_input::read_pinned_bytes_io, params::Params};
 use serde::Deserialize;
 use std::{
     fs::{self, File},
-    io::{self, Read, Write},
+    io::{self, Read, Seek, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
 };
@@ -170,39 +170,58 @@ impl Reader {
         self.check()
     }
 
+    pub(super) fn transfer(&self, held: File, releases: &[Release]) -> io::Result<File> {
+        if let Err(error) = same(&self.path.join(MARKER), &held) {
+            self.held.store(true, Ordering::Release);
+            return Err(error);
+        }
+        // Keep the original shared lock until the new one is in force.
+        let fresh = self.check_against(releases)?;
+        drop(held);
+        Ok(fresh)
+    }
+
     fn check(&self) -> io::Result<File> {
         if self.held.load(Ordering::Acquire) {
             return Err(invalid("local issuer stopped"));
         }
-        let result = self.acquire();
+        let result = self.review().and_then(|(marker, owner)| self.finish(marker, owner));
         if result.is_err() {
             self.held.store(true, Ordering::Release);
         }
         result
     }
 
-    fn acquire(&self) -> io::Result<File> {
-        let marker_path = self.path.join(MARKER);
-        let marker = regular(&marker_path)?;
-        marker.try_lock_shared().map_err(io::Error::from)?;
+    // Both descriptors are private to this acquisition. Rewind the locked
+    // originals rather than reopening either name after the archive scan.
+    fn check_publication(&self, mut marker: &File, mut owner: &File) -> io::Result<()> {
+        marker.rewind()?;
         let mut id = Vec::new();
-        (&marker).take(65).read_to_end(&mut id)?;
+        marker.take(65).read_to_end(&mut id)?;
         if id != self.approved.genesis.as_byte_slice() {
             return Err(invalid("issuer genesis differs"));
         }
-        self.check_state()?;
-        let path = self.path.join(OWNER);
-        let owner = regular(&path)?;
-        let manifest = read_manifest(&owner)?;
+        owner.rewind()?;
+        let manifest = read_manifest(owner)?;
         manifest.check_pins(self.approved, self.approved.digest)?;
         if manifest.roots.policy != self.profile {
             return Err(invalid("issuer profile differs"));
         }
+        let path = self.path.join(OWNER);
+        let marker_path = self.path.join(MARKER);
         same(&self.path, &self.directory)?;
         same(&path, &self.owner)?;
-        same(&path, &owner)?;
+        same(&path, owner)?;
         same(&marker_path, &self.marker)?;
-        same(&marker_path, &marker)?;
+        same(&marker_path, marker)
+    }
+
+    fn review(&self) -> io::Result<(File, File)> {
+        let marker = regular(&self.path.join(MARKER))?;
+        marker.try_lock_shared().map_err(io::Error::from)?;
+        self.check_state()?;
+        let owner = regular(&self.path.join(OWNER))?;
+        self.check_publication(&marker, &owner)?;
         if let Some(recovery) = &self.recovery {
             // A recovered daemon retains a shared owner lock and the
             // exclusive lease named by its verified physical originals.
@@ -210,10 +229,19 @@ impl Reader {
             owner.try_lock_shared().map_err(io::Error::from)?;
             recovery.confirm()?;
         }
-        // Review can span multiple retained generations. Recheck the
-        // journal before the final, short publication lease probe.
+        Ok((marker, owner))
+    }
+
+    fn finish(&self, marker: File, owner: File) -> io::Result<File> {
+        // Reviewing several generations may take time. Identity alone
+        // cannot detect in-place changes to the live publication.
         self.check_state()?;
+        self.check_publication(&marker, &owner)?;
         if let Some(recovery) = &self.recovery {
+            // A retained approval or payment source may change after the
+            // first scan while the daemon still holds the same lease.
+            // Recheck the exact inventory before the final lease probe.
+            recovery.confirm()?;
             recovery.check_lease()?;
         } else {
             // Only a never-recovered publication holds the owner exclusively.
@@ -224,8 +252,8 @@ impl Reader {
         }
         // Neither lease can undo a concurrent stop.
         same(&self.path, &self.directory)?;
-        same(&marker_path, &marker)?;
-        same(&path, &owner)?;
+        same(&self.path.join(MARKER), &marker)?;
+        same(&self.path.join(OWNER), &owner)?;
         if self.held.load(Ordering::Acquire) {
             return Err(invalid("local issuer stopped"));
         }
@@ -496,6 +524,47 @@ mod tests {
                 drop(acquire(Some(&attach()), scope, &[release]).unwrap().unwrap());
             }
         }
+    }
+
+    #[test]
+    fn live_publication_is_reread_after_review_and_handoff_rechecks_the_stop() {
+        use super::super::{Issuer, acquire};
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().canonicalize().unwrap();
+        let m = super::super::tests::fixture();
+        let release =
+            Release { network: m.network, genesis: m.genesis, params: m.params, verifier: m.verifier, digest: m.digest().unwrap() };
+        let open = || Reader::open(path.clone(), release, m.roots.policy).unwrap();
+        fs::write(path.join(MARKER), m.genesis.as_byte_slice()).unwrap();
+        fs::write(path.join(OWNER), borsh::to_vec(&m).unwrap()).unwrap();
+        let publisher = regular(&path.join(OWNER)).unwrap();
+        publisher.try_lock().unwrap();
+        for name in [OWNER, MARKER] {
+            let reader = open();
+            let (marker, owner) = reader.review().unwrap();
+            let file = path.join(name);
+            let original = fs::read(&file).unwrap();
+            let mut changed = original.clone();
+            changed[0] ^= 1;
+            fs::write(&file, changed).unwrap();
+            same(&file, if name == OWNER { &owner } else { &marker }).unwrap();
+            assert!(reader.finish(marker, owner).is_err());
+            fs::write(file, original).unwrap();
+        }
+        let issuer = Issuer::Companion(open());
+        let permit = || acquire(Some(&issuer), Some(m.genesis), &[release]).unwrap().unwrap();
+        let probe = regular(&path.join(MARKER)).unwrap();
+        let transferred = permit().transfer(Some(&issuer), &[release]).unwrap();
+        assert!(probe.try_lock().is_err());
+        drop(transferred);
+        let outstanding = permit();
+        drop(publisher);
+        assert!(outstanding.transfer(Some(&issuer), &[release]).is_err());
+        let restarted = regular(&path.join(OWNER)).unwrap();
+        restarted.try_lock().unwrap();
+        assert!(acquire(Some(&issuer), Some(m.genesis), &[release]).is_err());
+        drop(open().check().unwrap());
+        probe.try_lock().unwrap();
     }
 
     #[test]

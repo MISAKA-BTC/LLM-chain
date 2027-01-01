@@ -13,7 +13,7 @@ repository.workspace = true
 # The fused unit-row kernels on the GPU (macOS), behind the node's `--palw-tir-metal`.
 metal = ["misaka-palw-tir-exec/metal"]
 # Read-only independent native audit collection; default SDK stays offline.
-native-rpc = ["dep:kaspa-wrpc-client", "dep:kaspa-rpc-core", "dep:tokio"]
+native-rpc = ["dep:kaspa-wrpc-client", "dep:kaspa-rpc-core", "dep:tokio", "dep:misaka-palw-positive-contract"]
 
 [dependencies]
 tempfile.workspace = true
@@ -29,6 +29,7 @@ misaka-palw-tir.workspace = true
 # ADR-0172: the K2-TIR-v1 reference kernel's static route of a lowered program (reported by the preflight and the census).
 misaka-palw-kernel.workspace = true
 misaka-palw-panel.workspace = true
+misaka-palw-positive-contract = { workspace = true, optional = true }
 # RFC-0003: a generative class's output header (declaring a pipeline class).
 misaka-palw-gen.workspace = true
 misaka-palw-tir-artifact = { path = "../tir/artifact" }

@@ -120,10 +120,9 @@ impl VirtualStateProcessor {
         let bond_view = self.initial_active_bond_view();
         let mut attached = false;
         if let Some(profile) = gc2
-            && let Some(coinbase) = template.block.transactions.first()
             && let Some(payload) = self.pick_annex_payload(
-                profile, &template.block.header, &coinbase.payload, parent, &virtual_read, &warm, &bond_view,
-            )
+                profile, &template.block, parent, &virtual_read, &warm, &bond_view,
+            )?
         {
             template.reserve_current_coinbase_change_v2().map_err(RuleError::LocalNativeCapacityUnavailable)?;
             let tx = &mut template.block.transactions[0];

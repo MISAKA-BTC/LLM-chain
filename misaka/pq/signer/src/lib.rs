@@ -33,6 +33,8 @@ use kaspa_consensus_core::{
 use kaspa_hashes::Hash64;
 use kaspa_pq_validator_core::{PalwAttemptJournalStore, ValidatorKey};
 
+mod publication;
+
 /// An append-only, hash-chained, fsync'd audit log (ADR-0015 §"Audit log"). Each record extends the
 /// chain via [`compute_signer_audit_chain_entry`]; on load the file is replayed to recompute the
 /// chain head, so an inserted/deleted/modified record is detectable (its successors' hashes shift).
@@ -400,7 +402,10 @@ impl SignerState {
                 log::warn!("[signer] audit checkpoint write failed (M-04, non-fatal): {e}");
             }
         }
-        SignerResponse { request_id: req.request_id, result }
+        // A journalled signature stays consumed even if custody was
+        // lost during the audit sync. This also covers direct callers.
+        let response = SignerResponse { request_id: req.request_id, result };
+        publication::checked(response, kaspa_consensus_core::pq_accounts::trust_anchor::companion::permit).0
     }
 
     /// Audit M-04: sign the current audit-log chain head with a held validator ML-DSA-87 key (under
@@ -780,25 +785,9 @@ pub mod transport {
                 Ok(g) => g,
                 Err(poisoned) => poisoned.into_inner(),
             };
-            let mut resp = guard.handle_request(&req, client, now_unix_secs());
+            let resp = guard.handle_request(&req, client, now_unix_secs());
             drop(guard);
-            // A signature already journalled remains consumed if publication
-            // is refused. Hold the marker through the actual response write.
-            let _lease = if resp.result.is_ok() {
-                match kaspa_consensus_core::pq_accounts::trust_anchor::companion::permit() {
-                    Ok(permit) => {
-                        if permit.is_some() && stream.set_write_timeout(Some(std::time::Duration::from_secs(30))).is_err() {
-                            return;
-                        }
-                        permit
-                    }
-                    Err(e) => {
-                        resp.result = Err(kaspa_consensus_core::dns_finality::SignerError::InternalError(e.to_string()));
-                        None
-                    }
-                }
-            } else { None };
-            if write_frame(&mut stream, &borsh::to_vec(&resp).expect("response borsh")).is_err() {
+            if super::publication::send(&mut stream, resp).is_err() {
                 return;
             }
         }
