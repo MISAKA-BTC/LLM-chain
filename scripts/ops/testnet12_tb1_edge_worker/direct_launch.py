@@ -152,7 +152,7 @@ def prepare(root, *, source_commit, node_binary, cli_binary, native, port_base):
             and [s["bond"]["index"] for s in fixed["registrations"]] == list(range(4)),
             "not the original pinned W10 predecessor")
     if len(wire) == MAX_WIRE:
-        # No installed supply yet. seal_paid still checks actual supply later.
+        # No installed supply yet. The paid supervisor checks supply before launch.
         from .direct_preflight import require_genesis_capacity
         require_genesis_capacity(native)
     check_custody(root)
@@ -452,8 +452,12 @@ def seal_paid(root, *, allocation_sha256, installed, service, resident, job, hol
             and allocation["session"] == original["session"]
             and canonical(_json(root, original["topology"], 1<<20)) == canonical(predecessor["topology"]),
             "different W10 allocation, session or topology")
-    from .direct_preflight import require_supply
-    require_supply(installed, service)
+    from paid_direct_genesis import RESERVED_VERSION
+    from .direct_preflight import require_supply, unsigned_preparation
+    if installed.get("tb1CarriageVersion") == RESERVED_VERSION:
+        unsigned_preparation(installed, service, readback(installed,profile(root)[1]), resident["candidateIndex"])
+    else:
+        require_supply(installed, service)
     paid = paid_profile(root, original, installed=installed, **audit_inputs)
     minimal = installed["minimalGc2Activation"]
     require(minimal["jobClass"] == hash64(minimal["admittedResourcesPolicyId"])
@@ -498,7 +502,7 @@ def seal_paid(root, *, allocation_sha256, installed, service, resident, job, hol
     direct_profile(manifest,topology).check_native(installed)
     direct_holder.validate(root,manifest,topology,installed)
     direct_job.verify(root,terms,job)
-    direct_resident.verify_inputs(root,resident_pin["sha256"])
+    direct_resident.verify_inputs(root,resident_pin["sha256"],preparing=True)
     return save("direct-paid-launch.json",manifest)
 
 

@@ -225,13 +225,52 @@ class Rules(TestCase):
         candidate['terms'][0]['startEdge'] = 25
         return candidate
 
-    def test_w13_final_and_its_child_must_both_fit_the_native_cut(self):
+    def reserved_pair(self):
         self.w12_plan()
         view = self.native['tb1CarriageCapacity']
         self.r['version'] = view['version'] = self.native['tb1CarriageVersion'] = 6
         self.r['rulesId'] = view['rulesId'] = self.native['tb1CarriageRulesId'] = c.rules_id(self.r,1000)
         view['controlPhases'] = [[None,-30001,2],[-30000,-1,4],[0,30000,5],[210000,240000,3],
                                  [240000,270000,5],[450000,480000,3],[480000,510000,2]]
+        self.native['finalityDepth'] = 1
+        self.native['build']['privateIntegrationConfig'] = True
+
+    def test_unsigned_pair_is_never_a_live_projection(self):
+        from testnet12_tb1_edge_worker import direct_resident
+        self.reserved_pair()
+        fixed = {}
+        with patch('testnet12_tb1_edge_worker.direct_readback.match') as match, \
+                patch('testnet12_tb1_edge_worker.direct_fees.check') as fees:
+            report = preflight.unsigned_preparation(self.native,self.plan,fixed,0)
+            match.assert_called_once()
+            fees.assert_called_once()
+            self.assertFalse(report['projected'])
+            self.assertEqual([job['sequence'] for job in report['pair']],[4,5])
+            with self.assertRaisesRegex(ValueError,'uncovered pre-Final'):
+                preflight.require_supply(self.native,self.plan)
+            with patch.object(c,'require_lease_resources'), self.assertRaisesRegex(ValueError,'initial lease'):
+                direct_resident._projection(dict(candidateIndex=0,lease={}),self.plan,self.native,fixed)
+            match.side_effect = ValueError('changed manifest')
+            with self.assertRaisesRegex(ValueError,'changed manifest'):
+                preflight.unsigned_preparation(self.native,self.plan,fixed,0)
+
+    def test_unsigned_pair_checks_last_physical_slot_after_outage_and_retry(self):
+        self.reserved_pair()
+        def check(slots):
+            self.r['slotLimit'] = slots
+            view = self.native['tb1CarriageCapacity']
+            self.r['rulesId'] = view['rulesId'] = self.native['tb1CarriageRulesId'] = c.rules_id(self.r,1000)
+            return preflight.unsigned_preparation(self.native,self.plan,{},0)
+        with patch('testnet12_tb1_edge_worker.direct_readback.match'), \
+                patch('testnet12_tb1_edge_worker.direct_fees.check'):
+            # S=3000s. Four remaining turns cover two positions plus one
+            # retry after any single outage. Three do not.
+            self.assertFalse(check(3484)['projected'])
+            with self.assertRaisesRegex(ValueError,'final physical slots exhausted in cycle 5'):
+                check(3483)
+
+    def test_w13_final_and_its_child_must_both_fit_the_native_cut(self):
+        self.reserved_pair()
         def projection():
             return preflight.compare(self.native,self.plan)['candidates'][0]
         report = projection()

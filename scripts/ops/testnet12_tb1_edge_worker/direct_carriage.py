@@ -308,14 +308,15 @@ def rules(native):
     return r
 
 
-def _bounds(rule,step,start,name):
+def _bounds(rule,step,start,name,*,window=None):
     """Inclusive clock cuts intersect half-open physical slots.
 
     A slot can certify a stamp in [open+skew, close-skew-latency).
     For the conservative count the last verification must also fit
     before the original cut. A stopped seat never donates its own slot.
     """
-    lo,hi = [unsigned(start+delta) for delta in WINDOWS[name]]
+    lo,hi = [unsigned(start+delta) for delta in WINDOWS[name]] if window is None else window
+    require(unsigned(lo) <= unsigned(hi) <= lo+PERIOD, 'invalid physical slot window')
     origin,limit,skew = rule['originMs'],rule['slotLimit'],rule['skewMs']
     delay = _latency(rule)
     first = max(0,(lo-origin)//step)

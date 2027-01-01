@@ -142,15 +142,19 @@ def _limits(plan, service, candidate, fixed):
             'unapproved, reused or insufficient Job stock')
 
 
-def _projection(plan, service, native, fixed):
+def _projection(plan, service, native, fixed, *, preparing=False):
     if 'tb1CarriageRulesId' in native:
         from .direct_carriage import require_lease_resources
         require_lease_resources(native,plan['lease'].get('resources'))
-    projection = direct_preflight.compare(native,service,fixed=fixed)
-    candidate = projection['candidates'][unsigned(plan['candidateIndex'])]
-    require(candidate['projected'] is True
-            and ('longRunLimits' not in service['launch'] or projection['longScenarioFits']),
-            'initial lease falls outside the approved candidate')
+    from paid_direct_genesis import RESERVED_VERSION
+    if preparing and native.get('tb1CarriageVersion') == RESERVED_VERSION:
+        candidate = direct_preflight.unsigned_preparation(native,service,fixed,plan['candidateIndex'])
+    else:
+        projection = direct_preflight.compare(native,service,fixed=fixed)
+        candidate = projection['candidates'][unsigned(plan['candidateIndex'])]
+        require(candidate['projected'] is True
+                and ('longRunLimits' not in service['launch'] or projection['longScenarioFits']),
+                'initial lease falls outside the approved candidate')
     # Skipped cycles consume template ordinals, including during handover.
     first = candidate['generations'][0]['firstSequence']
     end = first + len(plan['job']['original_fee_inputs'])
@@ -378,7 +382,7 @@ def _approved(network, native, service, plan, selected=None):
     return materials,resources
 
 
-def verify_inputs(network: Path, plan_sha256):
+def verify_inputs(network: Path, plan_sha256, *, preparing=False):
     """Read-only startup check. Never create a seed or sign a request."""
     private_directory(network)
     plan = _document(_pin(network/'direct-resident-plan.json',plan_sha256))
@@ -389,7 +393,7 @@ def verify_inputs(network: Path, plan_sha256):
     candidate = service['candidates'][unsigned(plan['candidateIndex'])]
     direct_readback.match(native,fixed,service,candidate)
     _limits(plan,service,candidate,fixed)
-    _projection(plan,service,native,fixed)
+    _projection(plan,service,native,fixed,preparing=preparing)
     (job,fee,_),_ = _approved(network,native,service,plan)
     bond = fixed['registrations'][0]['bond']
     require(bond['index'] == 0 and job[3409:3477] == _point(bond),

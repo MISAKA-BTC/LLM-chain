@@ -345,7 +345,7 @@ def _build(network, plan, config):
     candidate = service['candidates'][unsigned(plan['candidateIndex'])]
     direct_readback.match(native,fixed,service,candidate)
     resident._limits(plan,service,candidate,fixed)
-    resident._projection(plan,service,native,fixed)
+    resident._projection(plan,service,native,fixed,preparing=True)
     economics = resident._document(resident._pin(network/'economics.json',base.RELEASE_PROFILE_SHA256))
     profile = active_profile(network,native,service,plan)
     opening = _opening(plan,config)

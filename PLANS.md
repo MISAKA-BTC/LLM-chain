@@ -1,5 +1,13 @@
 # 実装計画と進捗
 
+## T13 43c　有償運転の準備と実行条件
+
+43b `3bb49adc2a` のPython回帰678件を統合ルートの evidence/t12-devnet-succession/verified43b.json に記録。Rust固定版は43aを再利用する。旧候補との件数合算なし。
+
+版6の `direct_launch.seal_paid` → `direct_job._build` → `direct_resident.verify_inputs` は未署名のファイル作成時に選択Leaseが存在しないため、`direct_preflight.unsigned_preparation` で原本、4席、費用、容量、2 Jobの全7区間、担当1席停止と再送1回の物理下限を照合する。2件目のFinal直前の枠不足、原本相違、実行許可との分離を含む合成回帰114件が成功（court43/stage43c.log）。署名・送信・起動は許可しない。通常の起動、選択親の観測、常駐Jobの受付では従来の供給検査を維持する。
+
+未解決は初代設定の実行条件とJob直前の予約の接続。選択台帳から役務、原資、署名権限、全工程の予約を同じ親で検査できるまで実行保留。予定表と単一位置の見積だけでは合格にしない。新会期は未開始。
+
 ## T13 43a 固定候補の結果と検証担当者の登録順
 
 Rust固定版 `7161510e9421b0a9846acdfe86a67dad1468bc1b`。型検査・回帰・ビルドの終了値は全て0、6本の埋込40桁とSHA256一致。実空き最低36.975 GiB。Rust 1,761件（SmolLM2の実再実行1件を含む）、Python 676件、文書16件が成功。証跡は統合ルートの evidence/t12-devnet-succession/verified43a.json、wallet43a/results.json、court43。10構成の生成と80件の拒否を確認。署名範囲・部分応答・再送予算は合成入力。2つの版6台帳とも46行と追加6群は未実施。準備用の失効済み時計を再使用しない。

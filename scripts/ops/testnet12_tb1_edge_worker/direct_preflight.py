@@ -690,8 +690,7 @@ def registration_window(native, candidate, timeline):
                 meetsBlueFloorByOperation=rows[timeline.begin]['blue'] >= minimum)
 
 
-def compare(native, plan, *, fixed=None):
-    """Screen untrusted isolated projections. Never creates an execution grant."""
+def _projection_inputs(native, plan):
     service = native['tb1DirectService']
     require(native['network'] == 'devnet-1' and plan['kind'] == 'tb1-direct-preflight-v1'
             and hash64(native['genesis']) == plan['genesis']
@@ -706,21 +705,69 @@ def compare(native, plan, *, fixed=None):
     supply = None
     if 'directRegistration' in native or 'directSupply' in native:
         supply = initial_supply(native,plan)
+    return t, fleet, coverage, supply
+
+
+def _screen_candidate(native, plan, fixed, t, fleet, supply, candidate, report):
+    if fixed is not None:
+        from .direct_readback import match
+        report['registrationWindow'] = registration_window(native,candidate,t)
+        match(native,fixed,plan,candidate)
+    per_edge = native.get('tb1CarriageVersion') in EDGE_VERSIONS
+    if per_edge:
+        from paid_direct_genesis import AUTH_DEPTH
+        require(native.get('directRegistration') == AUTH_DEPTH and supply
+                and supply.get('capacity',{}).get('perEdge'), 'missing W12 registration or capacity')
+    _candidate(t,plan,candidate,fleet,report,commissioned='directRegistration' in native,per_edge=per_edge,
+               phases=supply['capacity'].get('controlPhases') if per_edge else None)
+
+
+def unsigned_preparation(native, plan, fixed, index):
+    """Screen installed W13 files before there is a selected Lease.
+
+    This may prepare the supervisor inputs only. The supervisor, fleet and
+    live resident independently require selected supply before execution.
+    """
+    from paid_direct_genesis import RESERVED_VERSION
+    from . import direct_carriage, direct_fees
+    require(native.get('tb1CarriageVersion') == RESERVED_VERSION and fixed is not None
+            and native['build']['privateIntegrationConfig'] is True, 'expected installed isolated W13')
+    t, fleet, coverage, supply = _projection_inputs(native,plan)
+    chosen = plan['candidates'][unsigned(index)]
+    candidate = {}
+    _screen_candidate(native,plan,fixed,t,fleet,supply,chosen,candidate)
+    candidate['projected'] = False
+    require(not t.long or coverage['wallCoverage'] and coverage['marketCoverage'],
+            'incomplete W13 operation coverage')
+    candidate['carriage'] = direct_carriage.diagnostic(native,plan,chosen,candidate)
+    capacity = supply['capacity']
+    require(capacity['listing']['selected'] is True and capacity['firstCapacityShortage'] is None
+            and not supply['physicalBound']['deficit'], 'insufficient installed W13 capacity')
+    direct_fees.check(native,fixed,chosen['registrations'])
+    rule = direct_carriage.rules(native)
+    lease_end = unsigned(chosen['terms'][0]['coverageUntilMs'])
+    for job in candidate['pair']:
+        start = unsigned(plan['originMs'] + job['sequence']*direct_carriage.PERIOD)
+        for name,phase in capacity['controlPhases'].items():
+            # Even ignoring conflicts with selected reservations a finite
+            # Genesis calendar must cover both Jobs through the last child.
+            lo = (job['positions']['job']['clockMs'] if phase['fromMs'] is None
+                  else start + phase['fromMs'])
+            hi = min(lease_end-1,job['phaseLowerBounds'][name]['throughMs'])
+            bounds = direct_carriage._bounds(rule,rule['intervalMs'],start,name,window=(lo,hi))
+            require(bounds['worstOneStopped'] >= phase['minimumPositions']+1,
+                    f"W13 {name} physical slots exhausted in cycle {job['sequence']} with one outage and retry")
+    return candidate
+
+
+def compare(native, plan, *, fixed=None):
+    """Screen untrusted isolated projections. Never creates an execution grant."""
+    t, fleet, coverage, supply = _projection_inputs(native,plan)
     reports = []
     for candidate in plan['candidates']:
         report = dict(projected=False)
         try:
-            if fixed is not None:
-                from .direct_readback import match
-                report['registrationWindow'] = registration_window(native,candidate,t)
-                match(native,fixed,plan,candidate)
-            per_edge = native.get('tb1CarriageVersion') in EDGE_VERSIONS
-            if per_edge:
-                from paid_direct_genesis import AUTH_DEPTH
-                require(native.get('directRegistration') == AUTH_DEPTH and supply
-                        and supply.get('capacity',{}).get('perEdge'), 'missing W12 registration or capacity')
-            _candidate(t,plan,candidate,fleet,report,commissioned='directRegistration' in native,per_edge=per_edge,
-                       phases=supply['capacity'].get('controlPhases') if per_edge else None)
+            _screen_candidate(native,plan,fixed,t,fleet,supply,candidate,report)
             if supply is not None and not supply['sufficient']:
                 report['timelineFits'] = True
                 report['projected'] = False
