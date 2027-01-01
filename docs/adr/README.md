@@ -1,5 +1,7 @@
 # ADR — 設計を選んだ理由
 
+市場とTB1の共通予定表（2027-01-01 正式採択・未発効）　[制御枠の事前予約](0014-exec-capacity-and-consensus-clock.md#reserved-control-slots)・[担当停止と原期限](0006-threshold-randomness-and-custody.md#reserved-control-slots)・[市場併用試験](0020-devnet-activation-and-document-governance.md#reserved-control-slots)
+
 少数参加での自律運転（2027-01-01 正式採択・未発効）　[縮退と再開](0014-exec-capacity-and-consensus-clock.md#low-participation)・[常駐役務](0006-threshold-randomness-and-custody.md#low-participation)・[供給](0010-public-materials-and-funded-service.md#low-participation)・[予備拠点](0018-bounded-storage-pruning-and-ibd.md#low-participation)・[無収入時の原資](0012-role-bonds-budgets-and-slashing.md#low-participation)・[BFT枠内の最大2%](0016-position-economics-and-permanent-liquidity.md#low-participation)・[配分計画](0017-model-control-and-retirement.md#low-participation)・[受入条件](0020-devnet-activation-and-document-governance.md#low-participation)
 
 参加者数に依存しない検証資料の保管（2027-01-01 正式採択・未発効）　[第三者取得](0010-public-materials-and-funded-service.md#claim-material-storage)・[通信予約](0014-exec-capacity-and-consensus-clock.md#claim-material-storage)・[完全保持と長期保管](0018-bounded-storage-pruning-and-ibd.md#claim-material-storage)・[参加変動の受入条件](0020-devnet-activation-and-document-governance.md#claim-material-storage)

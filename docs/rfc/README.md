@@ -1,5 +1,7 @@
 # MISAKA RFC — 実装設計
 
+市場とTB1の共通予定表（2027-01-01 正式採択・未発効）　[制御枠の事前予約](0014-exec-schedule-and-capacity.md#reserved-control-slots)・[担当停止と原期限](0006-tb1-randomness-and-release.md#reserved-control-slots)・[市場併用試験](0020-devnet-release-and-migration.md#reserved-control-slots)
+
 少数参加での自律運転（2027-01-01 正式採択・未発効）　[縮退と再開](0014-exec-schedule-and-capacity.md#low-participation)・[常駐役務](0006-tb1-randomness-and-release.md#low-participation)・[供給](0010-materials-and-funded-delivery.md#low-participation)・[予備拠点](0018-storage-pruning-and-ibd.md#low-participation)・[無収入時の原資](0012-bonds-budgets-and-slashing.md#low-participation)・[BFT枠内の最大2%](0016-position-market-and-rewards.md#low-participation)・[配分計画](0017-model-stop-and-retirement.md#low-participation)・[受入条件](0020-devnet-release-and-migration.md#low-participation)
 
 参加者数に依存しない検証資料の保管（2027-01-01 正式採択・未発効）　[第三者取得](0010-materials-and-funded-delivery.md#claim-material-storage)・[通信予約](0014-exec-schedule-and-capacity.md#claim-material-storage)・[完全保持と長期保管](0018-storage-pruning-and-ibd.md#claim-material-storage)・[参加変動の受入条件](0020-devnet-release-and-migration.md#claim-material-storage)
