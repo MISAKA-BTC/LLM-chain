@@ -17,7 +17,9 @@ fn embedded(kind: Kind) -> u64 {
         Kind::Register => crate::palw_tb1::direct::DOMAINS.len() as u64,
         Kind::InitialLease | Kind::NextLease => 2 * carriage::SEATS as u64,
         Kind::Vss | Kind::Ready | Kind::Share => 1,
-        Kind::Short | Kind::Authorization => 3,
+        Kind::Short | Kind::Authorization | Kind::PaidJob => 3,
+        // Signed Original and two nested owner consents (native and Court).
+        Kind::PaidOriginal => 5,
         Kind::Start | Kind::Handover | Kind::ExecFreeze | Kind::Certificate => 0,
     }
 }
@@ -40,7 +42,12 @@ fn group(
     fees: &[(Hash64, u64)],
     mut lookup: impl FnMut(&TransactionOutpoint) -> Option<UtxoEntry>,
 ) -> io::Result<Charge> {
-    if txs.len() != 1 + usize::from(kind == Kind::ExecFreeze)
+    let members = match kind {
+        Kind::ExecFreeze => 2,
+        Kind::PaidOriginal => 4,
+        _ => 1,
+    };
+    if txs.len() != members
         || txs.len() != fees.len()
         || txs.iter().filter(|t| t.id() == transaction).count() != 1
     {

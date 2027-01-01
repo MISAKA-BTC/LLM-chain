@@ -231,7 +231,7 @@ pub(super) fn check(
         || daa < schedule.activation_daa
         || scope.reservation == Hash64::default()
         || scope.authority.kind != scope.stage.carriage_stage()
-        || !scope.authority.kind.permits(row.carriage_purpose())
+        || !rules.permits(scope.authority.kind, row.carriage_purpose())
     {
         return Err(invalid());
     }

@@ -18,12 +18,77 @@ fn invalid() -> io::Error {
 }
 
 impl VirtualStateProcessor {
+    /// Ingress, template, selected fold and historical replay all authenticate
+    /// paid proposals against the same parent, before a candidate may escape.
+    /// No projected proof or debit is written by this additional check.
+    pub(super) fn prepare_tb1_carrier(
+        &self,
+        state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+        history: &dyn kaspa_consensus_core::api::ConsensusApi,
+        header: &Header,
+        txs: &[Transaction],
+        mut lookup: impl FnMut(&kaspa_consensus_core::tx::TransactionOutpoint) -> Option<kaspa_consensus_core::tx::UtxoEntry>,
+    ) -> io::Result<Candidate> {
+        use kaspa_consensus_core::{
+            palw_model_market_v1::moe2::award_reference::Moe2AwardSource,
+            palw_state_v2::{PalwBlockContextV2, fast_jobs},
+            palw_tb1::{carriage::Purpose, qf1_original_carrier::{self, Qf1OriginalCarrier}},
+        };
+        use super::gc2_original_input_v1::Gc2OriginalInputFaultV1;
+        let params = &self.native_redemption_params_v33;
+        let candidate = carriage_block::prepare(params, state, history, header, txs, &mut lookup)?;
+        let parent = header.gc2_extension.security_parent;
+        let daa = header.daa_score;
+        match candidate.statement().original.purpose {
+            Purpose::PaidJob => {
+                let [_, job] = txs else { return Err(invalid()) };
+                let locks = self.palw_v2_locked_bond_outpoints(state, daa).map_err(|_| wait("Job lock history unavailable"))?;
+                let point = PalwBlockContextV2 {
+                    block: header.hash,
+                    daa_score: daa,
+                    blue_score: header.blue_score,
+                    subsidy: self.coinbase_manager.calc_block_subsidy(daa),
+                };
+                fast_jobs::verify_admission(params, history, state, point, &job.payload,
+                    |p| txs.iter().any(|tx| tx.inputs.iter().any(|i| i.previous_outpoint == *p)),
+                    &mut lookup, |p| locks.contains(p))?;
+            }
+            Purpose::PaidOriginal => {
+                let reference = Moe2AwardSource::from_transactions(txs.iter()).map_err(|_| invalid())?.reference;
+                let cert = state.execution_certificate_block(reference.close)?.ok_or_else(invalid)?;
+                if !history.palw_gc2_checked_ancestor_v1(reference.close, parent)?
+                    || !history.palw_gc2_checked_ancestor_v1(cert, parent)? {
+                    return Err(invalid());
+                }
+                let close = history.get_block(reference.close).map_err(wait)?;
+                let tx = txs[1..].iter().find(|t| t.payload.starts_with(qf1_original_carrier::TAG)).ok_or_else(invalid)?;
+                let original = Qf1OriginalCarrier::decode(&tx.payload).map_err(|_| invalid())?;
+                let packet = self.gc2_original_packet_v1(state, parent, &close, reference, &original).map_err(|e| match e {
+                    Gc2OriginalInputFaultV1::Invalid(_) => invalid(),
+                    Gc2OriginalInputFaultV1::Pending(_) => wait("GC2 Original history unavailable"),
+                })?;
+                let (terms, funding, local) = qf1_original_carrier::check_original_submission_gc2(
+                    params, state, &close, txs, header.blue_score, daa, &packet,
+                ).map_err(|_| invalid())?.ok_or_else(invalid)?;
+                if !state.minimal_supplier_pair_free(params, funding.inputs)?
+                    || !funding.covers_registration(params, state, terms, local, &mut lookup) {
+                    return Err(invalid());
+                }
+                let [input] = tx.inputs.as_slice() else { return Err(invalid()) };
+                let entry = lookup(&input.previous_outpoint).ok_or_else(invalid)?;
+                fast_jobs::funding::check_attempt_payment(params, history, state, parent, daa, reference, tx, entry)?;
+            }
+            _ => {}
+        }
+        Ok(candidate)
+    }
+
     fn read_control_candidate(&self, header: &Header, txs: &[Transaction]) -> io::Result<Candidate> {
         let params = &self.native_redemption_params_v33;
         if params.palw_tb1_carriage.is_none()
             || header.pow_algo_id != POW_ALGO_ID_TB1_CONTROL_V1
             || header.direct_parents() != [header.gc2_extension.security_parent]
-            || !(2..=3).contains(&txs.len())
+            || !matches!(txs.len(), 2 | 3) && !(txs.len() == 5 && params.palw_tb1_carriage.is_some_and(|r| r.paid_transport()))
             || kaspa_consensus_core::hashing::header::hash(header) != header.hash
         {
             return Err(invalid());
@@ -64,7 +129,7 @@ impl VirtualStateProcessor {
         }
         let view = (&stores.utxo_set).compose(&diff);
         let history = super::super::private_tb1_close::CloseHistory(self, Some(owner.state()));
-        let candidate = carriage_block::prepare(params, owner.state(), &history, header, txs, |point| view.get(point));
+        let candidate = self.prepare_tb1_carrier(owner.state(), &history, header, txs, |point| view.get(point));
         drop(stores);
         self.check_palw_historical_state_v1(&owner)?;
         candidate
@@ -137,6 +202,8 @@ impl VirtualStateProcessor {
                     Purpose::Handover => "handover",
                     Purpose::Recovery => "recovery",
                     Purpose::NextLease => "nextLease",
+                    Purpose::PaidJob => "job",
+                    Purpose::PaidOriginal => "claim",
                     Purpose::QueueFreeze | Purpose::PanelFreeze => return Err(invalid()),
                 };
                 let proof = carriage_block::decode(&h.palw_commitment)?;

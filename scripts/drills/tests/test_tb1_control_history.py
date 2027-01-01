@@ -165,7 +165,7 @@ class ControlHistory(TestCase):
                 self.assertEqual(len(report['observers']),8)
                 self.assertNotIn('signingAuthorized',report)
 
-    def test_w12_publishes_each_milestone_before_the_next_becomes_available(self):
+    def test_w12_and_paid_w13_publish_each_milestone_before_the_next_becomes_available(self):
         from tb1_short_plan import _publish
         for i,n in enumerate((7,15)):
             claim = self.body['claims'][h(210+100*i)]
@@ -177,6 +177,11 @@ class ControlHistory(TestCase):
         class Live(Chain):
             def __init__(self,*args):
                 super().__init__(*args)
+                if self.scope['carriage']['version'] in paid.PAID_VERSIONS:
+                    for n in (4,12):
+                        self.controls[h(1000+n)] = 'job'
+                        self.controls[h(1003+n)] = 'claim'
+                        self.modified[h(1000+n)] = self.modified[h(1003+n)] = dict(round=h(205 if n==4 else 305))
                 for n in (7,15):
                     self.path.insert(self.path.index(h(1000+n))+1,h(2000+n))
 
@@ -186,11 +191,15 @@ class ControlHistory(TestCase):
                 reply = super().call(method,args)
                 if method=='getBlock' and args['hash'] in (h(1007),h(1015)):
                     second = args['hash']==h(1015)
-                    reply['block']['header']['powAlgoId'] = 9 if second else 6
+                    if self.scope['carriage']['version'] in paid.PAID_VERSIONS:
+                        base = 7200 if second else 7100
+                        reply['block']['verboseData']['transactionIds'].extend(h(base+i) for i in range(3))
+                    else:
+                        reply['block']['header']['powAlgoId'] = 9 if second else 6
                     reply['block']['verboseData']['transactionIds'][1] = h(304 if second else 204)
                 return reply
 
-        for version in (2,3):
+        for version in (2,3,4,5):
             for step in (1000,2000):
                 with self.subTest(version=version,step=step), TemporaryDirectory() as tmp:
                     root = Path(tmp)
@@ -199,7 +208,7 @@ class ControlHistory(TestCase):
                         (root/name).write_text(json.dumps(value))
                     suffix = paid.carriage_wire(dict(version=version,originMs=10000,intervalMs=step,slotLimit=5000,
                         order=[0,1,2,3],faults=1,quorum=3,skewMs=10,signatureMs=50,propagationMs=100,verificationMs=50))
-                    wire = b'MSKPDW12'+bytes(paid.WIRE_SIZE-8)+suffix
+                    wire = paid.CARRIAGE_MAGIC[version]+bytes(paid.WIRE_SIZE-8)+suffix
                     self.scope['carriage'] = control.contract(wire,sha256(wire).hexdigest(),h(800),0,self.seats)
                     runtime = {k:v for k,v in self.scope.items() if k not in ('lease','initialEnd')}
                     body = deepcopy(self.body)
@@ -237,7 +246,18 @@ class ControlHistory(TestCase):
                     observed = direct.checked_snapshots(read,runtime,self.scope['peers'],mark,pair)
                     self.assertEqual([o['claim'] for o in observed],[h(210),h(310)])
                     self.assertEqual([o['originalPayment']['transaction'] for o in observed],[h(204),h(304)])
-                    for algo in (1,2,3,8,11):
+                    if version in paid.PAID_VERSIONS:
+                        for change in (dict(purpose='job'),dict(round=h(205)),dict(authority=h(1)),
+                                       dict(transactions=[h(304)])):
+                            hist = read(direct.HISTORY)
+                            trace = hist['selected']['carriage']
+                            row = next(r for r in trace['controls'] if r['state']['carrier']==h(1015))
+                            row['state'].update(change)
+                            for source in hist['observers'].values():
+                                source.update(selectedSha256=direct.native_digest(hist['selected']))
+                            with self.assertRaises(ValueError):
+                                direct.native_series(hist,self.start,self.resident,hist['scope'],self.scope['peers'],2)
+                    for algo in (1,2,3,8,6 if version in paid.PAID_VERSIONS else 11):
                         hist = read(direct.HISTORY)
                         trace = hist['selected']['carriage']
                         trace['algorithms'][trace['prefix'].index(h(1015))-1] = algo

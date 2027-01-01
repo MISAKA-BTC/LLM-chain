@@ -330,7 +330,8 @@ def _resident_read(peer, scope, tip, first, count, start, check, reader=None, *,
     require(len(roots)==1 and selected(peer,tip['block'])==tip, 'mixed selected snapshots')
     root,activation = roots.pop()
     points = set()
-    originals = {} if scope.get('carriage',{}).get('version') in (2,3) else None
+    from paid_direct_genesis import EDGE_VERSIONS
+    originals = {} if scope.get('carriage',{}).get('version') in EDGE_VERSIONS else None
     for c in cycles:
         points.add(c['lease']['acceptedBlock'])
         if c['ready']:

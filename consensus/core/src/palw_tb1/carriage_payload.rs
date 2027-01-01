@@ -73,6 +73,8 @@ pub enum Kind {
     Authorization,
     Handover,
     NextLease,
+    PaidJob,
+    PaidOriginal,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -133,6 +135,8 @@ impl Original {
             }
             Kind::Authorization | Kind::Handover => P::Handover,
             Kind::NextLease => P::NextLease,
+            Kind::PaidJob => P::PaidJob,
+            Kind::PaidOriginal => P::PaidOriginal,
         }
     }
 }
@@ -145,14 +149,28 @@ fn require(ok: bool) -> io::Result<()> {
     ok.then_some(()).ok_or_else(invalid)
 }
 
-/// Each native admission consumes exactly one lifecycle control. Only
-/// FFEXE002 also requires a program, for its single frozen independent Job.
+fn paid_original_owner(
+    state: &PalwChainStateV2,
+    txs: &[Transaction],
+) -> io::Result<crate::palw_state_v2::fast_jobs::AcceptedJobOfferV1> {
+    use crate::palw_model_market_v1::moe2::award_reference::Moe2AwardReference;
+    let reference = Moe2AwardReference::from_transactions(txs).map_err(|_| invalid())?;
+    crate::palw_state_v2::fast_jobs::funding::bound_offer(state, reference)
+}
+
+/// EXEC requires its ballot. A W13 Original requires all four members.
 /// Taking the complete ordinary transaction slice prevents a caller from
 /// hiding other lifecycle or unrelated payment transactions in the slot.
-fn control(txs: &[Transaction]) -> io::Result<(&Transaction, Option<&Transaction>)> {
+fn control_for(txs: &[Transaction], paid: bool) -> io::Result<(&Transaction, Option<&Transaction>)> {
     let exec = |tx: &Transaction| tx.payload.starts_with(execution::TAG);
     let pair = match txs {
         [tx] if !exec(tx) => (tx, None),
+        [_, _, _, _] if paid => {
+            use super::qf1_original_carrier::template_packet::{attempt, local_original_template_role, OriginalTemplateRole};
+            attempt::requested(txs).map_err(|_| invalid())?.ok_or_else(invalid)?;
+            let tx = txs.iter().find(|t| local_original_template_role(t) == Some(OriginalTemplateRole::Original)).ok_or_else(invalid)?;
+            (tx, None)
+        }
         [a, b] if exec(a) != exec(b) => {
             if exec(a) {
                 (a, Some(b))
@@ -209,7 +227,7 @@ pub fn inspect_at(
             && state.tb1_common_initial_recovery()?.is_none(),
     )?;
     let profile = params.palw_fast_final600_at(daa).ok_or_else(invalid)?;
-    let (tx, program) = control(txs)?;
+    let (tx, program) = control_for(txs, params.palw_tb1_carriage.is_some_and(|r| r.paid_transport()))?;
     let selected = state.tb1_common_direct_start()?;
     let original = if stage == Stage::Genesis {
         require(
@@ -226,7 +244,16 @@ pub fn inspect_at(
                 require(assignment == start.assignment && state.tb1_current_common_handover()?.is_none())?;
                 lease(state, params, tx, assignment, Some(start.block), daa)?
             }
-            Stage::Cycle { lease, sequence } => independent::inspect(state, params, lease, sequence, tx, program, daa)?,
+            Stage::Cycle { lease, sequence } => {
+                if tx.payload.starts_with(super::qf1_original_carrier::TAG) {
+                    require(txs.len() == 4 && params.palw_tb1_carriage.is_some_and(|r| r.paid_transport()))?;
+                    let job = paid_original_owner(state, txs)?;
+                    require((job.offer.lease, job.offer.cycle_sequence) == (lease, sequence)
+                        && job.original_fee_paid.is_none() && !job.original_fee_released
+                        && tx.inputs.len() == 1 && tx.inputs[0].previous_outpoint == job.offer.original_fee.input)?;
+                }
+                independent::inspect(state, params, lease, sequence, tx, program, daa)?
+            }
             Stage::Handover { assignment } => {
                 require(assignment != start.assignment)?;
                 if tx.payload.starts_with(cycle::LEASE_TAG) {
@@ -240,7 +267,7 @@ pub fn inspect_at(
             Stage::Recovery { .. } | Stage::Genesis => return Err(invalid()),
         }
     };
-    require(stage.carriage_stage().permits(original.carriage_purpose()))?;
+    require(params.palw_tb1_carriage.ok_or_else(invalid)?.permits(stage.carriage_stage(), original.carriage_purpose()))?;
     Ok(vec![original])
 }
 
@@ -367,7 +394,7 @@ fn successor(state: &PalwChainStateV2, params: &Params, assignment: Hash64, tx: 
 pub fn infer(state: &PalwChainStateV2, params: &Params, txs: &[Transaction]) -> io::Result<Stage> {
     require(params.palw_tb1_carriage.is_some())?;
     carriage_genesis::check(params)?;
-    let (tx, _) = control(txs)?;
+    let (tx, _) = control_for(txs, params.palw_tb1_carriage.is_some_and(|r| r.paid_transport()))?;
     let raw = tx.payload.as_slice();
     if direct::framed(raw) {
         require(state.tb1_common_direct_start()?.is_none())?;
@@ -388,6 +415,17 @@ pub fn infer(state: &PalwChainStateV2, params: &Params, txs: &[Transaction]) -> 
     if raw.starts_with(authorization::TAG) || raw.starts_with(handover::TAG) {
         let (statement, _) = authorization::Statement::selected(params, state, &decode_opening(raw)?)?;
         return Ok(Stage::Handover { assignment: statement.freeze });
+    }
+    if params.palw_tb1_carriage.is_some_and(|r| r.paid_transport()) {
+        if crate::palw_fast_final600::offer::is_payload(raw) {
+            let (body, _, _) = crate::palw_fast_final600::offer::authorization_frame(raw)?;
+            require(body.version == 2)?;
+            return Ok(Stage::Cycle { lease: body.lease, sequence: body.cycle_sequence });
+        }
+        if raw.starts_with(super::qf1_original_carrier::TAG) {
+            let job = paid_original_owner(state, txs)?;
+            return Ok(Stage::Cycle { lease: job.offer.lease, sequence: job.offer.cycle_sequence });
+        }
     }
     let round = independent::wire_round(params, raw)?;
     let (row, _) = state.fast_vss_round(round)?.ok_or_else(invalid)?;

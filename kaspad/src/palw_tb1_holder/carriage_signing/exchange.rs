@@ -188,11 +188,11 @@ impl Session {
             && let Some(incoming) = &round.incoming
             && incoming.current(&round.sending, slot, now)
         {
-            let (header, txs) = wire::decode(&incoming.unsigned)?;
+            let (header, txs) = wire::decode_for(&incoming.unsigned, self.rules.paid_transport())?;
             return Ok(Some((incoming.producer, header, txs)));
         }
         if let Some(raw) = bounded_packet(&self.root.join(self.filename(slot)), wire::MAX)? {
-            let (header, txs) = wire::decode(&raw)?;
+            let (header, txs) = wire::decode_for(&raw, self.rules.paid_transport())?;
             if self.rules.slot(header.timestamp)? != slot {
                 return Err(uncertain());
             }
@@ -200,7 +200,7 @@ impl Session {
         }
         let Some(stream) = self.rx.pop(true) else { return Ok(None) };
         let Ok((id, vote, body)) = wire::read(&stream) else { return Ok(None) };
-        let Ok((header, txs)) = wire::decode(body) else { return Ok(None) };
+        let Ok((header, txs)) = wire::decode_for(body, self.rules.paid_transport()) else { return Ok(None) };
         if self.rules.slot(header.timestamp).ok() != Some(slot) || self.rules.slot(vote.time_ms).ok() != Some(slot) {
             return Ok(None);
         }

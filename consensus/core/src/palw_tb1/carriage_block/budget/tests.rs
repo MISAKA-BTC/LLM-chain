@@ -49,6 +49,7 @@ fn original_signatures_and_all_three_mass_axes_are_independent_of_the_header_pro
     let txs = std::slice::from_ref(&tx);
     for (kind, inner) in [
         (Kind::Register, 7),
+        (Kind::PaidJob, 3),
         (Kind::Start, 0),
         (Kind::InitialLease, 8),
         (Kind::NextLease, 8),
@@ -145,4 +146,21 @@ fn only_the_owning_hcr_can_spend_a_phase_and_it_cannot_take_the_court_turn() {
     assert!(!fits(100, 40, &turn));
     assert!(!fits(101, 40, &HandoverTurn { assignment: h(5), rate: turn.rate }));
     assert!(turn.residual([0; 6]).is_err());
+}
+
+#[test]
+fn paid_original_charges_all_four_inputs_and_all_nested_consents() {
+    let txs = [1, 2, 3, 4].map(|n| packet(n, 1000, 512));
+    let fees = txs.each_ref().map(|tx| (tx.id(), 1000));
+    let row = original(Kind::PaidOriginal, &txs[2]);
+    let read = |n: usize, fees: &[(Hash64, u64)]| {
+        meter::measure(&DEVNET_PARAMS, &row, &txs[..n], fees, |_| Some(entry(BALANCE)))
+    };
+    let charge = read(4, &fees).unwrap();
+    assert_eq!((charge.signatures, charge.fee_sompi, charge.packet().unwrap()[0]), (13, 4000, 1));
+    assert!(read(3, &fees[..3]).is_err());
+    assert!(read(4, &fees[..3]).is_err());
+    let mut other = fees;
+    other[3].1 += 1;
+    assert!(read(4, &other).is_err());
 }

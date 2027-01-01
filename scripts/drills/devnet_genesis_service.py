@@ -258,7 +258,8 @@ def native_series(history, start, resident, scope, peers, count):
                      work=original['work'],sequence=seq,lease=grant['lease'],profile=scope['profile'],
                      model=scope['model'],decision=scope['decision'],g14Claim=row['claim'],finalClaim=row['claim'],
                      paid=True,nativeReplayApproved=True,peers={p:[row['claim'],row['final']] for p in peers})
-        if scope.get('carriage',{}).get('version') in (2,3):
+        from paid_direct_genesis import EDGE_VERSIONS
+        if scope.get('carriage',{}).get('version') in EDGE_VERSIONS:
             # The offer identifies the debit, not its selected acceptance point.
             # Bind both points to this import epoch before publishing a milestone.
             paid = claim.get('originalPayment')
@@ -320,7 +321,14 @@ def second_intake(history, first):
     if 'carriage' in scope:
         from tb1_control_history import CONTROL
         trace = body['carriage']
-        require(trace['algorithms'][trace['prefix'].index(block)-1]!=CONTROL, 'ordinary Job on a control edge')
+        edge = trace['prefix'].index(block)
+        if trace['algorithms'][edge-1]==CONTROL:
+            from paid_direct_genesis import PAID_VERSIONS
+            rows = [row['state'] for row in trace['controls'] if row['edge']==edge]
+            require(scope['carriage']['version'] in PAID_VERSIONS and len(rows)==1
+                    and rows[0]['purpose']=='job' and rows[0]['round']==rounds[0]
+                    and rows[0]['carrier']==block and rows[0]['accepting']==child
+                    and rows[0]['authority']==offer['lease'], 'ordinary Job on a control edge')
     return dict(job=offer['id'],request=hash64(offer['job']),jobBlock=block,child=child,
                 root=points[child]['palwCommitment'],ready=hash64(ready['id']),readyBlock=ready['accepted']['block'],
                 lease=offer['lease'],sequence=latency.amount(offer['sequence']),reservation=offer['rewardReservation'],

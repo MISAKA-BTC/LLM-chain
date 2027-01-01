@@ -438,8 +438,9 @@ def _route(rows,rule,tip):
             remaining = _stock(carrier)
             if dedicated:
                 purpose = carrier['purpose']
-                require(purpose in CONTROL and carrier['spent']['feeSompi']>0 and carrier['spent']['signatures']>=4
-                        and len(packet)==(2 if purpose=='execFreeze' else 1)
+                require((purpose in CONTROL or (rule['version'] in control_history.PAID_VERSIONS and purpose in control_history.PAID))
+                        and carrier['spent']['feeSompi']>0 and carrier['spent']['signatures']>=4
+                        and len(packet)==control_history.members(purpose)
                         and row['palwCommitment']==parent['stateRoot']
                         and unsigned(rows[i+1]['daa'])<unsigned(carrier['deadlineDaa'])
                         and carrier['childAcceptance']==[dict(transactionId=tx,index=k+1)
@@ -449,6 +450,9 @@ def _route(rows,rule,tip):
                 slots = _slot(rule,carrier,parent,row,slots)
                 require((carrier['round'] is None if purpose in ('registration','start','lease')
                          else hash64(carrier['round'])), 'wrong control round scope')
+            if dedicated and carrier['purpose'] in control_history.PAID:
+                require(sum(e['stage']==carrier['purpose'] for e in row['effects'])==1,
+                        'paid carriage without its unique native effect')
             positions.append(dict(edge=i,parent=parent['block'],block=row['block'],child=rows[i+1]['block'],
                     stateRoot=row['stateRoot'],original=original,lane=row['lane'],slot=slots if dedicated else None,
                     blue=row['blue'],daa=row['daa'],work=row['work'],clockMs=row['clockMs'],

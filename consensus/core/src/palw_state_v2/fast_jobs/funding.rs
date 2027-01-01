@@ -414,7 +414,7 @@ pub(in crate::palw_state_v2) fn original_payment_matches_from_route(
         .is_some_and(|source| source.subject.original_id == claim && source.original_block == payment.opening.source.block))
 }
 
-fn bound_offer(state: &PalwChainStateV2, reference: Moe2AwardReference) -> io::Result<AcceptedJobOfferV1> {
+pub(crate) fn bound_offer(state: &PalwChainStateV2, reference: Moe2AwardReference) -> io::Result<AcceptedJobOfferV1> {
     let mut offers = state.fast_cycle_pending_jobs()?.into_iter().filter(|row| {
         matches!(row.phase, JobPhaseV1::ExecBound { close, slot, reservation } if
             (close,slot,reservation) == (reference.close,reference.slot,reference.reservation))

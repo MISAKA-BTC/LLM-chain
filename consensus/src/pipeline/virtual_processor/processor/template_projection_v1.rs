@@ -353,7 +353,7 @@ impl VirtualStateProcessor {
                 std::io::ErrorKind::InvalidData => RuleError::InvalidGc2Header(e.to_string()),
                 _ => unavailable(&e.to_string()),
             };
-            let proposal = carriage_block::prepare(params, parent, &history, &header,
+            let proposal = self.prepare_tb1_carrier(parent, &history, &header,
                 &candidate.transactions, |p| selected_parent_utxo_view.get(p)).map_err(invalid)?;
             if header.palw_commitment.is_empty() {
                 *prepared_control = Some(proposal);

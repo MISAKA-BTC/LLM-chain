@@ -212,3 +212,27 @@ fn a_stalled_parent_needs_three_live_clocks_and_the_exact_backup_signature() {
     reopened.votes.swap(0, 1);
     assert!(verify_here(&reopened).is_err());
 }
+
+#[test]
+fn paid_actions_require_a_w13_lease_an_unspent_slot_and_the_original_deadlines() {
+    assert_eq!(borsh::to_vec(&Purpose::NextLease).unwrap(), [16]);
+    for version in 1..=5 {
+        let r = Rules { version, ..rules(1000) };
+        let (parent, mut authority, mut original) = sample(&r);
+        for p in [Purpose::PaidJob, Purpose::PaidOriginal] {
+            for stage in [Stage::Genesis, Stage::Start, Stage::Succession, Stage::Recovery] {
+                assert!(!r.permits(stage, p));
+            }
+            authority.kind = Stage::Lease;
+            original.purpose = p;
+            original.round = Some(h(10));
+            let check = |view: &SelectedParent, row: &Original| prepare(&r, view, &authority, row, 13_011);
+            assert_eq!(check(&parent, &original).is_ok(), version >= 4);
+            assert!(check(&SelectedParent { last_slot: Some(3), ..parent }, &original).is_err());
+            assert!(check(&parent, &Original { deadline_ms: 13_011, ..original }).is_err());
+            assert!(check(&parent, &Original { deadline_daa: parent.daa, ..original }).is_err());
+            assert!(check(&parent, &Original { fees: Hash64::default(), ..original }).is_err());
+            assert!(check(&parent, &Original { round: None, ..original }).is_err());
+        }
+    }
+}

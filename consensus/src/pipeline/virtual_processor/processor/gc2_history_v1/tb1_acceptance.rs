@@ -4,7 +4,7 @@
 use super::*;
 use crate::pipeline::virtual_processor::private_tb1_close::CloseHistory;
 use kaspa_consensus_core::{
-    palw_native_resource_v1::NativeChainStateV1, palw_state_v2::PalwChainStateV2, palw_tb1::carriage_block,
+    palw_native_resource_v1::NativeChainStateV1, palw_state_v2::PalwChainStateV2,
     pow_layer0::POW_ALGO_ID_TB1_CONTROL_V1,
 };
 
@@ -58,7 +58,7 @@ impl VirtualStateProcessor {
         // Failure to reconstruct a previously accepted proposal is a local
         // history fault. It says nothing about the validity of a new child.
         let candidate =
-            carriage_block::prepare(params, &before, &history, &control, &txs, |point| view.get(point)).map_err(unavailable)?;
+            self.prepare_tb1_carrier(&before, &history, &control, &txs, |point| view.get(point)).map_err(unavailable)?;
         let pending = candidate.restore(params, &control, prior).map_err(unavailable)?;
         self.check_palw_historical_view_v1(&capture).map_err(unavailable)?;
 

@@ -83,6 +83,21 @@ pub(super) fn cycle(
             let bounds = row.phase_bounds(state)?;
             after(*bounds.get(phase + 2).ok_or_else(invalid)?)?
         }
+        Kind::PaidJob => {
+            let (body, _, _) = crate::palw_fast_final600::offer::authorization_frame(&tx.payload)?;
+            deadline_daa = deadline_daa.min(body.job.deadline_exclusive_daa);
+            duty.lease.intake_cut(&duty.profile, sequence).map_err(io::Error::other)?
+        }
+        Kind::PaidOriginal => {
+            use crate::palw_fast_final600::ORIGINAL_WINDOW_MS;
+            let queue = state.fast_cycle_queue(id, sequence)?.ok_or_else(invalid)?;
+            let [offer] = queue.inner_offer_ids.as_slice() else { return Err(invalid()) };
+            let job = state.fast_cycle_offer(*offer)?.ok_or_else(invalid)?;
+            require(tx.inputs.len() == 1 && tx.inputs[0].previous_outpoint == job.offer.original_fee.input)?;
+            deadline_daa = deadline_daa.min(job.offer.job.deadline_exclusive_daa);
+            let start = row.profile.cycle_start(sequence).map_err(io::Error::other)?;
+            after(start.checked_add(ORIGINAL_WINDOW_MS[1]).ok_or_else(invalid)?)?
+        }
         Kind::ExecFreeze => row.profile.cycle_start(sequence).map_err(io::Error::other)?,
         Kind::Short | Kind::Share | Kind::Certificate => {
             let freeze = state.fast_vss_freeze(round)?.ok_or_else(invalid)?;

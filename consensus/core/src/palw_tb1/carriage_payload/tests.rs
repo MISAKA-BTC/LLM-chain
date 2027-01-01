@@ -7,6 +7,10 @@ use crate::{
     tx::{ScriptPublicKey, TransactionInput, TransactionOutpoint, TransactionOutput},
 };
 
+fn control(txs: &[Transaction]) -> io::Result<(&Transaction, Option<&Transaction>)> {
+    control_for(txs, false)
+}
+
 fn h(n: u64) -> Hash64 {
     Hash64::from_u64_word(n)
 }
@@ -139,4 +143,29 @@ fn no_old_genesis_recovery_or_conditional_codec_can_enable_carriage() {
             assert!(decode_lease(tag).is_err());
         }
     }
+}
+
+#[test]
+fn only_the_four_distinct_paid_members_can_route_together() {
+    use crate::palw_model_market_v1::moe2::award_reference::Moe2AwardReference;
+    use crate::palw_tb1::{exec_registration, material_supplier, qf1_original_carrier};
+    let reference = Moe2AwardReference { claim: h(1), attempt: [2; 32], close: h(3), slot: 0, reservation: h(4) };
+    let group = [
+        tx(1, &reference.encode()),
+        tx(2, exec_registration::PRODUCER_TAG),
+        tx(3, qf1_original_carrier::TAG),
+        tx(4, material_supplier::FUNDED_TAG),
+    ];
+    assert!(control_for(&group, false).is_err());
+    assert_eq!(control_for(&group, true).unwrap().0.id(), group[2].id());
+    for i in 0..4 {
+        let mut partial = group.to_vec();
+        partial.remove(i);
+        assert!(control_for(&partial, true).is_err());
+        partial.push(tx(5, b"unrelated"));
+        assert!(control_for(&partial, true).is_err());
+    }
+    let mut shared = group;
+    shared[3] = tx(2, material_supplier::FUNDED_TAG);
+    assert!(control_for(&shared, true).is_err());
 }

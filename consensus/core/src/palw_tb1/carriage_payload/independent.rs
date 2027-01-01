@@ -38,6 +38,23 @@ pub(super) fn inspect(
     )?;
     let rounds = row.round_refs(state)?.map(|r| r.id());
     let raw = tx.payload.as_slice();
+    if params.palw_tb1_carriage.is_some_and(|r| r.paid_transport()) {
+        use crate::palw_fast_final600::offer;
+        if offer::is_payload(raw) {
+            // Framing alone only routes the proposal. The native admission below
+            // authenticates all three consents and checks the live reservations.
+            let (body, _, _) = offer::authorization_frame(raw)?;
+            require(body.version == 2 && body.lease == lease && body.cycle_sequence == sequence
+                && row.ready().is_some() && state.fast_cycle_queue(lease, sequence)?.is_none()
+                && state.fast_cycle_offer(body.id())?.is_none() && state.fast_vss_freeze(rounds[0])?.is_none())?;
+            return Ok(Original::new(tx, Kind::PaidJob, rounds[0], &[], Some(0)));
+        }
+        if raw.starts_with(crate::palw_tb1::qf1_original_carrier::TAG) {
+            require(row.ready().is_some() && state.fast_vss_certificate(rounds[0])?.is_some()
+                && state.fast_vss_freeze(rounds[1])?.is_none())?;
+            return Ok(Original::new(tx, Kind::PaidOriginal, rounds[0], &[], Some(0)));
+        }
+    }
     if raw.starts_with(vss::PUBLIC_TAG) {
         require(row.outcome.is_none())?;
         let h = vss::inspect_public(raw)?;

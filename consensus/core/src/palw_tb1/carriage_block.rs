@@ -152,6 +152,14 @@ pub fn projected_control(
     let stage = payload::infer(state, params, txs)?;
     let rows = payload::inspect_at(state, params, stage, txs, header.daa_score)?;
     let [row]: [payload::Original; 1] = rows.try_into().map_err(|_: Vec<payload::Original>| invalid())?;
+    if row.kind == payload::Kind::PaidOriginal {
+        use crate::coinbase::{coinbase_payload_extra_data, palw_coinbase_marker};
+        let claim = super::qf1_original_carrier::template_packet::attempt::requested(txs)
+            .map_err(|_| invalid())?.ok_or_else(invalid)?;
+        if coinbase_payload_extra_data(&transactions[0].payload).and_then(palw_coinbase_marker) != Some(claim.as_bytes()) {
+            return Err(invalid());
+        }
+    }
     Ok((stage, row))
 }
 
@@ -389,6 +397,11 @@ mod tests {
                 .map(|(i, &id)| AcceptedTxEntry { transaction_id: h(id), index_within_block: i as u32 + 1 })
                 .collect(),
         };
+        let paid = |rows: &[_]| exact_consumption(h(1), &[h(2), h(3), h(4), h(5)], rows);
+        assert!(paid(&[row(1, &[2, 3, 4, 5])]).is_ok());
+        assert!(paid(&[row(1, &[2, 3, 4])]).is_err());
+        assert!(paid(&[row(1, &[2, 3, 5, 4])]).is_err());
+        assert!(paid(&[row(1, &[2, 3, 4, 5]), row(6, &[4])]).is_err());
         let test = |rows: &[_]| exact_consumption(h(1), &[h(2), h(3)], rows);
         assert!(test(&[row(1, &[2, 3])]).is_ok());
         assert!(test(&[row(1, &[2])]).is_err());

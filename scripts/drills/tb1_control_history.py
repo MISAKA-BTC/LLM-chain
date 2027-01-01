@@ -3,7 +3,7 @@ from hashlib import sha256
 import json
 
 from devnet_verification import unique
-from paid_direct_genesis import CARRIAGE, EDGE_VERSIONS, carriage_id, WIRE_SIZE, carriage_wire, direct_wire
+from paid_direct_genesis import CARRIAGE, EDGE_VERSIONS, PAID_VERSIONS, carriage_id, WIRE_SIZE, carriage_wire, direct_wire
 from protected_claim_observation import hash64, require, unsigned
 
 VIEW = 'tb1-control-acceptance-v1'
@@ -14,6 +14,7 @@ NON_POSITION = (7, 10)
 ATTEMPT = (6, 9)
 CYCLE = ('vss', 'jointReady', 'execFreeze', 'execStable', 'execShares', 'execCertificate',
          'panelStable', 'panelShares', 'panelCertificate')
+PAID = ('job','claim')
 INITIAL = ('registration', 'start', 'lease')
 NEXT = ('handover', 'nextLease', 'recovery')
 
@@ -22,8 +23,12 @@ SIGNATURE_BYTES = 4627
 PROOF_BYTES = 8 + 3*(1+8+SIGNATURE_BYTES) + SIGNATURE_BYTES
 # CycleLeaseV1::PAYLOAD_BYTES includes four owner and four worker signatures.
 LEASE_PAYLOAD = 8 + 2 + 10*64 + (7+6+6)*8 + 8*SIGNATURE_BYTES
-EMBEDDED = {'registration':7,'lease':8,'nextLease':8,'vss':1,'jointReady':1,
+EMBEDDED = {'job':3,'claim':5,'registration':7,'lease':8,'nextLease':8,'vss':1,'jointReady':1,
             'execShares':1,'panelShares':1,'execStable':3,'panelStable':3}
+
+
+def members(purpose):
+    return {'claim':4, 'execFreeze':2}.get(purpose,1)
 
 
 def minimum_signatures(purpose, count):
@@ -109,12 +114,14 @@ def _header(peer, block, parent, rule, *, original=None):
         require('gc2Extension' not in h and algo != CONTROL, 'control without GC2')
     if original is not None:
         ids = v['transactionIds']
-        require(algo in ATTEMPT and row.get('gc2') is True and type(ids) is list and len(ids)>=2
+        require((algo in ATTEMPT or (rule.get('version') in PAID_VERSIONS and algo==CONTROL and len(ids)==5))
+                and row.get('gc2') is True and type(ids) is list and len(ids)>=2
                 and ids[0]!=original and ids[1:].count(hash64(original))==1,
                 'missing ordinary W12 Original transaction')
     if algo == CONTROL:
         ids = v['transactionIds']
-        require(type(ids) is list and len(ids) in (2, 3) and len(set(map(hash64, ids))) == len(ids),
+        require(type(ids) is list and (len(ids) in (2, 3) or rule['version'] in PAID_VERSIONS and len(ids)==5)
+                and len(set(map(hash64, ids))) == len(ids),
                 'missing or duplicated paid control transactions')
         row.update(root=hash64(h['palwStateRoot']), transactions=ids[1:])
     return row
@@ -243,12 +250,27 @@ def verify(scope, body, head, finals, grant):
             and all(unsigned(a,8) not in NON_POSITION for a in algorithms), 'different W11 selected prefix')
     expected = [i for i,a in enumerate(algorithms[:-1],1) if a == CONTROL]
     require([unsigned(r['edge']) for r in trace['controls']] == expected, 'missing or reordered control receipt')
+    paid = rule['version'] in PAID_VERSIONS
+    allowed = ATTEMPT + ((CONTROL,) if paid else ())
     if rule['version'] in EDGE_VERSIONS:
         originals = {f['originalPayment']['source']['block']:f['originalPayment']['transaction'] for f in finals}
         require(len(originals)==len(finals) and trace.get('originals')==originals
-                and all(algorithms[path.index(block)-1] in ATTEMPT for block in originals),
+                and all(algorithms[path.index(block)-1] in allowed for block in originals),
                 'different W12 Original debit carrier')
     ordinary = {f[k] for f in finals for k in ('jobBlock','finalBlock')}
+    paid_anchors = {}
+    if paid:
+        for c in body['cycles']:
+            for offer in c['offers']:
+                block = hash64(offer['accepted']['block'])
+                require(block not in paid_anchors, 'duplicate Job block')
+                paid_anchors[block] = ('job',hash64(c['ready']['rounds'][0]['round']))
+        for f in finals:
+            block = f['originalPayment']['source']['block']
+            require(block not in paid_anchors and paid_anchors.get(f['jobBlock'])==('job',f['execRound']),
+                    'unbound paid cycle or overlapping Original')
+            paid_anchors[block] = ('claim',f['execRound'])
+    cycle_actions = CYCLE + (PAID if paid else ())
     anchors = {}
     rounds = {}
     for f in finals:
@@ -279,7 +301,7 @@ def verify(scope, body, head, finals, grant):
     for row in trace['controls']:
         i, h, child, s = row['edge'], row['header'], row['child'], row['state']
         require(h['algo'] == CONTROL and child['algo'] == algorithms[i] and h['gc2'] is child['gc2'] is True
-                and s['rulesId'] == rule['rulesId'] and s['carrier'] == path[i] and path[i] not in ordinary
+                and s['rulesId'] == rule['rulesId'] and s['carrier'] == path[i] and (path[i] not in ordinary or path[i] in paid_anchors)
                 and s['accepting'] == path[i+1] and s['parent'] == path[i-1]
                 and hash64(s['parentStateRoot']) == h['root'] and s['stampMs'] == h['stamp']
                 and s['transactions'] == h['transactions']
@@ -289,19 +311,23 @@ def verify(scope, body, head, finals, grant):
                 and unsigned(s['acceptingClockMs']) < s['deadlineMs'], 'different control header, parent or deadline')
         purpose = s['purpose']
         initial = hash64(s['term']) == head['assignment']
-        require(purpose in INITIAL+CYCLE+NEXT and (purpose not in INITIAL or initial)
-                and (hash64(s['round']) if purpose in CYCLE else s['round'] is None)
-                and len(s['transactions']) == (2 if purpose == 'execFreeze' else 1)
+        require(purpose in INITIAL+cycle_actions+NEXT and (purpose not in INITIAL or initial)
+                and (hash64(s['round']) if purpose in cycle_actions else s['round'] is None)
+                and len(s['transactions']) == members(purpose)
                 and (purpose != 'registration' or i < start_edge)
                 and (purpose != 'start' or (path[i] == head['parent'] and s['transactions'] == [head['startTransaction']]
                                             and s['reservation'] == head['reservations']))
                 and (path[i] != head['parent'] or purpose == 'start')
                 and (path[i] != lease_block or purpose == 'lease'), 'wrong dedicated purpose, term or start')
         binding = (purpose,s['round'])
+        if purpose in PAID or path[i] in paid_anchors:
+            require(paid and paid_anchors.get(path[i])==binding and initial and s['authority']==lease['id']
+                    and (purpose!='claim' or originals[path[i]] in s['transactions']),
+                    'unbound paid control action or debit')
         require(anchors.get(path[i],binding) == binding and reverse.get(binding,path[i]) == path[i],
                 'different selected freeze or independent release')
         if s['round'] in rounds:
-            require(initial and (purpose in ('vss','jointReady') or purpose.startswith(rounds[s['round']])),
+            require(initial and (purpose in ('vss','jointReady')+PAID or purpose.startswith(rounds[s['round']])),
                     'control belongs to a different term or purpose')
         if path[i] in stamps:
             require(unsigned(stamps[path[i]])==h['stamp'], 'activation header timestamp differs')
@@ -318,7 +344,7 @@ def verify(scope, body, head, finals, grant):
                         'wrong Genesis authority or rotation')
         if purpose=='nextLease':
             require(s['activeMask'] == 15, 'missing service seat before Lease')
-        if purpose in CYCLE and (s['round'] in rounds or s['authority']==lease['id']):
+        if purpose in cycle_actions and (s['round'] in rounds or s['authority']==lease['id']):
             require(i>lease_edge and initial and s['authority']==lease['id']
                     and s['reservation']==hash64(lease['capacityReservation'])
                     and unsigned(s['firstSlot'])==_after_activation(rule,stamps[lease_block])

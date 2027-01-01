@@ -112,12 +112,11 @@ impl VirtualStateProcessor {
         parent.check_gc2_configured_state(&self.native_redemption_params_v33)
             .map_err(|e| RuleError::LocalNativeCapacityUnavailable(pending(e.to_string())))?;
         if header.pow_algo_id == kaspa_consensus_core::pow_layer0::POW_ALGO_ID_TB1_CONTROL_V1 {
-            use kaspa_consensus_core::palw_tb1::carriage_block;
             let txs = self.block_transactions_store.get(header.hash)
                 .map_err(|e| RuleError::LocalNativeCapacityUnavailable(pending(e.to_string())))?;
             let history = super::super::private_tb1_close::CloseHistory(self, Some(parent));
             let params = &self.native_redemption_params_v33;
-            carriage_block::prepare(params, parent, &history, header, &txs, |p|selected_utxos.get(p))
+            self.prepare_tb1_carrier(parent, &history, header, &txs, |p|selected_utxos.get(p))
                 .and_then(|candidate|candidate.verify_fold(params, candidate.authority(), header, &SecurityParentFold {
                     order, parent_palw_commitment: self.palw_committed_root_v1(parent),
                     utxo_commitment: ctx.multiset_hash.clone().finalize(), acceptance: &ctx.mergeset_acceptance_data,

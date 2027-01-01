@@ -171,6 +171,16 @@ pub enum Purpose {
     Handover,
     Recovery,
     NextLease,
+    // Append only. Pre-W13 discriminants are part of retained signed proofs.
+    PaidJob,
+    PaidOriginal,
+}
+
+impl Rules {
+    pub fn permits(&self, stage: Stage, purpose: Purpose) -> bool {
+        stage.permits(purpose)
+            || (self.paid_transport() && stage == Stage::Lease && matches!(purpose, Purpose::PaidJob | Purpose::PaidOriginal))
+    }
 }
 
 impl Stage {
@@ -327,7 +337,7 @@ pub fn prepare(
         || stamp_ms <= parent.clock_ms
         || parent.last_slot.is_some_and(|last| slot <= last)
         || !rules.proposal_window(slot)?.contains(&stamp_ms)
-        || !authority.kind.permits(original.purpose)
+        || !rules.permits(authority.kind, original.purpose)
         || original.round.is_some() != (authority.kind == Stage::Lease)
         || original.round == Some(zero)
         || original.deadline_ms == u64::MAX

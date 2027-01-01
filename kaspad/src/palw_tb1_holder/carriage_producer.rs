@@ -63,6 +63,16 @@ fn original(api: &dyn ConsensusApi, params: &Params, base: &BlockTemplate) -> io
     let txs = base.block.transactions.get(1..).ok_or_else(bad)?;
     let mut found = None;
     api.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
+        if params.palw_tb1_carriage.is_some_and(|r| r.paid_transport()) {
+            use kaspa_consensus_core::palw_tb1::qf1_original_carrier::template_packet::local_original_template_role;
+            let group: Vec<_> = txs.iter().filter(|t| local_original_template_role(t).is_some()).cloned().collect();
+            if group.len() == 4 && let Ok(stage) = carriage_payload::infer(state, params, &group)
+                && carriage_payload::inspect_at(state, params, stage, &group, base.block.header.daa_score).is_ok()
+            {
+                found = Some(group);
+                return Ok(());
+            }
+        }
         let mut disclosures = txs.iter().filter(|t| t.payload.starts_with(BALLOT_PROGRAM_TAG));
         let disclosure = disclosures.next().filter(|_| disclosures.next().is_none());
         for tx in txs {
@@ -128,7 +138,7 @@ impl Turn {
             if h.gc2_extension.security_parent != self.tip
                 || !h.palw_commitment.is_empty()
                 || self.rules.slot(h.timestamp)? != self.slot
-                || !(2..=3).contains(&txs.len())
+                || !matches!(txs.len(), 2 | 3) && !(txs.len() == 5 && self.rules.paid_transport())
                 || !txs[0].is_coinbase()
                 || !txs.iter().all(Transaction::id_is_current)
             {
@@ -143,6 +153,15 @@ impl Turn {
             let Some(txs) = original(api, params, &base)? else { return Ok(None) };
             txs
         };
+        let mut miner = miner;
+        if batch.len() == 4 {
+            use kaspa_consensus_core::palw_tb1::qf1_original_carrier::template_packet::attempt;
+            if !self.rules.paid_transport() || !miner.extra_data.is_empty() {
+                return Err(bad());
+            }
+            let claim = attempt::requested(&batch).map_err(|_| bad())?.ok_or_else(bad)?;
+            miner.extra_data = claim.as_byte_slice().to_vec();
+        }
         let ids: Vec<_> = batch.iter().map(Transaction::id).collect();
         let mut t = api
             .build_block_template(miner, Box::new(Exact { batch, rejected: false }), TemplateBuildMode::Standard)
