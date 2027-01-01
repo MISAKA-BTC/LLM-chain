@@ -74,6 +74,38 @@ fn source(
     Ok(None)
 }
 
+// An unrelated output may be created and spent inside this accepted
+// step. It cancels from the net delta. Never make such a coin a parent
+// debit or count an intermediate change as a surviving supplier output.
+type InternalSpends = BTreeMap<(Hash64, u32), Option<NativeDemandLeaseV1>>;
+
+fn internal_input<const N: usize>(
+    keys: &Keys<'_, N>,
+    point: TransactionOutpoint,
+    creator: usize,
+    consumer: usize,
+    left: &mut u32,
+    spent: &mut InternalSpends,
+    read: impl FnOnce() -> io::Result<Option<UtxoEntry>>,
+) -> io::Result<Option<UtxoEntry>> {
+    if creator >= consumer || keys.points.contains(&point) || keys.unique_outputs.contains(&point.transaction_id) || *left == 0 {
+        return Ok(None);
+    }
+    let id = (point.transaction_id, point.index);
+    if spent.contains_key(&id) {
+        return Err(invalid("same accepted output consumed twice in supplier history"));
+    }
+    *left -= 1;
+    let Some(coin) = read()? else { return Ok(None) };
+    let bytes = btree_node_envelope_bytes_v1::<(Hash64, u32), Option<NativeDemandLeaseV1>>();
+    let lease = reserve_native_pending_requests_v1(bytes as u64).map_err(availability::native)?;
+    spent.insert(id, lease);
+    if let Some(Some(lease)) = spent.get(&id) {
+        lease.materialized_v1();
+    }
+    Ok(Some(coin))
+}
+
 struct Projection<const N: usize> {
     sum: MuHash,
     change: Change<N>,
@@ -149,33 +181,52 @@ pub(super) fn project<const N: usize>(
         if actual != edge || !matches_accepted_ids(groups, parent.accepted_id_merkle_root, child.accepted_id_merkle_root)? {
             return Err(invalid("supplier replay differs from the accepted transaction history"));
         }
-        // Check intra-fold spends without an input-by-transaction scan.
+        // Locate earlier groups by accepted ID. Each extra body read
+        // shares the original lookback budget with historical sources.
         let count = groups
             .iter()
             .try_fold(0usize, |n, group| n.checked_add(group.accepted_transactions.len()))
             .ok_or(io::ErrorKind::OutOfMemory)?;
-        let bytes = count.checked_mul(size_of::<Hash64>()).ok_or(io::ErrorKind::OutOfMemory)?;
-        let _lease = reserve_native_pending_requests_v1(bytes as u64).map_err(availability::native)?;
+        let bytes = count.checked_mul(size_of::<(Hash64, usize)>()).ok_or(io::ErrorKind::OutOfMemory)?;
+        let lease = reserve_native_pending_requests_v1(bytes as u64).map_err(availability::native)?;
         let mut ids = Vec::new();
         ids.try_reserve_exact(count).map_err(|_| io::ErrorKind::OutOfMemory)?;
-        for group in groups {
-            ids.extend(group.accepted_transactions.iter().map(|entry| entry.transaction_id));
+        for (i, group) in groups.iter().enumerate() {
+            ids.extend(group.accepted_transactions.iter().map(|entry| (entry.transaction_id, i)));
+        }
+        if let Some(lease) = &lease {
+            lease.materialized_v1();
         }
         ids.sort_unstable();
+        if ids.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+            return Err(invalid("ambiguous accepted transaction in supplier history"));
+        }
+        let mut spent = InternalSpends::new();
         let mut projection = Projection::new(sum);
         let mut remaining = u64::MAX;
-        for group in groups {
+        for (i, group) in groups.iter().enumerate() {
             if group.accepted_transactions.is_empty() {
                 continue;
             }
             guard()?;
             read_accepted_group(vp, group, None, &mut remaining, |_, tx| {
                 projection.apply(keys, tx, child.daa_score, |point| {
-                    // A spend within the fold needs its exact net delta.
-                    if ids.binary_search(&point.transaction_id).is_ok() {
-                        return Ok(None);
-                    }
-                    source(vp, served, edge, point, &mut left, guard)
+                    let Ok(index) = ids.binary_search_by_key(&point.transaction_id, |row| row.0) else {
+                        return source(vp, served, edge, point, &mut left, guard);
+                    };
+                    let earlier = ids[index].1;
+                    internal_input(keys, point, earlier, i, &mut left, &mut spent, || {
+                        guard()?;
+                        let mut found = None;
+                        let mut bytes = u64::MAX;
+                        read_accepted_group(vp, &groups[earlier], None, &mut bytes, |_, origin| {
+                            if origin.id() == point.transaction_id {
+                                found = output(origin, point.index, child.daa_score);
+                            }
+                            Ok(())
+                        })?;
+                        Ok(found)
+                    })
                 })
             })?;
             if !projection.complete {
@@ -207,6 +258,49 @@ mod tests {
             0,
             vec![],
         )
+    }
+
+    #[test]
+    fn supplier_replay_nets_only_an_earlier_verified_group_at_the_accepting_clock() {
+        let initial = TransactionOutpoint::new(h(10), 1);
+        let first = spend(initial, 13);
+        let middle = TransactionOutpoint::new(first.id(), 0);
+        let last = spend(middle, 12);
+        let end = TransactionOutpoint::new(last.id(), 0);
+        let keys = Keys { points: [initial, end], unique_outputs: &[] };
+        let mut projection = Projection::new(MuHash::from_utxo(&initial, &coin(14, 6)));
+        let mut left = 2;
+        let mut spent = InternalSpends::new();
+        projection.apply(&keys, &first, 8, |_| Ok(Some(coin(14, 6)))).unwrap();
+        projection
+            .apply(&keys, &last, 8, |point| {
+                assert_eq!(point, middle);
+                internal_input(&keys, point, 0, 1, &mut left, &mut spent, || Ok(output(&first, point.index, 8)))
+            })
+            .unwrap();
+        let change = projection.finish(MuHash::from_utxo(&end, &coin(12, 8)).finalize()).unwrap();
+        assert_eq!(change.before, [Some(coin(14, 6)), None]);
+        assert_eq!(change.after, [None, Some(coin(12, 8))]);
+        assert_eq!(left, 1);
+        assert!(internal_input(&keys, middle, 0, 2, &mut left, &mut spent, || panic!()).is_err());
+        assert_eq!(left, 1);
+    }
+
+    #[test]
+    fn supplier_replay_holds_same_step_change_ambiguity_and_exhausted_reads() {
+        let point = TransactionOutpoint::new(h(11), 0);
+        let watched = Keys { points: [point], unique_outputs: &[] };
+        let keys = Keys { points: [TransactionOutpoint::new(h(12), 1)], unique_outputs: &[] };
+        let mut spent = InternalSpends::new();
+        let mut left = 1;
+        for (set, creator) in [(&watched, 0), (&keys, 1), (&keys, 2)] {
+            assert!(internal_input(set, point, creator, 1, &mut left, &mut spent, || panic!()).unwrap().is_none());
+        }
+        assert_eq!(left, 1);
+        assert!(internal_input(&keys, point, 0, 1, &mut left, &mut spent, || Ok(None)).unwrap().is_none());
+        assert_eq!(left, 0);
+        assert!(internal_input(&keys, point, 0, 1, &mut left, &mut spent, || panic!()).unwrap().is_none());
+        assert!(spent.is_empty());
     }
 
     #[test]
