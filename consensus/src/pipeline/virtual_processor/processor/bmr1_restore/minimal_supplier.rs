@@ -291,6 +291,12 @@ pub(super) fn check(
             if receipt.claim != claim || receipt.filing_daa < original || used.accepted_daa > tip.daa_score {
                 return Err(invalid("Court recovery outside the selected Claim"));
             }
+            // Even without reply coins or the newer custody fence, the
+            // first carrier read can fail before finish_with_edges checks
+            // its floor. Classify that failure against the same import.
+            if capture.is_none() {
+                capture = Some(vp.palw_historical_view_capture_v1()?);
+            }
             if history.is_none() {
                 history = Some(History::new(vp)?);
             }
