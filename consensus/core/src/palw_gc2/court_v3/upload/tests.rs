@@ -711,6 +711,30 @@ fn released_generation_replays_all_charges_and_keeps_ordinary_input_separate() {
 }
 
 #[test]
+fn a_balanced_ruling_does_not_authorize_another_native_release_or_adjudicator() {
+    let (mut ready, last) = prefix();
+    let case = last.case;
+    ready.append(last.clone()).unwrap();
+    let end = Position { group: u32::MAX, order: u32::MAX, ..last.accepted };
+    let to = last.fee_recipient;
+    for (at, judge, native) in [
+        (end, to, true),
+        (last.accepted, to, false),
+        (Position { block: h(88), ..end }, to, false),
+        (end, h(99), false),
+    ] {
+        let mut book = ready.clone();
+        let units = 2u64;
+        let receipt = hash(TAG, &(book.scope, case, last.generation, at, false, judge, units)).unwrap();
+        book.release(case, at, Status::Dismissed, Some((receipt, judge, units)), &BTreeSet::new()).unwrap();
+        let release = book.checked_release(case).unwrap();
+        assert_eq!(release.fees.refund, 0);
+        assert_eq!(release.fees.storage[&h(31)], 5);
+        assert_eq!(book.entries[&case].check_native_release(release).is_ok(), native);
+    }
+}
+
+#[test]
 fn verdict_charge_matches_measured_units_and_never_replaces_delivery() {
     let (mut book, last) = prefix();
     let case = last.case;
@@ -1101,7 +1125,7 @@ pub(crate) fn reused_slot() -> (Book, Book, Part) {
     book.slots.get_mut(&0).unwrap().first_second = old.origin.ms / 1000;
     book.times.clock = old.origin.ms;
     book.check_snapshot().unwrap();
-    let cut = pos(97, second.origin.ms);
+    let cut = Position { group: u32::MAX, order: u32::MAX, ..pos(97, second.origin.ms) };
     book.sweep(cut, &[(first, BTreeSet::new())].into()).unwrap();
     let closed = book.clone();
 

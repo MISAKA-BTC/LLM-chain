@@ -393,6 +393,18 @@ mod tests {
         })
         .unwrap();
         assert_eq!(rows, [(h(23), 1, 2, 5)]);
+        // Both First records and their deposits still match. A previous
+        // release on the successor's own block could not have freed the
+        // slot yet. A quiet previous block at the same time did.
+        let mut premature = reused.clone();
+        let old = premature.releases.get_mut(&prior.case).unwrap();
+        assert_eq!(old.accepted.ms, history[3].at.ms);
+        old.accepted.block = history[3].at.block;
+        premature.checked_release(prior.case).unwrap();
+        assert!(premature.check_delivery_carriers(&history).is_err());
+        let mut wrong_slot = reused.clone();
+        wrong_slot.slots.get_mut(&0).unwrap().first_second -= 1;
+        assert!(wrong_slot.check_delivery_carriers(&history).is_err());
         records[2].locked = Some((h(99), 30));
         assert!(StorageOriginals::visit(&restored, &records, None, |_| Ok(())).is_err());
     }

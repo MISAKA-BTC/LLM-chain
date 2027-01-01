@@ -92,7 +92,8 @@ impl ServiceBalance {
             // each share and the single refund under the signed quote.
             // This carrier profile cannot prove individual forfeiture.
             let release = book.checked_release(id)?;
-            if !release.failed.is_empty() || result.delivery != release.delivery {
+            entry.check_native_release(release)?;
+            if result.delivery != release.delivery {
                 return Err(invalid());
             }
             result.held = 0;

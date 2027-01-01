@@ -12,11 +12,10 @@ pub(super) fn check_dispositions(book: &Book, row: &Selected) -> io::Result<()> 
     if book.entries.values().any(|e| e.supply_fault.is_some()) {
         return Err(invalid());
     }
-    for release in book.releases.values() {
-        if !release.failed.is_empty()
-            || release.accepted != judgment_position(release.accepted)
-            || release.status == Status::Inconclusive
-                && row.locked.map(|at| (at.block, at.ms)) != Some((release.accepted.block, release.accepted.ms))
+    for (id, release) in &book.releases {
+        book.entries.get(id).ok_or_else(invalid)?.check_native_release(release)?;
+        if release.status == Status::Inconclusive
+            && row.locked.map(|at| (at.block, at.ms)) != Some((release.accepted.block, release.accepted.ms))
         {
             return Err(invalid());
         }

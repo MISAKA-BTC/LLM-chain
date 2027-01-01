@@ -44,6 +44,11 @@ fn matches_filing_signers(start: &Start, approvals: &[Approval]) -> bool {
     }
 }
 
+// Remember the last First in each slot, even after its final Next.
+// Its outstanding reserve can coexist with the next generation only if
+// the selected release had already freed the slot before that First.
+type Cursor<'a> = (u32, Progress, Option<&'a upload::Entry>);
+
 impl upload::Book {
     pub(crate) fn check_delivery_carriers(&self, records: &[Carrier]) -> io::Result<()> {
         self.checked_deliveries(records).map(drop)
@@ -57,15 +62,15 @@ impl upload::Book {
         if count > self.times.limits.parts.cases_per_claim as usize {
             return Err(invalid());
         }
-        let mut progress = Vec::<(u32, Progress)>::new();
-        let size = count.checked_mul(std::mem::size_of::<(u32, Progress)>()).ok_or_else(invalid)?;
+        let mut progress = Vec::<Cursor<'_>>::new();
+        let size = count.checked_mul(std::mem::size_of::<Cursor<'_>>()).ok_or_else(invalid)?;
         let lease = if size == 0 {
             None
         } else {
             reserve_native_pending_requests_v1(size as u64).map_err(|why| io::Error::new(io::ErrorKind::WouldBlock, why))?
         };
         progress.try_reserve_exact(count).map_err(|_| io::ErrorKind::OutOfMemory)?;
-        progress.extend(self.slots.keys().map(|&slot| (slot, Progress::default())));
+        progress.extend(self.slots.keys().map(|&slot| (slot, Progress::default(), None)));
         if let Some(lease) = &lease {
             lease.materialized_v1();
         }
@@ -118,12 +123,36 @@ impl upload::Book {
                 return Err(invalid());
             }
             let i = progress.binary_search_by_key(&e.start.slot, |p| p.0).map_err(|_| invalid())?;
-            progress[i].1.accept(e.start.generation, index, e.parts.len(), data.len(), e.stored)?;
+            let (_, cursor, first) = &mut progress[i];
+            if index == 0 {
+                if let Some(release) = self.releases.get(&e.start.case) {
+                    e.check_native_release(release)?;
+                }
+                if let Some(old) = first.replace(e) {
+                    let cut = self.releases.get(&old.start.case).ok_or_else(invalid)?.accepted;
+                    if cut.block == e.origin.block
+                        || !e.origin.follows(cut)
+                        || e.origin.ms / 1000 <= old.origin.ms / 1000
+                        || e.start.source == old.start.source
+                    {
+                        return Err(invalid());
+                    }
+                }
+            }
+            cursor.accept(e.start.generation, index, e.parts.len(), data.len(), e.stored)?;
         }
         if filings != 0
             || announcements[0].is_some() != self.times.g14.is_some()
             || announcements[1].is_some() != self.times.economic.is_some()
-            || progress.iter().zip(self.slots.values()).any(|((_, p), slot)| p.generation != slot.generation || p.next != p.parts)
+            || progress.iter().zip(self.slots.values()).any(|((_, p, first), slot)| {
+                p.generation != slot.generation
+                    || p.next != p.parts
+                    || first.is_none_or(|e| {
+                        e.start.case != slot.case
+                            || e.origin.ms / 1000 != slot.first_second
+                            || slot.released != self.releases.get(&slot.case).map(|r| r.accepted.block)
+                    })
+            })
         {
             return Err(invalid());
         }

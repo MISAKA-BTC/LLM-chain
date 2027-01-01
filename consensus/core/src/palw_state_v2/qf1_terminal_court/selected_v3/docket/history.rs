@@ -43,12 +43,6 @@ pub(super) fn check(route: &Route, row: &Selected, j: &Journal) -> io::Result<Co
     j.book.check_snapshot()?;
     selected::check_dispositions(&j.book, row)?;
     ruling::check_disclosure(route, row, j)?;
-    for (id, release) in &j.book.releases {
-        if let Some(payee) = release.adjudicator {
-            let entry = j.book.entries.get(id).ok_or_else(invalid)?;
-            entry.check_native_judgment(release.accepted, payee, &release.failed)?;
-        }
-    }
     // No new credits on reopen. All unfinished uploads must still fit the
     // original signed envelope, including simultaneous terminal releases.
     capacity_for_journal(&c, 0, j, &j.balances)?;

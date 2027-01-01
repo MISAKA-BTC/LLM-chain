@@ -3,6 +3,30 @@
 use super::*;
 
 impl Entry {
+    /// A generic release can balance without being an end-of-block
+    /// native disposition. Check the original selected destination before
+    /// using its refund or provider reserves, also on reopening a slot.
+    pub(crate) fn check_native_release(&self, release: &Release) -> io::Result<()> {
+        let at = release.accepted;
+        let start = &self.start;
+        if release.case != start.case
+            || (release.slot, release.generation) != (start.slot, start.generation)
+            || (release.source, release.payer, release.refund) != (start.source, start.payer, start.refund)
+            || release.ordinary_source != self.ordinary_source
+            || release.status != self.status
+            || (at.group, at.order) != (u32::MAX, u32::MAX)
+            || self.supply_fault.is_some()
+            || !release.failed.is_empty()
+        {
+            return Err(invalid());
+        }
+        match (release.status, release.adjudicator) {
+            (Status::Dismissed | Status::Refuted, Some(to)) => self.check_native_judgment(at, to, &release.failed),
+            (Status::Abandoned | Status::Inconclusive, None) => Ok(()),
+            _ => Err(invalid()),
+        }
+    }
+
     /// The selected native fold adjudicates at the end of the block
     /// that completed the filing. A caller cannot replace its payee or
     /// certify an individual provider failure from a successful ruling.

@@ -497,6 +497,33 @@ mod tests {
     }
 
     #[test]
+    fn a_mid_block_sweep_cannot_unlock_custody_or_fund_a_native_refund_after_restore() {
+        use crate::palw_kernel_route_v1::palw_kernel_route_policy_v1;
+        use crate::palw_state_v2::qf1_terminal_court::selected_v3::{release_hold, split_pending};
+        let h = Hash64::from_u64_word;
+        let (first, part, records) = reserved_filing();
+        let claim = first.times.claim;
+        let mut route = Route::new(palw_kernel_route_policy_v1(h(1), h(2)), None, Default::default());
+        let mut selected = journal(&first, &money::derive(&first).unwrap(), &records);
+        selected.finish(Observed { block: h(130), daa: 4, ms: part.accepted.ms + 1 }).unwrap();
+        let cut = selected.book.releases[&part.case].accepted;
+        let mut misplaced = selected.clone();
+        misplaced.book.releases.get_mut(&part.case).unwrap().accepted.order -= 1;
+        // Generic fee arithmetic still balances with the original
+        // payer refund, service charges and individual reserves.
+        let release = misplaced.book.checked_release(part.case).unwrap();
+        assert_eq!(release.fees, selected.book.releases[&part.case].fees);
+        assert_eq!(misplaced.balances, selected.balances);
+        assert!(money::derive(&misplaced.book).is_err());
+        assert!(visit_holds(&misplaced.book, &records, &misplaced.balances, Some(cut), |_| panic!("misplaced hold")).is_err());
+        for (j, held) in [(&selected, false), (&misplaced, true), (&selected, false)] {
+            let raw = borsh::to_vec(&borsh::to_vec(j).unwrap()).unwrap();
+            route.aux.insert((TABLE, key(DOCKET, claim)), raw);
+            assert_eq!(release_hold(split_pending(&route, claim)).unwrap(), held);
+        }
+    }
+
+    #[test]
     fn material_unlock_requires_the_selected_provider_handoff_and_keeps_the_reserve() {
         use crate::palw_kernel_route_v1::palw_kernel_route_policy_v1;
         use crate::palw_state_v2::qf1_terminal_court::selected_v3::{release_hold, split_pending};
