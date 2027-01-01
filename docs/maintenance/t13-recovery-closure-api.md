@@ -2983,3 +2983,20 @@ GPT-6.3 Astra。主・帳票・GC2・復旧の前回保存分と今回のPQに�
 | 281 PQ review | `8152092998982fea079a4207157942e26938da4a1732208e1a0bee5ab8cb8f58` | 0 | 0（0） | 0 | プレビューのみ |
 
 今回の課金対象は0件。前回の累計は変更なし。
+
+## 282　Court交代、SDK、GC2原本、停止原因
+
+GPT-6.3 Astra。主・SDK・GC2・復旧の4担当で、合成例のimplement（xhigh）と別のreview（high）を各1件再生成し、Agent Graphの送信対象と保存済みプレビューのSHA256を照合した。残5.092032米ドルに対し共通予約5.25米ドルのため全件未送信。回答・採用なし。[変更と回帰](t13-implementation-finish92-handoff.md#handoff282)は手元で作成し、独立監査の判定に含めない。
+
+| 担当と工程 | SHA256 | 入力 | 出力（推論） | 推定米ドル | 状態 |
+|---|---|---:|---:|---:|---|
+| 282 主 implement | `d22e400569cdb2bb7d2d770ab224f39b6f1fe9f5fd405f85e9256744e69c24f6` | 0 | 0（0） | 0 | プレビューのみ |
+| 282 主 review | `bc20fc0b3c516125aa497daf6ca254b9e92b4b7f7342d4df08e17193ee737504` | 0 | 0（0） | 0 | プレビューのみ |
+| 282 SDK implement | `6a83988331787741c274073ba487914d08d35ee39946ab4fc0e05b3fafd40e38` | 0 | 0（0） | 0 | プレビューのみ |
+| 282 SDK review | `f7810e6079dc9600982b81d6d2b643b25e8f06bccc498e07df1b09844afe2867` | 0 | 0（0） | 0 | プレビューのみ |
+| 282 GC2 implement | `38abf8c8a59c6dab730b93e77b89517ba8f1029e6aefe9cd0d516d996acd0221` | 0 | 0（0） | 0 | プレビューのみ |
+| 282 GC2 review | `7fab04a6c6b73449d6442081c916e376b7681c9cd6f0bcef0ed73ce51055cd3a` | 0 | 0（0） | 0 | プレビューのみ |
+| 282 復旧 implement | `d4b3cbde22af525f0c0e51e4e93ec64a719dbd7f78268f28a54bd374a9fd0647` | 0 | 0（0） | 0 | プレビューのみ |
+| 282 復旧 review | `0d1094fde9d18d0fd8f4c843a5be4b8b057bc35b66f09f5f5aa275f004060972` | 0 | 0（0） | 0 | プレビューのみ |
+
+今回の課金対象は0件。前回の累計は変更なし。

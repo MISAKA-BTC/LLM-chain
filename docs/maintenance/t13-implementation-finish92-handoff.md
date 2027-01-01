@@ -3481,3 +3481,21 @@ T13新規Genesis。第280回の d13734a946 の後に保存された5件を含む
 LLMarket実装末尾 65ec919fdf。再開後はRust 24ファイル +627/−128、新規回帰8件。第280回からはRust 41ファイル +1721/−251、新規回帰18件。Studio 867deae は変更なし。LLMarket dd1427441d・Studio 4ea180a からの現存差分で Rust 1153・30、Python 116、TOML 8、lock 1、JSON 3、proto 1、TS 19、TSX 11を構文確認。include!の式断片1件は関数内で確認した。差分検査成功。仮マージ先はLLMarket 348a9547dc・Studio 44faee8、競合なし。既存AGENTS.mdを保全。[合成入力10件](t13-recovery-closure-api.md)は共通予算不足で未送信。型検査・ビルド・回帰実行・[実動](t13-recovery-closure-drill.md#funds281)、R19独立監査・R63資源実測・R66性能は①が担当。公開操作、push、実マージなし。
 
 [99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。今回の部分修正だけで親課題を完了扱いにしない。
+
+<a id="handoff282"></a>
+## 第282回　役務交代後の実提出量と口をまたぐ支払原本
+
+第281回 `752c1aef71` から、復元専用枝を取り込んだ `codex/t13-implementation-finish92` で継続。LLMarket実装末尾 `5cd07d6493`、Studio `867deae` は変更なし。T13新規Genesisを対象とし、T12移行は対象外。市場利用者のnative経路は実証待ち。EVM非搭載時は有償PQの占有状態を空と見なさず起動拒否を維持。独立認可、公開発効とQF1の条件は変更なし。
+
+### ①の対象回帰と期待値
+
+- R01系のCourt。 `2f4a8f0f44` は元のWitnessと署名frameから退任者の試行数・提出量を後任の最初の試行時に繰り越す。個人上限は担当別、Case全体は二つの合計で照合。 `case_submissions_reconcile_every_retired_prefix_after_two_handovers_and_a_retry` と既存の `late_retired_frames_stay_in_the_original_submission_limit_after_handover` で同じ役務の再試行、交代後の旧試行、二度目の交代、巻戻し、桁あふれを確認。失敗frameの提出料と完了した検査数量を区別する。
+- R01系のA口。 `c0594b41c4` は次の通し番号を決める書込と履歴再生で、先行J口の実入力、金額、署名者に対応する宛先、一回消費、受理順を再確認。J分はAの残額から引かない。 `poster_replay_requires_the_intervening_join_debit_and_worker_marker_on_both_walks` と既存の `poster_writer_counts_only_its_own_earned_units_before_and_during_a_spend` で原本不足・金額・受取先・別の入力を拒否。正しい原本の復元後は適用・撤回の両方を許す。
+- R01系のSDK。 `1e07e1b347` の `observed_assignment_join` で当初workerの署名・役務と後続Join、未払口のR登録、共通通し番号の直前行と一回消費記録を再取得。 `join_retirement_follows_the_next_accepted_join_not_a_payment_or_metadata`、`shared_service_tail_preserves_the_prior_account_and_once_across_ordinal_rollover`、`join_service_cannot_reaccrue_after_both_fixed_units_were_paid` で退任の境界、255→256の支払順、固定二役務の再請求拒否を確認。Aの個別支出再計算、同一ブロック内の中間状態、新版の目録署名、再提示、未割当Cの担当原本、全口の閉鎖・Full通常受付を継続。未割当の署名用途・搬送を既存契約で代替しない。
+- R06系。 `738a9780a9` は `post_custody → retained_suppliers → check_gc2_supplier_prefix_v3` で選択保存点を再照合。 `supplier_prefix_preserves_the_paid_owner_across_pending_answer_and_unresolved_lock`、`original_supplier_case_keeps_the_same_root_and_both_charges_after_payload_release`、`later_change_cannot_rewrite_a_pinned_empty_opportunity_or_create_earlier_funding` で本人・資料・担保・両費用・原期限を保存し、機会の後付けを拒否。保管者別の全期間履行・失権確定、元payerへの返還、既払と全額精算、IssuedSuccessの原資・成熟が残る。旧履歴の保存下限前の実入金は別途照合。
+- R05系。 `568fb0ced6` は停止審査で両点の全原因を読み、承認不足や選択変更を一時待ちより優先。 `stopped_review_never_retries_a_mixed_rejection_as_a_temporary_read`、`temporary_cause_reads_keep_the_first_wait_and_recheck_both_points_on_resume` で順序を変えても停止を維持し、一時待ちだけの場合に両点を取り直す。独立配布・承認、記録読取器と既払再計算器、原因別解除と全writer復帰は未完。
+- 台帳。 `5cd07d6493` の `python3 -B scripts/drills/t13_closure_coverage.py` で[5表の採択686件と全20行の復元](t13-recovery-closure-matrix.md#coverage282)を再集計。 [99行](t13-implementation-finish92.md)の実装確認80、要修正16、検証のみ1、承認・外部入力待ち2は据置。46試験IDの参照を確認。①は `test_separate_implementation_recovery_and_restore_denominators` と `test_stale_recovery_link_cannot_replace_a_different_requirement` で別母数と誤参照の拒否を確認する。
+
+### 静的確認と実動の分担
+
+Rust 15ファイル +834/−62、回帰10件追加。Pythonは台帳点検と回帰2件を追加。LLMarket `dd1427441d`・Studio `4ea180a` からの現存差分でRust 1155・30（式断片1件は関数内）、Python 118、TOML 8、lock 1、JSON 3、proto 1、TS 19、TSX 11を構文確認。差分検査成功。仮マージ先はLLMarket `348a9547dc`・Studio `44faee8`、競合なし。既存のAGENTS.mdは保全。 [合成入力8件](t13-recovery-closure-api.md)は予算予約に足りず未送信。型検査・ビルド・回帰実行・[実動判定](t13-recovery-closure-drill.md#funds282)・R19独立監査・R63資源実測・R66性能は①へ引継ぎ。署名、実資金操作、配備、公開発効、push、実マージなし。
