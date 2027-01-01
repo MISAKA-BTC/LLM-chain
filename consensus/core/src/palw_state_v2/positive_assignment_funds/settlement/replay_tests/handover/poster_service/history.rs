@@ -154,6 +154,12 @@ impl Spend {
     }
 
     fn verify(&self, prefix: &PalwChainStateV2, valid: bool) -> PalwChainStateV2 {
+        let tip = self.verify_debit(prefix, valid);
+        assert_eq!(validate_positive_aux_restore_v2(&tip.kernel_route.as_ref().unwrap().aux).is_ok(), valid);
+        tip
+    }
+
+    fn verify_debit(&self, prefix: &PalwChainStateV2, valid: bool) -> PalwChainStateV2 {
         let params = PalwStateParamsV2::new(100, 10, 10, 20, 500, 1000, Hash64::from_bytes([1; 64]), 4, 1000, 100, 1000, 0)
             .unwrap()
             .with_settlement_once_from(Some(0));
@@ -171,7 +177,6 @@ impl Spend {
             }
             tip
         });
-        assert_eq!(validate_positive_aux_restore_v2(&tip.kernel_route.as_ref().unwrap().aux).is_ok(), valid);
         let checked = self.boundary.check_archived_poster_debit_v2(
             (prefix, &tip),
             &self.delta,
@@ -253,4 +258,28 @@ fn poster_replay_reopens_its_fee_total_across_an_intervening_join_ordinal() {
         f.fee.remaining -= 1;
     });
     replay(&rows, second, false);
+}
+
+#[test]
+fn poster_service_replay_discharges_the_exact_unpaid_amount_at_each_debit() {
+    let (prefix, charge, [retention, _]) = recorded();
+    let mut first = Spend::new(&prefix, charge, &[(retention, 2)]);
+    let paid = first.verify(&prefix, true);
+    let mut second = Spend::new(&paid, AssignmentSettlementRow { ordinal: 1, ..charge }, &[(charge.receipt, 3)]);
+    second.verify(&paid, true);
+    for (spend, before) in [(&mut first, &prefix), (&mut second, &paid)] {
+        // Preserve the actual input, outputs, receipt, once key and fee.
+        // Only the pre-debit image reveals the revived unit of service.
+        let PalwDeltaEntryV2::KernelRouteRow { table, key, old: Some(old), new: Some(new) } = &mut spend.delta.entries[2] else {
+            panic!()
+        };
+        let Body::AssignmentFunding(mut f) = native(key, new).unwrap() else { panic!() };
+        let aux = &before.kernel_route.as_ref().unwrap().aux;
+        check_replay_tail(aux, *table, key, Some(old), Some(new)).unwrap();
+        f.earned_service_due += 1;
+        f.validate_shape().unwrap();
+        *new = NativeRowValue::new(Body::AssignmentFunding(f)).unwrap().encode().unwrap();
+        assert!(check_replay_tail(aux, *table, key, Some(old), Some(new)).is_err());
+        spend.verify_debit(before, false);
+    }
 }

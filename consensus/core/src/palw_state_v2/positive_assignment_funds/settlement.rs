@@ -627,7 +627,7 @@ impl Paid {
         // Every direct payment has one output. All refund legs share
         // one output before the continuation, then foreign change follows.
         let index = self.paid_outputs.checked_add(u32::from(self.refunds.iter().any(|n| *n != 0))).ok_or_else(mismatch)?;
-        if self.paid[1] > old.earned_service_due
+        if !crate::palw_positive_assignment_funds_v2::r1_service_reserve_v2(old, new.fee.paid, new.earned_service_due)
             || new.current_outpoint.is_some_and(|p| p.index != index)
             || burned != self.burned
             || !poster_progress(old, new)

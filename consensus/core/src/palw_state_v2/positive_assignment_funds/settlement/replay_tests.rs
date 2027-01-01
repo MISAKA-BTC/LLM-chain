@@ -751,3 +751,21 @@ fn case_funding_replay_distinguishes_a_legacy_coin_from_one_half_of_a_relay() {
 }
 
 mod handover;
+
+#[test]
+fn poster_service_preview_rejects_reinstating_a_paid_unit_or_overdrawing_the_due() {
+    use crate::palw_positive_assignment_funds_v2::{
+        AssignmentFundsErrorV2, AssignmentSpendAuthorizationV2, qualify_assignment_spend_v2,
+    };
+    let (_, mut f, tx, mut auth) = journal_fixture();
+    let preview = |row: &AssignmentFundingRow, authorization: &AssignmentSpendAuthorizationV2| {
+        qualify_assignment_spend_v2(row, authorization, &tx, &[175, 10], 20)
+    };
+    preview(&f, &auth).unwrap();
+    auth.protected_after[1] = 1;
+    assert!(matches!(preview(&f, &auth), Err(AssignmentFundsErrorV2::ProtectedFloor)));
+    auth.protected_after[1] = 0;
+    f.earned_service_due -= 1;
+    auth.before = f.clone();
+    assert!(matches!(preview(&f, &auth), Err(AssignmentFundsErrorV2::ProtectedFloor)));
+}

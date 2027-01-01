@@ -2,8 +2,8 @@
 //! installed continuation at the AssignmentFunding compare-and-swap.
 use super::*;
 use crate::palw_positive_assignment_funds_v2::{
-    assignment_relay_rotation_reservation_v2, check_assignment_relay_continuation_account_v2, relay_origin_precedes_v2,
-    relay_registered_before_funding_v2,
+    assignment_relay_rotation_reservation_v2, check_assignment_relay_continuation_account_v2, r1_service_reserve_v2,
+    relay_origin_precedes_v2, relay_registered_before_funding_v2,
 };
 use misaka_palw_positive_contract::assignment::{
     funding_relay::RelayFundingPurposeV2::PosterA,
@@ -102,6 +102,7 @@ fn expect_binding(
     let at = after.last_settlement.ok_or_else(mismatch)?.origin;
     let previous = f.last_settlement.map_or(f.funding_origin, |e| e.origin);
     if f.current_outpoint.is_none()
+        || !r1_service_reserve_v2(f, after.fee.paid, after.earned_service_due)
         || Some(package.funding_outpoint) != after.current_outpoint
         || package.purpose != PosterA
         || !relay_origin_precedes_v2(previous, package.material.origin)
@@ -321,6 +322,10 @@ pub(super) fn replay(aux: &Aux, id: AssignmentId, key: &[u8], old: &[u8], new: O
     let NativeRowBody::AssignmentFunding(after) = native(key, new.ok_or_else(mismatch)?)? else { return Err(mismatch()) };
     let Some(NativeRowBody::Assignment(a)) = get(aux, NativeRowKey::Assignment(id))? else { return Err(mismatch()) };
     previous_cursor(aux, &a, &before, &after)?;
+    // Pre-relay A has no binding to reopen at this CAS.
+    if !r1_service_reserve_v2(&before, after.fee.paid, after.earned_service_due) {
+        return Err(mismatch());
+    }
     if after.current_outpoint.is_some() {
         check_worker_reserves(a.status, &before, &after)?;
     }
@@ -459,6 +464,10 @@ mod tests {
             transition(&entry, &a, &f, &after)
         };
         apply(&old, &bound).unwrap();
+        let mut stale = after.clone();
+        stale.earned_service_due = 1;
+        stale.validate_shape().unwrap();
+        assert!(expect_binding(&a, &f, &stale, &bound).is_err());
         assert!(apply(&bound, &bound).is_err());
         let mut changed = bound.clone();
         changed.relay_signature[0] ^= 1;

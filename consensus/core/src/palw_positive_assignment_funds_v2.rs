@@ -2341,6 +2341,18 @@ pub(crate) fn poster_reserves_preserved_v2(
         && reserve_covered_v2(before.liability_floor, protected[2], before.capital.remaining.checked_sub(capital.remaining))
 }
 
+/// At one r1 service debit there is no simultaneous admission or new
+/// retention receipt. Discharge the exact paid amount once. A worker
+/// decision with no service debit, or a comparison spanning several
+/// journal frames, has separate reserve rules.
+pub(crate) fn r1_service_reserve_v2(before: &AssignmentFundingRow, paid_after: u64, due_after: u64) -> bool {
+    match paid_after.checked_sub(before.fee.paid) {
+        None => false,
+        Some(0) => true,
+        Some(amount) => before.earned_service_due.checked_sub(amount) == Some(due_after),
+    }
+}
+
 pub(crate) fn reserve_covered_v2(floor: u64, retained: u64, released: Option<u64>) -> bool {
     released.is_some_and(|amount| retained >= floor.saturating_sub(amount))
 }
@@ -2719,7 +2731,9 @@ pub fn qualify_assignment_spend_v2(
     let capital = debit_assignment_leg_v2(row.capital, debits[2], authorization.protected_after[2])?;
     let surplus = debit_assignment_leg_v2(row.surplus, debits[3], authorization.protected_after[3])?;
     let [reward_floor, service_floor, liability_floor, _] = authorization.protected_after;
-    if !poster_reserves_preserved_v2(row, worker, fee, capital, [reward_floor, service_floor, liability_floor]) {
+    if !r1_service_reserve_v2(row, fee.paid, service_floor)
+        || !poster_reserves_preserved_v2(row, worker, fee, capital, [reward_floor, service_floor, liability_floor])
+    {
         return Err(AssignmentFundsErrorV2::ProtectedFloor);
     }
     let tail = spend

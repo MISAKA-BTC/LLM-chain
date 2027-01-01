@@ -322,6 +322,10 @@ mod tests {
         after.earned_service_due = 0;
         let check = |r, new: &AssignmentFundingRow, fee| check_debit(&f, new, event, &[r], &aux, None, &tx, &entries, fee);
         check(row, &after, 10).unwrap();
+        let mut unpaid = after.clone();
+        unpaid.earned_service_due = 1;
+        unpaid.validate_shape().unwrap();
+        assert!(check(row, &unpaid, 10).is_none());
         assert!(check(row, &after, 9).is_none());
         assert!(check(AssignmentSettlementRow { recipient: f.authorization.refund_payload, ..row }, &after, 10).is_none());
         // The once subject commits to the receipt digest, not its origin.
