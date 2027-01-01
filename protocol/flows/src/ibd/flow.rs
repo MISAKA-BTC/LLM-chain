@@ -131,9 +131,17 @@ fn known_ancestor(read: Result<bool, ConsensusError>) -> Result<bool, ProtocolEr
 
 fn local_history(error: &ProtocolError) -> Option<HistoryReadV1> {
     match error {
-        ProtocolError::ConsensusError(ConsensusError::History(kind, _)) => Some(*kind),
+        ProtocolError::ConsensusError(ConsensusError::History(kind, _))
+        | ProtocolError::PruningImportError(PruningImportError::PruningUtxoResourceWait(_, kind, _)) => Some(*kind),
         _ => None,
     }
+}
+
+// A verified sidecar can be reused on a capacity retry, subject to the
+// instance, point and active session check. Missing custody history needs
+// the ordinary sidecar fetch again. Never synthesize it from UTXOs.
+fn refresh_import_sources(error: &ProtocolError) -> bool {
+    matches!(local_history(error), Some(HistoryReadV1::GenerationChanged | HistoryReadV1::Source))
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -604,7 +612,7 @@ impl IbdFlow {
                             return Err(e);
                         }
                         if e.is_local_native_resource_unavailable() {
-                            if local_history(&e) == Some(HistoryReadV1::GenerationChanged) {
+                            if refresh_import_sources(&e) {
                                 self.prepared_utxo_import_v1 = None;
                             }
                             if self.ctx.finish_ibd_after_local_resource_failure() {
@@ -3859,6 +3867,21 @@ mod switch_budget_tests {
         assert_eq!(local_history(&import_context_status(&session, other).await.unwrap_err()), Some(H::Storage));
         assert_eq!(local_history(&recent_context_points(&session, other).await.unwrap_err()), Some(H::GenerationChanged));
         assert_eq!(recent_context_points(&session, BlockHash::default()).await.unwrap(), vec![BlockHash::default()]);
+    }
+
+    #[test]
+    fn pruning_custody_source_loss_discards_prepared_sidecars_without_retrying_the_same_utxo_write() {
+        use super::{BlockHash, HistoryReadV1::*, ProtocolError, PruningImportError, local_history, refresh_import_sources};
+        let point = BlockHash::from_u64_word(57);
+        for kind in [Memory, Storage, Source, GenerationChanged, Continue] {
+            let wait = PruningImportError::PruningUtxoResourceWait(point, kind, "same detail".into());
+            assert_eq!(super::super::gc2_bootstrap::same_utxo_step(point, &wait), matches!(kind, Memory | Storage));
+            let error = ProtocolError::from(wait);
+            assert_eq!(local_history(&error), Some(kind));
+            assert_eq!(refresh_import_sources(&error), matches!(kind, Source | GenerationChanged));
+            assert!(error.is_local_native_resource_unavailable());
+            assert!(!error.can_send_outgoing_message());
+        }
     }
 
     #[test]
