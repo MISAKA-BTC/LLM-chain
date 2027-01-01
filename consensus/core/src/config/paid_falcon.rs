@@ -63,8 +63,15 @@ impl Params {
         let native = self.native_pq_v1.is_some();
         self.check_native_pq_v1()?;
         let Some(profile) = self.native_pq_launch().filter(|p| native || p.falcon.is_some()) else {
-            if self.is_paid_devnet() && state.kernel_route_state_v1().is_some_and(|route| route.has_falcon_rows()) {
-                return Err("paid registry has Falcon bindings without their original contract");
+            if self.is_paid_devnet() && let Some(route) = state.kernel_route_state_v1() {
+                if self.native_pq_launch().is_none() && route.has_pq_authority_rows() {
+                    return Err("paid registry has PQ authority without its original contract");
+                }
+                // Historical combined launches may carry native policies
+                // without authorizing any Falcon bindings.
+                if route.has_falcon_rows() {
+                    return Err("paid registry has Falcon bindings without their original contract");
+                }
             }
             return Ok(());
         };

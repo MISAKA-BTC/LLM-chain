@@ -201,7 +201,7 @@ fn paid_native_restore_requires_its_own_network_and_activation_before_accepting_
         recovery_roster: &[[1; 64], [2; 64], [3; 64], [4; 64]],
     });
     let rules = PalwStateParamsV2::new(100, 10, 40, 20, 500, 1000, h(1), 4, 1000, 100, 1000, 0).unwrap();
-    let restore = |network: Option<Hash64>, daa: u64, account: bool| {
+    let snapshot = |network: Option<Hash64>, daa: u64, account: bool| {
         let mut stored = PalwStateCarriageV2::from_state(&PalwChainStateV2::genesis());
         stored.last_point = Some(PalwBlockContextV2 { block: h(7), daa_score: daa, blue_score: 8, subsidy: 0 });
         stored.kernel_route = network.map(|domain| {
@@ -217,8 +217,23 @@ fn paid_native_restore_requires_its_own_network_and_activation_before_accepting_
             }
             route
         });
-        params.check_paid_falcon_restore(&stored.into_state(&rules, None).unwrap())
+        stored.into_state(&rules, None).unwrap()
     };
+    let restore = |network, daa, account| params.check_paid_falcon_restore(&snapshot(network, daa, account));
+    let history = crate::pq_accounts::FreshPqHistory::from_params(&params).unwrap();
+    assert_eq!(history.activation_daa(), 10);
+    assert!(crate::pq_accounts::fresh_falcon_profile(&params).is_none());
+    let mut invalid = params.clone();
+    invalid.evm_activation_daa_score = u64::MAX;
+    assert!(crate::pq_accounts::FreshPqHistory::from_params(&invalid).is_none());
+    invalid = params.clone();
+    invalid.native_pq_v1 = None;
+    let registered = snapshot(Some(manifest.network), 10, true);
+    assert!(invalid.check_paid_falcon_restore(&registered).is_err());
+    assert!(invalid.check_paid_falcon_restore(&snapshot(Some(manifest.network), 10, false)).is_ok());
+    invalid.evm_pq_launch = params.native_pq_launch();
+    assert!(invalid.check_paid_falcon_restore(&registered).is_ok());
+    assert!(crate::pq_accounts::FreshPqHistory::from_params(&invalid).is_none());
     let network = Some(manifest.network);
     assert!(restore(None, 9, false).is_ok());
     assert!(restore(None, 10, false).is_err());

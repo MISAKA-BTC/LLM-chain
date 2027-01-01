@@ -253,7 +253,7 @@ impl VirtualStateProcessor {
             ErrorKind::WouldBlock | ErrorKind::Interrupted | ErrorKind::OutOfMemory => err,
             _ => invalid(err),
         })?;
-        if self.falcon_history_profile_v1().is_some() {
+        if self.pq_history_profile_v1().is_some() {
             self.check_pq_restored_state(key.target, &state)?;
         }
         if restore {

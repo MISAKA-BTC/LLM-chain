@@ -13,7 +13,7 @@ pub mod pool;
 pub mod native;
 pub(crate) mod falcon;
 mod history;
-pub use history::{check_falcon_history, check_fresh_falcon_restore, fresh_falcon_profile, has_authority_delta};
+pub use history::{FreshPqHistory, check_falcon_history, check_fresh_falcon_restore, fresh_falcon_profile, has_authority_delta};
 pub use misaka_pq_auth::evm::falcon512::Schedule as FalconSchedule;
 
 pub use misaka_pq_auth::evm::{SpendContext, claimed_binding};
@@ -428,6 +428,13 @@ impl PalwKernelRouteStateV1 {
         self.aux.get(&k).map(|raw| decode(network, &k.1, raw)).transpose().map(|p| p.filter(|p| p.owner == owner))
     }
 
+    /// Include freezes, receipts and unknown versions. An absent launch
+    /// cannot establish the meaning of any of these rows.
+    #[cfg(feature = "private-integration-config")]
+    pub(crate) fn has_pq_authority_rows(&self) -> bool {
+        self.aux.range((TABLE, b"PQ/".to_vec())..).next().is_some_and(|((table, k), _)| *table == TABLE && k.starts_with(b"PQ/"))
+    }
+
     /// A fresh network card cannot inherit enrollments or a T12 migration.
     /// Only the registered PQ namespaces belong to this first-launch contract.
     pub(crate) fn check_fresh_registry(&self, profile: &LaunchRules, daa: u64) -> Result<()> {
@@ -435,7 +442,6 @@ impl PalwKernelRouteStateV1 {
         self.check_first_falcon_registry(profile, daa)
     }
 
-    #[cfg(any(test, feature = "private-integration-config"))]
     pub(crate) fn check_fresh_native_registry(&self, profile: &LaunchRules, daa: u64) -> Result<()> {
         if profile.falcon.is_some() || self.has_falcon_rows() {
             return Err(invalid("unexpected Falcon authority in native PQ registry"));

@@ -4321,6 +4321,9 @@ impl VirtualStateProcessor {
         ).map_err(|why| Error::new(ErrorKind::InvalidData, why))?;
         #[cfg(feature = "private-integration-config")]
         if self.native_redemption_params_v33.is_paid_devnet() {
+            if self.pq_history_profile_v1().is_some() && state.last_point().map(|p| p.block) != Some(point) {
+                return Err(Error::new(ErrorKind::InvalidData, "paid PQ registry differs from selected checkpoint"));
+            }
             self.native_redemption_params_v33.check_paid_falcon_restore(state)
                 .map_err(|why| Error::new(ErrorKind::InvalidData, why))?;
         }
