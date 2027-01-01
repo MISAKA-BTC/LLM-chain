@@ -212,6 +212,24 @@ fn check_tip_pair(legs: [Leg; 2], v: &VirtualState, custody: bool) -> io::Result
     Ok(())
 }
 
+// A clocked direct ruling can collect on the filing itself. A supplier
+// default uses the earlier request. Equal DAA alone proves neither order
+// nor membership: remember both positions in the same selected walk.
+fn recovery_positions(
+    filing: (Hash64, u64),
+    decision: (Hash64, u64),
+    mut event: impl FnMut(Hash64, u64) -> io::Result<u64>,
+) -> io::Result<()> {
+    let first = event(filing.0, filing.1)?;
+    if filing == decision {
+        return Ok(());
+    }
+    if filing.0 == decision.0 || filing.1 > decision.1 || first >= event(decision.0, decision.1)? {
+        return Err(invalid("Court recovery does not follow its selected filing"));
+    }
+    Ok(())
+}
+
 pub(super) fn check(
     vp: &VirtualStateProcessor,
     state: &PalwChainStateV2,
@@ -257,6 +275,29 @@ pub(super) fn check(
                 view.check_minimal_activation_import_point_v1(tip.block)?;
             }
             capture = Some(view);
+        }
+        // A recovery can survive release with no supplier reply at all.
+        // Reuse the recorded offence, never infer a debit from a timeout.
+        for id in [
+            state.qf1_bmr1_offence(claim, false),
+            state.qf1_bmr1_offence(claim, true),
+            state.qf1_supplier_liability(claim).map(|row| row.0),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let Some(receipt) = state.qf1_bmr1_recovery(id) else { continue };
+            let used = state.consumed_offence(&id).ok_or_else(|| invalid("Court recovery lacks its consumed offence"))?;
+            if receipt.claim != claim || receipt.filing_daa < original || used.accepted_daa > tip.daa_score {
+                return Err(invalid("Court recovery outside the selected Claim"));
+            }
+            if history.is_none() {
+                history = Some(History::new(vp)?);
+            }
+            let walk = history.as_mut().ok_or_else(|| invalid("missing Court recovery history"))?;
+            recovery_positions((receipt.evidence_case, receipt.filing_daa), (receipt.decision, used.accepted_daa), |block, daa| {
+                walk.court_event(block, daa, None)
+            })?;
         }
         let mut prior = None;
         let mut previous: Option<[Leg; 2]> = None;
@@ -415,6 +456,30 @@ mod tests {
             Leg::read(n as usize, &tx, MaterialPayment { transaction: tx.id(), input: point, payer: h(2), fee: 3 }).unwrap()
         })
     }
+    #[test]
+    fn minimal_recovery_pins_direct_and_deferred_decisions_even_without_a_reply() {
+        let mut seen = Vec::new();
+        recovery_positions((h(1), 8), (h(1), 8), |b, d| {
+            seen.push((b, d));
+            Ok(11)
+        })
+        .unwrap();
+        assert_eq!(seen, [(h(1), 8)]);
+        seen.clear();
+        recovery_positions((h(1), 8), (h(2), 8), |b, d| {
+            seen.push((b, d));
+            Ok(10 + seen.len() as u64)
+        })
+        .unwrap();
+        assert_eq!(seen, [(h(1), 8), (h(2), 8)]);
+        assert!(recovery_positions((h(1), 8), (h(2), 8), |_, _| Ok(11)).is_err());
+        assert!(recovery_positions((h(1), 8), (h(1), 9), |_, _| Ok(11)).is_err());
+        let error =
+            recovery_positions((h(1), 8), (h(2), 9), |b, _| if b == h(1) { Ok(11) } else { Err(io::ErrorKind::WouldBlock.into()) })
+                .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+    }
+
     #[test]
     fn supplier_original_is_required_until_release_and_cannot_reappear_after_payment() {
         let point = pair()[0].input;
