@@ -187,3 +187,68 @@ class Wallet(unittest.TestCase):
         with self.assertRaises(ValueError):
             w.fund_predecessor(self.root,self.native,**self.inputs)
         self.assertEqual(self.advance.call_count,3)
+
+
+class Predecessor(unittest.TestCase):
+    """Exercise process ownership without spawning nodes or opening wallets."""
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        self.logs = self.root/'direct-predecessor-run'
+        self.local = launch.local
+        self.enterContext(patch.object(self.local,'node_stack_prefix',return_value=[]))
+        self.enterContext(patch.object(self.local,'free_ports'))
+        self.connect = self.enterContext(patch.object(self.local,'connect',return_value=[str(i) for i in range(8)]))
+        self.enterContext(patch.object(w.shutil,'disk_usage',return_value=SimpleNamespace(free=40<<30,total=400<<30)))
+        nodes = [dict(ports={k:32000+10*i+j for j,k in enumerate(launch.PORTS)}) for i in range(8)]
+        self.specs = dict(topology=dict(node=nodes),specs=[dict(argv=['dummy'],environment={},cwd=str(self.root))]*8)
+        self.children = [Mock(pid=i+500) for i in range(8)]
+        for child in self.children:
+            child.poll.return_value = None
+            child.wait.return_value = 0
+        self.spawn = self.enterContext(patch.object(w.subprocess,'Popen',side_effect=self.children))
+        self.fund=Mock(return_value=dict(confirmed=True))
+
+    def run_stage(self):
+        return w._run_nodes(self.root,self.specs,dict(genesis=h(10)),Mock(),self.fund)
+
+    def test_stop_all_eight_before_return_and_refuse_repeat(self):
+        self.assertEqual(self.run_stage(),dict(confirmed=True))
+        self.assertEqual(self.connect.call_args.kwargs['count'],8)
+        self.assertEqual(self.connect.call_args.args[0]['ports'][7][2],32072)
+        self.assertEqual(w.pay._read(self.logs/'stopped.json')['exits'],[0]*8)
+        for child in self.children:
+            child.send_signal.assert_called_once_with(w.signal.SIGINT)
+            child.wait.assert_called_once()
+        with self.assertRaises(FileExistsError):
+            self.run_stage()
+        self.fund.assert_called_once()
+        self.assertEqual(self.spawn.call_count,8)
+
+    def test_start_failure_stops_only_owned_nodes_before_wallet(self):
+        self.spawn.side_effect=[*self.children[:3], OSError('launch failed')]
+        with self.assertRaisesRegex(OSError,'launch failed'):
+            self.run_stage()
+        self.assertEqual(w.pay._read(self.logs/'stopped.json')['pids'],[500,501,502])
+        self.connect.assert_not_called()
+        self.fund.assert_not_called()
+        for child in self.children[:3]:
+            child.wait.assert_called_once()
+        for child in self.children[3:]:
+            child.send_signal.assert_not_called()
+
+    def test_stop_during_connection_never_funds(self):
+        def stop(*args,**kwargs):
+            (self.root/'STOP').touch()
+        self.connect.side_effect=stop
+        with self.assertRaisesRegex(ValueError,'stopped'):
+            self.run_stage()
+        self.fund.assert_not_called()
+        self.assertEqual(w.pay._read(self.logs/'stopped.json')['exits'],[0]*8)
+
+    def test_unclean_shutdown_blocks_checkpoint(self):
+        self.children[5].wait.return_value=1
+        with self.assertRaisesRegex(ValueError,'unclean'):
+            self.run_stage()
+        self.assertTrue(w.pay._read(self.logs/'stopped.json')['issues'])
+        for child in self.children:
+            child.wait.assert_called_once()

@@ -1,5 +1,13 @@
 # 実装計画と進捗
 
+## T13 44c　8台の原資準備の起動と停止
+
+`direct_wallet.run_predecessor` は版6の新規会期用の内部入口。44bの会期時計を使い、起動前に全コマンド、実行ファイル、経済設定、8台の隔離ポートと4席分の配分を再構成する。既存のループバック接続、停止処理を再利用する。接続後は `fund_predecessor` で所有者の選択受理を追い、`direct_allocation.advance` の同じ親の読取りの間に `observe_eight_local` で8台を再読する。親・取込世代・支払の不一致では準備完了にしない。全台停止後に限り direct-predecessor-checkpoint.json と元の時計を次の監査へ渡す。停止記録とPIDは direct-predecessor-run に残す。
+
+固定Rust版44aを維持。Python 364＋314＋15＋18の重複なし711件成功。起動途中失敗、停止要求、終了異常、重複開始拒否は合成試験。実行ファイルと旧診断用Genesis 2構成の再照合では期限切れを起動前に拒否した。証跡は統合ルートの evidence/t12-devnet-succession/verified44c.json と offline44c.json。共通API予算不足で送信なし。
+
+新規会期の実入力と事前予約、4 DBと原署名journalの照合、P2・Minimal GC2発効、常駐有償運転への自動接続が残る。実ノード起動、支払、Final、46行と6群の実証、公開操作なし。
+
 ## T13 44b　原資準備から有償運転までの時計
 
 固定版44a `5ca8dafdceea6c6b2ffef010c5646e619addce3f` の check44a、node44a、build44a は全て終了0。6本の埋込commit・SHA256一致、Rust 1,762件、Python 685件成功。10通りのGenesisで各8台の未起動構成と不正入力計80件を確認。版6の2構成で所有者の24コマンドずつを無署名で検査した。いずれも実会期には使わない。確認原本は統合ルートの evidence/t12-devnet-succession/verified44a.json と wallet44a/results.json。

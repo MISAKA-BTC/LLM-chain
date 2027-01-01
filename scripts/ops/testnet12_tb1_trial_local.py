@@ -315,15 +315,16 @@ def identity(client, after):
     return info['p2pId']
 
 
-def connect(cfg, after, check):
+def connect(cfg, after, check, *, count=4):
+    require(count in (4,8) and len(cfg['ports']) == count, 'different private fleet size')
     ids, requested = [], set()
     while True:
         check()
         try:
             with ExitStack() as stack:
-                peers = [stack.enter_context(closing(peer(cfg, i))) for i in range(4)]
+                peers = [stack.enter_context(closing(peer(cfg, i))) for i in range(count)]
                 current = [identity(p, after) for p in peers]
-                require(len(set(current)) == 4 and (not ids or ids == current), 'duplicate or replaced process identity')
+                require(len(set(current)) == count and (not ids or ids == current), 'duplicate or replaced process identity')
                 ids = current
                 ready = True
                 for i, p in enumerate(peers):

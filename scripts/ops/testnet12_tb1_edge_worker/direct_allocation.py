@@ -306,7 +306,7 @@ def wallet_command(cli, topology, i):
                "--paid-devnet-profile",*topology["profile"][1:],"--output","json"]
 
 
-def advance(root, native, *, approved_sha256, rpc, guard, invoke, **inputs):
+def advance(root, native, *, approved_sha256, rpc, guard, invoke, observe=None, **inputs):
     """One pass. Parent guard raises on loss of budget, original time, lock or approvals.
 
     invoke(argv, cwd=..., key_path=...) runs the fixed CLI, piping only the
@@ -389,6 +389,9 @@ def advance(root, native, *, approved_sha256, rpc, guard, invoke, **inputs):
         return dict(kind="await-selection", planSha256=approved_sha256, pending=pending, receipts=receipts)
     _free(peers, cuts, coins+changes)
     stable()
+    if observe is not None:
+        observe(peers, sink)
+        stable()
     result = dict(kind="confirmed", planSha256=approved_sha256, receipts=receipts, outputs=coins, ownerChanges=changes,
                   registrations=[s["registration"] for s in allocation["lanes"]],
                   ready=[s["ready"] for s in allocation["lanes"]], remainingSompi=allocation["remainingSompi"],

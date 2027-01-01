@@ -4,6 +4,8 @@ No entry point, external payment, permit creation or independent session timer.
 The parent owns the live eight-node fleet and the original session guard.
 """
 import os
+import signal
+import shutil
 import subprocess
 import tempfile
 import time
@@ -169,7 +171,7 @@ def _funding_deadline(native, wire):
     return end
 
 
-def fund_predecessor(root, native, *, verification, approved_sha256, guard, clock, **inputs):
+def fund_predecessor(root, native, *, verification, approved_sha256, guard, clock, observe=None, **inputs):
     """Parent calls this inside its guarded predecessor phase, before the P2 cut.
 
     On restart the same book, original deadline and pinned ledger are required.
@@ -214,7 +216,7 @@ def fund_predecessor(root, native, *, verification, approved_sha256, guard, cloc
         active()
         try:
             result = allocation.advance(root,native,approved_sha256=approved_sha256,rpc=rpc,
-                                        guard=active,invoke=invoke,**inputs)
+                                        guard=active,invoke=invoke,observe=observe,**inputs)
         except Pending:
             result = None
         active()
@@ -226,3 +228,112 @@ def fund_predecessor(root, native, *, verification, approved_sha256, guard, cloc
                         and len(result['receipts'])*2==len(review['paths']), 'incomplete selected owner funding')
                 return result
         time.sleep(min(.5,max(0,preparation_until-time.monotonic())))
+
+
+def _run_nodes(root, prepared, native, guard, fund):
+    """Only run specs rederived by run_predecessor. Stop before opening the four original DBs."""
+    from .direct_launch import PORTS, local
+    nodes = prepared['topology']['node']
+    layout = dict(ports=[[row['ports'][name] for name in PORTS] for row in nodes], candidates=[])
+    require(len(nodes)==len(prepared['specs'])==8, 'incomplete W13 fleet')
+    local.free_ports(layout)
+    prefix = local.node_stack_prefix()
+    logs = root/'direct-predecessor-run'
+    logs.mkdir(mode=0o700)
+    active, stopped = [], False
+
+    def interrupt(*_):
+        nonlocal stopped
+        stopped = True
+
+    def check():
+        require(not stopped and not os.path.lexists(root/'STOP'), 'predecessor stopped')
+        guard()
+        room = shutil.disk_usage(root)
+        require(room.free > max((12<<30)+(512<<20),room.total//20+9_770_922),
+                'insufficient W13 preparation space')
+        require(all(proc.poll() is None for proc in active), 'predecessor node exited')
+
+    prior = {}
+    try:
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            prior[sig] = signal.signal(sig,interrupt)
+        for number,spec in enumerate(prepared['specs'],1):
+            check()
+            with (logs/f'node-{number}.log').open('xb') as stream:
+                proc = subprocess.Popen([*prefix,*spec['argv']],cwd=spec['cwd'],env=spec['environment'],
+                                        stdin=subprocess.DEVNULL,stdout=stream,stderr=subprocess.STDOUT,
+                                        start_new_session=True)
+                active.append(proc)
+            retained(logs/f'node-{number}.json',canonical(dict(pid=proc.pid,specSha256=f.pin(spec))))
+        ids = local.connect(layout,native,check,count=8)
+        check()
+        retained(logs/'connected.json',canonical(dict(peers=ids,genesis=native['genesis'],
+                                                       predecessorSha256=f.pin(prepared))))
+        result = fund(check,ids)
+        check()
+        return result
+    finally:
+        try:
+            exits,issues = local.stop_nodes(active,logs)
+            retained(logs/'stopped.json',canonical(dict(exits=exits,issues=issues,pids=[p.pid for p in active])))
+            require(not issues and exits == [0]*len(active), 'unclean predecessor shutdown')
+        finally:
+            for sig,handler in prior.items():
+                signal.signal(sig,handler)
+
+
+def run_predecessor(root, native, *, guard, verification, approved_sha256, first_paid_final, started,
+                    long_run_limits=None, **inputs):
+    """Fresh isolated owner stage. Parent retains the returned lock through native activation and sealing."""
+    from palw_fleet_pin import observe_eight_local
+    from . import direct_launch as launch
+    guard()
+    prepared = pay._read(root/'direct-predecessor-launch.json')
+    cfg = prepared['launch']
+    # Never run a stored argument vector without reconstructing the exact isolated commands.
+    current = launch.prepare(root,source_commit=cfg['sourceCommit'],node_binary=cfg['nodeBinary'],
+                             cli_binary=cfg['workerBinary'],native=native,port_base=prepared['portBase'])
+    current['launch'].update(session=cfg['session'],verification=cfg['verification'],topology=cfg['topology'])
+    require(pay._same(current,prepared) and pay._same(launch._json(root,cfg['topology'],1<<20),current['topology']),
+            'changed predecessor process or topology')
+    launch.executable(first_paid_final['reader'],cfg['sourceCommit'])
+    book = allocation.plan(root,native,**inputs)
+    require(f.pin(book)==approved_sha256, 'unapproved owner budget')
+    inspect(root,current,book)
+    clock = open_preparation(root,native,verification=verification,approved_sha256=approved_sha256,
+                             first_paid_final=first_paid_final,started=started,long_run_limits=long_run_limits,**inputs)
+    try:
+        predecessor = f.pin(current)
+        end = _funding_deadline(native,launch.profile(root)[1])
+
+        def active():
+            guard()
+            clock.check_allocation(predecessor,approved_sha256)
+            require(time.time_ns()//1_000_000 < end, 'expired W13 calendar')
+
+        def fund(check,ids):
+            checkpoint = {}
+
+            def observe(peers, sink):
+                check()
+                result = observe_eight_local(peers,sink)
+                point = result['checkpoint']
+                require([n['peer'] for n in result['nodes']]==ids and all(n['sink']==sink for n in result['nodes'])
+                        and point['block']==sink!=native['genesis'] and point['genesis']==native['genesis']
+                        and point['params']==native['consensusParamsId'] and point['schedule']==native['consensusScheduleId'],
+                        'different W13 owner checkpoint')
+                checkpoint.update(result)
+
+            paid = fund_predecessor(root,native,verification=verification,approved_sha256=approved_sha256,
+                                    guard=check,clock=clock,observe=observe,**inputs)
+            require(checkpoint and paid['kind']=='confirmed', 'missing eight-node owner checkpoint')
+            return dict(confirmationSha256=f.pin(paid),preparationSha256=f.pin(clock.prep),**checkpoint)
+
+        report = _run_nodes(root,current,native,active,fund)
+        active()
+        retained(root/'direct-predecessor-checkpoint.json',canonical(report))
+        return clock,report
+    except BaseException:
+        clock.lock.close()
+        raise
