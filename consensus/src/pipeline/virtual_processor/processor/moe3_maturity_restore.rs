@@ -16,10 +16,23 @@ mod external_restore;
 #[path = "round_restore.rs"]
 mod round_restore;
 
+// The staging owner has not published virtual UTXOs yet. Preserve the
+// selected reader's reason across the import boundary. Only memory and
+// storage waits can replay the same work; a missing source, generation
+// change or continuation must return to the owner of the original input.
 fn import_fault(point: BlockHash, error: std::io::Error) -> PruningImportError {
-    match error.kind() {
-        std::io::ErrorKind::InvalidData => PruningImportError::PruningPointImportGenerationMismatch(point, error.to_string()),
-        _ => PruningImportError::PruningPointImportContextUnavailable(point, error.to_string()),
+    use kaspa_consensus_core::errors::consensus::HistoryReadV1 as H;
+    use std::io::ErrorKind;
+
+    match (error.kind(), VirtualStateProcessor::history_read_kind_v1(&error)) {
+        (ErrorKind::Interrupted, _) | (_, H::Interrupted) => PruningImportError::PruningValidationInterrupted,
+        (ErrorKind::InvalidData, _) | (_, H::InvalidData) => {
+            PruningImportError::PruningPointImportGenerationMismatch(point, error.to_string())
+        }
+        (_, kind @ (H::Memory | H::Storage | H::Source | H::GenerationChanged | H::Continue)) => {
+            PruningImportError::PruningUtxoResourceWait(point, kind, error.to_string())
+        }
+        (_, H::Unavailable) => PruningImportError::PruningPointImportContextUnavailable(point, error.to_string()),
     }
 }
 
@@ -352,12 +365,69 @@ fn maturity_recovery_separates_capacity_context_and_permanent_mismatch() {
     let lease = bmr1_restore::state_error(PalwStateV2Error::NativeResource(
         NativeCoverageV1::unsupported::<u64>("snapshot", "busy")));
     assert_eq!(Wait::classify(&lease), Some(Wait::Memory));
-    assert!(matches!(import_fault(at, lease), PruningImportError::PruningPointImportContextUnavailable(id, _) if id == at));
+    assert!(matches!(
+        import_fault(at, lease),
+        PruningImportError::PruningUtxoResourceWait(id, kaspa_consensus_core::errors::consensus::HistoryReadV1::Memory, _)
+            if id == at
+    ));
     let context = bmr1_restore::state_error(PalwStateV2Error::NativeContextUnavailable(
         kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::StoreUnreadable));
     assert_eq!(context.kind(), ErrorKind::WouldBlock);
     assert_eq!(Wait::classify(&context), None);
+    assert!(matches!(import_fault(at, context), PruningImportError::PruningPointImportContextUnavailable(id, _) if id == at));
     let invalid = bmr1_restore::state_error(PalwStateV2Error::DeltaMismatch("changed restored custody"));
     assert_eq!(Wait::classify(&invalid), None);
     assert!(matches!(import_fault(at, invalid), PruningImportError::PruningPointImportGenerationMismatch(id, _) if id == at));
+}
+
+#[cfg(test)]
+#[test]
+fn maturity_import_keeps_missing_payment_rows_distinct_from_local_resource_waits() {
+    use crate::consensus::reader_store_io_error;
+    use kaspa_consensus_core::errors::consensus::HistoryReadV1 as H;
+    use kaspa_database::{
+        prelude::{DbKey, StoreError},
+        registry::DatabaseStorePrefixes as P,
+    };
+    let at = BlockHash::from_u64_word(7);
+    let source = BlockHash::from_u64_word(3);
+    for prefix in [
+        P::Headers, P::CompressedHeaders, P::HeadersCompact, P::BlockTransactions, P::Statuses,
+        P::AcceptanceData, P::UtxoDiffs, P::UtxoMultisets,
+    ] {
+        let key = DbKey::new(&[prefix as u8], source);
+        let message = key.to_string();
+        let missing = reader_store_io_error(StoreError::KeyNotFound(key));
+        assert!(matches!(
+            import_fault(at, missing),
+            PruningImportError::PruningUtxoResourceWait(point, H::Source, detail) if point == at && detail.contains(&message)
+        ));
+        // Matching text alone cannot turn a generic hold into a source request.
+        let unknown = std::io::Error::new(std::io::ErrorKind::WouldBlock, message);
+        assert!(matches!(import_fault(at, unknown), PruningImportError::PruningPointImportContextUnavailable(point, _) if point == at));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn maturity_import_preserves_pinned_read_reasons_and_does_not_retry_corruption_or_shutdown() {
+    use super::palw_historical_state_v1::{HistoryGenerationChanged, missing_history_v1};
+    use kaspa_consensus_core::errors::consensus::{ConsensusError, HistoryReadV1 as H};
+    use std::io::{Error, ErrorKind};
+    let at = BlockHash::from_u64_word(7);
+    for (reason, error) in [
+        (H::Source, missing_history_v1("missing selected payment link")),
+        (H::GenerationChanged, Error::new(ErrorKind::WouldBlock, HistoryGenerationChanged)),
+        (H::Continue, ConsensusError::History(H::Continue, "pending".into()).into_history_io_v1()),
+        (H::Memory, Error::from(ErrorKind::OutOfMemory)),
+        (H::Storage, Error::from(ErrorKind::StorageFull)),
+    ] {
+        assert!(matches!(
+            import_fault(at, error),
+            PruningImportError::PruningUtxoResourceWait(point, kind, _) if point == at && kind == reason
+        ));
+    }
+    let invalid = Error::new(ErrorKind::InvalidData, ConsensusError::History(H::Source, "missing".into()));
+    assert!(matches!(import_fault(at, invalid), PruningImportError::PruningPointImportGenerationMismatch(point, _) if point == at));
+    assert!(matches!(import_fault(at, ErrorKind::Interrupted.into()), PruningImportError::PruningValidationInterrupted));
 }

@@ -233,6 +233,15 @@ pub(super) fn check(
             return Err(invalid("supplier admission follows selected point"));
         }
 
+        // An idle supplier still owns two real coins. Capture their view
+        // even if no reply has yet created a history cursor.
+        if capture.is_none() && (custody_from.is_some() || !steps.is_empty()) {
+            let view = vp.palw_historical_view_capture_v1()?;
+            if custody_from.is_some() {
+                view.check_minimal_activation_import_point_v1(tip.block)?;
+            }
+            capture = Some(view);
+        }
         let mut prior = None;
         let mut previous: Option<[Leg; 2]> = None;
         for &(block, paid) in steps {
@@ -240,7 +249,6 @@ pub(super) fn check(
                 return Err(io::ErrorKind::Interrupted.into());
             }
             if history.is_none() {
-                capture = Some(vp.palw_historical_view_capture_v1()?);
                 history = Some(History::new(vp)?);
             }
             // Minimal-review registration is post-activation. Retention is
@@ -339,12 +347,12 @@ pub(super) fn check(
     // The selected walk checks its own floor on success and failure. Guard
     // the earlier body/coin reads too, including failures before that walk.
     if let Some(view) = capture {
-        if vp.is_consensus_exiting.load(Ordering::Acquire) {
-            return Err(io::ErrorKind::Interrupted.into());
-        }
-        vp.check_palw_historical_capture_v1(&view)?;
+        finish_supplier_read(observed, vp.is_consensus_exiting.load(Ordering::Acquire), || {
+            vp.check_palw_historical_capture_v1(&view)
+        })?;
+    } else {
+        observed?;
     }
-    observed?;
     if let Some(history) = history {
         // No clock cuts are added by this pass. The selected history walk
         // checks physical edges even when adjacent blocks have equal DAA.

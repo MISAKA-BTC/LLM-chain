@@ -97,13 +97,42 @@ fn selected_reader<'a>(
     }
 }
 
+// A missing or contradictory receipt belongs to the pinned view only.
+// Check the import epoch even on failure before reporting a source hold.
+fn finish_supplier_read<T>(result: io::Result<T>, exiting: bool, recheck: impl FnOnce() -> io::Result<()>) -> io::Result<T> {
+    if result.as_ref().is_err_and(|error| error.kind() == io::ErrorKind::Interrupted) {
+        return result;
+    }
+    if exiting {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
+    recheck()?;
+    result
+}
+
 impl VirtualStateProcessor {
     pub(super) fn check_court_custody_v1(
         &self, state: &kaspa_consensus_core::palw_native_resource_v1::NativeChainStateV1,
         store: &DbUtxoSetStore, virtual_state: Option<&VirtualState>,
     ) -> io::Result<Option<serde_json::Value>> {
         let selected = selected_reader(store, virtual_state);
-        let inputs = material::check_tip(self, state, selected)?;
+        // This preliminary read can open a paid tip before the full
+        // supplier rewind starts. Pin it independently, including errors.
+        let inputs = if let Some(tip) = state.last_point()
+            && self.native_redemption_params_v33.enforces_minimal_supplier_custody()
+            && state.qf1_material_payment(tip.block).is_some()
+            && state.minimal_supplier_custody_active(&self.native_redemption_params_v33, tip.block)?
+            && state.minimal_supplier_reply_at_tip(tip.block)?.is_some()
+        {
+            let view = self.palw_historical_view_capture_v1()?;
+            view.check_minimal_activation_import_point_v1(tip.block)?;
+            let read = material::check_tip(self, state, selected);
+            finish_supplier_read(read, self.is_consensus_exiting.load(Ordering::Acquire), || {
+                self.check_palw_historical_capture_v1(&view)
+            })?
+        } else {
+            material::check_tip(self, state, selected)?
+        };
         self.check_retained_gc2_court_v1(state, inputs, virtual_state.map(|v| &v.utxo_diff), selected)
     }
 
@@ -187,6 +216,22 @@ mod tests {
         let owner = Hash64::from_u64_word(1);
         let entry = UtxoEntry::new(100, p2pkh_mldsa87_spk(&owner.as_bytes()), 20, false);
         (TransactionOutpoint::new(Hash64::from_u64_word(2), 0), owner, entry)
+    }
+
+    #[test]
+    fn supplier_source_holds_only_apply_to_the_same_import_generation() {
+        use crate::pipeline::virtual_processor::processor::palw_historical_state_v1::{HistoryGenerationChanged, missing_history_v1};
+        use kaspa_consensus_core::errors::consensus::HistoryReadV1 as H;
+        let missing = || Err::<u64, _>(missing_history_v1("supplier child delta missing"));
+        let changed = || Err(io::Error::new(io::ErrorKind::WouldBlock, HistoryGenerationChanged));
+        let kind = |result: io::Result<u64>| VirtualStateProcessor::history_read_kind_v1(&result.unwrap_err());
+        for observation in [Ok(7), missing(), Err(invalid("mixed supplier view"))] {
+            assert_eq!(kind(finish_supplier_read(observation, false, changed)), H::GenerationChanged);
+        }
+        assert_eq!(kind(finish_supplier_read(missing(), false, || Ok(()))), H::Source);
+        assert_eq!(kind(finish_supplier_read(missing(), true, || unreachable!())), H::Interrupted);
+        assert_eq!(kind(finish_supplier_read(Err(io::ErrorKind::Interrupted.into()), false, || unreachable!())), H::Interrupted);
+        assert_eq!(finish_supplier_read(Ok(7), false, || Ok(())).unwrap(), 7);
     }
 
     #[test]
