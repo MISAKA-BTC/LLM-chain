@@ -717,7 +717,7 @@ fn inspect_selected_cut(
 // before the management batch, is never interpreted as a replay wait.
 fn stopped_attempt<F>(
     handoff: &mut Option<F>,
-    confirm: impl FnOnce() -> io::Result<()>,
+    mut confirm: impl FnMut() -> io::Result<()>,
     replay: impl FnOnce(&mut dyn FnMut(ManifestV1, u64, Publication) -> io::Result<()>) -> io::Result<()>,
 ) -> io::Result<io::Result<()>>
 where
@@ -727,8 +727,16 @@ where
         return Err(invalid("recovery handoff was already attempted"));
     }
     confirm()?;
+    let mut requested = false;
     let result = replay(&mut |target, authenticated, cut| {
-        let finish = handoff.take().ok_or_else(|| invalid("repeated recovery handoff"))?;
+        if std::mem::replace(&mut requested, true) {
+            return Err(invalid("repeated recovery handoff"));
+        }
+        // The selected replay may have outlived its management owner.
+        // Check again before consuming the only staging attempt. A typed
+        // read wait here can still restart the whole review without writes.
+        confirm()?;
+        let finish = handoff.take().ok_or_else(|| invalid("missing recovery handoff"))?;
         finish(target, authenticated, cut)
     });
     if handoff.is_none() {
@@ -877,19 +885,20 @@ pub(crate) fn adopt(
         }
         window.stopped_review_wait(approved.original_end_ms)
     };
-    let mut retry = false;
+    // The factory checked the owner at entry. Reopen the original inputs
+    // on every retry and after each successful review, before staging.
+    // The management batch still checks the owner under its write lock.
+    let mut initial = true;
     let mut recheck = || {
-        if std::mem::replace(&mut retry, true) {
-            // Reopen exactly the same reviewed sources and installation.
-            // No management, reader or signer lock survives the pause.
-            wait(params)?;
-            recheck_owner()?;
-            trust::mounted::same(&directory, archive)?;
-            old.confirm_archives()?;
-            sources.confirm(old, input, approved)?;
-            confirm_installation(native, opening, installed)?;
+        if std::mem::take(&mut initial) {
+            return Ok(());
         }
-        Ok(())
+        wait(params)?;
+        trust::mounted::same(&directory, archive)?;
+        old.confirm_archives()?;
+        sources.confirm(old, input, approved)?;
+        confirm_installation(native, opening, installed)?;
+        recheck_owner()
     };
     progress.retry_stopped_review(&wait, || {
         stopped_attempt(&mut handoff, &mut recheck, |finish| old.replay_selected(params, Reader::Opening(native), finish))
@@ -1015,6 +1024,61 @@ mod tests {
         owner.clock.lock().unwrap().authenticated = Some(10);
         owner.confirm_recovered_time(target, 9).unwrap();
         assert_eq!(owner.clock.lock().unwrap().authenticated, Some(10));
+    }
+
+    #[test]
+    fn stopped_handoff_reopens_the_owner_after_review_before_any_staging() {
+        use crate::model::stores::gc2_bootstrap::recovery::availability::{Wait, generation_changed};
+        use std::cell::Cell;
+        let dir = kaspa_database::utils::get_kaspa_tempdir();
+        let target = local(dir.path()).manifest;
+        let cut = Publication { tip: target.block, generation: 7, import_epoch: 8 };
+        let staged = Cell::new(0);
+        let mut handoff = Some(|_, _, _| {
+            staged.set(staged.get() + 1);
+            Ok(())
+        });
+        for temporary in [false, true] {
+            let reviewed = Cell::new(false);
+            let failure = stopped_attempt(
+                &mut handoff,
+                || {
+                    if !reviewed.get() {
+                        return Ok(());
+                    }
+                    if temporary {
+                        return Err(Wait::Memory.error("owner read"));
+                    }
+                    Err(generation_changed("owner replaced during review"))
+                },
+                |finish| {
+                    reviewed.set(true);
+                    finish(target, 9, cut)
+                },
+            )
+            .unwrap_err();
+            assert_eq!(Wait::classify(&failure), temporary.then_some(Wait::Memory));
+            assert!(handoff.is_some());
+            assert_eq!(staged.get(), 0);
+        }
+        // A retry must start at the original read fence and complete a
+        // fresh review. Only the final, unchanged owner can enter staging.
+        let checks = Cell::new(0);
+        stopped_attempt(
+            &mut handoff,
+            || {
+                checks.set(checks.get() + 1);
+                Ok(())
+            },
+            |finish| {
+                assert_eq!(checks.get(), 1);
+                finish(target, 9, cut)
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!((checks.get(), staged.get()), (2, 1));
+        assert!(handoff.is_none());
     }
 
     #[test]
