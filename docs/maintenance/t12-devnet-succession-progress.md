@@ -508,3 +508,11 @@ Rust候補 `5a2c45b6f00330c104b5f736b0c81a1213a59e2f`。監督処理とその回
 - T13 `41bf5bbf5e` のツリー `7cca0caf095385dc09387b1c4ce477e3d0fa47c2` との競合は `private_tb1_close.rs` の1件。支払履歴と供給者の重複防止を残し、一時ツリー `c70301c05f2a79ffd98e248056141c08f11fa5cf` で差分検査を通した。T13本体の変更、結合ビルド、独立監査は行っていない。
 - `../evidence/t12-devnet-succession/` の `check37a`、`node37a`、`build37a`、`offline37a`、`bare37a.json`、`merge37b.*`、`resolved37b.patch`、`{python,direct,genesis}37b.log`。集計 `verified37b.json` のSHA256は `28819a429902992821fa8ec73d42178e88fdd2bce2b3ce4eca2ce911f83e842d`。共通利用枠不足（`review32a.result`）で主担当・通常搬送・ROLE・市場のGPT API送信なし。送信ハッシュなし、追加入出力・推論0、回答採用なし。
 - 46項目・追加6群、自然受賞・報酬循環、6交代と第7世代、BFT全席停止、6モデルの12時間と市場360周期は未実測。1会期43,200秒の上限を維持し、24時間・7日間への換算なし。公開網の変更・公開署名・実資金操作・配備なし。
+
+<a id="w13-39"></a>
+## 統合第39候補と有限の有償搬送の設計採択（2027-01-01）
+
+- 旧W12単体 917b484e90 のcheck38a、node38a、build38aは終了0。隔離用6本の埋込とSHA256、試験用8本のSHA256を再照合。Rust 790、Python 666。途中のwallet38a.logのエラーは同じ試験がdirect38a.logで成功。別候補に加算しない。証跡は統合ルートの evidence/t12-devnet-succession/verified38a.json（SHA256 342fb9a114efa0b15954a1b9244d2843a5d116b9e0705d1568cb61a4c1f16118）。
+- 917b484e90 と 41bf5bbf5e の実マージ 1efd3613c9。唯一の競合 private_tb1_close.rs は原本検査を一つに保ち、支払履歴再読と供給者の重複拒否を反映。両親から差分検査。merge39/ にこの版のPython 681、Studio 9a5300fb4c の型検査・Chromeを含むUI 361。Rust型検査はcheck39aで6件、check39bでテスト16件のエラー。CourtとAssignmentの参照・エラー変換と試験を修正し9138969623のcheck39cで終了0。統合版の実行回帰とバイナリ照合は未判定。主担当GPT API rfc 5f5c86aceb9246f9bb7b5cd33eeb9cb631ee37c99b4fc318d0735ffe32796c11 は共通予約枠不足で未送信。入出力・推論0、採用なし。
+- 96d1d614cf で登録からの相対位置とOriginalの復旧別下限を事前診断に追加。従来版は規則2・3の1秒、2秒で未起動。裸のGenesisは未設定、契約適用時も発行親の必要下限210秒に対し受理できる上限は通常休止と短い連続復旧で120秒、4回後で60秒。実抽選での成立可能性と事前予約を分ける。旧版の登録・Start、Lease、両Readyから各有償Jobに必要な通常位置は専用制御の枠数だけでは成立しない。
+- [有償搬送の別規則](../rfc/0014-exec-schedule-and-capacity.md#finite-paid-carriage)をユーザーが設計採択。既存の上限と通常時計を維持し、新版で資格・原資・支払・受理子・Court優先の全軸が成立するまで会期は開始しない。全46行と追加6群、R30・R05・R19・R63・R66は未実証。追加契約の登録と発効・既受理・継承債務未照合のため14件は条件付きのまま。Testnet12保全、公開操作なし。

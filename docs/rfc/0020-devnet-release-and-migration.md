@@ -1247,3 +1247,12 @@ Minimal契約では選出の元集合、各役務の抽選、割当、実際の�
 ## T13の直接付与と認可の受入条件（2026-12-29 設計採択・未発効）
 
 [RFC-0016 §5.1](0016-position-market-and-rewards.md#t13-wallet-award)と[RFC-0001の市場認可](0001-principles-and-governance.md#t13-native-market-auth)を同じ固定候補で確認する。全46項目のC01・C03・C04・C07で未成熟、責任保留、購入不成立・失権時の無付与と、成立時の正味増分・LP・原資を突合する。B08・B13・C06で再送、撤回、再適用と両IBD後の旧新残高を検査する。D02・D03・D07・D10・D11で、Falcon未登録のnative受取人が中間TransferなしでML-DSA-87の通常売り注文を出せることを確認する。手数料入力不足と署名者違いを拒否し、通常Account／EVM・独立復旧の既存試験も維持する。
+
+<a id="finite-paid-carriage"></a>
+### 有限な有償搬送権の受入条件（2027-01-01 設計採択・未発効）
+
+[権限](0006-tb1-randomness-and-release.md#finite-paid-carriage)と[供給・予約](0014-exec-schedule-and-capacity.md#finite-paid-carriage)を併せて検査する。[判断理由](../adr/0020-devnet-activation-and-document-governance.md#finite-paid-carriage)。
+
+- 別版と旧版の相互混用、権限の後付け、支払・署名不足、同一枠・原本の競合、活動なし、既存Court優先、最終枠の境界を同じ受付で検査する。市場ありは専用保管の実受領まで旧保持を残す。
+- 最終登録からStart親までの実選択辺、Blue、DAAの各不足と成立を検査する。Original発行と支払受理の両端と1 ms超過、受理子欠落、親交代、再編、再起動、Pruned/Archival IBDで同じ資産・署名・期限と消費状態を確認する。
+- Genesisの版や枠数だけでは起動を許可しない。親での実予約、通常署名・支払、連続する別の有償Jobの実測、全46項目とTB1追加6群を従来どおり要求する。自然当選は別判定。実走・独立審査・公開承認のいずれも設計採択で代替しない。
