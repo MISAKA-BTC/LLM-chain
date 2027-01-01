@@ -276,3 +276,25 @@ fn cold_job_fee_custody_requires_both_coins_only_on_the_selected_holding_branch(
     let error = restored.check_restored_minimal_job_fees_v1(&params, |_| Err(io::ErrorKind::Interrupted.into())).unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::Interrupted);
 }
+
+#[test]
+fn distinct_paid_originals_cannot_spend_the_same_coin_after_both_locks_are_gone() {
+    let (_, _, duty, _) = fixture();
+    let mut earlier = job(&duty, 102, 1, 2);
+    let mut later = job(&duty, 103, 1, 3);
+    earlier.original_fee_paid = Some(h(700));
+    later.original_fee_paid = Some(h(701));
+    for (first, second) in [(&earlier, &later), (&later, &earlier)] {
+        let mut spent = history::JobFeeInputs::default();
+        spent.original(first).unwrap();
+        assert!(spent.original(second).is_err());
+        assert!(spent.spend(coin(1)).is_err());
+    }
+    earlier.original_fee_paid = None;
+    earlier.original_fee_released = true;
+    let mut spent = history::JobFeeInputs::default();
+    spent.original(&earlier).unwrap();
+    spent.original(&later).unwrap();
+    assert!(spent.check_legacy(coin(1)).is_err());
+    spent.check_legacy(coin(2)).unwrap();
+}

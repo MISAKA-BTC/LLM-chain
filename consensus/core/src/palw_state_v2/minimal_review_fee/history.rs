@@ -6,9 +6,9 @@ use crate::palw_state_v2::minimal_review::point_at_or_before;
 use std::collections::BTreeSet;
 
 #[derive(Default)]
-pub(super) struct ReviewInputs(BTreeSet<(Hash64, u32)>);
+pub(super) struct JobFeeInputs(BTreeSet<(Hash64, u32)>);
 
-impl ReviewInputs {
+impl JobFeeInputs {
     pub(super) fn spend(&mut self, input: TransactionOutpoint) -> Result<(), PalwStateV2Error> {
         if !self.0.insert((input.transaction_id, input.index)) {
             return Err(INVALID);
@@ -16,7 +16,17 @@ impl ReviewInputs {
         Ok(())
     }
 
-    pub(super) fn check_original(&self, input: TransactionOutpoint) -> Result<(), PalwStateV2Error> {
+    // All independent offers have an account. Consume their paid
+    // Original here as well, before comparing the legacy-only offers.
+    // A closed reservation without a paid receipt can be assigned again.
+    pub(super) fn original(&mut self, row: &crate::palw_state_v2::fast_jobs::AcceptedJobOfferV1) -> Result<(), PalwStateV2Error> {
+        if row.original_fee_paid.is_some() {
+            self.spend(row.offer.original_fee.input)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_legacy(&self, input: TransactionOutpoint) -> Result<(), PalwStateV2Error> {
         if self.0.contains(&(input.transaction_id, input.index)) {
             return Err(INVALID);
         }
@@ -55,13 +65,13 @@ mod tests {
     fn one_review_input_cannot_fund_two_payments_or_an_original_fee() {
         let tx = Hash64::from_u64_word(7);
         let input = TransactionOutpoint::new(tx, 1);
-        let mut spent = ReviewInputs::default();
+        let mut spent = JobFeeInputs::default();
         spent.spend(input).unwrap();
         assert!(spent.spend(input).is_err());
-        assert!(spent.check_original(input).is_err());
-        spent.check_original(TransactionOutpoint::new(tx, 2)).unwrap();
+        assert!(spent.check_legacy(input).is_err());
+        spent.check_legacy(TransactionOutpoint::new(tx, 2)).unwrap();
         // Rebuild on the selected branch. A removed spend leaves no mark.
-        ReviewInputs::default().check_original(input).unwrap();
+        JobFeeInputs::default().check_legacy(input).unwrap();
     }
 
     #[test]

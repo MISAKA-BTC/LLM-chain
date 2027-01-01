@@ -50,7 +50,7 @@ pub(in crate::palw_state_v2) fn validate_state(state:&PalwChainStateV2)->Result<
             let id:Hash64=borsh::from_slice(raw).map_err(|_|INVALID)?;if locks.insert((input.transaction_id,input.index),id).is_some(){return Err(INVALID)}
         }else{return Err(INVALID)}
     }
-    let mut spent = history::ReviewInputs::default();
+    let mut spent = history::JobFeeInputs::default();
     for a in accounts.values(){
         let row=state.fast_cycle_offer(a.offer).map_err(|_|INVALID)?.ok_or(INVALID)?;
         let terms=row.offer.review.as_ref().ok_or(INVALID)?;
@@ -59,6 +59,7 @@ pub(in crate::palw_state_v2) fn validate_state(state:&PalwChainStateV2)->Result<
             let s=slots.remove(&payment_key(a.offer,role)).ok_or(INVALID)?;
             if s.lease!=a.lease||s.paid&&a.paid.get(&s.payment.allocation())!=Some(&s.payment.opening.transaction){return Err(INVALID)}
         }
+        spent.original(&row)?;
         if let Some(claim)=a.claim.value {
             if state.minimal_review_original_offer(claim).map_err(|_|INVALID)?.is_none_or(|r|r.id()!=a.offer){return Err(INVALID)}
         }
@@ -115,9 +116,11 @@ pub(in crate::palw_state_v2) fn validate_state(state:&PalwChainStateV2)->Result<
     for ((t,k),raw) in route.aux.range((TABLE,super::super::fast_jobs::OFFER.to_vec())..){
         if *t!=TABLE||!k.starts_with(super::super::fast_jobs::OFFER){break}
         let row:super::super::fast_jobs::AcceptedJobOfferV1=borsh::from_slice(raw).map_err(|_|INVALID)?;
-        // Reusing a released, unspent source is legal. A paid Original
-        // cannot consume an already spent review outpoint.
-        if row.original_fee_paid.is_some() { spent.check_original(row.offer.original_fee.input)?; }
+        // Compare older contracts only against the already complete
+        // independent set. Do not reinterpret legacy-only history.
+        if row.offer.review.is_none() && row.original_fee_paid.is_some() {
+            spent.check_legacy(row.offer.original_fee.input)?;
+        }
         if row.offer.review.is_some()!=accounts.contains_key(&row.id()){return Err(INVALID)}
     }
     check_review_slots(state, None).map_err(|_|INVALID)?;
