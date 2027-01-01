@@ -69,6 +69,31 @@ class Rules(TestCase):
         view.pop('listingDeficit')
         return view
 
+    def test_w13_reads_native_phases_without_granting_future_supply(self):
+        for installed in (None, True):
+            self.setUp()
+            view = self.edge_capacity(installed)
+            self.r['version'] = view['version'] = self.native['tb1CarriageVersion'] = 6
+            self.r['slotLimit'] = 32
+            self.r['rulesId'] = view['rulesId'] = self.native['tb1CarriageRulesId'] = c.rules_id(self.r,1000)
+            view['controlPhases'] = [[None,-30001,2],[-30000,-1,4],[0,30000,5],[210000,240000,3],
+                                     [240000,270000,5],[450000,480000,3],[480000,510000,2]]
+            supply = preflight.initial_supply(self.native)
+            self.assertFalse(supply['sufficient'])
+            self.assertEqual(supply['capacity']['controlPhases']['original']['minimumPositions'],3)
+            if installed:
+                self.assertEqual(supply['physicalBound']['deficit'],1)
+                self.assertEqual([supply['windows'][k]['minimumPositions'] for k in ('freeze','exec','panel')],[4,5,5])
+                with self.assertRaisesRegex(ValueError, 'physical slot deficit 1'):
+                    preflight.require_supply(self.native)
+            else:
+                self.assertIn('W13 v6 predecessor',supply['reason'])
+            for i,j,value in [(0,0,0),(2,1,30001),(2,0,False),(5,2,2),(6,1,510001)]:
+                phases = deepcopy(view['controlPhases'])
+                phases[i][j] = value
+                with patch.dict(view,controlPhases=phases), self.assertRaisesRegex(ValueError, 'W13 native control'):
+                    preflight.initial_supply(self.native)
+
     def test_w12_recovery_cannot_pay_an_on_time_original(self):
         for market in (None,True):
             self.setUp()

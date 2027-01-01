@@ -1169,7 +1169,7 @@ mod tests {
         // the first row must still reopen its original, unpaid reservation.
         let locks = &groups[&one.block];
         assert_eq!(locks.len(), 2);
-        assert!(matches!(locks[&a], OpeningRow::Reservation(row) if *row == first));
+        assert!(matches!(locks[&a], OpeningRow::Reservation(row) if *row == one));
         assert!(matches!(locks[&b], OpeningRow::Reservation(row) if *row == two));
         let verify = |pending| {
             check_opening(one.block, locks, one.block, h(52), one.daa, |id| {
@@ -1182,7 +1182,16 @@ mod tests {
         }
         // The second payment was made after its reviewed pending point.
         // Both requests share the same accepting block.
-        assert_eq!(groups[&receipt.block].len(), 2);
+        let accepted = &groups[&receipt.block];
+        assert_eq!(accepted.len(), 2);
+        let settle = |row| {
+            check_opening(receipt.block, accepted, receipt.block, h(51), receipt.daa, |id| {
+                Ok(Some(if id == a { first } else { row }))
+            })
+        };
+        settle(second).unwrap();
+        assert!(settle(two).is_err());
+        assert!(settle(first).is_err());
         let prefix = receipt.prefix;
         let requests = &groups[&prefix.block];
         assert_eq!(requests.len(), 2);

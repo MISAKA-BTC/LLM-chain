@@ -28,7 +28,7 @@ JOB = ('job', 'queueFreeze', 'execFreeze', 'execStable', 'execShares', 'execCert
 STAGES = ('registration', 'start', 'lease', *ROLE, *PHASES, 'jointReady', *JOB)
 
 
-def _w12_position_bounds(native, capacity):
+def _position_bounds(native, capacity):
     """Necessary positions only, relative to the last registration and cycle S.
 
     The authenticated registration anchor is its source block. Its accepting
@@ -63,7 +63,7 @@ def _w12_position_bounds(native, capacity):
 
 
 def initial_supply(native, plan=None):
-    """Necessary bound for W10/W11/W12 before any paid Final, independent of a simulated timeline.
+    """Necessary bound for W10 through W13 before any paid Final, independent of a simulated timeline.
 
     The regular producer can win draws, but no such wins are reserved at
     Genesis. Count only the recovery path here. Its phase, burst cooldown,
@@ -75,10 +75,13 @@ def initial_supply(native, plan=None):
         from . import direct_carriage
         capacity = direct_carriage.profile_bounds(native)
         if capacity.get('perEdge'):
-            capacity['preFinal'] = _w12_position_bounds(native,capacity)
+            capacity['preFinal'] = _position_bounds(native,capacity)
         if 'directSupply' not in native and capacity['available']:
+            reason = 'no adopted native W12 supply' if capacity.get('perEdge') else 'no adopted native W11 supply'
+            if 'paidVersion' in capacity:
+                reason = f"W13 v{capacity['paidVersion']} predecessor has no installed paid service or selected authority"
             return dict(windows={},capacity=capacity,sufficient=False,marketPositions=0,
-                        unreservedDrawsCredited=0,reason='no adopted native W12 supply' if capacity.get('perEdge') else 'no adopted native W11 supply')
+                        unreservedDrawsCredited=0,reason=reason)
     require(type(data) is dict and (data.get('market1') is True or capacity is not None and data.get('market1') is False)
             and data.get('roundCarriesPosition') is False
             and ('carriage' in data)==('tb1CarriageRulesId' in native), 'missing or unsupported native TB1 supply')
@@ -99,8 +102,10 @@ def initial_supply(native, plan=None):
     for name,lo,hi in (('freeze',-data['closeLeadMs'],-1), ('exec',0,data['execEndMs']),
                        ('panel',data['panelStartMs'],data['panelEndMs'])):
         upper = 1 + (hi-lo)//recovery['interval_ms']
-        windows[name] = dict(fromMs=lo, throughMs=hi, minimumPositions=2,
-                             recoveryUpperBound=upper, additionalPositions=max(0,2-upper))
+        phase = (capacity or {}).get('controlPhases', {}).get(name)
+        needed = phase['minimumPositions'] if phase else 2
+        windows[name] = dict(fromMs=lo, throughMs=hi, minimumPositions=needed,
+                             recoveryUpperBound=upper, additionalPositions=max(0,needed-upper))
     result = dict(windows=windows, intervalMs=recovery['interval_ms'], marketPositions=0,
                   unreservedDrawsCredited=0, sufficient=all(w['additionalPositions']==0 for w in windows.values()))
     if 'carriage' in data:
@@ -108,7 +113,20 @@ def initial_supply(native, plan=None):
         result['carriage'] = direct_carriage.diagnostic(native,plan)
         # Neither the slot count nor retrospective measurements authorize a
         # new admission. The active native supply reader is required first.
-        result['sufficient'] = False
+        if 'controlPhases' in capacity:
+            # Necessary physical bound only. Calendar slots are shared across
+            # stages and markets. No tally here creates a selected position.
+            rule = data['carriage']
+            count = rule['slotLimit']
+            live = count - (count + 3)//4
+            turns = sum(w['minimumPositions'] for w in capacity['controlPhases'].values())
+            result['physicalBound'] = dict(totalSlots=count, worstOneStopped=live,
+                minimumTurns=turns, oneRetry=1, deficit=max(0,turns+1-live),
+                selectedPositionsCredited=0)
+        result['sufficient'] = (result['carriage']['qualification']
+                                and result['carriage']['sufficient']
+                                and capacity['firstCapacityShortage'] is None
+                                and not result.get('physicalBound',{}).get('deficit',0))
     return result
 
 
@@ -138,6 +156,8 @@ def _capacity_reason(capacity):
             if held and held['oneLane']['deficit']:
                 missing += (f", one untransferred market with three retained rows would lack "
                             f"{held['oneLane']['deficit']} bytes before receipts and history")
+            if 'paidVersion' in capacity:
+                return missing + ', W13 requires selected paid authority, unspent inputs and reservations'
             return missing + ', W12 requires selected reservations and observed ordinary supply'
         for axis in ('transient','compute'):
             bound = capacity[axis]
@@ -170,6 +190,9 @@ def require_supply(native, plan=None):
     missing = ', '.join(f"{k}={w['additionalPositions']}" for k,w in supply['windows'].items()
                         if w['additionalPositions'])
     if 'carriage' in supply:
+        physical = supply.get('physicalBound')
+        if physical and physical['deficit']:
+            missing += f", physical slot deficit {physical['deficit']} with one stopped seat and one retry"
         missing += ', no authenticated prospective TB1 control and ordinary supply'
     if 'capacity' in supply:
         missing += _capacity_reason(supply['capacity'])

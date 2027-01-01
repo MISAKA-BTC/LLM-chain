@@ -6,7 +6,7 @@ of any plan. The old W10 bootstrap has no such authority. Even a complete
 retrospective comparison cannot grant a future slot or a public activation.
 """
 import tb1_control_history as control_history
-from paid_direct_genesis import CARRIAGE, CARRIAGE_DOMAINS, EDGE_VERSIONS, MARKET_VERSIONS, carriage_id, STAGE, carriage_wire
+from paid_direct_genesis import CARRIAGE, CARRIAGE_DOMAINS, EDGE_VERSIONS, MARKET_VERSIONS, PAID_VERSIONS, RESERVED_VERSION, carriage_id, STAGE, carriage_wire
 
 from protected_claim_observation import hash64, require, unsigned
 
@@ -168,6 +168,22 @@ def _edge_bounds(view, native):
                                    minimumDeficit=max(0,PAIR_STOCK-limit)),
                   firstCapacityShortage=None,
                   resume='price selected positions, payments, dependencies, custody and acceptance children')
+    if view['version'] in PAID_VERSIONS:
+        result['paidVersion'] = view['version']
+    if view['version'] == RESERVED_VERSION:
+        # Read the very same phase table that quote() and admission use.
+        # The first lower bound depends on the selected Job parent.
+        phases = view.get('controlPhases')
+        expected = [[None,-30001,2],[-30000,-1,4],[0,30000,5],[210000,240000,3],
+                    [240000,270000,5],[450000,480000,3],[480000,510000,2]]
+        require(phases == expected and all(type(v) is int or v is None for row in phases for v in row),
+                'different W13 native control phases')
+        names = ('job','freeze','exec','original','panel','review','final')
+        result['controlPhases'] = {
+            name:dict(fromMs=lo,throughMs=hi,minimumPositions=count)
+            for name,(lo,hi,count) in zip(names,phases,strict=True)}
+    else:
+        require('controlPhases' not in view, 'reserved calendar on a fixed schedule')
     axes = ('compute','transient')
     if view['version'] in MARKET_VERSIONS:
         # The three independent policy retention rows are conditional;

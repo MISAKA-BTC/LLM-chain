@@ -74,12 +74,23 @@ pub fn profile_bounds(params: &Params) -> io::Result<Value> {
             bounds["serviceShort"] = json!(if axis == 0 { short.compute_mass } else { short.transient_mass });
             Ok(bounds)
         };
-        return Ok(json!({
+        let mut view = json!({
             "version":rules.version, "genesis":params.genesis.hash, "rulesId":rules.id(), "policy":config.policy,
             "compute":prices(0)?, "transient":prices(1)?, "schedule":schedule, "stage":policy.partition.0,
             "market1":market, "retainedStage":stock, "listingLane":lane, "paidPair":fast_cycle::pair_stock_floor(),
             "originalRecovery":original::recovery(params)?,
-        }));
+        });
+        if rules.reserved_control() {
+            use crate::palw_fast_final600::EXECUTION_CYCLE_MS;
+            use crate::palw_unified_carrier_and_eligibility_v1::schedule::reserved::job_phases;
+            // Report offsets relative to S, not a promise of an actual cycle.
+            let phases = job_phases(0, EXECUTION_CYCLE_MS, u64::MAX)?;
+            view["controlPhases"] = json!(phases.map(|(_, lo, hi, positions)| {
+                let delta = |t: u64| t as i64 - EXECUTION_CYCLE_MS as i64;
+                (if lo == 0 { None } else { Some(delta(lo)) }, delta(hi), positions)
+            }));
+        }
+        return Ok(view);
     }
     let limit = schedule.map_or(stock, |s| s[5].min(stock));
     Ok(json!({

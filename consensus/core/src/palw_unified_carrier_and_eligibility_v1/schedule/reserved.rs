@@ -284,35 +284,13 @@ impl Effective<'_> {
         protected: &[(u64, u64)],
         until_exclusive: u64,
     ) -> io::Result<Option<Booking>> {
-        use crate::palw_fast_final600::{
-            EXEC_RELEASE_END_MS, EXECUTION_CYCLE_MS, FINAL_WINDOW_MS, G14_READY_END_MS, G14_REEXECUTION_BUDGET_MS, ORIGINAL_WINDOW_MS,
-            PANEL_READY_END_MS, cycle::CycleLeaseV1,
-        };
         let origin = self.policy.rate_clock.origin_ms();
-        let cut = s.checked_sub(CycleLeaseV1::RESIDENT_CLOSE_LEAD_MS).ok_or_else(bad)?;
-        if s % EXECUTION_CYCLE_MS != 0 || elapsed >= cut || s == 0 || !duty.rules.reserved_control() {
+        if !duty.rules.reserved_control() {
             return Err(bad());
         }
-        let end = s.checked_add(PANEL_READY_END_MS).ok_or_else(bad)?;
-        let finish = s.checked_add(FINAL_WINDOW_MS[1]).ok_or_else(bad)?;
-        origin.checked_add(finish).ok_or_else(bad)?;
-        let last = finish.min(until_exclusive.checked_sub(1).ok_or_else(bad)?);
-        if last < s + FINAL_WINDOW_MS[0] {
-            return Err(bad());
-        }
-        let windows = [(cut, s - 1), (s, s + EXEC_RELEASE_END_MS), (s + ORIGINAL_WINDOW_MS[1], end)];
-        // Only the three control windows above can borrow market slots.
-        // Other edges are checked under the same clock, never granted
-        // an extra mid-point. These are timing constraints, not originals.
-        let phases = [
-            ("Job and acceptance", elapsed, cut - 1, 2),
-            ("queue cut, EXEC freeze and Short", cut, s - 1, 4),
-            ("EXEC publication", s, s + EXEC_RELEASE_END_MS, 5),
-            ("Original, debit and PANEL Short", s + ORIGINAL_WINDOW_MS[0], s + ORIGINAL_WINDOW_MS[1], 3),
-            ("PANEL publication", s + ORIGINAL_WINDOW_MS[1], end, 5),
-            ("review and acceptance", end + G14_REEXECUTION_BUDGET_MS, s + G14_READY_END_MS, 3),
-            ("Final and acceptance", s + FINAL_WINDOW_MS[0], last, 2),
-        ];
+        let phases = job_phases(elapsed, s, until_exclusive)?;
+        origin.checked_add(s).and_then(|t| t.checked_add(crate::palw_fast_final600::FINAL_WINDOW_MS[1])).ok_or_else(bad)?;
+        let windows = [1, 2, 4].map(|i| (phases[i].1, phases[i].2));
         let mut failure = None;
         let owner_start = s / MS;
         // No new applicant can use an earlier Job's turns, even if
@@ -354,6 +332,37 @@ impl Effective<'_> {
         booking.slots()?;
         Ok(Some(booking))
     }
+}
+
+/// The same phase bounds feed admission and the read-only Genesis screen.
+/// The first phase starts at the actual parent, never an implied slot grant.
+pub(crate) fn job_phases(elapsed: u64, s: u64, until_exclusive: u64) -> io::Result<[(&'static str, u64, u64, usize); 7]> {
+    use crate::palw_fast_final600::{
+        EXEC_RELEASE_END_MS, EXECUTION_CYCLE_MS, FINAL_WINDOW_MS, G14_READY_END_MS, G14_REEXECUTION_BUDGET_MS, ORIGINAL_WINDOW_MS,
+        PANEL_READY_END_MS, cycle::CycleLeaseV1,
+    };
+    let cut = s.checked_sub(CycleLeaseV1::RESIDENT_CLOSE_LEAD_MS).ok_or_else(bad)?;
+    if s % EXECUTION_CYCLE_MS != 0 || elapsed >= cut || s == 0 {
+        return Err(bad());
+    }
+    let end = s.checked_add(PANEL_READY_END_MS).ok_or_else(bad)?;
+    let finish = s.checked_add(FINAL_WINDOW_MS[1]).ok_or_else(bad)?;
+    let last = finish.min(until_exclusive.checked_sub(1).ok_or_else(bad)?);
+    if last < s + FINAL_WINDOW_MS[0] {
+        return Err(bad());
+    }
+    // Only freeze, EXEC and PANEL publication may borrow market slots.
+    // Other edges are checked under the same clock, never granted
+    // an extra mid-point. These are timing constraints, not originals.
+    Ok([
+        ("Job and acceptance", elapsed, cut - 1, 2),
+        ("queue cut, EXEC freeze and Short", cut, s - 1, 4),
+        ("EXEC publication", s, s + EXEC_RELEASE_END_MS, 5),
+        ("Original, debit and PANEL Short", s + ORIGINAL_WINDOW_MS[0], s + ORIGINAL_WINDOW_MS[1], 3),
+        ("PANEL publication", s + ORIGINAL_WINDOW_MS[1], end, 5),
+        ("review and acceptance", end + G14_REEXECUTION_BUDGET_MS, s + G14_READY_END_MS, 3),
+        ("Final and acceptance", s + FINAL_WINDOW_MS[0], last, 2),
+    ])
 }
 
 impl std::ops::Deref for Effective<'_> {
