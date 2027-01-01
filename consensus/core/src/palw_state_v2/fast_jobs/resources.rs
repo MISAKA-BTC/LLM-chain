@@ -14,6 +14,8 @@ use std::collections::{BTreeMap, HashSet};
 /// parent, import epoch, publication generation and exact pending set.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JobResourcesV1 {
+    /// Exact absolute slots for the holder's checked selected parent.
+    pub control_slots: Vec<u64>,
     pub parent: Hash64,
     pub state_root: Hash64,
     pub candidate_blue: u64,
@@ -353,6 +355,7 @@ impl PalwChainStateV2 {
         let through = sequence.checked_add(PREPARED_CYCLES_AHEAD + 1).ok_or_else(|| invalid("Job lookahead overflow"))?;
         let mut batch = Batch::default();
         let mut candidate_stock = None;
+        let mut control_slots = Vec::new();
         for body in unselected(candidate, pending, |id| self.fast_cycle_offer(id))? {
             let id = body.id();
             let current = id == target;
@@ -415,7 +418,9 @@ impl PalwChainStateV2 {
                 }
                 continue;
             }
-            if current { super::control_slots::quote(params,native,self,body,candidate_daa)?; }
+            if current && let Some(booking) = super::control_slots::quote(params,native,self,body,candidate_daa)? {
+                control_slots = booking.slots()?;
+            }
             let carrier = carrier_demand(params, body)?;
             // Do not retire earlier signed owners because a local worker
             // would now decline to originate the same operation. Only a
@@ -426,7 +431,8 @@ impl PalwChainStateV2 {
                 );
             }
             let backed = if current { supported_seat_mask(self, native, &duty, clock)? } else { 0 };
-            if current && backed.count_ones() < 3 {
+            let required = if params.palw_tb1_carriage.is_some_and(|r| r.reserved_control()) { 4 } else { 3 };
+            if current && backed.count_ones() < required {
                 return Err(JobResourceHoldV1::ServiceCollateral { lease: body.lease }.wait());
             }
             // Job offers do not transfer the live funding bond. A known
@@ -583,6 +589,7 @@ impl PalwChainStateV2 {
                 .and_then(|room| prepared::with_rewards(room, budget, &mut projected_budget, mirror, &batch.rewards));
         }
         Ok(JobResourcesV1 {
+            control_slots,
             parent: parent.block,
             state_root: self.state_root(),
             candidate_blue,

@@ -264,7 +264,8 @@ impl Effective<'_> {
 impl Effective<'_> {
     /// Time feasibility only. Existing stage admission validates the paid
     /// envelopes, dependencies and actual release evidence separately.
-    pub fn job_booking(
+    #[cfg(test)]
+    fn job_booking(
         &self,
         owner: Hash64,
         duty: Duty<'_>,
@@ -272,8 +273,20 @@ impl Effective<'_> {
         s: u64,
         protected: &[(u64, u64)],
     ) -> io::Result<Option<Booking>> {
+        self.job_booking_before(owner, duty, elapsed, s, protected, u64::MAX)
+    }
+    pub fn job_booking_before(
+        &self,
+        owner: Hash64,
+        duty: Duty<'_>,
+        elapsed: u64,
+        s: u64,
+        protected: &[(u64, u64)],
+        until_exclusive: u64,
+    ) -> io::Result<Option<Booking>> {
         use crate::palw_fast_final600::{
-            EXEC_RELEASE_END_MS, EXECUTION_CYCLE_MS, ORIGINAL_WINDOW_MS, PANEL_READY_END_MS, cycle::CycleLeaseV1,
+            EXEC_RELEASE_END_MS, EXECUTION_CYCLE_MS, FINAL_WINDOW_MS, G14_READY_END_MS, G14_REEXECUTION_BUDGET_MS, ORIGINAL_WINDOW_MS,
+            PANEL_READY_END_MS, cycle::CycleLeaseV1,
         };
         let origin = self.policy.rate_clock.origin_ms();
         let cut = s.checked_sub(CycleLeaseV1::RESIDENT_CLOSE_LEAD_MS).ok_or_else(bad)?;
@@ -281,9 +294,25 @@ impl Effective<'_> {
             return Err(bad());
         }
         let end = s.checked_add(PANEL_READY_END_MS).ok_or_else(bad)?;
-        origin.checked_add(end).ok_or_else(bad)?;
+        let finish = s.checked_add(FINAL_WINDOW_MS[1]).ok_or_else(bad)?;
+        origin.checked_add(finish).ok_or_else(bad)?;
+        let last = finish.min(until_exclusive.checked_sub(1).ok_or_else(bad)?);
+        if last < s + FINAL_WINDOW_MS[0] {
+            return Err(bad());
+        }
         let windows = [(cut, s - 1), (s, s + EXEC_RELEASE_END_MS), (s + ORIGINAL_WINDOW_MS[1], end)];
-        let labels = ["EXEC freeze", "EXEC publication", "PANEL publication"];
+        // Only the three control windows above can borrow market slots.
+        // Other edges are checked under the same clock, never granted
+        // an extra mid-point. These are timing constraints, not originals.
+        let phases = [
+            ("Job and acceptance", elapsed, cut - 1, 2),
+            ("queue cut, EXEC freeze and Short", cut, s - 1, 4),
+            ("EXEC publication", s, s + EXEC_RELEASE_END_MS, 5),
+            ("Original, debit and PANEL Short", s + ORIGINAL_WINDOW_MS[0], s + ORIGINAL_WINDOW_MS[1], 3),
+            ("PANEL publication", s + ORIGINAL_WINDOW_MS[1], end, 5),
+            ("review and acceptance", end + G14_REEXECUTION_BUDGET_MS, s + G14_READY_END_MS, 3),
+            ("Final and acceptance", s + FINAL_WINDOW_MS[0], last, 2),
+        ];
         let mut failure = None;
         let owner_start = s / MS;
         // No new applicant can use an earlier Job's turns, even if
@@ -292,17 +321,14 @@ impl Effective<'_> {
             return Err(bad());
         }
         let result = self.reserve(owner, elapsed, &windows, protected, |trial| {
-            for (i, (lo, hi)) in windows.into_iter().enumerate() {
-                // Freeze + Short + committing child; each release requires
-                // three independent holders, the certificate, then its child.
-                let count = if i == 0 { 3 } else { 5 };
+            for (label, lo, hi, count) in phases {
                 for stopped in [None, Some(0), Some(1), Some(2), Some(3)] {
                     for retry in std::iter::once(None).chain((0..count).map(Some)) {
                         let turns = trial.route(duty, origin + lo, origin + hi, count, stopped, retry)?;
                         if turns.len() != count {
                             failure = Some(format!(
                                 "{} stopped={stopped:?} retry={retry:?} until={} need={count} available={} last={:?}",
-                                labels[i],
+                                label,
                                 origin + hi,
                                 turns.len(),
                                 turns.last().map(|t| (t.seat, t.complete))

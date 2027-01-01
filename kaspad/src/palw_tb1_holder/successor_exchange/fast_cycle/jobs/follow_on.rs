@@ -481,7 +481,7 @@ impl Forecast {
         let prior_uncovered = demand.map(|d| u64::from(d.depth).saturating_sub(visible + 1));
         kaspa_core::info!(
             "[palw-tb1-holder] Job preflight offer={} parent={} root={} sequence={} lease={} reward={} liability={} carrierFee={} \
-             reviewBytes={} leaseBytes={} workMaterialCap={} proposed={} expiresExclusive={} afterCurrentAtQuote={:?} \
+             reviewBytes={} leaseBytes={} controlSlotsAtQuote={:?} workMaterialCap={} proposed={} expiresExclusive={} afterCurrentAtQuote={:?} \
              laterVisibleFeePairs={} probes={} partialScan={} newConfirmationDepthAndWorkLe={:?} newDepthWithoutVisibleFees={:?} \
              priorDemand={:?} priorDepthWithoutVisibleFees={:?} sameLeaseRoomAtQuote={:?} preparedWithFees={:?} \
              newDepthBeyondPrepared={:?} explicitCarrierSequenceAtQuote={:?} explicitCarrierSequencesAtQuote={:?} \
@@ -503,6 +503,7 @@ impl Forecast {
             self.carrier_fee,
             r.initial_review_bytes,
             r.initial_lease_bytes,
+            r.control_slots,
             r.winner_material_bytes,
             r.proposed.len(),
             self.expires,

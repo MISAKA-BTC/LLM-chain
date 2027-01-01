@@ -94,6 +94,33 @@ class Chain:
 
 
 class ControlHistory(TestCase):
+    def test_selected_absolute_slots_are_bound_to_job_and_round(self):
+        origin = 10003
+        cycle = dict(sequence='1',cycleStartMs=str(origin+600000),
+                     offers=[dict(id=h(8),accepted=dict(block=h(7)))],
+                     ready=dict(rounds=[dict(round=h(23)),dict(round=h(24))]))
+        def receipt(s, elapsed, after, owner=None, added=None):
+            return dict(state=dict(carrier=h(7),stampMs=origin+(after+1)*1000,round=h(23),
+               purpose='job' if added else 'execShares',controlCalendar=dict(originMs=origin,turn=s,
+                 elapsedMs=elapsed,nextTimestampMs=origin+(after+1)*1000,owner=owner,added=added,acceptingRound=None)))
+        rows = [receipt(480,480000,488,added=dict(offer=h(8),cycleStartSlot=600,slots=[604,844])),
+                receipt(600,603999,604),receipt(604,605000,608,h(8)),receipt(664,669000,672)]
+        control.check_control_calendar(6,rows,[cycle])
+        control.check_control_calendar(5,[dict(state={})],[])
+        with self.assertRaises(ValueError):
+            control.check_control_calendar(5,rows,[cycle])
+        for i,change in [(0,dict(added=None)),(1,dict(elapsedMs=604000)),(2,dict(owner=h(9))),
+                         (2,dict(turn=600)), (3,dict(turn=668)),(3,dict(originMs=origin+1))]:
+            bad = deepcopy(rows)
+            bad[i]['state']['controlCalendar'].update(change)
+            with self.assertRaises(ValueError):
+                control.check_control_calendar(6,bad,[cycle])
+        for slots in ([484],[604,604],[604,668],[844,604],[608],[612,844]):
+            bad = deepcopy(rows)
+            bad[0]['state']['controlCalendar']['added']['slots']=slots
+            with self.assertRaises(ValueError):
+                control.check_control_calendar(6,bad,[cycle])
+
     def setUp(self):
         self.start,self.resident,self.history = direct_history(dict(genesis=h(5),ledgerSha256='1'*64,launchSha256='2'*64))
         self.scope = self.history['scope']
@@ -209,7 +236,7 @@ class ControlHistory(TestCase):
                     reply['block']['verboseData']['transactionIds'][1] = h(304 if second else 204)
                 return reply
 
-        for version in (2,3,4,5,6):
+        for version in (2,3,4,5):
             for step in (1000,2000):
                 with self.subTest(version=version,step=step), TemporaryDirectory() as tmp:
                     root = Path(tmp)

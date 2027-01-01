@@ -102,6 +102,7 @@ pub struct Scope<'a> {
 /// A prepared statement is tied to the exact unsigned GC2 template. The
 /// hash includes timestamp, state, GC2 order and the full transaction root.
 pub struct Candidate {
+    control: Option<ControlUse>,
     statement: Statement,
     authority: Authority,
     charge: budget::Charge,
@@ -109,6 +110,18 @@ pub struct Candidate {
     rules: Rules,
     transactions: Vec<Hash64>,
     template: Hash64,
+}
+
+/// Derived only from the authenticated parent and the signed candidate.
+/// Never read from the peer or used to authorize a proposal.
+#[derive(Clone, Copy, Debug)]
+pub struct ControlUse {
+    pub elapsed_ms: u64,
+    pub turn: u64,
+    pub owner: Option<Hash64>,
+    pub next_ms: u64,
+    pub accepting_round: Option<Hash64>,
+    pub booking: Option<crate::palw_unified_carrier_and_eligibility_v1::schedule::reserved::Booking>,
 }
 
 fn template(header: &Header) -> Hash64 {
@@ -180,19 +193,28 @@ pub fn prepare(
     let duty = duty::derive(params, state, history, header, transactions, &mut lookup)?;
     let scope = duty.scope();
     let parent = scope.parent;
+    let mut control = None;
     if rules.reserved_control() {
         let policy=params.palw_active_exec_schedule_at(header.daa_score).ok_or_else(invalid)?;
         let calendar=state.tb1_effective_schedule(&policy)?;
-        let elapsed=parent.clock_ms.checked_sub(policy.rate_clock.origin_ms()).ok_or_else(invalid)?;
+        // The stored cursor predates the current parent's stamp. Fold
+        // it exactly once, as in market acceptance and Job validation.
+        let profile=params.palw_fast_final600_at(header.daa_score).ok_or_else(invalid)?;
+        let clock=crate::palw_state_v2::fast_jobs::inclusion_clock(params,history,state,&profile)?;
+        let elapsed=clock.0.checked_sub(policy.rate_clock.origin_ms()).ok_or_else(invalid)?;
         let turn=calendar.control_slot(elapsed).ok_or_else(invalid)?;
-        if let Some(id)=calendar.owner(turn) {
-            let job=state.fast_cycle_offer(id)?.ok_or(io::ErrorKind::WouldBlock)?;
-            if scope.stage!=(payload::Stage::Cycle{lease:job.offer.lease,sequence:job.offer.cycle_sequence})
-                || !matches!(duty.original.kind,payload::Kind::ExecFreeze|payload::Kind::Short
-                    |payload::Kind::Share|payload::Kind::Certificate) {
-                return Err(invalid());
-            }
+        let next_ms=calendar.next_control_timestamp(turn).ok_or_else(invalid)?;
+        if header.timestamp<next_ms || state.exec_slot_cursor().is_some_and(|closed|turn<=closed){
+            return Err(io::ErrorKind::WouldBlock.into());
         }
+        let owner = calendar.owner(turn);
+        let accepting_round = match owner {
+            None => None,
+            Some(id) => crate::palw_state_v2::fast_jobs::control_slots::check_use(
+                state,id,elapsed,parent.block,scope.stage,&duty.original,
+            )?,
+        };
+        control=Some(ControlUse{elapsed_ms:elapsed,turn,owner,next_ms,accepting_round,booking:None});
     }
     let point = state.last_point().ok_or_else(invalid)?;
     let network = crate::palw_attempt_v2::palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
@@ -219,6 +241,7 @@ pub fn prepare(
     let signed_fees = if rules.reserved_control() && row.kind == payload::Kind::PaidJob {
         let (job,_,_) = crate::palw_fast_final600::offer::authorization_frame(&txs[0].payload)?;
         let slots = crate::palw_state_v2::fast_jobs::control_slots::quote(params,history,state,&job,header.daa_score)?;
+        control.as_mut().ok_or_else(invalid)?.booking=slots;
         if let Some(booking)=slots {
             let policy=params.palw_active_exec_schedule_at(header.daa_score).ok_or_else(invalid)?;
             let elapsed=header.timestamp.checked_sub(policy.rate_clock.origin_ms()).ok_or_else(invalid)?;
@@ -240,6 +263,7 @@ pub fn prepare(
     };
     let statement = carriage::prepare(&rules, parent, scope.authority, &original, header.timestamp)?;
     Ok(Candidate {
+        control,
         statement,
         position: row.id,
         authority: duty.authority,
@@ -263,6 +287,9 @@ impl Candidate {
             && crate::merkle::calc_hash_merkle_root(transactions.iter()) == header.hash_merkle_root
     }
 
+    pub fn control_use(&self) -> Option<ControlUse> {
+        self.control
+    }
     pub fn authority(&self) -> &Authority {
         &self.authority
     }

@@ -236,6 +236,79 @@ def _after_activation(rule, stamp):
     return first
 
 
+def check_control_calendar(version, rows, cycles):
+    """Rebuild the absolute mask from selected receipts, never from local time."""
+    if version != 6:
+        require(all('controlCalendar' not in row['state'] for row in rows),
+                'reserved control mixed into a fixed calendar')
+        return
+    jobs = {}
+    for cycle in cycles:
+        for offer in cycle['offers']:
+            block = hash64(offer['accepted']['block'])
+            require(block not in jobs, 'conflicting calendar owner')
+            jobs[block] = (hash64(offer['id']), unsigned(int(cycle['sequence']))*600,
+                           unsigned(int(cycle['cycleStartMs'])),
+                           tuple(hash64(r['round']) for r in cycle['ready']['rounds']))
+    owners = {}
+    origin = None
+    last = -1
+    last_stamp = 0
+    previous = None
+    for row in rows:
+        s = row['state']
+        calendar = s.get('controlCalendar')
+        require(type(calendar) is dict and set(calendar)=={'originMs','elapsedMs','turn','owner','nextTimestampMs','added','acceptingRound'},
+                'missing selected control calendar')
+        if origin is None:
+            origin = unsigned(calendar['originMs'])
+        elapsed = unsigned(calendar['elapsedMs'])
+        now = unsigned(origin+elapsed)
+        stamp = unsigned(s['stampMs'])
+        require(origin==unsigned(calendar['originMs']) and now>=last_stamp, 'different schedule clock')
+        base = elapsed//8000*8
+        mid = base+4
+        turn = mid if mid in owners and elapsed>=mid*1000 else base
+        after = mid if turn==base and mid in owners else base+8
+        floor = unsigned(origin+(after+1)*1000)
+        require(last<turn==unsigned(calendar['turn']) and floor==unsigned(calendar['nextTimestampMs'])
+                and stamp>=floor and stamp>now, 'reused or premature control turn')
+        if turn in owners:
+            owner, rounds, purpose = owners[turn]
+            require(hash64(calendar['owner'])==owner, 'different owner')
+            if calendar['acceptingRound'] is not None:
+                require(previous and previous['carrier']==s['parent'] and previous['accepting']==s['carrier']
+                        and previous['round']==hash64(calendar['acceptingRound'])==rounds[purpose]
+                        and previous['purpose'] in (('execFreeze','execStable','execShares','execCertificate'),
+                                                    ('panelStable','panelShares','panelCertificate'))[purpose],
+                        'missing actual predecessor of reserved child')
+            else:
+                require(hash64(s['round'])==rounds[purpose] and
+                        s['purpose'] in (('execFreeze','execStable','execShares','execCertificate'),
+                                         ('panelStable','panelShares','panelCertificate'))[purpose],
+                        'control used by a different obligation')
+        else:
+            require(calendar['owner'] is None and calendar['acceptingRound'] is None, 'unexpected control owner')
+        added = calendar['added']
+        if s['purpose']=='job':
+            require(s['carrier'] in jobs and type(added) is dict, 'missing native Job reservation')
+            offer, start, start_ms, rounds = jobs[s['carrier']]
+            slots = added['slots']
+            require(hash64(added['offer'])==offer and unsigned(added['cycleStartSlot'])==start
+                    and start>=600 and start_ms==origin+start*1000 and len(rounds)==2
+                    and type(slots) is list and 0<len(slots)<=12
+                    and slots==sorted(set(map(unsigned,slots))), 'different Job reservation')
+            for slot in slots:
+                delta = slot-start
+                require(slot%8==4 and (-30<=delta<=30 or 240<=delta<=270)
+                        and slot not in owners and origin+(slot-4)*1000>stamp,
+                        'overlapping or retroactive Job reservation')
+                owners[slot] = (offer,rounds,int(delta>=240))
+        else:
+            require(added is None,'unexpected control reservation')
+        last, last_stamp, previous = turn, stamp, s
+
+
 def verify(scope, body, head, finals, grant):
     rule = scope.get('carriage')
     require(('carriage' in body) == ('carriage' in scope), 'missing or unexpected control history')
@@ -251,6 +324,7 @@ def verify(scope, body, head, finals, grant):
             and all(unsigned(a,8) not in NON_POSITION for a in algorithms), 'different W11 selected prefix')
     expected = [i for i,a in enumerate(algorithms[:-1],1) if a == CONTROL]
     require([unsigned(r['edge']) for r in trace['controls']] == expected, 'missing or reordered control receipt')
+    check_control_calendar(rule['version'],trace['controls'],body['cycles'])
     paid = rule['version'] in PAID_VERSIONS
     allowed = ATTEMPT + ((CONTROL,) if paid else ())
     if rule['version'] in EDGE_VERSIONS:

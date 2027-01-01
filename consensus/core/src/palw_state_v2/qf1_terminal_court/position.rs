@@ -101,6 +101,11 @@ impl PalwChainStateV2 {
         bookings(raw)
     }
 
+    pub fn tb1_selected_control_slots(&self, owner: Hash64) -> io::Result<Vec<u64>> {
+        let row = self.reserved_rows()?.into_iter().find(|row| row.owner == owner);
+        Ok(row.map(Booking::slots).transpose()?.unwrap_or_default())
+    }
+
     pub fn tb1_effective_schedule<'a>(&self, policy:&'a SchedulePolicy) -> io::Result<Effective<'a>> {
         Effective::selected(policy,&self.reserved_rows()?)
     }

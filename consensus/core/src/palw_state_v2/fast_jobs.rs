@@ -668,6 +668,17 @@ fn project_offer(
     }
 
     let clock = inclusion_clock(params, native, state, &profile)?;
+    if params.palw_tb1_carriage.is_some_and(|r| r.reserved_control()) {
+        // A Job must survive loss of any single seat. Do not count a
+        // spent lot twice or substitute another role's fee for collateral.
+        for seat in 0..4 {
+            if !state.fast_cycle_service_backed(body.lease, seat, clock, |p| {
+                if candidate_spends(p) { None } else { unspent(p).map(|coin| coin.amount) }
+            })? {
+                return Err(invalid("Job needs all four independent service lots before reservation"));
+            }
+        }
+    }
     let current = profile.cycle_at(clock).ok_or_else(|| invalid("job queue precedes adopted origin"))?;
     let last = current.checked_add(PREPARED_CYCLES_AHEAD + 1).ok_or_else(|| invalid("job lookahead overflow"))?;
     let input = body.original_fee.input;

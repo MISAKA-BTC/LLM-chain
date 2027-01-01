@@ -20,7 +20,7 @@ pub(crate) fn quote(
     let parent = state.last_point().ok_or_else(missing)?;
     let lease = state.fast_cycle_lease(body.lease)?.ok_or_else(missing)?;
     if !policy.selected_market_calendar(state)?
-        || !lease.lease.independent()
+        || !lease.lease.resident()
         || lease.closed()
         || lease.profile.id() != body.profile
         || !lease.lease.admits_sequence(body.cycle_sequence)
@@ -50,6 +50,8 @@ pub(crate) fn quote(
     let start = lease.profile.cycle_start(body.cycle_sequence).map_err(invalid)?;
     let elapsed = now.checked_sub(origin).ok_or_else(missing)?;
     let s = start.checked_sub(origin).ok_or_else(missing)?;
+    let deadline = body.review.as_ref().ok_or_else(missing)?.original_deadline_ms.min(lease.lease.coverage_until_ms);
+    let until = deadline.checked_sub(origin).ok_or_else(missing)?;
     let mut protected = Vec::new();
     if let Some(closed) = state.exec_slot_cursor() {
         protected.push((0, closed.checked_add(1).ok_or_else(missing)?));
@@ -65,5 +67,55 @@ pub(crate) fn quote(
         }
     }
     let calendar = state.tb1_effective_schedule(&policy)?;
-    calendar.job_booking(body.id(), duty, elapsed, s, &protected)
+    calendar.job_booking_before(body.id(), duty, elapsed, s, &protected, until)
+}
+
+/// A reserved child may itself contain a different, independently
+/// authorized TB1 original. The matching selected predecessor must exist.
+/// This check never supplies an empty packet or a new purpose.
+pub(crate) fn check_use(
+    state: &PalwChainStateV2,
+    owner: Hash64,
+    elapsed: u64,
+    parent: Hash64,
+    stage: crate::palw_tb1::carriage_payload::Stage,
+    original: &crate::palw_tb1::carriage_payload::Original,
+) -> io::Result<Option<Hash64>> {
+    use crate::palw_fast_final600::{
+        EXEC_RELEASE_END_MS, EXECUTION_CYCLE_MS, ORIGINAL_WINDOW_MS, PANEL_READY_END_MS, cycle::CycleLeaseV1,
+    };
+    use crate::palw_tb1::carriage_payload::{Kind, Stage};
+    let bad = || invalid("reserved turn belongs to a different Job or release phase");
+    let job = state.fast_cycle_offer(owner)?.ok_or(io::ErrorKind::WouldBlock)?;
+    let lease = job.offer.lease;
+    let sequence = job.offer.cycle_sequence;
+    let id = crate::palw_state_v2::fast_vss::cycle_id(lease, sequence);
+    let cycle = state.fast_vss_cycle(id)?.ok_or(io::ErrorKind::WouldBlock)?;
+    let start = sequence.checked_mul(EXECUTION_CYCLE_MS).ok_or_else(bad)?;
+    let freeze = (start.checked_sub(CycleLeaseV1::RESIDENT_CLOSE_LEAD_MS).ok_or_else(bad)?..start).contains(&elapsed);
+    let phase = match elapsed.checked_sub(start) {
+        None if freeze => 0,
+        Some(t) if t <= EXEC_RELEASE_END_MS => 0,
+        Some(t) if (ORIGINAL_WINDOW_MS[1]..=PANEL_READY_END_MS).contains(&t) => 1,
+        _ => return Err(bad()),
+    };
+    if cycle.reclaimed_at.is_some() {
+        return Err(bad());
+    }
+    let round = cycle.round_refs(state)?[phase].id();
+    if stage == (Stage::Cycle { lease, sequence })
+        && original.round == Some(round)
+        && (matches!(original.kind, Kind::Short)
+            || if freeze { original.kind == Kind::ExecFreeze } else { matches!(original.kind, Kind::Share | Kind::Certificate) })
+    {
+        return Ok(None);
+    }
+    let exact = state.fast_vss_freeze(round)?.is_some_and(|f| f.close.block == parent && f.cycle == id)
+        || state.fast_vss_short_freeze(round)?.is_some_and(|s| s.accepted.block == parent && s.cycle == id)
+        || state.fast_vss_releases(round)?.iter().any(|r| r.accepted.block == parent && r.cycle == id)
+        || state.fast_vss_certificate(round)?.is_some_and(|c| c.accepted.block == parent && c.cycle == id);
+    if !exact {
+        return Err(bad());
+    }
+    Ok(Some(round))
 }

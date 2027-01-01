@@ -269,7 +269,7 @@ impl VirtualStateProcessor {
                 let proof = carriage_block::decode(&h.palw_commitment)?;
                 let [compute, transient, verification, io_bytes, transport, retained] = c.charge().resources.0;
                 let operator = kaspa_consensus_core::palw_state_v2::palw_operator_id_v2(&a.keys[usize::from(statement.seat)]);
-                Ok(Some(serde_json::json!({
+                let mut receipt = serde_json::json!({
                     "rulesId": statement.parent.rules, "carrier": carrier, "accepting": child,
                     "parent": statement.parent.block, "parentStateRoot": statement.parent.state_root,
                     "daa": h.daa_score, "blue": h.blue_score, "acceptingDaa": accepting.daa_score,
@@ -286,7 +286,23 @@ impl VirtualStateProcessor {
                     "spent": {"computeMass":compute,"transientMass":transient,"verification":verification,
                         "io":io_bytes,"transport":transport,"retained":retained,"storageMass":c.charge().storage_mass,
                         "signatures": c.charge().signatures, "feeSompi": c.charge().fee_sompi}
-                })))
+                });
+                if let Some(control) = c.control_use() {
+                    state.state().check_control_checkpoint(params)?;
+                    let added = if let Some(booking) = control.booking {
+                        let slots = state.state().tb1_selected_control_slots(booking.owner)?;
+                        if slots != booking.slots()? {
+                            return Err(wait("missing selected Job control reservation"));
+                        }
+                        Some(serde_json::json!({"offer":booking.owner,"cycleStartSlot":booking.start,"slots":slots}))
+                    } else { None };
+                    receipt["controlCalendar"] = serde_json::json!({
+                        "originMs":profile.origin_ms, "elapsedMs":control.elapsed_ms,
+                        "turn":control.turn, "owner":control.owner,
+                        "nextTimestampMs":control.next_ms, "added":added, "acceptingRound":control.accepting_round
+                    });
+                }
+                Ok(Some(receipt))
             })
         })
     }
