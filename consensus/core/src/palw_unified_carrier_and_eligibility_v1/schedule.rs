@@ -1,6 +1,7 @@
 //! Consumer boundary for RFC-0006 §6.2 and RFC-0014 §3. These are native
 //! verification inputs. The TB1 suite owns the wire codec and publication gate.
 pub mod allocation;
+pub mod reserved;
 pub mod checkpoint;
 mod publication_order;
 pub mod meter;
@@ -87,9 +88,10 @@ impl SchedulePolicy {
         self.exec_slot_mask & (1u64 << (slot % 64)) != 0
     }
 
+    pub fn base_calendar(&self) -> reserved::Effective<'_> {reserved::Effective::base(self)}
+
     pub fn control_slot(&self, elapsed_ms: u64) -> Option<u64> {
-        let current = elapsed_ms / super::UAI1_CARRIER_SLOT_MS_V1;
-        (current.saturating_sub(self.permit_lifetime_slots.min(63))..=current).rev().find(|&s| !self.exec_slot(s))
+        reserved::Effective::base(self).control_slot(elapsed_ms)
     }
 
     /// A full calendar cycle must allow a producer at the old physical
@@ -109,35 +111,13 @@ impl SchedulePolicy {
     /// signing anchor's clock and the next accepting control slot. The latest
     /// protected slot precedes at most 63 consecutive EXEC slots.
     pub fn signing_rounds(&self, genesis: u64, anchor_ms: u64, accepting_ms: u64, closed: Option<u64>) -> Option<Vec<u64>> {
-        let origin_ms = self.rate_clock.origin_ms();
-        let width = super::UAI1_CARRIER_SLOT_MS_V1;
-        let accepting = self.control_slot(accepting_ms)?;
-        let anchor_slot = anchor_ms / width;
-        let first = closed?.checked_add(1)?.max(anchor_slot.saturating_sub(63))
-            .max((accepting_ms / width).saturating_sub(self.permit_lifetime_slots))
-            .max(anchor_slot.saturating_sub(self.permit_lifetime_slots));
-        let mut rounds = Vec::new();
-        for slot in first..=anchor_slot.min(accepting.checked_sub(1)?) {
-            if !self.exec_slot(slot) { continue; }
-            let start = origin_ms.checked_add(slot.checked_mul(width)?)?;
-            let round = start.saturating_sub(genesis).div_ceil(width);
-            if genesis.checked_add(round.checked_mul(width)?)?.checked_sub(origin_ms)? / width == slot {
-                rounds.push(round);
-            }
-        }
-        Some(rounds)
+        reserved::Effective::base(self).signing_rounds(genesis,anchor_ms,accepting_ms,closed)
     }
 
     /// The selected control header must open a fresh protected slot for its
     /// successor, even if no EXEC permit has been issued.
     pub fn next_control_timestamp(&self, slot: u64) -> Option<u64> {
-        let next = (1..=64).filter_map(|n| slot.checked_add(n)).find(|&s| !self.exec_slot(s))?;
-        let origin_ms = self.rate_clock.origin_ms();
-        // Open an EXEC slot after the next protected turn as well. A signer
-        // hangs its block from the parent of the sink, so both positions must
-        // be visible at the original signing anchor.
-        let executable = (1..=64).filter_map(|n| next.checked_add(n)).find(|&s| self.exec_slot(s))?;
-        origin_ms.checked_add(executable.checked_mul(super::UAI1_CARRIER_SLOT_MS_V1)?)
+        reserved::Effective::base(self).next_control_timestamp(slot)
     }
 }
 

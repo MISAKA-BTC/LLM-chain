@@ -163,6 +163,8 @@ class DirectGenesis(unittest.TestCase):
                 (4,2000,"2cb58a8da27eca5f811475266067adfa0707e526eecb2f7c02058aebd551c19e0a8d82063eb9c0411d28a283d25efd8b650796b9ad2afae58b2088dc1dab7256"),
                 (5,1000,"0f329c81414989444286f900435f259a928e288a825d1e084f11ea206aa776c59fb10b6c2f64742c9836059d330d96e31e9ea029dd1704c2969858255a476b39"),
                 (5,2000,"386b4fa3f3fff28e938483befe6b5f0d6a7f9e6f02a45abcba57bcba4afe1fca5aab3701163043ad4ceeee79df4ce6610c1159bc35ee78d0509610798e3615bb"),
+                (6,1000,"3bde6f8ed240ea82113a83b8f3ca7ad42fd92ee0e133598ee502383ee15b6013ff49c799319736002057f55bb605674791c1df02a70b4d039214492e3f756c3b"),
+                (6,2000,"965536709e0c6b078cbb2042273d3e59a04cfad757b0d13733e21a2122b2dcd5b1476a54aca0c63c2dbcd9a79901b1850d37c1703dfbc57f0956ef67f4f2759c"),
         ):
             with self.subTest(version=version,step=step):
                 self.root = self.input.parent/f"paid-{version}-{step}"
@@ -181,7 +183,7 @@ class DirectGenesis(unittest.TestCase):
                     self.assertFalse(direct.direct_wire(raw[:direct.WIRE_SIZE]+direct.carriage_wire(dict(rules,version=old))))
 
     def test_invalid_carriage_rejected_before_creating_keys(self):
-        for change in (dict(version=True),dict(version=6),dict(faults=0),dict(quorum=2),dict(intervalMs=1500),
+        for change in (dict(version=True),dict(version=7),dict(faults=0),dict(quorum=2),dict(intervalMs=1500),
                        dict(slotLimit=2**64-1),dict(order=[2,2,0,1]),dict(skewMs=400),dict(unbounded=True)):
             self.input.write_text(json.dumps(dict(plan(),carriage=dict(self.carriage(),**change))))
             with self.assertRaises(ValueError):

@@ -3194,7 +3194,7 @@ impl ConsensusApi for Consensus {
             .map_err(|error| std::io::Error::other(format!("reading SCHEDULE signing clock: {error:?}")));
         let physical = clock(anchor)?;
         let accepting = clock(tip)?;
-        self.read_holder_state(tip, |state,_| Ok(Some(policy.signing_rounds(self.config.params.genesis.timestamp,
+        self.read_holder_state(tip, |state,_| Ok(Some(state.tb1_effective_schedule(&policy)?.signing_rounds(self.config.params.genesis.timestamp,
             physical,accepting,state.exec_slot_cursor()).unwrap_or_default())))
     }
 

@@ -69,6 +69,16 @@ impl NativeHistory<'_> {
         self.0.upgrade().ok_or_else(|| missing(()))
     }
 
+    fn calendar<'a>(c:&Consensus,parent:Hash64,policy:&'a SchedulePolicy)
+        -> Result<kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::reserved::Effective<'a>,LookupError> {
+        if !c.config.params.palw_tb1_carriage.is_some_and(|r|r.reserved_control()) {
+            return Ok(policy.base_calendar());
+        }
+        let state=Self::state(c,parent)?;
+        state.check_control_checkpoint(&c.config.params).map_err(packet_error)?;
+        state.tb1_effective_schedule(policy).map_err(packet_error)
+    }
+
     fn state(c: &Consensus, parent: Hash64) -> Result<NativeChainStateV1, LookupError> {
         use crate::pipeline::virtual_processor::PalwWeighFaultV2;
         let state = c.virtual_processor.palw_candidate_state_v2_checked(parent).map_err(|e| {
@@ -165,7 +175,14 @@ impl NativeCarrierAuthority for NativeHistory<'_> {
             LookupError::Local(f) => f,
             _ => Fault::HistoryUnavailable,
         })?;
-        Ok(InclusionWindow { accepting_slot: policy.control_slot(elapsed).ok_or(Fault::HistoryUnavailable)?, rate_clock_ms: elapsed })
+        let calendar=Self::calendar(&c,parent,policy).map_err(|_|Fault::HistoryUnavailable)?;
+        Ok(InclusionWindow { accepting_slot: calendar.control_slot(elapsed).ok_or(Fault::HistoryUnavailable)?, rate_clock_ms: elapsed })
+    }
+
+    fn additional_control(&self,parent:Hash64,elapsed:u64,policy:&SchedulePolicy)->Result<Option<u64>,LookupError>{
+        let c=self.native()?;
+        let calendar=Self::calendar(&c,parent,policy)?;
+        Ok(calendar.control_slot(elapsed).filter(|&k|calendar.owner(k).is_some()))
     }
 
     fn eligible_schedule_slots(
@@ -216,10 +233,11 @@ impl NativeCarrierAuthority for NativeHistory<'_> {
                 return Err(LookupError::Invalid("recovery carrier before authenticated idle or cooldown boundary"));
             }
         }
+        let calendar=Self::calendar(&c,accepting_parent,policy)?;
         let slot = if kind == Kind::ExecCarrier {
             let (_, round, index) = Self::signed(&c, &body, parent)?;
             let (slot, expected) = Self::coords(&c, round, policy)?;
-            if !policy.exec_slot(slot) || index != expected {
+            if !calendar.exec_slot(slot) || index != expected {
                 return Err(LookupError::Invalid("PXE2 permit outside reserved EXEC slots"));
             }
             slot
@@ -227,8 +245,11 @@ impl NativeCarrierAuthority for NativeHistory<'_> {
             if parent != accepting_parent {
                 return Err(LookupError::Invalid("control carrier outside its selected prefix"));
             }
-            let slot = policy.control_slot(elapsed).ok_or(LookupError::Invalid("no admissible control slot"))?;
-            if policy.next_control_timestamp(slot).is_none_or(|t| body.header.timestamp < t) {
+            let slot = calendar.control_slot(elapsed).ok_or(LookupError::Invalid("no admissible control slot"))?;
+            if calendar.owner(slot).is_some() && kind!=Kind::Tb1Control {
+                return Err(LookupError::Invalid("control opportunity already reserved for TB1"));
+            }
+            if calendar.next_control_timestamp(slot).is_none_or(|t| body.header.timestamp < t) {
                 return Err(LookupError::Invalid("control timestamp does not open a successor slot"));
             }
             slot
@@ -315,7 +336,7 @@ impl CarrierHistory for NativeHistory<'_> {
     ) -> Result<Option<(Hash64, PublishedSchedule)>, LookupError> {
         let c = self.native()?;
         let (slot, _) = self.permit_coordinates(parent, anchor, round)?;
-        if !policy.exec_slot(slot) {
+        if !Self::calendar(&c,parent,policy)?.exec_slot(slot) {
             return Ok(None);
         }
         let state = Self::state(&c, anchor)?;

@@ -209,7 +209,7 @@ class ControlHistory(TestCase):
                     reply['block']['verboseData']['transactionIds'][1] = h(304 if second else 204)
                 return reply
 
-        for version in (2,3,4,5):
+        for version in (2,3,4,5,6):
             for step in (1000,2000):
                 with self.subTest(version=version,step=step), TemporaryDirectory() as tmp:
                     root = Path(tmp)

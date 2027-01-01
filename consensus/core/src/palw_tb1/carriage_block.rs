@@ -152,6 +152,9 @@ pub fn projected_control(
     let stage = payload::infer(state, params, txs)?;
     let rows = payload::inspect_at(state, params, stage, txs, header.daa_score)?;
     let [row]: [payload::Original; 1] = rows.try_into().map_err(|_: Vec<payload::Original>| invalid())?;
+    if params.palw_tb1_carriage.is_some_and(|r|r.reserved_control()) {
+        state.check_control_checkpoint(params)?;
+    }
     if row.kind == payload::Kind::PaidOriginal {
         use crate::coinbase::{coinbase_payload_extra_data, palw_coinbase_marker};
         let claim = super::qf1_original_carrier::template_packet::attempt::requested(txs)
@@ -177,6 +180,20 @@ pub fn prepare(
     let duty = duty::derive(params, state, history, header, transactions, &mut lookup)?;
     let scope = duty.scope();
     let parent = scope.parent;
+    if rules.reserved_control() {
+        let policy=params.palw_active_exec_schedule_at(header.daa_score).ok_or_else(invalid)?;
+        let calendar=state.tb1_effective_schedule(&policy)?;
+        let elapsed=parent.clock_ms.checked_sub(policy.rate_clock.origin_ms()).ok_or_else(invalid)?;
+        let turn=calendar.control_slot(elapsed).ok_or_else(invalid)?;
+        if let Some(id)=calendar.owner(turn) {
+            let job=state.fast_cycle_offer(id)?.ok_or(io::ErrorKind::WouldBlock)?;
+            if scope.stage!=(payload::Stage::Cycle{lease:job.offer.lease,sequence:job.offer.cycle_sequence})
+                || !matches!(duty.original.kind,payload::Kind::ExecFreeze|payload::Kind::Short
+                    |payload::Kind::Share|payload::Kind::Certificate) {
+                return Err(invalid());
+            }
+        }
+    }
     let point = state.last_point().ok_or_else(invalid)?;
     let network = crate::palw_attempt_v2::palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
     let row = &duty.original;
@@ -197,11 +214,26 @@ pub fn prepare(
     let fees = invoice(txs, header.daa_score, params.coinbase_spend_maturity(), &mut lookup)?;
     let charge = budget::check(params, state, &scope, header, txs, row, &fees, history, &mut lookup)?;
     let template = template(header);
+    // The existing four signatures bind the exact reservation as well as
+    // the parent, state root, original transaction, generation and limits.
+    let signed_fees = if rules.reserved_control() && row.kind == payload::Kind::PaidJob {
+        let (job,_,_) = crate::palw_fast_final600::offer::authorization_frame(&txs[0].payload)?;
+        let slots = crate::palw_state_v2::fast_jobs::control_slots::quote(params,history,state,&job,header.daa_score)?;
+        if let Some(booking)=slots {
+            let policy=params.palw_active_exec_schedule_at(header.daa_score).ok_or_else(invalid)?;
+            let elapsed=header.timestamp.checked_sub(policy.rate_clock.origin_ms()).ok_or_else(invalid)?;
+            let lead=(elapsed/1000).checked_add(policy.publication_lead_slots).ok_or_else(invalid)?;
+            if booking.slots()?.into_iter().any(|s|s-4<=lead){return Err(invalid());}
+        }
+        digest(b"MISAKA/TB1/carriage/fees/controls/v1", &(fees,charge,slots))?
+    } else {
+        digest(b"MISAKA/TB1/carriage/fees/v1", &(fees,charge))?
+    };
     let original = Original {
         purpose: row.carriage_purpose(),
         round: row.round,
         id: digest(b"MISAKA/TB1/carriage/candidate/v1", &(row.id, row.transaction, template))?,
-        fees: digest(b"MISAKA/TB1/carriage/fees/v1", &(fees, charge))?,
+        fees: signed_fees,
         reservation: scope.reservation,
         deadline_ms: scope.deadline_ms,
         deadline_daa: scope.deadline_daa,

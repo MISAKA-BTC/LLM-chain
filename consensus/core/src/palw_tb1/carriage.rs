@@ -22,6 +22,8 @@ pub const EDGE_VERSION: u16 = 2;
 pub const EDGE_MARKET_VERSION: u16 = 3;
 pub const PAID_VERSION: u16 = 4;
 pub const PAID_MARKET_VERSION: u16 = 5;
+pub const RESERVED_MARKET_VERSION: u16 = 6;
+const RESERVED_MARKET_DOMAIN: &[u8] = b"MISAKA/TB1/carriage/edge/v1/genesis/65536/history1/stage1/T13-MARKET-1/custody1/paid1/control1";
 const PAID_DOMAIN: &[u8] = b"MISAKA/TB1/carriage/edge/v1/genesis/65536/history1/stage1/paid1";
 const PAID_MARKET_DOMAIN: &[u8] = b"MISAKA/TB1/carriage/edge/v1/genesis/65536/history1/stage1/T13-MARKET-1/custody1/paid1";
 // Separate domains pin the planner, absolute genesis origin, history codec
@@ -67,6 +69,7 @@ impl Rules {
             EDGE_MARKET_VERSION => MARKET_DOMAIN,
             PAID_VERSION => PAID_DOMAIN,
             PAID_MARKET_VERSION => PAID_MARKET_DOMAIN,
+            RESERVED_MARKET_VERSION => RESERVED_MARKET_DOMAIN,
             _ => RULES_DOMAIN,
         }, self)
     }
@@ -75,12 +78,16 @@ impl Rules {
         matches!(self.version, EDGE_VERSION | EDGE_MARKET_VERSION) || self.paid_transport()
     }
 
+    pub fn reserved_control(&self) -> bool {
+        self.version == RESERVED_MARKET_VERSION
+    }
+
     pub fn paid_transport(&self) -> bool {
-        matches!(self.version, PAID_VERSION | PAID_MARKET_VERSION)
+        matches!(self.version, PAID_VERSION | PAID_MARKET_VERSION | RESERVED_MARKET_VERSION)
     }
 
     pub fn market_custody(&self) -> bool {
-        matches!(self.version, EDGE_MARKET_VERSION | PAID_MARKET_VERSION)
+        matches!(self.version, EDGE_MARKET_VERSION | PAID_MARKET_VERSION | RESERVED_MARKET_VERSION)
     }
 
     pub fn processing_ms(&self) -> io::Result<u64> {

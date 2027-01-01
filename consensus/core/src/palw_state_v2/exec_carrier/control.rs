@@ -219,9 +219,10 @@ impl ReserveOpening {
     }
 
     fn available_on(&self, state: &PalwChainStateV2, policy: &SchedulePolicy, elapsed_ms: u64) -> bool {
-        let Some(control) = policy.control_slot(elapsed_ms) else { return false };
+        let Ok(calendar) = state.tb1_effective_schedule(policy) else {return false};
+        let Some(control) = calendar.control_slot(elapsed_ms) else { return false };
         state.exec_slot_cursor().is_some_and(|closed| control > closed)
-            && policy.reservation_lead_fits(control, elapsed_ms, self.freeze.first_slot)
+            && calendar.reservation_lead_fits(control, elapsed_ms, self.freeze.first_slot)
             && self.reservation_unused_on(state)
     }
 
@@ -265,6 +266,7 @@ pub fn eligible_slots(
         return Err(invalid("invalid protected SCHEDULE slot range"));
     }
     let route = state.kernel_route.as_ref().ok_or_else(|| invalid("missing selected SCHEDULE state"))?;
+    let calendar=state.tb1_effective_schedule(policy)?;
     let mut occupied = BTreeSet::new();
     for plan in SchedulePlan::read_all(native, policy, parent)? {
         let round = plan.round();
@@ -274,7 +276,7 @@ pub fn eligible_slots(
         }
     }
     Ok((freeze.first_slot..freeze.end_slot_exclusive)
-        .filter(|s| policy.exec_slot_mask & (1u64 << (s % 64)) != 0 && !occupied.contains(s))
+        .filter(|s| calendar.exec_slot(*s) && !occupied.contains(s))
         .collect())
 }
 
@@ -338,7 +340,7 @@ impl super::AcceptedCarrier {
             return Ok(());
         }
         let market = policy.selected_market_calendar(state)?;
-        if market && policy.control_slot(self.carrier.rate_clock_ms) != Some(self.carrier.global_slot) {
+        if market && state.tb1_effective_schedule(policy)?.control_slot(self.carrier.rate_clock_ms) != Some(self.carrier.global_slot) {
             return Ok(());
         }
         let additions = match changes(native, self.parent, point, tx, state, policy, market.then_some(self.inclusion_window()), &mut unspent) {
@@ -417,7 +419,7 @@ fn changes(
                 .ok_or_else(|| invalid("missing approved reservation plan"))?;
             if let Some(window) = market {
                 if !market_evidence_live(&plan, point.daa_score)
-                    || !policy.market_freeze_fits(window.accepting_slot, window.rate_clock_ms, opening.freeze.first_slot)
+                    || !state.tb1_effective_schedule(policy)?.market_freeze_fits(window.accepting_slot, window.rate_clock_ms, opening.freeze.first_slot)
                 {
                     return Err(invalid("SCHEDULE cannot fit the next protected publication turn"));
                 }

@@ -110,6 +110,7 @@ impl<'a> TransitionBuilder<'a> {
     ) -> Self {
         Self {
             native_reservation,
+            reserved_control: None,
             tfp1_history_journal_parent: None,
             tfp1_original_prefix: None,
             queued_public_admissions: Vec::new(),

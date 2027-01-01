@@ -415,6 +415,7 @@ impl PalwChainStateV2 {
                 }
                 continue;
             }
+            if current { super::control_slots::quote(params,native,self,body,candidate_daa)?; }
             let carrier = carrier_demand(params, body)?;
             // Do not retire earlier signed owners because a local worker
             // would now decline to originate the same operation. Only a

@@ -1923,8 +1923,15 @@ impl VirtualStateProcessor {
             let elapsed = if self.native_redemption_params_v33.palw_tx_profile_at(virtual_state.daa_score).is_some() {
                 Some(self.exec_rate_clock_ms(virtual_state.ghostdag_data.selected_parent, &policy).map_err(Self::tx_template_time_error)?)
             } else { policy.rate_clock.elapsed_ms(stamp) };
-            let next = elapsed.and_then(|elapsed| policy.control_slot(elapsed))
-                .and_then(|slot| policy.next_control_timestamp(slot))
+            let calendar=if self.native_redemption_params_v33.palw_tb1_carriage.is_some_and(|r|r.reserved_control()) {
+                let unavailable=|| Self::tx_template_time_error(kaspa_consensus_core::palw_state_v2::exec_carrier::LookupError::Local(
+                    kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable));
+                let state=self.palw_candidate_state_v2_checked(virtual_state.ghostdag_data.selected_parent).map_err(|_|unavailable())?;
+                state.check_control_checkpoint(&self.native_redemption_params_v33).map_err(|_|unavailable())?;
+                state.tb1_effective_schedule(&policy).map_err(|_|unavailable())?
+            }else{policy.base_calendar()};
+            let next = elapsed.and_then(|elapsed| calendar.control_slot(elapsed))
+                .and_then(|slot| calendar.next_control_timestamp(slot))
                 .ok_or_else(|| RuleError::BadPalwCommitmentShape("no advancing protected SCHEDULE slot".into()))?;
             let tx = self.native_redemption_params_v33.palw_tx_profile_at(virtual_state.daa_score);
             let proposed = base_recovery_stamp(

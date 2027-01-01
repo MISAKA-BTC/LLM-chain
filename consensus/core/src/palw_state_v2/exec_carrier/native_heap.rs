@@ -24,7 +24,7 @@ native_enum!(UnifiedCarrierKindV1; RealAttempt, ExecCarrier, BaseBlock, Heartbea
 native_struct!(UnifiedCarrierV1; version, network_id, policy_generation, global_slot, carrier_kind, header_id,
     rate_clock_ms, payload_wire_bytes, payload_flow);
 native_struct!(CertifiedUse; seed, round_ref, freeze_id, allocation_root, spend, hold, publication, certificate);
-native_struct!(AcceptedCarrier; parent, block, carrier, changes, spend);
+native_struct!(AcceptedCarrier; effective_turn, parent, block, carrier, changes, spend);
 native_enum!(Result<AcceptedCarrier, LookupError>; Ok(carrier), Err(fault));
 
 impl NativeHeapV1 for LookupError {

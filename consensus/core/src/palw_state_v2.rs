@@ -14086,6 +14086,7 @@ impl PalwBondRegistrationIndexV1 {
 }
 
 struct TransitionBuilder<'a> {
+    reserved_control: Option<crate::palw_unified_carrier_and_eligibility_v1::schedule::reserved::Booking>,
     tfp1_history_journal_parent: Option<Hash64>,
     tfp1_original_prefix: Option<objects::Tfp1OriginalPrefixV1>,
     /// Admission rows captured while installing a protected original. Written

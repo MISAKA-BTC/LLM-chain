@@ -263,7 +263,7 @@ fn check_checkpoint_origins(route: &PalwKernelRouteStateV1, market: Option<Sched
             let earliest = cut.freeze_slot.checked_mul(crate::palw_unified_carrier_and_eligibility_v1::UAI1_CARRIER_SLOT_MS_V1)
                 .ok_or_else(invalid)?;
             if cut.anchor != policy.plan_anchor || !super::matches_carrier_policy(&freeze, &policy)
-                || !policy.market_freeze_fits(cut.freeze_slot, earliest, freeze.first_slot)
+                || !crate::palw_state_v2::qf1_terminal_court::position::from_route(route,&policy)?.market_freeze_fits(cut.freeze_slot, earliest, freeze.first_slot)
             {
                 return Err(invalid());
             }
@@ -366,7 +366,7 @@ fn check_checkpoint_origins(route: &PalwKernelRouteStateV1, market: Option<Sched
         let current = market.filter(|p| p.purpose_domain == freeze.purpose_domain);
         let timing = p.verify_opening(route, &freeze, &cut, current.map_or(0, |p| p.publication_lead_slots))?;
         if let Some(policy) = current {
-            if !policy.market_publication_fits(timing, freeze.first_slot) {
+            if !crate::palw_state_v2::qf1_terminal_court::position::from_route(route,&policy)?.market_publication_fits(timing, freeze.first_slot) {
                 return Err(invalid());
             }
             certificates.insert((g, r), (p.block, p.marker));

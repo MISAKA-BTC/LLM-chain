@@ -13,9 +13,13 @@ struct Opportunity {
 }
 
 impl Opportunity {
+    #[cfg(test)]
     fn open(policy: &SchedulePolicy, elapsed: u64, closed: Option<u64>) -> Option<Self> {
+        Self::selected(&super::reserved::Effective::base(policy),elapsed,closed)
+    }
+    fn selected(policy: &super::reserved::Effective<'_>, elapsed: u64, closed: Option<u64>) -> Option<Self> {
         let control = policy.control_slot(elapsed)?;
-        if control <= closed? {
+        if control <= closed? || policy.owner(control).is_some() {
             return None;
         }
         // Control validation requires the header to open an EXEC slot
@@ -43,25 +47,13 @@ impl SchedulePolicy {
     // The freeze carrier's *own* timestamp sets the minimum elapsed
     // time at its child. A run of protected slots can close several
     // indices at once before that child can publish.
-    fn next_publication_turn(&self, control: u64, elapsed: u64) -> Option<(u64, u64)> {
-        let stamp = self.next_control_timestamp(control)?;
-        let floor = self.rate_clock.fold_elapsed_ms(Some(elapsed), stamp)?;
-        Some((self.control_slot(floor)?, floor / UAI1_CARRIER_SLOT_MS_V1))
+    #[cfg(test)]
+    fn next_publication_turn(&self,control:u64,elapsed:u64)->Option<(u64,u64)> {
+        super::reserved::Effective::base(self).next_publication_turn(control,elapsed)
     }
-
-    /// Local lower bound for an unsigned TX reservation. No authority
-    /// to freeze, publish or consume is inferred from a positive answer.
-    /// A later actual timestamp, Blue jump or missing votes may still
-    /// prevent publication. The historical acceptance rules are unchanged.
-    pub fn reservation_lead_fits(&self, control: u64, elapsed_ms: u64, first: u64) -> bool {
-        if self.exec_slot(control) || first <= elapsed_ms / UAI1_CARRIER_SLOT_MS_V1 {
-            return false;
-        }
-        let Some((signed, clock)) = self.next_publication_turn(control, elapsed_ms) else { return false };
-        PublicationTiming { freeze_signed_slot: control, publication_signed_slot: signed, publication_clock_slot: clock }
-            .admits(first, self.publication_lead_slots)
+    pub fn reservation_lead_fits(&self,control:u64,elapsed:u64,first:u64)->bool {
+        super::reserved::Effective::base(self).reservation_lead_fits(control,elapsed,first)
     }
-
     // Only the selected versioned descriptor opts into the stricter
     // calendar. A historical policy may have the very same mask/permit count.
     pub(crate) fn selected_market_calendar(&self, state: &PalwChainStateV2) -> io::Result<bool> {
@@ -73,23 +65,14 @@ impl SchedulePolicy {
         Ok(true)
     }
 
-    pub(crate) fn market_freeze_fits(&self, control: u64, elapsed_ms: u64, first: u64) -> bool {
-        self.control_slot(elapsed_ms) == Some(control) && self.reservation_lead_fits(control, elapsed_ms, first)
+    #[cfg(test)]
+    pub(crate) fn market_freeze_fits(&self,control:u64,elapsed:u64,first:u64)->bool {
+        super::reserved::Effective::base(self).market_freeze_fits(control,elapsed,first)
     }
-
-    pub(crate) fn market_publication_fits(&self, timing: PublicationTiming, first: u64) -> bool {
-        let Some(freeze_ms) = timing.freeze_signed_slot.checked_mul(UAI1_CARRIER_SLOT_MS_V1) else { return false };
-        let Some(publication_ms) = timing.publication_clock_slot.checked_mul(UAI1_CARRIER_SLOT_MS_V1) else { return false };
-        // The cut retains the signed slot only. Its earliest possible
-        // elapsed time suffices to reconstruct the minimum successor clock.
-        !self.exec_slot(timing.freeze_signed_slot)
-            && self.next_publication_turn(timing.freeze_signed_slot, freeze_ms)
-                .is_some_and(|(_, clock)| clock <= timing.publication_clock_slot)
-            && self.control_slot(publication_ms) == Some(timing.publication_signed_slot)
-            && self.next_control_timestamp(timing.publication_signed_slot).is_some()
-            && timing.admits(first, self.publication_lead_slots)
+    #[cfg(test)]
+    pub(crate) fn market_publication_fits(&self,timing:PublicationTiming,first:u64)->bool {
+        super::reserved::Effective::base(self).market_publication_fits(timing,first)
     }
-
     pub(crate) fn market_inventory_fits(&self, count: usize, slots: &[u64]) -> bool {
         count > 0 && count <= self.max_reservation_changes as usize && count <= slots.len()
             && slots.len() as u64 <= self.max_schedule_slots
@@ -115,7 +98,7 @@ impl SchedulePolicy {
         if plans.len() > self.max_plan_entries as usize || state.last_point().is_none_or(|point| point.block != parent) {
             return Err(invalid("SCHEDULE publication plans exceed limit or differ from parent"));
         }
-        let Some(turn) = Opportunity::open(self, elapsed_ms, state.exec_slot_cursor()) else { return Ok(Vec::new()) };
+        let Some(turn) = Opportunity::selected(&state.tb1_effective_schedule(self)?, elapsed_ms, state.exec_slot_cursor()) else { return Ok(Vec::new()) };
         let mut queue = Vec::new();
         for (index, plan) in plans.iter().enumerate() {
             let timing = plan.timing();
@@ -285,4 +268,55 @@ mod tests {
         assert!(Opportunity { clock: 10, ..t }.rank(8, 20, 30).is_none());
         assert!(Opportunity { clock: u64::MAX, ..turn() }.rank(8, u64::MAX, 30).is_none());
     }
+}
+
+impl super::reserved::Effective<'_> {
+    fn next_publication_turn(&self, control: u64, elapsed: u64) -> Option<(u64, u64)> {
+        if self.owner(control).is_some() {return None;}
+        let mut turn = control;
+        let mut floor = elapsed;
+        // The intervening turn belongs to TB1. A market publisher has
+        // to wait for the following permanent control.
+        for _ in 0..2 {
+            let stamp = self.next_control_timestamp(turn)?;
+            floor = self.rate_clock.fold_elapsed_ms(Some(floor), stamp)?;
+            turn = self.control_slot(floor)?;
+            if self.owner(turn).is_none() {
+                return Some((turn, floor / UAI1_CARRIER_SLOT_MS_V1));
+            }
+        }
+        None
+    }
+
+    /// Local lower bound for an unsigned TX reservation. No authority
+    /// to freeze, publish or consume is inferred from a positive answer.
+    /// A later actual timestamp, Blue jump or missing votes may still
+    /// prevent publication. The historical acceptance rules are unchanged.
+    pub fn reservation_lead_fits(&self, control: u64, elapsed_ms: u64, first: u64) -> bool {
+        if self.exec_slot(control) || first <= elapsed_ms / UAI1_CARRIER_SLOT_MS_V1 {
+            return false;
+        }
+        let Some((signed, clock)) = self.next_publication_turn(control, elapsed_ms) else { return false };
+        PublicationTiming { freeze_signed_slot: control, publication_signed_slot: signed, publication_clock_slot: clock }
+            .admits(first, self.publication_lead_slots)
+    }
+
+    pub(crate) fn market_freeze_fits(&self, control: u64, elapsed_ms: u64, first: u64) -> bool {
+        self.control_slot(elapsed_ms) == Some(control) && self.reservation_lead_fits(control, elapsed_ms, first)
+    }
+
+    pub(crate) fn market_publication_fits(&self, timing: PublicationTiming, first: u64) -> bool {
+        let Some(freeze_ms) = timing.freeze_signed_slot.checked_mul(UAI1_CARRIER_SLOT_MS_V1) else { return false };
+        let Some(publication_ms) = timing.publication_clock_slot.checked_mul(UAI1_CARRIER_SLOT_MS_V1) else { return false };
+        // The cut retains the signed slot only. Its earliest possible
+        // elapsed time suffices to reconstruct the minimum successor clock.
+        self.owner(timing.publication_signed_slot).is_none()
+            && !self.exec_slot(timing.freeze_signed_slot)
+            && self.next_publication_turn(timing.freeze_signed_slot, freeze_ms)
+                .is_some_and(|(_, clock)| clock <= timing.publication_clock_slot)
+            && self.control_slot(publication_ms) == Some(timing.publication_signed_slot)
+            && self.next_control_timestamp(timing.publication_signed_slot).is_some()
+            && timing.admits(first, self.publication_lead_slots)
+    }
+
 }

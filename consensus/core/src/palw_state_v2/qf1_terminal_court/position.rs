@@ -4,6 +4,31 @@
 use super::*;
 use crate::palw_kernel_route_v1::PalwKernelRouteStateV1;
 use std::io;
+use crate::palw_unified_carrier_and_eligibility_v1::schedule::{SchedulePolicy, reserved::{Booking, Effective}};
+// Current, two preparations ahead, intake boundary and retained previous
+// turns. A full checkpoint refuses growth; never evict live commitments.
+const MAX_ROWS: usize = 6;
+const FORMAT: [u8;8] = *b"TB1RSC01";
+type Extension = ([u8;8], [Booking; MAX_ROWS]);
+pub(super) const RESERVED_SIZE: usize = SIZE + 8 + MAX_ROWS * (64 + 8 + 8);
+fn bookings(raw: &[u8]) -> io::Result<Vec<Booking>> {
+    if raw.len()==SIZE {return Ok(vec![]);}
+    if raw.len()!=RESERVED_SIZE {return Err(invalid());}
+    let (tag, entries): Extension = borsh::from_slice(&raw[SIZE..])?;
+    if tag!=FORMAT {return Err(invalid());}
+    let mut rows=Vec::new();
+    let mut empty=false;
+    let mut previous=0;
+    for row in entries {
+        if row==Booking::default(){empty=true;continue;}
+        if empty || row.start<=previous || rows.iter().any(|r:&Booking|r.owner==row.owner) {return Err(invalid());}
+        row.slots()?;
+        previous=row.start;
+        rows.push(row);
+    }
+    Ok(rows)
+}
+
 
 pub(in crate::palw_state_v2) const FIRST: &[u8] = b"TB1/carriage/first-lease/v1";
 pub(super) const FIRST_SIZE: usize = 6 * 64 + 8;
@@ -21,9 +46,15 @@ fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "TB1 selected cursor differs")
 }
 
+pub(in crate::palw_state_v2) fn from_route<'a>(route:&PalwKernelRouteStateV1,policy:&'a SchedulePolicy)->io::Result<Effective<'a>> {
+    let rows=route.aux.get(&(TABLE,KEY.to_vec())).map(|raw|bookings(raw)).transpose()?.unwrap_or_default();
+    Effective::selected(policy,&rows)
+}
+
 impl Cursor {
     fn decode(raw: &[u8]) -> io::Result<Self> {
-        let c: Self = borsh::from_slice(raw)?;
+        bookings(raw)?;
+        let c: Self = borsh::from_slice(&raw[..SIZE])?;
         if [c.genesis, c.rules, c.parent, c.tip].contains(&Hash64::default())
             || c.tip == c.parent
             || c.tip == c.genesis
@@ -62,6 +93,37 @@ fn check_first(c: Cursor, ids: [Hash64; 6], edge: u64, assignment: Hash64, start
 }
 
 impl PalwChainStateV2 {
+    fn reserved_rows(&self) -> io::Result<Vec<Booking>> {
+        let Some(raw)=self.kernel_route.as_ref().and_then(|r|r.aux.get(&(TABLE,KEY.to_vec()))) else {return Ok(vec![])};
+        if raw.len()==SIZE {return Ok(vec![]);}
+        let cursor=Cursor::decode(raw)?;
+        if self.last_point().is_none_or(|p|p.block!=cursor.tip){return Err(invalid());}
+        bookings(raw)
+    }
+
+    pub fn tb1_effective_schedule<'a>(&self, policy:&'a SchedulePolicy) -> io::Result<Effective<'a>> {
+        Effective::selected(policy,&self.reserved_rows()?)
+    }
+
+    pub fn check_control_checkpoint(&self, params:&crate::config::params::Params) -> io::Result<()> {
+        let expected=params.palw_tb1_carriage.filter(|r|r.reserved_control());
+        let Some(raw)=self.kernel_route.as_ref().and_then(|r|r.aux.get(&(TABLE,KEY.to_vec()))) else {
+            if expected.is_some() && self.last_point().is_some_and(|p|p.block!=params.genesis.hash) {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            return Ok(());
+        };
+        if let Some(rules)=expected {
+            if raw.len()!=RESERVED_SIZE {return Err(io::ErrorKind::WouldBlock.into());}
+            self.tb1_selected_position(params.genesis.hash,rules.id())?;
+            for row in bookings(raw)? {
+                let job=self.fast_cycle_offer(row.owner)?.ok_or(io::ErrorKind::WouldBlock)?;
+                if job.offer.cycle_sequence.checked_mul(600)!=Some(row.start) {return Err(invalid());}
+            }
+        } else if raw.len()!=SIZE {return Err(invalid());}
+        Ok(())
+    }
+
     pub(crate) fn tb1_first_lease_spent(&self) -> io::Result<bool> {
         let route = self.kernel_route.as_ref().ok_or_else(invalid)?;
         validate_snapshot(route)?;
@@ -107,6 +169,28 @@ pub(in crate::palw_state_v2) fn advance(
     }
     let number = parent.tb1_selected_position(genesis, rules).map_err(|_| bad())?.checked_add(1).ok_or_else(bad)?;
     let row = Cursor { genesis, rules, parent: p.block, tip: ctx.block, number };
+    if builder.extras.tb1_edge_rules.is_some_and(|r|r.reserved_control()) {
+        if p.block!=genesis && parent.kernel_route.as_ref().and_then(|r|r.aux.get(&(TABLE,KEY.to_vec())))
+            .is_none_or(|raw|raw.len()!=RESERVED_SIZE) {return Err(bad());}
+        let mut rows=parent.reserved_rows().map_err(|_|bad())?;
+        // Keep the entire live slot range plus the previous two 64-slot
+        // periods. Previous cursor bytes remain in the ordinary undo delta.
+        if let Some(closed)=parent.exec_slot_cursor() {
+            rows.retain(|r|r.start.saturating_add(270+128)>=closed);
+        }
+        if let Some(new)=builder.reserved_control.take() {
+            if rows.len()>=MAX_ROWS || rows.iter().any(|r|r.owner==new.owner || r.start==new.start) {return Err(bad());}
+            let accepted=builder.state.fast_cycle_offer(new.owner).map_err(|_|bad())?.ok_or_else(bad)?;
+            if accepted.accepted.block!=ctx.block || accepted.offer.cycle_sequence.checked_mul(600)!=Some(new.start){return Err(bad());}
+            new.slots().map_err(|_|bad())?;
+            rows.push(new);
+            rows.sort_by_key(|r|r.start);
+        }
+        let mut entries=[Booking::default();MAX_ROWS];
+        entries[..rows.len()].copy_from_slice(&rows);
+        return builder.write_kernel_row_encoded_v1(TABLE,KEY,Some(&(row,FORMAT,entries)));
+    }
+    if builder.reserved_control.is_some(){return Err(bad());}
     builder.write_kernel_row_encoded_v1(TABLE, KEY, Some(&row))
 }
 
@@ -139,4 +223,28 @@ fn w12_initial_lease_consumption_is_bound_to_its_branch_and_start() {
     }
     assert!(check_first(c, row, 6, h(3), h(4)).is_err());
     assert!(check_first(c, row, 4, h(3), h(4)).is_err());
+}
+
+#[test]
+fn reserved_control_cursor_preserves_old_codec_and_rejects_malformed_suffix() {
+    let h = Hash64::from_u64_word;
+    let cursor = Cursor { genesis: h(1), rules: h(2), parent: h(1), tip: h(3), number: 1 };
+    let old = borsh::to_vec(&cursor).unwrap();
+    assert_eq!(old.len(), SIZE);
+    assert!(bookings(&old).unwrap().is_empty());
+    let mut rows = [Booking::default(); MAX_ROWS];
+    let row = Booking {owner:h(4),start:600,bits:1 | (1<<37)};
+    rows[0] = row;
+    let mut raw = borsh::to_vec(&(cursor, FORMAT, rows)).unwrap();
+    assert_eq!(raw.len(), RESERVED_SIZE);
+    assert_eq!(bookings(&raw).unwrap(), vec![row]);
+    assert_eq!(row.slots().unwrap(), vec![572,868]);
+    assert!(Cursor::decode(&raw).is_ok());
+    raw[SIZE] ^= 1;
+    assert!(Cursor::decode(&raw).is_err());
+    for bad in [row, Booking{owner:h(5),..row}, Booking{start:1200,..row},
+                Booking{start:1200,owner:h(5),bits:1<<8}] {
+        rows[1]=bad;
+        assert!(Cursor::decode(&borsh::to_vec(&(cursor,FORMAT,rows)).unwrap()).is_err());
+    }
 }

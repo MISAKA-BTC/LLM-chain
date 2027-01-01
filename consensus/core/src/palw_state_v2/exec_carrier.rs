@@ -283,12 +283,17 @@ pub trait NativeCarrierAuthority {
     /// Missing history or an unauthenticated reservation is a lookup failure.
     fn eligible_schedule_slots(&self, parent: Hash64, freeze: &ScheduleFreeze, policy: &SchedulePolicy)
         -> Result<Vec<u64>, Self::Error>;
+    fn additional_control(&self, _parent:Hash64, _elapsed:u64, _policy:&SchedulePolicy)->Result<Option<u64>,Self::Error>{
+        Ok(None)
+    }
     fn verify_carrier(&self, parent: Hash64, block: Hash64, policy: &SchedulePolicy)
         -> Result<(UnifiedCarrierV1, Vec<ReservationChange>), Self::Error>;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AcceptedCarrier {
+    // Authenticated by the native reader at this exact parent. Ephemeral.
+    effective_turn: Option<u64>,
     parent: Hash64,
     block: Hash64,
     carrier: UnifiedCarrierV1,
@@ -545,7 +550,7 @@ impl AcceptedCarrier {
             return Err("common carrier differs from network or policy generation");
         }
         if self.carrier.carrier_kind == UnifiedCarrierKindV1::Tb1Control
-            && (self.spend.is_some() || policy.control_slot(self.carrier.rate_clock_ms) != Some(self.carrier.global_slot))
+            && (self.spend.is_some() || self.effective_turn.or_else(||policy.control_slot(self.carrier.rate_clock_ms)) != Some(self.carrier.global_slot))
         {
             return Err("TB1 control outside its selected protected slot");
         }
@@ -588,7 +593,10 @@ impl AcceptedCarrier {
 
     pub fn from_native<A: NativeCarrierAuthority>(authority: &A, parent: Hash64, block: Hash64, policy: &SchedulePolicy) -> Result<Self, A::Error> {
         let (carrier, changes) = authority.verify_carrier(parent, block, policy)?;
-        Ok(Self { parent, block, carrier, changes, spend: None })
+        let effective_turn=if carrier.carrier_kind==UnifiedCarrierKindV1::Tb1Control {
+            authority.additional_control(parent,carrier.rate_clock_ms,policy)?
+        } else {None};
+        Ok(Self { effective_turn,parent, block, carrier, changes, spend: None })
     }
 
     pub fn bind_exec<A: ScheduleAuthority>(
@@ -959,6 +967,15 @@ fn apply_one(builder: &mut TransitionBuilder<'_>, parent: &PalwChainStateV2, ctx
         return Err(bad("TB1 control requires a selected W12 contract"));
     }
     accepted.check_policy(&policy).map_err(bad)?;
+    if extras.tb1_edge_rules.is_some_and(|r|r.reserved_control()) {
+        let calendar=parent.tb1_effective_schedule(&policy).map_err(|_|bad("missing selected calendar"))?;
+        if carrier.carrier_kind==UnifiedCarrierKindV1::ExecCarrier {
+            if !calendar.exec_slot(carrier.global_slot) {return Err(bad("reserved slot cannot consume EXEC"));}
+        } else if calendar.control_slot(carrier.rate_clock_ms)!=Some(carrier.global_slot)
+            || (calendar.owner(carrier.global_slot).is_some() && carrier.carrier_kind!=UnifiedCarrierKindV1::Tb1Control) {
+            return Err(bad("carrier differs from selected control reservation"));
+        }
+    }
     if let Some(previous) = builder.state.exec_slot_cursor()
         && carrier.global_slot <= previous {
         return Err(bad("common carrier slot already closed"));
@@ -1182,6 +1199,7 @@ mod schedule_binding_tests {
         let (_, activation) = crate::palw_gc2::minimal_activation_v1::fixture();
         let policy = SchedulePolicy { permit_lifetime_slots: 3, exec_slot_mask: 1 << 11, ..activation.schedule };
         let mut accepted = AcceptedCarrier {
+            effective_turn: None,
             parent: Hash64::from_u64_word(1), block: Hash64::from_u64_word(2), changes: Vec::new(), spend: None,
             carrier: UnifiedCarrierV1 {
                 version: 1, network_id: policy.carrier_network, policy_generation: policy.generation, global_slot: 10,

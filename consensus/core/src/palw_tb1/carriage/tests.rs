@@ -69,7 +69,7 @@ fn absolute_slots_are_half_open_and_rules_fix_every_timing_bound() {
     assert!(r.slot(42_000).is_err());
     assert!(r.proposal_window(32).is_err());
     for invalid in [
-        Rules { version: 6, ..r },
+        Rules { version: 7, ..r },
         Rules { order: [3, 2, 0, 3], ..r },
         Rules { quorum: 2, ..r },
         Rules { max_faults: 2, ..r },
@@ -216,7 +216,7 @@ fn a_stalled_parent_needs_three_live_clocks_and_the_exact_backup_signature() {
 #[test]
 fn paid_actions_require_a_w13_lease_an_unspent_slot_and_the_original_deadlines() {
     assert_eq!(borsh::to_vec(&Purpose::NextLease).unwrap(), [16]);
-    for version in 1..=5 {
+    for version in 1..=6 {
         let r = Rules { version, ..rules(1000) };
         let (parent, mut authority, mut original) = sample(&r);
         assert_eq!(r.permits(Stage::Genesis, Purpose::PaidOperator), version >= 4);

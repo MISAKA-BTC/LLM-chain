@@ -125,7 +125,7 @@ impl PublishedSchedule {
             return Err(invalid("SCHEDULE credit inventory differs from the freeze"));
         }
         if policy.selected_market_calendar(freeze_state)?
-            && (!policy.market_publication_fits(timing, freeze.first_slot)
+            && (!freeze_state.tb1_effective_schedule(policy)?.market_publication_fits(timing, freeze.first_slot)
                 || !policy.market_inventory_fits(inventory.credits.len(), &inventory.eligible_slots))
         {
             return Err(invalid("SCHEDULE violates the selected market calendar"));

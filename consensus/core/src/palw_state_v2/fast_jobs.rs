@@ -116,6 +116,7 @@ impl AcceptedJobOfferV1 {
 }
 #[derive(Clone)]
 pub struct VerifiedJobAdmission {
+    controls: Option<crate::palw_unified_carrier_and_eligibility_v1::schedule::reserved::Booking>,
     // Private, ephemeral, bound to receipt.accepted and expected_parent.
     shared_job_capacity: bool,
     expected_parent: Hash64,
@@ -369,7 +370,8 @@ pub fn verify_admission(
     let registration_from = quote.budget_registration_from(params, point.daa_score).ok_or_else(|| invalid("inactive Job registration"))?;
     let admission_block = state.effective_admission_receipt_at_cut(quote.model, point.daa_score, params.palw_current_protocol_cut())
         .map(|(block, _)| block);
-    let proof=VerifiedJobAdmission{shared_job_capacity,registration_from,admission_block,expected_parent: state.last_point().ok_or_else(||invalid("missing Job parent"))?.block,receipt,capital,ask,review_snapshot,review_fee};
+    let controls=control_slots::quote(params,native,state,&receipt.offer,point.daa_score)?;
+    let proof=VerifiedJobAdmission{controls,shared_job_capacity,registration_from,admission_block,expected_parent: state.last_point().ok_or_else(||invalid("missing Job parent"))?.block,receipt,capital,ask,review_snapshot,review_fee};
     check_initial_stock(state,&proof)?;
     Ok(proof)
 }
@@ -532,6 +534,7 @@ pub fn preflight_unsigned(
     let point=PalwBlockContextV2{block:Hash64::default(),daa_score:candidate_daa,blue_score:candidate_blue,subsidy:0};
     let (row,capital,ask,snapshot,fee)=project_offer(params,native,state,point,body.clone(),|_|false,unspent,locked)
         .map_err(unsigned_hold)?;
+    control_slots::quote(params,native,state,body,candidate_daa)?;
     let lease=state.fast_cycle_lease(body.lease)?.ok_or_else(||invalid("Court capacity lease missing"))?;
     let policy=lease.profile.court;
     policy.check_native_terms(body.job.court,body.job.local,body.job.split,policy.per_turn).map_err(invalid)?;
@@ -910,6 +913,9 @@ pub(super) fn bind(
         write(builder, offer.lease, key(PUBLIC_CONTRACT, id), Some(&contract))?;
     }
     if lease.lease.independent() { write(builder,offer.lease,key(ASSIGNED,offer.job.id()),Some(&id))?; }
+    if let Some(booking)=proof.controls {
+        if booking.owner!=id || builder.reserved_control.replace(booking).is_some(){return Err(INVALID);}
+    }
     write(builder, offer.lease, key(OFFER, id), Some(row))?;
     match (&offer.review, &proof.review_fee) {
         (None, None) => (),
@@ -1084,6 +1090,7 @@ pub use validation::retained_bytes;
 pub(super) use validation::{check_delta, finish_delta, validate_state};
 
 pub mod funding;
+pub(crate) mod control_slots;
 pub mod execution;
 
 #[cfg(test)]
