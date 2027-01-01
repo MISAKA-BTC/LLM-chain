@@ -1,4 +1,13 @@
 # 実装計画と進捗
+## T13 45準備　原資の履歴再生とMinimal採択親の検査
+
+44c `1f412ab0d7` の後続。W13版6の通常時計を保持する。[隔離準備](docs/maintenance/t13-recovery-calendar.md)に入口と制約を記載した。
+
+- 原資の選択確認時に `direct_wallet.run_predecessor` が4所有者の署名journal、8台の選択点と署名済み取引を含む全祖先を記録。停止後に8 DBの識別と4所有者の記録を再検査する。会期内の direct-predecessor-stores.json が欠けた場合は監査を開始しない。
+- `direct_bootstrap.run_prefix` は4 DBの提案と確定バイト列を二度検査し、8台を独立に起動する内部入口。新規の `--stage-paid-p2-prefix` に限り `--prefix-history` を渡す。全ブロックを親から通常の `validate_and_insert_block` に渡し、全台で署名済み受理記録を照合して direct-prefix-run/replayed.json を記録する。DB複製、trusted取込、時計変更、接続先追加はしない。
+- 後続ブロックのIDを生成元から受け、8台の選択点と処理後Rootを照合する。P2発効後でannex発効前の実親だけを対象とし、全台正常停止後に direct-prefix-checkpoint.json へ保存する。通常の後続生成を担う `advance` の接続と、実入力によるMinimal導入、共通予約・有償常駐への接続は残る。再生だけでは発効もFinalも判定しない。
+
+Python 364＋332＋15＋18の重複なし729件成功。新規Rustファイルの整形と差分検査成功。証跡は統合ルートの evidence/t12-devnet-succession/verified45stage.json。今回は合成回帰で、原本DBの実監査・Rust型検査・一括ビルド・実ノード試験は未実施。次の固定候補で kaspad_lib の initial_prefix:: を含めて確認する。APIは共通予算不足のため送信なし。実会期0、Final 0、46行と追加6群は未実施。公開操作なし。
 
 ## T13 44c　8台の原資準備の起動と停止
 

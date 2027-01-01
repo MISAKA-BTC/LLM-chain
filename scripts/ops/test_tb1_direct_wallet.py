@@ -224,6 +224,18 @@ class Predecessor(unittest.TestCase):
         self.fund.assert_called_once()
         self.assertEqual(self.spawn.call_count,8)
 
+    def test_replay_never_connects_and_keeps_predecessor_logs(self):
+        from testnet12_tb1_edge_worker import direct_bootstrap
+        self.logs.mkdir(mode=0o700)
+        self.specs['kind']='w10-p2-prefix-v1'
+        with patch.object(direct_bootstrap,'wait_replay',return_value='anchor') as replay:
+            self.assertEqual(self.run_stage(),'anchor')
+            replay.assert_called_once()
+        self.connect.assert_not_called()
+        self.fund.assert_not_called()
+        self.assertEqual(list(self.logs.iterdir()),[])
+        self.assertEqual(w.pay._read(self.root/'direct-prefix-run'/'stopped.json')['exits'],[0]*8)
+
     def test_start_failure_stops_only_owned_nodes_before_wallet(self):
         self.spawn.side_effect=[*self.children[:3], OSError('launch failed')]
         with self.assertRaisesRegex(OSError,'launch failed'):

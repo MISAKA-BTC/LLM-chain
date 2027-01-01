@@ -176,6 +176,22 @@ class DirectLaunch(unittest.TestCase):
             with self.assertRaises(ValueError):
                 w.audit_argv(self.root, launch, sources=inputs["sources"], terms=put(path, dict(terms, **change)))
 
+    def test_prefix_only_replays_the_same_pinned_sink(self):
+        launch, inputs = self.audit_fixture()
+        path = self.root/'history.json'
+        index = dict(genesis=launch['genesis'],sink=h(20),blocks=[dict(block=h(20))])
+        pin = put(path,index)
+        result = w.prefix(self.root,launch,port_base=34000,history=pin,**inputs)
+        for spec in result['specs']:
+            argv = spec['argv']
+            start = argv.index('--prefix-history')
+            self.assertEqual(argv[start+1:start+3],[str(path),pin['sha256']])
+        for patch in (dict(genesis=h(4)),dict(sink=h(3)),dict(blocks=[]),dict(blocks=[dict(block=h(9))])):
+            wrong = put(path,dict(index,**patch))
+            for entry in (wrong,pin):
+                with self.assertRaises(ValueError):
+                    w.prefix(self.root,launch,port_base=34000,history=entry,**inputs)
+
     def test_prefix_requires_second_native_audit_and_exclusive_empty_store(self):
         launch, inputs = self.audit_fixture()
         result = w.prefix(self.root, launch, port_base=34000, **inputs)

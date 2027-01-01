@@ -231,14 +231,15 @@ def fund_predecessor(root, native, *, verification, approved_sha256, guard, cloc
 
 
 def _run_nodes(root, prepared, native, guard, fund):
-    """Only run specs rederived by run_predecessor. Stop before opening the four original DBs."""
+    """Run rederived specs only. Prefix archives are never linked or funded here."""
     from .direct_launch import PORTS, local
     nodes = prepared['topology']['node']
     layout = dict(ports=[[row['ports'][name] for name in PORTS] for row in nodes], candidates=[])
     require(len(nodes)==len(prepared['specs'])==8, 'incomplete W13 fleet')
     local.free_ports(layout)
     prefix = local.node_stack_prefix()
-    logs = root/'direct-predecessor-run'
+    replay = prepared.get('kind')=='w10-p2-prefix-v1'
+    logs = root/('direct-prefix-run' if replay else 'direct-predecessor-run')
     logs.mkdir(mode=0o700)
     active, stopped = [], False
 
@@ -266,6 +267,9 @@ def _run_nodes(root, prepared, native, guard, fund):
                                         start_new_session=True)
                 active.append(proc)
             retained(logs/f'node-{number}.json',canonical(dict(pid=proc.pid,specSha256=f.pin(spec))))
+        if replay:
+            from .direct_bootstrap import wait_replay
+            return wait_replay(layout,native,check,fund)
         ids = local.connect(layout,native,check,count=8)
         check()
         retained(logs/'connected.json',canonical(dict(peers=ids,genesis=native['genesis'],
@@ -287,6 +291,7 @@ def run_predecessor(root, native, *, guard, verification, approved_sha256, first
                     long_run_limits=None, **inputs):
     """Fresh isolated owner stage. Parent retains the returned lock through native activation and sealing."""
     from palw_fleet_pin import observe_eight_local
+    from . import direct_bootstrap
     from . import direct_launch as launch
     guard()
     prepared = pay._read(root/'direct-predecessor-launch.json')
@@ -315,7 +320,7 @@ def run_predecessor(root, native, *, guard, verification, approved_sha256, first
         def fund(check,ids):
             checkpoint = {}
 
-            def observe(peers, sink):
+            def observe(peers, sink, receipts):
                 check()
                 result = observe_eight_local(peers,sink)
                 point = result['checkpoint']
@@ -323,16 +328,23 @@ def run_predecessor(root, native, *, guard, verification, approved_sha256, first
                         and point['block']==sink!=native['genesis'] and point['genesis']==native['genesis']
                         and point['params']==native['consensusParamsId'] and point['schedule']==native['consensusScheduleId'],
                         'different W13 owner checkpoint')
-                checkpoint.update(result)
+                journals = direct_bootstrap.journal_rows(root,book,receipts)
+                bodies = direct_bootstrap.capture(root,peers[0],point,receipts,check)
+                checkpoint.update(result,journalsSha256=f.pin(journals),bodies=bodies)
 
             paid = fund_predecessor(root,native,verification=verification,approved_sha256=approved_sha256,
                                     guard=check,clock=clock,observe=observe,**inputs)
             require(checkpoint and paid['kind']=='confirmed', 'missing eight-node owner checkpoint')
             return dict(confirmationSha256=f.pin(paid),preparationSha256=f.pin(clock.prep),**checkpoint)
 
+        active()
+        for i in range(1,5):
+            (root/f'node-{i}'/'predecessor-openings').mkdir(mode=0o700)
         report = _run_nodes(root,current,native,active,fund)
         active()
         retained(root/'direct-predecessor-checkpoint.json',canonical(report))
+        confirmation = pay._read(root/'direct-allocation-confirmed.json',4<<20)
+        direct_bootstrap.owner_sources(root,current,report,book,confirmation,active)
         return clock,report
     except BaseException:
         clock.lock.close()

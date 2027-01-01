@@ -309,9 +309,16 @@ def _audited(root, launch, sources, p2, native):
     return argv
 
 
-def prefix(root, launch, *, sources, p2, native, port_base):
+def prefix(root, launch, *, sources, p2, native, port_base, history=None):
     """New archive per node, for native replay below H. No peer override or miner."""
     argv = _audited(root, launch, sources, p2, native)
+    if history is not None:
+        index = _json(root,history,8<<20)
+        point = _sources(root,launch,sources)
+        require(index["genesis"] == launch["genesis"] and index["sink"] == point["block"]
+                and index["blocks"] and index["blocks"][-1]["block"] == point["block"],
+                "different predecessor replay point")
+        argv += _flags("--prefix-history",history)
     topology, specs = fleet(root, argv[0], argv[2:6], port_base, prefix_flags=argv[6:])
     return dict(kind="w10-p2-prefix-v1", topology=topology, specs=specs, clock=dict(mode="wall"),
                 prefixEndExclusive=native["isolatedGc2"]["execAnnex"]["activationDaa"],

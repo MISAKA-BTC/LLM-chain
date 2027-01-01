@@ -390,7 +390,7 @@ def advance(root, native, *, approved_sha256, rpc, guard, invoke, observe=None, 
     _free(peers, cuts, coins+changes)
     stable()
     if observe is not None:
-        observe(peers, sink)
+        observe(peers, sink, receipts)
         stable()
     result = dict(kind="confirmed", planSha256=approved_sha256, receipts=receipts, outputs=coins, ownerChanges=changes,
                   registrations=[s["registration"] for s in allocation["lanes"]],

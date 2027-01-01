@@ -1,6 +1,8 @@
 //! One fresh loopback archive for ordinary validation up to, but excluding,
 //! the annex pinned in a four-DB audited P2. No operator, holder, import,
 //! producer configuration, or alternate clock authority is supplied here.
+pub mod history;
+
 use crate::args::Args;
 use kaspa_consensus_core::config::params::Params;
 use std::{fs, path::Path};
@@ -17,7 +19,7 @@ fn allowed(option: &str) -> bool {
 /// Called before Args can load a config file. The common private process
 /// validation still checks every resolved endpoint and the absence of peers.
 pub fn check_options(options: &[String]) -> Result<(), String> {
-    if std::env::vars_os().any(|(k, _)| k.to_string_lossy().starts_with("KASPAD_"))
+    if std::env::vars_os().any(|(k, _)| k.to_string_lossy().starts_with("KASPAD_") || k.to_string_lossy().starts_with("MISAKA_PAID_DEVNET_CLOCK"))
         || options.iter().any(|arg| !allowed(arg))
         || !["--archival", "--devnet", "--nologfiles"].iter().all(|flag| options.iter().any(|s| s == *flag))
     {

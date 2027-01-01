@@ -37,6 +37,7 @@ use std::{collections::BTreeMap, path::Path, sync::Arc};
 const USAGE: &str = "misaka-rfc12-private-node (requires --features private-integration-config)
 Paid isolated inspection/node: --print-paid-devnet-genesis|--paid-devnet-node|--stage-paid-p2-prefix NETWORK MANIFEST SHA256 RELEASE_PROFILE
   --stage-paid-p2-prefix creates a fresh loopback archive strictly before the audited P2 annex.
+  Only this stage accepts --prefix-history ABSOLUTE_JSON SHA256 for ordinary block-by-block predecessor validation.
   --paid-exec-realtime enables current-round-only production on an isolated GC2 EXEC annex with a TX profile.
   --tb1-first-listing JSON previews a private MSKPDV09 opening in inspection mode only.
   --paid-native-pq FILE SHA256 activates native AccountPolicy only on fresh paid genesis. Cannot combine with --paid-falcon.
@@ -266,6 +267,7 @@ fn run(raw: Vec<String>) -> Result<(), String> {
         let mut options = options.to_vec();
         let mut isolated = None;
         let mut preparing_p2 = false;
+        let mut prefix_history = None;
         let mut falcon_input = None;
         let mut native_pq_input = None;
         let mut capacity_input: Option<(std::path::PathBuf, String)> = None;
@@ -277,6 +279,14 @@ fn run(raw: Vec<String>) -> Result<(), String> {
         let mut audit_sources:Option<(std::path::PathBuf,String)>=None;
         let mut index = 0;
         while index < options.len() {
+            if options[index] == "--prefix-history" {
+                if !prefix || prefix_history.is_some() || options.len() < index + 3 {
+                    return Err("one pinned predecessor history is allowed only during fresh P2 prefix construction".into());
+                }
+                prefix_history = Some((std::path::PathBuf::from(&options[index + 1]), options[index + 2].clone()));
+                options.drain(index..index + 3);
+                continue;
+            }
             #[cfg(unix)]
             if options[index] == "--isolated-delivery-receiver" {
                 if mode != "--paid-devnet-node" || receiver_input.is_some() || options.len() < index + 3 {
@@ -610,6 +620,9 @@ fn run(raw: Vec<String>) -> Result<(), String> {
             if args.palw_exec_realtime && (args.palw_producer_key.is_none() || args.palw_producer_bond.is_none()) {
                 return Err("realtime EXEC requires a producer key and bond".into());
             }
+            let replay = prefix_history.map(|(path, pin)| {
+                kaspad_lib::private_integration::initial_prefix::history::Replay::load(&params, &path, &pin)
+            }).transpose()?;
             let mut config = Config::new(params);
             config.perf.adjust_to_consensus_params(&config.params);
             #[cfg(not(feature = "private-integration-clock"))]
@@ -626,6 +639,9 @@ fn run(raw: Vec<String>) -> Result<(), String> {
             let (core, rpc) = create_private_integration_core_with_runtime(&runtime, &args, private_fd_budget(&args)?, config)?;
             Arc::new(kaspa_core::signals::Signals::new(&core)).init();
             drop(rpc);
+            if let Some(history) = replay {
+                return history.run(core);
+            }
             core.run();
         } else {
             if let [flag, preimages] = options.as_slice() {
