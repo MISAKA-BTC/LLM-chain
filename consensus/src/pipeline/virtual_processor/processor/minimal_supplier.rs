@@ -1,5 +1,6 @@
-//! Local policy for the two current Minimal GC2 postage coins. The pool
+//! Custody of the two current Minimal GC2 postage coins. The pool
 //! receives each carrier independently. Only a complete pair may be mined.
+pub(super) mod body;
 use super::*;
 use kaspa_consensus_core::{
     errors::tx::TxRuleError,

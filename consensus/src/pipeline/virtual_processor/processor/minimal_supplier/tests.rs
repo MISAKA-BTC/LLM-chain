@@ -119,3 +119,87 @@ fn refill_reference_for_a_different_supplier_does_not_displace_the_chosen_reply(
     assert_eq!(fees, vec![5, 8]);
     assert!(complete(&body, &checked, |_, _, _| true));
 }
+
+fn receipt(tx: &Transaction) -> MaterialPayment {
+    MaterialPayment { input: tx.inputs[0].previous_outpoint, transaction: tx.id(), payer: h(6), fee: 100 - tx.outputs[0].value }
+}
+
+#[test]
+fn supplier_body_needs_both_exact_receipts_and_the_same_successor_owner() {
+    let answer = carrier(&[11], 95, REPLY_TAG);
+    let source = carrier(&[12], 92, &reference().encode());
+    let other = carrier(&[13], 97, &[]);
+    let paid = [receipt(&answer), receipt(&source)];
+    let check = |txs: &[Transaction], receipts, owner, amount| {
+        body::reconcile(
+            txs,
+            receipts,
+            |p| Ok(paid.iter().any(|leg| leg.input == p).then_some(h(1))),
+            |p| Ok(paid.iter().any(|leg| p == TransactionOutpoint::new(leg.transaction, 0)).then_some(owner)),
+            |_| Some(UtxoEntry::new(amount, p2pkh_mldsa87_spk(&h(6).as_bytes()), 8, false)),
+        )
+        .unwrap()
+    };
+    let both = [source.clone(), other.clone(), answer.clone()];
+    assert!(check(&both, Some(paid), h(1), 100));
+    assert!(check(std::slice::from_ref(&other), None, h(1), 100));
+    assert!(!check(&both, None, h(1), 100));
+    assert!(!check(&both, Some(paid), h(2), 100));
+    assert!(!check(&both, Some(paid), h(1), 99));
+    assert!(!check(&both[..2], Some(paid), h(1), 100));
+    assert!(!check(&both[1..], Some(paid), h(1), 100));
+    assert!(!check(&[answer.clone(), source.clone(), answer], Some(paid), h(1), 100));
+    assert!(!check(&[carrier(&[11], 96, REPLY_TAG), source], Some(paid), h(1), 100));
+    let mut changed = paid;
+    changed[1].payer = h(9);
+    assert!(!check(&both, Some(changed), h(1), 100));
+    changed = paid;
+    changed.swap(0, 1);
+    assert!(!check(&both, Some(changed), h(1), 100));
+}
+
+#[test]
+fn supplier_body_protects_first_reservation_release_and_all_input_positions() {
+    let tx = carrier(&[13, 11], 97, &[]);
+    for (old, new) in [(true, false), (false, true), (true, true), (false, false)] {
+        let ok = body::reconcile(
+            std::slice::from_ref(&tx),
+            None,
+            |p| Ok((old && p == point(11)).then_some(h(1))),
+            |p| Ok((new && p == point(11)).then_some(h(1))),
+            |_| panic!("no authorized payment"),
+        )
+        .unwrap();
+        assert_eq!(ok, !old && !new);
+    }
+    let missing = body::reconcile(
+        std::slice::from_ref(&tx),
+        None,
+        |_| Ok(None),
+        |p| if p == point(11) { Err(std::io::ErrorKind::WouldBlock.into()) } else { Ok(None) },
+        |_| None,
+    );
+    assert_eq!(missing.unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+}
+
+#[test]
+fn supplier_body_never_reuses_the_change_in_its_own_candidate() {
+    let answer = carrier(&[11], 95, REPLY_TAG);
+    let source = carrier(&[12], 92, &reference().encode());
+    let paid = [receipt(&answer), receipt(&source)];
+    let mut spend = carrier(&[13], 90, &[]);
+    for leg in paid {
+        spend.inputs[0].previous_outpoint = TransactionOutpoint::new(leg.transaction, 0);
+        spend.finalize();
+        assert!(
+            !body::reconcile(
+                &[answer.clone(), source.clone(), spend.clone()],
+                Some(paid),
+                |p| Ok(paid.iter().any(|x| x.input == p).then_some(h(1))),
+                |p| Ok(paid.iter().any(|x| p == TransactionOutpoint::new(x.transaction, 0)).then_some(h(1))),
+                |_| Some(UtxoEntry::new(100, p2pkh_mldsa87_spk(&h(6).as_bytes()), 8, false)),
+            )
+            .unwrap()
+        );
+    }
+}

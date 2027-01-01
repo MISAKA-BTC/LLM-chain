@@ -1996,6 +1996,28 @@ impl VirtualStateProcessor {
         });
         match outcome {
             Ok((next, delta, merged_skips, assignment_materials)) => {
+                // The own-body UTXO pass ran before the Court fold. Only its
+                // actual result can authorize a use of a dedicated pair.
+                if !projecting && self.native_redemption_params_v33.enforces_minimal_supplier_custody() {
+                    let missing = || PalwLocalTransitionFaultV1::Context(
+                        kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable);
+                    if next.minimal_supplier_custody_active(&self.native_redemption_params_v33, current).map_err(|_| missing())? {
+                        let body = if let Some(input) = template_state.as_ref() {
+                            input.candidate.transactions.clone()
+                        } else if let Some(body) = bmr1_candidate_body.as_ref() {
+                            body.clone()
+                        } else {
+                            self.block_transactions_store.get(current).map_err(|_| missing())?
+                        };
+                        let view = selected_parent_utxo_view.compose(&ctx.mergeset_diff);
+                        if !minimal_supplier::body::check(state, &next, current, &body, &view).map_err(|_| missing())? {
+                            return Ok(PalwCandidateResultV3::Refused {
+                                stage: "Minimal Court supplier",
+                                why: "candidate spends reserved funding outside the selected response pair".into(),
+                            });
+                        }
+                    }
+                }
                 // Every active MDC journal must account for every payable subsidy, including
                 // non-parent blue and red sources. Fees, previously funded payouts and
                 // round blocks do not create a new source. Never trim a signed output.
