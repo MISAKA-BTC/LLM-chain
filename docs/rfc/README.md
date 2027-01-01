@@ -1,5 +1,7 @@
 # MISAKA RFC — 実装設計
 
+**T13新規GenesisのCourt通信（2027-01-01 正式採択・未発効）**　[P2P取得と公開要求](0010-materials-and-funded-delivery.md#court-p2p)・[局所反証](0009-court-and-claim-final.md#court-p2p)・[一括署名・一括精算](0012-bonds-budgets-and-slashing.md#court-p2p)・[帯域計上](0014-exec-schedule-and-capacity.md#court-p2p)・[受入条件](0020-devnet-release-and-migration.md#court-p2p)
+
 **T13新規Genesisの最小GC2・6時間公開反証（2027-01-01 正式採択・未発効）**　[HFと供給](0010-materials-and-funded-delivery.md#gc2-cache)・[モデル停止](0007-bft-model-admission.md#gc2-cache)・[証拠の回収](0018-storage-pruning-and-ibd.md#gc2-cache)・[帯域](0014-exec-schedule-and-capacity.md#gc2-cache)・[原資](0012-bonds-budgets-and-slashing.md#gc2-cache)・[補填](0016-position-market-and-rewards.md#gc2-cache)・[停止後の義務](0017-model-stop-and-retirement.md#gc2-cache)・[受入条件](0020-devnet-release-and-migration.md#gc2-cache)
 
 [既存の6時間窓とWork確定条件](../rfc/0011-gate-c-and-consensus-credit.md#trace-replay)を維持し、下記の専用Hot・Cold保管は初回対象から除外する。[実装範囲](../maintenance/t13-gc2-6h-scope.md)
