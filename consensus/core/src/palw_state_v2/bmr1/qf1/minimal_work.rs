@@ -80,7 +80,7 @@ pub(in crate::palw_state_v2) fn check_minimal_work_recovery(state:&PalwChainStat
     let cap=match f.actor {
         WorkFaultActorV1::Miner=>{
             let c:Contract=read(state,row(MINER,f.claim.as_byte_slice()))?.ok_or(INVALID)?;
-            if c.bond!=f.responsibility_source||c.index!=f.liability_lot||c.operator!=f.operator{return Err(INVALID)}c.cap
+            if c.bond!=f.responsibility_source||c.index!=f.liability_lot||c.operator!=f.operator||c.model!=work.source.model{return Err(INVALID)}c.cap
         },
         WorkFaultActorV1::G14=>work.policy.role_liability_sompi[0],
         WorkFaultActorV1::GateC=>work.policy.role_liability_sompi[1],

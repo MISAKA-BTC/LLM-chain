@@ -64,7 +64,9 @@ fn opened(
 ) -> Checked<()> {
     let at = i.checked_sub(1).ok_or(INVALID)?;
     let Entry::ConsumedOffence { key, old: None, new: Some(mark) } = &entries[at] else { return Err(INVALID) };
+    let original = state.gc2_original_source(r.claim).map_err(|_| INVALID)?.ok_or(INVALID)?;
     if *key != id
+        || mark.execution_root != original.work.execution_anchor
         || mark.kind != PalwOffenceKindV1::CourtConviction
         || mark.claim_id != r.claim
         || mark.accused != r.funding.0
@@ -88,6 +90,9 @@ fn opened(
     {
         return Err(INVALID);
     }
+    // Reopen the frozen role price and the retained lot even on a zero
+    // collection or after release. Neither needs the current seat holder.
+    check_minimal_work_recovery(state, &actor, &r)?;
     let lot = state.bmr1_lot_checked_v1(r.funding, r.lot)?.ok_or(INVALID)?;
     physical(r, actor.actor, actor.operator, lot.model, &entries[..at])?;
     // A zero debit may elide a no-op totals write. It never creates a reward.
