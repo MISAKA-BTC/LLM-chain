@@ -1,6 +1,6 @@
 # T13 新規Genesisと初回Mainnetの実装対象
 
-第295回。判定日は固定候補の実測日とは独立。[原台帳99行](t13-implementation-finish92.md)と[復元表](t13-recovery-closure-matrix.md)のIDを維持する。[適用範囲の整理](t13-implementation-finish92-handoff.md#handoff284)と第283回の調査を引き継ぐ。初回構成は最小検証GC2。T12移行、EVM非搭載ノードでの有償PQ起動は別工程。網ID、鍵、発効値、承認履歴を共有しない。
+第296回。判定日は固定候補の実測日とは独立。[原台帳99行](t13-implementation-finish92.md)と[復元表](t13-recovery-closure-matrix.md)のIDを維持する。[適用範囲の整理](t13-implementation-finish92-handoff.md#handoff284)と第283回の調査を引き継ぐ。初回構成は最小検証GC2。T12移行、EVM非搭載ノードでの有償PQ起動は別工程。網ID、鍵、発効値、承認履歴を共有しない。
 
 | 集計条件 | 対象 | 実装確認 | 要修正 | 検証のみ | 承認・外部入力待ち | 条件付き延期 |
 |---|---:|---:|---:|---:|---:|---:|
@@ -59,3 +59,5 @@
 通常のGC2再起動時は [validate_maturity_cold_start_v1](../../consensus/src/pipeline/virtual_processor/processor/moe3_maturity_restore.rs) で、最新差分の外にある支出可能な残高も含めて[実表](../../consensus/src/model/stores/gc2_bootstrap/recovery.rs)を検査。未完の取込は昇格前に検査し、承認世代の再起動は既存の verify_recovery_v1 で検査する。
 
 [第295回の差分と対象回帰](t13-implementation-finish92-handoff.md#handoff295) ／ [①の観測条件](t13-recovery-closure-drill.md#funds295)。複数の差分を再構成できるのは元の受理済み本文・全入力・各段の両端を照合できる場合に限る。停止中の再試行と既払再計算で原本が矛盾すれば復帰不可。
+
+[第296回の差分と対象回帰](t13-implementation-finish92-handoff.md#handoff296) ／ [①の観測条件](t13-recovery-closure-drill.md#funds296)。支払前の表が使えない取込・再起動でも受理済み本文と全原資を再読する。復旧では一つの出力時点に継承された既払・未払を契約別に照合し、二重使用や原資IDの不一致を拒否する。

@@ -3769,3 +3769,21 @@ R05は `recovery_resolves_both_reviewed_readers_before_opening_the_record_or_rec
 独立復旧は隔離専用。独立承認原本・承認版の読取器と支払再計算器は未設定。全writerと通常クライアントの復帰は未確認。R19独立監査、R63実機資源測定、R66性能比較は①が別判定。
 
 第294回からRust 8ファイル +460/−49、追加回帰4件。[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、外部2。条件付き集計は85行中80行の静的確認。LLMarket `dd1427441d`、Studio `4ea180a` からの現存差分でRust 1208・30（式断片1件は関数内）、Python 118、TOML 8、lock 1、JSON 3、proto 1、TS 19、TSX 11の構文・差分検査成功。仮マージ先LLMarket `348a9547dc`、Studio `44faee8ea8` に競合なし。既存のAGENTS.md差分は保全。[合成入力6件](t13-recovery-closure-api.md)は予算不足でプレビュー照合まで。①が型検査、ビルド、対象回帰、[全46項目とTB1追加6群](t13-recovery-closure-drill.md#funds295)を実施。実マージ、署名、資金操作、配備、公開発効、pushなし。
+
+<a id="handoff296"></a>
+## 第296回　最小GC2の取込と再起動、独立復旧時の原資の再検査
+
+第295回 `eb94d50785` から `codex/t13-implementation-finish92` で継続。LLMarket実装末尾 `5cb740a0ed`、Studio `867deaeae5` は変更なし。[初回構成](#handoff284)で限定Assignment 8行・従来型GC2CRT03 6行を条件付き保留。発効予定・適用済み契約・継承債務があれば対象へ戻す。EVM占有原本、D07、QF1のREVIEW_HOLD、公開条件を維持。T12移行は対象外。
+
+### ①の対象回帰と期待結果
+
+- R30 `160dbce3c0`。`supplier_import_rechecks_the_payer_fee_and_required_clock_after_projection`、`supplier_import_replays_the_exact_pair_before_a_virtual_table_exists` と `supplier_source_holds_only_apply_to_the_same_import_generation`、`maturity_import_keeps_missing_payment_rows_distinct_from_local_resource_waits`、`missing_gc2_utxo_history_cannot_reenter_payment_execution`。以前は受理した子の差分行が欠けると、仮想状態の公開前や支払より新しい保存点で再読できなかった。`validate_maturity_import_utxos_v1`・`validate_recovery_pruning_v1` と `validate_maturity_cold_start_v1` から共通の `check_court_custody_v1` を通す。新しい表を過去の原資として使用せず、同じ取込世代の受理済み本文と元の入力を上限内で再読。受理順・親子のUTXO・両支払の原資・payer・手数料・釣銭を照合。差分の書込みも支払の再実行もしない。
+- R05 `5cb740a0ed`。`recovery_preflight_and_recomputation_check_all_funding_before_the_release_reader` と `tx09_snapshot_and_replay_forbid_shared_payment_and_fee_inputs_across_distinct_locks`、`displaced_recomputation_reopens_paid_and_pending_rows_at_the_join_and_retains_only_the_detached_tail`、`recovered_writers_recheck_paid_points_and_only_still_selected_locks_after_reorg`。旧起点・修正起点・出力時点の継承を検査後、最後の一表に既払と未払を集めてV1・V2別に既存の原資検査を適用。V2は取引IDと出力番号から原資IDを復元し、照合できない行を拒否。取引の重複、手数料の二重使用、釣銭の用途違い、nonce重複では独立再計算器に進めない。異なる枝の原資を合算しない。既存の回帰データにあった架空の重複を分離した。
+
+### 残件と統合
+
+[初回構成と適用根拠](t13-implementation-finish92-mainnet.md)を参照。Prunedの原本再供給は `missing_second_page_resumes_from_another_mirror_after_reopen`、`mirror_recovery_keeps_durable_prefix_without_rereading_or_rewriting_it`。共有地点または保持済み採択起点の再生を優先。Archivalの `archive::reopen` はGenesisからの保有を要求し、現用DBの欠落を他の世代で上書きしない。同じ受理処理内の出力消費、本文で説明できない資金移動、方式変更、探索上限内で取得できない原資は保留。認証済みの原本が必要な場合に再取得から復帰までがつながるかは未確認。新規の任意差分取得は追加していない。両IBD後の資産一致は実証待ち。
+
+独立復旧は隔離専用。RFC-0001 §11.8.1の起点形式と独立記録を区別する。今回の原資検査は独立承認を代行しない。承認された配布物固有の読取器・最終支払commitment算出器と固定原本は未設定。全writerと通常クライアントの復帰は未確認。R19独立監査、R63実機資源測定、R66性能比較は①が別判定。
+
+第295回からRust 10ファイル +316/−54、追加回帰3件。[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、外部2。条件付き集計は85行中80行の静的確認。LLMarket `dd1427441d`、Studio `4ea180a` からの現存差分でRust 1208・30（式断片1件は関数内）、Python 118、TOML 8、lock 1、JSON 3、proto 1、TS 19、TSX 11の構文・差分検査成功。仮マージ先LLMarket `348a9547dc`、Studio `44faee8ea8` に競合なし。既存のAGENTS.md差分は保全。[合成入力4件](t13-recovery-closure-api.md)は予算不足でプレビュー照合まで。①が型検査、ビルド、対象回帰、[全46項目とTB1追加6群](t13-recovery-closure-drill.md#funds296)を実施。実マージ、署名、資金操作、配備、公開発効、pushなし。
