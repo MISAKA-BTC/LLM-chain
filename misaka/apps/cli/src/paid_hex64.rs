@@ -6,7 +6,7 @@ use std::io::Read;
 mod packet_journal;
 mod canonical_work;
 mod court_reporter;
-pub mod court_direct;
+pub use misaka_palw_remote::tb1_exposure::exec_input::court_direct;
 mod watch;
 pub mod original_window;
 pub mod exec_payment;

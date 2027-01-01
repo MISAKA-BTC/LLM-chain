@@ -163,7 +163,7 @@ fn read_history_tile(
     assemble_history_tile(descriptor, attempt, body, position, tile, |query, _| native.palw_qf1_public_opening(tip, claim, query))
 }
 
-fn assemble_history_tile(descriptor: Hash64, attempt: &[u8; 32], body: &LocalOriginalBody, position: u32, tile: u32,
+pub(super) fn assemble_history_tile(descriptor: Hash64, attempt: &[u8; 32], body: &LocalOriginalBody, position: u32, tile: u32,
     mut read: impl FnMut(kaspa_consensus_core::palw_tb1::panel_material::PublicOpening, Option<&[u8]>) -> io::Result<Option<(Vec<u8>, Vec<[u8; 64]>)>>)
     -> io::Result<Option<Vec<u8>>> {
     use kaspa_consensus_core::{palw_qf1::{TreeKind, hex64_tiles::authenticate_ticket_tile}, palw_tb1::panel_material::PublicOpening};

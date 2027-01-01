@@ -45,7 +45,30 @@ pub(super) enum OriginalUse {
     Hold,
 }
 
+use misaka_palw_remote::tb1_exposure::exec_input::court_direct;
+const DIRECT_FILE: &str = "resident-court-direct-v1.json";
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DirectReads {
+    version: u16,
+    genesis: Hash64,
+    authority: Hash64,
+    options: court_direct::Options,
+}
+
+impl DirectReads {
+    fn check(self, genesis: Hash64, authority: Hash64, isolated: bool) -> io::Result<court_direct::Options> {
+        if self.version != 1 || self.genesis != genesis || self.authority != authority {
+            return Err(invalid("direct Court reader belongs to another publisher"));
+        }
+        self.options.validate(isolated)?;
+        Ok(self.options)
+    }
+}
+
 pub(super) struct Worker{
+    direct_reads:Option<court_direct::Options>,
     signed: journal::SignedGroups,
     award_cursor: award::Turns,
     // The notification itself stays pinned until the publication path
@@ -431,7 +454,14 @@ impl Worker{
         // The extension consumes the original journal and group/byte limits.
         // Its payer signature is checked at the funding boundary; no new ID
         // resets already spent local or monetary authority.
-        let mut me=Self{award_cursor:Default::default(),signed:Default::default(),active_turn:None,resume_job:true,original_watch:None,archive_controller:None,root:root.into(),settings:cfg,id,successors,groups:Vec::new(),retained:0,claims:VecDeque::new(),resume_scans:true,reap_after:None,defer_stale:false,claim_cursor:None,cycle_cursor:None,job_cursor:None,supply_cursor:None,turn:0,new_payload_admission:false,fault_page:VecDeque::new(),fault_cursor:None,fault_checks:BTreeMap::new(),fault_pending:None};
+        let direct_reads = bounded_packet(&root.join(DIRECT_FILE),4096)?.map(|raw| {
+            if !cfg.purposes.contains(&Purpose::WorkFault) || cfg.packet_name==DIRECT_FILE
+                || !params.palw_tb1_carriage.as_ref().is_some_and(|r|r.reserved_control()) {
+                return Err(invalid("direct Court reader outside the resident audit scope"));
+            }
+            serde_json::from_slice::<DirectReads>(&raw)?.check(cfg.genesis,id,params.net.to_string().starts_with("devnet"))
+        }).transpose()?;
+        let mut me=Self{direct_reads,award_cursor:Default::default(),signed:Default::default(),active_turn:None,resume_job:true,original_watch:None,archive_controller:None,root:root.into(),settings:cfg,id,successors,groups:Vec::new(),retained:0,claims:VecDeque::new(),resume_scans:true,reap_after:None,defer_stale:false,claim_cursor:None,cycle_cursor:None,job_cursor:None,supply_cursor:None,turn:0,new_payload_admission:false,fault_page:VecDeque::new(),fault_cursor:None,fault_checks:BTreeMap::new(),fault_pending:None};
         let mut missing=false;
         for i in 0..me.settings.maximum_groups{
             match bounded_packet(&root.join(format!("resident-mining-group-{id}-{i}")),me.settings.maximum_retained_bytes.min(MAX_RESIDENT_RECORD as u64)as usize)?{
@@ -691,8 +721,9 @@ impl Worker{
                     && row.lease == work.lease && row.payloads.len() == 2)
                     .map(|row| minimal_facts::requested_coordinate(&row.payloads[0], claim)).transpose()?
             } else { None };
+            let direct=self.direct_reads.as_ref().map(|options|(params,options));
             let result=poll_probe(&mut self.fault_checks,claim,
-                |cursor|minimal_facts::poll_after_request(native,tip,&work,cursor,&self.root,previous),
+                |cursor|minimal_facts::poll_with_direct(native,tip,&work,cursor,&self.root,previous,direct),
                 current)?;
             let payloads=match result{
                 Probe::Proof(bytes) => {
@@ -706,6 +737,12 @@ impl Worker{
                     vec![bytes]
                 }
                 Probe::Request(q)=>{
+                    // Without a configured route, absence of local evidence
+                    // is not a supply dispute. A real discrepancy still goes
+                    // through Proof above. Replay of signed groups is unchanged.
+                    if direct.is_none() && params.palw_tb1_carriage.as_ref().is_some_and(|r|r.reserved_control()){
+                        return Ok(None);
+                    }
                     let Some(pair)=native.palw_qf1_public_opening_request(tip,claim,&[q])? else{return Ok(None)};
                     minimal_facts::check_request_quote(&pair[0],claim,q)?;
                     pair.into()
@@ -832,6 +869,24 @@ impl Worker{
 #[cfg(test)]
 mod tests{
     use super::*;
+
+    #[test]
+    fn direct_reader_is_local_and_bound_to_the_current_publisher() {
+        let genesis = Hash64::from_u64_word(1);
+        let authority = Hash64::from_u64_word(2);
+        let parse = |providers: Vec<&str>| {
+            serde_json::from_value::<DirectReads>(serde_json::json!({
+                "version":1,"genesis":genesis,"authority":authority,
+                "options":{"providers":providers,"timeout_ms":500,"max_bytes":65536,"public_reserve_ms":30000}
+            }))
+            .unwrap()
+        };
+        assert!(parse(vec!["127.0.0.1:32100"]).check(genesis, authority, true).is_ok());
+        assert!(parse(vec!["[::1]:32100"]).check(authority, genesis, true).is_err());
+        for bad in [vec![], vec!["192.0.2.1:32100"], vec!["127.0.0.1:0"], vec!["127.0.0.1:1", "127.0.0.1:1"]] {
+            assert!(parse(bad).check(genesis, authority, true).is_err());
+        }
+    }
 
     #[test]
     fn every_publication_stops_at_either_exclusive_clock() {

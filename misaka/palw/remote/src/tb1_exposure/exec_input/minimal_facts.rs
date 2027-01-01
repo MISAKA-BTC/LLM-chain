@@ -1,6 +1,8 @@
 //! One bounded authenticated CCU-fact probe per poll. A mismatch is published
 //! only after the native objective relation proves it under the actual Original.
-use super::{acquire,invalid};
+use super::{acquire_with_parent,invalid,AuthenticatedOpening};
+use super::super::{court_direct, material_request::{assemble_history_tile,LocalOriginalBody}};
+use kaspa_consensus_core::config::params::Params;
 use kaspa_consensus_core::{Hash64,api::ConsensusApi,palw_fast_worker_v1::minimal_review::FactsWorkV1,
     palw_qf1::TreeKind,palw_tb1::panel_material::PublicOpening,
     palw_minimal_review_v1::court::{self,WorkFactsCaseV1,WorkFactsEvidenceV1}};
@@ -165,68 +167,227 @@ pub fn poll(native:&dyn ConsensusApi,tip:Hash64,w:&FactsWorkV1,cursor:&mut Curso
     poll_after_request(native, tip, w, cursor, directory, None)
 }
 
-pub fn poll_after_request(native: &dyn ConsensusApi, tip: Hash64, w: &FactsWorkV1,
-    cursor: &mut Cursor, directory: &Path, previous: Option<PublicOpening>) -> io::Result<Probe> {
-    if w.parent != tip { return Err(io::ErrorKind::WouldBlock.into()) }
-    cursor.bind([w.claim, w.offer, w.lease, w.history.original_block, w.facts.id()], resume_lane(w.history.counts, previous));
-    if cursor.complete() { return Ok(Probe::Complete) }
-    cursor.step(|probe| poll_one(native, tip, w, probe, directory))
+pub fn poll_after_request(
+    native: &dyn ConsensusApi,
+    tip: Hash64,
+    w: &FactsWorkV1,
+    cursor: &mut Cursor,
+    directory: &Path,
+    previous: Option<PublicOpening>,
+) -> io::Result<Probe> {
+    poll_with_direct(native, tip, w, cursor, directory, previous, None)
 }
 
-fn poll_one(native:&dyn ConsensusApi,tip:Hash64,w:&FactsWorkV1,cursor:&mut Cursor,directory:&Path)->io::Result<Probe>{
-    let h=&w.history;
-    match cursor.stage{
-        0=>{
-            if h.counts[1]==0||h.counts[3]==0{return Err(invalid("objective proof cannot open an empty terminal tree"))}
-            let mut records=Vec::new();let mut paths=Vec::new();
-            for(tree,count)in [(TreeKind::Answer,h.counts[1]),(TreeKind::Trace,h.counts[3])]{
-                let q=PublicOpening{tree,index:count-1,tile:None};
-                let Some((record,path))=acquire(native,tip,w.claim,h,Some(directory),q)? else{return Ok(Probe::Request(q))};
-                if (tree==TreeKind::Answer&&record.len()!=4)||(tree==TreeKind::Trace&&record.len()!=210){
-                    return Err(io::Error::new(io::ErrorKind::Unsupported,"terminal geometry needs the ordinary numerical Court relation"))
-                }
-                records.extend(record);for x in path{paths.extend(x)}
+pub fn poll_with_direct(
+    native: &dyn ConsensusApi,
+    tip: Hash64,
+    w: &FactsWorkV1,
+    cursor: &mut Cursor,
+    directory: &Path,
+    previous: Option<PublicOpening>,
+    direct: Option<(&Params, &court_direct::Options)>,
+) -> io::Result<Probe> {
+    if w.parent != tip {
+        return Err(io::ErrorKind::WouldBlock.into());
+    }
+    cursor.bind([w.claim, w.offer, w.lease, w.history.original_block, w.facts.id()], resume_lane(w.history.counts, previous));
+    if cursor.complete() {
+        return Ok(Probe::Complete);
+    }
+    cursor.step(|probe| poll_one(native, tip, w, probe, directory, direct))
+}
+
+// A probe uses at most a terminal pair, one answer, or one Trace row and
+// its tile. Drop all private bodies when this turn ends. Retry from selected
+// history after a branch change, never from the previous poll's responses.
+fn read_probe(
+    queries: &[PublicOpening],
+    mut local: impl FnMut(PublicOpening, Option<&[u8]>) -> io::Result<Option<AuthenticatedOpening>>,
+    remote: impl FnOnce(&[PublicOpening], Option<(PublicOpening, &[u8])>) -> io::Result<std::collections::HashMap<PublicOpening, Vec<u8>>>,
+    authenticate: impl Fn(PublicOpening, Option<&[u8]>, &[u8]) -> Option<AuthenticatedOpening>,
+) -> io::Result<Vec<Option<AuthenticatedOpening>>> {
+    if !matches!(queries.len(), 1 | 2)
+        || queries[0].tile.is_some()
+        || queries.get(1).is_some_and(|q| q.tile.is_some() && (PublicOpening { tile: None, ..*q }) != queries[0])
+    {
+        return Err(invalid("unpaired private probe"));
+    }
+    let mut found: Vec<Option<AuthenticatedOpening>> = Vec::new();
+    let mut missing = Vec::new();
+    for &q in queries {
+        let parent = if q.tile.is_some() { found[0].as_ref().map(|p| p.0.as_slice()) } else { None };
+        let item = if q.tile.is_some() && parent.is_none() { None } else { local(q, parent)? };
+        if item.is_none() {
+            missing.push(q);
+        }
+        found.push(item);
+    }
+    if missing.is_empty() {
+        return Ok(found);
+    }
+    let known = if missing[0].tile.is_some() { found[0].as_ref().map(|p| (queries[0], p.0.as_slice())) } else { None };
+    let received = remote(&missing, known)?;
+    for (i, &q) in queries.iter().enumerate() {
+        if found[i].is_some() {
+            continue;
+        }
+        let parent = if q.tile.is_some() { found[0].as_ref().map(|p| p.0.as_slice()) } else { None };
+        if q.tile.is_some() && parent.is_none() {
+            continue;
+        }
+        let item = received.get(&q).and_then(|raw| authenticate(q, parent, raw));
+        // A remote parent can unlock an already retained local tile.
+        let item = if item.is_none() && q.tile.is_some() { local(q, parent)? } else { item };
+        found[i] = item;
+    }
+    Ok(found)
+}
+
+fn poll_one(
+    native: &dyn ConsensusApi,
+    tip: Hash64,
+    w: &FactsWorkV1,
+    cursor: &mut Cursor,
+    directory: &Path,
+    direct: Option<(&Params, &court_direct::Options)>,
+) -> io::Result<Probe> {
+    let h = &w.history;
+    let read = |queries: &[PublicOpening]| {
+        read_probe(
+            queries,
+            |q, parent| acquire_with_parent(native, tip, w.claim, h, Some(directory), q, parent),
+            |missing, parent| match direct {
+                Some((params, options)) => court_direct::probe(native, params, w, options, missing, parent),
+                None => Ok(Default::default()),
+            },
+            |q, parent, raw| kaspa_consensus_core::palw_tb1::panel_material::authenticate_direct_opening(h, q, parent, raw),
+        )
+    };
+    match cursor.stage {
+        0 => {
+            if h.counts[1] == 0 || h.counts[3] == 0 {
+                return Err(invalid("objective proof cannot open an empty terminal tree"));
             }
-            let mut opening=b"PALWEND1".to_vec();headers(w,&mut opening);descriptor(w,&mut opening);opening.extend(records);opening.extend(paths);
-            let result=prove(native,tip,w,WorkFactsEvidenceV1::Terminal{opening})?;
-            if !matches!(result,Probe::Proof(_)){cursor.done[0]=true}
+            let mut records = Vec::new();
+            let mut paths = Vec::new();
+            let pair = [(TreeKind::Answer, h.counts[1]), (TreeKind::Trace, h.counts[3])].map(|(tree, count)| PublicOpening {
+                tree,
+                index: count - 1,
+                tile: None,
+            });
+            for (q, item) in pair.into_iter().zip(read(&pair)?) {
+                let tree = q.tree;
+                let Some((record, path)) = item else { return Ok(Probe::Request(q)) };
+                if (tree == TreeKind::Answer && record.len() != 4) || (tree == TreeKind::Trace && record.len() != 210) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "terminal geometry needs the ordinary numerical Court relation",
+                    ));
+                }
+                records.extend(record);
+                for x in path {
+                    paths.extend(x)
+                }
+            }
+            let mut opening = b"PALWEND1".to_vec();
+            headers(w, &mut opening);
+            descriptor(w, &mut opening);
+            opening.extend(records);
+            opening.extend(paths);
+            let result = prove(native, tip, w, WorkFactsEvidenceV1::Terminal { opening })?;
+            if !matches!(result, Probe::Proof(_)) {
+                cursor.done[0] = true
+            }
             Ok(result)
-        },
-        1=>{
-            if h.eos.is_none()||cursor.index.saturating_add(1)>=h.counts[1]{cursor.end_answers();return Ok(Probe::Waiting)}
-            let q=PublicOpening{tree:TreeKind::Answer,index:cursor.index,tile:None};
-            let Some((record,path))=acquire(native,tip,w.claim,h,Some(directory),q)? else{return Ok(Probe::Request(q))};
-            let chosen=u32::from_le_bytes(record.as_slice().try_into().map_err(|_|invalid("invalid committed answer token"))?);
-            let next=cursor.index.checked_add(1).ok_or_else(||invalid("answer probe cursor overflow"))?;
-            if Some(chosen)!=h.eos{cursor.index=next;return Ok(Probe::Waiting)}
-            let mut opening=b"PALWEOS1".to_vec();headers(w,&mut opening);descriptor(w,&mut opening);
-            opening.extend(u32::try_from(q.index).map_err(invalid)?.to_le_bytes());opening.extend(chosen.to_le_bytes());
-            for x in path{opening.extend(x)}
+        }
+        1 => {
+            if h.eos.is_none() || cursor.index.saturating_add(1) >= h.counts[1] {
+                cursor.end_answers();
+                return Ok(Probe::Waiting);
+            }
+            let q = PublicOpening { tree: TreeKind::Answer, index: cursor.index, tile: None };
+            let Some((record, path)) = read(&[q])?.pop().flatten() else { return Ok(Probe::Request(q)) };
+            let chosen = u32::from_le_bytes(record.as_slice().try_into().map_err(|_| invalid("invalid committed answer token"))?);
+            let next = cursor.index.checked_add(1).ok_or_else(|| invalid("answer probe cursor overflow"))?;
+            if Some(chosen) != h.eos {
+                cursor.index = next;
+                return Ok(Probe::Waiting);
+            }
+            let mut opening = b"PALWEOS1".to_vec();
+            headers(w, &mut opening);
+            descriptor(w, &mut opening);
+            opening.extend(u32::try_from(q.index).map_err(invalid)?.to_le_bytes());
+            opening.extend(chosen.to_le_bytes());
+            for x in path {
+                opening.extend(x)
+            }
             // An objective fault remains retryable until its selected record exists.
-            let result=prove(native,tip,w,WorkFactsEvidenceV1::InteriorEos{opening})?;
-            if !matches!(result,Probe::Proof(_)){cursor.index=next;}
+            let result = prove(native, tip, w, WorkFactsEvidenceV1::InteriorEos { opening })?;
+            if !matches!(result, Probe::Proof(_)) {
+                cursor.index = next;
+            }
             Ok(result)
-        },
-        2=>{
-            use kaspa_consensus_core::palw_qf1::{hex64_terminal::MAX_READOUT_OPENING_BYTES,hex64_tiles::greedy::DecisionLogits};
-            let Some(route)=w.facts.routes.get(cursor.route) else{cursor.end_routes();return Ok(Probe::Waiting)};
-            if cursor.first as usize>=route.indices.len(){cursor.route+=1;cursor.first=0;return Ok(Probe::Waiting)}
-            let mut program=b"PALWLOG1".to_vec();descriptor(w,&mut program);program.extend(w.program.as_slice());
-            if program.len()>MAX_READOUT_OPENING_BYTES{return Err(io::Error::new(io::ErrorKind::Unsupported,"registered route program exceeds the existing local Court proof bound"))}
-            let parsed=DecisionLogits::program(&h.descriptor.as_bytes(),&program).map_err(invalid)?;
-            let info=misaka_palw_tir::validate::validate(&parsed).map_err(invalid)?;
-            let reader=DecisionLogits::for_node(&h.descriptor.as_bytes(),route.position,&parsed,&info,usize::from(route.occurrence),route.node).map_err(invalid)?;
-            let tile=reader.index(cursor.first).map_err(invalid)?;
-            let outer=PublicOpening{tree:TreeKind::Trace,index:u64::from(route.position),tile:None};
-            if acquire(native,tip,w.claim,h,Some(directory),outer)?.is_none(){return Ok(Probe::Request(outer))}
-            let Some(opening)=super::super::material_request::audit_history_tile(native,tip,w.claim,h,route.position,tile,Some(directory))?
-                else{return Ok(Probe::Request(PublicOpening{tile:Some(tile),..outer}))};
-            let result=prove(native,tip,w,WorkFactsEvidenceV1::Route{
-                route:u32::try_from(cursor.route).map_err(invalid)?,first:cursor.first,program,opening})?;
-            if !matches!(result,Probe::Proof(_)){cursor.first=cursor.first.checked_add(64).ok_or_else(||invalid("route probe cursor overflow"))?}
+        }
+        2 => {
+            use kaspa_consensus_core::palw_qf1::{hex64_terminal::MAX_READOUT_OPENING_BYTES, hex64_tiles::greedy::DecisionLogits};
+            let Some(route) = w.facts.routes.get(cursor.route) else {
+                cursor.end_routes();
+                return Ok(Probe::Waiting);
+            };
+            if cursor.first as usize >= route.indices.len() {
+                cursor.route += 1;
+                cursor.first = 0;
+                return Ok(Probe::Waiting);
+            }
+            let mut program = b"PALWLOG1".to_vec();
+            descriptor(w, &mut program);
+            program.extend(w.program.as_slice());
+            if program.len() > MAX_READOUT_OPENING_BYTES {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "registered route program exceeds the existing local Court proof bound",
+                ));
+            }
+            let parsed = DecisionLogits::program(&h.descriptor.as_bytes(), &program).map_err(invalid)?;
+            let info = misaka_palw_tir::validate::validate(&parsed).map_err(invalid)?;
+            let reader = DecisionLogits::for_node(
+                &h.descriptor.as_bytes(),
+                route.position,
+                &parsed,
+                &info,
+                usize::from(route.occurrence),
+                route.node,
+            )
+            .map_err(invalid)?;
+            let tile = reader.index(cursor.first).map_err(invalid)?;
+            let outer = PublicOpening { tree: TreeKind::Trace, index: u64::from(route.position), tile: None };
+            let inner = PublicOpening { tile: Some(tile), ..outer };
+            let mut items = read(&[outer, inner])?.into_iter();
+            let Some(first) = items.next().flatten() else { return Ok(Probe::Request(outer)) };
+            let Some(second) = items.next().flatten() else { return Ok(Probe::Request(inner)) };
+            let body = LocalOriginalBody { counts: h.counts, roots: h.roots, ticket: h.ticket };
+            let mut pair = [(outer, first), (inner, second)].into_iter();
+            let opening = assemble_history_tile(h.descriptor, &h.attempt, &body, route.position, tile, |q, _| {
+                Ok(pair.next().filter(|(key, _)| *key == q).map(|(_, item)| item))
+            })?
+            .ok_or_else(|| invalid("changed route probe coordinates"))?;
+            let result = prove(
+                native,
+                tip,
+                w,
+                WorkFactsEvidenceV1::Route {
+                    route: u32::try_from(cursor.route).map_err(invalid)?,
+                    first: cursor.first,
+                    program,
+                    opening,
+                },
+            )?;
+            if !matches!(result, Probe::Proof(_)) {
+                cursor.first = cursor.first.checked_add(64).ok_or_else(|| invalid("route probe cursor overflow"))?
+            }
             Ok(result)
-        },
-        _=>Ok(Probe::Complete),
+        }
+        _ => Ok(Probe::Complete),
     }
 }
 
@@ -262,6 +423,79 @@ pub fn check_request_quote(payload: &[u8], claim: Hash64, missing: PublicOpening
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn private_terminal_pair_requests_only_missing_and_accepts_no_substitution() {
+        let a = PublicOpening { tree: TreeKind::Answer, index: 2, tile: None };
+        let b = PublicOpening { tree: TreeKind::Trace, index: 4, tile: None };
+        let result = read_probe(
+            &[a, b],
+            |q, _| Ok((q == a).then_some((vec![7], vec![]))),
+            |missing, parent| {
+                assert_eq!(missing, &[b]);
+                assert!(parent.is_none());
+                Ok([(a, vec![8]), (b, vec![9])].into())
+            },
+            |_, _, _| None,
+        )
+        .unwrap();
+        assert_eq!(result, vec![Some((vec![7], vec![])), None]);
+        let result = read_probe(
+            &[a, b],
+            |_, _| Ok(None),
+            |missing, _| {
+                assert_eq!(missing, &[a, b]);
+                Ok([(a, vec![1]), (b, vec![2])].into())
+            },
+            |q, _, raw| (raw == [if q == a { 1 } else { 2 }]).then(|| (raw.to_vec(), vec![])),
+        )
+        .unwrap();
+        assert!(result.iter().all(Option::is_some));
+        assert!(read_probe(&[a], |_, _| Ok(Some((vec![1], vec![]))), |_, _| panic!("unexpected peer read"), |_, _, _| None).is_ok());
+    }
+
+    #[test]
+    fn private_tile_needs_the_exact_authenticated_parent_in_this_turn() {
+        let parent = PublicOpening { tree: TreeKind::Trace, index: 9, tile: None };
+        let tile = PublicOpening { tile: Some(57), ..parent };
+        for cached in [true, false] {
+            let result = read_probe(
+                &[parent, tile],
+                |q, _| Ok((q == parent && cached).then_some((vec![11], vec![]))),
+                |missing, known| {
+                    if cached {
+                        assert_eq!(missing, &[tile]);
+                        assert_eq!(known, Some((parent, &[11u8][..])));
+                    } else {
+                        assert_eq!(missing, &[parent, tile]);
+                        assert!(known.is_none());
+                    }
+                    Ok([(tile, vec![12])].into())
+                },
+                |q, p, raw| {
+                    assert_eq!(q, tile);
+                    assert_eq!(p, Some(&[11u8][..]));
+                    Some((raw.to_vec(), vec![]))
+                },
+            )
+            .unwrap();
+            assert_eq!(result[1].is_some(), cached);
+        }
+        assert!(read_probe(&[tile], |_, _| panic!(), |_, _| panic!(), |_, _, _| panic!()).is_err());
+    }
+
+    #[test]
+    fn private_read_on_changed_branch_does_not_complete_probe() {
+        let q = PublicOpening { tree: TreeKind::Answer, index: 2, tile: None };
+        let mut cursor = Cursor::default();
+        let result = cursor.step(|_| {
+            read_probe(&[q], |_, _| Ok(None), |_, _| Err(io::ErrorKind::WouldBlock.into()), |_, _, _| panic!())?;
+            Ok(Probe::Waiting)
+        });
+        assert!(matches!(result,Err(e) if e.kind()==io::ErrorKind::WouldBlock));
+        assert!(!cursor.complete());
+        assert_eq!(cursor.attempted, [false; 3]);
+    }
+
     #[test]
     fn authenticated_parent_unlocks_tile_before_sweep_end_without_stalling_other_coordinates() {
         let mut c = Cursor { stage: 2, done: [true, true, false], route: 5, first: 64, ..Default::default() };

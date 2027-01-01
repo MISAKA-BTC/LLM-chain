@@ -36,6 +36,8 @@ pub mod material_request;
 #[cfg(unix)]
 pub mod opening_journal;
 #[cfg(unix)]
+pub mod court_direct;
+#[cfg(unix)]
 pub mod registered_audit;
 
 fn check_audit_view(native: &dyn ConsensusApi, tip: Hash64, epoch: u64) -> io::Result<()> {

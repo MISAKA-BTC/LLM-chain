@@ -7,6 +7,7 @@ collector are mounted on seat 0. Ordinary fees and two-output review service
 payments have separate mandates; a payment grant never creates a Job.
 """
 from hashlib import blake2b
+from ipaddress import ip_address
 import os
 from pathlib import Path
 import re
@@ -18,6 +19,7 @@ from protected_claim_observation import hash64, require, unsigned
 from testnet12_mad2_payments import canonical, private_directory, retained
 from . import direct_resident as resident
 
+DIRECT = 'resident-court-direct-v1.json'
 PUBLISHER = 'resident-mining-publication-v2.json'
 COLLECTOR = 'minimal-review-collector-v2.json'
 PAYMENTS = 'autonomous-minimal-review-payments-v2.json'
@@ -42,7 +44,7 @@ def archive(seat,doc):
 def _mailbox(publisher):
     name = publisher['packetName']
     require(type(name) is str and len(name)<=128 and re.fullmatch('[a-zA-Z0-9_-][a-zA-Z0-9_.-]*[.]json',name)
-            and name not in {PUBLISHER,COLLECTOR,PAYMENTS,'ready-fees.json','common-fees.json',
+            and name not in {PUBLISHER,COLLECTOR,PAYMENTS,DIRECT,'ready-fees.json','common-fees.json',
                              'common-fees-next.json','successor-peers.json','managed-court-archives-v1.json',
                              'minimal-original-producer-v2.json','direct-holder-v1.json','resident-job-order-v1.json',
                              'resident-cycle-lease-policy-v1.json','fast-cycle-worker-policy-v1.json',
@@ -63,7 +65,8 @@ def environment(root,plan):
 
 def _settings(plan):
     spec = plan['publication']
-    require(set(spec)=={'publisher','collector','payments'},'unexpected W10 publication authority')
+    require({'publisher','collector','payments'} <= set(spec) <= {'publisher','collector','payments','direct'},
+            'unexpected W10 publication authority')
     p,c,m = (spec[k] for k in ('publisher','collector','payments'))
     require(set(p)=={'version','packetName','maximumGroups','maximumRetainedBytes','maximumGroupFeeSompi',
                      'purposes','maximumTrackedClaims'} and set(c)=={'version','maximumPackets','maximumBytes'}
@@ -77,6 +80,21 @@ def _settings(plan):
     awards = [v for v in purposes if type(v) is dict]
     require({'exec','original','final','supply'} <= set(lanes) <= {'exec','original','final','supply','work_fault'}
             and len(lanes)==len(set(lanes)) and len(awards)<=1,'missing or duplicate publication lane')
+    if 'direct' in spec:
+        options = spec['direct']
+        require('work_fault' in lanes and type(options) is dict and
+                set(options)=={'providers','timeout_ms','max_bytes','public_reserve_ms'}
+                and all(0<unsigned(options[key]) for key in ('timeout_ms','max_bytes','public_reserve_ms')),
+                'unfunded or unbounded direct Court read')
+        endpoints = options['providers']
+        require(type(endpoints) is list and 1<=len(endpoints)<=8 and all(type(v) is str for v in endpoints)
+                and len(endpoints)==len(set(endpoints)), 'invalid direct Court providers')
+        for endpoint in endpoints:
+            host,_,port = endpoint.rpartition(':')
+            addr = ip_address(host.removeprefix('[').removesuffix(']'))
+            expected = str(addr) if addr.version==4 else f'[{addr}]'
+            require(host==expected and '%' not in host and addr.is_loopback and re.fullmatch('[1-9][0-9]{0,4}',port)
+                    and int(port)<=65535,'direct Court endpoint must be a canonical loopback address')
     if awards:
         require(set(awards[0])=={'award'} and set(awards[0]['award'])=={'max_requests','session_max_requests'},
                 'invalid resident Award limits')
@@ -174,7 +192,7 @@ def _seat(i,keys):
     require(unsigned(i)<4 and keys.name=='keys' and keys.parent.name==f'node-{i+1}', 'unexpected W10 publication seat')
     private_directory(keys)
     if i:
-        require(not any(os.path.lexists(keys/name) for name in (COLLECTOR,PUBLISHER,PAYMENTS)),
+        require(not any(os.path.lexists(keys/name) for name in (COLLECTOR,PUBLISHER,PAYMENTS,DIRECT)),
                 'unapproved second collector or publisher')
 
 
@@ -207,6 +225,13 @@ def entries(cli,i,keys,plan,policy,lease_id,guard):
             require((keys/name).is_file(),'missing installed publication settings')
         retained(keys/name,raw)
     require(ids[0]!=ids[1],'mixed collector and publisher authority')
+    if 'direct' in plan['publication']:
+        doc = canonical(dict(version=1,genesis=base['genesis'],authority=ids[1],options=plan['publication']['direct']))
+        require(len(doc)<=4096 and (not (keys/'direct-holder-ready-v1').exists() or (keys/DIRECT).is_file()),
+                'missing or oversized direct Court reader settings')
+        retained(keys/DIRECT,doc)
+    else:
+        require(not os.path.lexists(keys/DIRECT),'unexpected direct Court reader settings')
     return [dict(assignment=ident,packet=name,outpoint='ordinary-policy')
             for ident,name in zip((ids[0],ids[0],ids[1]),PACKETS,strict=True)]
 

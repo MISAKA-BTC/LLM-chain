@@ -1,5 +1,20 @@
 # 実装計画と進捗
 
+## T13 49a　常駐監査の直接読出し（2027-01-02 JST）
+
+48bの運転前判定は維持。初代4登録より前の生成権は拡張しない。
+Court独立分の変更点は [取得経路](docs/maintenance/t13-court-direct.md) に記載。
+選択されたWorkFaultの原本と履行窓から不足分を取得し、既存の局所判定を通った反証だけを
+提出する。選択親・import世代の変更は破棄。署名済みの旧グループ再生と有償支払上限を維持。
+
+Python対象39件成功。第48候補の実行ファイル6本を preserved48a に保全しSHA256を再照合した。
+統合ルートの evidence/t12-devnet-succession/regression49.py でcheck49aとnode49aを直列に実行。
+対象はCLI・remote・常駐worker・合意・RPCと回帰。設定・終了・ログは各ディレクトリの
+settings.json、exit、cargo.log、個別の試験ログ。再開位置は resume49a.txt。
+今回はテスト実行ファイルまで。8台の実会期、配布版作成、公開操作は行わない。
+GPT APIは共通予算不足で未送信。
+
+
 ## T13 48b　市場発効の下限で署名前停止（2027-01-02 JST）
 
 48a `cff9f1b101` はcheck・node・buildの終了コード0。実行6本の埋込40桁とSHA256を再照合。

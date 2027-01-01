@@ -55,6 +55,23 @@ class Publication(TestCase):
     def valid(self):
         return pub.validate(self.plan,self.service,self.grant)
 
+    def test_direct_reader_requires_a_bounded_local_work_fault_lane(self):
+        spec=self.plan['publication']
+        spec['direct']=dict(providers=['127.0.0.1:23800','[::1]:23801'],timeout_ms=250,
+                            max_bytes=65536,public_reserve_ms=30000)
+        pub._settings(self.plan)
+        for invalid in (dict(providers=[]),dict(providers=['192.0.2.1:23800']),dict(timeout_ms=0),
+                        dict(providers=['127.0.0.1:1']*2),dict(providers=['[::1]:0']),
+                        dict(providers=['127.0.0.1:65536']),dict(providers=['[::1%en0]:32']),
+                        dict(max_bytes=True),dict(public_reserve_ms=0),dict(payer=h(1))):
+            with patch.dict(spec['direct'],invalid), self.assertRaises(ValueError):
+                pub._settings(self.plan)
+        with patch.dict(spec['publisher'],packetName=pub.DIRECT),self.assertRaises(ValueError):
+            pub._settings(self.plan)
+        spec['publisher']['purposes'].remove('work_fault')
+        with self.assertRaises(ValueError):
+            pub._settings(self.plan)
+
     def test_separate_mailbox_and_original_archive_without_nested_roots(self):
         old = dict(version=1,pairs=[dict(directory='direct-archive',backup='direct-backup')])
         for seat in (1,2,3):
@@ -129,7 +146,14 @@ class Publication(TestCase):
         args = inspect,0,self.keys,self.plan,self.policy,h(20)
         with patch.object(pub,'validate_materials',return_value=h(10)), \
              patch.object(pub.resident,'_grant',return_value=(h(24),b'verified')) as signer:
+            self.plan['publication']['direct']=dict(providers=['127.0.0.1:30340'],timeout_ms=300,
+                                                   max_bytes=65536,public_reserve_ms=90000)
             entries = pub.entries(*args,guard)
+            read=json.loads((self.keys/pub.DIRECT).read_bytes())
+            self.assertEqual(read,dict(version=1,genesis=self.policy['genesis'],authority=h(23),
+                                       options=self.plan['publication']['direct']))
+            with patch.dict(self.plan['publication']['direct'],max_bytes=90000),self.assertRaises((ValueError,FileExistsError)):
+                pub.entries(*args,guard)
             self.assertEqual([r['assignment'] for r in entries],[h(22),h(22),h(23)])
             self.assertEqual([r['packet'] for r in entries],list(pub.PACKETS))
             self.assertEqual(json.loads((self.keys/pub.PUBLISHER).read_bytes())['leases'],[h(20)])
