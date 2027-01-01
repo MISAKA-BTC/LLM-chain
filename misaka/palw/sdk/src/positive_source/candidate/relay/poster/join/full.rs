@@ -193,6 +193,9 @@ pub(super) async fn check(
     if partial::lines(latest, a, f, admission)? != prior {
         return Err(missing());
     }
+    for group in prior.chunk_by(|left, right| left.origin == right.origin) {
+        partial::tail::retained(&before, latest, group, true)?;
+    }
     let lines = lines::collect(&before, latest, &established, &old, f, admission, &prior, event)?;
     let returned = lines.refunds.into_iter().try_fold(0u64, u64::checked_add).ok_or_else(missing)?;
     let funding_point = old.current_outpoint.ok_or_else(missing)?;
@@ -286,6 +289,12 @@ pub(super) async fn check(
         continuity::retained(&poster, at, &a.funding)?;
         if funding(&after, f)?.as_ref() != f {
             return Err(missing());
+        }
+        if partial::lines(&after, &established, f, admission)? != prior {
+            return Err(missing());
+        }
+        for group in prior.chunk_by(|left, right| left.origin == right.origin) {
+            partial::tail::retained(&after, latest, group, true)?;
         }
         lines.confirm(&after, funding_point, at.accepted_daa)?;
         relay_history::retained(&after, &auth, &c, true)?;

@@ -52,6 +52,39 @@ pub(super) fn retained(view: &PalwStateCarriageVerifiedV1, auth: &Authorization,
     }
 }
 
+// Missing both halves of J is not by itself a pre-relay contract.
+// Reopen the original profile where available. A bound live A also
+// rules out a cooperative-only Open on a pre-view node.
+pub(super) async fn unregistered(
+    client: &(impl RpcApi + ?Sized),
+    params: &Params,
+    publication: &PositionPublication,
+    view: &PalwStateCarriageVerifiedV1,
+    a: &PositiveAssignmentRowsV2,
+) -> io::Result<()> {
+    let rows = PositiveRowsV2::new(&view.state);
+    let read = |key| rows.read(key).map_err(|_| missing()).map(|r| r.map(|v| v.body));
+    if let Some(funding) = a.funding.current_outpoint {
+        let purpose = RelayFundingPurposeV2::PosterA;
+        if read(NativeRowKey::FundingRelayAuthorization { funding, purpose })?.is_some()
+            || read(NativeRowKey::FundingRelayCustody { funding, purpose })?.is_some()
+        {
+            return Err(missing());
+        }
+    }
+    let key = NativeRowKey::AssignmentJournalFrame { assignment: a.assignment.id(), ordinal: 0 };
+    let Some(NativeRowBody::AssignmentJournalFrame(frame)) = read(key)? else { return Err(missing()) };
+    if let Some(raw) = Box::pin(open::selected(client, params, publication, &frame)).await? {
+        let record = AssignmentJournalRecordViewV2::decode(&raw, raw.len() as u64).map_err(|_| missing())?;
+        let (original, _) =
+            AssignmentAdmissionMaterialViewV2::from_selected_open_v2(&a.assignment, &frame, &record).map_err(|_| missing())?;
+        if original.relay_open().is_some() {
+            return Err(missing());
+        }
+    }
+    Ok(())
+}
+
 pub(super) async fn read(
     client: &(impl RpcApi + ?Sized),
     params: &Params,

@@ -57,9 +57,22 @@ fn journal(view: &PalwStateCarriageVerifiedV1, assignment: AssignmentId) -> io::
     let keys = view.state.kernel_route_state_v1().ok_or_else(missing)?.aux.len();
     let limit = u64::try_from(keys).map_err(|_| missing())?.min(u64::from(u32::MAX));
     let record = u64::from(u32::MAX) + ASSIGNMENT_JOURNAL_HEADER_BYTES_V2 as u64;
-    if a.journal.origin.accepted_daa > view.parent_daa {
+    // The prover may have retired. The fixed-service worker is still
+    // the original role on the signed Open, including at the Full cut.
+    let key = NativeRowKey::AssignmentRole { assignment, role: AssignmentRoleV2::Worker, bond: a.assignment.bundle.terms.worker };
+    let Some(NativeRowBody::AssignmentRole(worker)) = rows.read(key).map_err(|_| missing())?.map(|r| r.body) else {
+        return Err(missing());
+    };
+    if worker.retired
+        || worker.funding.is_some()
+        || worker.admission != a.assignment.admission_material
+        || worker.lease != a.assignment.reservation
+        || a.journal.origin != a.assignment.last_event
+        || a.journal.origin.accepted_daa > view.parent_daa
+    {
         return Err(missing());
     }
+    worker.authenticate(&a.assignment).map_err(|_| missing())?;
     rows.assignment_journal_extent_v2(&a.journal, a.assignment.origin, limit, record, u64::MAX).map_err(|_| missing())?;
     Ok(a)
 }
@@ -69,7 +82,7 @@ fn frame_for(
     a: &PositiveAssignmentRowsV2,
     tx: Hash64,
     kind: AssignmentJournalEventKindV2,
-) -> io::Result<AssignmentJournalFrameRow> {
+) -> io::Result<(AssignmentJournalFrameRow, bool)> {
     let assignment = a.assignment.id();
     select_frame(
         tx,
@@ -90,11 +103,22 @@ fn select_frame(
     tx: Hash64,
     kind: AssignmentJournalEventKindV2,
     frames: impl IntoIterator<Item = io::Result<AssignmentJournalFrameRow>>,
-) -> io::Result<AssignmentJournalFrameRow> {
+) -> io::Result<(AssignmentJournalFrameRow, bool)> {
     let mut found = None;
+    let mut retired = false;
     for result in frames {
         let frame = result?;
         let origin = frame.header.origin;
+        // Derive retirement from a subsequent accepted op13. Passing
+        // role.retired back to the role reader would only compare a
+        // stored flag to itself. Admission metadata is not a new tenure.
+        if kind == AssignmentJournalEventKindV2::JoinProver
+            && found.is_some()
+            && frame.header.kind == kind
+            && origin.event_ordinal == 0
+        {
+            retired = true;
+        }
         if origin.carrier_transaction.0 != tx.as_bytes() || origin.event_ordinal != 0 {
             continue;
         }
@@ -103,7 +127,7 @@ fn select_frame(
         }
         found = Some(frame);
     }
-    found.ok_or_else(missing)
+    Ok((found.ok_or_else(missing)?, retired))
 }
 
 fn output_matches(tx: &Transaction, point: NativeOutpoint, owner: Hash64, amount: u64) -> bool {
@@ -122,6 +146,7 @@ fn account(
     rows: &PositiveRowsV2<'_>,
     a: &PositiveAssignmentRowsV2,
     frame: &AssignmentJournalFrameRow,
+    retired: bool,
     tx: &Transaction,
 ) -> io::Result<(Box<AssignmentProverFundingRow>, bool, Hash64, AcceptedMaterial)> {
     let raw = tx.payload.strip_prefix(&[1, 0, 176]).ok_or_else(missing)?;
@@ -140,7 +165,7 @@ fn account(
         return Err(missing());
     };
     let owner = kaspa_hashes::blake2b_512_address_payload(&f.payer_key);
-    if retained_join_owner_at_use_v2(&frame.header, raw, &a.assignment, a.use_row.as_ref(), role.retired, read) != Some(f.fee.initial)
+    if retained_join_owner_at_use_v2(&frame.header, raw, &a.assignment, a.use_row.as_ref(), retired, read) != Some(f.fee.initial)
         || !output_matches(tx, f.original_outpoint, owner, f.initial_locked)
     {
         return Err(missing());
@@ -176,14 +201,14 @@ pub async fn observed_assignment_join(
     if a.assignment.bundle.terms.network.0 != network.as_bytes() {
         return Err(missing());
     }
-    let frame = frame_for(&rows, &a, join_txid, AssignmentJournalEventKindV2::JoinProver)?;
+    let (frame, was_retired) = frame_for(&rows, &a, join_txid, AssignmentJournalEventKindV2::JoinProver)?;
     let (pin, slot) = position(publication, frame.header.origin).map_err(|_| missing())?;
     let (_, ordered_carrier_index, (f, retired, owner, admission)) =
         Box::pin(accepted_with_inputs(client, params, pin, &slot, None, |source, tx, _| {
             if source.as_bytes() != frame.header.origin.carrier_block.0 {
                 return Err(missing());
             }
-            account(&rows, &a, &frame, tx)
+            account(&rows, &a, &frame, was_retired, tx)
         }))
         .await
         .map_err(|e| history_context(e, missing))?;
@@ -193,12 +218,30 @@ pub async fn observed_assignment_join(
         return Err(missing());
     }
     let (partial_payments, full) = if f.current_outpoint.is_some() {
-        let open = if f.last_settlement.is_some() {
+        // An unspent Join can already be R-backed. Observe the actual
+        // pair even before its first debit. Keep pre-relay observations
+        // independent of today's network activation.
+        let registered = f.last_settlement.is_some() || relay_history::pair(view, f.original_outpoint)?.is_some();
+        let open = if registered {
             Box::pin(full::original_open(client, params, publication, view, &a)).await?
         } else {
+            Box::pin(relay_history::unregistered(client, params, publication, view, &a)).await?;
             None
         };
         let checked = Box::pin(partial::check(client, params, publication, view, &a, &f, admission, open)).await?;
+        if registered && checked.current.is_none() {
+            Box::pin(relay_history::read(
+                client,
+                params,
+                publication,
+                view,
+                &a.assignment,
+                &f,
+                f.original_outpoint,
+                open.map(|o| o.relay.refund_before_daa()),
+            ))
+            .await?;
+        }
         if let Some(o) = open {
             relay_history::check_period(
                 o.relay.refund_before_daa(),
@@ -280,12 +323,37 @@ mod tests {
         attached.header.kind = Kind::MetadataReceipt;
         attached.header.origin.event_ordinal = 1;
         attached.payload.origin = attached.header.origin;
-        assert_eq!(select_frame(tx, Kind::JoinProver, [Ok(frame), Ok(attached)]).unwrap(), frame);
+        assert_eq!(select_frame(tx, Kind::JoinProver, [Ok(frame), Ok(attached)]).unwrap(), (frame, false));
         assert!(select_frame(tx, Kind::JoinProver, [Ok(attached)]).is_err());
         assert!(select_frame(tx, Kind::JoinProver, [Ok(frame), Ok(frame)]).is_err());
         assert!(select_frame(tx, Kind::Settlement, [Ok(frame)]).is_err());
         assert!(select_frame(tx, Kind::JoinProver, [Ok(frame), Err(missing())]).is_err());
         assert!(select_frame(Hash64::from_u64_word(7), Kind::JoinProver, [Ok(frame)]).is_err());
+    }
+
+    #[test]
+    fn join_retirement_follows_the_next_accepted_join_not_a_payment_or_metadata() {
+        let at = |n: u8| AcceptedOrigin {
+            carrier_block: NativeHash64([2; 64]),
+            accepting_block: NativeHash64([3; 64]),
+            carrier_transaction: NativeHash64([n; 64]),
+            accepted_tx_ordinal: u32::from(n),
+            event_ordinal: 0,
+            accepted_daa: 9,
+            accepted_blue_score: 8,
+        };
+        let id = AssignmentId(Digest([4; 64]));
+        let frame = |n: u8, kind| {
+            let op = if kind == Kind::Settlement { 12 } else { 13 };
+            assignment_frame_v2(id, u64::from(n), Digest([5; 64]), kind, at(n), &[2, 0, 1, 0, op], 1024).unwrap()
+        };
+        let a = frame(1, Kind::JoinProver);
+        let b = frame(2, Kind::Settlement);
+        let c = frame(3, Kind::JoinProver);
+        let tx = |n| Hash64::from_bytes(at(n).carrier_transaction.0);
+        assert_eq!(select_frame(tx(1), Kind::JoinProver, [Ok(a), Ok(b)]).unwrap(), (a, false));
+        assert_eq!(select_frame(tx(1), Kind::JoinProver, [Ok(a), Ok(b), Ok(c)]).unwrap(), (a, true));
+        assert_eq!(select_frame(tx(3), Kind::JoinProver, [Ok(a), Ok(b), Ok(c)]).unwrap(), (c, false));
     }
 
     #[test]

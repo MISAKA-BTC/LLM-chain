@@ -14,8 +14,18 @@ pub(super) struct Trace {
 
 // A later receipt may increase the accrued amount. Between two adjacent
 // debit observations no other field can change and no claim may vanish.
-fn same_cursor(mut after: Box<AssignmentProverFundingRow>, later: &AssignmentProverFundingRow) -> io::Result<()> {
-    if later.earned_service_due < after.earned_service_due {
+fn accrued(before: u64, later: u64, paid_units: usize) -> bool {
+    match paid_units {
+        1 => later >= before,
+        // Admission and retention are both spent. There is no third
+        // fixed service for this personal account.
+        2 => before == 0 && later == 0,
+        _ => false,
+    }
+}
+
+fn same_cursor(mut after: Box<AssignmentProverFundingRow>, later: &AssignmentProverFundingRow, paid_units: usize) -> io::Result<()> {
+    if !accrued(after.earned_service_due, later.earned_service_due, paid_units) {
         return Err(missing());
     }
     after.earned_service_due = later.earned_service_due;
@@ -25,10 +35,16 @@ fn same_cursor(mut after: Box<AssignmentProverFundingRow>, later: &AssignmentPro
     Ok(())
 }
 
-fn postings(view: &PalwStateCarriageVerifiedV1, group: &[AssignmentSettlementRow], paid: bool) -> io::Result<()> {
+fn postings(
+    view: &PalwStateCarriageVerifiedV1,
+    selected: &PalwStateCarriageVerifiedV1,
+    group: &[AssignmentSettlementRow],
+    paid: bool,
+) -> io::Result<()> {
     use kaspa_consensus_core::palw_settlement_once_v1::PALW_SETTLEMENT_ONCE_TABLE_V1;
     let rows = PositiveRowsV2::new(&view.state);
     let aux = &view.state.kernel_route_state_v1().ok_or_else(missing)?.aux;
+    tail::retained(view, selected, group, paid)?;
     for line in group {
         let key = NativeRowKey::AssignmentSettlement {
             assignment: line.assignment,
@@ -157,7 +173,7 @@ impl Trace {
         event: AcceptedMaterial,
         group: &[AssignmentSettlementRow],
     ) -> io::Result<()> {
-        postings(&before, group, false)?;
+        postings(&before, view, group, false)?;
         let poster = continuity::read(&before, latest.assignment)?;
         let mut old = prefix(&before, latest, cursor)?;
         let end = open.map(|o| o.relay.refund_before_daa());
@@ -168,7 +184,8 @@ impl Trace {
             if pair != previous {
                 return Err(missing());
             }
-            same_cursor(prior, &old)?;
+            // A subsequent payment implies a single previous unit.
+            same_cursor(prior, &old, 1)?;
         }
         let (auth, mut pending) = successor(&before, &old, open, &previous, next)?;
         drop(before);
@@ -200,7 +217,7 @@ impl Trace {
         sponsor::installed(&mut pending, &bound.1)?;
         // The following debit (or finish) verifies the signatures and
         // actual registered carrier once, against this exact bound pair.
-        postings(after, group, true)?;
+        postings(after, view, group, true)?;
         self.installed = Some((bound, old, poster));
         self.spent.push(previous);
         Ok(())
@@ -220,7 +237,7 @@ impl Trace {
     ) -> io::Result<Checked> {
         let current = if let Some((installed, prior, poster)) = self.installed {
             continuity::retained(&poster, prior.last_settlement.ok_or_else(missing)?.origin, &a.funding)?;
-            same_cursor(prior, f)?;
+            same_cursor(prior, f, lines.len())?;
             let point = f.current_outpoint.ok_or_else(missing)?;
             let end = open.map(|o| o.relay.refund_before_daa());
             let pair = Box::pin(relay_history::read(client, params, publication, view, &a.assignment, f, point, end)).await?;
@@ -256,4 +273,15 @@ fn joined_rotation_cannot_release_personal_capital_or_surplus() {
     assert!(!protected(shifted, 7, original));
     assert!(!protected(original, 7, original));
     assert!(!protected(original, 8, shifted));
+}
+
+#[test]
+fn join_service_cannot_reaccrue_after_both_fixed_units_were_paid() {
+    assert!(accrued(3, 3, 1));
+    assert!(accrued(0, 2, 1));
+    assert!(!accrued(3, 2, 1));
+    assert!(accrued(0, 0, 2));
+    assert!(!accrued(0, 1, 2));
+    assert!(!accrued(1, 1, 2));
+    assert!(!accrued(0, 0, 3));
 }

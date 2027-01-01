@@ -2,6 +2,7 @@
 //! selected carriers, allowing other accounts to interleave ordinals.
 use super::*;
 mod rotation;
+pub(super) mod tail;
 use kaspa_consensus_core::{
     palw_positive_assignment_funds_v2::{
         assignment_payment_follows_v2, assignment_tx_precedes_v2, fixed_service_purpose_v2, record_fixed_service_purpose_v2,
@@ -56,9 +57,8 @@ pub(super) fn lines(
             let Some(NativeRowBody::AssignmentSettlement(previous)) = rows.read(key).map_err(|_| missing())?.map(|v| v.body) else {
                 return Err(missing());
             };
-            if !assignment_payment_follows_v2(&previous, &s) {
-                return Err(missing());
-            }
+            tail::check(&previous, &s)?;
+            validate_assignment_once_reference_v2(aux, &previous).map_err(|_| missing())?;
         }
         let purpose = fixed_service_purpose_v2(admission, &s).ok_or_else(missing)?;
         if !record_fixed_service_purpose_v2(&mut seen, purpose) {
@@ -66,7 +66,7 @@ pub(super) fn lines(
         }
         if purpose == AssignmentMetadataPurposeV2::FixedMetadataRetention {
             let txid = Hash64::from_bytes(s.receipt.origin.carrier_transaction.0);
-            if frame_for(&rows, a, txid, AssignmentJournalEventKindV2::MetadataReceipt)?.payload != s.receipt {
+            if frame_for(&rows, a, txid, AssignmentJournalEventKindV2::MetadataReceipt)?.0.payload != s.receipt {
                 return Err(missing());
             }
         }
@@ -147,7 +147,7 @@ pub(super) async fn check(
     let mut trace = rotation::Trace::default();
     for group in lines.chunk_by(|left, right| left.origin == right.origin) {
         let at = group[0].origin;
-        let frame = frame_for(&rows, a, Hash64::from_bytes(at.carrier_transaction.0), AssignmentJournalEventKindV2::Settlement)?;
+        let (frame, _) = frame_for(&rows, a, Hash64::from_bytes(at.carrier_transaction.0), AssignmentJournalEventKindV2::Settlement)?;
         if frame.header.origin != at {
             return Err(missing());
         }
