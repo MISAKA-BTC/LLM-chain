@@ -48,7 +48,7 @@ class Chain:
             if self.controls.get(block) == 'execFreeze':
                 txs.append(h(810))
             return dict(block=dict(header=dict(version=3,hash=block,daaScore=n,blueScore=10*n,
-                        timestamp=10000+i*1000+10,powAlgoId=11 if block in self.controls else 8,
+                        timestamp=10000+i*scope['carriage']['intervalMs']+10,powAlgoId=11 if block in self.controls else 8,
                         gc2Extension=gc2,palwStateRoot=h(500+n),utxoCommitment=h(99)),
                         verboseData=dict(hash=block,selectedParentHash=self.path[i-1],isChainBlock=True,
                                          isHeaderOnly=False,transactionIds=[h(600+i),*txs])))
@@ -82,12 +82,13 @@ class Chain:
             extra = dict(accepting=subject)
         else:
             state = body['cycles'][int(sequence[0])-5] if sequence else body['claims'][subject]
-            extra = dict(selectedBlue='190',selectedDaa='19',nativePostStateRoot=h(96),
+            n = self.path.index(tip)-3
+            extra = dict(selectedBlue=str(10*n),selectedDaa=str(n),nativePostStateRoot=h(77+n),
                          nativeMinimalActivation=h(95),configuredMinimalActivation=h(95),
                          consensusParamsId=scope['params'],consensusScheduleId=scope['schedule'])
         doc = dict(kind=args['view'],state=state,selectedBlock=tip,found=True,readOnly=True,version=1,
                    importEpoch='1',genesis=scope['genesis'],**extra)
-        return dict(available=True,found=True,nowDaa=19,viewJson=json.dumps(doc))
+        return dict(available=True,found=True,nowDaa=self.path.index(tip)-3,viewJson=json.dumps(doc))
 
 
 class ControlHistory(TestCase):
@@ -162,6 +163,63 @@ class ControlHistory(TestCase):
                 self.assertEqual(len(report['selected']['carriage']['controls']),6)
                 self.assertEqual(len(report['observers']),8)
                 self.assertNotIn('signingAuthorized',report)
+
+    def test_w12_publishes_each_milestone_before_the_next_becomes_available(self):
+        from tb1_short_plan import _publish
+        class Live(Chain):
+            def call(self,method,args=None):
+                if method=='getBlockDagInfo':
+                    return dict(sink=h(1000+height))
+                return super().call(method,args)
+
+        for version in (2,3):
+            for step in (1000,2000):
+                with self.subTest(version=version,step=step), TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    (root/'direct').mkdir()
+                    for name,value in ((direct.START,self.start),(direct.RESIDENT,self.resident)):
+                        (root/name).write_text(json.dumps(value))
+                    suffix = paid.carriage_wire(dict(version=version,originMs=10000,intervalMs=step,slotLimit=5000,
+                        order=[0,1,2,3],faults=1,quorum=3,skewMs=10,signatureMs=50,propagationMs=100,verificationMs=50))
+                    wire = b'MSKPDW12'+bytes(paid.WIRE_SIZE-8)+suffix
+                    self.scope['carriage'] = control.contract(wire,sha256(wire).hexdigest(),h(800),0,self.seats)
+                    runtime = {k:v for k,v in self.scope.items() if k not in ('lease','initialEnd')}
+                    body = deepcopy(self.body)
+                    height = 11
+                    del body['claims'][h(310)]
+                    cycle = body['cycles'][1]
+                    cycle.update(offers=[],ready=None,exec=None,certificates=[],queue=None)
+                    peers = [Live(p,self.scope,body) for p in self.scope['peers']]
+                    def publish(path,raw,review):
+                        nonlocal height
+                        _publish(path,raw,review)
+                        if path.name=='first-selected.json':
+                            self.assertEqual(height,11)
+                            self.assertEqual(json.loads(raw)['claim'],h(210))
+                            height = 13
+                            cycle.update(deepcopy(self.body['cycles'][1]))
+                            cycle.update(exec=None,certificates=[],queue=None)
+                            cycle['offers'][0].update(phase=dict(kind='queued'),originalFeePaid=None)
+                        elif path==root/direct.INTAKE:
+                            self.assertEqual(height,13)
+                            self.assertNotIn(h(310),json.loads(raw)['selected']['claims'])
+                            height = 19
+                            body.update(deepcopy(self.body))
+                    import time
+                    stop = time.monotonic()+5
+                    with patch('tb1_short_plan._publish',publish):
+                        series._resident_pair(peers,root,runtime.copy(),lambda:self.assertLess(time.monotonic(),stop),lambda:None)
+                    def read(name,limit=4<<20,*,expected=None):
+                        data = (root/name).read_bytes()
+                        self.assertLessEqual(len(data),limit)
+                        if expected:
+                            self.assertEqual(sha256(data).hexdigest(),expected)
+                        return json.loads(data)
+                    mark,pair = read('first-selected.json'),read('selected-pair.json')
+                    observed = direct.checked_snapshots(read,runtime,self.scope['peers'],mark,pair)
+                    self.assertEqual([o['claim'] for o in observed],[h(210),h(310)])
+                    self.assertEqual([read(f)['selected']['tip']['daa'] for f in
+                                      ('first-paid-final/report.json',direct.INTAKE,direct.HISTORY)],[11,13,19])
 
     def test_new_child_reloads_its_parent_receipt_on_reorg(self):
         self.capture()
