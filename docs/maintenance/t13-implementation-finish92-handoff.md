@@ -3612,3 +3612,23 @@ R30の資金選択除外は通常送金の全入口での合意拘束を保証�
 R05は `trust/review.rs` の APPROVED と `review/payments.rs` の INDEPENDENT が空。承認済み独立配布、読取器・再計算器、配布競合以外の原因ごとの復帰と全writer切替は未確認。隔離範囲を維持。R19独立監査、R63資源測定、R66性能比較も別判定。
 
 第286回からRust 19ファイル +1620/−33、追加回帰15件。[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、外部2。初回の条件付き集計は85行中80行の静的確認。LLMarket `dd1427441d` とStudio `4ea180a` からの現存差分でRust 1180・30（式断片1件は関数内）、Python 118、TOML 8、lock 1、JSON 3、proto 1、TS 19、TSX 11の構文・差分確認済み。仮マージ先LLMarket `348a9547dc`・Studio `44faee8ea8` に競合なし。既存のAGENTS.md差分は保全。[合成入力8件](t13-recovery-closure-api.md)は予算不足でプレビュー照合まで。①が型検査・ビルド・対象回帰と[全46行・TB1追加6群](t13-recovery-closure-drill.md#funds287)を実施。実マージ、署名、資金操作、配備、公開発効、pushなし。
+
+<a id="handoff288"></a>
+## 第288回　最小GC2の供給者2入力、選択子での実支払と独立停止
+
+第287回 `aee0790b2f` から `codex/t13-implementation-finish92` で継続。LLMarket実装末尾 `869ded348e`、Studioは `867deaeae5` のまま。[初回構成](#handoff284)で限定Assignment 8行・従来型GC2CRT03 6行を条件付きで保留。予定・発効・既存債務があれば対象へ戻す。正本不明なら再取得待ち。EVM占有照合、D07、QF1のREVIEW_HOLDと旧契約の扱いは維持。
+
+### ①の対象回帰と期待結果
+
+- R30 `869ded348e`。`pending_supplier_wallet_excludes_both_old_inputs_until_joint_virtual_acceptance`、`selected_supplier_debit_rejects_torn_owners_mixed_payers_and_excess_fees`、`selected_supplier_reply_owns_change_before_the_child_debits_the_old_pair`、`supplier_change_cannot_back_a_second_job_or_service_after_the_same_fold`、`supplier_inputs_remain_exclusive_through_deferred_grants_on_all_selected_views`、`supplier_lock_scope_requires_explicit_independent_genesis_and_installed_minimal`、`supplier_projection_reserves_resized_sets_and_the_deferred_fee_copy`。`minimal_supplier_custody_active` はGenesis、採択済みの設定、選択親と元契約を照合。`populate_selected_funding` は拡張後の集合を事前予約し、現行の2入力を通常送金とTB1の遅延手数料等から除外。予約は手数料再検査中も維持する。`minimal_supplier_reply_at_tip` で両方の釣銭・担当者・実費を復元し、残枠ゼロでも責任中は保護。仮想未受理中は旧入力もWalletから除外。`check_minimal_supplier_exclusivity` は候補適用と復元時にJob、審査、escrow、GC2役務、MOE3、外部履行、TB1等との重複を照合する。
+- R30 `951720fed0`。`minimal_supplier_fee_replay_keeps_locks_but_drops_old_acceptance`、`minimal_supplier_lock_precedes_native_fee_exceptions_on_every_input`、`minimal_supplier_only_virtual_can_leave_both_legs_pending_and_untouched`、`minimal_supplier_requires_both_original_positions_in_the_selected_parent`、`minimal_supplier_requires_exact_debits_and_held_change_after_replay`。`validate_native_input_context` は手数料特例より先に全入力の拘束を確認。`check_minimal_supplier` は選択親の元の応答と参照に対し、子の受理位置、取引ID、UTXO差分、名義、実額と生成DAAを照合。仮想先端で両方未受理のときだけ、両方の旧入力が残り釣銭がない状態を認める。片側受理、同じ候補内での釣銭の再使用は拒否。必要な履歴がなければ保留する。
+- R30 `6c8452032f`。`refill_reference_for_a_different_supplier_does_not_displace_the_chosen_reply`、`supplier_guard_checks_all_inputs_and_the_tip_payment_before_virtual_debit`、`supplier_legs_require_the_current_side_positive_change_and_individual_fee_caps`、`supplier_pair_survives_reverse_refill_and_defers_fragments_without_moving_other_fees`。`checked_supplier_leg` はリレー時の各署名済み取引を現在の原資・権利者・個別上限と照合し、認可の再検査を計上。`minimal_supplier::complete` は初回選択、補充、後段の除外、代替候補でも同一Claim・親・試行の適格な一組だけを残す。不揃いなら保留し、他取引と手数料の対応を変えない。
+- R05 `1abe415ea0`。`a_local_hold_suppresses_both_dag_heads_even_when_the_published_tip_is_unchanged`、`selected_worker_never_enters_a_callback_after_a_stop_or_returns_work_from_a_retired_writer`、`selected_worker_rechecks_the_writer_even_after_an_ambiguous_callback_error_without_reentry`。`gc2-dag-selection-v1` は先端が同じでも独立停止中の公開を保留。`selected_worker` が受付・凍結・解除処理の前後で現writerと停止状態を確認し、署名箇所では署名直前にも確認する。処理結果不明時は再入せず、同期用の原本読取りを維持。
+
+### 適用条件と残件
+
+RFC-0012 §13.1・§13.5に従いT13新規Genesisで明示採用された最小契約に限定。`config/params/t13.rs` の APPROVED は未設定。今回の条件を既存の隔離Devnet、旧契約、市場の版番号から有効化しない。現行の隔離会期だけで新規拘束の動作実績を得ることはできない。公開値、wire、独立の支出権限を追加していない。R30は初回拘束から反証・実回収・返金までの全支出経路、Pruned境界での原本再取得と両IBDでの復元を引き続き照合する。
+
+R05の `trust/review.rs` の APPROVED、`review/payments.rs` の INDEPENDENT は空。独立承認原本と対応する読取・再計算、配布競合以外の停止原因別の復帰、全writerの切替が残る。R19の独立監査、R63の資源測定、R66の性能比較は別判定。
+
+第287回からRust 18ファイル +1436/−98、追加回帰19件。[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、外部2。初回の条件付き集計は85行中80行の静的確認。LLMarket `dd1427441d` とStudio `4ea180a` からの現存差分でRust 1184・30（式断片1件は関数内）、Python 118、TOML 8、lock 1、JSON 3、proto 1、TS 19、TSX 11の構文・差分確認済み。仮マージ先LLMarket `348a9547dc`・Studio `44faee8ea8` に競合なし。既存のAGENTS.md差分は保全。[合成入力8件](t13-recovery-closure-api.md)は予算不足でプレビュー照合まで。①が型検査・ビルド・対象回帰と[全46行・TB1追加6群](t13-recovery-closure-drill.md#funds288)を実施。実マージ、署名、資金操作、配備、公開発効、pushなし。
