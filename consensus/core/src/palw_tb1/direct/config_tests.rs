@@ -252,6 +252,27 @@ fn carriage_is_a_distinct_genesis_contract_and_never_a_w10_extension() {
         assert_eq!(decode(b"MSKPDW12", &bytes).unwrap().1, Some(next));
         assert!(decode(b"MSKPDW11", &bytes).is_err());
     }
+    for (version, interval_ms, expected) in [
+        (4, 1000, "144fecd33a1a22db5a1d08ec36fbf90c9c6cbc7a50448197eb136ff000380f31c23bc27617b8e8dd3990590ab28eada7cc95175e0cf4fc085a91cb2d7bde976e"),
+        (4, 2000, "2cb58a8da27eca5f811475266067adfa0707e526eecb2f7c02058aebd551c19e0a8d82063eb9c0411d28a283d25efd8b650796b9ad2afae58b2088dc1dab7256"),
+        (5, 1000, "0f329c81414989444286f900435f259a928e288a825d1e084f11ea206aa776c59fb10b6c2f64742c9836059d330d96e31e9ea029dd1704c2969858255a476b39"),
+        (5, 2000, "386b4fa3f3fff28e938483befe6b5f0d6a7f9e6f02a45abcba57bcba4afe1fca5aab3701163043ad4ceeee79df4ce6610c1159bc35ee78d0509610798e3615bb"),
+    ] {
+        let paid = Rules { version, interval_ms, ..r };
+        let bytes = borsh::to_vec(&(&c, paid)).unwrap();
+        assert!(paid.per_edge() && paid.paid_transport());
+        assert_eq!(paid.market_custody(), version == 5);
+        assert_eq!(paid.id().to_string(), expected);
+        assert_eq!(decode(b"MSKPDW13", &bytes).unwrap().1, Some(paid));
+        for legacy in [b"MSKPDW10", b"MSKPDW11", b"MSKPDW12", b"MSKPDV13"] {
+            assert!(decode(legacy, &bytes).is_err());
+        }
+    }
+    for version in 1..=3 {
+        let prior = Rules { version, ..r };
+        assert!(!prior.paid_transport());
+        assert!(decode(b"MSKPDW13", &borsh::to_vec(&(&c, prior)).unwrap()).is_err());
+    }
     assert_eq!(decode(b"MSKPDW10", &raw[..2432]).unwrap().1, None);
     let mut p = DEVNET_PARAMS;
     assert!(p.palw_tb1_carriage.is_none() && MAINNET_PARAMS.palw_tb1_carriage.is_none());

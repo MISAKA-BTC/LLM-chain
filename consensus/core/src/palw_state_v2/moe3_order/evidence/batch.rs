@@ -250,7 +250,7 @@ pub(super) fn install_batch(
 ) -> Result<(), PalwStateV2Error> {
     let t = signed.terms;
     let c = capacity(&b.state, Some(t.lease), t.model, t.opening, t.lane).map_err(|_| BAD)?;
-    if b.extras.tb1_edge_rules.is_none_or(|v| v.version != EDGE_MARKET_VERSION || v.id() != c.rules)
+    if b.extras.tb1_edge_rules.is_none_or(|v| !v.market_custody() || v.id() != c.rules)
         || selected_guard(&b.state, t.lease).map_err(|_| BAD)? != Some(c.rules)
     {
         return Err(BAD);

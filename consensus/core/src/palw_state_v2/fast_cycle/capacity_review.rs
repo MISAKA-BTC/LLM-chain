@@ -137,7 +137,7 @@ fn schedule_usage(
         view["selectedEdge"] = json!({
             "rulesId":rules.id(), "genesis":params.genesis.hash, "parent":point.block,
             "position":position.to_string(), "next":position.checked_add(1).map(|n| n.to_string()),
-            "marketCustodyRequired":rules.version == crate::palw_tb1::carriage::EDGE_MARKET_VERSION,
+            "marketCustodyRequired":rules.market_custody(),
             "authorization":false
         });
     }

@@ -12,7 +12,7 @@ use crate::{
     palw_fast_final600::cycle::CycleLeaseV1,
     palw_native_resource_v1::{NativeWireReaderV1, NativeWireScanV1, NativeWireShapeV1, wire::wire_struct},
     palw_state_v2::{PalwBlockContextV2, PalwChainStateV2, PalwStateV2Error, TransitionBuilder, fast_vss, qf1_terminal_court::TABLE},
-    palw_tb1::{carriage::EDGE_MARKET_VERSION, fast_cycle_vss as crypto, signatures},
+    palw_tb1::{fast_cycle_vss as crypto, signatures},
 };
 use borsh::{BorshDeserialize, BorshSerialize};
 use kaspa_hashes::blake2b_512_keyed as digest;
@@ -272,7 +272,7 @@ fn install_capacity(
     receipt: &SignedCapacity,
 ) -> Result<(), PalwStateV2Error> {
     let c = receipt.terms;
-    let rules = params.palw_tb1_carriage.filter(|r| r.version == EDGE_MARKET_VERSION).ok_or(BAD)?;
+    let rules = params.palw_tb1_carriage.filter(|r| r.market_custody()).ok_or(BAD)?;
     rules.validate().map_err(|_| BAD)?;
     if c.rules != rules.id()
         || params.listing_contract_at(point.daa_score) != Some((c.network, c.genesis, c.book))
@@ -507,7 +507,7 @@ pub(in crate::palw_state_v2) fn install_transfer(
     }
     let raw = read(&b.state, key).filter(|v| v.len() <= MAX_ORIGINAL_BYTES).ok_or(BAD)?.to_vec();
     let c = capacity(&b.state, Some(r.lease), r.model, r.opening, r.lane).map_err(|_| BAD)?;
-    if b.extras.tb1_edge_rules.is_none_or(|v| v.version != EDGE_MARKET_VERSION || v.id() != c.rules)
+    if b.extras.tb1_edge_rules.is_none_or(|v| !v.market_custody() || v.id() != c.rules)
         || Reference::selected(&b.state, &c, key, &raw).map_err(|_| BAD)? != r
     {
         return Err(BAD);

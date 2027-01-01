@@ -6,7 +6,7 @@ of any plan. The old W10 bootstrap has no such authority. Even a complete
 retrospective comparison cannot grant a future slot or a public activation.
 """
 import tb1_control_history as control_history
-from paid_direct_genesis import CARRIAGE, carriage_id, STAGE, carriage_wire
+from paid_direct_genesis import CARRIAGE, CARRIAGE_DOMAINS, EDGE_VERSIONS, MARKET_VERSIONS, carriage_id, STAGE, carriage_wire
 
 from protected_claim_observation import hash64, require, unsigned
 
@@ -51,7 +51,7 @@ def profile_bounds(native):
     view = native.get('tb1CarriageCapacity')
     if view is None:
         return dict(available=False,reason='native W11 capacity readback unavailable',launchAuthorized=False)
-    require(type(view) is dict and unsigned(view['version']) in (1,2,3)
+    require(type(view) is dict and unsigned(view['version']) in CARRIAGE_DOMAINS
             and unsigned(native.get('tb1CarriageVersion',1))==view['version'] and native['network']=='devnet-1'
             and hash64(view['genesis'])==native['genesis']
             and hash64(view['rulesId'])==native['tb1CarriageRulesId']
@@ -156,7 +156,7 @@ def _edge_bounds(view, native):
     require(schedule is None or all(v<=s for v,s in zip(schedule,stage,strict=True)),
             'W12 schedule exceeds stage')
     market = view['market1']
-    require(market is None or market is (view['version']==3), 'different W12 market version')
+    require(market is None or market is (view['version'] in MARKET_VERSIONS), 'different W12 market version')
     if 'directSupply' in native:
         r = native['directSupply']['carriage']
         require(unsigned(r['version'])==view['version'] and r['rulesId']==view['rulesId'],
@@ -169,7 +169,7 @@ def _edge_bounds(view, native):
                   firstCapacityShortage=None,
                   resume='price selected positions, payments, dependencies, custody and acceptance children')
     axes = ('compute','transient')
-    if view['version']==3:
+    if view['version'] in MARKET_VERSIONS:
         # The three independent policy retention rows are conditional;
         # neither reserve all lanes nor exempt any previously selected one.
         held = 3*1_048_576
@@ -276,7 +276,7 @@ def rules(native):
     require(type(r) is dict and set(r)=={'version','rulesId','genesis','activationDaa','originMs',
             'intervalMs','slotLimit','operators','order','faults','quorum',*POLICIES,*DELAYS}
             and all(r[k]==v for k,v in POLICIES.items()) and native['network']=='devnet-1'
-            and unsigned(r['version']) in (1,2,3) and unsigned(native.get('tb1CarriageVersion',1))==r['version']
+            and unsigned(r['version']) in CARRIAGE_DOMAINS and unsigned(native.get('tb1CarriageVersion',1))==r['version']
             and hash64(r['genesis'])==native['genesis']
             and unsigned(native['directRegistration']['version'])==2
             and unsigned(r['activationDaa'])==unsigned(native['tb1DirectService']['openDaa'])
@@ -667,7 +667,7 @@ def measure(native,plan,index,*,history,start,resident,peers,read_native,guard):
         require(blocks[blocks.index(head['parent']):]==history['selected']['blocks'],
                 'different selected start or Final ancestry')
         stage = 'first-term original'
-        _check_pair(rows,events,plan,candidate,head,history,finals,observed,per_edge=rule['version'] in (2,3))
+        _check_pair(rows,events,plan,candidate,head,history,finals,observed,per_edge=rule['version'] in EDGE_VERSIONS)
         guard()
         report.update(positions=positions,observedNs=observed,selectedSha256=common,
                       measuredFeesSompi=unsigned(sum(p['feeSompi'] for p in positions)),

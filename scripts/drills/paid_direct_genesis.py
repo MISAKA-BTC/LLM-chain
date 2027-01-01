@@ -166,7 +166,13 @@ CARRIAGE_DOMAIN = b"MISAKA/TB1/carriage/rules/v1"
 
 
 EDGE_DOMAIN = b"MISAKA/TB1/carriage/edge/v1/genesis/65536/history1/stage1"
-CARRIAGE_DOMAINS = {1:CARRIAGE_DOMAIN, 2:EDGE_DOMAIN, 3:EDGE_DOMAIN+b"/T13-MARKET-1/custody1"}
+MARKET_DOMAIN = EDGE_DOMAIN+b"/T13-MARKET-1/custody1"
+CARRIAGE_DOMAINS = {1:CARRIAGE_DOMAIN, 2:EDGE_DOMAIN, 3:MARKET_DOMAIN,
+                    4:EDGE_DOMAIN+b"/paid1", 5:MARKET_DOMAIN+b"/paid1"}
+CARRIAGE_MAGIC = {1:b"MSKPDW11", 2:b"MSKPDW12", 3:b"MSKPDW12", 4:b"MSKPDW13", 5:b"MSKPDW13"}
+EDGE_VERSIONS = (2,3,4,5)
+MARKET_VERSIONS = (3,5)
+PAID_VERSIONS = (4,5)
 
 
 def carriage_id(raw):
@@ -181,7 +187,7 @@ def direct_wire(raw):
     if len(raw)!=MAX_WIRE:
         return False
     version, = struct.unpack_from("<H",raw,WIRE_SIZE)
-    return (raw[:8]==b"MSKPDW11" and version==1) or (raw[:8]==b"MSKPDW12" and version in (2,3))
+    return raw[:8] == CARRIAGE_MAGIC.get(version)
 
 
 def carriage_wire(r):
@@ -254,7 +260,7 @@ def prepare_w10(state, plan_path):
     config = struct.pack("<HQ", version, 1) + bytes(seats) + suffix
     configuration = hashlib.sha3_512(b"MISAKA/TB1/direct/genesis/v1" + rules + config).hexdigest()
     # The original fixed manifest prefix retains only the independent MAD2 assignment.
-    magic = (b"MSKPDW11" if extension[:2]==b"\x01\x00" else b"MSKPDW12") if extension else b"MSKPDW10"
+    magic = CARRIAGE_MAGIC[struct.unpack_from("<H",extension)[0]] if extension else b"MSKPDW10"
     prefix = (struct.pack("<8sIQQ", magic, 1, plan["fullDaa"], plan["openDaa"])
               + bytes.fromhex(base.RELEASE_PROFILE_SHA256) + nonce + base.mad2_assignment(ballots, stops)
               + bytes(4*2592 + 11*8) + treasury + b"".join(bonds + ballots + stops + resumes))

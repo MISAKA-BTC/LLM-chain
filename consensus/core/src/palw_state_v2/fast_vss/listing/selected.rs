@@ -90,7 +90,7 @@ pub(in crate::palw_state_v2) fn apply_transfer(
     k: &[u8],
     raw: &[u8],
 ) -> Result<(), PalwStateV2Error> {
-    let rules = b.extras.tb1_edge_rules.filter(|r| r.version == crate::palw_tb1::carriage::EDGE_MARKET_VERSION).ok_or(INVALID)?;
+    let rules = b.extras.tb1_edge_rules.filter(|r| r.market_custody()).ok_or(INVALID)?;
     if b.state.kernel_route.as_ref().ok_or(INVALID)?.aux.get(&(TABLE, k.to_vec())).map(Vec::as_slice) != Some(raw)
         || evidence::selected_guard(&b.state, lease).map_err(|_| INVALID)? != Some(rules.id())
     {

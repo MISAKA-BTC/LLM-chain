@@ -87,9 +87,9 @@ def _invoke(root, prepared, book, guard):
 
 def last_proposal(wire):
     """Exclusive wall-clock safety stop only. Native selected time still governs acceptance."""
-    from paid_direct_genesis import CARRIAGE, WIRE_SIZE
+    from paid_direct_genesis import CARRIAGE, WIRE_SIZE, EDGE_VERSIONS, direct_wire
     version, origin, interval, count, *_, skew, sign, propagate, verify = CARRIAGE.unpack(wire[WIRE_SIZE:])
-    require(version in (2,3) and wire[:8]==b'MSKPDW12', 'expected W12 wallet calendar')
+    require(version in EDGE_VERSIONS and direct_wire(wire), 'expected W12 wallet calendar')
     return origin + count*interval - skew - 2*sign - 3*propagate - 2*verify
 
 

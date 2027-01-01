@@ -69,7 +69,7 @@ fn absolute_slots_are_half_open_and_rules_fix_every_timing_bound() {
     assert!(r.slot(42_000).is_err());
     assert!(r.proposal_window(32).is_err());
     for invalid in [
-        Rules { version: 4, ..r },
+        Rules { version: 6, ..r },
         Rules { order: [3, 2, 0, 3], ..r },
         Rules { quorum: 2, ..r },
         Rules { max_faults: 2, ..r },

@@ -5,7 +5,7 @@ Only reads public bytes. No path from a projection to a signature or a grant.
 from hashlib import sha256, sha3_512
 import struct
 
-from paid_direct_genesis import MAX_WIRE, direct_wire
+from paid_direct_genesis import MAX_WIRE, MARKET_VERSIONS, direct_wire
 from paid_direct_genesis import RULES, AUTH_RULES, AUTH_DEPTH, STAGE, operator_id
 from protected_claim_observation import hash64, require, unsigned
 
@@ -22,10 +22,10 @@ def readback(native, wire):
     if len(wire) == MAX_WIRE:
         require(config[:2]==b'\x02\x00' and native.get('tb1CarriageRulesId')==
                 carriage_id(wire[WIRE_SIZE:]), 'changed W11 carriage rules')
-        if wire[:8]==b'MSKPDW12':
+        if wire[:8] in (b'MSKPDW12',b'MSKPDW13'):
             version = struct.unpack_from('<H',wire,WIRE_SIZE)[0]
             require(unsigned(native['tb1CarriageVersion'])==unsigned(native['tb1CarriageCapacity']['version'])==version
-                    and ('directSupply' not in native or native['directSupply']['market1'] is (version==3)),
+                    and ('directSupply' not in native or native['directSupply']['market1'] is (version in MARKET_VERSIONS)),
                     'W12 market and custody contract differ')
         if 'directSupply' in native:
             require(native['directSupply']['carriage']['rulesId']==native['tb1CarriageRulesId'],

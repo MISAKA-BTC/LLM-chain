@@ -193,7 +193,7 @@ pub(super) fn install(
     signed: Signed,
 ) -> Result<(), PalwStateV2Error> {
     let t = signed.intent.terms;
-    let rules = params.palw_tb1_carriage.filter(|r| r.version == EDGE_MARKET_VERSION).ok_or(BAD)?;
+    let rules = params.palw_tb1_carriage.filter(|r| r.market_custody()).ok_or(BAD)?;
     rules.validate().map_err(|_| BAD)?;
     let contract = Some((t.network, t.genesis, t.book));
     if b.extras.tb1_edge_rules != Some(rules)

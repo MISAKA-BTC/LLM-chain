@@ -90,7 +90,7 @@ pub(super) fn initialize_due(
             continue;
         }
         if let Some(rules) = b.extras.tb1_edge_rules {
-            if rules.version != crate::palw_tb1::carriage::EDGE_MARKET_VERSION {
+            if !rules.market_custody() {
                 return Err(INVALID);
             }
             selected::prepare(b, point, clock, &duty, n, rules.id())?;

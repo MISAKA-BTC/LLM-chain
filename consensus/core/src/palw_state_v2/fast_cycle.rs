@@ -576,7 +576,7 @@ fn project_admission(
     receipt.validate()?;
     if params.t13_market_1_at(accepted_daa) {
         let terms = params.palw_exec_schedule.as_ref().ok_or_else(|| invalid("market TB1 lacks schedule"))?;
-        let fits = if let Some(r) = params.palw_tb1_carriage.filter(|r| r.version == crate::palw_tb1::carriage::EDGE_MARKET_VERSION) {
+        let fits = if let Some(r) = params.palw_tb1_carriage.filter(|r| r.market_custody()) {
             super::moe3_order::batch::venue::supply::check_selected_lease(state, terms, &receipt, r.id())?;
             initial_pair_fits(state, &receipt)?
         } else {

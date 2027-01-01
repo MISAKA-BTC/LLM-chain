@@ -365,7 +365,7 @@ fn apply_selected(
     holds: &direct::funding::Holds,
 ) -> Result<(), PalwStateV2Error> {
     let p = parent.last_point().ok_or(BAD)?;
-    let rules = params.palw_tb1_carriage.filter(|r| r.version == EDGE_MARKET_VERSION).ok_or(BAD)?;
+    let rules = params.palw_tb1_carriage.filter(|r| r.market_custody()).ok_or(BAD)?;
     rules.validate().map_err(|_| BAD)?;
     let (c, funding) = request.target(parent, point, clock).map_err(|_| BAD)?;
     if p.block == point.block

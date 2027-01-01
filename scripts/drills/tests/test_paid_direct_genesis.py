@@ -157,8 +157,31 @@ class DirectGenesis(unittest.TestCase):
         self.assertEqual(direct.carriage_id(raw[direct.WIRE_SIZE:]),
             '97e511a05701454355a9d895bc2a1cb421d3f7665042b760fb3765e3ca90312b9128ed4253265859226e9c742af16e2013ee1b97496268ac2301bd9cfc08b312')
 
+    def test_paid_transport_requires_both_new_genesis_and_exact_version(self):
+        for version,step,expected in (
+                (4,1000,"144fecd33a1a22db5a1d08ec36fbf90c9c6cbc7a50448197eb136ff000380f31c23bc27617b8e8dd3990590ab28eada7cc95175e0cf4fc085a91cb2d7bde976e"),
+                (4,2000,"2cb58a8da27eca5f811475266067adfa0707e526eecb2f7c02058aebd551c19e0a8d82063eb9c0411d28a283d25efd8b650796b9ad2afae58b2088dc1dab7256"),
+                (5,1000,"0f329c81414989444286f900435f259a928e288a825d1e084f11ea206aa776c59fb10b6c2f64742c9836059d330d96e31e9ea029dd1704c2969858255a476b39"),
+                (5,2000,"386b4fa3f3fff28e938483befe6b5f0d6a7f9e6f02a45abcba57bcba4afe1fca5aab3701163043ad4ceeee79df4ce6610c1159bc35ee78d0509610798e3615bb"),
+        ):
+            with self.subTest(version=version,step=step):
+                self.root = self.input.parent/f"paid-{version}-{step}"
+                self.root.mkdir(mode=0o700)
+                rules = dict(self.carriage(),version=version,intervalMs=step)
+                self.input.write_text(json.dumps(dict(plan(),carriage=rules)))
+                pin = self.generate()
+                raw = (self.root/direct.MANIFEST).read_bytes()
+                self.assertEqual(hashlib.sha256(raw).hexdigest(),pin)
+                self.assertEqual(raw[:8],b'MSKPDW13')
+                self.assertTrue(direct.direct_wire(raw))
+                self.assertEqual(direct.carriage_id(raw[direct.WIRE_SIZE:]),expected)
+                for magic in (b'MSKPDW10',b'MSKPDW11',b'MSKPDW12',b'MSKPDV13'):
+                    self.assertFalse(direct.direct_wire(magic+raw[8:]))
+                for old in (1,2,3):
+                    self.assertFalse(direct.direct_wire(raw[:direct.WIRE_SIZE]+direct.carriage_wire(dict(rules,version=old))))
+
     def test_invalid_carriage_rejected_before_creating_keys(self):
-        for change in (dict(version=True),dict(version=4),dict(faults=0),dict(quorum=2),dict(intervalMs=1500),
+        for change in (dict(version=True),dict(version=6),dict(faults=0),dict(quorum=2),dict(intervalMs=1500),
                        dict(slotLimit=2**64-1),dict(order=[2,2,0,1]),dict(skewMs=400),dict(unbounded=True)):
             self.input.write_text(json.dumps(dict(plan(),carriage=dict(self.carriage(),**change))))
             with self.assertRaises(ValueError):

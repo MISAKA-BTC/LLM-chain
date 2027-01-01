@@ -8,7 +8,7 @@ type Duty = fast_cycle::FastCycleLeaseReceipt;
 
 pub(super) fn rules(b: &TransitionBuilder<'_>) -> ResultV<Option<Hash64>> {
     match b.extras.tb1_edge_rules {
-        Some(r) if r.version == crate::palw_tb1::carriage::EDGE_MARKET_VERSION => Ok(Some(r.id())),
+        Some(r) if r.market_custody() => Ok(Some(r.id())),
         Some(_) => Err(MISSING),
         None => Ok(None),
     }

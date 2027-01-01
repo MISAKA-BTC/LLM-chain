@@ -67,7 +67,7 @@ class Profile:
 def direct_profile(launch, topology):
     network, wire, digest, economics = topology['profile']
     with Path(wire).open('rb') as stream:
-        direct = stream.read(8) in (b'MSKPDW10', b'MSKPDW11', b'MSKPDW12')
+        direct = stream.read(8) in (b'MSKPDW10', b'MSKPDW11', b'MSKPDW12', b'MSKPDW13')
     requested = 'directService' in launch or any(k in obj for k, _, _ in SELECTORS for obj in (launch, topology))
     if not direct:
         require(not requested, 'direct paid selectors require W10 Genesis')

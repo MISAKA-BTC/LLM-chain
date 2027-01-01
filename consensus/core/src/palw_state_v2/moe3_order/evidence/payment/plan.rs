@@ -69,7 +69,7 @@ struct Profile {
 impl Profile {
     fn read(params: &Params, parent: &PalwChainStateV2) -> io::Result<Self> {
         let daa = parent.last_point().ok_or_else(invalid)?.daa_score;
-        let rules = params.palw_tb1_carriage.filter(|v| v.version == EDGE_MARKET_VERSION).ok_or_else(invalid)?;
+        let rules = params.palw_tb1_carriage.filter(|v| v.market_custody()).ok_or_else(invalid)?;
         rules.validate()?;
         let contract = params.listing_contract_at(daa).ok_or_else(invalid)?;
         let profile = params.palw_fast_final600_at(daa).ok_or_else(invalid)?;

@@ -3,7 +3,7 @@ from hashlib import sha256
 import json
 
 from devnet_verification import unique
-from paid_direct_genesis import CARRIAGE, carriage_id, WIRE_SIZE, carriage_wire, direct_wire
+from paid_direct_genesis import CARRIAGE, EDGE_VERSIONS, carriage_id, WIRE_SIZE, carriage_wire, direct_wire
 from protected_claim_observation import hash64, require, unsigned
 
 VIEW = 'tb1-control-acceptance-v1'
@@ -243,7 +243,7 @@ def verify(scope, body, head, finals, grant):
             and all(unsigned(a,8) not in NON_POSITION for a in algorithms), 'different W11 selected prefix')
     expected = [i for i,a in enumerate(algorithms[:-1],1) if a == CONTROL]
     require([unsigned(r['edge']) for r in trace['controls']] == expected, 'missing or reordered control receipt')
-    if rule['version'] in (2,3):
+    if rule['version'] in EDGE_VERSIONS:
         originals = {f['originalPayment']['source']['block']:f['originalPayment']['transaction'] for f in finals}
         require(len(originals)==len(finals) and trace.get('originals')==originals
                 and all(algorithms[path.index(block)-1] in ATTEMPT for block in originals),

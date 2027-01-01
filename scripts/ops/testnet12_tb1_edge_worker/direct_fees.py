@@ -4,6 +4,7 @@ Use the actual one-input, one-change Holder shapes. In particular the
 reserved Start envelope is larger than the Start payment itself. The CLI
 still prices the selected input and checks the native signed packet.
 """
+from paid_direct_genesis import EDGE_VERSIONS
 from protected_claim_observation import require, unsigned
 from testnet12_mad2_room import mass
 
@@ -13,7 +14,7 @@ START_BYTES = 8 + 5*64
 
 def prices(native):
     policy = native['tb1CarriageCapacity']
-    require(unsigned(native['tb1CarriageVersion']) == unsigned(policy['version']) in (2,3),
+    require(unsigned(native['tb1CarriageVersion']) == unsigned(policy['version']) in EDGE_VERSIONS,
             'missing W12 fee profile')
     result = {}
     for name,size in (('join',REGISTER_BYTES),('start',START_BYTES)):
@@ -31,7 +32,7 @@ def prices(native):
 
 
 def check(native, fixed, seats=None):
-    if native.get('tb1CarriageVersion',1) not in (2,3):
+    if native.get('tb1CarriageVersion',1) not in EDGE_VERSIONS:
         return
     costs = prices(native)
     join,start = (costs[k]['feeSompi'] for k in ('join','start'))

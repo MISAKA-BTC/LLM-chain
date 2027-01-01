@@ -10,6 +10,7 @@ from collections import defaultdict
 import re
 
 from devnet_verification import MARKET_CYCLES, RATE_PERIOD_MS, RUN_MS
+from paid_direct_genesis import EDGE_VERSIONS
 from protected_claim_observation import hash64, require, unsigned
 from tb1_paid_limits import durations, scope
 
@@ -649,7 +650,7 @@ def compare(native, plan, *, fixed=None):
                 from .direct_readback import match
                 report['registrationWindow'] = registration_window(native,candidate,t)
                 match(native,fixed,plan,candidate)
-            per_edge = native.get('tb1CarriageVersion') in (2,3)
+            per_edge = native.get('tb1CarriageVersion') in EDGE_VERSIONS
             if per_edge:
                 from paid_direct_genesis import AUTH_DEPTH
                 require(native.get('directRegistration') == AUTH_DEPTH and supply

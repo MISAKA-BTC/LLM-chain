@@ -49,7 +49,7 @@ fn transfer() {
     let duty = s.fast_cycle_lease(lease).unwrap().unwrap();
     let origin = duty.profile.origin_ms;
     let rules = Rules {
-        version: EDGE_MARKET_VERSION,
+        version: crate::palw_tb1::carriage::EDGE_MARKET_VERSION,
         origin_ms: origin,
         interval_ms: 1_000,
         slot_limit: 100_000,

@@ -627,7 +627,7 @@ impl PalwChainStateV2 {
         if params.t13_market_1_at(daa) && self.moe3_market(model).is_none() {
             let schedule = params.palw_exec_schedule.as_ref().ok_or("missing listing service schedule")?;
             if !super::moe3_order::batch::venue::supply::market_room_for(self, schedule,
-                params.palw_tb1_carriage.filter(|r| r.version == crate::palw_tb1::carriage::EDGE_MARKET_VERSION).map(|r| r.id()))
+                params.palw_tb1_carriage.filter(|r| r.market_custody()).map(|r| r.id()))
                 .map_err(|_| "listing service history unavailable")? {
                 return Err("no independent listing service capacity");
             }

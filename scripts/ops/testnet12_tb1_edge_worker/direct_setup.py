@@ -9,7 +9,7 @@ import os
 import json
 from pathlib import Path
 
-from paid_direct_genesis import MANIFEST
+from paid_direct_genesis import MANIFEST, EDGE_VERSIONS
 from protected_claim_observation import hash64, require, unsigned
 from testnet12_mad2_payments import canonical, private_directory, retained
 from devnet_verification import unique
@@ -151,7 +151,7 @@ class RelayPending(RuntimeError):
 
 
 def per_edge(native):
-    return unsigned(native.get('tb1CarriageVersion',1)) in (2,3)
+    return unsigned(native.get('tb1CarriageVersion',1)) in EDGE_VERSIONS
 
 
 def _packet(path):
