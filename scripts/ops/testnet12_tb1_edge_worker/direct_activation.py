@@ -1,0 +1,235 @@
+"""Bind the W13 plan to the observed predecessor, then inspect Minimal and ROLE in order.
+
+Only the native pre-Genesis descriptor has empty identity fields. Its output never
+authorizes activation. The funding and prefix stages retain one preparation lock.
+"""
+import json
+import os
+import re
+
+from devnet_verification import unique
+import paid_direct_genesis as genesis
+from paid_autonomous_four import _preflight_output
+from protected_claim_observation import consensus_params_id, hash64, require, unsigned
+from tb1_paid_limits import durations
+from tb1_common_recovery_request import ISOLATED_CONTROLS, isolated_generation_rule_id
+from testnet12_exec_carriers import network_domain
+from testnet12_mad2_payments import canonical, private_directory
+from . import direct_bootstrap as bootstrap, direct_launch as launch, direct_wallet
+from .direct_allocation import pay, f
+
+
+def _extend(target, **observed):
+    require(type(target) is dict and target.keys().isdisjoint(observed), 'pre-filled observation')
+    target.update(observed)
+
+
+def _role(template, genesis_id, params, schedule):
+    rules = dict(template)
+    _extend(rules, genesis=genesis_id, prior_params=params, prior_schedule=schedule)
+    require(not {'first_exec_v4_daa', 'succession'}.intersection(rules)
+            and rules['receipt_calendar'] is True and rules['restart']
+            and all(rules.get(name) is True for name, _ in ISOLATED_CONTROLS)
+            and len(rules['edge_commitments']) == len(set(rules['edge_commitments'])) == 3
+            and all(hash64(h) for h in rules['edge_commitments']), 'incomplete W13 ROLE controls')
+    return rules
+
+
+def bind_genesis(directory, plan, role, *, node_binary, source_commit, deadline):
+    """Run before creating keys. Keep public inputs outside the fresh Genesis directory."""
+    private_directory(directory)
+    require(re.fullmatch('[0-9a-f]{40}', source_commit) and int(source_commit, 16)
+            and deadline is not None, 'bounded native descriptor inspection required')
+    node = launch.executable(node_binary, source_commit)
+    plan = json.loads(canonical(plan))
+    require(plan['carriage']['version'] == genesis.RESERVED_VERSION and plan['faultBound'] == 1
+            and plan.get('registrationVersion', 2) == 2
+            and 0 < unsigned(role['activation_daa']) < unsigned(plan['startUntilExclusive']),
+            'wrong W13 version or ROLE cut')
+    genesis.carriage_wire(plan['carriage'])
+    descriptor = _descriptor(directory, node, source_commit, role, deadline)
+    _extend(plan['rounds']['ROLE'], freezePolicy=descriptor)
+    genesis.terms({k: v for k, v in plan.items() if k not in ('carriage', 'registrationVersion')})
+    return bootstrap._save(directory/'direct-genesis-plan.json', canonical(plan))
+
+
+def _descriptor(directory, node, source_commit, role, deadline):
+    rules = _role(role, '0'*128, '0'*64, '0'*64)
+    entry = bootstrap._save(directory/'direct-role-descriptor.json', canonical(rules))
+    argv = [str(node), *launch._flags('--print-direct-role-descriptor', entry)]
+    raw = _preflight_output(argv, 3000, deadline, env=launch.local.environment(directory), cwd=directory)
+    require(0 < len(raw) <= 4096, 'invalid descriptor output')
+    result = json.loads(raw, object_pairs_hook=unique)
+    require(set(result) == {'generationDescriptor', 'sourceCommit', 'activationApproved'}
+            and result['sourceCommit'] == source_commit and result['activationApproved'] is False,
+            'wrong descriptor source or authorization')
+    bootstrap._save(directory/'direct-role-readback.json', raw)
+    return hash64(result['generationDescriptor'])
+
+
+def _check(cfg, fixed, proposal, policy, role):
+    """Known inputs must agree before entering any funding lane."""
+    network = network_domain('devnet-1', cfg['genesis']).hex()
+    annex = proposal['exec_annex']
+    release = policy['release']
+    minimal = release['minimal']
+    cut = unsigned(annex['activation_daa'])
+    require(proposal['version'] == 2 and proposal['header_version'] == 3 and annex['version'] == 1
+            and 0 < unsigned(proposal['activation_daa']) < cut < unsigned(role['activation_daa']) < fixed['startUntilDaa']
+            and policy['version'] == minimal['version'] in (7, 8)
+            and all(unsigned(row['activation_daa']) == cut for row in
+                    (minimal, minimal['schedule'], minimal['profile'], release['tx'], policy['market']))
+            and hash64(annex['tx_profile']) == minimal['schedule']['purpose_domain']
+            and hash64(annex['schedule_id']) == minimal['profile']['carrier_policy']
+            and minimal['profile']['network'] == network and release['tx']['provisional'] is True
+            and hash64(release['tx']['t13_market_1']), 'different W13 annex, market, network or activation')
+    require(not {'genesis', 'network'}.intersection(proposal)
+            and not {'genesis', 'network', 'base_profile_id', 'adoption_anchor', 'prior_params_id',
+                     'prior_schedule_id', 'prior_identity_id'}.intersection(minimal)
+            and set(proposal['bootstrap']) == {'palw_state', 'utxo_state', 'evm_state', 'effective_order',
+                                               'certified_index', 'pending_liabilities', 'retained_material'},
+            'unexpected fixed observations or missing proposed inventory')
+    for k, value in proposal['bootstrap'].items():
+        if k != 'evm_state' or value != '0'*128:
+            hash64(value)
+    bounds, cert, dealer = proposal['history'], proposal['certification'], proposal['dealer']
+    require(unsigned(bounds['max_accepted_transactions'], 32) > 0
+            and 2 <= unsigned(bounds['max_merge_groups'], 32) <= 1 + unsigned(bounds['max_parent_reads'], 32)
+            and bounds['max_parent_reads'] <= unsigned(bounds['max_parent_edges'], 32)
+            and unsigned(dealer['enroll_until_daa']) > max(cut, unsigned(dealer['from_daa']))
+            and 0 < unsigned(dealer['max_active_slots'], 16) <= unsigned(dealer['max_trials'], 32)
+            and hash64(dealer['capacity_policy']), 'insufficient P2 history or dealer bounds')
+    require(0 < unsigned(cert['faults'], 16) and 3*cert['faults']+1 <= unsigned(cert['max_positions'], 16)
+            and 0 < unsigned(cert['max_certificates_per_block'], 16) <= unsigned(cert['max_observed_certificates'], 32)
+            and all(unsigned(cert[key], bits) for bits, key in (
+                (32, 'max_population'), (16, 'max_reservations_per_panel'), (64, 'minimum_liability_per_position'),
+                (64, 'max_replay_window_daa'), (32, 'max_certificate_bytes'))), 'insufficient P2 certification')
+    work = proposal['confirmation_work_le']
+    require(type(work) is list and len(work) == 64 and all(unsigned(b, 8) == b for b in work)
+            and any(work) and unsigned(proposal['confirmation_depth'], 32) > 0, 'missing P2 confirmation budget')
+    # Check the envelope only. Final rules_id uses the post-Minimal identities.
+    isolated_generation_rule_id(_role(role, cfg['genesis'], cfg['consensusParamsId'], cfg['consensusScheduleId']))
+
+
+def _terms(cfg, proposal, point):
+    require(point['genesis'] == cfg['genesis'] and point['params'] == cfg['consensusParamsId']
+            and point['schedule'] == cfg['consensusScheduleId']
+            and unsigned(point['daa']) < proposal['activation_daa'], 'missed or foreign predecessor')
+    spec = json.loads(canonical(proposal))
+    _extend(spec, genesis=cfg['genesis'], network=network_domain('devnet-1', cfg['genesis']).hex())
+    _extend(spec['bootstrap'], block=hash64(point['block']), daa_score=point['daa'], blue_score=unsigned(point['blue']),
+            legacy_identity=cfg['consensusIdentityId'], legacy_schedule=point['schedule'])
+    return spec
+
+
+def inspect_paid(root, clock, cfg, prefix, *, policy, role, guard):
+    """The second inspection may only add generation, never change the Minimal trial."""
+    native = prefix['native']
+    base = native['isolatedGc2']
+    trial = json.loads(canonical(policy))
+    minimal = trial['release']['minimal']
+    annex = base['execAnnex']
+    require(annex['activationDaa'] == minimal['activation_daa']
+            and annex['txProfileId'] == minimal['schedule']['purpose_domain']
+            and annex['scheduleId'] == minimal['profile']['carrier_policy'], 'changed P2 annex')
+    _extend(minimal, genesis=cfg['genesis'], network=network_domain('devnet-1', cfg['genesis']).hex(),
+            base_profile_id=base['profileId'], adoption_anchor=prefix['parents'][0]['anchor'],
+            prior_params_id=native['consensusParamsId'], prior_schedule_id=native['consensusScheduleId'],
+            prior_identity_id=native['consensusIdentityId'])
+    guard()
+    inputs = dict(prefix, policy=bootstrap._save(root/'direct-minimal.json', canonical(trial)))
+
+    def inspect(name):
+        guard()
+        argv = launch.minimal_inspection(root, cfg, **inputs)
+        guard()
+        raw = _preflight_output(argv, clock.prep['preparationSeconds'], clock.until,
+                                env=launch.local.environment(root), cwd=root)
+        guard()
+        require(0 < len(raw) <= 8 << 20, 'invalid paid inspection length')
+        result = json.loads(raw, object_pairs_hook=unique)
+        bootstrap._save(root/name, raw)
+        return result
+
+    first = inspect('direct-minimal-readback.json')
+    view = first['minimalGc2Activation']
+    market = view['marketTrial']
+    require('tb1Generation' not in first and 'initialP2Candidate' not in first
+            and first['build']['sourceCommit'] == cfg['sourceCommit']
+            and all(pay._same(first[k], native[k]) for k in ('genesis', 'network', 'manifestSha256',
+                'consensusIdentityId', 'isolatedGc2', 'fourDbBootstrapInventory', 'premineTxid', 'utxoCommitment'))
+            and view['publicDeployment'] is False and view['inputSha256'] == inputs['policy']['sha256']
+            and view['inputPath'] == inputs['policy']['path']
+            and pay._same(view['adoptionAnchor'], minimal['adoption_anchor'])
+            and consensus_params_id(market['paramsId']) == first['consensusParamsId'] != native['consensusParamsId']
+            and consensus_params_id(market['scheduleId']) == first['consensusScheduleId'] != native['consensusScheduleId'],
+            'different native Minimal trial')
+    rules = _role(role, cfg['genesis'], market['paramsId'], market['scheduleId'])
+    expected = isolated_generation_rule_id(rules)
+    inputs['generation'] = bootstrap._save(root/'direct-generation.json', canonical(rules))
+    installed = inspect('direct-generation-readback.json')
+    require(pay._same(installed['minimalGc2Activation'], view) and installed['tb1Generation']['id'] == expected
+            and all(installed[k] != first[k] for k in ('consensusParamsId', 'consensusScheduleId')),
+            'changed Minimal trial or generation ID')
+    launch.paid_profile(root, cfg, installed=installed, **inputs)
+    guard()
+    return dict(inputs, installed=installed)
+
+
+def prepare_paid(root, native, *, activation, started, guard, approved_sha256, **owner):
+    """Advance an installed, unsigned predecessor under its original bounds.
+
+    Return the locked clock and audited inputs to seal_paid. The caller retains
+    the lock through sealing. No post-funding override of the plan is accepted.
+    """
+    private_directory(root)
+    guard()
+    prepared = pay._read(root/'direct-predecessor-launch.json')
+    cfg = prepared['launch']
+    require(cfg['sourceCommit'] == native['build']['sourceCommit']
+            and re.fullmatch('[0-9a-f]{40}', cfg['sourceCommit']) and int(cfg['sourceCommit'], 16)
+            and native['tb1CarriageVersion'] == genesis.RESERVED_VERSION
+            and cfg['network'] == 'devnet-1' and cfg['clock'] == {'mode': 'wall'}
+            and cfg['genesis'] == native['genesis'], 'wrong W13 predecessor')
+    content = launch._json(root, activation, 131072)
+    require(set(content) == {'role', 'policy', 'proposal'}, 'unknown activation input')
+    fixed = launch.readback(native, launch.profile(root)[1])
+    _check(cfg, fixed, **content)
+    role = content['role']
+    node = launch.executable(cfg['nodeBinary'], cfg['sourceCommit'])
+    duration, _ = durations(dict(cfg, firstPaidFinal=owner['first_paid_final'],
+                                 **({'longRunLimits': owner['long_run_limits']} if owner.get('long_run_limits') is not None else {})))
+    descriptor = _descriptor(root, node, cfg['sourceCommit'], role, started + duration)
+    require(descriptor == fixed['generationDescriptor'], 'different ROLE descriptor before funding')
+    predecessor = f.pin(prepared)
+    bootstrap._save(root/'direct-activation-pin.json', canonical(dict(activation=activation,
+            predecessorSha256=predecessor, allocationSha256=approved_sha256, descriptor=descriptor)))
+
+    def check():
+        guard()
+        require(not os.path.lexists(root/'STOP') and pay._same(launch._json(root, activation, 131072), content)
+                and f.pin(pay._read(root/'direct-predecessor-launch.json')) == predecessor,
+                'stopped or changed activation plan')
+
+    check()
+    clock, report = direct_wallet.run_predecessor(root, native, guard=check, approved_sha256=approved_sha256,
+                                                started=started, **owner)
+    try:
+        def active():
+            check()
+            clock.check_allocation(predecessor, approved_sha256)
+            launch.space(root)
+
+        active()
+        require(report['preparationSha256'] == f.pin(clock.prep)
+                and pay._same(report, pay._read(root/'direct-predecessor-checkpoint.json')),
+                'different owner checkpoint')
+        terms = _terms(cfg, content['proposal'], report['checkpoint'])
+        entry = bootstrap._save(root/'direct-initial-p2-terms.json', canonical(terms))
+        prefix = bootstrap.run_prefix(root, clock, terms=entry, guard=active)
+        result = inspect_paid(root, clock, cfg, prefix, policy=content['policy'], role=role, guard=active)
+        active()
+        return clock, result
+    except BaseException:
+        clock.lock.close()
+        raise

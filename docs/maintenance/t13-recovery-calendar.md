@@ -163,3 +163,28 @@ DAA指定、取引の差し込み、被選出者の指定は行わない。全�
 元のP2と一致する完全なMinimal、TX、市場、採択親を指定し、通常の `--paid-devnet-node` で開始する。
 既存のmarker・管理DBと実親の照合に失敗した場合、手作業で補正しない。準備中の失敗はそのまま保全する。
 専用起動・4台での境界通過・再起動の実測は未確認。
+
+### W13の隔離準備からMinimal・ROLEの検査まで
+
+`direct_activation.bind_genesis` は新規Genesisの作成前に、空の会期ディレクトリの外で
+`--print-direct-role-descriptor` を呼ぶ。予定の入力に genesis、prior_params、prior_schedule、
+ROLE.freezePolicy は含めない。空の3識別子はこの検査形式に限り、出力の発効承認は常に偽。
+固定バイナリが返した識別子をROLE.freezePolicyに入れ、通常のGenesis作成用ファイルのパスとSHA256を返す。
+
+Genesis作成後、前身の起動計画と46行・TB1追加6群を固定する。資金準備前に次の3項目を
+同一の会期内のJSONへ固定し、そのパスとSHA256を `direct_activation.prepare_paid` に渡す。
+
+- role はGenesis作成前に使用した世代予定。期限、再開窓、3役務の契約と保護条件を固定する。
+- proposal はP2の提案。7項目の原本照合用の値を含む。genesis、network、bootstrap内の
+  block、daa_score、blue_score、legacy_identity、legacy_schedule は含めない。
+- policy は当該Genesisに対する市場・TX・Minimalの予定。Minimal内のネットワーク、Genesis、
+  基礎profile、前身の3識別子、採択親は未記入にする。市場ID、供給、時刻・発効点は後で変更できない。
+
+関数は同一のROLE識別子と原資計画を照合し、前身の停止記録からP2の選択点を埋める。
+7項目を確定するのは4原本の監査と再監査。8台の後続ブロック照合と停止後、Minimalだけを先に検査し、
+その市場のparamsとscheduleを世代予定に結び、再検査する。両検査で同一のMinimal、Pythonで再計算した
+世代ID、登録時のROLE識別子を要求する。期限やSTOPの検査に失敗すれば後続工程へ進まない。
+成功時は元の時計と `direct_launch.seal_paid` 用の検査結果を返す。呼出元は封印までロックを保持する。
+
+上記は内部の準備処理。相対予定だけでは署名者、原資、実際の7項目の原本、採択親、供給や選択位置を
+確定できない。テストの予定、提案、合成したCLI出力は実会期に使用しない。

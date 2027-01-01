@@ -1,4 +1,27 @@
 # 実装計画と進捗
+## T13 45b　初代設定の照合と45aの実測記録（2027-01-02 JST）
+
+固定ソース `5370ddd5e3d3741c6fca7f16f85d72f7041f1d92`。証跡は統合ルートの
+`evidence/t12-devnet-succession/verified45a.json`（SHA256 `c84865486416bcea4eb0cd792a0dd6566eb06fc2eff1774ca6703f98c35f9066`）。
+check45a、node45a、build45a の終了コードはいずれも0、各工程の最小空きは37.684、37.112、37.127 GiB。
+実行ファイル6本の埋込full commitとSHA256を確認。Nodeは `904ebd890076eca1fded0dd0460ac7b4c68335aac3deaaf0ad9e3b0be54a9709`、
+CLIは `7c40ee73aaea1a28d336741747df066edcfda29af3827860a6af710bc9b633c2`。
+Rust対象1,767件、Python対象736件成功。Rustには別実行のSmolLM2実モデル再実行1件を含む。
+在庫確認込み14.236秒、資料343,216,384バイトは供給側の単体測定。通常Nodeの保持量・G14の実動ではない。
+文書16件、RFC・ADR各20本、保持対象監査7,295ファイルで指摘0件。GPT APIは共通予算不足で未送信。
+
+オフライン10構成の各8台分の指定と7接続を照合。異常指定80件はすべて拒否。v6の2構成の財布確認は期限切れ入力での構造検査。
+通常復旧によるOriginalは最速330秒で窓の終端240秒に90秒不足。7工程の必要位置数は順に2、4、5、3、5、3、2。
+有償搬送の選択実績は0件。市場計画の公開と役務を同一位置に置く場合の計算量27,968と一時領域80,512の不足は、
+別位置に分けた実予約の成立で解消を確認する。現時点では未判定。
+
+45bで [ROLE固定・P2・Minimalの検査手順](docs/maintenance/t13-recovery-calendar.md) を
+`direct_activation.bind_genesis` と `prepare_paid` に接続。Rust変更なし。45aの実行ファイルで合成した2予定の
+ROLE識別子が異なることと再読一致を確認（role45b.log）。Python再検査746件成功、うち新規10件
+（python45b.log、direct45b.log、genesis45b.log、local45b.log）。45aとの合算なし。
+実会期の予定、P2原本の提案と市場ID、モデル・署名・資源の予約、有償常駐の起動までの自動接続は未完。
+会期0、初回・後続Finalとも0、46行と追加6群は未実施。Court有償一括精算・6モデル実測、再編・復元、公開判定は保留。
+
 ## T13 45a　初代P2の履歴再生から後続ブロックへ
 
 `3bddef7ea4` の隔離準備に通常のHeartbeatを接続した。 [再生、接続、採択親の条件](docs/maintenance/t13-recovery-calendar.md)を参照。
