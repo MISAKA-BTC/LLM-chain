@@ -85,6 +85,14 @@ Jobの署名時点には実Readyが存在しないため、元source anchorで�
 
 保護済み予約と条件付きPLAN6は異なる契約のまま扱う。元規則が許可しない既存予約の移動、未使用保護枠の保証貸出、平均負荷だけによる期限保証、存在しない将来blockへの固定化は採らない。具体配置と実候補の判定を共通にし、依存・最遅反証・元上限の不足を新規受付で示す。共通枠で本当に不足する量は別モジュールを作っても消えない。規範は[RFC-0014](../rfc/0014-exec-schedule-and-capacity.md#shared-capacity-optimization)に置く。
 
+<a id="claim-material-storage"></a>
+
+### 市場と検証資料の送信待ちを分ける理由（2027-01-01 正式採択・未発効）
+
+[対応するRFC-0014](../rfc/0014-exec-schedule-and-capacity.md#claim-material-storage) に従う。
+
+大きな応答が送信待ちの先頭を占有すると、短い制御電文でも原期限を逃す。逆に制御だけを常に優先すると、検証者や第三者が期限内に必要な資料を得られない。[Ethereumのクライアント構成](https://ethereum.org/developers/docs/nodes-and-clients/node-architecture/)に見られる用途別の通信分離を参考にし、既存の有界キューと共通予約で実現する。別のネットワークや常駐プロセスを増設せず、同一回線を複数の保証枠に重ねて数えることも防ぐ。
+
 <a id="shared-capacity-resolution"></a>
 
 ### TB1・GC2・Courtの共有枠を解決と判断する条件

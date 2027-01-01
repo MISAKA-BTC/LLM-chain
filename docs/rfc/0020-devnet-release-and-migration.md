@@ -768,6 +768,22 @@ T12のPQ化には§12.4の同一履歴継続を採用する。T13自体の移行
 
 上記は今回照合した接続対象であり、モジュール分離や性能改善が実装済みであるという記録ではない。数値を埋めたprivate fixtureの成功と、対象公開profileの資格を分ける。
 
+<a id="claim-material-storage"></a>
+
+### 公開検証資料の二段階導入試験（2027-01-01 正式採択・未発効）
+
+[取得契約](0010-materials-and-funded-delivery.md#claim-material-storage)・[通信予約](0014-exec-schedule-and-capacity.md#claim-material-storage)・[保管と修復](0018-storage-pruning-and-ibd.md#claim-material-storage)を次の順で検証する。[既存の46行](../devnet/verification-46.md)とTB1追加6群を維持し、同じ会期の原本を各行に対応付ける。[判定を分ける理由](../adr/0020-devnet-activation-and-document-governance.md#claim-material-storage)
+
+**第1段階（Testnet12.1候補・初回Mainnet）。** 分割保管を使わず、通常の有償Claimと選択履歴を使う。下記の既存入口から実際の呼出し先までを照合し、足りない接続だけを実装する。
+
+| 試験 | 既存入口と合格条件 |
+|---|---|
+| A05・B09〜B11　第三者取得 | [供給元の解決](../../misaka/palw/remote/src/delivery/runtime/provider/site_material.rs)から[実供給開始](../../consensus/core/src/palw_state_v2/minimal_review/supply.rs)までを追う。一般Nodeが全TRACEの常時受信なしに同じ合意結果を得ること。公開後に空のキャッシュから選出外の第三者が取得し、Minerの配信停止後も別の供給元で全必要資料を復元して同じ原本・四Rootを確認し、独立再実行できること。正規担当の完全再実行、供給開始、公開要求・反証、Finalは個別判定する。 |
+| A08・B04・B14・D11　競合 | [既存の予約処理](../../misaka/palw/remote/src/delivery/runtime/booking.rs)と共有暦を照合する。市場・TB1・Courtの同時負荷で低速peer、破損、途中断、再送を含む方向別の実転送量と各原期限を記録する。必要な役務を期限内に完了し、上限超過時は既存義務を維持して新規予約を拒否すること。 |
+| A12・A13・B08・B13　復元 | [原本の再取得](../../protocol/flows/src/ibd/cold_original.rs)と[再評価](../../consensus/src/consensus/gc2_material_gate.rs)を照合する。欠落・異版・不正な範囲を完了扱いせず、正しい原本の再取得後に同じ選択枝と取込世代で再開すること。未決事件を窓満了後まで残し、再起動・再編・両IBD・GC後も責任、参照、費用、残額が一致し、二重支払・早期解放がないこと。 |
+
+**第2段階（後続版の発効前）。** 96断片の既知入力と復元結果を独立実装間で照合する。異なる64、63、重複、破損、別原本・別世代の混入、末尾の端数を試す。16拠点のうち3停止で自動修復開始、5停止で復元、6停止で当該集合からの復元を保留する。移管の各段階で中断、資金不足、期限切れ、再編を起こし、旧原本の保護と修復後の再取得・一回精算を確認する。8台内の論理分割は機能回帰に限る。独立性は運営主体、物理保管先、共通障害点を確認した実拠点で判定し、同一ホストの複数プロセスで代用しない。第1段階の複製試験でも同じ区別を適用する。
+
 ### 事前に固定する容量証跡
 
 対象commit・source差分・binary digest・network/genesis・契約版・profile・selected parentを固定し、同じ仕事集合と負荷について最適化前後を比較する。容量報告は、次の入力と計算結果を機械可読で出力する。

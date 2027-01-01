@@ -1,5 +1,7 @@
 # MISAKA RFC — 実装設計
 
+検証資料の二段階保管（2027-01-01 正式採択・未発効）　[第三者取得](0010-materials-and-funded-delivery.md#claim-material-storage)・[通信予約](0014-exec-schedule-and-capacity.md#claim-material-storage)・[初回の完全複製と後続の分割保管](0018-storage-pruning-and-ibd.md#claim-material-storage)・[段階別の受入条件](0020-devnet-release-and-migration.md#claim-material-storage)
+
 MainnetのBFT決議はモデル追加と停止に限定します。[PALW自律運転の原則](../PRINCIPLES.md#palw-independence)・[公開前の必須7項目](../rfc/0020-devnet-release-and-migration.md#palw-liveness)・[日程・復旧・Job受付の必須3条件](../rfc/0020-devnet-release-and-migration.md#autonomy-gates)
 
 新規Genesis（2026-12-30 設計採択・未発効）　[初代4席の直接起動と連続Job](0006-tb1-randomness-and-release.md#genesis-service)・[起動時間と交代周期](0014-exec-schedule-and-capacity.md#genesis-service)・[連続Finalと二つの時計](0020-devnet-release-and-migration.md#genesis-service)

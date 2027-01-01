@@ -53,6 +53,16 @@
 
 資料の同一性は元の正規bytesとcommitmentで確かめる。取得先の申告や外部サービスへの信頼を新しい承認条件にせず、元の公開供給と自己完結反証の役務を残す。cache命中や共有保存は転送・再実行・責任の消滅を意味しないため、cold取得、複数受信者、供給者停止を含めて費用と能力を評価する。専用Seeder制度、DA委員会、別報酬は追加しない。規範は[RFC-0010](../rfc/0010-materials-and-funded-delivery.md#material-delivery-optimization)に置く。
 
+<a id="claim-material-storage"></a>
+
+### 第三者が同じ原本を取得できるようにする理由（2027-01-01 正式採択・未発効）
+
+[対応するRFC-0010](../rfc/0010-materials-and-funded-delivery.md#claim-material-storage) に従う。
+
+全員への常時配信では、検証しない参加者もClaimごとに全量を受信する。単独の提供者への依存では、その停止が第三者の反証機会を奪う。そこで合意に必要な情報を全員に配り、公開原本を独立した複数の供給元から要求できるようにする。検証者の独立性と原本の一致を別々に確認できる。
+
+[Filecoinの保管契約と担保](https://spec.filecoin.io/systems/filecoin_markets/onchain_storage_market/storage_market_actor/)からは期限付きの責任と原資拘束を、[IPFS Bitswap](https://specs.ipfs.tech/bitswap-protocol/)からは所在照会と取得後の重複要求取消を参考にした。LLMarketの供給契約、既存P2P、実開示、Court、条件付きUTXOを使い、外部チェーン、別の保管市場、専用トークン、IPFSデーモンを必須にしない。
+
 ## 2026-12-28　T13の役務交代と原資別精算
 
 [RFC-0010 §11](../rfc/0010-materials-and-funded-delivery.md#t13-assignment-settlement)の新規契約に限り採択する。既存の署名と旧契約の支出権限を維持する。公開発効は別に判定する。
