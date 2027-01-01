@@ -1,5 +1,10 @@
 # 実装計画と進捗
 
+## T13 43a 初代準備と局所反証
+
+版6の準備中に未設置の有償サービスを要求していた循環を分離した。Genesis原本・初代4席・費用・2 Jobの物理下限と残時計を確認し、既存の所有者別の配賦承認、支払原本、確認後の有償運転の供給検査を維持する。支払権限と供給資格を区別する。
+[直接取得の入口・保全条件・未完項目](docs/maintenance/t13-court-direct.md)。証跡は evidence/t12-devnet-succession/{court43,check43a,node43a,build43a}。Python 3組361・300・15件と文書16件成功。動作実証を含まない。
+
 ## T13 42c からの再開と Court 直接取得
 
 42c `7424e02b23` は型検査・6成果物の埋込版とSHA256・Rust 1,758件・Python 670件・文書16件を照合した。証跡は統合ルートの evidence/t12-devnet-succession/verified42c-final.json と wallet42c/results.json。新規Genesisのオフライン検査に限定。起動0、初回・後続Final未実証。版6の初代4席、安定確認、Startから両Final受理子までの台帳上の資格・原資・予約が必要。選択位置数と期限の事前計算は供給権限を付与しない。版6の7区間と受理子を事前検査と事後照合に反映し、後続受付は受理子より後に限定する。

@@ -6,6 +6,7 @@ use std::io::Read;
 mod packet_journal;
 mod canonical_work;
 mod court_reporter;
+pub mod court_direct;
 mod watch;
 pub mod original_window;
 pub mod exec_payment;
@@ -254,6 +255,9 @@ enum Operation {
         #[serde(default)]
         original_block: SourceBody,
         openings: Vec<kaspa_consensus_core::palw_tb1::panel_material::PublicOpening>,
+        direct: Option<court_direct::Options>,
+        #[serde(default)]
+        public_dispute: bool,
         fees: [Funding; 2],
     },
     MaterialRequestStatus {
@@ -990,7 +994,25 @@ pub async fn prepare_online(
     path: &Path, header: &kaspa_rpc_core::RpcHeader,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let bytes = read(path, 64 << 10)?;
-    if serde_json::from_slice::<serde_json::Value>(&bytes)?.get("court_reporter").is_some() {
+    prepare_online_bytes(client,params,state,path,header,&bytes).await
+}
+
+/// Inspect both fallback UTXOs on the same local request bytes used below.
+pub fn direct_fallback_fees(bytes: &[u8]) -> Result<Option<[Funding;2]>, Box<dyn std::error::Error>> {
+    let request:serde_json::Value=serde_json::from_slice(bytes)?;
+    if request["operation"]["stage"]!="material_request" || request["operation"]["direct"].is_null(){return Ok(None);}
+    let Operation::MaterialRequest { fees,.. }=serde_json::from_slice::<Request>(bytes)?.operation else {
+        return Err("invalid direct acquisition".into());
+    };
+    Ok(Some(fees))
+}
+
+pub async fn prepare_online_bytes(
+    client: &kaspa_wrpc_client::KaspaRpcClient, params: &Params, state: &PalwChainStateV2,
+    path: &Path, header: &kaspa_rpc_core::RpcHeader, bytes:&[u8],
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    if bytes.len()>64<<10 { return Err("oversized local HEX64 request".into()); }
+    if serde_json::from_slice::<serde_json::Value>(bytes)?.get("court_reporter").is_some() {
         return court_reporter::prepare(client, params, state, header.hash, &bytes).await;
     }
     prepare_online_request(client, params, state, path, header, serde_json::from_slice(&bytes)?, None).await
@@ -1713,7 +1735,7 @@ async fn prepare_with_tip(
         }
     }
     let config = Config::new(params.clone());
-    if let Operation::MaterialRequest { claim, original_block, openings, fees: [a, b] } = request.operation {
+    if let Operation::MaterialRequest { claim, original_block, openings, direct, public_dispute, fees: [a, b] } = request.operation {
         use kaspa_consensus_core::palw_tb1::panel_material::PublicOpening;
         if online.is_none() { return Err("paid public requests require a live inclusion clock".into()); }
         let original = match gc2_selected_original {
@@ -1726,15 +1748,50 @@ async fn prepare_with_tip(
             return Err("request is not bound to the selected winning Original".into());
         }
         if gc2_profile.is_none() { authenticate_certified_original(&chain, state, source, &close, &original)?; }
-        let [packet, reference] = misaka_palw_sdk::paid_court::retained_request(params, state, claim, &original, intake_daa, &openings)?
-            .ok_or("no eligible missing public coordinates at this inclusion clock")?;
+        let quote = |queries: &[PublicOpening]| misaka_palw_sdk::paid_court::retained_request(params, state, claim, &original, intake_daa, queries);
+        let mut public = quote(&openings)?;
+        let mut private = None;
+        if let Some(options) = direct {
+            if public_dispute { return Err("direct acquisition and an existing public dispute are separate operations".into()); }
+            let src = court_direct::Source::selected(params,state,claim,&original,&close)?;
+            if let Some([packet,reference])=&public {
+                // Deleting a missing coordinate may turn a compact range into
+                // an explicit list. Price the longer shape before any I/O.
+                let mut full = PublicOpening::encode_batch(claim,&openings).ok_or("invalid Court range")?;
+                full[kaspa_consensus_core::palw_tb1::panel_material::PUBLIC_END_REQUEST_TAG.len()+64]=0x82;
+                a.prepare_holder_payment(&config,if packet.len()>full.len(){packet.clone()}else{full})?;
+                b.prepare_holder_payment(&config,reference.clone())?;
+            }
+            let isolated = params.net.to_string().starts_with("devnet");
+            // Do not sign a fallback here. The native quote can contain only
+            // the required parent or a serviceable prefix of a larger range.
+            let (missing, local) = tokio::task::spawn_blocking(move || court_direct::fetch(src,options,openings,isolated)).await??;
+            let (client,header) = online.ok_or("missing live Court clock")?;
+            if missing.is_empty() {
+                use kaspa_rpc_core::api::rpc::RpcApi;
+                check_candidate_sink(header.hash,read_with_transport_retry(|| client.get_block_dag_info()).await?.sink)?;
+                return Ok(serde_json::json!({"point":point.block,"claim":claim,"originalBlock":original.hash(),
+                    "outcome":"direct_verified","direct":local,"transactions":[]}));
+            }
+            if reviewed_candidate_clock(client,params,header,&a,false).await?.1 != intake_daa {
+                return Err(CandidateTipChanged.into());
+            }
+            public = quote(&missing)?;
+            private = Some(local);
+        } else if !public_dispute && params.palw_tb1_carriage.as_ref().is_some_and(|r|r.reserved_control())
+            && state.fast_public_window(claim)?.is_some() {
+            return Err("specify direct providers or identify an unresolved public dispute".into());
+        }
+        let [packet, reference] = public.ok_or("no eligible missing public coordinates at this inclusion clock")?;
         let funded = PublicOpening::read_retained_batch(claim, &packet).ok_or("invalid native public request quote")?;
         let positions: Vec<_> = funded.iter().map(|item| serde_json::json!({
             "tree":item.tree,"index":item.index,"tile":item.tile,"actor":item.key(claim),
         })).collect();
         let txs = [fund(&config, a, packet)?, fund(&config, b, reference)?];
-        return Ok(serde_json::json!({"point":point.block,"claim":claim,"originalBlock":original.hash(),"reviewDaa":intake_daa,
-            "fastCourtWindow":state.fast_court_window(claim)?,"fundedOpenings":positions,"transactions":txs}));
+        let mut result=serde_json::json!({"point":point.block,"claim":claim,"originalBlock":original.hash(),"reviewDaa":intake_daa,
+            "fastCourtWindow":state.fast_court_window(claim)?,"fundedOpenings":positions,"transactions":txs});
+        if let Some(local)=private { result["direct"]=local; }
+        return Ok(result);
     }
     if let Operation::MaterialRequestStatus { claim, actor, .. } | Operation::MaterialReply { claim, actor, .. } = &request.operation {
         use kaspa_consensus_core::palw_tb1::panel_material::{MAX_TRACE_PATH_DEPTH, material_reply_marker, material_reply_max_bytes};

@@ -160,6 +160,10 @@ pub(crate) async fn run(ctx: &Ctx, args: Args) -> CliResult {
                 packet = Some(raw);
                 result
             };
+            // Local witness, before splitting. Count once per case, separately
+            // from the signed carrier and the receiving peers' wire counters.
+            result["witnessBytes"] = json!(witness.len());
+            result["aboveEvidenceTarget"] = json!(witness.len() > 1_000_000);
             result["caseDigest"] = json!(s.case.digest);
             result["generation"] = json!(s.generation.to_string());
             result["ordinary"] = json!(ordinary.point);

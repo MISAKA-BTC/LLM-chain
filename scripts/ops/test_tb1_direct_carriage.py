@@ -88,6 +88,23 @@ class Rules(TestCase):
                     preflight.require_supply(self.native)
             else:
                 self.assertIn('W13 v6 predecessor',supply['reason'])
+                from testnet12_tb1_edge_worker import direct_wallet, direct_launch, direct_fees
+                from paid_direct_genesis import AUTH_DEPTH, WIRE_SIZE
+                self.native.update(directRegistration=AUTH_DEPTH,build=dict(privateIntegrationConfig=True))
+                def wire(limit):
+                    self.r['slotLimit']=limit
+                    return b'MSKPDW13'+bytes(WIRE_SIZE-8)+c.CARRIAGE.pack(
+                        6,self.r['originMs'],1000,limit,*self.r['order'],1,3,10,50,100,50)
+                with patch.object(direct_launch,'readback'),patch.object(direct_fees,'check'):
+                    with self.assertRaisesRegex(ValueError,'physical slots'):
+                        direct_wallet._funding_calendar(self.native,wire(32))
+                    self.assertEqual(direct_wallet._funding_calendar(self.native,wire(50000)),
+                                     direct_wallet.last_proposal(wire(50000)))
+                    with patch.dict(self.native,tb1Generation={}):
+                        with self.assertRaisesRegex(ValueError,'bare W13'):
+                            direct_wallet._funding_calendar(self.native,wire(50000))
+                    with self.assertRaisesRegex(ValueError,'uncovered pre-Final'):
+                        preflight.require_supply(self.native)
             for i,j,value in [(0,0,0),(2,1,30001),(2,0,False),(5,2,2),(6,1,510001)]:
                 phases = deepcopy(view['controlPhases'])
                 phases[i][j] = value

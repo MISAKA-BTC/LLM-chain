@@ -30,6 +30,36 @@ fn checked_evidence(m: &Manifest, raw: &[u8], limit: u64, result: Option<(bool, 
 }
 
 impl State {
+    // Client-side only. Never a precondition on notice, completion, or
+    // acceptance of a third party's filing by the network.
+    pub fn gc2_confirm_local_filing_v3(&self, reservation: Hash64, start: &upload::Start, witness: &[u8]) -> io::Result<Hash64> {
+        let claim = start.case.violation.claim;
+        let checked = self.court_selection_with_commitment(claim)?.ok_or(io::ErrorKind::WouldBlock)?;
+        if checked.row.reservation != reservation
+            || checked.row.claim != claim
+            || start.bytes > checked.contract.limits.parts.witness_bytes
+            || start.bytes as usize != witness.len()
+        {
+            return Err(invalid());
+        }
+        self.local_filing_evidence(&checked, start, witness)
+    }
+
+    fn local_filing_evidence(&self, checked: &CheckedSelection<'_>, start: &upload::Start, witness: &[u8]) -> io::Result<Hash64> {
+        let claim = checked.row.claim;
+        let chain = checked.contract.scope.network;
+        let clock = self.qf1_deadlines(claim).ok_or_else(invalid)?;
+        let original = origin::retained(self, checked.row.original.block, clock.source_body_bytes)?;
+        let close = origin::retained(self, checked.registered.block, clock.source_body_bytes)?;
+        let manifest = start.manifest(clock.hard_until)?;
+        let result =
+            judge_measured_native_v1(&chain.as_bytes(), self, &original, &close, manifest, witness).map_err(|err| match err {
+                NativeDecodeErrorV1::Resource(_) => io::Error::from(io::ErrorKind::WouldBlock),
+                NativeDecodeErrorV1::Decode(_) => invalid(),
+            })?;
+        checked_evidence(&manifest, witness, start.quote.verification, result)
+    }
+
     /// Prepare ordinary ReporterCommitted targets before publishing part
     /// zero. Only the accepting UTXO pass can prove the proposed inputs live.
     /// Recheck the selected contracts again on reveal, as for direct Court.
@@ -51,7 +81,7 @@ impl State {
         let Record::First(start, approvals, _) = Record::for_pricing(first)? else { return Err(invalid()) };
         let route = self.kernel_route.as_ref().ok_or_else(invalid)?;
         let checked = self.court_selection_with_commitment(claim)?.ok_or_else(invalid)?;
-        let row = checked.row;
+        let row = &checked.row;
         let who = self.bond(&reporter).ok_or_else(invalid)?;
         let actor = kaspa_hashes::blake2b_512_address_payload(&who.pubkey);
         if start.case.violation.claim != claim
@@ -66,16 +96,7 @@ impl State {
             return Err(invalid());
         }
 
-        let clock = self.qf1_deadlines(claim).ok_or_else(invalid)?;
-        let original = origin::retained(self, row.original.block, clock.source_body_bytes)?;
-        let close = origin::retained(self, checked.registered.block, clock.source_body_bytes)?;
-        let manifest = start.manifest(clock.hard_until)?;
-        let result =
-            judge_measured_native_v1(&chain.as_bytes(), self, &original, &close, manifest, witness).map_err(|err| match err {
-                NativeDecodeErrorV1::Resource(_) => io::Error::from(io::ErrorKind::WouldBlock),
-                NativeDecodeErrorV1::Decode(_) => invalid(),
-            })?;
-        let digest = checked_evidence(&manifest, witness, start.quote.verification, result)?;
+        let digest = self.local_filing_evidence(&checked, &start, witness)?;
         let mut keys = self.gc2_precommit_roles_v3(claim, row.original.block, digest, daa)?;
         if row.certificate.is_some() {
             keys.extend(self.gc2_unsettled_vote_keys(claim, digest, daa)?);

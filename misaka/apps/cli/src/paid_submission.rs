@@ -154,6 +154,12 @@ fn check_fresh_group(
 pub fn save(path: &Path, pinned_block: Hash64, params: &kaspa_consensus_core::config::params::Params, packet: &serde_json::Value) -> CliResult {
     let result = packet.get("result").unwrap_or(packet);
     let transactions: Vec<RpcTransaction> = serde_json::from_value(result["transactions"].clone()).map_err(error)?;
+    if result["outcome"].as_str() == Some("direct_verified") {
+        if !transactions.is_empty() || path.try_exists().map_err(error)? {
+            return Err(error("private Court reads cannot carry transactions or reuse a packet path"));
+        }
+        return Ok(());
+    }
     if result["outcome"].as_str() == Some("ticket_misses_target") {
         if !transactions.is_empty() {
             return Err(error("a losing ticket cannot carry signed transactions"));
@@ -239,7 +245,7 @@ async fn fee_input_hold(node: &wallet::NodeView, input: &misaka_cli::paid_hex64:
 
 /// One wallet page walk and mempool lookup per payer script in this candidate.
 /// The caller rechecks the synchronized parent and template after this review.
-async fn fee_inputs_hold(
+pub(crate) async fn fee_inputs_hold(
     node: &wallet::NodeView, fees: &[misaka_cli::paid_hex64::Funding],
 ) -> Result<Option<(kaspa_consensus_core::tx::TransactionOutpoint, &'static str)>, CliError> {
     fee_inputs_hold_with_start(node,fees,None).await

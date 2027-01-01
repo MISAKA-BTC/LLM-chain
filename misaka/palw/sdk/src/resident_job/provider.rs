@@ -120,9 +120,14 @@ impl<'a> Filing<'a> {
         inputs: FilingInputs<'a>,
     ) -> io::Result<Self> {
         let session = filing_session(client, start)?;
-        let (view, (message, deadline_ms)) =
-            read(client, params, tip, &session, None, |state| state.gc2_filing_statement_v3(reservation, start, witness, inputs))
-                .await?;
+        let (view, (message, deadline_ms)) = read(client, params, tip, &session, None, |state| {
+            let statement = state.gc2_filing_statement_v3(reservation, start, witness, inputs)?;
+            if params.palw_tb1_carriage.as_ref().is_some_and(|r| r.reserved_control()) {
+                state.gc2_confirm_local_filing_v3(reservation, start, witness)?;
+            }
+            Ok(statement)
+        })
+        .await?;
         Ok(Self { tip, view, session, reservation, start, witness, inputs, message, deadline_ms })
     }
     pub fn message_and_context(&self) -> (Hash64, &'static [u8]) {

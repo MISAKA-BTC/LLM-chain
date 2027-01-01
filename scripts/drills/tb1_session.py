@@ -225,7 +225,7 @@ def audit(path, *, ready=False, close=False, complete=False):
                 "changed opening ledger")
         opening = json.loads((root/data["openingLedger"]).read_bytes(),object_pairs_hook=unique)
         require(all(opening.get(key) == data.get(key) for key in
-                    ("directGenesis","launchSha256","commit","binarySha256","profile","session")),
+                    ("directGenesis","launchSha256","commit","binarySha256","profile","session","courtModels")),
                 "changed launch or service scope")
         if "sharedTrace" in data:
             trace = data["sharedTrace"]
@@ -261,6 +261,9 @@ def ready_for_launch(path, manifest, *, launch_digest):
     data = json.loads(raw, object_pairs_hook=unique)
     if "directGenesis" in data:
         require(data["directGenesis"] == manifest["genesis"], "different direct Genesis")
+    import devnet_court_traffic
+    require(data.get("courtModels")==devnet_court_traffic.models(manifest)
+            and ("courtModels" not in data or "directGenesis" in data), "different Court observation scope")
     require("sourceLedgerSha256" not in data, "closed suite snapshot cannot start a new session")
     require(digest(launch_digest) and data["launchSha256"] == launch_digest, "another launch manifest")
     require(len(report["groups"]["NOT_RUN"]) == len(matrix.IDS)
@@ -295,6 +298,13 @@ def main(argv=None):
             require(args.launch and identity(args.direct_genesis) and args.direct_genesis == plan["genesis"]
                     and plan["clock"] == {"mode":"wall"}, "expected direct Genesis of a pinned wall-clock launch")
             data["directGenesis"] = args.direct_genesis
+            import devnet_court_traffic
+            models = devnet_court_traffic.models(plan)
+            if models:
+                data["courtModels"] = models
+                for row in data["cases"]:
+                    if row["id"] in devnet_court_traffic.CASES:
+                        row["plan"] = "court/traffic.json で6モデル別に直接取得、公開要求、局所裁定、支払復元を照合。"
         with args.path.open("x", encoding="utf-8") as stream:
             json.dump(data, stream, ensure_ascii=False, indent=2)
             stream.write("\n")

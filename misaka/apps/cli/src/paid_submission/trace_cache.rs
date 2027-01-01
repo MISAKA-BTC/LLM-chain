@@ -53,6 +53,18 @@ enum Action {
         #[arg(long)]
         provider_seed: PathBuf,
     },
+    /// Serve only authenticated ranges from the provider's existing journal.
+    ServeOpenings {
+        #[arg(long)]
+        listen: SocketAddr,
+        #[arg(long)]
+        material_dir: PathBuf,
+        #[arg(long)]
+        provider_seed: PathBuf,
+        /// Locally authenticated artifact for regenerating unretained tiles.
+        #[arg(long)]
+        model: Option<PathBuf>,
+    },
     /// Check the selected provider's complete reply in private temporary space.
     Verify {
         #[arg(long, required = true)]
@@ -482,11 +494,69 @@ fn temporary_check<T>(base: &Path, verify: impl FnOnce(&Path) -> io::Result<T>) 
     result
 }
 
+async fn selected_direct(
+    node: &NodeView,
+    genesis: Hash64,
+    claim: Hash64,
+) -> Result<misaka_cli::paid_hex64::court_direct::Source, CliError> {
+    if node.params.genesis.hash != genesis {
+        return Err(error("different direct Court genesis"));
+    }
+    let (view, _) = selected_carriage(node, worker_sink(node).await?).await?;
+    let (original, _) = view.state.qf1_original_receipt(claim).ok_or_else(|| error("missing selected Original"))?;
+    let block = qf1_source_body(node, &view.state, original).await?;
+    let source = Moe2AwardSource::from_transactions(block.transactions.iter()).map_err(|e| error(e.reason()))?;
+    if source.reference.claim != claim {
+        return Err(error("wrong direct Court Claim"));
+    }
+    let exec = qf1_source_body(node, &view.state, source.reference.close).await?;
+    misaka_cli::paid_hex64::court_direct::Source::selected(&node.params, &view.state, claim, &block, &exec).map_err(error)
+}
+
 pub async fn run(ctx: &Ctx, args: Args) -> CliResult {
     let node = wallet::connect(ctx).await?;
     super::check_paid_profile(&node).await?;
+    if let Action::ServeOpenings { listen, material_dir, provider_seed, model } = args.action {
+        if listen.port() == 0 || (ctx.paid_devnet.is_some() && !listen.ip().is_loopback()) {
+            return Err(error("isolated Court provider requires loopback and a nonzero port"));
+        }
+        let source = selected_direct(&node, args.genesis, args.claim).await?;
+        let secret = seed(&provider_seed).map_err(error)?;
+        let runtime = tokio::runtime::Handle::current();
+        return tokio::task::spawn_blocking(move || -> io::Result<()> {
+            let kp = ml_dsa_87::generate_key_pair(secret);
+            if kp.verification_key.as_slice() != source.provider {
+                return Err(invalid("wrong selected Court provider"));
+            }
+            let sign = |data: &[u8], domain: &[u8]| {
+                let _writer = misaka_cli::writer::lease(&node.params)?;
+                ml_dsa_87::sign(&kp.signing_key, data, domain, randomness()?)
+                    .map(|s| s.as_slice().to_vec())
+                    .map_err(|_| invalid("Court provider signature failed"))
+            };
+            let current = || {
+                let now = runtime.block_on(selected_direct(&node, args.genesis, args.claim)).map_err(|e| invalid(e.msg))?;
+                if now.scope != source.scope {
+                    return Err(invalid("selected Court supply changed"));
+                }
+                Ok(())
+            };
+            for stream in TcpListener::bind(listen)?.incoming() {
+                let mut stream = stream?;
+                configure(&stream)?;
+                if let Err(e) = source.serve(&mut stream, &material_dir, model.as_deref(), &sign, &current) {
+                    eprintln!("direct opening interrupted: {e}");
+                }
+            }
+            Ok(())
+        })
+        .await
+        .map_err(error)?
+        .map_err(error);
+    }
     let scope = selected(&node, args.genesis, args.claim).await?;
     match args.action {
+        Action::ServeOpenings { .. } => unreachable!(),
         Action::Serve { listen, received_material_dir, provider_seed } => {
             if listen.port() == 0 || (ctx.paid_devnet.is_some() && !listen.ip().is_loopback()) {
                 return Err(error("isolated TRACE listener requires loopback and a nonzero port"));
@@ -649,7 +719,7 @@ mod tests {
     fn ordinary_trace_cannot_be_published_by_the_cli() {
         use clap::Subcommand;
         assert!(!Action::has_subcommand("fetch"));
-        for name in ["verify", "serve", "collect"] {
+        for name in ["verify", "serve", "serve-openings", "collect"] {
             assert!(Action::has_subcommand(name));
         }
     }

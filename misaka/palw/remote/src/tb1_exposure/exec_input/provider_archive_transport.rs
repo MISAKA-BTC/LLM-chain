@@ -386,3 +386,6 @@ mod tests {
         assert!(SignedArchiveMessage::read_frame(&mut oversized.as_slice()).is_err());
     }
 }
+
+#[path = "court_ranges.rs"]
+pub mod ranges;

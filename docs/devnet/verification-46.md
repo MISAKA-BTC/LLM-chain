@@ -149,3 +149,10 @@ python3 -B scripts/drills/devnet_verification.py check "$RUN/verification.json" 
 2026-12-30の追加決定により、新規の隔離Devnet台帳v2は準備後の実時間12時間と市場の12合意時間を並行観測する。24時間・7日間・7合意日を待たない。旧会期v1は当時の条件を保つ。12時間の結果を7日間の実測とは扱わない。
 
 C05とD05のPASSには各行の `timing` に、同じ行でSHA256照合するJSON証跡の相対パスを指定する。共通項目は `session`、`profile`、`case`、`clock`、`startMs`、`endMs`、`accelerated=false`。C05は `clock=monotonic`、`unattended=true`、`continuous=true`、D05は `clock=RateClock` で12合意時間と `cycles` 360周期以上を満たす。時刻は同一時計上の非負整数。時間検査は必要条件であり、実測原本、各操作、窓境界、両枠の金額照合を別途要する。
+
+### T13 新規GenesisのCourt通信原本（RFC-0020 court-p2p）
+
+初回と後続の有償FinalはA05で直ちに観測し、局所反証後の扱いを同じClaimと契約に結び付ける。6モデル会期は開始台帳に有償モデルIDを固定する。
+B09・B10・B11は実支払と四Rootの開示、6時間窓、正常時の第三者取得、未解決座標だけの公開、全8台の独立裁定を照合する。B04・B08・B13は個別処理と一括処理の支払・返金・残高と消費印、係争分の保留、再編・再起動・両IBDを比較する。B14・D11は通常と供給拒否、Miner停止、不一致、同時申立、再編、再起動の各条件で同一入力の結果と通信量を照合する。
+
+各行の原本に `court/traffic.json` とモデル別・条件別の原本を含める。[照合処理](../../scripts/drills/devnet_court_traffic.py)は送信と受信を合算しない。証拠本文の目標は1件約100万bytes。超過時は内訳を調査し、有効性判定や期限を変えない。実測、構造計算、推定を分け、未観測をゼロ件としない。

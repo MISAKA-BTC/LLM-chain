@@ -93,6 +93,32 @@ def last_proposal(wire):
     return origin + count*interval - skew - 2*sign - 3*propagate - 2*verify
 
 
+def _funding_calendar(native, wire):
+    """A pre-P2 source split is not an installed paid service or a slot grant."""
+    from paid_direct_genesis import AUTH_DEPTH, CARRIAGE, RESERVED_VERSION, WIRE_SIZE, carriage_wire
+    from . import direct_preflight, direct_launch, direct_fees
+    if native.get('tb1CarriageVersion') != RESERVED_VERSION:
+        direct_preflight.require_supply(native)
+        return last_proposal(wire)
+    fixed = direct_launch.readback(native,wire)
+    direct_preflight.require_genesis_capacity(native)
+    require(native['directRegistration']==AUTH_DEPTH and native['build']['privateIntegrationConfig'] is True
+            and not set(native).intersection(('isolatedGc2','minimalGc2Activation','tb1Generation','directSupply')),
+            'expected bare W13 predecessor before owner splits')
+    direct_fees.check(native,fixed)
+    version,origin,interval,count,*tail = CARRIAGE.unpack(wire[WIRE_SIZE:])
+    require(version==RESERVED_VERSION and carriage_wire(dict(version=version,originMs=origin,intervalMs=interval,
+            slotLimit=count,order=tail[:4],faults=tail[4],quorum=tail[5],skewMs=tail[6],
+            signatureMs=tail[7],propagationMs=tail[8],verificationMs=tail[9]))==wire[WIRE_SIZE:],
+            'different W13 calendar')
+    # Necessary floor only. Never use this count as selected authority.
+    end = last_proposal(wire)
+    phases = native['tb1CarriageCapacity']['controlPhases']
+    turns = 2*sum(row[2] for row in phases)
+    require(count-(count+3)//4 >= turns+1, 'insufficient W13 physical slots for two Jobs')
+    return end
+
+
 def fund_predecessor(root, native, *, verification, approved_sha256, guard, clock, **inputs):
     """Parent calls this inside its guarded predecessor phase, before the P2 cut.
 
@@ -100,12 +126,16 @@ def fund_predecessor(root, native, *, verification, approved_sha256, guard, cloc
     An ambiguous native send can only be reconciled from its original journal.
     """
     from . import direct_launch as launch
-    from .direct_preflight import require_supply
     from paid_autonomous_four import rpc
     guard()
     clock.check()
-    require_supply(native)
-    end = last_proposal(launch.profile(root)[1])
+    wire = launch.profile(root)[1]
+    end = _funding_calendar(native,wire)
+    from paid_direct_genesis import RESERVED_VERSION
+    if native.get('tb1CarriageVersion')==RESERVED_VERSION:
+        from .direct_carriage import PERIOD
+        # Even consecutive cycles still require a full second Final window.
+        end -= PERIOD + native['tb1CarriageCapacity']['controlPhases'][-1][1]
     preparation_until = clock.until
 
     def active():

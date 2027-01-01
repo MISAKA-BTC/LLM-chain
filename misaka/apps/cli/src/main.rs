@@ -4903,7 +4903,13 @@ async fn run_cli() -> std::process::ExitCode {
             let node = wallet::connect(ctx).await?;
             paid_submission::check_paid_profile(&node).await?;
             let (verified, header) = paid_submission::selected_carriage(&node, pinned_block).await?;
-            let packet = misaka_cli::paid_hex64::prepare_online(&node.client, &node.params, &verified.state, &request, &header).await
+            let raw=misaka_cli::paid_hex64::read(&request,64<<10).map_err(|why| CliError::new(exit::GENERIC,why.to_string()))?;
+            if let Some(fees)=misaka_cli::paid_hex64::direct_fallback_fees(&raw).map_err(|why| CliError::new(exit::GENERIC,why.to_string()))? {
+                if let Some((_,reason))=paid_submission::fee_inputs_hold(&node,&fees).await? {
+                    return Err(CliError::new(exit::GENERIC,reason.to_string()));
+                }
+            }
+            let packet = misaka_cli::paid_hex64::prepare_online_bytes(&node.client, &node.params, &verified.state, &request, &header,&raw).await
                 .map_err(|why| CliError::new(exit::GENERIC, why.to_string()))?;
             if let Some(path) = output_packet {
                 paid_submission::save(&path, pinned_block, &node.params, &packet)?;

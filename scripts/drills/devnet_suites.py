@@ -128,6 +128,8 @@ def extract(bundle, data, case, *, root):
     if "directGenesis" in data:
         import devnet_genesis_service
         devnet_genesis_service.verify(root, data, bundle, doc)
+        import devnet_court_traffic
+        devnet_court_traffic.verify(root, data, bundle, doc)
     if case == "A05":
         require(set(doc["finals"][0]["peers"]) == set(bundle["peers"]), "different live Final observers")
     return doc
