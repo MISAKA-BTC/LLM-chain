@@ -715,6 +715,36 @@ fn inspect_selected_cut(
     Ok(verified)
 }
 
+// The opening row and the offline export were checked independently.
+// Join them before handing the authenticated clock to the one-shot
+// switch. Compare the committed PALW root, not the inner payment root.
+// A disabled EVM still has to agree exactly, including the zero value.
+fn check_handoff_export(
+    opening: Publication,
+    installed: Gc2VirtualSidecarV2,
+    selected: Publication,
+    target: ManifestV1,
+    export: &ReviewTip,
+) -> io::Result<()> {
+    confirm_publication(opening, selected)?;
+    let base = installed.base;
+    if selected.tip != export.block
+        || base.ledger_tip != export.block
+        || base.genesis != target.genesis
+        || base.protocol_profile != target.roots.policy
+        || base.parent_palw_commitment != export.palw
+        || base.parent_utxo_commitment != export.utxo
+        || base.parent_evm_commitment != export.evm
+        || base.certified_index != export.certified_index
+        || base.effective_order != export.effective_order
+        || base.secure_head != export.secure_head
+        || installed.confirmed_head != export.confirmed_head
+    {
+        return Err(invalid("approved payment export differs from the installed recovery publication"));
+    }
+    Ok(())
+}
+
 // The outer error belongs to the read phase. Consume the one-shot
 // handoff before any staging operation so that a disk failure, even
 // before the management batch, is never interpreted as a replay wait.
@@ -904,7 +934,13 @@ pub(crate) fn adopt(
         recheck_owner()
     };
     progress.retry_stopped_review(&wait, || {
-        stopped_attempt(&mut handoff, &mut recheck, |finish| old.replay_selected(params, Reader::Opening(native), finish))
+        stopped_attempt(&mut handoff, &mut recheck, |finish| {
+            old.replay_selected(params, Reader::Opening(native), |record, authenticated, cut| {
+                check_handoff_export(opening, installed, cut, record.target, &record.export)
+                    .inspect_err(|_| old.reviewing(Progress::FinalRecheck))?;
+                finish(record.target, authenticated, cut)
+            })
+        })
     })?;
     Ok(true)
 }
@@ -1027,6 +1063,96 @@ mod tests {
         owner.clock.lock().unwrap().authenticated = Some(10);
         owner.confirm_recovered_time(target, 9).unwrap();
         assert_eq!(owner.clock.lock().unwrap().authenticated, Some(10));
+    }
+
+    #[test]
+    fn stopped_handoff_requires_the_installed_commitments_of_the_final_payment_export_before_staging() {
+        use crate::model::stores::gc2_ledger::Gc2VirtualSidecarV1;
+        use kaspa_consensus_core::api::Gc2ReviewedMaterialsV3;
+        let dir = kaspa_database::utils::get_kaspa_tempdir();
+        let target = local(dir.path()).manifest;
+        let h = Hash64::from_u64_word;
+        let opening = Publication { tip: h(13), generation: 7, import_epoch: 8 };
+        let mut export = ReviewTip {
+            block: opening.tip,
+            timestamp: 22,
+            daa: 23,
+            blue: 24,
+            utxo: h(15),
+            evm: Hash64::default(),
+            inner: h(20),
+            palw: h(14),
+            liabilities: h(21),
+            materials: Gc2ReviewedMaterialsV3 { root: h(22), source_references: 1, required_source_pairs: 1 },
+            predecessor: target.block,
+            schedule: String::new(),
+            certified_index: target.roots.authorization_index,
+            effective_order: h(17),
+            secure_head: h(12),
+            confirmed_head: h(11),
+        };
+        let base = Gc2VirtualSidecarV1 {
+            version: 1,
+            protocol_profile: target.roots.policy,
+            network: h(9),
+            genesis: target.genesis,
+            ledger_tip: export.block,
+            secure_head: export.secure_head,
+            parent_palw_commitment: export.palw,
+            parent_utxo_commitment: export.utxo,
+            parent_evm_commitment: export.evm,
+            effective_order: export.effective_order,
+            virtual_binding: h(18),
+            certified_index: export.certified_index,
+            generation: 3,
+        };
+        let row = Gc2VirtualSidecarV2 { base, confirmed_head: export.confirmed_head };
+        let staged = std::cell::Cell::new(0);
+        let mut handoff = Some(|_, _, _| {
+            staged.set(staged.get() + 1);
+            Ok(())
+        });
+        for changed in [
+            Gc2VirtualSidecarV1 { ledger_tip: target.block, ..base },
+            Gc2VirtualSidecarV1 { genesis: h(90), ..base },
+            Gc2VirtualSidecarV1 { protocol_profile: h(90), ..base },
+            Gc2VirtualSidecarV1 { parent_palw_commitment: export.inner, ..base },
+            Gc2VirtualSidecarV1 { parent_utxo_commitment: target.roots.utxo, ..base },
+            Gc2VirtualSidecarV1 { parent_evm_commitment: h(90), ..base },
+            Gc2VirtualSidecarV1 { certified_index: h(90), ..base },
+            Gc2VirtualSidecarV1 { effective_order: h(90), ..base },
+            Gc2VirtualSidecarV1 { secure_head: h(90), ..base },
+        ] {
+            let result = stopped_attempt(
+                &mut handoff,
+                || Ok(()),
+                |finish| {
+                    check_handoff_export(opening, Gc2VirtualSidecarV2 { base: changed, ..row }, opening, target, &export)?;
+                    finish(target, 9, opening)
+                },
+            );
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
+            assert!(handoff.is_some() && staged.get() == 0);
+        }
+        let other = Gc2VirtualSidecarV2 { confirmed_head: h(90), ..row };
+        assert!(check_handoff_export(opening, other, opening, target, &export).is_err());
+        assert!(check_handoff_export(opening, row, Publication { generation: 9, ..opening }, target, &export).is_err());
+        assert!(check_handoff_export(opening, row, Publication { import_epoch: 9, ..opening }, target, &export).is_err());
+        stopped_attempt(
+            &mut handoff,
+            || Ok(()),
+            |finish| {
+                check_handoff_export(opening, row, opening, target, &export)?;
+                finish(target, 9, opening)
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert!(handoff.is_none() && staged.get() == 1);
+        export.evm = h(16);
+        assert!(check_handoff_export(opening, row, opening, target, &export).is_err());
+        let active = Gc2VirtualSidecarV2 { base: Gc2VirtualSidecarV1 { parent_evm_commitment: export.evm, ..base }, ..row };
+        check_handoff_export(opening, active, opening, target, &export).unwrap();
     }
 
     #[test]

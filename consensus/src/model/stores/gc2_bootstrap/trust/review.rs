@@ -1078,7 +1078,7 @@ impl Guard {
         &self,
         params: &Params,
         reader: Reader<'_>,
-        on_resolved: impl FnOnce(ManifestV1, u64, Publication) -> io::Result<()>,
+        on_resolved: impl FnOnce(&CheckedRecord<'_>, u64, Publication) -> io::Result<()>,
     ) -> io::Result<()> {
         let native = reader.api();
         let input = self.review.as_ref().ok_or_else(|| invalid("missing local recovery record"))?;
@@ -1180,7 +1180,7 @@ impl Guard {
             let Some(authenticated) = authenticated else {
                 return Err(super::unavailable("no independent all-cause clearance for the corrected generation"));
             };
-            on_resolved(target, authenticated, final_cut)
+            on_resolved(&final_record, authenticated, final_cut)
         })
     }
 }
