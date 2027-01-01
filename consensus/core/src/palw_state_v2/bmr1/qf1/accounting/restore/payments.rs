@@ -2,6 +2,7 @@
 //! Never require a marker for a pre-fence tranche. After activation every
 //! increment starts at the preceding total and has a distinct payment key.
 use super::*;
+use crate::palw_bond_budget_v1::PalwBudgetVectorV1;
 use crate::palw_settlement_once_v1::{
     PALW_SETTLEMENT_ONCE_TABLE_V1 as ONCE, PalwSettlementConsumerV1 as Consumer, PalwSettlementDebitV1 as Debit,
     PalwSettlementLegV1 as Leg, PalwSettlementObligationV1 as Obligation, PalwSettlementOnceRowV1 as Marker,
@@ -45,11 +46,13 @@ impl PalwChainStateV2 {
                 return Err(RIGHT);
             }
             for (award, binding) in &book.reporter_income {
-                if binding.awarded_daa.is_some()
-                    && params.reporter_income_active_at(binding.accepted_daa)
-                    && book.claims.get(award).is_none_or(|r| r.origin != PalwBudgetOriginV1::DeferredReporterIncome)
-                {
-                    return Err(RIGHT);
+                if binding.awarded_daa.is_some() && params.reporter_income_active_at(binding.accepted_daa) {
+                    // The original collection already debited its collateral.
+                    // Staging the award never creates another bond liability.
+                    let debt = book.claims.get(award).ok_or(RIGHT)?;
+                    if debt.origin != PalwBudgetOriginV1::DeferredReporterIncome || debt.liability_sompi != 0 {
+                        return Err(RIGHT);
+                    }
                 }
             }
             for &id in self.consumed_offences.keys() {
@@ -149,13 +152,22 @@ impl PalwChainStateV2 {
                     || payout.is_some() != receipt.is_some_and(|r| r.live)
                     || payout.is_some_and(|p| p.amount != amount || p.payload != binding.payload)
                     || receipt.is_some_and(|r| {
+                        // This queue is unique to (award, progress). The
+                        // writer starts W at enqueue and only an actual
+                        // drain can advance it. A retained receipt bounds
+                        // the payment clock without proving a coinbase.
+                        let clock = r.reuse_not_before.checked_sub(window);
+                        let valid_clock =
+                            if r.live { clock == Some(daa) } else { clock.is_some_and(|paid| (daa..=now).contains(&paid)) };
                         r.origin != PalwBudgetOriginV1::NativeIncomeQueued
                             || r.bond != debt.bond
                             || !r.in_window
                             || r.open
                             || r.accepted_daa != daa
-                            || r.reuse_not_before < earliest_release
-                            || r.reserved.reward_sompi != amount
+                            || !valid_clock
+                            || r.model.is_some()
+                            || r.liability_sompi != 0
+                            || r.reserved != (PalwBudgetVectorV1 { reward_sompi: amount, ..PalwBudgetVectorV1::ZERO })
                             || r.consumed != r.reserved
                     })
                 {

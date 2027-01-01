@@ -226,8 +226,7 @@ fn restored_open_reservations_cannot_wrap_liability_or_final_weight() {
     assert_eq!(book.check_consistency(), Err("open Final weight overflow"));
 }
 
-#[test]
-fn restored_tranches_must_cover_only_post_fence_progress_and_exact_queue() {
+fn queued_tranches() -> (PalwChainStateV2, PalwStateParamsV2, PalwBondBudgetPolicyV1) {
     use crate::palw_bond_budget_v1::PalwBondBudgetMirrorV1;
     use crate::palw_settlement_once_v1::*;
     use crate::palw_state_v2::palw_bond_budget_fold_v1::{native_queued_income_id_v1, reporter_tranche_queue_v1};
@@ -286,6 +285,16 @@ fn restored_tranches_must_cover_only_post_fence_progress_and_exact_queue() {
         state.check_restored_reporter_payments_v1(&params).unwrap();
     }
     state.check_bmr1_recoveries_v1().unwrap();
+    (state, params, policy)
+}
+
+#[test]
+fn restored_tranches_must_cover_only_post_fence_progress_and_exact_queue() {
+    use crate::palw_settlement_once_v1::{PALW_SETTLEMENT_ONCE_TABLE_V1, PalwSettlementOnceRowV1};
+    use crate::palw_state_v2::palw_bond_budget_fold_v1::{native_queued_income_id_v1, reporter_tranche_queue_v1};
+    let (mut state, params, policy) = queued_tranches();
+    let mut journal = vec![];
+    let award = native_reporter_binding_id_v1(id(8));
     let queue = reporter_tranche_queue_v1(award, 0);
     let receipt = native_queued_income_id_v1(queue, &bond(2));
     let before = state.clone();
@@ -301,6 +310,69 @@ fn restored_tranches_must_cover_only_post_fence_progress_and_exact_queue() {
         *table != PALW_SETTLEMENT_ONCE_TABLE_V1 || borsh::from_slice::<PalwSettlementOnceRowV1>(raw).unwrap().settled_daa >= 20
     });
     old.check_restored_reporter_payments_v1(&params.with_settlement_once_from(Some(20))).unwrap();
+}
+
+#[test]
+fn restored_reporter_tranche_cannot_reserve_model_quota_or_another_liability() {
+    use crate::palw_state_v2::palw_bond_budget_fold_v1::{native_queued_income_id_v1, reporter_tranche_queue_v1};
+    let (state, params, _) = queued_tranches();
+    let award = native_reporter_binding_id_v1(id(8));
+    let receipt = native_queued_income_id_v1(reporter_tranche_queue_v1(award, 0), &bond(2));
+    let reject = |key: Hash64, edit: fn(&mut PalwBudgetClaimRowV1)| {
+        let mut changed = state.clone();
+        edit(changed.bond_budget.as_mut().unwrap().claims.get_mut(&key).unwrap());
+        assert!(changed.check_restored_reporter_payments_v1(&params).is_err());
+    };
+    reject(award, |r| r.liability_sompi = 1);
+    reject(receipt, |r| r.liability_sompi = 1);
+    reject(receipt, |r| r.model = Some((id(9), 0)));
+    reject(receipt, |r| {
+        r.reserved.final_weight = 1;
+        r.consumed = r.reserved;
+    });
+    state.check_restored_reporter_payments_v1(&params).unwrap();
+}
+
+#[test]
+fn restored_reporter_window_advances_only_after_drain_and_never_beyond_the_tip() {
+    use crate::palw_state_v2::palw_bond_budget_fold_v1::{native_queued_income_id_v1, reporter_tranche_queue_v1};
+    let (mut state, params, policy) = queued_tranches();
+    let queue = reporter_tranche_queue_v1(native_reporter_binding_id_v1(id(8)), 0);
+    let receipt = native_queued_income_id_v1(queue, &bond(2));
+    let reject_clock = |original: &PalwChainStateV2, start: u64| {
+        let mut changed = original.clone();
+        changed.bond_budget.as_mut().unwrap().claims.get_mut(&receipt).unwrap().reuse_not_before = start + policy.window_daa;
+        assert!(changed.check_restored_reporter_payments_v1(&params).is_err());
+    };
+    // Accepted at 19, tip at 20. Until drain, even a one-step advance is invalid.
+    reject_clock(&state, 18);
+    reject_clock(&state, 20);
+    for paid in [19, 20] {
+        let mut journal = vec![];
+        let mut at = state.clone();
+        at.pending_payouts.remove(&queue);
+        at.bond_budget.as_mut().unwrap().confirm_native_income_payment_v1(&policy, &receipt, paid, &mut journal).unwrap();
+        at.check_restored_reporter_payments_v1(&params).unwrap();
+        reject_clock(&at, 18);
+        reject_clock(&at, 21);
+    }
+    // A live queue can outlast W. On a sparse chain its actual drain
+    // re-arms the full window, and only then may the receipt expire.
+    let mut journal = vec![];
+    let late = 20 + policy.window_daa;
+    state.last_point.as_mut().unwrap().daa_score = late;
+    state.bond_budget.as_mut().unwrap().release_due(late, &mut journal);
+    state.check_restored_reporter_payments_v1(&params).unwrap();
+    state.pending_payouts.remove(&queue);
+    let book = state.bond_budget.as_mut().unwrap();
+    book.confirm_native_income_payment_v1(&policy, &receipt, late, &mut journal).unwrap();
+    assert_eq!(book.claims[&receipt].reuse_not_before, late + policy.window_daa);
+    state.check_restored_reporter_payments_v1(&params).unwrap();
+    let expiry = late + policy.window_daa;
+    state.last_point.as_mut().unwrap().daa_score = expiry;
+    state.bond_budget.as_mut().unwrap().release_due(expiry, &mut journal);
+    assert!(!state.bond_budget.as_ref().unwrap().claims.contains_key(&receipt));
+    state.check_restored_reporter_payments_v1(&params).unwrap();
 }
 
 #[test]
