@@ -145,13 +145,17 @@ impl<'a> Assessment<'a> {
 
     pub(super) fn conclude(
         self,
-        approved: &Approved<'_>,
+        record: &CheckedRecord<'_>,
         payments: payments::Recomputed<'_>,
         cut: Publication,
     ) -> io::Result<(Option<u64>, Progress)> {
         // Archived replays may end below the current selection. Only the
         // newly reviewed physical export at this very tip can be switched.
-        let (_, authenticated, _) = payments.consume(approved, cut.tip, cut)?;
+        let (_, authenticated, _) = payments.consume(record, cut)?;
+        if record.export.block != cut.tip {
+            return Err(invalid("recovery switch requires the current physical payment export"));
+        }
+        let approved = record.approved;
         let (resolved, reason) = self.causes(approved.causes, cut)?;
         Ok(((resolved && approved.local_handoff).then_some(authenticated), reason))
     }

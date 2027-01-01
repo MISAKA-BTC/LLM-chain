@@ -378,23 +378,21 @@ pub(in super::super) struct Replay<'a> {
 pub(in super::super) struct Recomputed<'a> {
     key: Binding<'a>,
     cut: Publication,
-    roots: ReviewedRoots,
+    export: PaymentCut,
     prior_root: Hash64,
     authenticated: u64,
     required: usize,
 }
 
 impl Recomputed<'_> {
-    pub(in super::super) fn consume(
-        self,
-        approved: &Approved<'_>,
-        export: Hash64,
-        current: Publication,
-    ) -> io::Result<(Hash64, u64, usize)> {
+    pub(in super::super) fn consume(self, record: &CheckedRecord<'_>, current: Publication) -> io::Result<(Hash64, u64, usize)> {
         confirm_publication(self.cut, current)?;
-        if self.key != Binding::of(approved)
-            || self.roots.export.block != export
-            || self.roots.anchor != (v2::Prefix { block: approved.anchor, root: approved.paid_reference })
+        // A later read of the same block can describe different heads or
+        // ordering. Consume the complete cut used by the release function.
+        if self.key != Binding::of(record.approved)
+            || self.export != PaymentCut::from_approved(record.approved, &record.export)
+            || self.export.anchor.block != record.target.block
+            || (self.export.block == record.target.block && self.authenticated != record.export.timestamp)
         {
             return Err(invalid("payment replay belongs to another independent approval or export"));
         }
@@ -437,7 +435,7 @@ impl<'a> Replay<'a> {
         Ok(Recomputed {
             key: self.opening.key,
             cut: current,
-            roots: self.export.roots(),
+            export: self.export,
             prior_root: self.prior_root,
             authenticated: self.authenticated,
             required,
@@ -601,7 +599,7 @@ impl<'a> Opening<'a> {
             [prior.totals, corrected.totals, exported_totals],
             max_pending,
         )?;
-        let checked = Recomputed { key: self.key, cut, roots: export.roots(), prior_root, authenticated, required };
+        let checked = Recomputed { key: self.key, cut, export, prior_root, authenticated, required };
         Ok((prefix, checked))
     }
 
@@ -821,9 +819,28 @@ fn switch_requires_the_recomputed_current_export_and_the_same_authorized_cause_r
         .verify(selection)
         .unwrap()
     };
+    let export = || ReviewTip {
+        block: corrected.block,
+        timestamp: 10,
+        daa: corrected.daa,
+        blue: corrected.position,
+        utxo: corrected.roots.utxo,
+        evm: corrected.roots.evm,
+        inner: native.state_root(),
+        palw: corrected.roots.state,
+        liabilities: corrected.roots.liabilities,
+        materials: Gc2ReviewedMaterialsV3 { root: corrected.roots.materials, source_references: 0, required_source_pairs: 0 },
+        predecessor: old.block,
+        schedule: String::new(),
+        certified_index: corrected.roots.authorization_index,
+        effective_order: h(18),
+        secure_head: corrected.block,
+        confirmed_head: corrected.block,
+    };
     let finish = |record: &Approved<'_>, selection, current| {
         let assessment = remediation::Assessment::local_fixture(current, &causes, old, &pair).unwrap();
-        assessment.conclude(record, replay(selection), current)
+        let checked = CheckedRecord { approved: record, target: corrected, export: export() };
+        assessment.conclude(&checked, replay(selection), current)
     };
     assert_eq!(finish(&approved, cut, cut).unwrap().0, Some(10));
     assert_eq!(finish(&Approved { local_handoff: false, ..approved }, cut, cut).unwrap().0, None);
@@ -840,8 +857,66 @@ fn switch_requires_the_recomputed_current_export_and_the_same_authorized_cause_r
         assert_eq!(finish(&approved, cut, stale).unwrap_err().kind(), io::ErrorKind::WouldBlock);
     }
     // The same historical export may still be required as an archive.
-    assert!(replay(newer).consume(&approved, corrected.block, newer).is_ok());
+    let checked = CheckedRecord { approved: &approved, target: corrected, export: export() };
+    assert!(replay(newer).consume(&checked, newer).is_ok());
+    for changed in [
+        ReviewTip { timestamp: 11, ..export() },
+        ReviewTip { daa: corrected.daa + 1, ..export() },
+        ReviewTip { inner: h(32), ..export() },
+        ReviewTip { effective_order: h(33), ..export() },
+        ReviewTip { secure_head: h(34), ..export() },
+        ReviewTip { confirmed_head: h(35), ..export() },
+    ] {
+        let record = CheckedRecord { export: changed, ..checked };
+        assert!(replay(newer).consume(&record, newer).is_err());
+        let assessment = remediation::Assessment::local_fixture(cut, &causes, old, &pair).unwrap();
+        assert!(assessment.conclude(&record, replay(cut), cut).is_err());
+    }
     assert!(finish(&approved, newer, newer).is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn historical_payment_replay_keeps_the_anchor_clock_separate_from_a_later_export() {
+    use super::super::super::tests::local;
+    let dir = kaspa_database::utils::get_kaspa_tempdir();
+    let guard = local(dir.path());
+    let h = Hash64::from_u64_word;
+    let target = ManifestV1 { generation: 2, previous: guard.operator, block: h(3), ..guard.manifest };
+    let approved = Approved {
+        corrected: Release { digest: target.digest().unwrap(), ..guard.release },
+        anchor: target.block,
+        ..super::super::tests::approval_fixture(guard.release)
+    };
+    let export = ReviewTip {
+        block: h(4),
+        timestamp: 30,
+        daa: target.daa + 1,
+        blue: target.position + 1,
+        utxo: h(5),
+        evm: h(6),
+        inner: h(7),
+        palw: h(8),
+        liabilities: h(9),
+        materials: Gc2ReviewedMaterialsV3 { root: h(10), source_references: 0, required_source_pairs: 0 },
+        predecessor: guard.manifest.block,
+        schedule: String::new(),
+        certified_index: target.roots.authorization_index,
+        effective_order: h(11),
+        secure_head: h(4),
+        confirmed_head: target.block,
+    };
+    let mut record = CheckedRecord { approved: &approved, target, export };
+    let cut = Publication { tip: h(12), generation: 5, import_epoch: 6 };
+    let original = PaymentCut::from_approved(&approved, &record.export);
+    let replay =
+        || Recomputed { key: Binding::of(&approved), cut, export: original, prior_root: h(14), authenticated: 9, required: 1 };
+    assert_eq!(replay().consume(&record, cut).unwrap(), (h(14), 9, 1));
+    record.target.block = h(13);
+    assert!(replay().consume(&record, cut).is_err());
+    record.target = target;
+    record.export.confirmed_head = record.export.block;
+    assert!(replay().consume(&record, cut).is_err());
 }
 
 #[cfg(test)]

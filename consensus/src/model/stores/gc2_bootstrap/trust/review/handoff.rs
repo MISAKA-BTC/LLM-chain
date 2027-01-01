@@ -220,7 +220,7 @@ impl Archive {
         }
         let opening = payments::independent(approved)?;
         let originals = sources::Sources::capture(old, input, approved)?;
-        let (target, export) = approved.check(old, input)?;
+        let CheckedRecord { target, export, .. } = approved.check(old, input)?;
         if target != self.target || read(&old.source)? != target {
             return Err(invalid("archive no longer describes a resolved distribution conflict"));
         }
@@ -319,20 +319,22 @@ impl Guard {
             let input = old.review.as_ref().ok_or_else(|| invalid("missing retained payment approval"))?;
             let approved = old.approval(input)?;
             let opening = payments::independent(approved)?;
-            let (target, export) = approved.check(old, input)?;
+            let record = approved.check(old, input)?;
+            let target = record.target;
+            let export = &record.export;
             if target != archive.target {
                 return Err(invalid("prior payment review has another protected origin"));
             }
             // A displaced export must pass the same installation checks
             // before any of its archived suffix can enter recomputation.
-            settings.check(old.manifest, target, approved, &export).inspect_err(|_| self.reviewing(Progress::CorrectedProfile))?;
-            let original = payments::PaymentCut::from_approved(approved, &export);
+            settings.check(old.manifest, target, approved, export).inspect_err(|_| self.reviewing(Progress::CorrectedProfile))?;
+            let original = payments::PaymentCut::from_approved(approved, export);
             continuity([old.manifest.block, target.block, cut.tip], |a, b| reader.ancestor(a, b))?;
             rows.extend([Selected(opening.prior_external, old.manifest.block), Selected(opening.corrected_external, target.block)]);
             // Keep the archived approval across reorgs, but never present
             // an orphaned export to the selected verifier as a live tip.
             let checked = if export.block == cut.tip || reader.ancestor(export.block, cut.tip)? {
-                let replay = opening.replay(old, target, approved, &export, cut, params, reader)?;
+                let replay = opening.replay(old, target, approved, export, cut, params, reader)?;
                 if let Some((_, external)) = opening.exported_external {
                     rows.push(Selected(external, export.block));
                 }
@@ -342,7 +344,7 @@ impl Guard {
                 rows.push(prefix);
                 checked
             };
-            let (prior_root, authenticated, required) = checked.consume(approved, export.block, publication(reader)?)?;
+            let (prior_root, authenticated, required) = checked.consume(&record, publication(reader)?)?;
             archive.confirm_adoption_header(authenticated)?;
             if self.archived.is_some() {
                 self.confirm_recovered_time(target, authenticated)?;

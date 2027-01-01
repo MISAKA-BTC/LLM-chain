@@ -188,6 +188,15 @@ impl Original<'_> {
     }
 }
 
+// Keep the independent record, the checked issuer and its exact physical
+// export together until payment reconciliation. A release lookup or an
+// operator-supplied digest alone does not establish this observation.
+struct CheckedRecord<'a> {
+    approved: &'a Approved<'a>,
+    target: ManifestV1,
+    export: ReviewTip,
+}
+
 impl Approved<'_> {
     // A record name alone is insufficient to select its readers. Compare
     // the operator's immutable pins even when the originals are not mounted.
@@ -238,7 +247,7 @@ impl Approved<'_> {
         Ok(prior)
     }
 
-    fn check(&self, guard: &Guard, input: &Request) -> io::Result<(ManifestV1, ReviewTip)> {
+    fn check(&self, guard: &Guard, input: &Request) -> io::Result<CheckedRecord<'_>> {
         let target = self.match_originals(guard, input)?;
         let export =
             super::super::recovery::check_review_candidate(&input.generation, self.generation_sha256, &target, self.paid_reference)?;
@@ -246,7 +255,7 @@ impl Approved<'_> {
         if self.match_originals(guard, input)? != target {
             return Err(invalid("recovery originals changed across inspection"));
         }
-        Ok((target, export))
+        Ok(CheckedRecord { approved: self, target, export })
     }
 
     fn match_originals(&self, guard: &Guard, input: &Request) -> io::Result<ManifestV1> {
@@ -427,10 +436,8 @@ pub(crate) fn retained_notice_anchor(params: &Params) -> io::Result<Option<Manif
 // A local inventory is a prerequisite for selected replay. It cannot
 // attest payment, authorize a handoff or supply a substitute commitment.
 struct ReviewInputs {
-    approved: &'static Approved<'static>,
+    checked: CheckedRecord<'static>,
     originals: sources::Sources,
-    target: ManifestV1,
-    export: ReviewTip,
     paid: payments::Opening<'static>,
 }
 
@@ -504,15 +511,15 @@ impl Guard {
         self.reviewing(Progress::PhysicalInputs);
         let originals = sources::Sources::capture(self, input, approved)?;
         self.reviewing(Progress::Originals);
-        let (target, export) = approved.check(self, input)?;
+        let checked = approved.check(self, input)?;
         self.reviewing(Progress::PaymentBinding);
-        paid.preflight(self, target, payments::PaymentCut::from_approved(approved, &export))?;
-        Ok(ReviewInputs { approved, originals, target, export, paid })
+        paid.preflight(self, checked.target, payments::PaymentCut::from_approved(approved, &checked.export))?;
+        Ok(ReviewInputs { checked, originals, paid })
     }
 
     pub(super) fn review_originals(&self) -> io::Result<()> {
         let Some(input) = &self.review else { return Ok(()) };
-        let ReviewInputs { approved, originals, target, .. } = self.review_inputs(input)?;
+        let ReviewInputs { checked: CheckedRecord { approved, target, .. }, originals, .. } = self.review_inputs(input)?;
         self.reviewing(Progress::RetainedIssuer);
         self.stopped_origin(target)?;
         originals.confirm(self, input, approved)?;
@@ -1070,7 +1077,7 @@ impl Guard {
     ) -> io::Result<()> {
         let native = reader.api();
         let input = self.review.as_ref().ok_or_else(|| invalid("missing local recovery record"))?;
-        let ReviewInputs { approved, originals, target, export, paid } = self.review_inputs(input)?;
+        let ReviewInputs { checked: CheckedRecord { approved, target, export }, originals, paid } = self.review_inputs(input)?;
         self.reviewing(Progress::CorrectedProfile);
         let settings = ReplaySettings::installed(params)?;
         settings.check(self.manifest, target, approved, &export)?;
@@ -1146,7 +1153,8 @@ impl Guard {
         // Reverify the exact marker and cause list after the last native
         // read. The owner may have received an additional fault mid-review.
         self.reviewing(Progress::FinalRecheck);
-        if approved.check(self, input)? != (target, export) || self.stopped_origin(target)? != target {
+        let final_record = approved.check(self, input)?;
+        if final_record.target != target || final_record.export != export || self.stopped_origin(target)? != target {
             return Err(super::unavailable("recovery originals changed after certificate review"));
         }
         self.reviewed_time(target, new_ms, super::super::freshness::now_ms()?, approved.original_end_ms)?;
@@ -1162,7 +1170,7 @@ impl Guard {
                 return Err(super::unavailable("recovery publication changed during issuer drain"));
             }
             originals.confirm_directory(self, approved)?;
-            let (authenticated, reason) = remaining.conclude(approved, recomputed, final_cut)?;
+            let (authenticated, reason) = remaining.conclude(&final_record, recomputed, final_cut)?;
             self.reviewing(reason);
             let Some(authenticated) = authenticated else {
                 return Err(super::unavailable("no independent all-cause clearance for the corrected generation"));
