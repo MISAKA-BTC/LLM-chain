@@ -16,6 +16,7 @@ mod payment;
 mod scan;
 pub use scan::{FeeScanCandidate, FeeScanPage, FeeScanPosition, SelectedFeeHold};
 mod history;
+mod custody;
 mod validation;
 mod intake;
 pub(super) mod ownership;

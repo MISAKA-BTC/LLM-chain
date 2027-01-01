@@ -116,6 +116,12 @@ impl VirtualStateProcessor {
         }
         let tip = state.last_point().ok_or_else(|| invalid("restored custody lacks its native point"))?;
         let selected = selected_reader(store, virtual_state);
+        state.check_restored_minimal_job_fees_v1(&self.native_redemption_params_v33, |point| {
+            if self.is_consensus_exiting.load(Ordering::Acquire) {
+                return Err(io::Error::new(io::ErrorKind::Interrupted, "minimal Job fee restore interrupted"));
+            }
+            selected(point)
+        })?;
         self.check_gc2_retired_court_coins_v3(state, virtual_state.map(|v| &v.utxo_diff), selected)?;
         // Restore the selected point, not a later virtual spend. The same
         // check runs before pruning import, cold reopen and recovery install.

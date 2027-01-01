@@ -84,6 +84,7 @@ pub(in crate::palw_state_v2) fn validate_state(state:&PalwChainStateV2)->Result<
                 ||o.service_sompi.checked_add(o.transaction_fee_sompi).and_then(|x|x.checked_add(o.change_amount))!=Some(amount)
                 ||o.source_index==0||o.source.subsidy!=0||p.accepted.blue_score<=o.source.blue_score
                 ||!history::later(previous, p.accepted)||o.source.block==p.accepted.block
+                ||n!=0&&!history::matches_change_entry(o, previous.daa_score)
                 ||[o.transaction,o.transaction_hash,o.entry_hash,o.source.block,p.accepted.block].contains(&Hash64::default())
             {return Err(INVALID)}
             ownership::check_spent(state, &row, input).map_err(|_| INVALID)?;

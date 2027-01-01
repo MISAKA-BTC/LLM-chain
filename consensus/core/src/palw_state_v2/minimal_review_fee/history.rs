@@ -24,6 +24,14 @@ impl ReviewInputs {
     }
 }
 
+// The second populated input must be the literal ordinary change of
+// the previous selected transaction, including its accepting DAA.
+pub(super) fn matches_change_entry(o: &payment::FeeOpening, created_daa: u64) -> bool {
+    let spk = crate::mldsa87_primitives::p2pkh_mldsa87_spk(&o.payer.as_bytes());
+    let entry = UtxoEntry::new(o.input_amount, spk, created_daa, false);
+    o.entry_hash == digest(b"MISAKA/PALW/MinimalGC2/fee-input-entry/v2", &entry)
+}
+
 pub(super) fn later(previous: PalwBlockContextV2, next: PalwBlockContextV2) -> bool {
     previous.block != next.block && point_at_or_before(previous, next)
 }

@@ -209,11 +209,15 @@ impl PalwChainStateV2 {
     }
 }
 
-fn review_change(
+pub(super) fn review_change(
     account: &FeeAccount,
     previous: Option<&MinimalReviewFeePaymentV1>,
     current: &MinimalReviewFeePaymentV1,
 ) -> io::Result<TransactionOutpoint> {
+    account.paid.validate()?;
+    if account.paid.len() != 1 + usize::from(previous.is_some()) {
+        return Err(invalid("review change lacks its exact paid sequence"));
+    }
     let mut input = account.original_input;
     let mut amount = account.initial_amount;
     let mut last = account.accepted;
@@ -232,6 +236,7 @@ fn review_change(
             || account.paid.get(&o.instruction.allocation) != Some(&o.transaction)
             || o.input != input
             || o.input_amount != amount
+            || i != 0 && !history::matches_change_entry(o, last.daa_score)
             || o.service_sompi == 0
             || o.transaction_fee_sompi == 0
             || o.change != TransactionOutpoint::new(o.transaction, 1)
@@ -293,7 +298,9 @@ fn same_acceptance_review_change_replays_both_fees_after_account_release() {
         },
     };
     let first = receipt(ReviewRoleV1::GateC, 0, original, 30, 10);
-    let second = receipt(ReviewRoleV1::G14, 1, first.opening.change, 21, 20);
+    let mut second = receipt(ReviewRoleV1::G14, 1, first.opening.change, 21, 20);
+    let entry = UtxoEntry::new(21, crate::mldsa87_primitives::p2pkh_mldsa87_spk(&h(5).as_bytes()), 10, false);
+    second.opening.entry_hash = digest(b"MISAKA/PALW/MinimalGC2/fee-input-entry/v2", &entry);
     let mut paid = PaidIndex::default();
     paid.insert(first.allocation(), first.opening.transaction).unwrap();
     paid.insert(second.allocation(), second.opening.transaction).unwrap();
@@ -325,6 +332,9 @@ fn same_acceptance_review_change_replays_both_fees_after_account_release() {
     assert_eq!(review_change(&opening, None, &first).unwrap(), first.opening.change);
     assert_eq!(review_change(&account, Some(&first), &second).unwrap(), TransactionOutpoint::new(h(20), 1));
     assert!(review_change(&account, None, &second).is_err());
+    let mut altered = second.clone();
+    altered.opening.entry_hash = digest(b"MISAKA/PALW/MinimalGC2/fee-input-entry/v2", &UtxoEntry { block_daa_score: 9, ..entry });
+    assert!(review_change(&account, Some(&first), &altered).is_err());
     let mut early = account.clone();
     early.released.value = Some((at(19), 5));
     assert!(review_change(&early, Some(&first), &second).is_err());

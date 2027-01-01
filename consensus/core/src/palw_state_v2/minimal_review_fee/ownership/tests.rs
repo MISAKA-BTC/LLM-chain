@@ -247,3 +247,32 @@ fn independent_round_released_fee_cross_use_needs_exact_balance_and_prior_releas
     drop(b);
     check_free(&released, &next.offer).unwrap();
 }
+
+#[test]
+fn cold_job_fee_custody_requires_both_coins_only_on_the_selected_holding_branch() {
+    let (p, state, duty, e) = fixture();
+    let params = crate::config::params::TESTNET_PARAMS;
+    let mut b = TransitionBuilder::new(&state, &p, false, false, false, false, &e);
+    let job = job(&duty, 102, 1, 2);
+    insert(&mut b, &job);
+    let mut restored = b.state.clone();
+    restored.last_point = Some(job.accepted);
+    let raw = borsh::to_vec(restored.kernel_route.as_ref().unwrap()).unwrap();
+    restored.kernel_route = Some(borsh::from_slice(&raw).unwrap());
+    let entry = UtxoEntry::new(1001, crate::mldsa87_primitives::p2pkh_mldsa87_spk(&job.fee_payer.as_bytes()), 50, false);
+    let check = |s: &PalwChainStateV2, missing: Option<TransactionOutpoint>| {
+        let mut reads = Vec::new();
+        s.check_restored_minimal_job_fees_v1(&params, |point| {
+            reads.push(*point);
+            Ok((Some(*point) != missing).then(|| entry.clone()))
+        })?;
+        Ok::<_, io::Error>(reads)
+    };
+    assert_eq!(check(&restored, None).unwrap(), vec![coin(1), coin(2)]);
+    for input in [coin(1), coin(2)] {
+        assert!(check(&restored, Some(input)).is_err());
+    }
+    assert!(check(&state, None).unwrap().is_empty());
+    let error = restored.check_restored_minimal_job_fees_v1(&params, |_| Err(io::ErrorKind::Interrupted.into())).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+}
