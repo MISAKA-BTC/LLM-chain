@@ -152,6 +152,11 @@ impl VerifiedPayments {
         }
         let tip = next.base.ledger_tip;
         let result = (|| {
+            let point = prior.state().last_point().ok_or_else(|| invalid("missing previous writer point"))?;
+            if point.block != block {
+                return Err(invalid("previous payment state belongs to another writer block"));
+            }
+            self.check_opened(block, point.daa_score, || prior.state().state_root())?;
             let changed = self.check_committed(
                 block,
                 tip,
@@ -174,9 +179,9 @@ impl VerifiedPayments {
             for (at, requests) in groups {
                 let inspect = |view: &PalwChainStateV2| {
                     let point = view.last_point().ok_or_else(|| invalid("missing selected payout position"))?;
-                    protected::check_opening(at, &requests, point.block, view.state_root(), point.daa_score, |id| {
-                        view.external_payout_lock(id)
-                    })?;
+                    let inner = view.state_root();
+                    self.check_opened(at, point.daa_score, || inner)?;
+                    protected::check_opening(at, &requests, point.block, inner, point.daa_score, |id| view.external_payout_lock(id))?;
                     fees.check_group(at, point.daa_score, &requests, |id| view.external_payout_lock(id))?;
                     if let Some(locks) = legacy.get(&at) {
                         for (&id, row) in locks {
@@ -323,9 +328,88 @@ mod tests {
         let h = Hash64::from_u64_word;
         let mut cold = Settlements::default();
         let point = Snapshot { block: h(21), daa: 14, locks: &[], rows: std::slice::from_ref(lock) };
+        cold.roots.extend([(point.block, h(24)), (h(22), h(25))]);
         cold.snapshots.insert(point.block, point);
         cold.snapshots.insert(h(22), Snapshot { block: h(22), ..point });
         cold.reopened(h(23), BTreeMap::new(), |_, _| panic!()).unwrap()
+    }
+
+    #[test]
+    fn recovered_writer_rechecks_endpoint_and_native_payment_roots_without_promoting_receipts() {
+        let h = Hash64::from_u64_word;
+        let (lock, receipt) = payout_fixture();
+        let reviewed = ReviewedPoints {
+            roots: ReviewedRoots {
+                anchor: v2::Prefix { block: h(31), root: h(41) },
+                export: v2::Prefix { block: h(32), root: h(42) },
+            },
+            snapshots: [h(30), h(31), h(32)].map(|block| Snapshot { block, daa: lock.daa, locks: &[], rows: &[] }),
+        };
+        let reopen = |observed| {
+            let mut cold = Settlements::default();
+            cold.bind_replay(reviewed, h(40), &[])?;
+            cold.record(h(32), lock.request.id()?, &lock, receipt)?;
+            cold.reopened(h(33), BTreeMap::from([(h(32), observed), (receipt.block, (h(43), receipt.daa))]), |_, _| Ok(true))
+        };
+        assert!(reopen((h(44), lock.daa)).is_err());
+        assert!(reopen((h(42), lock.daa + 1)).is_err());
+        let verified = reopen((h(42), lock.daa)).unwrap();
+        for (block, root, daa) in
+            [(h(30), h(40), lock.daa), (h(31), h(41), lock.daa), (h(32), h(42), lock.daa), (receipt.block, h(43), receipt.daa)]
+        {
+            verified.check_opened(block, daa, || root).unwrap();
+            assert!(verified.check_opened(block, daa, || h(50)).is_err());
+            assert!(verified.check_opened(block, daa + 1, || root).is_err());
+        }
+        verified.check_opened(h(51), receipt.daa, || panic!("different block")).unwrap();
+        verified.check_opened(receipt.prefix.block, lock.daa + 1, || panic!("receipt only")).unwrap();
+        assert!(verified.prior_root(receipt.block).is_err());
+    }
+
+    #[test]
+    fn recovered_writer_checks_both_reservation_clocks_against_native_payment_history() {
+        let h = Hash64::from_u64_word;
+        let (lock, _) = payout_fixture();
+        let legacy = legacy_fixture(lock);
+        let rows = External { locks: &[legacy], payouts: &[lock] };
+        let mut cold = Settlements::default();
+        cold.legacy_suffix.insert(legacy.request.id().unwrap());
+        let tip = h(34);
+        let opened = BTreeMap::from([(h(31), (h(41), lock.daa))]);
+        let verified = cold.reopened(tip, opened, |_, _| panic!()).unwrap();
+        let check = |block, old, new| {
+            let mut current = Settlements::default();
+            current.check_locks(
+                rows,
+                h(30),
+                |_| false,
+                |_| Ok(Some(v1::LockRow { block, daa: old, ..legacy })),
+                |_| Ok(Some(v2::LockRow { block, daa: new, ..lock })),
+            )?;
+            verified.check(&current, tip, |_, _| panic!())
+        };
+        check(h(31), lock.daa, lock.daa).unwrap();
+        assert!(check(h(31), lock.daa + 1, lock.daa).is_err());
+        assert!(check(h(31), lock.daa, lock.daa + 1).is_err());
+        check(h(32), lock.daa + 1, lock.daa + 1).unwrap();
+    }
+
+    #[test]
+    fn live_v1_reacceptance_at_an_archive_endpoint_requires_its_exact_original() {
+        let h = Hash64::from_u64_word;
+        let legacy = legacy_fixture(payout_fixture().0);
+        let rows = External { locks: &[legacy], payouts: &[] };
+        let replacement = v1::LockRow { block: h(31), intent_tx: h(32), ..legacy };
+        let check = |locks: &[v1::LockRow], current| {
+            let mut history = Settlements::default();
+            let point = Snapshot { block: replacement.block, daa: replacement.daa, locks, rows: &[] };
+            history.snapshots.insert(point.block, point);
+            history.check_locks(rows, h(30), |_| false, |_| Ok(Some(current)), |_| panic!())
+        };
+        check(&[replacement], replacement).unwrap();
+        assert!(check(&[], replacement).is_err());
+        assert!(check(&[replacement], v1::LockRow { intent_tx: h(33), ..replacement }).is_err());
+        check(&[], v1::LockRow { block: h(34), ..replacement }).unwrap();
     }
 
     #[test]

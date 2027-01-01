@@ -745,9 +745,8 @@ pub(super) fn check_selected_writer(
     accepted: impl Fn(Hash64, Hash64) -> io::Result<bool>,
 ) -> io::Result<payments::FeeChanges> {
     let tip = expected.base.ledger_tip;
-    if state.last_point().map(|p| p.block) != Some(tip)
-        || palw_committed_state_root_v2(state, params) != expected.base.parent_palw_commitment
-    {
+    let point = state.last_point().ok_or_else(|| invalid("missing selected writer point"))?;
+    if point.block != tip || palw_committed_state_root_v2(state, params) != expected.base.parent_palw_commitment {
         return Err(invalid("published recovery payments belong to another selected state"));
     }
     owner.check_writer_state(state, params, owner.manifest)?;
@@ -763,7 +762,9 @@ pub(super) fn check_selected_writer(
         archive.live_payments()?.check(state, tip, &accepted, &mut settlements)?;
     }
     if owner.archived.is_some() || !owner.history.is_empty() {
-        owner.selection.payments()?.check(&settlements, tip, &accepted)?;
+        let verified = owner.selection.payments()?;
+        verified.check_opened(tip, point.daa_score, || state.state_root())?;
+        verified.check(&settlements, tip, &accepted)?;
     }
     let changes = settlements.fee_changes()?;
     settlements.confirm(tip, accepted)?;

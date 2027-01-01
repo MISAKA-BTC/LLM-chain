@@ -697,19 +697,22 @@ fn inspect_selected_cut(
     // tip alone does not establish the active notice checkpoint or the
     // absence of a Court stop on the state the writer is about to use.
     let visited = read_state_once(native, cut.tip, cut.tip, |state| {
-        selection.check_state(state.last_point().map(|p| p.block), palw_committed_state_root_v2(state, params))?;
+        let point = state.last_point().ok_or_else(|| invalid("missing selected installation point"))?;
+        selection.check_state(Some(point.block), palw_committed_state_root_v2(state, params))?;
         old.check_writer_state(state, params, old.manifest)?;
         for external in &inherited {
             external.inherited(state, &mut later)?;
         }
-        Ok(())
+        Ok(recovered.then(|| (point.daa_score, state.state_root())))
     })?;
-    if visited.is_none() {
-        return Err(invalid("missing selected writer history"));
-    }
+    let selected = visited.ok_or_else(|| invalid("missing selected writer history"))?;
     let reader = Reader::Opening(native);
     let opened = later.open_payment_points(old, reader, cut, &inherited)?;
-    later.reopened(cut.tip, opened, |a, b| reader.ancestor(a, b))
+    let verified = later.reopened(cut.tip, opened, |a, b| reader.ancestor(a, b))?;
+    if let Some((daa, inner)) = selected {
+        verified.check_opened(cut.tip, daa, || inner)?;
+    }
+    Ok(verified)
 }
 
 // The outer error belongs to the read phase. Consume the one-shot

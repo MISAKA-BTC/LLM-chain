@@ -1203,7 +1203,9 @@ impl<'a> Settlements<'a> {
 #[derive(Default, Debug, PartialEq, Eq)]
 pub(in crate::model::stores::gc2_bootstrap::trust) struct VerifiedPayments {
     prior_roots: BTreeMap<Hash64, Hash64>,
-    intermediate: BTreeMap<Hash64, (Hash64, u64)>,
+    // Only independently reviewed endpoints and native points actually
+    // opened at restart. Receipt-only prefixes are not authenticated here.
+    opened: BTreeMap<Hash64, (Hash64, u64)>,
     later: BTreeMap<Hash64, (v2::Payment, u64)>,
     reaccepted: BTreeMap<Hash64, v2::LockRow>,
     pending: BTreeSet<Hash64>,
@@ -1215,7 +1217,7 @@ impl Settlements<'_> {
     pub(super) fn reopened(
         mut self,
         tip: Hash64,
-        intermediate: BTreeMap<Hash64, (Hash64, u64)>,
+        mut opened: BTreeMap<Hash64, (Hash64, u64)>,
         accepted: impl FnMut(Hash64, Hash64) -> io::Result<bool>,
     ) -> io::Result<VerifiedPayments> {
         // Every independently approved receipt remains mandatory, even
@@ -1227,6 +1229,13 @@ impl Settlements<'_> {
         // row at any approved point is already mandatory on every cut.
         let mut pending = BTreeSet::new();
         for snapshot in self.snapshots.values() {
+            // bind() pinned these inner roots before inspecting any receipt.
+            // Do not carry the rest of self.roots into the live owner.
+            let root = *self.roots.get(&snapshot.block).ok_or_else(|| invalid("missing reviewed payment endpoint root"))?;
+            let expected = (root, snapshot.daa);
+            if *opened.entry(snapshot.block).or_insert(expected) != expected {
+                return Err(invalid("reopened payment history differs from the reviewed endpoint"));
+            }
             for row in snapshot.rows.iter().filter(|row| row.paid.is_none()) {
                 pending.insert(row.request.id()?);
             }
@@ -1248,7 +1257,7 @@ impl Settlements<'_> {
         let legacy_suffix = std::mem::take(&mut self.legacy_suffix);
         let reaccepted_v1 = std::mem::take(&mut self.reaccepted_v1);
         let prior_roots = self.confirm(tip, accepted)?;
-        Ok(VerifiedPayments { prior_roots, intermediate, later, reaccepted, pending, legacy_suffix, reaccepted_v1 })
+        Ok(VerifiedPayments { prior_roots, opened, later, reaccepted, pending, legacy_suffix, reaccepted_v1 })
     }
 }
 
@@ -1260,6 +1269,18 @@ impl VerifiedPayments {
 
     pub(in crate::model::stores::gc2_bootstrap::trust) fn prior_root(&self, block: Hash64) -> io::Result<Hash64> {
         self.prior_roots.get(&block).copied().ok_or_else(|| super::super::unavailable("missing selected predecessor payout root"))
+    }
+
+    // Re-selecting a detached point cannot change its inner state. The
+    // committed wrapper and a matching individual receipt are insufficient.
+    // Unrelated tips do not require a second state root computation.
+    pub(super) fn check_opened(&self, block: Hash64, daa: u64, inner: impl FnOnce() -> Hash64) -> io::Result<()> {
+        if let Some(&(root, clock)) = self.opened.get(&block)
+            && (daa != clock || inner() != root)
+        {
+            return Err(invalid("writer differs from the reopened payment state or clock"));
+        }
+        Ok(())
     }
 
     pub(super) fn check(
@@ -1304,13 +1325,25 @@ impl VerifiedPayments {
                 return Err(super::super::unavailable("selected writer lost or changed a payout verified at restart"));
             }
         }
+        // Live prefix reads may have no previous writer transition to
+        // replay. A replacement can still name a block opened at restart.
+        for (block, daa) in current
+            .reaccepted_v1
+            .values()
+            .map(|row| (row.block, row.daa))
+            .chain(current.reaccepted.values().map(|row| (row.block, row.daa)))
+        {
+            if self.opened.get(&block).is_some_and(|&(_, clock)| daa != clock) {
+                return Err(invalid("replacement reservation moved the clock of a reopened payment block"));
+            }
+        }
         for (receipt, locked) in current.receipts.values() {
-            if let Some(&(_, daa)) = self.intermediate.get(&receipt.block)
+            if let Some(&(_, daa)) = self.opened.get(&receipt.block)
                 && receipt.daa != daa
             {
                 return Err(invalid("selected payout moved the clock of an already opened payment block"));
             }
-            if let Some(&(root, daa)) = self.intermediate.get(&receipt.prefix.block)
+            if let Some(&(root, daa)) = self.opened.get(&receipt.prefix.block)
                 && (receipt.prefix.root != root || *locked >= daa || daa > receipt.daa)
             {
                 return Err(invalid("selected payout conflicts with the reopened intermediate history"));
@@ -1396,6 +1429,9 @@ impl Settlements<'_> {
                     || *self.reaccepted_v1.entry(id).or_insert(current) != current
                 {
                     return Err(invalid("invalid replacement V1 obligation on the selected branch"));
+                }
+                if let Some(point) = self.snapshots.get(&current.block) {
+                    protected::check_lock_at(&current, point.block, point.daa, Some(*point.lock(id)?))?;
                 }
                 self.later.insert((through, current.block));
             }

@@ -671,6 +671,7 @@ mod tests {
         let origins = [Inherited::Displaced { rows: External { locks: &[], payouts: &rows }, selected: BTreeSet::new(), through }];
         let collect = |row| {
             let mut ledger = Settlements::default();
+            ledger.roots.insert(h(87), h(88));
             ledger.snapshots.insert(h(87), Snapshot { block: h(87), daa: 14, locks: &[], rows: &rows });
             origins[0].inspect(
                 |_| panic!(),
@@ -1434,6 +1435,7 @@ mod tests {
             assert!(verified.check(&current, h(43), |_, _| Ok(true)).is_err());
         }
         let mut existing = collect(Some(payment));
+        existing.roots.insert(h(41), h(47));
         existing.snapshots.insert(h(41), Snapshot { block: h(41), daa: payment.daa, locks: &[], rows: &paid });
         let retained = existing.reopened(h(42), BTreeMap::new(), |_, _| Ok(true)).unwrap();
         assert!(retained.later.is_empty());
