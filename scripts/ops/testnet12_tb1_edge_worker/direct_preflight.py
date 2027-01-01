@@ -27,8 +27,42 @@ JOB = ('job', 'queueFreeze', 'execFreeze', 'execStable', 'execShares', 'execCert
 STAGES = ('registration', 'start', 'lease', *ROLE, *PHASES, 'jointReady', *JOB)
 
 
+def _w12_position_bounds(native, capacity):
+    """Necessary positions only, relative to the last registration and cycle S.
+
+    The authenticated registration anchor is its source block. Its accepting
+    child may be the first depth edge. The Start candidate cannot be one of
+    the three edges its parent must already cover (direct::registration_cut).
+    """
+    from paid_direct_genesis import AUTH_DEPTH
+    from .direct_carriage import ORDINARY
+    depth = native.get('directRegistration')
+    require(depth == AUTH_DEPTH and all(unsigned(depth[k]) for k in ('version','selectedEdges','blue','daa')),
+            'different W12 selected registration depth')
+    parent = depth['selectedEdges']
+    registration = dict(startParentDelta=dict(edges=parent, blue=depth['blue'], daa=depth['daa']),
+                        earliestStartEdgeDelta=parent+1, earliestStartChildDelta=parent+2,
+                        earliestLeaseEdgeDelta=parent+3, earliestLeaseChildDelta=parent+4)
+    # A recovery source timestamp is a lower bound on the accepting
+    # child's prefix. Intersect the allowed source prefix interval with
+    # that implied by the debit. No service slot or plan supplies a draw.
+    recovery = capacity['originalRecovery']
+    lo, hi = recovery['fromMs'], recovery['throughMs']
+    paths = {}
+    for mode in ('idle','burst','cooldown'):
+        delay = recovery[mode+'Ms']
+        latest = hi-delay
+        paths[mode] = dict(latestSourcePrefixMs=latest, earliestDebitMs=unsigned(lo+delay),
+                           shortageMs=max(0,lo-latest), intersects=lo<=latest)
+    return dict(registration=registration,
+                original=dict(installed=recovery['installed'], fromMs=lo, throughMs=hi,
+                              minimumDistinctPositions=2, recovery=paths,
+                              recoveryFits=any(p['intersects'] for p in paths.values()),
+                              ordinaryStages=list(ORDINARY)))
+
+
 def initial_supply(native, plan=None):
-    """Necessary bound for W10/W11 before any paid Final, independent of a simulated timeline.
+    """Necessary bound for W10/W11/W12 before any paid Final, independent of a simulated timeline.
 
     The regular producer can win draws, but no such wins are reserved at
     Genesis. Count only the recovery path here. Its phase, burst cooldown,
@@ -39,6 +73,8 @@ def initial_supply(native, plan=None):
     if 'tb1CarriageRulesId' in native:
         from . import direct_carriage
         capacity = direct_carriage.profile_bounds(native)
+        if capacity.get('perEdge'):
+            capacity['preFinal'] = _w12_position_bounds(native,capacity)
         if 'directSupply' not in native and capacity['available']:
             return dict(windows={},capacity=capacity,sufficient=False,marketPositions=0,
                         unreservedDrawsCredited=0,reason='no adopted native W12 supply' if capacity.get('perEdge') else 'no adopted native W11 supply')
@@ -84,6 +120,10 @@ def _capacity_reason(capacity):
             for axis, cost in first['axes'].items():
                 missing += f", {axis} requires {cost['required']} with {cost['remaining']} available"
         if capacity.get('perEdge'):
+            if 'preFinal' in capacity:
+                depth = capacity['preFinal']['registration']['startParentDelta']
+                missing += (f", Start parent needs {depth['edges']} selected edges"
+                            f", Blue +{depth['blue']} and DAA +{depth['daa']} after last registration")
             original = capacity['originalRecovery']
             if original['shortageMs']:
                 source = 'installed' if original['installed'] else 'conditional'

@@ -47,6 +47,8 @@ class Rules(TestCase):
             self.native['directSupply']['market1']=market
 
     def edge_capacity(self,market):
+        from paid_direct_genesis import AUTH_DEPTH
+        self.native['directRegistration'] = dict(AUTH_DEPTH)
         self.capacity(market)
         self.r['version'] = self.native['tb1CarriageVersion'] = 3
         view = self.native['tb1CarriageCapacity']
@@ -84,6 +86,29 @@ class Rules(TestCase):
                 with self.assertRaisesRegex(ValueError,'Original recovery bounds'):
                     preflight.initial_supply(self.native)
                 view['originalRecovery'][key] = bound[key]
+
+    def test_w12_registration_depth_and_recovery_intersection_are_independent_of_draws(self):
+        for market in (None,True):
+            self.setUp()
+            self.edge_capacity(market)
+            supply = preflight.initial_supply(self.native,dict(self.plan,sufficient=True,ordinaryPositions=100))
+            self.assertFalse(supply['sufficient'])
+            self.assertEqual(supply['unreservedDrawsCredited'],0)
+            bounds = supply['capacity']['preFinal']
+            registration = bounds['registration']
+            self.assertEqual(registration['startParentDelta'],dict(edges=3,blue=3,daa=1))
+            self.assertEqual([registration[k] for k in ('earliestStartEdgeDelta','earliestStartChildDelta',
+                'earliestLeaseEdgeDelta','earliestLeaseChildDelta')],[4,5,6,7])
+            original = bounds['original']
+            self.assertIs(original['installed'],market is not None)
+            self.assertFalse(original['recoveryFits'])
+            self.assertEqual(original['minimumDistinctPositions'],2)
+            for mode,latest,debit in [('idle',120000,330000),('burst',120000,330000),('cooldown',60000,390000)]:
+                self.assertEqual(original['recovery'][mode],dict(latestSourcePrefixMs=latest,earliestDebitMs=debit,
+                                 shortageMs=debit-240000,intersects=False))
+            for k,v in [('daa',True),('blue',2),('selectedEdges',2),('rulesId',h(55))]:
+                with patch.dict(self.native['directRegistration'],{k:v}),self.assertRaises(ValueError):
+                    preflight.initial_supply(self.native)
 
     def test_w12_payment_child_deadline_is_inclusive_and_no_later_child_can_rescue_it(self):
         self.w12_plan()
@@ -149,9 +174,7 @@ class Rules(TestCase):
             c.profile_bounds(self.native)
 
     def w12_plan(self):
-        from paid_direct_genesis import AUTH_DEPTH
         self.edge_capacity(True)
-        self.native['directRegistration'] = dict(AUTH_DEPTH)
         self.plan['models'][self.plan['firstModel']]['inputs'].extend(
             dict(transactionId=h(700),index=i) for i in range(4,8))
         candidate = self.plan['candidates'][0]
