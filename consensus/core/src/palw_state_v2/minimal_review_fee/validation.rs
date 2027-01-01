@@ -154,7 +154,6 @@ pub(in crate::palw_state_v2) fn validate_state(state:&PalwChainStateV2)->Result<
     Ok(())
 }
 pub(in crate::palw_state_v2) fn check_delta(delta:&PalwStateDeltaV2)->Result<(),PalwStateV2Error>{
-    award::check_delta(delta)?;
     check_fee_entries(delta.point, &delta.entries)
 }
 pub(in crate::palw_state_v2) fn finish_delta(state:&PalwChainStateV2,delta:&PalwStateDeltaV2)->Result<(),PalwStateV2Error>{

@@ -43,7 +43,7 @@ pub(in crate::palw_state_v2) fn check_fee_entries(
     // can separate fee rows; never search past the supplied prefix.
     let mut rows = entries.iter().enumerate().filter_map(|(index, e)| {
         let PalwDeltaEntryV2::KernelRouteRow { table, key, old, new } = e else { return None };
-        if !key.starts_with(PREFIX) || key.starts_with(award::PREFIX) {
+        if !key.starts_with(PREFIX) {
             return None;
         }
         Some(if *table != TABLE { Err(INVALID) } else { Ok(Row { index, key, old: old.as_deref(), new: new.as_deref() }) })
@@ -73,6 +73,15 @@ pub(in crate::palw_state_v2) fn check_fee_entries(
                     return Err(INVALID);
                 }
             }
+        } else if row.key.starts_with(award::PREFIX) {
+            // A standalone placeholder must have been consumed by admission.
+            // At issuance no intervening operation may see it as released.
+            let bound = next(&mut rows)?;
+            if row.new.is_some() || bound.old.is_some() || bound.index != row.index + 1 {
+                return Err(INVALID);
+            }
+            award::check_binding(point, (row.key, row.old.ok_or(INVALID)?), (bound.key, bound.new.ok_or(INVALID)?))
+                .map_err(|_| INVALID)?;
         } else if row.key.starts_with(LOCK) {
             let following = next(&mut rows)?;
             if following.key.starts_with(LOCK) {
@@ -134,6 +143,11 @@ fn admission<'a>(
     let row = next(rows)?;
     let f: MinimalReviewFeeFinalizationV1 = decode(row.new)?;
     if row.old.is_some() || row.key != key(FINAL, a.offer) || f != finalization::initial(a, f.cutoff_daa) {
+        return Err(INVALID);
+    }
+    let reservation = next(rows)?;
+    let (offer, lease, _) = award::reserved(reservation.key, reservation.new.ok_or(INVALID)?).map_err(|_| INVALID)?;
+    if reservation.old.is_some() || (offer, lease) != (a.offer, a.lease) {
         return Err(INVALID);
     }
     Ok(())

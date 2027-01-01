@@ -78,6 +78,9 @@ impl MinimalSourceConfirmationV1 {
             &&self.confirmations.iter().all(|h|*h==Hash64::default())
     }
     pub fn capacity(&self)->usize{self.confirmations.len()}
+    pub(in crate::palw_state_v2::moe3_award) fn reservation(&self) -> (Hash64, usize) {
+        (self.profile, self.capacity())
+    }
     pub(crate) fn issuance_daa(&self)->u64{self.issuance_daa}
     pub(in crate::palw_state_v2::moe3_award) fn final_position(
         &self, claim:Hash64, work:Hash64, source:Hash64,
@@ -321,6 +324,23 @@ mod tests {
             own_work:Hash64::default(),own_certificate:Hash64::default(),selected_parent:Hash64::default(),
             parent_root:Hash64::default(),issuance_daa:0,total:[0;64],depth:0,count:0,
             confirmations:vec![Hash64::default();capacity]}
+    }
+    impl MinimalSourceConfirmationV1 {
+        // Journal structure only. This value cannot pass selected-source validation.
+        pub(in crate::palw_state_v2) fn journal_example(profile:Hash64, capacity:usize, filled:bool)->Self {
+            let mut row=empty(capacity);
+            row.profile=profile;
+            if filled {
+                row.version=1;
+                row.claim=h(2);
+                row.own_work=h(6);
+                row.final_block=h(4);
+                row.final_subject=h(5);
+                row.selected_parent=h(8);
+                row.issuance_daa=10;
+            }
+            row
+        }
     }
     #[test]
     fn preallocated_confirmation_slot_never_grows_when_filled_or_accepts_truncated_vectors() {

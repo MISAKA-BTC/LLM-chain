@@ -49,6 +49,7 @@ fn review_reserve_requires_both_original_role_slots_and_unchanged_cutoff() {
         entries.push(row(payment_key(a.offer, role), None, Some(&PaymentSlot::new(a.offer, a.lease, role))));
     }
     entries.push(row(key(FINAL, a.offer), None, Some(&initial)));
+    entries.push(award::journal_entry(a.offer, a.lease, h(20), 3, None));
     for end in 1..entries.len() {
         assert!(check_fee_entries(a.accepted, &entries[..end]).is_err());
     }
@@ -157,4 +158,28 @@ fn review_debit_and_same_block_release_require_the_exact_intermediate_change() {
     foreign.payment.opening.payer = h(40);
     entries[2] = row(payment_key(a.offer, slot.role), Some(&empty), Some(&foreign));
     assert!(check_fee_entries(p, &entries).is_err());
+}
+
+#[test]
+fn review_award_rekeys_one_prepaid_slot_only_at_its_actual_issuance() {
+    let mut remove = award::journal_entry(h(11), h(12), h(13), 3, None);
+    if let PalwDeltaEntryV2::KernelRouteRow { old, new, .. } = &mut remove {
+        *old = new.take();
+    }
+    let paid = award::journal_entry(h(11), h(12), h(13), 3, Some(h(10)));
+    check_fee_entries(at(10), &[remove.clone(), paid.clone()]).unwrap();
+    assert!(check_fee_entries(at(10), std::slice::from_ref(&remove)).is_err());
+    assert!(check_fee_entries(at(10), std::slice::from_ref(&paid)).is_err());
+    assert!(check_fee_entries(at(10), &[paid.clone(), remove.clone()]).is_err());
+    assert!(check_fee_entries(at(11), &[remove.clone(), paid]).is_err());
+    for changed in [
+        award::journal_entry(h(14), h(12), h(13), 3, Some(h(10))),
+        award::journal_entry(h(11), h(14), h(13), 3, Some(h(10))),
+        award::journal_entry(h(11), h(12), h(14), 3, Some(h(10))),
+        award::journal_entry(h(11), h(12), h(13), 2, Some(h(10))),
+        award::journal_entry(h(11), h(12), h(13), 3, Some(h(14))),
+        award::journal_entry(h(11), h(12), h(13), 3, None),
+    ] {
+        assert!(check_fee_entries(at(10), &[remove.clone(), changed]).is_err());
+    }
 }

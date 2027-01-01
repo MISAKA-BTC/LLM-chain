@@ -64,7 +64,7 @@ pub(super) fn bind(b:&mut TransitionBuilder<'_>,claim:Hash64,receipt:&AwardRecei
     let mut s=decode(&old,route.aux.get(&(TABLE,old.clone())).ok_or(invalid.clone())?).map_err(|_|invalid.clone())?;
     if s.awarded||route.aux.contains_key(&(TABLE,new.clone()))||q.claim!=claim
         ||b.state.minimal_review_reward_quote(claim,receipt.coinbase).map_err(|_|invalid.clone())?.as_ref()!=Some(q){return Err(invalid)}
-    if s.confirmation.capacity()!=proof.confirmation().capacity()
+    if s.confirmation.reservation()!=proof.confirmation().reservation()
         || borsh::to_vec(&s.confirmation).map_err(|_|invalid.clone())?.len()
             !=borsh::to_vec(proof.confirmation()).map_err(|_|invalid.clone())?.len(){return Err(invalid)}
     s.confirmation=proof.confirmation().clone();
@@ -217,18 +217,49 @@ pub(in crate::palw_state_v2) fn validate_state(state:&PalwChainStateV2)->Result<
     }
     Ok(())
 }
-pub(in crate::palw_state_v2) fn check_delta(delta:&PalwStateDeltaV2)->Result<(),PalwStateV2Error>{
-    let invalid=PalwStateV2Error::DeltaMismatch("invalid minimal issuance slot transition");
-    for e in &delta.entries{
-        let PalwDeltaEntryV2::KernelRouteRow{table,key:k,old,new}=e else{continue};
-        if !k.starts_with(PREFIX){continue}if *table!=TABLE{return Err(invalid)}
-        match (old,new){
-            (None,Some(raw))=>{let s=decode(k,raw).map_err(|_|invalid.clone())?;
-                if s.awarded&&s.receipt.block!=delta.point.block{return Err(invalid)}},
-            (Some(raw),None)=>{if decode(k,raw).map_err(|_|invalid.clone())?.awarded{return Err(invalid)}},
-            _=>return Err(invalid),
-        }
-    }Ok(())
+// The issuance slot is the last row of fee admission. At award it is
+// rekeyed exactly once by bind(). Only carry its fixed identity between
+// decodes, never retain two variable-sized confirmation vectors.
+pub(in crate::palw_state_v2) fn reserved(k:&[u8],raw:&[u8])->io::Result<(Hash64,Hash64,(Hash64,usize))>{
+    if !k.starts_with(PREFIX) || k.len()!=PREFIX.len()+65 || k[PREFIX.len()]!=0 {return Err(bad())}
+    let slot=decode(k,raw)?;
+    if slot.awarded {return Err(bad())}
+    Ok((slot.offer,slot.lease,slot.confirmation.reservation()))
+}
+
+pub(in crate::palw_state_v2) fn check_binding(
+    at:PalwBlockContextV2, old:(&[u8],&[u8]), new:(&[u8],&[u8]),
+)->io::Result<()>{
+    if !new.0.starts_with(PREFIX) || new.0.len()!=PREFIX.len()+65 || new.0[PREFIX.len()]!=1 || old.1.len()!=new.1.len() {return Err(bad())}
+    let owner=reserved(old.0,old.1)?;
+    let slot=decode(new.0,new.1)?;
+    let receipt=&slot.receipt;
+    if !slot.awarded || owner!=(slot.offer,slot.lease,slot.confirmation.reservation())
+        || receipt.block!=at.block || slot.confirmation.issuance_daa()!=at.daa_score
+        || slot.confirmation.final_position(receipt.quote.claim,receipt.work,receipt.source).is_none()
+    {
+        return Err(bad())
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(in crate::palw_state_v2) fn journal_entry(
+    offer:Hash64,lease:Hash64,profile:Hash64,capacity:usize,block:Option<Hash64>,
+)->PalwDeltaEntryV2{
+    let h=Hash64::from_u64_word;
+    let awarded=block.is_some();
+    let mut receipt=empty();
+    if let Some(block)=block{
+        receipt=MinimalReviewAwardReceiptV2{version:2,source:h(8),block,work:h(6),reservation:h(7),
+            quote:MinimalReviewRewardQuoteV1{version:2,offer,claim:h(2),payer:h(5),fee_finalization:h(9),
+                nominal_sompi:100,panel_budget_sompi:5,paid_service_sompi:3,reimbursement_sompi:3,
+                unissued_sompi:2,issued_sompi:98}};
+    }
+    let confirmation=super::gc2_confirmation::MinimalSourceConfirmationV1::journal_example(profile,capacity,awarded);
+    let key=slot_key(awarded,if awarded{receipt.quote.claim}else{offer});
+    let slot=Slot{offer,lease,awarded,receipt,confirmation};
+    PalwDeltaEntryV2::KernelRouteRow{table:TABLE,key,old:None,new:Some(borsh::to_vec(&slot).unwrap())}
 }
 crate::palw_native_resource_v1::native_struct!(MinimalReviewAwardReceiptV2;version,source,block,work,reservation,quote);
 crate::palw_native_resource_v1::wire::wire_struct!(MinimalReviewAwardReceiptV2;u16,Hash64,Hash64,Hash64,Hash64,MinimalReviewRewardQuoteV1);
