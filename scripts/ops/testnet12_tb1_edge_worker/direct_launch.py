@@ -441,7 +441,7 @@ def _model_inventory(root, installed, service, resident, model_assets, continuat
     return dict(resident, gateways=dict(config, model=pin))
 
 
-def seal_paid(root, *, allocation_sha256, installed, service, resident, job, holder, producer_fee,
+def seal_paid(root, *, allocation_sha256, installed, service, resident, job, holder, producer_fee=None,
               continuation=False, model_assets=None, clock=None, **audit_inputs):
     """Assemble the unsigned W10 launch from the confirmed predecessor, never a run grant."""
     from paid_direct_profile import direct_profile
@@ -471,6 +471,15 @@ def seal_paid(root, *, allocation_sha256, installed, service, resident, job, hol
     if installed.get("tb1CarriageVersion") == RESERVED_VERSION:
         require(clock is not None, "W13 requires the original funding clock")
         clock.check_scope(service["launch"], f.pin(predecessor), allocation_sha256)
+        if "longRunLimits" not in service["launch"]:
+            from . import direct_allocation as funds
+            require("paidPair" in allocation and not continuation and producer_fee is None,
+                    "short W13 requires selected paired outputs without an override")
+            service, resident = funds.bind_pair(allocation, service, resident, job, funds._duty(root))
+            producer_fee = funds.selected_producer(allocation, read("direct-allocation-confirmed.json"),
+                                                   read("direct-predecessor-checkpoint.json"))
+        else:
+            require("paidPair" not in allocation, "pair-only funds cannot cover six models")
         unsigned_preparation(installed, service, readback(installed,profile(root)[1]), resident["candidateIndex"])
     else:
         require_supply(installed, service)
@@ -564,12 +573,25 @@ def production(root, topology, native, producer, entry, tip, allocation, models)
     amount = unsigned(entry["utxoEntry"]["amount"])
     taken = {f.point(p) for m in models.values() for p in m["inputs"]}
     taken.update((premine,i) for i in range(8))
+    paired = "paidPair" in allocation
+    if paired:
+        from .direct_allocation import _paired_rows
+        source = _paired_rows(allocation)["producer"]
+        require(producer == 0 and point == (source["transactionId"], 0)
+                and amount == source["allocationTargetSompi"] and entry["address"] == source["address"]
+                and point not in {f.point(p) for p in allocation["protected"]},
+                "different selected producer split")
+    else:
+        require(point in {f.point(p) for p in allocation["protected"]}
+                and 0 < amount <= unsigned(reserved["allocationsIncludingSplit"])-unsigned(reserved["splitFees"]),
+                "producer fee missing or outside the original allocation")
     for lane in allocation["lanes"]:
         taken.add(f.point(lane["root"]["outpoint"]))
-        taken.update((row["transactionId"],index) for row in lane["rows"] for index in (0,1))
-    require(point not in taken and point in {f.point(p) for p in allocation["protected"]}
-            and 0 < amount <= unsigned(reserved["allocationsIncludingSplit"])-unsigned(reserved["splitFees"]),
-            "producer fee missing, shared or outside the original allocation")
+        for row in lane["rows"]:
+            taken.add((row["transactionId"], 1))
+            if not paired or row["stage"] != "producer":
+                taken.add((row["transactionId"], 0))
+    require(point not in taken, "shared producer fee")
     args = []
     for i,node in enumerate(topology["node"]):
         key = root/f"node-{i+1}"/"keys"/f"bond-{i}-owner.seed"

@@ -418,7 +418,10 @@ def run_prefix(root, clock, *, terms, guard):
         check()
         # A worker may identify the new block. Never accept roots or scores from it.
         block = advance_clock(root,prepared,native,peers,ids,clock,channel,check)
-        return observe_anchor(peers,native,evidence,block,check)
+        parent = observe_anchor(peers,native,evidence,block,check)
+        if "paidPair" in book:
+            parent["admission"] = pair_admission(peers, native, parent, check)
+        return parent
 
     observation = _run_nodes(root,prefix,native,active,ready)
     active()
@@ -474,3 +477,38 @@ def observe_anchor(peers, native, replayed, block, check):
             'changed P2 post-state or selection')
     return dict(last,anchor=dict(block=block,daa_score=point['daa'],blue_score=point['blue'],palw_state=roots.pop()),
                 replaySha256=f.pin(replayed))
+
+
+def pair_admission(peers, native, parent, check):
+    """Discover the accepted decision at the P2 anchor. Never accept a caller-supplied YES."""
+    from paid_autonomous_four import confirm_decisions
+    from paid_model_admission_fleet import admission_pin, read_admission
+    from .job_plan import SMOL
+    check()
+    block = parent['anchor']['block']
+    require(len(peers) == 8 and native['network'] == 'devnet-1', 'expected isolated pair observers')
+    first = admission_pin(peers, block, native, map)
+    cp = first['checkpoint']
+    virtual = first['nodes'][0]['virtualDaa']
+    require(pay._same(first['nodes'], parent['nodes']) and cp['block'] == block
+            and cp['daa'] == parent['anchor']['daa_score'], 'different P2 admission anchor')
+    point = dict(block=block, daa=cp['daa'], virtualDaa=virtual, nowDaa=max(virtual, min(cp['daa']+1, (1<<64)-1)))
+    seed = read_admission(peers[0], SMOL, point)
+    require(seed['status'] == 'observed' and seed['model']['effectiveAdmissionYes'] is True,
+            'missing selected SmolLM2 admission at the P2 anchor')
+    decision = hash64(seed['model']['effectiveAdmissionBlock'])
+    pin = dict(native, modelDecisions={SMOL:decision}, requireSelectedEconomics=True)
+    halves = []
+    for group in (peers[:4], peers[4:]):
+        check()
+        halves.append(confirm_decisions(group, block, pin))
+    left, right = halves
+    check()
+    last = admission_pin(peers, block, native, map)
+    require(pay._same(first['nodes'], last['nodes']) and pay._same(cp, last['checkpoint'])
+            and pay._same(left['nodes'] + right['nodes'], first['nodes'])
+            and pay._same(left['models'], right['models']) and pay._same(left['models'][SMOL][1], seed)
+            and pay._same(left['point'], right['point']) and left['point']['block'] == block,
+            'changed eight-node admission or selection')
+    check()
+    return dict(left, nodes=first['nodes'])

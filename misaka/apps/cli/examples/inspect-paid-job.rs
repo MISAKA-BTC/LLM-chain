@@ -1,5 +1,14 @@
 //! Read-only first Job input inspection. Build with the same paid Devnet libraries
 //! as the staged node. No signing keys, journal access or network operations.
+// GenesisManifest::load_pinned validates the entire format, including the
+// direct-service configuration following this fixed class in W10 and later.
+#[cfg(any(feature = "paid-devnet", test))]
+fn matches_opening(manifest: &[u8], opening: &[u8]) -> bool {
+    const PREFIX: usize = 85_812;
+    const MODEL: usize = 14_002;
+    opening.len() == MODEL && manifest.get(PREFIX..PREFIX + MODEL) == Some(opening)
+}
+
 #[cfg(not(feature = "paid-devnet"))]
 fn main() {
     eprintln!("requires the paid-devnet feature");
@@ -45,8 +54,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // The consensus loader checks the manifest shape. Bind this second read to
     // the same digest and exact model bytes before decoding any operator input.
     if faster_hex::hex_string(&Sha256::digest(&manifest_bytes)) != *pin
-        || opening.len() != 14_002
-        || !manifest_bytes.ends_with(&opening)
+        || !matches_opening(&manifest_bytes, &opening)
         || listing["model"] != class_id.to_string()
         || listing["artifact"] != model["inventoryRoot"]
     {
@@ -55,7 +63,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (inventory, class): (Hash64, PalwTirClassV1) = borsh::from_slice(&opening)?;
     let bytes = fs::read(tokenizer)?;
     let raw = palw_tokenizer_raw_commitment_v1(&bytes);
-    if raw != class.tokenizer_id || model["inventoryRoot"] != inventory.to_string() {
+    if raw != class.tokenizer_id || model["inventoryRoot"] != inventory.to_string() || class.class_id(&inventory) != class_id {
         return Err("tokenizer or inventory mismatch".into());
     }
     let text = fs::read_to_string(job)?;
@@ -84,26 +92,50 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         params.palw_split_filing_policy_at(at),
     )?;
     let allocation = params.palw_model_bond_allocation_v1.as_ref().ok_or("missing allocation policy")?;
-    println!(
-        "{}",
-        json!({
-            "allocationFromDaa": allocation.activation.daa_score(),
-            "allocationEpochDaa": allocation.policy.epoch_daa,
-            "seasoningEpochs": allocation.policy.seasoning_epochs,
-            "genesis": params.genesis.hash,
-            "descriptor": descriptor,
-            "class": class_id,
-            "tokenizerCommitment": raw,
-            "jobTokenIds": ids,
-            "frameTokens": decoder.frame_tokens,
-            "decodeLimit": decoder.spec.max_new_tokens,
-            "maxLeaves": decoder.required_trace_capacity(n, true),
-            "winnerReservedBytes": reserve,
-            "workMaterialBytes": decoder.maximum_work_material_bytes(n)?,
-            "courtPolicyFromDaa": at,
-            "directComputeMass": mass.0,
-            "directTransientMass": mass.1
-        })
-    );
+    let mut report = json!({
+        "allocationFromDaa": allocation.activation.daa_score(),
+        "allocationEpochDaa": allocation.policy.epoch_daa,
+        "seasoningEpochs": allocation.policy.seasoning_epochs,
+        "genesis": params.genesis.hash,
+        "descriptor": descriptor,
+        "class": class_id,
+        "tokenizerCommitment": raw,
+        "jobTokenIds": ids,
+        "frameTokens": decoder.frame_tokens,
+        "decodeLimit": decoder.spec.max_new_tokens,
+        "maxLeaves": decoder.required_trace_capacity(n, true),
+        "winnerReservedBytes": reserve,
+        "workMaterialBytes": decoder.maximum_work_material_bytes(n)?,
+        "courtPolicyFromDaa": at,
+        "directComputeMass": mass.0,
+        "directTransientMass": mass.1
+    });
+    // Keep the original V09 geometry report byte-compatible.
+    if summary.get("tb1DirectService").is_some() {
+        report["classIdentity"] = json!({
+            "graph": class.graph_ir_root(),
+            "layout": class.layout_digest(),
+            "inventory": inventory,
+            "tokenizer": raw,
+        });
+        report["vocab"] = json!(decoder.vocab);
+        report["maxPositions"] = json!(decoder.max_positions);
+    }
+    println!("{report}");
     Ok(())
+}
+
+#[test]
+fn opening_is_at_the_genesis_class_position_even_with_trailing_service_terms() {
+    let mut manifest = vec![0; 85_812];
+    let opening = vec![7; 14_002];
+    manifest.extend_from_slice(&opening);
+    assert!(matches_opening(&manifest, &opening));
+    manifest.extend_from_slice(&[8; 2496]);
+    assert!(matches_opening(&manifest, &opening));
+    manifest[85_812] ^= 1;
+    manifest.extend_from_slice(&opening);
+    assert!(!matches_opening(&manifest, &opening));
+    assert!(!matches_opening(&manifest[..99_813], &opening));
+    assert!(!matches_opening(&manifest, &opening[1..]));
 }

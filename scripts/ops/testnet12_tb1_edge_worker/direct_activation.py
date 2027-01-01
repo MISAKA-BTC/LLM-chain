@@ -383,3 +383,143 @@ def fresh(directory, *, session, plan, activation, funding, node_binary, cli_bin
         genesisPlan=plan_pin, predecessorSha256=f.pin(prepared), activation=original,
         wallet=parsed, allocation=book_pin, preparationSeconds=preparation_seconds,
         startedMonotonicNs=int(started*1_000_000_000), launchAuthorized=False, signingAuthorized=False)))
+
+
+def _pair_plan(root, native, cfg, book, content, draft):
+    """Bind the two-Job schedule before any owner dispatch. No simulated decision or profile."""
+    from . import direct_carriage, direct_job, direct_holder, direct_preflight, direct_publication
+    from .job_plan import SMOL
+    allocation = direct_wallet.allocation
+    wire = launch.profile(root)[1]
+    fixed = launch.readback(native, wire)
+    proposal = content['proposal']
+    require(set(draft) == {'service','resident','job','holder'} and 'paidPair' in book
+            and max(r['matureDaa'] for lane in book['lanes'] for r in lane['rows'])
+                < min(proposal['activation_daa'], proposal['maturity']['from_daa']),
+            'missing paired funding or late predecessor')
+    service, resident, job, holder = (draft[k] for k in ('service','resident','job','holder'))
+    require('decision' not in resident and 'profile' not in resident and 'admission' not in job
+            and 'accepted' not in job['request'] and 'decision' not in service['models'][SMOL]
+            and 'modelDecisions' not in service['pin'] and unsigned(resident['candidateIndex']) == 0
+            and len(service['candidates']) == 1, 'unexpected prior decision, profile or scenario')
+    launch_plan = service['launch']
+    _extend(launch_plan, **{k:v for k,v in cfg.items() if k not in ('topology','consensusParamsId','consensusScheduleId')})
+    require('longRunLimits' not in launch_plan and not {'topology','directService','directHolder',
+            'consensusParamsId','consensusScheduleId'}.intersection(launch_plan)
+            and launch_plan['workers'] == [] and launch_plan['firstPaidFinal']['selectedSeries'] is True,
+            'different two-Job launch')
+    _extend(service, kind='tb1-direct-preflight-v1', genesis=cfg['genesis'], sourceCommit=cfg['sourceCommit'],
+            budgetSompi=book['budgetSompi'], activationDaa=content['role']['activation_daa'],
+            **{k:native['tb1DirectService'][k] for k in ('configuration','rulesId')})
+    _extend(service['pin'], genesis=cfg['genesis'], network='devnet-1', chainClockMode='wall')
+    service, resident = allocation.bind_pair(book,service,resident,job,allocation._duty(root))
+    candidate = service['candidates'][0]
+    _extend(candidate, **{k:fixed[k] for k in ('openDaa','startUntilDaa','exposureSompi','cumulativeCapSompi','commonManagement')})
+    for lane, row in zip(book['lanes'],candidate['registrations'],strict=True):
+        require(0 < unsigned(row['bondAvailableSompi']) <= genesis.COLLATERAL,
+                'unbacked Genesis duty')
+        _extend(row, **lane['registration'])
+    term = candidate['terms'][0]
+    _extend(term, seats=[r['operator'] for r in candidate['registrations']],
+            **{k:fixed[k] for k in ('serviceUntilDaa','evidenceUntilDaa','faults')})
+    model = service['models'][SMOL]
+    load = direct_preflight._vector(model['concurrentResources'])
+    timeline = direct_preflight.Timeline(service)
+    require(any(load) and hash64(model['authority']) == resident['fundingAuthority']
+            and unsigned(model['effectiveEdge']) < timeline.begin and unsigned(model['matureEdge']) <= timeline.begin
+            and len({hash64(v) for v in model['reservations']}) == len(model['reservations']) >= 2
+            and unsigned(service['marketReadyEdge']) <= timeline.begin
+            and service['originMs'] == content['market']['profile']['origin_ms'],
+            'missing authority, maturity, market or two independent reservations')
+    capacity = direct_carriage.profile_bounds(native)
+    report = {}
+    direct_preflight._candidate(timeline,service,candidate,dict(jobs=2,concurrentResources=load),report,
+                                commissioned=True,per_edge=True,phases=capacity['controlPhases'])
+    direct_carriage.require_lease_resources(native,resident['lease']['resources'])
+    for lane,port,limits in zip(book['lanes'],holder['ports'],holder['limits'],strict=True):
+        direct_holder._limits(dict(port=port,payer=allocation.f.script(lane['readyAddress'])[10:-4],
+                                   limits=limits,inputs=lane['ready']))
+    direct_publication._settings(resident)
+    direct_job.local_opening(SMOL,job)
+    direct_job._court(native,dict(palw_common_duty=allocation._duty(root)),job)
+    return dict(service=service, resident=resident, job=job, holder=holder)
+
+
+def _attach_selection(root, prepared, inspected, clock):
+    """Only the stopped P2 snapshot supplies the eight peers and the actual model decision."""
+    from paid_autonomous_four import resident_pair_inventory
+    from .job_plan import SMOL
+    prefix = pay._read(root/'direct-prefix-checkpoint.json', 8<<20)
+    installed = inspected['installed']
+    activation = installed['minimalGc2Activation']
+    admission = prefix['admission']
+    nodes = admission['nodes']
+    require(prefix['preparationSha256'] == f.pin(clock.prep)
+            and pay._same(prefix['anchor'], activation['adoptionAnchor'])
+            and admission['point']['block'] == prefix['anchor']['block']
+            and pay._same(nodes,prefix['nodes']) and len(nodes) == len({r['peer'] for r in nodes}) == 8
+            and all(n['sink'] == admission['point']['block'] and n['genesis'] == installed['genesis'] for n in nodes),
+            'different selected model or preparation')
+    decision = hash64(admission['models'][SMOL][1]['model']['effectiveAdmissionBlock'])
+    service, resident, job = (prepared[k] for k in ('service','resident','job'))
+    _extend(service, peers=[n['peer'] for n in nodes])
+    _extend(service['pin'], modelDecisions={SMOL:decision})
+    _extend(service['models'][SMOL], decision=decision)
+    _extend(resident, profile=hash64(activation['minimalProfileId']), decision=decision)
+    _extend(job, admission=admission)
+    _extend(job['request'], accepted=decision)
+    resident_pair_inventory(service['launch'], service, resident)
+
+
+def prepare_and_seal_pair(directory, *, setup, funding, draft, assets, guard):
+    """Start the approved isolated predecessor, keep its original clock and seal the paid pair."""
+    private_directory(directory)
+    root = directory/'setup'
+    guard()
+    review = launch._json(directory, setup, 1<<20)
+    require(setup['path'] == str(directory/'unsigned-setup.json') and review['launchAuthorized'] is False
+            and review['signingAuthorized'] is False, 'expected the unsigned setup record')
+    started = unsigned(review['startedMonotonicNs']) / 1_000_000_000
+    until = started + unsigned(review['preparationSeconds'])
+
+    def active():
+        guard()
+        require(started <= time.monotonic() < until and not os.path.lexists(directory/'STOP')
+                and not os.path.lexists(root/'STOP') and launch.pinned(setup) == directory/'unsigned-setup.json',
+                'stopped, changed or expired paired setup')
+        launch.space(directory)
+
+    active()
+    funding,draft = json.loads(canonical([funding,draft]), object_pairs_hook=unique)
+    predecessor = pay._read(root/'direct-predecessor-launch.json')
+    cfg = predecessor['launch']
+    native = launch._json(root, review['native'], 8<<20)
+    book = launch._json(root, review['allocation'], 4<<20)
+    digest = review['allocation']['sha256']
+    content = launch._json(root, review['activation'], 131072)
+    require(f.pin(predecessor) == review['predecessorSha256'] and cfg['session'] == review['session']
+            and cfg['sourceCommit'] == review['sourceCommit'] and cfg['verification'] == review['verification']
+            and pay._same(book,direct_wallet.allocation.plan(root,native,**funding))
+            and pay._same(direct_wallet.inspect(root,predecessor,book),review['wallet']),
+            'changed unsigned allocation or wallet plan')
+    from . import direct_job
+    material = direct_job.inspect_pair(root,native,guard=active,deadline=until,
+        model=draft['resident']['gateways']['model'],**assets)
+    _extend(draft['job'], **material)
+    for order in draft['resident']['originalProduction']['jobs']:
+        _extend(order, prompt=material['prompt'])
+    prepared = _pair_plan(root,native,cfg,book,content,draft)
+    first = prepared['service']['launch']['firstPaidFinal']
+    require(first['preparationSeconds'] == review['preparationSeconds'], 'changed preparation duration')
+    pin = bootstrap._save(root/'direct-pair-before-funding.json', canonical(prepared))
+    active()
+    clock, inspected = prepare_paid(root,native,activation=review['activation'],started=started,guard=active,
+        approved_sha256=digest,verification=directory/'verification.json',first_paid_final=first,**funding)
+    try:
+        active()
+        require(pay._same(launch._json(root,pin,32<<20),prepared), 'changed service after owner confirmation')
+        _attach_selection(root,prepared,inspected,clock)
+        active()
+        return launch.seal_paid(root,allocation_sha256=digest,clock=clock,**inspected,**prepared)
+    finally:
+        clock.lock.close()

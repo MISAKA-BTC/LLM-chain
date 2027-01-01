@@ -7,7 +7,7 @@ offer, copied private key, new spending authority or additional Job slot.
 from hashlib import blake2b
 
 from paid_direct_genesis import MAX_WIRE, direct_wire
-from paid_direct_genesis import MANIFEST, PAID_SIGNERS, base
+from paid_direct_genesis import MANIFEST, PAID_SIGNERS, RESERVED_VERSION, base
 from protected_claim_observation import hash64, require, unsigned
 from testnet12_mad2_payments import canonical, retained
 from . import direct_gateways, direct_job, direct_resident as r
@@ -62,7 +62,22 @@ def _terms(native,plan,service,job,review):
     costs = sum(unsigned(grant[k]) for k in ('maximum_total_reward_sompi','maximum_total_original_fees_sompi',
                                             'maximum_total_review_fees_sompi'))
     caps = [unsigned(production[k]) for k in CAPS]
-    require(all(v<=cap for v,cap in zip(total,caps)) and costs+sum(caps)<=unsigned(funding['limitSompi']),
+    # The short W13 book reserves both supplier lots under twoClaims along
+    # with Miner and Panel liabilities. Only fee and reward mandates use
+    # the Job wallet. Recompute the independent ceiling on every read.
+    if 'twoClaimReserveSompi' in funding:
+        from tb1_paid_limits import CEILINGS
+        post = native['v5Registration']['postFinalPolicy']
+        ceiling = unsigned(service['budgetSompi']['twoClaims'])
+        liability = 2 * (unsigned(post['miner_liability_sompi']) + unsigned(post['panel_liability_sompi']))
+        require(native.get('tb1CarriageVersion') == RESERVED_VERSION and 'longRunLimits' not in service['launch']
+                and count == 2 and liability + caps[0] == unsigned(funding['twoClaimReserveSompi'])
+                and funding['twoClaimReserveSompi'] <= ceiling <= CEILINGS['twoClaims'],
+                'supplier, Miner and Panel exceed the two-Claim liability ceiling')
+        costs += sum(caps[1:])
+    else:
+        costs += sum(caps)
+    require(all(v<=cap for v,cap in zip(total,caps)) and costs<=unsigned(funding['limitSompi']),
             'supplier or response reservations exceed pre-existing model funds')
     return miner,supplier
 

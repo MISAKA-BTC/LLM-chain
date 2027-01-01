@@ -22,7 +22,7 @@ import stat
 from struct import pack
 
 from paid_direct_genesis import MAX_WIRE, direct_wire
-from paid_direct_genesis import JOB_SIGNERS, PAID_SIGNERS, MANIFEST, base
+from paid_direct_genesis import JOB_SIGNERS, PAID_SIGNERS, MANIFEST, RESERVED_VERSION, base
 from paid_model_admission_fleet import BASE
 from protected_claim_observation import hash64, require, unsigned
 from t12_paid_profiles import _decoder, _file
@@ -91,14 +91,22 @@ def _opening(plan, config):
             and hash64(observed['point']['block']) and hash64(row['containerBinding']['containerRoot'])
             and unsigned(row['containerBinding']['boundDaa']) <= unsigned(observed['point']['daa']),
             'unconfirmed paid model or different selected authorization')
+    result = local_opening(model,config)
+    require(accepted['descriptor'] == result['descriptor'].hex(), 'different selected decoder')
+    return result
+
+
+def local_opening(model, config):
+    """Check local assets before a decision exists. Does not attest model admission."""
+    request, identity = config['request'], config['classIdentity']
+    root = hash64(identity['inventory'])
     decoded = _decoder(request,root)
     opening = config['opening']
     prompt = _prompt(config['prompt'])
     source = blake2b(_file(request['job'],32<<10)).digest()
     graph,layout = (_hash(identity[k]) for k in ('graph','layout'))
     tokenizer = _hash(decoded['tokenizerId'])
-    require(accepted['descriptor'] == decoded['descriptor']
-            and _keyed(b'misaka-palw/tir/class-id/v1',pack('<H',1),graph,layout,_hash(root),tokenizer).hex() == model
+    require(_keyed(b'misaka-palw/tir/class-id/v1',pack('<H',1),graph,layout,_hash(root),tokenizer).hex() == model
             and opening['tokenizer'] == decoded['tokenizerId'] == identity['tokenizer']
             and source.hex() == opening['source'] and prompt.hex() == opening['tokenRoot'],
             'TIR identity, decoder, source or token opening changed')
@@ -369,3 +377,60 @@ def verify(network: Path, resident: dict, config: dict) -> str:
     require(_file(network/MATERIALS,16384) == raw and sha256(raw).hexdigest() == resident['materialsSha256'],
             'existing Job materials differ from the pinned authorized opening')
     return resident['materialsSha256']
+
+
+def inspect_pair(root, native, *, inspector, model, tokenizer, base_path, frame_path, text, guard, deadline):
+    """Derive the short resident template's public input from this Genesis and native decoder."""
+    import json
+    from devnet_verification import unique
+    from paid_autonomous_four import _preflight_output
+    from testnet12_tb1_paired_inputs import OPENING, PINS
+    from . import direct_launch as launch
+    from .job_plan import SMOL
+
+    guard()
+    private_directory(root)
+    profile, wire = launch.profile(root)
+    cli = launch.executable(inspector,native['build']['sourceCommit'])
+    candidate = launch.local.first_candidate()
+    del candidate['container']
+    opening = wire[85812:99814]
+    require(native['tb1CarriageVersion'] == RESERVED_VERSION and profile[2] == native['manifestSha256']
+            and sha256(opening).hexdigest() == OPENING and native['deferredListing'] ==
+            dict(model=SMOL,artifact=candidate['inventoryRoot']) and model['sha256'] == PINS['artifact']
+            and type(text) is str and 0 < len(text.encode()) <= 32<<10, 'different direct model or empty Job')
+    launch.pinned(model)
+    guard()
+    dest = root/'job-inputs'
+    dest.mkdir(mode=0o700,exist_ok=True)
+    private_directory(dest)
+    retained(dest/'smol-genesis-class-opening.borsh',opening)
+    retained(dest/'smol-devnet-candidate.json',resident.canonical(candidate))
+    for name, path in (('base',base_path),('frame',frame_path)):
+        raw = _file(path,1<<17)
+        require(sha256(raw).hexdigest()==PINS[name], 'different HEX64 decoder asset')
+        retained(dest/f'smol-{name}.borsh',raw)
+    require(sha256(_file(tokenizer,32<<20)).hexdigest()==PINS['tokenizer'], 'different tokenizer')
+    source = dest/'resident-prompt.txt'
+    retained(source,text.encode())
+    guard()
+    raw = _preflight_output([str(cli),*profile,str(dest),str(tokenizer),str(source)],45,deadline,
+                            cwd=dest,env=launch.local.environment(dest))
+    guard()
+    require(0 < len(raw) <= 1<<20 and launch.pinned(inspector)==cli, 'invalid Job inspection')
+    row = json.loads(raw,object_pairs_hook=unique)
+    require(row['class']==SMOL and row['genesis']==native['genesis'] and row['descriptor']==candidate['descriptor']
+            and row['classIdentity']['inventory']==candidate['inventoryRoot']
+            and row['courtPolicyFromDaa']==native['v5Registration']['courtClock']['from_daa']
+            and unsigned(row['workMaterialBytes']) > 0 and unsigned(row['winnerReservedBytes']) > 0,
+            'foreign Genesis or different decoder geometry')
+    config = dict(request=dict(job=str(source),tokenizer=str(tokenizer),decode_limit=row['decodeLimit'],
+                  hex64={k:str(dest/f'smol-{k}.borsh') for k in ('base','frame')}),
+                  opening=dict(source=blake2b(text.encode()).hexdigest(),tokenRoot=_prompt(row['jobTokenIds']).hex(),
+                               tokenizer=row['tokenizerCommitment']),
+                  classIdentity=row['classIdentity'],prompt=row['jobTokenIds'],vocab=row['vocab'],
+                  max_positions=row['maxPositions'],max_leaves=row['maxLeaves'])
+    decoded = local_opening(SMOL,config)
+    require(decoded['descriptor'].hex() == candidate['descriptor'], 'unexpected native decoder')
+    retained(dest/'direct-job-inspection.json',raw)
+    return config

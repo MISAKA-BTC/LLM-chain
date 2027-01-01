@@ -6,6 +6,7 @@ session deadlines, uncommitted reservations, processes and private stdin.
 No command line, implicit approval, retry of a signed request or new key.
 """
 from hashlib import blake2b, sha256
+import json
 import os
 from types import SimpleNamespace
 
@@ -68,19 +69,20 @@ def _transfer(source, payer, row):
     return dict(transactionId=tid, feeSompi=fee, changeSompi=change)
 
 
-def _lane(i, native, seat, spec, addresses, until):
+def _lane(i, native, seat, spec, addresses, until, extra=()):
     owner, direct, ready = addresses
     require(set(spec) == {"join", "registration", "ready"} and type(spec["ready"]) is list
             and 1 <= len(spec["ready"]) <= CEILINGS["splitFees"]//f.CAP, "missing or unbounded Ready funding")
     origin = f.coin(native["premineTxid"], 41+i, OWNER_FLOAT, owner, 0)
     source, rows, points = origin, [], []
     previous = 0
-    for j, (kind, item) in enumerate([("join", spec["join"]), ("registration", spec["registration"]),
-                                      *(("ready", r) for r in spec["ready"])]):
+    stages = [("join", spec["join"], direct), ("registration", spec["registration"], direct),
+              *(("ready", r, ready) for r in spec["ready"])]
+    for j, (kind, item, address) in enumerate([*stages, *extra]):
         require(set(item) == {"availableSompi", "capSompi", "matureDaa"}
                 and previous <= unsigned(item["matureDaa"]) < until, "late or reordered direct funds")
         previous = item["matureDaa"]
-        row = dict(label=f"owner{i}.{kind}.{j}", stage=kind, address=ready if kind == "ready" else direct,
+        row = dict(label=f"owner{i}.{kind}.{j}", stage=kind, address=address,
                    allocationTargetSompi=unsigned(item["availableSompi"]), capSompi=unsigned(item["capSompi"]),
                    matureDaa=previous, source=source["outpoint"])
         row.update(_transfer(source, owner, row))
@@ -88,11 +90,44 @@ def _lane(i, native, seat, spec, addresses, until):
         points.append(dict(item, transactionId=row["transactionId"], index=0))
         source = f.coin(row["transactionId"], 1, row["changeSompi"], owner, 0)
     require(rows[0]["capSompi"] + rows[1]["capSompi"] <= seat["feeCapSompi"], "registration fee authority exceeded")
-    return dict(seat=i, payer=owner, root=origin, rows=rows, readyAddress=ready, ready=points[2:],
+    return dict(seat=i, payer=owner, root=origin, rows=rows, readyAddress=ready, ready=points[2:len(stages)],
                 registration=dict(seat, join=points[0], registration=points[1]))
 
 
-def plan(root, native, *, seats, budget_sompi, reserved_sompi, protected):
+PAIR_FEES = ("original", "review", "reply", "reference")
+
+
+def _pair_routes(pair, addresses, wire):
+    """Only internal destinations. Two independent payment pairs and two supplier pairs."""
+    require(set(pair) == {"supplier", "producer", "jobs", "operatorCapsSompi"}
+            and unsigned(pair["supplier"]) < 8 and type(pair["jobs"]) is list and len(pair["jobs"]) == 2
+            and type(pair["operatorCapsSompi"]) is list and len(pair["operatorCapsSompi"]) == 3
+            and all(0 < unsigned(c) < OWNER_FLOAT for c in pair["operatorCapsSompi"]),
+            "expected two Jobs and three operator fee caps")
+    offset = 13236 + 5184*pair["supplier"]
+    supplier = launch.local.dev_address(wire[offset:offset+2592])
+    lanes = [[] for _ in range(4)]
+    for ordinal, job in enumerate(pair["jobs"]):
+        require(set(job) == set(PAIR_FEES), "incomplete Job or response fees")
+        for k, kind in enumerate(PAIR_FEES):
+            # Seat 0's publication key pays both Job fees. The response pair
+            # must pay the supplier Bond owner. Never use an operator key.
+            target = addresses[0][2] if k < 2 else supplier
+            lane = ordinal if k < 2 else 2 + ordinal
+            if target == addresses[lane][0]:
+                lane = 5 - lane  # the other supplier funding lane
+            lanes[lane].append((f"{kind}{ordinal}", job[kind], target))
+    lanes[3].append(("producer", pair["producer"], addresses[0][0]))
+    return lanes
+
+
+def _duty(root):
+    data = launch.document(root/"economics.json", 8<<20)
+    require(sha256(data).hexdigest() == launch.RELEASE_PROFILE_SHA256, "different paid duty")
+    return json.loads(data)["palw_common_duty"]
+
+
+def plan(root, native, *, seats, budget_sompi, reserved_sompi, protected, paid_pair=None):
     """Pin the exact funding graph before the first quote. No funds are spent here."""
     prepared = pay._read(root/"direct-predecessor-launch.json")
     cfg = prepared["launch"]
@@ -118,16 +153,37 @@ def plan(root, native, *, seats, budget_sompi, reserved_sompi, protected):
                             for start in (13236+5184*i for i in range(4,8)))
     require(len(set(sum(addresses, ()))) == 12 and protected_owners.isdisjoint(sum(addresses, ())),
             "shared owner, direct or Ready authority")
-    lanes = [_lane(i, native, s, seats[i], addresses[i], fixed["startUntilDaa"]) for i,s in enumerate(bindings)]
+    routes = [()] * 4
+    pair = {}
+    if paid_pair is not None:
+        from paid_direct_genesis import RESERVED_VERSION
+        require(native.get("tb1CarriageVersion") == RESERVED_VERSION, "paid pair requires W13")
+        routes = _pair_routes(paid_pair, addresses, wire)
+        protected = [*protected, *(f.out(native["premineTxid"], 41+i) for i in (5, 6, 7))]
+        pair = dict(paidPair=paid_pair)
+    lanes = [_lane(i, native, s, seats[i], addresses[i], fixed["startUntilDaa"], routes[i])
+             for i,s in enumerate(bindings)]
     rows = [r for lane in lanes for r in lane["rows"]]
     blocked = {f.point(p) for p in protected}
     original = {f.point(lane["root"]["outpoint"]) for lane in lanes}
     new = {(r["transactionId"],j) for r in rows for j in (0,1)}
     require(len(blocked) == len(protected) and len(new | original) == 2*len(rows)+4
             and blocked.isdisjoint(new | original), "shared or reserved owner payment")
+    limits = _budget(budget_sompi, reserved_sompi, fixed, rows)
+    if paid_pair is not None:
+        duty = _duty(root)
+        post = native["v5Registration"]["postFinalPolicy"]
+        pair["supplierPrincipalSompi"] = unsigned(duty["bond_policy"]["registrant_principal"])
+        claims = 2 * (pair["supplierPrincipalSompi"] + unsigned(post["miner_liability_sompi"])
+                      + unsigned(post["panel_liability_sompi"]))
+        require(0 < claims <= limits["remainingSompi"]["twoClaims"], "two-Claim liability exceeds the original budget")
+        limits["heldSompi"]["twoClaims"] = claims
+        limits["remainingSompi"]["twoClaims"] -= claims
+        require(sum(paid_pair["operatorCapsSompi"]) <= limits["remainingSompi"]["roles"],
+                "operator fees exceed remaining ROLE funds")
     return dict(version=1, launchSha256=f.pin(prepared), identity={**{k:cfg[k] for k in launch.IDENTITY},
                 "network":cfg["network"],"sourceCommit":cfg["sourceCommit"]}, session=cfg["session"],
-                protected=protected, lanes=lanes, **_budget(budget_sompi, reserved_sompi, fixed, rows))
+                protected=protected, lanes=lanes, **pair, **limits)
 
 
 class _QuoteMoved(Pending):
@@ -398,3 +454,104 @@ def advance(root, native, *, approved_sha256, rpc, guard, invoke, observe=None, 
                   splitFeesSompi=sum(r["feeSompi"] for s in allocation["lanes"] for r in s["rows"]))
     retained(root/"direct-allocation-confirmed.json", canonical(result))
     return result
+
+
+def _paired_rows(book):
+    rows = [r for lane in book["lanes"] for r in lane["rows"]
+            if r["stage"] not in ("join", "registration", "ready")]
+    wanted = {f"{name}{i}" for name in PAIR_FEES for i in range(2)} | {"producer"}
+    require(len(rows) == len(wanted) and {r["stage"] for r in rows} == wanted,
+            "incomplete or duplicate paid funding")
+    return {r["stage"]: r for r in rows}
+
+
+def selected_producer(book, confirmation, checkpoint):
+    """Require the exact selected output. Never infer a UTXO from the unsigned quote."""
+    require(confirmation["kind"] == "confirmed" and confirmation["planSha256"] == f.pin(book)
+            and checkpoint["confirmationSha256"] == f.pin(confirmation)
+            and checkpoint["checkpoint"]["genesis"] == book["identity"]["genesis"],
+            "unconfirmed or foreign paid funding")
+    outputs = confirmation["outputs"]
+    rows = [r for lane in book["lanes"] for r in lane["rows"]]
+    require(len(outputs) == len(rows) == len(confirmation["receipts"]), "incomplete selected paid stock")
+    producer = _paired_rows(book)["producer"]
+    for row, proof, output in zip(rows, confirmation["receipts"], outputs, strict=True):
+        receipt = proof["receipt"]
+        daa = unsigned(receipt["acceptingDaa"])
+        require(row["label"] == proof["label"] and receipt["transactionId"] == row["transactionId"]
+                and hash64(receipt["signedHash"]) and daa <= row["matureDaa"]
+                and pay._same(output, f.coin(row["transactionId"], 0, row["allocationTargetSompi"], row["address"], daa)),
+                "different selected fee, address or maturity")
+    return next(o for o in outputs if o["outpoint"] == f.out(producer["transactionId"], 0))
+
+
+def bind_pair(book, service, resident, job, duty):
+    """Fill only deterministic payment fields, rejecting substitutions even before funding."""
+    from copy import deepcopy
+    from .direct_operators import SEATS
+    from .job_plan import SMOL
+    service, resident = deepcopy((service, resident))
+    pair = book["paidPair"]
+    rows = _paired_rows(book)
+    premine = book["lanes"][0]["root"]["outpoint"]["transactionId"]
+    require("longRunLimits" not in service["launch"] and service["launch"]["sourceProducer"] == 0
+            and service["firstModel"] == resident["model"] == SMOL and set(service["models"]) == {SMOL}
+            and pay._same(service["pin"]["modelJobCounts"], {SMOL: 2})
+            and pay._same(book["budgetSompi"], service["budgetSompi"])
+            and "publication" in resident and "continuationSha256" not in resident,
+            "expected the original two-Job session")
+    def bind(target, key, value):
+        require(key not in target or pay._same(target[key], value), "different authorized " + key)
+        target[key] = value
+
+    def point(kind, ordinal):
+        return f.out(rows[f"{kind}{ordinal}"]["transactionId"], 0)
+
+    model = service["models"][SMOL]
+    bind(model, "twoClaimReserveSompi", book["heldSompi"]["twoClaims"])
+    bind(model, "inputs", [point(kind, i) for i in range(2) for kind in PAIR_FEES])
+    bind(model, "availableSompi", sum(row["allocationTargetSompi"] for name,row in rows.items() if name != "producer"))
+    require(0 < unsigned(model["limitSompi"]) <= model["availableSompi"], "insufficient allocated Job funds")
+    for kind in ("original", "review"):
+        bind(resident["job"], kind+"_fee_inputs", [point(kind, i) for i in range(2)])
+    for operator, i, cap in zip(resident["operators"], SEATS, pair["operatorCapsSompi"], strict=True):
+        outpoint = f.out(premine, 41+i)
+        require(unsigned(operator["seat"]) == i and outpoint in book["protected"], "unreserved operator")
+        bind(operator, "fee", dict(outpoint, availableSompi=OWNER_FLOAT, capSompi=cap, matureDaa=0))
+    local = duty["local_evidence"]
+    turns = unsigned(local["concurrent_cases"]) * unsigned(local["openings_per_case"])
+    supplier = f.out(premine, pair["supplier"])
+    miner = job["review"]["miner_bond"]
+    require(miner["transactionId"] == premine and unsigned(miner["index"]) < 8 and miner["index"] not in SEATS
+            and miner != supplier
+            and turns > 0, "different miner and supplier required")
+    production = resident["originalProduction"]
+    require(unsigned(production["maximum_total_supplier_principal_sompi"]) == 2 * book["supplierPrincipalSompi"],
+            "supplier grant differs from the two reserved liabilities")
+    for i, (order, approved) in enumerate(zip(production["jobs"], pair["jobs"], strict=True)):
+        spec = order["supplier"]
+        bind(spec, "principal", book["supplierPrincipalSompi"])
+        bind(spec, "bond", supplier)
+        bind(spec, "responseInputs", [point("reply", i), point("reference", i)])
+        fees = spec["responseFees"]
+        require(unsigned(order["ordinal"]) == i and len(fees) == 2 and spec["reuseResponseChange"] is True
+                and all(0 < unsigned(fee)*turns <= approved[key]["capSompi"]
+                        for key, fee in zip(("reply","reference"), fees, strict=True))
+                and sum(fees)*turns <= unsigned(spec["maximumTotalFee"]) <= sum(
+                    approved[key]["capSompi"] for key in ("reply","reference"))
+                and 0 < unsigned(job["original"]["maximum_fee"]) <= approved["original"]["capSompi"]
+                and 0 < unsigned(job["review"]["fee_maximum_sompi"]) <= approved["review"]["capSompi"],
+                "insufficient original, review or full response stock")
+    from .direct_original import CAPS
+    fees = [unsigned(production[name]) for name in CAPS[1:]]
+    grant = resident["job"]
+    costs = [unsigned(grant[name]) for name in ("maximum_total_reward_sompi",
+             "maximum_total_original_fees_sompi", "maximum_total_review_fees_sompi")]
+    suppliers = [order["supplier"] for order in production["jobs"]]
+    require(0 < sum(s["maximumTotalFee"] for s in suppliers) <= fees[0]
+            and 0 < sum(sum(s["responseFees"]) for s in suppliers) <= fees[1]
+            and 0 < costs[0] and 2*job["original"]["maximum_fee"] <= costs[1]
+            and 2*job["review"]["fee_maximum_sompi"] <= costs[2]
+            and sum(costs) + sum(fees) <= model["limitSompi"],
+            "insufficient total supplier or Job authority")
+    return service, resident
