@@ -61,6 +61,40 @@ pub(in crate::palw_state_v2) fn pair(
     Ok((terms, funding))
 }
 
+// Visit the live index only. The key uses a big-endian output index,
+// unlike the Borsh encoding of the outpoint in the signed pair.
+fn visit_held(
+    route: &PalwKernelRouteStateV1,
+    minimal: impl Fn(Hash64) -> io::Result<bool>,
+    mut visit: impl FnMut(TransactionOutpoint),
+) -> io::Result<()> {
+    for ((table, key), raw) in route.aux.range((TABLE, SUPPLIER_INPUT_OWNER.to_vec())..) {
+        if *table != TABLE || !key.starts_with(SUPPLIER_INPUT_OWNER) {
+            break;
+        }
+        let owner: Hash64 = borsh::from_slice(raw)?;
+        if !minimal(owner)? {
+            continue;
+        }
+        // The reply builder's quote may already be exhausted. Custody
+        // continues until the duty and both owner rows actually clear.
+        let (_, current) = pair(route, owner, true)?;
+        let point = current.inputs.into_iter().find(|&p| supplier_input_key(p) == *key).ok_or_else(invalid)?;
+        visit(point);
+    }
+    Ok(())
+}
+
+impl PalwChainStateV2 {
+    /// Exclude dedicated Minimal GC2 response coins from general funding.
+    /// The authorized holder resolves its pair separately against this tip.
+    /// Callers must discard the entire projection on a failed lookup.
+    pub fn visit_minimal_supplier_locks(&self, visit: impl FnMut(TransactionOutpoint)) -> io::Result<()> {
+        let Some(route) = &self.kernel_route else { return Ok(()) };
+        visit_held(route, |claim| crate::palw_state_v2::court6h::is_minimal_court(route, claim), visit)
+    }
+}
+
 pub(super) fn release_pair(state: &PalwChainStateV2, claim: Hash64) -> io::Result<SupplierFunding> {
     let route = state.kernel_route.as_ref().ok_or_else(invalid)?;
     let (terms, funding) = pair(route, claim, true)?;
@@ -176,6 +210,40 @@ mod tests {
             route.aux.insert((TABLE, supplier_input_key(p)), owner.clone());
         }
         assert_eq!(pair(&route, h(1), true).unwrap().1.inputs, initial);
+    }
+
+    #[test]
+    fn supplier_selection_tracks_both_live_outputs_even_when_no_quote_remains() {
+        let mut route = fixture();
+        let current = [TransactionOutpoint::new(h(91), 0x01020304), point(7)];
+        let mut grant: SupplierFunding = route.aux_row(TABLE, &public_key(SUPPLIER_FUNDING, h(1))).unwrap();
+        for p in grant.inputs {
+            route.aux.remove(&(TABLE, supplier_input_key(p)));
+        }
+        grant.inputs = current;
+        route.aux.insert((TABLE, public_key(SUPPLIER_FUNDING, h(1))), borsh::to_vec(&grant).unwrap());
+        route.aux.insert((TABLE, public_key(SUPPLIER_FEE_REMAINING, h(1))), borsh::to_vec(&0u64).unwrap());
+        for p in current {
+            route.aux.insert((TABLE, supplier_input_key(p)), borsh::to_vec(&h(1)).unwrap());
+        }
+        let collect = |r: &PalwKernelRouteStateV1| -> io::Result<Vec<TransactionOutpoint>> {
+            let mut locks = Vec::new();
+            visit_held(r, |id| Ok(id == h(1)), |p| locks.push(p))?;
+            Ok(locks)
+        };
+        let locked = collect(&route).unwrap();
+        assert_eq!(locked.len(), 2);
+        assert!(current.iter().all(|p| locked.contains(p)));
+        let stray = (TABLE, supplier_input_key(point(55)));
+        route.aux.insert(stray.clone(), borsh::to_vec(&h(1)).unwrap());
+        assert!(collect(&route).is_err());
+        route.aux.insert(stray, borsh::to_vec(&h(2)).unwrap());
+        assert_eq!(collect(&route).unwrap(), locked);
+        route.aux.remove(&(TABLE, supplier_input_key(current[0])));
+        assert!(collect(&route).is_err());
+        route.aux.remove(&(TABLE, supplier_input_key(current[1])));
+        route.aux.remove(&(TABLE, Duty::Qf1Supplier.key(h(1), PalwBondKeyV2(point(2)))));
+        assert!(collect(&route).unwrap().is_empty());
     }
 
     #[test]

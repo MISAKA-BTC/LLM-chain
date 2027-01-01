@@ -336,6 +336,14 @@ impl PayloadReleaseReceiptV1 {
 }
 
 fn checked_contract(route: &PalwKernelRouteStateV1, claim: Hash64) -> io::Result<Option<Contract>> {
+    Ok(checked_source(route, claim)?.map(|(contract, _)| contract))
+}
+
+pub(super) fn is_minimal_court(route: &PalwKernelRouteStateV1, claim: Hash64) -> io::Result<bool> {
+    Ok(checked_source(route, claim)?.is_some_and(|(_, minimal)| minimal))
+}
+
+fn checked_source(route: &PalwKernelRouteStateV1, claim: Hash64) -> io::Result<Option<(Contract, bool)>> {
     let Some(c): Option<Contract> = read(route, CONTRACT, claim)? else { return Ok(None) };
     c.terms.validate().map_err(|_| invalid())?;
     c.court.validate().map_err(|_| invalid())?;
@@ -359,7 +367,7 @@ fn checked_contract(route: &PalwKernelRouteStateV1, claim: Hash64) -> io::Result
     {
         return Err(invalid());
     }
-    Ok(Some(c))
+    Ok(Some((c, source.version == crate::palw_gc2::registration::MINIMAL_REVIEW_VERSION)))
 }
 
 fn absolute_clock(c: &Contract, elapsed: u64) -> io::Result<u64> {

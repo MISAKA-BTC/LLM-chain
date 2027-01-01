@@ -5180,11 +5180,10 @@ impl VirtualStateProcessor {
         Ok((declared, grants))
     }
 
-    /// The locked-collateral set at the node's own virtual DAA, for the wallet's input selector
-    /// (audit3 H3). Reads the materialized tip, so it answers the same question
-    /// `palw_v2_locked_bond_outpoints` answers on the block path — one predicate, two callers.
-    /// Authoritative wallet/funding answer. Active registry state that could
-    /// not be read is unavailable, never an empty must-not-spend set.
+    /// Authoritative wallet and ordinary funding exclusions. Include the
+    /// selected supplier's reserved coins even when its fee quote is empty.
+    /// This projection does not authorize (or validate) a Court reply.
+    /// A failed active registry read must never yield an empty lock set.
     pub fn palw_locked_bond_outpoints_checked_v3_impl(
         &self,
     ) -> Result<Vec<TransactionOutpoint>, kaspa_consensus_core::palw_state_v2::PalwStateV2Error> {
@@ -5207,11 +5206,14 @@ impl VirtualStateProcessor {
                 kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable,
             ));
         };
-        let mut out: Vec<_> = self
+        let mut locked = self
             .palw_v2_locked_bond_outpoints(&state, now_daa)
-            .map_err(PalwLocalTransitionFaultV1::into_state_error_v1)?
-            .into_iter()
-            .collect();
+            .map_err(PalwLocalTransitionFaultV1::into_state_error_v1)?;
+        state.visit_minimal_supplier_locks(|point| { locked.insert(point); })
+            .map_err(|error| kaspa_consensus_core::palw_state_v2::PalwStateV2Error::CarriageInconsistent(
+                format!("selected Minimal GC2 supplier funding: {error}"),
+            ))?;
+        let mut out: Vec<_> = locked.into_iter().collect();
         out.sort_by(|a, b| (a.transaction_id, a.index).cmp(&(b.transaction_id, b.index)));
         Ok((point, now_daa, out))
     }

@@ -214,6 +214,7 @@ impl PalwChainStateV2 {
     }
 
     pub(in crate::palw_state_v2) fn check_minimal_supplier_history(&self) -> Result<(), PalwStateV2Error> {
+        self.visit_minimal_supplier_locks(|_| {}).map_err(bad)?;
         self.visit_minimal_supplier_funds(|_, _, _, _, _, _, _| Ok(())).map_err(|error| match error.kind() {
             io::ErrorKind::WouldBlock | io::ErrorKind::OutOfMemory => PalwStateV2Error::NativeResource(
                 NativeCoverageV1::unsupported::<Event>("minimal supplier history", &error.to_string()),
