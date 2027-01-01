@@ -19,6 +19,7 @@ use kaspa_consensus_core::{
     pow_layer0::*,
     pq_accounts::auth_limits::recheck_exec_signature,
 };
+use kaspa_consensus_core::palw_tb1::carriage_block;
 use sha3::{Digest, Sha3_256};
 use std::{
     io,
@@ -40,6 +41,27 @@ fn packet_error(e: io::Error) -> LookupError {
 
 fn header_id(block: Hash64) -> [u8; 32] {
     Sha3_256::new().chain_update(b"MISAKA/PALW/common-carrier/header/v1").chain_update(block.as_byte_slice()).finalize().into()
+}
+
+fn check_tb1_commitment(projected: bool, bytes: &[u8]) -> Result<(), LookupError> {
+    if projected && bytes.is_empty() {
+        return Ok(());
+    }
+    carriage_block::decode(bytes).map(|_| ()).map_err(packet_error)
+}
+
+fn common_lane(algo: u8, check_control: impl FnOnce() -> Result<(), LookupError>) -> Result<Kind, LookupError> {
+    Ok(match algo {
+        POW_ALGO_ID_HEARTBEAT_V1 => Kind::Heartbeat,
+        POW_ALGO_ID_PALW_COMMITTED_V2 | POW_ALGO_ID_PALW_EXEC_V3 => Kind::RealAttempt,
+        POW_ALGO_ID_KHEAVYHASH | POW_ALGO_ID_ARGON2ID | POW_ALGO_ID_BLAKE2B_SHA3 => Kind::BaseBlock,
+        POW_ALGO_ID_PALW_ROUND_V1 => Kind::ExecCarrier,
+        POW_ALGO_ID_TB1_CONTROL_V1 => {
+            check_control()?;
+            Kind::Tb1Control
+        }
+        _ => return Err(LookupError::Invalid("unsupported common carrier native lane")),
+    })
 }
 
 impl NativeHistory<'_> {
@@ -169,13 +191,25 @@ impl NativeCarrierAuthority for NativeHistory<'_> {
         let body = self.body(&c, hash)?;
         let parent = self.selected_parent(hash)?;
         let elapsed = c.virtual_processor.exec_rate_clock_ms(parent, policy)?;
-        let kind = match body.header.pow_algo_id {
-            POW_ALGO_ID_HEARTBEAT_V1 => Kind::Heartbeat,
-            POW_ALGO_ID_PALW_COMMITTED_V2 | POW_ALGO_ID_PALW_EXEC_V3 => Kind::RealAttempt,
-            POW_ALGO_ID_KHEAVYHASH | POW_ALGO_ID_ARGON2ID | POW_ALGO_ID_BLAKE2B_SHA3 => Kind::BaseBlock,
-            POW_ALGO_ID_PALW_ROUND_V1 => Kind::ExecCarrier,
-            _ => return Err(LookupError::Invalid("unsupported common carrier native lane")),
-        };
+        let kind = common_lane(body.header.pow_algo_id, || {
+            // Templates are projected before the time votes are available.
+            // Stored blocks always require the native proof. Signature,
+            // funding and actual fold checks stay with the GC2 reader.
+            let params = &c.config.params;
+            let h = &body.header;
+            if !params.palw_tb1_carriage.is_some_and(|r| r.per_edge())
+                || params.palw_active_exec_schedule_at(h.daa_score).as_ref() != Some(policy)
+                || parent != accepting_parent || h.gc2_extension.security_parent != parent
+                || !body.evm_payload.is_empty()
+            {
+                return Err(LookupError::Invalid("wrong TB1 carrier scope or schedule"));
+            }
+            let projected = self.1.is_some_and(|(anchor, block)| anchor == parent && block.hash() == hash);
+            check_tb1_commitment(projected, &h.palw_commitment)?;
+            let state = Self::state(&c, parent)?;
+            carriage_block::projected_control(params, &state, h, &body.transactions).map_err(packet_error)?;
+            Ok(())
+        })?;
         if matches!(kind, Kind::Heartbeat | Kind::BaseBlock) {
             let floor = c.virtual_processor.tx_recovery_earliest(parent, body.header.daa_score, policy, elapsed)?;
             if body.header.timestamp < floor {
@@ -350,5 +384,41 @@ impl CarrierHistory for NativeHistory<'_> {
             return Err(LookupError::Invalid("coinbase differs from signed EXEC assignment"));
         }
         Ok((p, certificate, spend))
+    }
+}
+
+#[cfg(test)]
+mod tb1_control_tests {
+    use super::*;
+
+    #[test]
+    fn w12_common_lane_requires_the_selected_control_check() {
+        let id = POW_ALGO_ID_TB1_CONTROL_V1;
+        assert_eq!(common_lane(id, || Ok(())), Ok(Kind::Tb1Control));
+        for fault in [LookupError::Invalid("scope"), LookupError::Local(Fault::HistoryUnavailable)] {
+            assert_eq!(common_lane(id, || Err(fault.clone())), Err(fault));
+        }
+        for (id, kind) in [
+            (POW_ALGO_ID_HEARTBEAT_V1, Kind::Heartbeat),
+            (POW_ALGO_ID_PALW_COMMITTED_V2, Kind::RealAttempt),
+            (POW_ALGO_ID_PALW_EXEC_V3, Kind::RealAttempt),
+            (POW_ALGO_ID_KHEAVYHASH, Kind::BaseBlock),
+            (POW_ALGO_ID_PALW_ROUND_V1, Kind::ExecCarrier),
+        ] {
+            assert_eq!(common_lane(id, || panic!("unrelated lane")), Ok(kind));
+        }
+        assert!(common_lane(u8::MAX, || Ok(())).is_err());
+    }
+
+    #[test]
+    fn w12_unsigned_control_only_in_the_current_projection() {
+        assert!(check_tb1_commitment(true, &[]).is_ok());
+        assert!(check_tb1_commitment(false, &[]).is_err());
+        let mut malformed = vec![0; carriage_block::BYTES];
+        malformed[..8].copy_from_slice(carriage_block::MAGIC);
+        for projected in [false, true] {
+            assert!(check_tb1_commitment(projected, &malformed).is_err());
+            assert!(check_tb1_commitment(projected, &malformed[..malformed.len()-1]).is_err());
+        }
     }
 }

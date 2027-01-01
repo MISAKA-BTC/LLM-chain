@@ -65,14 +65,19 @@ def _fresh_treasury(root,origin):
 
 
 def _stdin(root, origin, custody):
+    return _private_line(custody, lambda: _fresh_treasury(root,origin))
+
+
+def _private_line(custody, recheck):
+    """Read the exact pinned isolated signer once into the CLI's private pipe."""
     path, expected = custody
-    need(_fresh_treasury(root,origin) == custody, 'changed treasury before key loading')
+    need(recheck() == custody, 'changed custody before key loading')
     data, line = bytearray(32), bytearray(65)
     try:
         with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb', buffering=0) as src:
             need(_stamp(os.fstat(src.fileno())) == expected and src.readinto(data) == 32 and not src.read(1)
-                 and _stamp(os.fstat(src.fileno())) == expected and _fresh_treasury(root,origin) == custody,
-                 'unstable treasury custody')
+                 and _stamp(os.fstat(src.fileno())) == expected and recheck() == custody,
+                 'unstable payment custody')
         digits = b'0123456789abcdef'
         for i, byte in enumerate(data):
             line[2*i], line[2*i+1] = digits[byte >> 4], digits[byte & 15]

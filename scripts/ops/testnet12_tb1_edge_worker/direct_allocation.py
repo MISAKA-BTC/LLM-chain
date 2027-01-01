@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 from protected_claim_observation import hash64, require, unsigned
 from tb1_paid_limits import CEILINGS
-from testnet12_mad2_payments import canonical, private_directory, retained
+from testnet12_mad2_payments import canonical, private_directory, retained, sync_directory
 from testnet12_selected_carrier import receipt
 from testnet12_tb1_edge_float import sponsor_public
 import testnet12_tb1_edge_payments as pay
@@ -109,6 +109,8 @@ def plan(root, native, *, seats, budget_sompi, reserved_sompi, protected):
     require(native["premineTxid"] == blake2b(sha256(wire).digest(), key=b"misaka/paid-devnet-1/premine").hexdigest(),
             "different Genesis payment root")
     launch.check_custody(root)
+    from . import direct_fees
+    direct_fees.check(native, fixed, seats)
     bindings = fixed["registrations"]
     addresses = [_addresses(root, wire, s, i) for i,s in enumerate(bindings)]
     protected_owners = {launch.local.dev_address(wire[10644:13236])}
@@ -128,10 +130,18 @@ def plan(root, native, *, seats, budget_sompi, reserved_sompi, protected):
                 protected=protected, lanes=lanes, **_budget(budget_sompi, reserved_sompi, fixed, rows))
 
 
+class _QuoteMoved(Pending):
+    """Only a verified clock or import transition may retire an unsigned quote."""
+    def __init__(self, before, after):
+        super().__init__("initial allocation snapshot changed")
+        self.before, self.after = before, after
+
+
 def _alive(peers, profile):
     cuts = [pay.gate._cut(profile, i, pay.audit.endpoint(p)) for i,p in enumerate(peers)]
-    if len({c[:2] for c in cuts}) != 1:
-        raise Pending("W10 funding peers have not converged")
+    for cut in cuts[1:]:
+        if cut[:2] != cuts[0][:2]:
+            raise _QuoteMoved(cuts[0][:2], cut[:2])
     return cuts
 
 
@@ -140,14 +150,17 @@ def _free(peers, cuts, coins):
     for peer, (sink, virtual, _) in zip(peers, cuts, strict=True):
         data = peer.call("getPalwAcceptanceReads", dict(reserveBlocks=[], outpoints=tokens))
         stakes = {t:peer.call("getStakeBond", dict(bondOutpoint=t)) for t in tokens}
-        pay.gate._reads(dict(reads=data, stakes=stakes), dict(sink=sink, virtual=virtual), coins)
+        point = hash64(data["sink"]), unsigned(data["virtualDaa"])
+        pay.gate._reads(dict(reads=data, stakes=stakes), dict(sink=point[0], virtual=point[1]), coins)
         facts = peer.call("getPalwProducerFacts", dict(classId="", bondTransactionId="", bondIndex=0, withBond=False))
         pool = peer.call("getMempoolEntries", dict(includeOrphanPool=True, filterTransactionPool=False))["mempoolEntries"]
-        require(facts["available"] is True and facts["chainPoint"] == sink and unsigned(facts["daaScore"]) == virtual
-                and isinstance(facts["lockedBondOutpoints"], list) and isinstance(pool, list)
+        require(facts["available"] is True and isinstance(facts["lockedBondOutpoints"], list) and isinstance(pool, list)
                 and set(tokens).isdisjoint(facts["lockedBondOutpoints"])
                 and set(tokens).isdisjoint(pay.gate._token(u["previousOutpoint"])
                     for item in pool for u in item["transaction"]["inputs"]), "occupied owner input")
+        for observed in (point, (hash64(facts["chainPoint"]), unsigned(facts["daaScore"]))):
+            if observed != (sink, virtual):
+                raise _QuoteMoved((sink, virtual), observed)
 
 
 def _checked_quote(folder, profile, row, source):
@@ -158,26 +171,83 @@ def _checked_quote(folder, profile, row, source):
     return q
 
 
+def _unsigned_files(folder, request, q, profile, row, source):
+    names = {"quote.json", "review.json", "quote-reply.json"}
+    require(pay._names(folder) == names and pay._same(request, pay._read(folder/"review.json"))
+            and pay._same(q, _checked_quote(folder, profile, row, source)), "changed initial wallet quote")
+    return {name: sha256(pay._bytes(folder/name)).hexdigest() for name in names}
+
+
+def _quote_attempt(cwd, folder, request, profile, row, source):
+    # Keep the active wallet journal in its original layout. A numbered
+    # attempt is reusable only as evidence of a complete, unsigned retirement.
+    history = cwd.parent/f"direct-quotes-{row['label']}"
+    if not os.path.lexists(history):
+        pay._mkdir(history)
+    names = pay._names(history)
+    require(names == {str(i) for i in range(len(names))}, "missing allocation quote history")
+    for i in range(len(names)):
+        attempt = history/str(i)
+        old = attempt/folder.parent.name/folder.name
+        require(pay._names(attempt) == {folder.parent.name, "moved.json"}
+                and pay._names(old.parent) == {folder.name}, "incomplete allocation quote history")
+        record = pay._read(attempt/"moved.json")
+        q = _checked_quote(old, profile, row, source)
+        files = _unsigned_files(old, request, q, profile, row, source)
+        before, after = record["before"], record["after"]
+        expected = dict(before=before, after=after, files=files, rowSha256=f.pin(row), attempt=i)
+        require(before != after and max(unsigned(before[1]), unsigned(after[1])) < row["matureDaa"]
+                and pay._same(record, dict(expected, sha256=f.pin(expected))),
+                "changed allocation quote history")
+    attempt = history/str(len(names))
+    pay._mkdir(attempt)
+    return attempt
+
+
 def _issue(cwd, command, owner, terms, profile, row, source, pin, cuts, guard, check, invoke):
     folder = cwd/terms["journalId"]
+    marker = cwd.parent/f"direct-dispatch-{row['label']}.json"
+    guard()
+    require(not os.path.lexists(folder) and not os.path.lexists(marker)
+            and cuts[0][1] < row["matureDaa"], "expired or previously issued allocation")
     request = dict(planSha256=pin, label=row["label"], source=source, argv=command+terms["quoteArgs"])
+    attempt = _quote_attempt(cwd, folder, request, profile, row, source)
     pay._mkdir(folder)
     pay._save(folder/"review.json", request)
     guard()
     reply = invoke(command+terms["quoteArgs"], cwd=cwd, key_path=None)
     pay._save(folder/"quote-reply.json", reply)
     q = _checked_quote(folder, profile, row, source)
-    require((q["checkpoint"], q["virtualDaaScore"]) == cuts[0][:2], "moving initial wallet cut")
+    files = _unsigned_files(folder, request, q, profile, row, source)
     send = command+pay._send(terms["walletFields"])
     dispatch = dict(planSha256=pin, reviewSha256=f.pin(request), quoteSha256=f.pin(q), argv=send)
-    check()
-    require(pay._names(folder) == {"quote.json","review.json","quote-reply.json"}
-            and pay._same(request, pay._read(folder/"review.json"))
-            and pay._same(q, _checked_quote(folder, profile, row, source)), "changed initial wallet quote")
+    try:
+        point = q["checkpoint"], q["virtualDaaScore"]
+        if point != cuts[0][:2]:
+            raise _QuoteMoved(cuts[0][:2], point)
+        check()
+    except _QuoteMoved as moved:
+        guard()
+        require(not os.path.lexists(marker) and max(moved.before[1], moved.after[1]) < row["matureDaa"]
+                and files == _unsigned_files(folder, request, q, profile, row, source),
+                "expired, dispatched or changed allocation quote")
+        # Preserve every original byte. A crash before the final record
+        # leaves a non-retryable attempt. No signing call is in this scope.
+        archive = attempt/folder.parent.name
+        pay._mkdir(archive)
+        folder.rename(archive/folder.name)
+        sync_directory(archive)
+        sync_directory(folder.parent)
+        record = dict(before=moved.before, after=moved.after, files=files,
+                      rowSha256=f.pin(row), attempt=int(attempt.name))
+        pay._save(attempt/"moved.json", dict(record, sha256=f.pin(record)))
+        raise
+    require(not os.path.lexists(marker) and files == _unsigned_files(folder, request, q, profile, row, source),
+            "changed initial wallet quote")
     # Exclusive write before transferring control to the parent. The CLI
     # persists the native signing intent, signed bytes and dispatch separately.
     pay._save(folder/"dispatch.json", dispatch)
-    pay._save(cwd.parent/f"direct-dispatch-{row['label']}.json", dispatch)
+    pay._save(marker, dispatch)
     guard()
     reply = invoke(send, cwd=cwd, key_path=owner)
     pay._save(folder/"reply.json", reply)
@@ -229,6 +299,13 @@ def _directory(path):
     return path
 
 
+def wallet_command(cli, topology, i):
+    port = unsigned(topology["node"][i]["ports"]["borsh"], 16)
+    require(port and f"--rpclisten-borsh=127.0.0.1:{port}" in topology["node"][i]["argv"], "wrong wallet endpoint")
+    return [str(cli), "--network","devnet-1","--rpc",f"127.0.0.1:{port}",
+               "--paid-devnet-profile",*topology["profile"][1:],"--output","json"]
+
+
 def advance(root, native, *, approved_sha256, rpc, guard, invoke, **inputs):
     """One pass. Parent guard raises on loss of budget, original time, lock or approvals.
 
@@ -247,14 +324,16 @@ def advance(root, native, *, approved_sha256, rpc, guard, invoke, **inputs):
     peers = [SimpleNamespace(call=lambda method, args=None, n=n:rpc(n,method,args or {})) for n in nodes]
     profile = dict(identity=allocation["identity"], peers=peer_ids)
     cuts = _alive(peers, profile)
-    require(cuts[0][0] == sink, "changed funding sink")
+    if cuts[0][0] != sink:
+        raise Pending("changed funding sink")
     cli = launch.executable(cfg["workerBinary"], cfg["sourceCommit"])
     receipts, coins, pending, changes = [], [], [], []
 
     def stable():
         guard()
-        if cuts != _alive(peers, profile):
-            raise Pending("initial allocation snapshot changed")
+        for before, after in zip(cuts, _alive(peers, profile), strict=True):
+            if before != after:
+                raise _QuoteMoved(before, after)
 
     for lane in allocation["lanes"]:
         guard()
@@ -263,10 +342,7 @@ def advance(root, native, *, approved_sha256, rpc, guard, invoke, **inputs):
         cwd = _directory(home/"journal")
         genesis = _directory(cwd/native["genesis"])
         retained(cwd/"allocation.json", canonical(dict(planSha256=approved_sha256, seat=i, root=lane["root"])))
-        port = unsigned(nodes[i]["ports"]["borsh"], 16)
-        require(port and f"--rpclisten-borsh=127.0.0.1:{port}" in nodes[i]["argv"], "wrong wallet endpoint")
-        command = [str(cli), "--network","devnet-1","--rpc",f"127.0.0.1:{port}",
-                   "--paid-devnet-profile",*topology["profile"][1:],"--output","json"]
+        command = wallet_command(cli,topology,i)
         account = dict(profile, payer=lane["payer"])
         source = lane["root"]
         labels = [f.terms(account,r,dict(outpoint=r["source"]))["journalId"].split("/")[1] for r in lane["rows"]]

@@ -20,7 +20,7 @@ native_enum!(ExecPurpose; Transactions, Slice);
 native_struct!(ScheduledSpend; work, producer, slot, schedule_id, signed_anchor, signed_round, permit_index, header, purpose);
 native_struct!(CreditHold; freeze, freeze_block, purpose);
 native_enum!(ReservationChange; Freeze { work, hold }, EligibleSlots { generation, round, reservation, slots }, Release { work, hold }, Cancel { work, hold }, CancelIssued { work });
-native_enum!(UnifiedCarrierKindV1; RealAttempt, ExecCarrier, BaseBlock, Heartbeat, CourtOnlyCarrier);
+native_enum!(UnifiedCarrierKindV1; RealAttempt, ExecCarrier, BaseBlock, Heartbeat, CourtOnlyCarrier, Tb1Control);
 native_struct!(UnifiedCarrierV1; version, network_id, policy_generation, global_slot, carrier_kind, header_id,
     rate_clock_ms, payload_wire_bytes, payload_flow);
 native_struct!(CertifiedUse; seed, round_ref, freeze_id, allocation_root, spend, hold, publication, certificate);

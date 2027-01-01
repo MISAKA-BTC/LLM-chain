@@ -33,6 +33,17 @@ impl CarrierMeter {
         // header/transaction are treated exactly as in their Borsh codec.
         let mut bytes = 4u64.checked_add(u64::try_from(borsh::object_length(&*block.header).ok()?).ok()?)?
             .checked_add(u64::try_from(borsh::object_length(&*block.evm_payload).ok()?).ok()?)?;
+        // An unsigned TB1 projection has an empty Borsh vector. Its length
+        // prefix is already present; charge only the missing proof bytes.
+        // The signed pass must cost exactly the same and validates the proof.
+        if block.header.pow_algo_id == crate::pow_layer0::POW_ALGO_ID_TB1_CONTROL_V1 {
+            let size = crate::palw_tb1::carriage_block::BYTES;
+            match block.header.palw_commitment.len() {
+                0 => bytes = bytes.checked_add(u64::try_from(size).ok()?)?,
+                n if n == size => (),
+                _ => return None,
+            }
+        }
         let (mut compute, mut transient, mut lifecycle) = (0u64, 0u64, 0u64);
         for tx in block.transactions.iter() {
             bytes = bytes.checked_add(u64::try_from(borsh::object_length(tx).ok()?).ok()?)?;
@@ -55,4 +66,23 @@ impl CarrierMeter {
         let row = Cad1FlowVectorV1::from_array([1; 10]);
         Self { block: row, byte: row, compute_mass: row, transient_mass: row, lifecycle: row }
     }
+}
+
+#[test]
+fn w12_control_projection_reserves_exact_signed_header_on_every_axis() {
+    use crate::{header::Header, palw_tb1::carriage_block, pow_layer0::POW_ALGO_ID_TB1_CONTROL_V1};
+    let meter = CarrierMeter::fixture();
+    let masses = MassCalculator::new(1, 10, 10_000, 1_000_000_000_000);
+    let mut h = Header::from_precomputed_hash(Hash64::from_u64_word(2), vec![Hash64::from_u64_word(1)]);
+    let measure = |header: &Header| meter.measure(&Block::from_header(header.clone()), &masses);
+    let plain = measure(&h).unwrap();
+    h.pow_algo_id = POW_ALGO_ID_TB1_CONTROL_V1;
+    let unsigned = measure(&h).unwrap();
+    assert_eq!(unsigned.0 - plain.0, carriage_block::BYTES as u64);
+    h.palw_commitment.resize(carriage_block::BYTES, 1);
+    assert_eq!(measure(&h), Some(unsigned));
+    h.palw_commitment.pop();
+    assert!(measure(&h).is_none());
+    h.palw_commitment.extend([1, 1]);
+    assert!(measure(&h).is_none());
 }

@@ -6,6 +6,7 @@ use crate::palw_tb1::{common_role::intent::succession, direct::funding};
 use serde::{Deserialize, Serialize};
 
 pub const VIEW: &str = "tb1-initial-position-v1";
+const OCCUPIED: &str = "live SCHEDULE or Court load occupies the W12 initial position";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -48,6 +49,12 @@ fn envelope(params: &Params, starting: bool) -> io::Result<Resources> {
 
 impl Quote {
     pub fn check(&self, params: &Params, tip: Hash64, clock: (u64, u64), starting: bool) -> io::Result<()> {
+        self.check_terms(params, tip, clock, starting)?;
+        self.remaining.subtract(self.envelope).ok_or_else(invalid)?;
+        Ok(())
+    }
+
+    fn check_terms(&self, params: &Params, tip: Hash64, clock: (u64, u64), starting: bool) -> io::Result<Resources> {
         let config = direct::Config::selected(params)?;
         let rules = params.palw_tb1_carriage.filter(|r| r.per_edge()).ok_or_else(invalid)?;
         let stage = params.palw_tb1_stage_capacity_policy().ok_or_else(invalid)?.partition;
@@ -64,13 +71,12 @@ impl Quote {
             || !(config.open_daa..self.until_daa).contains(&self.daa)
             || self.envelope != envelope(params, starting)?
             || stage.subtract(self.remaining).is_none()
-            || self.remaining.subtract(self.envelope).is_none()
             || starting != self.start_payer.is_some()
             || starting == self.registrations.contains(&Hash64::default())
         {
             return Err(invalid());
         }
-        Ok(())
+        Ok(stage)
     }
 
     /// Size a fixed-length witness only. No witness bytes, transaction,
@@ -113,6 +119,20 @@ impl Quote {
     }
 }
 
+// Only an unsigned observation may wait for another position. The first
+// five dimensions vary with the live SCHEDULE and Court calendar. Keep
+// all TB1 duties and the full stock reservation even in the comparison.
+fn check_live_room(stage: Resources, held: Resources, remaining: Resources, envelope: Resources) -> io::Result<()> {
+    let ceiling = stage.subtract(held).ok_or_else(invalid)?;
+    ceiling.subtract(remaining).ok_or_else(invalid)?;
+    ceiling.subtract(envelope).ok_or_else(invalid)?;
+    if remaining.0[5] < envelope.0[5] {
+        return Err(invalid());
+    }
+    remaining.subtract(envelope).ok_or_else(|| insufficient(OCCUPIED))?;
+    Ok(())
+}
+
 pub fn quote(
     params: &Params,
     state: &PalwChainStateV2,
@@ -123,6 +143,9 @@ pub fn quote(
     let config = direct::Config::selected(params)?;
     let (blue, daa) = clock;
     let parent = state.last_point().ok_or_else(invalid)?.block;
+    if !(config.open_daa..config.start_until_exclusive).contains(&daa) {
+        return Err(invalid());
+    }
     if !params.palw_tb1_common_roles_active_at(daa) || !params.resident_service_v3_active_at(daa) {
         return Err(insufficient("inactive TB1 service or live schedule shortage"));
     }
@@ -144,7 +167,10 @@ pub fn quote(
     let plan = config.reviewed_plan(params, &seats)?;
     let booking =
         Allocation::check(params, state, assignment, &plan, blue, daa, config.evidence_until_exclusive)?.ok_or_else(invalid)?;
-    project(params, state, native, &booking, starting)
+    let (view, held) = build(params, state, native, &booking, starting)?;
+    let stage = view.check_terms(params, parent, clock, starting)?;
+    check_live_room(stage, held, view.remaining, view.envelope)?;
+    Ok(view)
 }
 
 /// Use the same selected allocation at the RPC and the ordinary block
@@ -157,6 +183,19 @@ pub(crate) fn project(
     booking: &Allocation,
     starting: bool,
 ) -> io::Result<Quote> {
+    let (view, _) = build(params, state, native, booking, starting)?;
+    let parent = state.last_point().ok_or_else(invalid)?.block;
+    view.check(params, parent, (booking.reservation.accepted_blue, booking.reservation.accepted_daa), starting)?;
+    Ok(view)
+}
+
+fn build(
+    params: &Params,
+    state: &PalwChainStateV2,
+    native: &dyn ConsensusApi,
+    booking: &Allocation,
+    starting: bool,
+) -> io::Result<(Quote, Resources)> {
     let config = direct::Config::selected(params)?;
     let rules = params.palw_tb1_carriage.filter(|r| r.per_edge()).ok_or_else(invalid)?;
     let parent = state.last_point().ok_or_else(invalid)?.block;
@@ -193,8 +232,44 @@ pub(crate) fn project(
         remaining: room.subtract(held).ok_or_else(invalid)?,
         envelope: envelope(params, starting)?,
     };
-    view.check(params, parent, (blue, daa), starting)?;
-    Ok(view)
+    Ok((view, held))
+}
+
+#[test]
+fn w12_initial_only_live_position_pressure_can_defer_an_unsigned_quote() {
+    use crate::config::params::DEVNET_PARAMS;
+    for starting in [false, true] {
+        let demand = envelope(&DEVNET_PARAMS, starting).unwrap();
+        let mut stage = demand;
+        let mut held = Resources([0; 6]);
+        // Reserve part of the verifier and stock budget for the initial duties.
+        stage.0[2] += 8;
+        stage.0[5] += 7;
+        held.0[2] = 8;
+        held.0[5] = 7;
+        check_live_room(stage, held, demand, demand).unwrap();
+        for axis in 0..6 {
+            let mut short = demand;
+            short.0[axis] -= 1;
+            let error = check_live_room(stage, held, short, demand).unwrap_err();
+            if axis == 5 {
+                assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            } else {
+                assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+                assert_eq!(error.to_string(), OCCUPIED);
+            }
+            let mut fixed = stage;
+            fixed.0[axis] -= 1;
+            assert_eq!(check_live_room(fixed, held, short, demand).unwrap_err().kind(), io::ErrorKind::InvalidData);
+            let mut excess = demand;
+            excess.0[axis] += 1;
+            assert_eq!(check_live_room(stage, held, excess, demand).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        }
+        held.0[2] += 1;
+        let mut short = demand;
+        short.0[2] -= 1;
+        assert_eq!(check_live_room(stage, held, short, demand).unwrap_err().kind(), io::ErrorKind::InvalidData);
+    }
 }
 
 #[test]

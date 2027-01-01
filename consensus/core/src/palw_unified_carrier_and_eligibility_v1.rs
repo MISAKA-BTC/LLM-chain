@@ -51,6 +51,10 @@ pub enum UnifiedCarrierKindV1 {
     BaseBlock = 3,
     Heartbeat = 4,
     CourtOnlyCarrier = 5,
+    /// Internal projection of a body-bound W12 control on the common calendar.
+    /// Its only native representation is the authenticated GC2 block.
+    #[serde(skip)]
+    Tb1Control = 6,
 }
 
 /// Outer carrier envelope (`UnifiedCarrierV1`, `RFC-0055 §9.2`).

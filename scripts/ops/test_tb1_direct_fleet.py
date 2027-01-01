@@ -1,6 +1,8 @@
 """Local read and permission tests only. No real ledger, network or signatures."""
 from copy import deepcopy
+import json
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 from tempfile import TemporaryDirectory
@@ -8,6 +10,13 @@ import time
 
 from test_tb1_direct_preflight import h, scenario
 from testnet12_tb1_edge_worker import direct_fleet as fleet
+
+
+def position_error(reason, **changes):
+    detail = dict(parent=h(301),code='NativeUnavailable',retry='AfterStateChange',message=reason,
+                  root=None,claim=None,case_id=None,sources=[reason])
+    detail.update(changes)
+    return fleet.WsRpcError('getPalwFenceSchedule',dict(message=json.dumps(dict(misakaRpcErrorV1=detail))))
 
 
 class DirectFleet(TestCase):
@@ -126,7 +135,6 @@ class DirectFleet(TestCase):
             if i==7:
                 row.update(changed)
             return row
-        from types import SimpleNamespace
         def read():
             return fleet.initial_position(SimpleNamespace(observe=observe),self.native,self.rows,self.view,
                                           dict(startUntilDaa=15),self.seats,kind)
@@ -155,6 +163,95 @@ class DirectFleet(TestCase):
         debit = self.seats[0]['registration']
         q.update(startPayer={k:debit[k] for k in ('transactionId','index')})
         self.assertEqual(read()[0],q)
+
+    def test_w12_unsigned_position_wait_requires_exact_native_diagnostic(self):
+        reason = 'live SCHEDULE or Court load occupies the W12 initial position'
+        for message in (reason, 'another service needs the initial marker',
+                        'resident observation selected point or import epoch advanced',
+                        'candidate clock changed during resident preview',
+                        'virtual UTXO publication changed during resident observation',
+                        'operation would block'):
+            self.assertTrue(fleet._position_wait(position_error(message),h(301)))
+        for change in (dict(code='Corrupt'),dict(retry='AfterRecovery'),dict(parent=h(302)),
+                       dict(claim=h(801)),dict(sources=['wrong owner'])):
+            self.assertFalse(fleet._position_wait(position_error(reason,**change),h(301)))
+        for unknown in (reason+'!', 'unavailable initial payment or unstable registration',
+                        'initial payment conflict or unavailable SCHEDULE', 'inactive GC2',
+                        'initial capacity requires active Minimal and a healthy selected branch'):
+            self.assertFalse(fleet._position_wait(position_error(unknown),h(301)))
+        error = position_error(reason)
+        self.assertFalse(fleet._position_wait(fleet.WsRpcError('getBlock',error.error),h(301)))
+        for bad in (None, reason, {}, {'message':reason},
+                    {'message':error.error['message'].replace('"parent":','"parent":null,"parent":')}):
+            self.assertFalse(fleet._position_wait(fleet.WsRpcError(error.method,bad),h(301)))
+
+    def test_w12_position_wait_does_not_sign_cache_a_tip_or_hide_peer_failure(self):
+        obj = fleet.Fleet.__new__(fleet.Fleet)
+        obj.guard = lambda:None
+        obj.nodes,obj.native,obj.rpc,obj.seats = self.nodes,self.native,self.rpc,self.seats
+        obj.fixed = dict(openDaa=6,startUntilDaa=8)
+        obj.last = None
+        reads = []
+        def observe(i,name,key):
+            reads.append((i,name,key))
+            if i==7 and fatal:
+                raise position_error('invalid TB1 control budget, parent or invoice',code='Corrupt',retry='AfterRecovery')
+            raise position_error('live SCHEDULE or Court load occupies the W12 initial position')
+        def cli(i,*args):
+            self.assertEqual(args[-2:],('--action','status'))
+            return self.rows[i]
+        cli.observe = observe
+        with patch.object(obj,'grants') as grants, patch.object(fleet.direct_setup,'drive') as drive:
+            for version in (2,3):
+                self.native.update(tb1CarriageVersion=version)
+                fatal = False
+                for _ in range(2):
+                    reads.clear()
+                    with self.assertRaises(fleet.Pending):
+                        obj.step(cli)
+                    self.assertIsNone(obj.last)
+                    self.assertEqual(sorted(reads),[(i,'tb1-initial-position-v1',h(301)+'/register') for i in self.nodes])
+                fatal = True
+                with self.assertRaises(fleet.WsRpcError):
+                    obj.step(cli)
+            for row in self.rows:
+                row['virtualDaa'] = obj.fixed['startUntilDaa']
+            reads.clear()
+            with self.assertRaisesRegex(ValueError,'expired W12 start'):
+                obj.step(cli)
+            self.assertFalse(reads)
+            grants.assert_not_called()
+            drive.assert_not_called()
+
+    def test_w12_position_read_does_not_renew_preparation_deadline(self):
+        def rpc(*args):
+            raise position_error('another service needs the initial marker')
+        cli = fleet.LocalCli([0],['test'],rpc,lambda:None,10,per_edge=True)
+        with patch.object(fleet.time,'monotonic',side_effect=[9,10]):
+            with self.assertRaisesRegex(ValueError,'expired'):
+                cli.observe(0,'tb1-initial-position-v1',h(301)+'/start')
+
+    def test_w12_only_exact_unsigned_previews_retry_a_moving_clock(self):
+        node = dict(ports=dict(borsh=9988))
+        args = ([node],['test'],None,lambda:None,time.monotonic()+5)
+        cli = fleet.LocalCli(*args,per_edge=True)
+        old = fleet.LocalCli(*args)
+        with patch.object(fleet.subprocess,'run') as run:
+            run.return_value.returncode = 1
+            for kind in ('register','start'):
+                command = ('mining','tb1-direct','--pinned-block',h(301),'--action',kind,'--setup','setup.json')
+                for stderr in (b'error: selected tip changed during template review\n',
+                               b'error: TB1 candidate changed before fee signature or transmission\n'):
+                    run.return_value.stderr = stderr
+                    with self.assertRaises(fleet.Pending):
+                        cli(0,*command)
+                    with self.assertRaises(RuntimeError):
+                        old(0,*command)
+                    with self.assertRaises(RuntimeError):
+                        cli(0,*command,'--approved',h(501),'--output-packet','packet')
+                    run.return_value.stderr = stderr+b'invalid grant'
+                    with self.assertRaises(RuntimeError):
+                        cli(0,*command)
 
     def test_selected_start_receipt_uses_carrier_and_its_original_child(self):
         self.view['registrations'] = [dict(stable=True,id=h(200+i)) for i in range(4)]

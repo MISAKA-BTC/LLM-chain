@@ -41,6 +41,8 @@ def records(network, native, fixed, candidate, selected):
             and fixed['openDaa'] <= unsigned(selected['daa']) < fixed['startUntilDaa']
             and len(selected['seats']) == len(candidate['registrations']) == 4,
             'missing selected direct inputs or closed registration')
+    from . import direct_fees
+    direct_fees.check(native, fixed, candidate['registrations'])
     result, points = [], set()
     for i,(observed, seat, binding) in enumerate(zip(selected['seats'],candidate['registrations'],
                                                      fixed['registrations'],strict=True)):

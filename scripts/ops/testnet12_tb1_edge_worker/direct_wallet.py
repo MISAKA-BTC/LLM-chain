@@ -1,0 +1,148 @@
+"""Four independent owner wallets under the existing isolated preparation lock.
+
+No entry point, external payment, permit creation or independent session timer.
+The parent owns the live eight-node fleet and the original session guard.
+"""
+import os
+import subprocess
+import tempfile
+import time
+
+from protected_claim_observation import require, unsigned
+from testnet12_mad2_payments import canonical, private_directory, retained
+from . import direct_allocation as allocation
+from .direct_fleet import Pending
+
+f, pay = allocation.f, allocation.pay
+
+
+def commands(root, prepared, book):
+    """Derive every allowed invocation from the locked predecessor and its plan."""
+    cfg, topology = prepared['launch'], prepared['topology']
+    require(book['launchSha256'] == f.pin(prepared) and book['session']==cfg['session']
+            and cfg['network']=='devnet-1' and cfg['clock']==dict(mode='wall')
+            and len(topology['node'])==8 and len(book['lanes'])==4, 'different predecessor wallet plan')
+    issued = {}
+    for i,lane in enumerate(book['lanes']):
+        home = root/f'node-{i+1}'
+        require(unsigned(lane['seat'])==i, 'different wallet seat')
+        base = allocation.wallet_command('',topology,i)[1:]
+        for row in lane['rows']:
+            terms = f.terms(dict(identity=book['identity'],payer=lane['payer']),row,dict(outpoint=row['source']))
+            for args,owner in [(terms['quoteArgs'],None),
+                               (pay._send(terms['walletFields']),home/'keys'/f'bond-{i}-owner.seed')]:
+                key = tuple(base+args)
+                require(key not in issued, 'repeated wallet command')
+                issued[key] = (home/'journal',owner,lane['payer'])
+    return issued
+
+
+def inspect(root, prepared, book):
+    from . import direct_launch as launch
+    cfg = prepared['launch']
+    binary = cfg['workerBinary']
+    cli = launch.executable(binary,cfg['sourceCommit'])
+    inventory = commands(root,prepared,book)
+    args = list(inventory)
+    data = canonical(args)
+    require(0 < len(args) <= 256 and len(data) <= 1<<20, 'wallet inventory outside native bounds')
+    with tempfile.TemporaryDirectory() as folder:
+        result = subprocess.run([str(cli),'--check-argv'],input=data,capture_output=True,timeout=60,
+                                cwd=folder,env=dict(HOME=folder,LC_ALL='C'))
+    expected = dict(mode='parse-only-v1',commit=cfg['sourceCommit'],
+                    paths=['wallet quote-send' if owner is None else 'wallet send' for _,owner,_ in inventory.values()])
+    require(result.returncode == 0 and not result.stderr and pay._same(f.json_bytes(result.stdout),expected)
+            and launch.pinned(binary)==cli, 'wallet CLI changed or rejected the reviewed arguments')
+    return dict(**expected,planSha256=f.pin(book),argvSha256=f.pin(args),binarySha256=binary['sha256'])
+
+
+def _invoke(root, prepared, book, guard):
+    from . import direct_launch as launch
+    import testnet12_tb1_paired_wallet as wallet
+    reviewed = commands(root,prepared,book)
+    cfg = prepared['launch']
+    runtime = root/'runtime'
+    allocation._directory(runtime)
+    def invoke(argv, *, cwd, key_path):
+        guard()
+        cli = launch.executable(cfg['workerBinary'],cfg['sourceCommit'])
+        allowed = reviewed.get(tuple(argv[1:]))
+        require(argv[0]==str(cli) and allowed is not None and (cwd,key_path)==allowed[:2]
+                and launch.profile(root)[0]==prepared['topology']['profile'], 'unreviewed direct wallet invocation')
+        private_directory(cwd)
+        secret = None
+        if key_path is not None:
+            def custody():
+                meta = launch.regular(key_path)
+                require(meta.st_uid==os.geteuid() and meta.st_nlink==1 and meta.st_size==32
+                        and not meta.st_mode & 0o077, 'unsafe direct wallet signer')
+                return key_path, wallet._stamp(meta)
+            identity = custody()
+            require(launch.local.dev_address(allocation.sponsor_public(key_path))==allowed[2],
+                    'different direct wallet payer')
+            secret = lambda: wallet._private_line(identity,custody)
+        return wallet._execute(root,cli,argv[1:],cwd,guard,secret)
+    return invoke
+
+
+def last_proposal(wire):
+    """Exclusive wall-clock safety stop only. Native selected time still governs acceptance."""
+    from paid_direct_genesis import CARRIAGE, WIRE_SIZE
+    version, origin, interval, count, *_, skew, sign, propagate, verify = CARRIAGE.unpack(wire[WIRE_SIZE:])
+    require(version in (2,3) and wire[:8]==b'MSKPDW12', 'expected W12 wallet calendar')
+    return origin + count*interval - skew - 2*sign - 3*propagate - 2*verify
+
+
+def fund_predecessor(root, native, *, verification, approved_sha256, guard, clock, **inputs):
+    """Parent calls this inside its guarded predecessor phase, before the P2 cut.
+
+    On restart the same book, original deadline and pinned ledger are required.
+    An ambiguous native send can only be reconciled from its original journal.
+    """
+    from . import direct_launch as launch
+    from .direct_preflight import require_supply
+    from paid_autonomous_four import rpc
+    guard()
+    clock.check()
+    require_supply(native)
+    end = last_proposal(launch.profile(root)[1])
+    preparation_until = clock.until
+
+    def active():
+        guard()
+        clock.check()
+        require(clock.operation is None and not clock.lock.closed and clock.until == preparation_until
+                and time.time_ns()//1_000_000 < end, 'inactive preparation or expired W12 calendar')
+        launch.space(root)
+        require(0 < preparation_until-time.monotonic() <= 3000, 'outside original preparation window')
+    active()
+    prepared = pay._read(root/'direct-predecessor-launch.json')
+    cfg = prepared['launch']
+    require(clock.bound['session']==cfg['session'] and clock.bound['genesis']==native['genesis'],
+            'different original preparation clock')
+    plan = launch.fresh_eight_plan(verification,cfg['sourceCommit'])
+    report = launch.audit(verification,ready=True)
+    require(pay._same(plan,cfg['verification']) and report['session']==cfg['session']
+            and report['binarySha256']==cfg['nodeBinary']['sha256']
+            and len(report['tb1']['NOT_RUN'])==len(launch.GROUPS), 'different or started verification ledger')
+    book = allocation.plan(root,native,**inputs)
+    require(f.pin(book)==approved_sha256, 'different original owner budget')
+    review = inspect(root,prepared,book)
+    retained(root/'direct-wallet-review.json',canonical(dict(review,preparationSha256=f.pin(clock.prep))))
+    invoke = _invoke(root,prepared,book,active)
+    while True:
+        active()
+        try:
+            result = allocation.advance(root,native,approved_sha256=approved_sha256,rpc=rpc,
+                                        guard=active,invoke=invoke,**inputs)
+        except Pending:
+            result = None
+        active()
+        if result is not None:
+            require(result['planSha256']==approved_sha256 and result['kind'] in ('confirmed','await-selection'),
+                    'unexpected owner allocation response')
+            if result['kind']=='confirmed':
+                require(pay._same(pay._read(root/'direct-allocation-confirmed.json'),result)
+                        and len(result['receipts'])*2==len(review['paths']), 'incomplete selected owner funding')
+                return result
+        time.sleep(min(.5,max(0,preparation_until-time.monotonic())))

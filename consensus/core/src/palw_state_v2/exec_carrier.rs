@@ -544,6 +544,11 @@ impl AcceptedCarrier {
         if self.carrier.network_id != policy.carrier_network || self.carrier.policy_generation != policy.generation {
             return Err("common carrier differs from network or policy generation");
         }
+        if self.carrier.carrier_kind == UnifiedCarrierKindV1::Tb1Control
+            && (self.spend.is_some() || policy.control_slot(self.carrier.rate_clock_ms) != Some(self.carrier.global_slot))
+        {
+            return Err("TB1 control outside its selected protected slot");
+        }
         GlobalPermitBookV1::check_carrier_window(&self.carrier, UAI1_CARRIER_SLOT_MS_V1, policy.permit_lifetime_slots, &policy.flow_cap)
             .map_err(|_| "common carrier exceeds slot window or capacity")
     }
@@ -947,6 +952,12 @@ fn apply_one(builder: &mut TransitionBuilder<'_>, parent: &PalwChainStateV2, ctx
     {
         return Err(bad("common carrier differs from selected block or policy"));
     }
+    if carrier.carrier_kind == UnifiedCarrierKindV1::Tb1Control
+        && (accepted.block != ctx.block || extras.tb1_edge_genesis.is_none()
+            || !extras.tb1_edge_rules.is_some_and(|rules| rules.per_edge()))
+    {
+        return Err(bad("TB1 control requires a selected W12 contract"));
+    }
     accepted.check_policy(&policy).map_err(bad)?;
     if let Some(previous) = builder.state.exec_slot_cursor()
         && carrier.global_slot <= previous {
@@ -1164,6 +1175,35 @@ mod schedule_binding_tests {
         assert!(window.permits_signing_slot(8, 2));
         assert!(!window.permits_signing_slot(7, 2));
         assert!(!window.permits_signing_slot(11, u64::MAX));
+    }
+
+    #[test]
+    fn w12_control_shares_the_common_cursor_and_cannot_spend_an_exec_slot() {
+        let (_, activation) = crate::palw_gc2::minimal_activation_v1::fixture();
+        let policy = SchedulePolicy { permit_lifetime_slots: 3, exec_slot_mask: 1 << 11, ..activation.schedule };
+        let mut accepted = AcceptedCarrier {
+            parent: Hash64::from_u64_word(1), block: Hash64::from_u64_word(2), changes: Vec::new(), spend: None,
+            carrier: UnifiedCarrierV1 {
+                version: 1, network_id: policy.carrier_network, policy_generation: policy.generation, global_slot: 10,
+                carrier_kind: UnifiedCarrierKindV1::Tb1Control, header_id: [2; 32], rate_clock_ms: 11_999,
+                payload_wire_bytes: 1, payload_flow: Default::default(),
+            },
+        };
+        assert!(accepted.is_schedule_control(&policy));
+        assert_eq!(accepted.inclusion_window().accepting_slot, 10);
+        assert!(accepted.spend().is_none());
+        for slot in [9, 11, 12] {
+            accepted.carrier.global_slot = slot;
+            assert!(accepted.check_policy(&policy).is_err());
+        }
+        accepted.carrier.global_slot = 10;
+        accepted.carrier.rate_clock_ms = 12_000;
+        assert!(!accepted.is_schedule_control(&policy));
+        accepted.carrier.global_slot = 12;
+        assert!(accepted.is_schedule_control(&policy));
+        accepted.carrier.payload_wire_bytes = u64::MAX;
+        let limited = SchedulePolicy { flow_cap: Default::default(), ..policy };
+        assert!(accepted.check_policy(&limited).is_err());
     }
 
     #[test]

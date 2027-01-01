@@ -9,6 +9,7 @@ import subprocess
 import time
 
 from devnet_verification import unique
+from misaka_wrpc_json import WsRpcError
 from protected_claim_observation import hash64, unsigned, require
 from testnet12_mad2_payments import canonical, private_directory, retained
 from . import direct_setup
@@ -135,13 +136,63 @@ def selected_direct(nodes,rpc,row,saved):
                 'W12 selected body differs from authorized transaction')
 
 
+_INITIAL_VIEW = 'tb1-initial-position-v1'
+_POSITION_WAITS = (
+    'another service needs the initial marker',
+    'live SCHEDULE or Court load occupies the W12 initial position',
+    'resident observation selected point or import epoch advanced',
+    'resident observation import owner is not stable',
+    'resident observation consensus instance changed',
+    'candidate clock changed during resident preview',
+    'virtual UTXO publication changed during resident observation',
+    'historical import/pruning generation changed or incomplete',
+    # palw_fast_worker_v1::current and with_gc2_candidate_clock use
+    # io::ErrorKind::WouldBlock directly on a moving publication.
+    'operation would block',
+)
+_UNSIGNED_MOVED = (
+    b'error: selected tip changed during template review',
+    b'error: TB1 candidate changed before fee signature or transmission',
+    b'error: direct TB1 selected tip or reservation changed; retain the original signing evidence',
+)
+
+
+def _position_wait(error, tip):
+    """Check the wRPC diagnostic of this exact unsigned read, never a substring."""
+    if error.method != 'getPalwFenceSchedule' or type(error.error) is not dict:
+        return False
+    message = error.error.get('message')
+    if type(message) is not str or len(message) > 8192:
+        return False
+    try:
+        reply = json.loads(message,object_pairs_hook=unique)
+    except (ValueError, RecursionError):
+        return False
+    if type(reply) is not dict or set(reply) != {'misakaRpcErrorV1'}:
+        return False
+    detail = reply['misakaRpcErrorV1']
+    return (type(detail) is dict and detail.get('parent') == tip
+            and detail.get('code') == 'NativeUnavailable' and detail.get('retry') == 'AfterStateChange'
+            and detail.get('message') in _POSITION_WAITS
+            and all(detail.get(k) is None for k in ('root','claim','case_id'))
+            and detail.get('sources',[]) in ([],[detail['message']]))
+
+
 def initial_position(cli, native, rows, view, fixed, seats, kind):
     """Read one immediate quote from all peers. Never multiply it by the seat count."""
     from .direct_resident import source
-    name = 'tb1-initial-position-v1'
-    require(kind in ('register','start') and len(rows)==8, 'missing W12 position observers')
+    name = _INITIAL_VIEW
+    require(direct_setup.per_edge(native) and kind in ('register','start') and len(rows)==8,
+            'missing W12 position observers')
+    require(unsigned(view['daa']) <= unsigned(view['virtualDaa']) < unsigned(fixed['startUntilDaa']),
+            'expired W12 start window')
     def read(i):
-        row = cli.observe(i,name,view['block']+'/'+kind)
+        try:
+            row = cli.observe(i,name,view['block']+'/'+kind)
+        except WsRpcError as error:
+            if not _position_wait(error,view['block']):
+                raise
+            return None
         require(row['kind']==name and unsigned(row['version'])==1 and row['readOnly'] is True
                 and row['found'] is True and row['selectedBlock']==view['block']
                 and all(row[k]==native[k] for k in ('genesis','consensusParamsId','consensusScheduleId'))
@@ -150,14 +201,22 @@ def initial_position(cli, native, rows, view, fixed, seats, kind):
                 and source.decimal(row['selectedBlue'])==unsigned(view['blue'])
                 and hash64(row['nativePostStateRoot'])==row['state']['root'],
                 'different W12 selected position')
-        if source.decimal(row['importEpoch'])!=unsigned(rows[i]['importEpoch']):
-            raise Pending('import changed during W12 position read')
+        _check_position(row['state'],native,view,fixed,seats,kind)
         source.decimal(row['virtualGeneration'])
+        if source.decimal(row['importEpoch'])!=unsigned(rows[i]['importEpoch']):
+            return None
         return row
     with ThreadPoolExecutor(max_workers=4) as pool:
         readings = list(pool.map(read,range(8)))
+    # Finish checking every reply. A temporary hold on one peer must not
+    # hide a corrupt response from another or authorize a partial quote.
+    if any(row is None for row in readings):
+        raise Pending('W12 position occupied or observation changed')
     common = same([{k:v for k,v in r.items() if k not in ('importEpoch','virtualGeneration')} for r in readings])
-    q = common['state']
+    return common['state'], readings
+
+
+def _check_position(q,native,view,fixed,seats,kind):
     start = kind=='start'
     payer = None
     if start:
@@ -178,7 +237,6 @@ def initial_position(cli, native, rows, view, fixed, seats, kind):
             and all(0 < unsigned(cost) <= unsigned(room) <= unsigned(limit)
                     for cost,room,limit in zip(q['envelope'],q['remaining'],profile['stage'],strict=True)),
             'insufficient W12 position envelope')
-    return q, readings
 
 
 def previews(network, native, view, fixed, seats, cli):
@@ -210,12 +268,20 @@ def receipt(row):
 
 
 class LocalCli:
-    def __init__(self, nodes, command, rpc, guard, until):
+    def __init__(self, nodes, command, rpc, guard, until, *, per_edge=False):
         self.nodes, self.command, self.rpc, self.guard, self.until = nodes, command, rpc, guard, until
+        self.per_edge = per_edge
 
     def observe(self,i,view,key):
         self.guard()
-        row = self.rpc(self.nodes[i],'getPalwFenceSchedule',dict(view=view,key=key))
+        if view == _INITIAL_VIEW:
+            require(time.monotonic() < self.until, 'direct preparation expired')
+        try:
+            row = self.rpc(self.nodes[i],'getPalwFenceSchedule',dict(view=view,key=key))
+        finally:
+            if view == _INITIAL_VIEW:
+                self.guard()
+                require(time.monotonic() < self.until, 'direct preparation expired')
         require(row['available'] is True and row['found'] is True, 'missing native schedule observation')
         return json.loads(row['viewJson'],object_pairs_hook=unique)
 
@@ -243,6 +309,13 @@ class LocalCli:
         if proc.returncode:
             if proc.returncode in (30,39) and args[:2]==('mining','submit-paid-hex64'):
                 raise direct_setup.RelayPending('native paid submission not ready or unconfirmed')
+            # Only this exact preview omits the journal writer, approval
+            # and output packet. Never classify a signing failure by text.
+            if (self.per_edge and proc.returncode == 1 and len(args) == 8
+                    and args[:3] == ('mining','tb1-direct','--pinned-block')
+                    and args[4:7] in (('--action','register','--setup'),('--action','start','--setup'))
+                    and proc.stderr.rstrip(b'\r\n') in _UNSIGNED_MOVED):
+                raise Pending('W12 selected tip or clock changed during unsigned preview')
             if args[-2:] == ('--action','status') and any(reason in proc.stderr for reason in (
                     b'awaiting the selected child of a pending direct control',
                     b'waiting for immediate selected acceptance of direct TB1 transaction',
@@ -420,7 +493,8 @@ class Fleet:
 
     def prepare(self, healthy):
         self.healthy = healthy
-        cli = LocalCli(self.nodes,self.command,self.rpc,self.guard,self.obs.prepare_until)
+        cli = LocalCli(self.nodes,self.command,self.rpc,self.guard,self.obs.prepare_until,
+                       per_edge=direct_setup.per_edge(self.native))
         while True:
             try:
                 if self.step(cli):

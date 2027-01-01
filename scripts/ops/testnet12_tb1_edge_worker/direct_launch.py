@@ -172,6 +172,9 @@ def prepare(root, *, source_commit, node_binary, cli_binary, native, port_base):
 def install(root, *, verification, **inputs):
     """Seal inputs for the existing supervisor. It owns guards, processes and stops."""
     prepared = prepare(root, **inputs)
+    from . import direct_fees
+    native = inputs["native"]
+    direct_fees.check(native, readback(native, profile(root)[1]))
     original = document(verification, 8<<20)
     ledger = json.loads(original,object_pairs_hook=unique)
     require(all(k in ledger for k in ("commit","binarySha256","suites","tb1"))
