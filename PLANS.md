@@ -1,5 +1,19 @@
 # 実装計画と進捗
 
+## T13 49a・49b　常駐監査の回帰結果（2027-01-02 JST）
+
+49a `707e6fa6fe` のcheck・nodeは終了コード0。Rust 1,886件成功、Python 804件成功。
+前者は実モデルを用いた単体の再実行を含む。最小実空き34.787 GiB。commit probeの40桁、
+Cargo.lock、テスト実行ファイル10本のSHA256を照合。試験用実行ファイルには40桁の文字列が
+残っておらず、配布物の埋込確認に代用しない。配布用ビルドなし。
+49bは[検査器の変更](docs/maintenance/t13-court-direct.md)のみ。Rustを再作成せず、
+Python 807件成功。合成の42件は全6モデル実測に加算しない。
+検証記録は統合ルートの evidence/t12-devnet-succession/{verified49a.json,verified49b.json}、
+node49a/misaka_palw_remote.log、genesis49b.log。署名付き直接通信の合成観測は
+送信16,020 bytes、受信9,427 bytes。供給役務の条件付きUTXO一括決済と復元は未実証。
+48bの市場発効時間の不足は継続。前身の生成権の追加は未採択。実会期・Final・全46行と追加6群は未実施。
+
+
 ## T13 49a　常駐監査の直接読出し（2027-01-02 JST）
 
 48bの運転前判定は維持。初代4登録より前の生成権は拡張しない。

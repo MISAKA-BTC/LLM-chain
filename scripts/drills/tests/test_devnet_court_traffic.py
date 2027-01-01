@@ -1,10 +1,32 @@
 """Synthetic receipt tests only. Never Devnet evidence."""
 import unittest
+from hashlib import sha256
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from copy import deepcopy
 import devnet_court_traffic as t
 
 def h(n):
     return f'{n:0128x}'
+
+
+def payments(batch):
+    def point(n):
+        return dict(transactionId=f'{n:064x}',index=0)
+    units=[]
+    for i,price in enumerate([6,4]):
+        units.append(dict(obligation=h(31+i),receipt=h(41+i),terms=h(51+i),payer=h(1),recipient=h(2),
+                          status='fulfilled',reserved=price,paid=price,refund=0,held=0,
+                          payment=point(3 if batch else i+1)))
+    units.append(dict(obligation=h(33),terms=h(53),payer=h(1),recipient=h(2),status='disputed',
+                      reserved=7,paid=0,refund=0,held=7))
+    units.append(dict(obligation=h(34),terms=h(54),payer=h(1),recipient=h(2),status='refunded',
+                      reserved=3,paid=0,refund=3,held=0,**{'return':point(4)}))
+    outputs=[dict(point(tx),recipient=h(2),sompi=price)
+             for tx,price in ([(3,10)] if batch else [(1,6),(2,4)])]
+    outputs.append(dict(point(4),recipient=h(1),sompi=3))
+    return dict(units=units,outputs=outputs,reserved=20,paid=10,refund=3,held=7)
 
 
 class CourtTraffic(unittest.TestCase):
@@ -14,7 +36,7 @@ class CourtTraffic(unittest.TestCase):
                       traffic={key:dict(count=0,bytes=0) for key in t.KINDS},
                       receivedBytes=dict.fromkeys(self.peers,2000000),totalReceivedBytes=16000000,
                       includesRetriesAndRelays=True,directWireBytes=30000,publicWireBytes=0,
-                      privateBodiesBroadcast=0,privateFaultSlashes=0,emptyCache=True,attempts=2,
+                      privateBodiesBroadcast=0,privateFaultSlashes=0,emptyCache=True,attempts=2,contactedProviders=['p1','p2'],
                       individualBytes=30000,batchBytes=20000)
         for k in t.KINDS[:2]:
             self.row['traffic'][k]=dict(count=1,bytes=4000)
@@ -22,7 +44,7 @@ class CourtTraffic(unittest.TestCase):
     def test_no_inferences_from_missing_or_estimated_values(self):
         t.measurement(self.row,'normal',self.peers)
         for k,v in (('privateBodiesBroadcast',1),('kind','estimated'),('privateFaultSlashes',True),
-                    ('totalReceivedBytes',16000001),('attempts',1),('batchBytes',30001),('receivedBytes',{}),
+                    ('totalReceivedBytes',16000001),('attempts',1),('contactedProviders',['p1','p1']),('batchBytes',30001),('receivedBytes',{}),
                     ('directWireBytes',200),('privateBodiesBroadcast',None)):
             with self.subTest(k=k),self.assertRaises(ValueError):
                 t.measurement(dict(self.row,**{k:v}),'normal',self.peers)
@@ -44,6 +66,10 @@ class CourtTraffic(unittest.TestCase):
 
     def test_balance_and_disputed_fallback(self):
         row=dict(self.row,duplicateDebits=0,heldDisputes=True,individualState=h(18),batchState=h(18))
+        with self.assertRaises(ValueError):
+            t.measurement(row,'restart',self.peers)
+        row.update(individual=payments(False),batched=payments(True),restored=payments(True),
+                   pruned=payments(True),archival=payments(True))
         for event in ('restart','reorg'):
             t.measurement(row,event,self.peers)
             with self.assertRaises(ValueError):
@@ -54,6 +80,84 @@ class CourtTraffic(unittest.TestCase):
             t.measurement(row,event,self.peers)
             with self.assertRaises(ValueError):
                 t.measurement(dict(row,onlyUnresolved=False),event,self.peers)
+
+    def test_settlement_matches_individual_units_and_physical_outputs(self):
+        self.assertEqual(t.settlement(payments(False))[0],t.settlement(payments(True))[0])
+        for location,values in [('units',dict(obligation=h(32))),('units',dict(paid=True)),
+                                ('units',dict(receipt=h(0))),('units',dict(recipient=h(1))),
+                                ('outputs',dict(sompi=11)),('outputs',dict(sompi=9)),
+                                ('outputs',dict(recipient=h(3))),('outputs',dict(index=2**32))]:
+            view=payments(True)
+            view[location][0].update(values)
+            with self.assertRaises(ValueError):
+                t.settlement(view)
+        view=payments(True)
+        view['units'][0]['status']='pending'
+        with self.assertRaises(ValueError):
+            t.settlement(view)
+        view=payments(True)
+        view['outputs'].append(view['outputs'][0])
+        with self.assertRaises(ValueError):
+            t.settlement(view)
+
+    def test_recovery_checks_receipts_and_both_ibd_views(self):
+        row=dict(self.row,individual=payments(False),batched=payments(True),restored=payments(True),
+                 pruned=payments(True),archival=payments(True),duplicateDebits=0,heldDisputes=True,
+                 individualState=h(18),batchState=h(18))
+        row['pruned']['outputs'].reverse()
+        t.measurement(row,'reorg',self.peers)
+        for mode in ('individual','restored','pruned','archival'):
+            changed=deepcopy(row)
+            changed[mode]['units'][0]['terms' if mode=='individual' else 'receipt']=h(99)
+            with self.assertRaises(ValueError):
+                t.measurement(changed,'reorg',self.peers)
+        row['archival']['units'][2].update(status='fulfilled',held=0,paid=7,receipt=h(13))
+        with self.assertRaises(ValueError):
+            t.measurement(row,'reorg',self.peers)
+
+    def test_all_six_models_and_seven_scenarios_bound_to_one_ledger(self):
+        root=Path(self.enterContext(TemporaryDirectory())).resolve()
+        (root/'court').mkdir()
+        models=[h(n) for n in range(201,207)]
+        base=dict(genesis=h(7),launchSha256='1'*64,ledgerSha256='2'*64)
+        source=dict(commit='3'*40,binarySha256='4'*64,session='fixture')
+        data=dict(source,directGenesis=base['genesis'],sourceLedgerSha256=base['ledgerSha256'],
+                  launchSha256=base['launchSha256'],courtModels=models)
+        pins=[]
+        def save(path,value):
+            body=json.dumps(dict(base,**value)).encode()
+            (root/path).write_bytes(body)
+            pins.append(dict(path=path,sha256=sha256(body).hexdigest()))
+        paths={}
+        for i,model in enumerate(models):
+            paths[model]={}
+            for scenario in t.SCENARIOS:
+                row=deepcopy(self.row)
+                row.update(model=model,scenario=scenario)
+                if scenario in ('minerStopped','refusal'):
+                    row.update(publicWireBytes=6000,onlyUnresolved=True,withinOriginalDeadline=True)
+                    row['traffic']['publicRequest']=dict(count=1,bytes=1000)
+                if scenario in ('mismatch','concurrent'):
+                    row.update(publicWireBytes=7000,decisionUs=1200,rulings=dict.fromkeys(self.peers,h(13)),
+                               independentLocalChecks=True,witnesses=[dict(bytes=400),dict(bytes=600)])
+                    row['traffic']['evidence']=dict(count=2,bytes=1000)
+                if scenario in ('concurrent','reorg','restart'):
+                    row.update(individual=payments(False),batched=payments(True),restored=payments(True),
+                               pruned=payments(True),archival=payments(True),duplicateDebits=0,heldDisputes=True,
+                               individualState=h(18),batchState=h(18))
+                path=f'court/{i}-{scenario}.json'
+                paths[model][scenario]=path
+                save(path,row)
+        self.assertEqual(len(pins),42)
+        save(t.PATH,dict(source,models=paths))
+        for case in ('A05','B04','B08','B09','B10','B11','B13','B14','D11'):
+            doc=dict(case=case,sources=pins)
+            t.verify(root,data,dict(peers=self.peers),doc)
+            with self.assertRaises(ValueError):
+                t.verify(root,dict(data,session='other'),dict(peers=self.peers),doc)
+        (root/paths[models[-1]]['reorg']).write_bytes(b'{}')
+        with self.assertRaises(ValueError):
+            t.verify(root,data,dict(peers=self.peers),doc)
 
     def test_scope_is_six_paid_models(self):
         from paid_model_admission_fleet import BASE
