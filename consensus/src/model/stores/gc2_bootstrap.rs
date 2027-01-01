@@ -772,8 +772,8 @@ fn read_originals(
 /// readers. A supplied digest or deserialized report cannot install a proof.
 pub fn audit_four(
     legacy:&Params,profile:Gc2Profile,sources:&[Source;4],activate:bool,
-    verify_journal:impl FnMut(usize,&Path,Hash64)->io::Result<()>,
-    verify_archive:impl FnMut(&Path,Hash64,Hash64,u64,Hash64,&HistoryWork)->io::Result<Hash64>,
+    mut verify_journal:impl FnMut(usize,&Path,Hash64)->io::Result<()>,
+    mut verify_archive:impl FnMut(&Path,Hash64,Hash64,u64,Hash64,&HistoryWork)->io::Result<Hash64>,
     mut capture_reader:impl CaptureReader,
 )->io::Result<Vec<AuditReport>> {
     audit_four_with_inventory(legacy,profile,sources,activate,&mut verify_journal,
