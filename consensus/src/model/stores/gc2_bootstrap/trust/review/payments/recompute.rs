@@ -165,6 +165,37 @@ impl<'a> Book<'a> {
     }
 }
 
+// The signed prefix must be later in DAA than both protected inputs.
+// A block without a retained event need not have a known DAA. Its first
+// subsequent observed clock is still an upper bound on its signing time.
+// Position zero is also the upper bound for signatures before the archive.
+fn signing_bounds(rows: &[v2::LockRow], path: &BTreeMap<Hash64, usize>) -> io::Result<BTreeMap<usize, u64>> {
+    let mut origins = BTreeMap::new();
+    for payment in rows.iter().filter_map(|row| row.paid) {
+        if origins.insert(payment.tx, (payment.block, payment.daa)).is_some() {
+            return Err(invalid("duplicate payment carrier in recovery history"));
+        }
+    }
+    let mut bounds = BTreeMap::<usize, u64>::new();
+    for row in rows {
+        let Some(payment) = row.paid else { continue };
+        let signed = path.get(&payment.prefix.block).copied().unwrap_or(0);
+        let mut lower = row.daa;
+        if let Some(&(block, daa)) = origins.get(&payment.fee_tx) {
+            if payment.fee_index != 1 || block == payment.prefix.block || path.get(&block).is_some_and(|&at| at >= signed) {
+                return Err(invalid("recovery payout signature precedes its original fee change"));
+            }
+            lower = lower.max(daa);
+        }
+        if payment.daa <= lower {
+            return Err(invalid("recovery payment does not follow its funding"));
+        }
+        let bound = bounds.entry(signed).or_default();
+        *bound = (*bound).max(lower);
+    }
+    Ok(bounds)
+}
+
 impl<'a> History<'a> {
     pub(super) fn reconstruct(
         opening: Opening<'a>,
@@ -174,15 +205,26 @@ impl<'a> History<'a> {
         export: PaymentCut,
         installed: External<'a>,
     ) -> io::Result<Projection<'a>> {
+        // Drop the temporary fee-origin index before allocating the book.
+        let mut signed = signing_bounds(installed.payouts, path)?.into_iter().peekable();
         let mut book = Book::default();
         // These payments are already recorded at the prior origin. Consume
         // their inputs once, but never add them to a later block's flow.
+        let inherited = |block, daa| {
+            if daa > old.daa || (block == old.block && daa != old.daa) {
+                return Err(invalid("inherited obligation or payment conflicts with the prior recovery clock"));
+            }
+            Ok(())
+        };
         for row in opening.prior_external.locks {
+            inherited(row.block, row.daa)?;
             book.legacy(row)?;
         }
         for row in opening.prior_external.payouts {
+            inherited(row.block, row.daa)?;
             book.reserve(Reservation(row))?;
-            if row.paid.is_some() {
+            if let Some(receipt) = row.paid {
+                inherited(receipt.block, receipt.daa)?;
                 book.settle(row)?;
             }
         }
@@ -200,9 +242,15 @@ impl<'a> History<'a> {
             if daa < last.1 || (at == last.0 && daa != last.1) {
                 return Err(invalid("inconsistent block DAA in recovery payment history"));
             }
+            while let Some((_, lower)) = signed.next_if(|&(position, _)| position <= at) {
+                if daa <= lower {
+                    return Err(invalid("signed recovery prefix cannot follow its protected inputs"));
+                }
+            }
             last = (at, daa);
             Ok(())
         };
+        observe(0, old.daa)?;
         for at in 0..=opening.payments.len() {
             if let Some(batch) = changes.get(&at) {
                 for &row in &batch.legacy {
@@ -236,13 +284,105 @@ impl<'a> History<'a> {
 
 #[cfg(test)]
 #[test]
+fn signed_recovery_change_must_predate_the_first_known_clock_after_an_empty_signing_edge() {
+    use super::super::super::tests::local;
+    let dir = kaspa_database::utils::get_kaspa_tempdir();
+    let mut owner = local(dir.path());
+    let h = Hash64::from_u64_word;
+    let (lock, origin) = payout_fixture();
+    owner.manifest = ManifestV1 { block: origin.block, daa: origin.daa, ..owner.manifest };
+    let old = owner.manifest;
+    let paid = v2::LockRow { paid: Some(origin), ..lock };
+    let other = v2::LockRow {
+        request: v2::Request { nonce: 2, source: h(71), ..lock.request },
+        source_tx: h(72),
+        fee_tx: h(73),
+        intent_tx: h(74),
+        ..lock
+    };
+    let signed = h(22);
+    let export = PaymentCut::at(h(20), h(23));
+    let payment = v2::Payment {
+        tx: h(75),
+        fee_tx: origin.tx,
+        fee_index: 1,
+        block: export.block,
+        daa: export.daa,
+        prefix: v2::Prefix { block: signed, root: h(77) },
+        ..origin
+    };
+    let check = |daa, source: v2::LockRow, receipt: v2::Payment, valid| {
+        let target = ManifestV1 { generation: 2, previous: old.digest().unwrap(), block: export.anchor.block, daa, ..old };
+        let edges = [
+            Edge { parent: old.block, block: signed, coinbase: h(40), drain: &[] },
+            Edge { parent: signed, block: target.block, coinbase: h(41), drain: &[] },
+            Edge { parent: target.block, block: export.block, coinbase: h(42), drain: &[] },
+        ];
+        let mut initial = [source, other];
+        initial.sort_by_key(|row| row.request.id().unwrap().as_bytes());
+        let mut end = initial;
+        end.iter_mut().find(|row| row.request == other.request).unwrap().paid = Some(receipt);
+        let prior = External { locks: &[], payouts: &initial };
+        let verifier: Recompute = if valid {
+            |_, _, _, _, _, _, _| Ok(Hash64::from_u64_word(50))
+        } else {
+            |_, _, _, _, _, _, _| panic!("impossible signature reached the release verifier")
+        };
+        let opening = Opening {
+            key: Binding {
+                old: old.digest().unwrap(),
+                corrected: target.digest().unwrap(),
+                record_sha256: "review",
+                generation_sha256: "export",
+                commitment: h(50),
+            },
+            payments: &edges,
+            prior_external: prior,
+            corrected_external: prior,
+            exported_external: Some((export.block, External { locks: &[], payouts: &end })),
+            verifier: Some(verifier),
+        };
+        assert_eq!(opening.preflight(&owner, target, export).is_ok(), valid);
+        assert_eq!(opening.recompute(old, h(16), target, export).is_ok(), valid);
+    };
+    check(origin.daa, paid, payment, false);
+    check(origin.daa + 1, paid, payment, true);
+    check(export.daa, paid, payment, true);
+    // An unrelated fee input has no inferred origin here.
+    check(origin.daa, paid, v2::Payment { fee_tx: h(76), ..payment }, true);
+    check(export.daa, paid, v2::Payment { fee_index: 0, ..payment }, false);
+    check(export.daa, paid, v2::Payment { prefix: v2::Prefix { block: h(78), ..payment.prefix }, ..payment }, false);
+    // A receipt present on the predecessor cannot shift its own clock
+    // to the next DAA or to another observation of the same block.
+    for daa in [old.daa - 1, old.daa + 1] {
+        let changed = v2::LockRow { paid: Some(v2::Payment { daa, ..origin }), ..paid };
+        check(export.daa, changed, payment, false);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn signing_bounds_combine_the_latest_funding_without_requiring_a_distinct_payment_daa() {
+    let h = Hash64::from_u64_word;
+    let (lock, receipt) = payout_fixture();
+    let later = v2::LockRow { daa: lock.daa + 1, paid: Some(v2::Payment { tx: h(82), fee_tx: h(83), ..receipt }), ..lock };
+    let first = v2::LockRow { paid: Some(receipt), ..lock };
+    let path = BTreeMap::from([(receipt.prefix.block, 3)]);
+    for rows in [[first, later], [later, first]] {
+        assert_eq!(signing_bounds(&rows, &path).unwrap(), BTreeMap::from([(3, later.daa)]));
+    }
+}
+
+#[cfg(test)]
+#[test]
 fn reviewed_replay_uses_the_old_inner_signing_root_and_rejects_another_root_before_attestation() {
     use super::super::super::tests::local;
     let dir = kaspa_database::utils::get_kaspa_tempdir();
-    let owner = local(dir.path());
-    let old = owner.manifest;
+    let mut owner = local(dir.path());
     let h = Hash64::from_u64_word;
     let (lock, receipt) = payout_fixture();
+    owner.manifest.daa = lock.daa + 1;
+    let old = owner.manifest;
     let prefix = v2::Prefix { block: old.block, root: h(90) };
     let paid = v2::LockRow { paid: Some(v2::Payment { prefix, ..receipt }), ..lock };
     let target = ManifestV1 { generation: 2, previous: old.digest().unwrap(), block: receipt.block, daa: receipt.daa, ..old };

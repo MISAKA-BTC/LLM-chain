@@ -1844,12 +1844,15 @@ fn detached_export_replays_through_the_last_paid_edge_and_keeps_every_original_r
     let h = Hash64::from_u64_word;
     let target = ManifestV1 { block: h(20), generation: old.generation + 1, previous: old.digest().unwrap(), ..old };
     let (lock, receipt) = payout_fixture();
+    // The reservation and its signature predate this first retained pin.
+    let lock = v2::LockRow { daa: old.daa - 1, ..lock };
     let paid = v2::LockRow { paid: Some(receipt), ..lock };
     let other = v2::LockRow {
         request: v2::Request { nonce: 2, source: h(29), ..lock.request },
         source_tx: h(44),
         fee_tx: h(45),
         intent_tx: h(46),
+        daa: target.daa,
         block: h(21),
         paid: Some(v2::Payment {
             tx: h(30),
