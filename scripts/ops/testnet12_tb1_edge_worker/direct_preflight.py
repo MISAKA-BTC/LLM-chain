@@ -573,14 +573,17 @@ def _candidate(t, plan, candidate, fleet, result, *, commissioned=False, per_edg
                 and rows[lease]['daa'] < duty['serviceUntilDaa'], 'lease after initial service')
         events.append((lease,'lease'))
         if commissioned and not i:
-            # The three Panel registrations may overlap VSS. They have
-            # distinct selected acceptances and require a committing child.
-            edge = lease
+            # W13 reserved control: the three paid operator acceptances
+            # belong to Genesis. Do not price them again alongside VSS.
+            early = phases is not None
+            edge = max(regs) if early else lease
             result['operatorRegistrations'] = []
             for _ in range(3):
                 edge = t.find(edge,'operator')
                 events.append((edge,'operator'))
                 result['operatorRegistrations'].append(rows[edge])
+            if early:
+                require(edge < start, 'missing three Genesis operator acceptances before Start')
             committed = t.find(edge,'operatorChild')
             require(committed <= t.begin and rows[committed]['daa'] < duty['serviceUntilDaa'],
                     'missing operator confirmation before the operation anchor')

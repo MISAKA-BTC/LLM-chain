@@ -15,7 +15,7 @@ from testnet12_mad2_payments import canonical, private_directory, retained
 from . import direct_setup
 from .direct_preflight import compare
 from .direct_readback import readback
-from paid_direct_genesis import MANIFEST, PAID_VERSIONS
+from paid_direct_genesis import MANIFEST, PAID_VERSIONS, RESERVED_VERSION
 
 
 class Pending(Exception):
@@ -439,22 +439,31 @@ class Fleet:
         rows, view = snapshot(cli,self.native,tip)
         check()
         decision = direct_setup.action(self.native,view)
-        if decision['kind'] == 'wait' or view['daa'] < self.fixed['openDaa']:
+        version = self.native.get('tb1CarriageVersion')
+        enrolling = (decision.get('reason') == 'stable-registrations' and version in PAID_VERSIONS
+                     or decision['kind'] == 'start' and version == RESERVED_VERSION)
+        if enrolling and view['daa'] >= self.fixed['openDaa']:
+            require(view['daa'] < self.fixed['startUntilDaa'], 'expired W10 start window')
+            self.grants(view,cli,check)
+            check()
+            # A fast Blue/DAA cut cannot move a missing paid enrollment
+            # to the other side of Start. Reuse the resident journals.
+            from . import direct_operators
+            resident = pinned_document(self.network/'direct-resident-plan.json',self.auth['residentSha256'])
+            require(resident['servicePlanSha256'] == self.auth['serviceSha256']
+                    and resident['candidateIndex'] == self.index and 'publication' in resident,
+                    'missing signed enrollment plan')
+            accepted = direct_operators.advance(self.network,self.native,resident,self.plan,view,cli,check,
+                                                before_start=version==RESERVED_VERSION)
+            check()
+            if not accepted or decision['kind']=='wait':
+                self.last = peers,tip
+                return False
+        elif decision['kind'] == 'wait' or view['daa'] < self.fixed['openDaa']:
             if direct_setup.per_edge(self.native) and any(view['registrations']):
                 self.grants(view,cli,check)
                 check()
             require(view['daa'] < self.fixed['startUntilDaa'], 'expired W10 start window')
-            if (decision.get('reason') == 'stable-registrations' and self.native.get('tb1CarriageVersion') in PAID_VERSIONS
-                    and view['daa'] >= self.fixed['openDaa']):
-                # Only the three real Job candidates, on the same journals as
-                # resident operation. A dispatch never substitutes for the cut.
-                from . import direct_operators
-                resident = pinned_document(self.network/'direct-resident-plan.json',self.auth['residentSha256'])
-                require(resident['servicePlanSha256'] == self.auth['serviceSha256']
-                        and resident['candidateIndex'] == self.index and 'publication' in resident,
-                        'missing signed enrollment plan')
-                direct_operators.advance(self.network,self.native,resident,self.plan,view,cli,check)
-                check()
             self.last = peers,tip
             return False
         if direct_setup.per_edge(self.native) and decision['kind'] in ('register','start'):

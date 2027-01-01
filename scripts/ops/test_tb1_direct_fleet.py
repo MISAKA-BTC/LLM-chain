@@ -311,6 +311,32 @@ class DirectFleet(TestCase):
                     self.snapshot()
                 self.rows[2][key] = old
 
+    def test_w13_stable_registrations_cannot_skip_selected_operator_cut(self):
+        from testnet12_tb1_edge_worker import direct_operators
+        obj = fleet.Fleet.__new__(fleet.Fleet)
+        obj.guard = lambda:None
+        obj.last = None
+        self.native['tb1CarriageVersion']=6
+        obj.nodes,obj.native,obj.rpc = self.nodes,self.native,self.rpc
+        obj.fixed = dict(openDaa=3,startUntilDaa=10)
+        obj.network,obj.index,obj.plan,obj.seats = Path('.'),0,{},self.seats
+        obj.auth = dict(residentSha256='3'*64,serviceSha256='4'*64)
+        resident=dict(servicePlanSha256='4'*64,candidateIndex=0,publication={})
+        for row in self.rows:
+            row['registrations']=[dict(seat=i,id=h(800+i),stable=True) for i in range(4)]
+        self.enterContext(patch.object(fleet,'pinned_document',return_value=resident))
+        self.enterContext(patch.object(obj,'grants'))
+        advance=self.enterContext(patch.object(direct_operators,'advance',side_effect=[False,True]))
+        quote=self.enterContext(patch.object(fleet,'initial_position',side_effect=fleet.Pending('quote')))
+        cli=lambda i,*_: self.rows[i]
+        self.assertFalse(obj.step(cli))
+        self.assertTrue(advance.call_args.kwargs['before_start'])
+        quote.assert_not_called()
+        obj.last=None
+        with self.assertRaisesRegex(fleet.Pending,'quote'):
+            obj.step(cli)
+        self.assertEqual(quote.call_args.args[-1],'start')
+
     def test_no_step_on_repeated_tip_or_before_activation(self):
         obj = fleet.Fleet.__new__(fleet.Fleet)
         obj.guard = lambda:None

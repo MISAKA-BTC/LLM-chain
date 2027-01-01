@@ -238,6 +238,12 @@ class Rules(TestCase):
         self.assertTrue(report['timelineFits'])
         self.assertFalse(report['projected'])
         first, second = report['pair']
+        registrations = [r['edge'] for r in report['registrations']]
+        operators = [r['edge'] for r in report['operatorRegistrations']]
+        self.assertEqual(len(set(operators)),3)
+        self.assertGreater(min(operators),max(registrations))
+        self.assertLess(max(operators),report['firstService']['edge'])
+        self.assertLessEqual(report['operatorsConfirmed']['edge'],report['firstService']['edge'])
         for job in report['pair']:
             start = self.plan['originMs']+job['sequence']*600000
             self.assertGreaterEqual(job['positions']['final']['clockMs'],start+480000)

@@ -321,12 +321,16 @@ def _observe(stage,row,plan,view,cli,check):
     return receipt
 
 
-def advance(root,native,resident,service,view,cli,check):
+def advance(root,native,resident,service,view,cli,check,*,before_start=False):
     """Submit at most one new generation-one enrollment per selected parent.
 
     A previously submitted packet must be selected before the next signature.
     The last receipt needs its own committing child before the Job may open.
     """
+    if before_start:
+        from paid_direct_genesis import RESERVED_VERSION
+        require(native.get('tb1CarriageVersion')==RESERVED_VERSION and view.get('start') is None,
+                'wrong initial enrollment phase')
     rows = validate(root,native,resident,service)
     check()
     require(view['genesis']==native['genesis'] and len(cli.nodes)==8
@@ -347,6 +351,11 @@ def advance(root,native,resident,service,view,cli,check):
             confirmed.add(block)
     if count==len(rows):
         check()
+        if before_start:
+            # Genesis-only paid enrollment cannot be carried after Start.
+            # The selected tip may still need a committing child. This is
+            # sufficient only for Start, never for opening a Job.
+            return len(blocks)==len(SEATS) and blocks-confirmed <= {view['block']}
         return confirmed==blocks and view['block'] not in blocks
     private_directory(stages[count].parent)
     _selected_inputs(cli,view,rows[count:])

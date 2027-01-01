@@ -95,9 +95,9 @@ class Operators(TestCase):
     def validate(self):
         return o.validate(self.root,self.native,self.plan,self.service)
 
-    def advance(self,edge):
+    def advance(self,edge,**kwargs):
         self.view.update(block=h(100+edge),daa=5+edge,virtualDaa=6+edge)
-        return o.advance(self.root,self.native,self.plan,self.service,self.view,self.cli,self.guard)
+        return o.advance(self.root,self.native,self.plan,self.service,self.view,self.cli,self.guard,**kwargs)
 
     def read(self,i,method,args):
         if method=='getPalwBondDetail':
@@ -269,6 +269,19 @@ class Operators(TestCase):
         self.assertTrue(self.advance(5))
         self.assertEqual(self.sent,[5,6,7])
         self.assertEqual(len(list(self.root.glob('node-*/direct-operator/selected-*.json'))),3)
+
+    def test_w13_start_waits_for_selection_and_job_waits_for_committing_child(self):
+        self.native['tb1CarriageVersion']=6
+        for n in range(3):
+            self.assertFalse(self.advance(n,before_start=True))
+            self.assertFalse(self.advance(n,before_start=True))
+        self.assertTrue(self.advance(3,before_start=True))
+        self.assertFalse(self.advance(3))
+        self.assertTrue(self.advance(4))
+        self.assertEqual(self.sent,[5,6,7])
+        self.view['start']={'acceptedChild':h(104)}
+        with self.assertRaisesRegex(ValueError,'wrong initial'):
+            self.advance(4,before_start=True)
 
     def test_lost_submit_reply_never_reissues(self):
         def lose(i,*args):
