@@ -864,7 +864,7 @@ impl NativeAssignmentFullHistoryV2<'_> {
         index: usize,
     ) -> Result<(), PalwStateV2Error> {
         let missing = || refused("terminal redo differs from the retained payment or selected prefix");
-        let history = &self.history;
+        let history = self.replay_history();
         let next = saved.spends.get(index).ok_or_else(missing)?;
         let paid = index.checked_add(1).ok_or_else(missing)?;
         let pending = saved.pending_after(paid).ok_or_else(missing)?;
@@ -903,7 +903,7 @@ impl NativeAssignmentFullHistoryV2<'_> {
         expected_index: usize,
     ) -> Result<(), PalwStateV2Error> {
         let missing = || refused("terminal undo does not recover the selected predecessor");
-        let history = &self.history;
+        let history = self.replay_history();
         let replay = history.reconcile(&builder.state, record::Source::Cached(&saved.spends), Request::Detach).ok_or_else(missing)?;
         let paid = saved.closure.capacity().checked_sub(replay.pending).ok_or_else(missing)?;
         if replay.closure != saved.closure || saved.pending_after(paid) != Some(replay.pending) {

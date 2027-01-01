@@ -72,6 +72,10 @@ fn ordered(id: AssignmentId, close: AcceptedMaterial, posted: &[record::Posted])
 }
 
 impl<'history> NativeAssignmentFullHistoryV2<'history> {
+    pub(super) fn replay_history(&self) -> &History<'history> {
+        &self.history
+    }
+
     /// Rebind to a requested selection without taking the last working
     /// projection or its retained leases away from the caller. Even an
     /// identical state root on another parent needs fresh originals.

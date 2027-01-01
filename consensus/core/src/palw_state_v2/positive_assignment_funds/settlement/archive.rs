@@ -412,7 +412,7 @@ pub(super) fn join_image(
         return Err(mismatch());
     }
     check_preceding_frame(before, &frame)?;
-    let tail = delta.entries.get(usize::try_from(start).map_err(|_| mismatch)?..).ok_or_else(mismatch)?;
+    let tail = delta.entries.get(usize::try_from(start).map_err(|_| mismatch())?..).ok_or_else(mismatch)?;
     let mut account = None;
     let mut bound = false;
     for (i, entry) in tail.iter().take(7).enumerate() {
