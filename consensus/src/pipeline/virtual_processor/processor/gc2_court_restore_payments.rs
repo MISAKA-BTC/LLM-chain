@@ -36,6 +36,21 @@ fn first_debit(transactions: &[Transaction], order: u32, id: Hash64) -> io::Resu
     Ok((tx, deposit.previous_outpoint))
 }
 
+fn missing_row(error: &io::Error, source: Hash64, tag: DatabaseStorePrefixes) -> bool {
+    error.kind() == io::ErrorKind::WouldBlock
+        && matches!(error.get_ref().and_then(|e| e.downcast_ref::<StoreError>()),
+            Some(StoreError::KeyNotFound(key)) if key.as_ref() == DbKey::new(&[tag as u8], source).as_ref())
+}
+
+// A supplier payment is never optional. Its header must remain available
+// to the selected walk, even when another native owner has the exact bytes.
+fn supplier_body<T>(source: Hash64, read: io::Result<T>, retained: impl FnOnce(Hash64) -> io::Result<Option<T>>) -> io::Result<T> {
+    match read {
+        Err(error) if missing_row(&error, source, DatabaseStorePrefixes::BlockTransactions) => retained(source)?.ok_or(error),
+        other => other,
+    }
+}
+
 // A contributor at or before bootstrap may have been pruned. Only
 // absence of its exact header/body is optional. An unrelated missing
 // key or a temporary read failure must still defer the whole audit.
@@ -47,13 +62,13 @@ fn contributor<T>(
 ) -> io::Result<Option<T>> {
     match read {
         Err(error)
-            if error.kind() == io::ErrorKind::WouldBlock
-                && matches!(error.get_ref().and_then(|e| e.downcast_ref::<StoreError>()),
-                    Some(StoreError::KeyNotFound(key)) if [
-                        DatabaseStorePrefixes::Headers,
-                        DatabaseStorePrefixes::CompressedHeaders,
-                        DatabaseStorePrefixes::BlockTransactions,
-                    ].into_iter().any(|tag| key.as_ref() == DbKey::new(&[tag as u8], source).as_ref())) =>
+            if [
+                DatabaseStorePrefixes::Headers,
+                DatabaseStorePrefixes::CompressedHeaders,
+                DatabaseStorePrefixes::BlockTransactions,
+            ]
+            .into_iter()
+            .any(|tag| missing_row(&error, source, tag)) =>
         {
             // A selected Original or EXEC may still own this exact
             // contributor. Its bounded decoder verifies the header,
@@ -83,6 +98,18 @@ pub(super) fn check_retired(
 }
 
 impl VirtualStateProcessor {
+    pub(in super::super) fn restored_supplier_body(&self, state: &PalwChainStateV2, source: Hash64) -> io::Result<Block> {
+        supplier_body(source, self.restored_body_v1(source), |id| {
+            let tip = state.last_point().ok_or_else(|| invalid("missing selected supplier point"))?;
+            if !state.minimal_supplier_custody_active(&self.native_redemption_params_v33, tip.block)?
+                || id == tip.block && state.minimal_supplier_reply_at_tip(id)?.is_none()
+            {
+                return Ok(None);
+            }
+            state.qf1_retained_source_body(id)
+        })
+    }
+
     // A retained body is only an alternate source for the same bytes.
     // The selected acceptance, debit and payout checks remain mandatory.
     pub(super) fn restored_court_body_v3(&self, state: &PalwChainStateV2, source: Hash64) -> io::Result<Block> {
@@ -375,6 +402,33 @@ impl Cursor<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn supplier_body_reopens_only_an_exact_missing_payload_and_preserves_source_holds() {
+        use kaspa_consensus_core::errors::consensus::HistoryReadV1;
+        let h = Hash64::from_u64_word;
+        let missing = |tag: DatabaseStorePrefixes, id| {
+            Err::<u64, _>(reader_store_io_error(StoreError::KeyNotFound(DbKey::new(&[tag as u8], id))))
+        };
+        let body = || missing(DatabaseStorePrefixes::BlockTransactions, h(6));
+        let blocked = supplier_body(h(6), body(), |_| Ok(None)).unwrap_err();
+        assert_eq!(VirtualStateProcessor::history_read_kind_v1(&blocked), HistoryReadV1::Source);
+        assert_eq!(supplier_body(h(6), body(), |id| Ok((id == h(6)).then_some(7))).unwrap(), 7);
+        assert_eq!(supplier_body(h(6), Ok(8), |_| unreachable!()).unwrap(), 8);
+        for bad in [
+            missing(DatabaseStorePrefixes::Headers, h(6)),
+            missing(DatabaseStorePrefixes::CompressedHeaders, h(6)),
+            missing(DatabaseStorePrefixes::UtxoDiffs, h(6)),
+            missing(DatabaseStorePrefixes::BlockTransactions, h(5)),
+        ] {
+            let error = supplier_body(h(6), bad, |_| unreachable!()).unwrap_err();
+            assert_eq!(VirtualStateProcessor::history_read_kind_v1(&error), HistoryReadV1::Source);
+        }
+        for kind in [io::ErrorKind::WouldBlock, io::ErrorKind::InvalidData, io::ErrorKind::OutOfMemory] {
+            assert_eq!(supplier_body::<u64>(h(6), Err(kind.into()), |_| unreachable!()).unwrap_err().kind(), kind);
+            assert_eq!(supplier_body(h(6), body(), |_| Err(kind.into())).unwrap_err().kind(), kind);
+        }
+    }
+
     #[test]
     fn archived_first_only_skips_its_own_pruned_contributor_and_retries_other_reads() {
         let h = Hash64::from_u64_word;

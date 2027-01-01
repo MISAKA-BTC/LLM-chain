@@ -55,6 +55,7 @@ fn accepted(parent: Hash64, legs: [Leg; 2], groups: &AcceptanceData) -> io::Resu
     Ok(())
 }
 
+#[derive(Clone, Copy)]
 struct Edge {
     legs: [Leg; 2],
     prior: Option<Hash64>,
@@ -62,6 +63,9 @@ struct Edge {
     latest_input: u64,
     spent: [Option<u64>; 2],
     created: [bool; 2],
+    // New contracts reserve both change outputs until a later transition.
+    // A later release can hide them from the tip, never from this edge.
+    custody: bool,
     // A later debit or an unspent coin pins the creation DAA exactly.
     required: [Option<u64>; 2],
 }
@@ -88,6 +92,7 @@ impl Edge {
 
     fn finish(self, daa: u64) -> io::Result<[Option<u64>; 2]> {
         if self.spent.contains(&None)
+            || self.custody && self.created.contains(&false)
             || self.required.iter().enumerate().any(|(i, at)| at.is_some_and(|at| at != daa || !self.created[i]))
         {
             return Err(invalid("missing supplier debit or required surviving change on the accepting edge"));
@@ -99,22 +104,35 @@ impl Edge {
 type Slot = (Edge, Option<NativeDemandLeaseV1>);
 type Pending = BTreeMap<Hash64, Slot>;
 
-fn rewind(vp: &VirtualStateProcessor, pending: &mut Pending, child: Hash64, parent: Hash64) -> io::Result<()> {
-    let Some((edge, _lease)) = pending.remove(&parent) else { return Ok(()) };
+// Keep the original slot and its lease until the complete accepting
+// edge has been checked. Never let a partial read consume a pending pair
+// or alter the creation requirement on the preceding change.
+fn consume(pending: &mut Pending, parent: Hash64, read: impl FnOnce(Edge) -> io::Result<[Option<u64>; 2]>) -> io::Result<()> {
+    let Some((edge, _)) = pending.get(&parent) else { return Ok(()) };
     let prior = edge.prior;
-    let link = vp.with_accepted_link_inner_v1(child, |link, groups| {
-        if link.parent() != parent || link.block() != child || child == parent {
-            return Err(invalid("wrong supplier payment edge"));
-        }
-        accepted(parent, edge.legs, groups)?;
-        Ok(link)
-    })?;
-    let daa = vp.headers_store.get_daa_score(child).map_err(reader_store_io_error)?;
-    let consumed = vp.reopen_debits_v3(link, daa, None, edge, |e, r, p, c| e.observe(daa, r, p, c), |e| e.finish(daa))?;
+    let consumed = read(*edge)?;
     if let Some(prior) = prior {
+        if prior == parent {
+            return Err(invalid("supplier change cannot fund its own creation"));
+        }
         pending.get_mut(&prior).ok_or_else(|| invalid("supplier change does not precede its spend"))?.0.required = consumed;
     }
+    pending.remove(&parent);
     Ok(())
+}
+
+fn rewind(vp: &VirtualStateProcessor, pending: &mut Pending, child: Hash64, parent: Hash64) -> io::Result<()> {
+    consume(pending, parent, |edge| {
+        let link = vp.with_accepted_link_inner_v1(child, |link, groups| {
+            if link.parent() != parent || link.block() != child || child == parent {
+                return Err(invalid("wrong supplier payment edge"));
+            }
+            accepted(parent, edge.legs, groups)?;
+            Ok(link)
+        })?;
+        let daa = vp.headers_store.get_daa_score(child).map_err(reader_store_io_error)?;
+        vp.reopen_debits_v3(link, daa, None, edge, |e, r, p, c| e.observe(daa, r, p, c), |e| e.finish(daa))
+    })
 }
 
 fn live(coin: Option<&UtxoEntry>, owner: Hash64, through: u64, held: bool) -> io::Result<Option<u64>> {
@@ -140,9 +158,12 @@ fn retired(point: TransactionOutpoint, coin: Option<UtxoEntry>, diff: Option<&Ut
 
 // Virtual acceptance can settle both tip transactions. If it has not, the
 // inputs are still locked. The pruning table has no virtual layer at all.
-fn check_tip_pair(legs: [Leg; 2], v: &VirtualState) -> io::Result<()> {
+fn check_tip_pair(legs: [Leg; 2], v: &VirtualState, custody: bool) -> io::Result<()> {
     let diff = &v.utxo_diff;
     let accepted = legs.map(|leg| v.accepted_tx_ids.iter().filter(|&&id| id == leg.id).count());
+    if custody && legs.iter().any(|&leg| diff.remove.contains_key(&change(leg)) || diff.add.contains_key(&leg.input)) {
+        return Err(invalid("virtual supplier roll replaced a locked coin"));
+    }
     match accepted {
         [0, 0] => {
             for leg in legs {
@@ -177,13 +198,22 @@ pub(super) fn check(
     let diff = v.map(|v| &v.utxo_diff);
     let mut pending = Pending::new();
     let mut history = None;
+    let mut capture = None;
+    let params = &vp.native_redemption_params_v33;
+    // The checkpoint owner already checked the configured descriptor.
+    // Apply the same fence as the selected child at its parent's DAA.
+    let custody_from = if params.enforces_minimal_supplier_custody() {
+        state.gc2_minimal_contract()?.map(|contract| contract.activation_daa)
+    } else {
+        None
+    };
     let read = |point: &TransactionOutpoint| {
         if vp.is_consensus_exiting.load(Ordering::Acquire) {
             return Err(io::ErrorKind::Interrupted.into());
         }
         selected(point)
     };
-    state.visit_minimal_supplier_funds(|claim, terms, grant, current, payer, held, steps| {
+    let observed = state.visit_minimal_supplier_funds(|claim, terms, grant, current, payer, held, steps| {
         let original = state.qf1_deadlines(claim).ok_or_else(|| invalid("missing supplier admission clock"))?.accepted;
         let local = state.qf1_local_evidence_policy(claim).ok_or_else(|| invalid("missing supplier quota"))?;
         let turns = grant
@@ -201,12 +231,14 @@ pub(super) fn check(
                 return Err(io::ErrorKind::Interrupted.into());
             }
             if history.is_none() {
+                capture = Some(vp.palw_historical_view_capture_v1()?);
                 history = Some(History::new(vp)?);
             }
             // Minimal-review registration is post-activation. Retention is
             // pinned to the adopted predecessor, not the moving served tip.
-            let body = vp.restored_body_v1(block)?;
+            let body = vp.restored_supplier_body(state, block)?;
             let daa = body.header.daa_score;
+            let custody = custody_from.is_some_and(|activation| daa >= activation);
             let blue = history.as_mut().ok_or_else(|| invalid("missing supplier history"))?.court_event(block, daa, None)?;
             if daa < original || daa > tip.daa_score || blue > tip.blue_score {
                 return Err(invalid("supplier response outside the selected lifetime"));
@@ -243,7 +275,7 @@ pub(super) fn check(
                     return Err(invalid("supplier tip was released or spent before acceptance"));
                 }
                 if let Some(v) = v {
-                    check_tip_pair(legs, v)?;
+                    check_tip_pair(legs, v, custody)?;
                 }
                 if let Some(id) = prior {
                     pending.get_mut(&id).ok_or_else(|| invalid("missing tip supplier predecessor"))?.0.required = origins;
@@ -252,7 +284,7 @@ pub(super) fn check(
             }
             let lease = reserve_native_pending_requests_v1(btree_node_envelope_bytes_v1::<Hash64, Slot>() as u64)
                 .map_err(|e| io::Error::new(io::ErrorKind::WouldBlock, e))?;
-            let edge = Edge { legs, prior, latest_input: latest, spent: [None; 2], created: [false; 2], required: [None; 2] };
+            let edge = Edge { legs, prior, latest_input: latest, custody, spent: [None; 2], created: [false; 2], required: [None; 2] };
             if pending.insert(block, (edge, lease)).is_some() {
                 return Err(invalid("two supplier payments share a carrier"));
             }
@@ -294,7 +326,16 @@ pub(super) fn check(
             pending.get_mut(&id).ok_or_else(|| invalid("missing last supplier payment"))?.0.required = origins;
         }
         Ok(())
-    })?;
+    });
+    // The selected walk checks its own floor on success and failure. Guard
+    // the earlier body/coin reads too, including failures before that walk.
+    if let Some(view) = capture {
+        if vp.is_consensus_exiting.load(Ordering::Acquire) {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        vp.check_palw_historical_capture_v1(&view)?;
+    }
+    observed?;
     if let Some(history) = history {
         // No clock cuts are added by this pass. The selected history walk
         // checks physical edges even when adjacent blocks have equal DAA.
@@ -361,24 +402,24 @@ mod tests {
     fn supplier_tip_allows_pending_or_both_exact_virtual_debits_and_change() {
         let legs = pair();
         let mut v = VirtualState { daa_score: 15, ..Default::default() };
-        check_tip_pair(legs, &v).unwrap();
+        check_tip_pair(legs, &v, true).unwrap();
         for leg in legs {
             v.accepted_tx_ids.push(leg.id);
             v.utxo_diff.remove.insert(leg.input, coin(14, 8));
-            assert!(check_tip_pair(legs, &v).is_err());
+            assert!(check_tip_pair(legs, &v, true).is_err());
             v.utxo_diff.add.insert(change(leg), coin(11, 15));
         }
-        check_tip_pair(legs, &v).unwrap();
+        check_tip_pair(legs, &v, true).unwrap();
         for wrong in [coin(10, 15), coin(11, 14), UtxoEntry { is_coinbase: true, ..coin(11, 15) }] {
             v.utxo_diff.add.insert(change(legs[1]), wrong);
-            assert!(check_tip_pair(legs, &v).is_err());
+            assert!(check_tip_pair(legs, &v, true).is_err());
         }
         v.utxo_diff.add.insert(change(legs[1]), coin(11, 15));
         v.utxo_diff.remove.insert(legs[0].input, coin(13, 8));
-        assert!(check_tip_pair(legs, &v).is_err());
+        assert!(check_tip_pair(legs, &v, true).is_err());
         v.utxo_diff.remove.insert(legs[0].input, coin(14, 8));
         v.accepted_tx_ids.clear();
-        assert!(check_tip_pair(legs, &v).is_err());
+        assert!(check_tip_pair(legs, &v, true).is_err());
     }
 
     #[test]
@@ -399,10 +440,78 @@ mod tests {
         assert!(accepted(h(5), legs, &groups).is_err());
     }
 
+    fn paid_edge() -> Edge {
+        Edge { legs: pair(), prior: None, latest_input: 8, spent: [None; 2], created: [false; 2], custody: true, required: [None; 2] }
+    }
+
+    #[test]
+    fn released_supplier_still_created_both_locked_changes_under_custody() {
+        for omitted in 0..2 {
+            let mut edge = paid_edge();
+            for (i, leg) in edge.legs.into_iter().enumerate() {
+                edge.observe(15, true, leg.input, coin(14, 8)).unwrap();
+                if i != omitted {
+                    edge.observe(15, false, change(leg), coin(11, 15)).unwrap();
+                }
+            }
+            // No tip coin or later supplier turn pins the released output.
+            // The old contract checked only surviving or re-used change.
+            assert_eq!(Edge { custody: false, ..edge }.finish(15).unwrap(), [Some(8); 2]);
+            assert_eq!(edge.finish(15).unwrap_err().kind(), io::ErrorKind::InvalidData);
+            edge.observe(15, false, change(edge.legs[omitted]), coin(11, 15)).unwrap();
+            assert_eq!(edge.finish(15).unwrap(), [Some(8); 2]);
+        }
+    }
+
+    #[test]
+    fn missing_supplier_delta_keeps_both_pending_edges_until_exact_retry() {
+        use kaspa_consensus_core::errors::consensus::HistoryReadV1;
+        use kaspa_database::{prelude::DbKey, registry::DatabaseStorePrefixes};
+        let mut pending = Pending::new();
+        pending.insert(h(1), (paid_edge(), None));
+        pending.insert(h(2), (Edge { prior: Some(h(1)), ..paid_edge() }, None));
+        let error = consume(&mut pending, h(2), |mut edge| {
+            edge.observe(15, true, edge.legs[0].input, coin(14, 8)).unwrap();
+            Err(reader_store_io_error(StoreError::KeyNotFound(DbKey::new(&[DatabaseStorePrefixes::UtxoDiffs as u8], h(3)))))
+        })
+        .unwrap_err();
+        assert_eq!(VirtualStateProcessor::history_read_kind_v1(&error), HistoryReadV1::Source);
+        assert_eq!(pending.len(), 2);
+        assert_eq!(pending[&h(1)].0.required, [None; 2]);
+        assert_eq!(pending[&h(2)].0.spent, [None; 2]);
+        let invalid = consume(&mut pending, h(2), |edge| edge.finish(15)).unwrap_err();
+        assert_eq!(VirtualStateProcessor::history_read_kind_v1(&invalid), HistoryReadV1::InvalidData);
+        assert_eq!(pending.len(), 2);
+        consume(&mut pending, h(2), |mut edge| {
+            for leg in edge.legs {
+                edge.observe(15, true, leg.input, coin(14, 8)).unwrap();
+                edge.observe(15, false, change(leg), coin(11, 15)).unwrap();
+            }
+            edge.finish(15)
+        })
+        .unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[&h(1)].0.required, [Some(8); 2]);
+        consume(&mut pending, h(2), |_| panic!("paid edge replayed twice")).unwrap();
+    }
+
+    #[test]
+    fn pending_supplier_virtual_inputs_cannot_be_replaced_after_custody_activation() {
+        let legs = pair();
+        let mut v = VirtualState { daa_score: 15, ..Default::default() };
+        v.utxo_diff.remove.insert(legs[1].input, coin(14, 8));
+        v.utxo_diff.add.insert(legs[1].input, coin(14, 15));
+        check_tip_pair(legs, &v, false).unwrap();
+        assert!(check_tip_pair(legs, &v, true).is_err());
+        v.utxo_diff = UtxoDiff::default();
+        v.utxo_diff.remove.insert(change(legs[0]), coin(11, 14));
+        assert!(check_tip_pair(legs, &v, true).is_err());
+    }
+
     #[test]
     fn supplier_child_reconciles_real_spends_and_change_at_acceptance_not_publication() {
         let legs = pair();
-        let edge = || Edge { legs, prior: None, latest_input: 8, spent: [None; 2], created: [false; 2], required: [Some(15); 2] };
+        let edge = || Edge { custody: false, required: [Some(15); 2], ..paid_edge() };
         let mut full = edge();
         for leg in legs {
             full.observe(15, true, leg.input, coin(14, 8)).unwrap();

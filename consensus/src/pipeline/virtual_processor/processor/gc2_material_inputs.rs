@@ -117,7 +117,7 @@ pub(super) fn check_tip(
     // It need not include, or ever be followed by, a material payment.
     turns::check(vp, state, (tip.block, tip.daa_score), &mut read)?;
     let Some(main) = state.qf1_material_payment(tip.block) else { return Ok([None; 2]) };
-    let body = vp.restored_body_v1(tip.block)?;
+    let body = vp.restored_supplier_body(state, tip.block)?;
     let transactions = &body.transactions;
     let (award, reference) = Moe2AwardSource::from_transactions_with_carrier(transactions.iter()).map_err(|e| invalid(e.reason()))?;
     if state.gc2_selected_court_v3(award.reference.claim)?.is_none() {
