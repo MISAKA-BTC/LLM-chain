@@ -268,6 +268,43 @@ impl Start {
 }
 
 impl Entry {
+    // A single opening already has its canonical bytes. For a split
+    // opening, own exactly one bounded buffer for this evaluation only.
+    // The selected parts and their payment history are never drained.
+    fn local_witness(&self, id: Case, manifest: &crate::palw_tb1::split_filing::Manifest)
+        -> io::Result<std::borrow::Cow<'_, [u8]>> {
+        use std::borrow::Cow;
+        let total = manifest.bytes as usize;
+        if self.parts.len() != manifest.parts as usize || self.parts.len() != self.start.digests.len() {
+            return Err(invalid());
+        }
+        let mut size = 0usize;
+        for (i, p) in self.parts.iter().enumerate() {
+            if p.case != id
+                || p.index as usize != i
+                || p.origin != self.origin
+                || p.generation != self.start.generation
+                || p.payer != self.start.payer
+                || p.data.len() > total.saturating_sub(size)
+                || self.start.digests.get(i) != Some(&hash(TAG, &p.data)?)
+            {
+                return Err(invalid());
+            }
+            size += p.data.len();
+        }
+        if size != total { return Err(invalid()); }
+        let raw: Cow<'_, [u8]> = if let [part] = self.parts.as_slice() {
+            Cow::Borrowed(&part.data)
+        } else {
+            let mut data = Vec::new();
+            data.try_reserve_exact(total).map_err(|_| io::ErrorKind::OutOfMemory)?;
+            for part in &self.parts { data.extend_from_slice(&part.data); }
+            Cow::Owned(data)
+        };
+        if !manifest.witness_matches(&raw) { return Err(invalid()); }
+        Ok(raw)
+    }
+
     fn push(&mut self, part: Part) -> io::Result<()> {
         let s = &self.start;
         let i = self.parts.len();
@@ -779,24 +816,7 @@ impl Book {
         let manifest = e.start.manifest(hard)?;
         let _bytes = crate::palw_native_resource_v1::reserve_native_pending_requests_v1(u64::from(manifest.bytes))
             .map_err(|why| io::Error::new(io::ErrorKind::WouldBlock, why))?;
-        let mut raw = Vec::new();
-        raw.try_reserve_exact(manifest.bytes as usize).map_err(|_| io::ErrorKind::OutOfMemory)?;
-        for (i, p) in e.parts.iter().enumerate() {
-            if p.case != id
-                || p.index as usize != i
-                || p.origin != e.origin
-                || p.generation != e.start.generation
-                || p.payer != e.start.payer
-                || e.start.digests.get(i) != Some(&hash(TAG, &p.data)?)
-                || p.data.len() > (manifest.bytes as usize).saturating_sub(raw.len())
-            {
-                return Err(invalid());
-            }
-            raw.extend_from_slice(&p.data);
-        }
-        if !manifest.witness_matches(&raw) {
-            return Err(invalid());
-        }
+        let raw = e.local_witness(id,&manifest)?;
         match judge_measured_native_v1(&chain, state, original, close, manifest, &raw) {
             Ok(result) => Ok(result),
             Err(NativeDecodeErrorV1::Resource(_)) => Err(io::ErrorKind::WouldBlock.into()),

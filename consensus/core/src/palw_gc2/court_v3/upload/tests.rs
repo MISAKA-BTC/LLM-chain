@@ -1427,3 +1427,27 @@ fn published_lock_keeps_material_only_failure_out_of_the_filing_book() {
         assert!(book.failure_deposits(&sources, &plan, fixed).is_err());
     }
 }
+
+#[test]
+fn local_witness_borrows_single_parts_and_preserves_selected_history() {
+    use std::borrow::Cow;
+    let (mut book, last) = prefix();
+    let id = last.case;
+    book.append(last).unwrap();
+    let history = borsh::to_vec(&book).unwrap();
+    let entry = &book.entries[&id];
+    let manifest = entry.start.manifest(100).unwrap();
+    let raw = entry.local_witness(id, &manifest).unwrap();
+    assert!(matches!(raw, Cow::Owned(_)));
+    let mut single = entry.clone();
+    single.parts.truncate(1);
+    single.parts[0].data = raw.into_owned();
+    single.start.digests = vec![hash(TAG, &single.parts[0].data).unwrap()];
+    let mut one = manifest;
+    one.parts = 1;
+    assert!(matches!(single.local_witness(id, &one).unwrap(), Cow::Borrowed(_)));
+    single.parts[0].data[0] ^= 1;
+    assert!(single.local_witness(id, &one).is_err());
+    assert!(entry.local_witness(id, &one).is_err());
+    assert_eq!(borsh::to_vec(&book).unwrap(), history);
+}

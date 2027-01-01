@@ -2581,7 +2581,7 @@ enum PalwCmd {
     /// Save, restore or explicitly retire one Claim's local Court archive.
     #[cfg(unix)]
     CourtArchive(court_archive::Args),
-    /// Serve or fetch a verified GC2 Original archive, or collect its ordinary node cache.
+    /// Serve a GC2 Original, verify it temporarily, or retire an existing legacy copy.
     #[cfg(unix)]
     TraceCache(paid_submission::trace_cache::Args),
     /// **The court around a claim or one session** (`getPalwCourtState`, op 226): each session's ladder turn, per-turn deadline and

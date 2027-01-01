@@ -1,5 +1,6 @@
-//! Read-only provider access for a selected Original. Only the dedicated,
-//! independently recoverable ordinary node cache can be physically collected.
+//! Explicit read-only verification against the selected provider.
+//! No observer copy is promoted. Only the old, separately leased ordinary
+//! cache may be retired, after the two original chain checks.
 use super::{accepted_panel_policy_context, error, qf1_source_body, selected_carriage, worker_sink};
 use crate::{
     CliError, CliResult,
@@ -52,13 +53,12 @@ enum Action {
         #[arg(long)]
         provider_seed: PathBuf,
     },
-    /// Download and verify the entire journal and tiles against the four selected roots.
-    Fetch {
-        /// Repeat for alternate endpoints of the same selected provider.
+    /// Check the selected provider's complete reply in private temporary space.
+    Verify {
         #[arg(long, required = true)]
         provider: Vec<SocketAddr>,
         #[arg(long)]
-        cache_root: PathBuf,
+        scratch_dir: PathBuf,
         #[arg(long)]
         max_bytes: u64,
     },
@@ -282,10 +282,6 @@ fn fetch_into(mut stream: &mut (impl Read + Write), scope: &Selected, dir: &Path
         f.sync_all()?;
     }
     manifest.validate(dir, scope.chain, &scope.work)?;
-    let mut pin = OpenOptions::new().write(true).create_new(true).mode(0o600).open(dir.join("manifest.json"))?;
-    serde_json::to_writer(&mut pin, &manifest)?;
-    pin.sync_all()?;
-    File::open(dir)?.sync_all()?;
     Ok(manifest)
 }
 
@@ -308,13 +304,7 @@ impl Cache {
         let mut parent = base.canonicalize()?;
         for component in ["gc2-ordinary-node-trace-v1".to_owned(), scope.genesis.to_string(), scope.claim.to_string()] {
             parent.push(component);
-            match fs::DirBuilder::new().mode(0o700).create(&parent) {
-                Ok(()) => {
-                    File::open(parent.parent().ok_or_else(|| invalid("missing cache parent"))?)?.sync_all()?;
-                }
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
-                Err(e) => return Err(e),
-            }
+            // Legacy collection cannot create a new cache or an active generation.
             let meta = fs::symlink_metadata(&parent)?;
             if !meta.is_dir() || meta.permissions().mode() & 0o077 != 0 {
                 return Err(invalid("TRACE cache must be a private directory"));
@@ -328,6 +318,9 @@ impl Cache {
         }
         let active = parent.join(scope.work.original_block.to_string());
         let retired = parent.join(format!(".retired-{}", scope.work.original_block));
+        if !Self::exists(&active)? && !Self::exists(&retired)? {
+            return Err(invalid("no legacy TRACE generation to collect"));
+        }
         Ok(Self { parent, active, retired, _lease: lease })
     }
     fn exists(path: &Path) -> io::Result<bool> {
@@ -369,21 +362,6 @@ impl Cache {
         Ok(CacheStatus::Verified)
     }
 
-    // The stage was authenticated under the selected commitments before
-    // publication. A hard link publishes each missing file atomically and
-    // cannot replace an existing sibling. Download::clean removes the
-    // staging names after a crash without touching the restored names.
-    fn restore_missing(&self, stage: &Path, manifest: &ProviderArchiveV1) -> io::Result<()> {
-        if !Self::exists(&self.active)? || local_manifest(&self.active)? != *manifest || local_manifest(stage)? != *manifest {
-            return Err(invalid("TRACE restore generation differs"));
-        }
-        Self::managed_files(&self.active, manifest.claim)?;
-        for name in self.missing_files(manifest)? {
-            fs::hard_link(stage.join(&name), self.active.join(name))?;
-        }
-        File::open(&self.active)?.sync_all()
-    }
-
     fn missing_files(&self, manifest: &ProviderArchiveV1) -> io::Result<Vec<String>> {
         let mut missing = Vec::new();
         for ((name, bytes), expected) in names(manifest)?
@@ -410,16 +388,7 @@ impl Cache {
         fs::remove_dir(&self.retired)?;
         self._lease.sync_all()
     }
-    fn apply(&self, stage: &Path, manifest: &ProviderArchiveV1, present: bool, collect: bool) -> io::Result<()> {
-        if !collect {
-            if !present {
-                fs::rename(stage, &self.active)?;
-                self._lease.sync_all()?;
-            }
-            // Fetch has no collection authority. A prior interrupted
-            // retirement is retried only by a freshly authorized Collect.
-            return Ok(());
-        }
+    fn retire(&self, manifest: &ProviderArchiveV1, present: bool) -> io::Result<()> {
         self.finish_retirement(manifest)?;
         if present {
             fs::rename(&self.active, &self.retired)?;
@@ -505,11 +474,18 @@ async fn release(node: &NodeView, scope: &Selected) -> Result<serde_json::Value,
     v.trace_retention.ok_or_else(|| error("release omitted the signed original TRACE clock"))
 }
 
+fn temporary_check<T>(base: &Path, verify: impl FnOnce(&Path) -> io::Result<T>) -> io::Result<T> {
+    // Unique directory, never an existing Claim path supplied by the caller.
+    let scratch = tempfile::Builder::new().prefix(".trace-check-").permissions(fs::Permissions::from_mode(0o700)).tempdir_in(base)?;
+    let result = verify(scratch.path());
+    scratch.close()?;
+    result
+}
+
 pub async fn run(ctx: &Ctx, args: Args) -> CliResult {
     let node = wallet::connect(ctx).await?;
     super::check_paid_profile(&node).await?;
     let scope = selected(&node, args.genesis, args.claim).await?;
-    let collect = matches!(&args.action, Action::Collect { .. });
     match args.action {
         Action::Serve { listen, received_material_dir, provider_seed } => {
             if listen.port() == 0 || (ctx.paid_devnet.is_some() && !listen.ip().is_loopback()) {
@@ -571,12 +547,47 @@ pub async fn run(ctx: &Ctx, args: Args) -> CliResult {
             .map_err(error)?
             .map_err(error)
         }
-        Action::Fetch { provider, cache_root, max_bytes } | Action::Collect { provider, cache_root, max_bytes } => {
+        Action::Verify { provider, scratch_dir, max_bytes } => {
+            check_sources(&provider, ctx.paid_devnet.is_some()).map_err(error)?;
+            if max_bytes == 0 {
+                return Err(error("a positive TRACE verification budget is required"));
+            }
+            let (scope, manifest, address, transferred) = tokio::task::spawn_blocking(move || -> io::Result<_> {
+                let mut budget = max_bytes;
+                let mut last = None;
+                for address in provider {
+                    match temporary_check(&scratch_dir, |dir| fetch(address, &scope, dir, &mut budget)) {
+                        Ok(m) => return Ok((scope, m, address, max_bytes - budget)),
+                        Err(e) => {
+                            last = Some(e);
+                            if budget == 0 {
+                                break;
+                            }
+                        }
+                    }
+                }
+                Err(last.unwrap_or_else(|| invalid("no usable TRACE endpoint")))
+            })
+            .await
+            .map_err(error)?
+            .map_err(error)?;
+            super::check_paid_profile(&node).await?;
+            let current = selected(&node, args.genesis, args.claim).await?;
+            scope.recheck(&current, &manifest).map_err(error)?;
+            println!(
+                "{}",
+                serde_json::json!({"genesis":args.genesis,"claim":args.claim,
+                "originalBlock":scope.work.original_block,"provider":address,
+                "receivedPayloadBytes":transferred.to_string(),"verified":true})
+            );
+            Ok(())
+        }
+        Action::Collect { provider, cache_root, max_bytes } => {
             check_sources(&provider, ctx.paid_devnet.is_some()).map_err(error)?;
             if max_bytes == 0 {
                 return Err(error("a positive TRACE download budget is required"));
             }
-            let initial = if collect { Some(release(&node, &scope).await?) } else { None };
+            let initial = release(&node, &scope).await?;
             let cache = Cache::open(&cache_root, &scope).map_err(error)?;
             let (cache, scope, stage, manifest, status, provider, transferred) =
                 tokio::task::spawn_blocking(move || -> io::Result<_> {
@@ -605,19 +616,14 @@ pub async fn run(ctx: &Ctx, args: Args) -> CliResult {
             super::check_paid_profile(&node).await?;
             let current = selected(&node, args.genesis, args.claim).await?;
             scope.recheck(&current, &manifest).map_err(error)?;
-            if let Some(first) = initial {
-                if release(&node, &current).await? != first {
-                    return Err(error("certification changed during provider fetch"));
-                }
+            if release(&node, &current).await? != initial {
+                return Err(error("certification changed during provider fetch"));
             }
             let origin = scope.work.original_block;
             let path = cache.active.clone();
             tokio::task::spawn_blocking(move || {
-                if status == CacheStatus::Incomplete && !collect {
-                    cache.restore_missing(stage.path(), &manifest)?;
-                    manifest.validate(&cache.active, scope.chain, &scope.work)?;
-                }
-                cache.apply(stage.path(), &manifest, status != CacheStatus::Absent, collect)
+                stage.clean()?;
+                cache.retire(&manifest, status != CacheStatus::Absent)
             })
             .await
             .map_err(error)?
@@ -625,8 +631,8 @@ pub async fn run(ctx: &Ctx, args: Args) -> CliResult {
             println!(
                 "{}",
                 serde_json::json!({"genesis":args.genesis,"claim":args.claim,"originalBlock":origin,
-                "ordinaryCachePresent":!collect,"verifiedCacheAlreadyPresent":status == CacheStatus::Verified,
-                "restoredMissingExtents":status == CacheStatus::Incomplete && !collect,"path":path,"provider":provider,
+                "ordinaryCachePresent":false,"verifiedCacheAlreadyPresent":status == CacheStatus::Verified,
+                "path":path,"provider":provider,
                 "receivedPayloadBytes":transferred.to_string()})
             );
             Ok(())
@@ -638,6 +644,15 @@ pub async fn run(ctx: &Ctx, args: Args) -> CliResult {
 mod tests {
     use super::*;
     use misaka_palw_remote::tb1_exposure::exec_input::opening_journal::provider_archive::ArchiveFile;
+
+    #[test]
+    fn ordinary_trace_cannot_be_published_by_the_cli() {
+        use clap::Subcommand;
+        assert!(!Action::has_subcommand("fetch"));
+        for name in ["verify", "serve", "collect"] {
+            assert!(Action::has_subcommand(name));
+        }
+    }
 
     #[test]
     fn trace_failover_carries_the_remaining_budget_and_rejects_invalid_endpoints() {
@@ -657,7 +672,24 @@ mod tests {
     }
 
     #[test]
-    fn missing_trace_extent_restores_without_overwriting_an_existing_sibling() {
+    fn observer_verification_discards_partial_and_verified_bytes() {
+        let base = tempfile::tempdir().unwrap();
+        let pinned = base.path().join("retained-original");
+        fs::write(&pinned, b"retained").unwrap();
+        for complete in [true, false] {
+            let result = temporary_check(base.path(), |stage| {
+                fs::write(stage.join("original.jsonl"), b"temporary")?;
+                fs::hard_link(&pinned, stage.join("shared"))?;
+                if complete { Ok(()) } else { Err(invalid("incomplete")) }
+            });
+            assert_eq!(result.is_ok(), complete);
+            assert_eq!(fs::read_dir(base.path()).unwrap().count(), 1);
+            assert_eq!(fs::read(&pinned).unwrap(), b"retained");
+        }
+    }
+
+    #[test]
+    fn incomplete_legacy_cache_never_repairs_or_replaces_siblings() {
         let base = tempfile::tempdir().unwrap();
         let parent = base.path();
         let cache = Cache {
@@ -688,12 +720,11 @@ mod tests {
             fs::write(dir.join("manifest.json"), serde_json::to_vec(&manifest).unwrap()).unwrap();
         }
         fs::write(cache.active.join(&journal), b"bad").unwrap();
-        assert!(cache.restore_missing(&stage, &manifest).is_err());
+        assert!(cache.missing_files(&manifest).is_err());
         assert!(!cache.active.join(&tiles).exists());
         fs::write(cache.active.join(&journal), b"abc").unwrap();
-        cache.restore_missing(&stage, &manifest).unwrap();
-        fs::remove_file(stage.join(&tiles)).unwrap();
-        assert_eq!(fs::read(cache.active.join(&tiles)).unwrap(), b"xyz");
+        assert_eq!(cache.missing_files(&manifest).unwrap(), vec![tiles.clone()]);
+        assert!(!cache.active.join(&tiles).exists());
     }
 
     #[test]

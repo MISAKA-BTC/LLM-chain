@@ -1,4 +1,8 @@
 # 実装計画と進捗
+
+## 2027-01-01　T13 初回構成の資料保持
+
+設計 `ec5cc443bb` を統合。[撤去と保全対象、各20仕様の照合表](docs/maintenance/t13-retention-audit.md)に従い、通常Nodeの大容量コピーの撤去、裁定用一時領域、旧契約の解放と再読を制御枠の回帰と一括確認する。記録先は統合ルートの evidence/t12-devnet-succession/reserved42 および check42、node42 系。8台での結果とは分ける。
 ## 2027-01-01　新規Genesisの期限付き制御枠（未発効）
 
 [採択規則](docs/rfc/0014-exec-schedule-and-capacity.md#reserved-control-slots) 3cb7f9d19e を統合。W13版6のみが対象。版1〜5は旧規則を維持。

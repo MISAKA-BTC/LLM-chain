@@ -578,7 +578,7 @@ Miner・担当Panel・正規providerは元の責任分担で上記一式を保�
 
 <a id="claim-material-storage"></a>
 
-### 公開検証資料の共通供給規則（2027-01-01 正式採択・未発効）
+### 既受理の二段階保管契約に限る追加規則
 
 以下の二段階保管・断片復元・長期契約の規則は当該契約を明示した版に限る。[初回構成](#gc2-cache)では要求しない。完全保持（Hot）と長期保管（Cold）は原本ごとの義務と契約で決める。同時に存在でき、ネットワーク全体を切り替える時点は設けない。接続数、参加者数、供給者数の増減を方式選択、発効、検証、支払の入力にしない。既存Testnet12と受理済みClaimは元契約に従う。[保存と移管](0018-storage-pruning-and-ibd.md#claim-material-storage)・[通信予約](0014-exec-schedule-and-capacity.md#claim-material-storage)・[受入条件](0020-devnet-release-and-migration.md#claim-material-storage)・[判断理由](../adr/0010-public-materials-and-funded-service.md#claim-material-storage)を併用する。
 
