@@ -322,7 +322,7 @@ impl VirtualStateProcessor {
         self.acceptance_data_store.with_gc2_acceptance_row_v1(block, limits, |row| match row {
             Ok(accepted) => visit(bind(accepted).map_err(binding_error)?, accepted),
             Err(missing) => self.with_reopened_acceptance(
-                order.blocks(), limits, parent_header.accepted_id_merkle_root, header.accepted_id_merkle_root,
+                order.blocks(), profile, parent_header.accepted_id_merkle_root, &header,
                 reader_store_io_error(missing), bind, visit,
             ),
         }).map_err(reader_store_io_error)?

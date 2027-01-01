@@ -1,14 +1,16 @@
 //! A missing physical acceptance row can be reopened from full retained
-//! bodies only if the resulting groups reproduce BOTH commitments. Partial
-//! acceptance still needs the actual row or ordinary execution. No subsets,
-//! new status, persistent repair or replacement of a malformed row.
+//! bodies only if the resulting groups reproduce BOTH commitments. An
+//! existing publication of the same fold may supply partial acceptance.
+//! No subset search, status change, DB write or repair of malformed rows.
 use super::{VirtualStateProcessor, binding_error, check_history_header_v1, invalid, reader_store_io_error};
 use crate::model::stores::{headers::HeaderStoreReader, qf1_legacy::verify_stored_body};
 use kaspa_consensus_core::{
     BlockHash,
     acceptance_data::{AcceptanceData, AcceptedTxEntry, MergesetBlockAcceptanceData as Group},
     block::Block,
+    header::Header,
     merkle::chained_accepted_id_root,
+    palw_gc2::profile::Gc2Profile,
     palw_gc2::{header::HeaderBindingError, order::OrderError, profile::HistoryLimits},
     palw_native_resource_v1::{NativeDemandLeaseV1, reserve_native_pending_requests_v1},
 };
@@ -41,6 +43,29 @@ fn entries(block: &Block, hash: BlockHash, parent: bool, lease: &mut Option<Nati
         owner.materialized_v1();
     }
     Ok(Group { block_hash: hash, accepted_transactions })
+}
+
+// A virtual fold stores accepted IDs in execution order. Match them
+// without renumbering the original source positions. A duplicate in a
+// different group cannot establish which source was used: the ordered
+// commitment below still has to match the actual selection.
+fn project(groups: &mut AcceptanceData, ids: &[BlockHash]) -> bool {
+    if ids.is_empty()
+        || groups.first().and_then(|g| g.accepted_transactions.first()).map(|tx| tx.transaction_id) != ids.first().copied()
+    {
+        return false;
+    }
+    let mut rest = ids;
+    for group in groups {
+        group.accepted_transactions.retain(|tx| {
+            if rest.first() != Some(&tx.transaction_id) {
+                return false;
+            }
+            rest = &rest[1..];
+            true
+        });
+    }
+    rest.is_empty()
 }
 
 fn authenticate<T>(
@@ -77,13 +102,14 @@ impl VirtualStateProcessor {
     pub(super) fn with_reopened_acceptance<T, R>(
         &self,
         blocks: &[BlockHash],
-        limits: HistoryLimits,
+        profile: Gc2Profile,
         previous: BlockHash,
-        expected: BlockHash,
+        header: &Header,
         missing: io::Error,
         bind: impl FnOnce(&AcceptanceData) -> Result<T, HeaderBindingError>,
         visit: impl FnOnce(T, &AcceptanceData) -> io::Result<R>,
     ) -> io::Result<R> {
+        let limits = profile.manifest().history;
         if blocks.is_empty() || blocks.len() > limits.max_merge_groups as usize {
             return Err(missing);
         }
@@ -114,8 +140,30 @@ impl VirtualStateProcessor {
                 .ok_or_else(|| invalid("GC2 acceptance exceeded verified body extent"))?;
             groups.push(group);
         }
-        let link = authenticate(&groups, previous, expected, missing, bind)?;
-        visit(link, &groups)
+        let (generation, view, publication) = self.lkg_virtual_state.load_gc2_versioned();
+        let authenticated = if let Some(row) = publication
+            && row.ledger_tip == blocks[0]
+            && row.effective_order == header.gc2_extension.ordered_acceptance_root
+            && row.parent_palw_commitment == header.palw_state_root
+            && view.daa_score == header.daa_score
+            && view.parents.as_slice() == header.direct_parents()
+            && (view.accepted_tx_ids.len() as u64) < u64::from(limits.max_accepted_transactions) - remaining
+        {
+            let result = (|| {
+                row.check_view(profile, &view).map_err(reader_store_io_error)?;
+                if !project(&mut groups, &view.accepted_tx_ids) {
+                    return Err(missing);
+                }
+                authenticate(&groups, previous, header.accepted_id_merkle_root, missing, bind)
+            })();
+            if self.lkg_virtual_state.load_versioned().0 != generation {
+                return Err(super::pending(super::super::palw_historical_state_v1::HistoryGenerationChanged));
+            }
+            result
+        } else {
+            authenticate(&groups, previous, header.accepted_id_merkle_root, missing, bind)
+        };
+        visit(authenticated?, &groups)
     }
 
     // Ordinary RPC and funding readers keep their existing physical reads
@@ -179,6 +227,32 @@ mod tests {
         let empty = body(false);
         assert!(entries(&empty, empty.hash(), false, &mut None).unwrap().accepted_transactions.is_empty());
         assert_eq!(entries(&b, empty.hash(), false, &mut None).unwrap_err().kind(), ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn reopened_partial_acceptance_uses_the_published_sequence_without_renumbering_or_inventing_a_source() {
+        let h = BlockHash::from_u64_word;
+        let group = |block, ids: &[u64]| Group {
+            block_hash: h(block),
+            accepted_transactions: ids
+                .iter()
+                .enumerate()
+                .map(|(i, id)| AcceptedTxEntry { transaction_id: h(*id), index_within_block: i as u32 + u32::from(block != 1) })
+                .collect(),
+        };
+        let original = vec![group(1, &[10, 11, 12]), group(2, &[13]), group(3, &[14, 15])];
+        for ids in [vec![], vec![h(12)], vec![h(10), h(16)], vec![h(10), h(12), h(11)]] {
+            assert!(!project(&mut original.clone(), &ids));
+        }
+        let mut rows = original;
+        let ids = vec![h(10), h(12), h(15)];
+        assert!(project(&mut rows, &ids));
+        assert_eq!(rows[0].accepted_transactions[1].index_within_block, 2);
+        assert!(rows[1].accepted_transactions.is_empty());
+        assert_eq!(rows[2].accepted_transactions[0].index_within_block, 2);
+        let root = chained_accepted_id_root(h(20), ids);
+        assert!(authenticate(&rows, h(20), root, missing(), |_| Ok(())).is_ok());
+        assert!(authenticate::<()>(&rows, h(20), root, missing(), |_| Err(HeaderBindingError::WrongFoldOrder)).is_err());
     }
 
     #[test]
