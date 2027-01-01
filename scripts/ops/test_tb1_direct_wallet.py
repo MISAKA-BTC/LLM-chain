@@ -113,6 +113,51 @@ class Wallet(unittest.TestCase):
         self.enterContext(patch.object(w.time,'time_ns',return_value=10000*10**6))
         self.advance=self.enterContext(patch.object(w.allocation,'advance'))
 
+    def test_verified_handoff_reuses_one_allocation_and_suite(self):
+        from tb1_session import create, ready_for_launch
+        from tb1_paid_limits import SessionClock
+        from testnet12_tb1_edge_worker.direct_fleet import check_preparation
+        from paid_direct_genesis import RESERVED_VERSION
+        ledger = self.root/'verification.json'
+        doc = create(self.cfg['session'],self.cfg['sourceCommit'],self.cfg['nodeBinary']['sha256'])
+        doc['profile'] = 'synthetic '+self.cfg['sourceCommit']
+        for row in doc['cases']+doc['tb1']:
+            row['plan'] = 'synthetic'
+        w.retained(ledger,w.canonical(doc))
+        self.cfg.update(genesis=h(10), manifestSha256='7'*64,
+                        verification=launch.fresh_eight_plan(ledger,self.cfg['sourceCommit']))
+        self.book.update(launchSha256=w.f.pin(self.prepared))
+        w.retained(self.root/'direct-predecessor-launch.json',w.canonical(self.prepared))
+        native=dict(genesis=h(10),tb1CarriageVersion=RESERVED_VERSION)
+        spec=dict(selectedSeries=True,sessionSeconds=7200,preparationSeconds=3000)
+        approval=w.f.pin(self.book)
+        start=time.monotonic()-30
+        args=dict(verification=ledger,approved_sha256=approval,first_paid_final=spec,started=start)
+        with patch.object(w.allocation,'plan',return_value=self.book), patch.object(launch,'profile',return_value=(None,None)), \
+                patch.object(w,'_funding_deadline',return_value=time.time_ns()//1_000_000+50000):
+            with self.assertRaisesRegex(ValueError,'budget'):
+                w.open_preparation(self.root,native,**dict(args,approved_sha256='9'*64))
+            owner=w.open_preparation(self.root,native,**args)
+        self.addCleanup(owner.lock.close)
+        manifest=dict(self.cfg,firstPaidFinal=spec,directService=dict(candidateIndex=0))
+        w.retained(self.root/'direct-allocation.json',w.canonical(self.book))
+        w.retained(self.root/'direct-paid-launch.json',w.canonical(manifest))
+        digest=w.f.pin(manifest)
+        launch._handoff(self.root,owner,manifest,digest,self.book['launchSha256'],approval)
+        owner.lock.close()
+        self.assertEqual(ledger.read_bytes(),w.canonical(doc))
+        bound=self.root/'direct-verification.json'
+        report=ready_for_launch(bound,manifest,launch_digest=digest)
+        self.assertEqual((len(report['groups']['NOT_RUN']),len(report['tb1']['NOT_RUN'])),(46,6))
+        clock=SessionClock(bound,manifest,digest,time.monotonic())
+        self.addCleanup(clock.lock.close)
+        observer=SimpleNamespace(clock=clock,ledger=bound,digest=digest)
+        check_preparation(self.root,observer)
+        self.assertLessEqual(clock.until,start+3000.001)
+        (self.root/'direct-allocation.json').write_bytes(b'{}')
+        with self.assertRaises(ValueError):
+            check_preparation(self.root,observer)
+
     def test_missing_supply_or_expired_calendar_never_touches_wallet(self):
         self.setup_guard()
         self.assertEqual(w.last_proposal(self.wire),50009490)

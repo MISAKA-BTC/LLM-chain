@@ -119,6 +119,56 @@ def _funding_calendar(native, wire):
     return end
 
 
+def _review(root, native, verification, approved_sha256, cfg, inputs):
+    from . import direct_launch as launch
+    plan = launch.fresh_eight_plan(verification,cfg['sourceCommit'])
+    report = launch.audit(verification,ready=True)
+    require(pay._same(plan,cfg['verification']) and report['session']==cfg['session']
+            and report['binarySha256']==cfg['nodeBinary']['sha256']
+            and len(report['tb1']['NOT_RUN'])==len(launch.GROUPS), 'different or started verification ledger')
+    book = allocation.plan(root,native,**inputs)
+    require(f.pin(book)==approved_sha256, 'different original owner budget')
+    return book
+
+
+def open_preparation(root, native, *, verification, approved_sha256, first_paid_final, started,
+                     long_run_limits=None, **inputs):
+    """Lock the finite funding and time windows before any W13 owner signs."""
+    from tb1_paid_limits import SessionClock
+    from paid_direct_genesis import RESERVED_VERSION
+    from . import direct_launch as launch
+    require(native['tb1CarriageVersion']==RESERVED_VERSION, 'expected a W13 predecessor')
+    prepared = pay._read(root/'direct-predecessor-launch.json')
+    cfg = prepared['launch']
+    book = _review(root, native, verification, approved_sha256, cfg, inputs)
+    require(book['launchSha256']==f.pin(prepared) and cfg['genesis']==native['genesis'],
+            'different preparation owner plan')
+    scope = dict(cfg,firstPaidFinal=first_paid_final)
+    if long_run_limits is not None:
+        require(pay._same(book['budgetSompi'],long_run_limits['budgetSompi']), 'changed owner ceilings')
+        scope['longRunLimits'] = long_run_limits
+    end = _funding_deadline(native, launch.profile(root)[1])
+    require(time.time_ns()//1_000_000 < end, 'expired W13 calendar')
+    clock = SessionClock(verification, scope, f.pin(prepared), started, allocation_sha256=approved_sha256)
+    try:
+        retained(root/'direct-preparation.json',canonical(dict(clock=str(clock.root.resolve()),
+                 preparationSha256=f.pin(clock.prep))))
+        clock.check_allocation(f.pin(prepared), approved_sha256)
+        return clock
+    except BaseException:
+        clock.lock.close()
+        raise
+
+
+def _funding_deadline(native, wire):
+    from paid_direct_genesis import RESERVED_VERSION
+    end = _funding_calendar(native,wire)
+    if native.get('tb1CarriageVersion')==RESERVED_VERSION:
+        from .direct_carriage import PERIOD
+        end -= PERIOD + native['tb1CarriageCapacity']['controlPhases'][-1][1]
+    return end
+
+
 def fund_predecessor(root, native, *, verification, approved_sha256, guard, clock, **inputs):
     """Parent calls this inside its guarded predecessor phase, before the P2 cut.
 
@@ -130,16 +180,21 @@ def fund_predecessor(root, native, *, verification, approved_sha256, guard, cloc
     guard()
     clock.check()
     wire = launch.profile(root)[1]
-    end = _funding_calendar(native,wire)
     from paid_direct_genesis import RESERVED_VERSION
-    if native.get('tb1CarriageVersion')==RESERVED_VERSION:
-        from .direct_carriage import PERIOD
-        # Even consecutive cycles still require a full second Final window.
-        end -= PERIOD + native['tb1CarriageCapacity']['controlPhases'][-1][1]
+    end = _funding_deadline(native,wire)
+    reserved = native.get('tb1CarriageVersion')==RESERVED_VERSION
+    if reserved:
+        prepared = pay._read(root/'direct-predecessor-launch.json')
+        predecessor = f.pin(prepared)
+        require(clock.ledger == verification and pay._same(pay._read(root/'direct-preparation.json'),
+                dict(clock=str(clock.root.resolve()),preparationSha256=f.pin(clock.prep))),
+                'unbound owner preparation')
     preparation_until = clock.until
 
     def active():
         guard()
+        if reserved:
+            clock.check_allocation(predecessor, approved_sha256)
         clock.check()
         require(clock.operation is None and not clock.lock.closed and clock.until == preparation_until
                 and time.time_ns()//1_000_000 < end, 'inactive preparation or expired W12 calendar')
@@ -147,16 +202,11 @@ def fund_predecessor(root, native, *, verification, approved_sha256, guard, cloc
         require(0 < preparation_until-time.monotonic() <= 3000, 'outside original preparation window')
     active()
     prepared = pay._read(root/'direct-predecessor-launch.json')
+    require(not reserved or f.pin(prepared)==predecessor, 'changed predecessor launch')
     cfg = prepared['launch']
     require(clock.bound['session']==cfg['session'] and clock.bound['genesis']==native['genesis'],
             'different original preparation clock')
-    plan = launch.fresh_eight_plan(verification,cfg['sourceCommit'])
-    report = launch.audit(verification,ready=True)
-    require(pay._same(plan,cfg['verification']) and report['session']==cfg['session']
-            and report['binarySha256']==cfg['nodeBinary']['sha256']
-            and len(report['tb1']['NOT_RUN'])==len(launch.GROUPS), 'different or started verification ledger')
-    book = allocation.plan(root,native,**inputs)
-    require(f.pin(book)==approved_sha256, 'different original owner budget')
+    book = _review(root, native, verification, approved_sha256, cfg, inputs)
     review = inspect(root,prepared,book)
     retained(root/'direct-wallet-review.json',canonical(dict(review,preparationSha256=f.pin(clock.prep))))
     invoke = _invoke(root,prepared,book,active)

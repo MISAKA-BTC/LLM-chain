@@ -69,6 +69,88 @@ class Limits(unittest.TestCase):
         self.addCleanup(clock.lock.close)
         return clock
 
+    def prepare_direct(self, time, *, short=False):
+        self.plan.update(network='devnet-1', sourceCommit='b'*40, nodeBinary={'sha256':'a'*64},
+                         workerBinary={'sha256':'e'*64}, manifestSha256='9'*64, verification=dict(nodes=8))
+        self.plan['firstPaidFinal'].update(selectedSeries=True)
+        if short:
+            del self.plan['longRunLimits']
+            self.plan['firstPaidFinal']['sessionSeconds']=7200
+        self.at(time, 200)
+        (self.root/'ledger').write_bytes(b'bound')
+        self.suite = sha256(b'bound').hexdigest()
+        clock = bounds.SessionClock(self.root/'ledger',self.plan,'a'*64,100,allocation_sha256='b'*64)
+        self.addCleanup(clock.lock.close)
+        self.plan['directService']=dict(candidateIndex=0)
+        return clock
+
+    def at(self, time, now):
+        time.monotonic.return_value = now
+        time.time_ns.return_value = (80000 + now)*bounds.NS
+
+    @patch('tb1_paid_limits.time')
+    def test_owner_cannot_run_or_renew_short_pair(self,time):
+        owner = self.prepare_direct(time, short=True)
+        with self.assertRaises(ValueError):
+            owner.begin()
+        self.at(time, 2900)
+        digest = owner.seal_direct(self.plan,'a'*64,'b'*64,self.suite)
+        with self.assertRaises(ValueError):
+            owner.check_allocation('a'*64,'b'*64)
+        owner.lock.close()
+        with self.assertRaises(ValueError):
+            self.clock(2900, 'e'*64)
+        (self.root/'ledger').write_bytes(b'other')
+        with self.assertRaisesRegex(ValueError,'different sealed'):
+            self.clock(2900,digest)
+        (self.root/'ledger').write_bytes(b'bound')
+        paid = self.clock(2900, digest)
+        self.assertTrue(paid.sealed)
+        self.assertEqual(paid.until,3100)
+        self.assertEqual(paid.begin(),7300)
+        paid.lock.close()
+        with self.assertRaises(ValueError):
+            self.clock(2900, digest)
+
+    @patch('tb1_paid_limits.time')
+    def test_long_owner_scope_and_restart(self,time):
+        owner = self.prepare_direct(time)
+        for key in ('session','sourceCommit','genesis','manifestSha256'):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                owner.seal_direct(dict(self.plan,**{key:'other'}),'a'*64,'b'*64,self.suite)
+        for a,b in [('a','c'),('c','b')]:
+            with self.assertRaises(ValueError):
+                owner.seal_direct(self.plan,a*64,b*64,self.suite)
+        altered = deepcopy(self.plan)
+        altered['longRunLimits']['budgetSompi']['external'] = 1
+        with self.assertRaises(ValueError):
+            owner.seal_direct(altered,'a'*64,'b'*64,self.suite)
+        digest = owner.seal_direct(self.plan,'a'*64,'b'*64,self.suite)
+        owner.lock.close()
+        self.at(time,3000)
+        paid = self.clock(3000,digest)
+        self.assertEqual(paid.until,3100)
+        self.assertEqual(paid.begin(),46200)
+        paid.lock.close()
+        self.at(time,5000)
+        resumed = self.clock(5000,digest)
+        self.assertEqual(resumed.begin(),46200)
+        resumed.lock.close()
+        (owner.root/'paid-launch.json').unlink()
+        with self.assertRaises(ValueError):
+            self.clock(5000,digest)
+
+    @patch('tb1_paid_limits.time')
+    def test_expired_allocation_never_seals(self,time):
+        owner = self.prepare_direct(time)
+        self.at(time,3100)
+        with self.assertRaisesRegex(ValueError,'expired'):
+            owner.seal_direct(self.plan,'a'*64,'b'*64,self.suite)
+        self.assertFalse((owner.root/'paid-launch.json').exists())
+        owner.lock.close()
+        with self.assertRaises(ValueError):
+            self.clock(3100)
+
     @patch('tb1_paid_limits.time')
     def test_resume_preserves_both_windows_and_samples(self, time):
         def advance(t):

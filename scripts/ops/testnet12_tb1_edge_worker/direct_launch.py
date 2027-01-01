@@ -428,7 +428,7 @@ def _model_inventory(root, installed, service, resident, model_assets, continuat
 
 
 def seal_paid(root, *, allocation_sha256, installed, service, resident, job, holder, producer_fee,
-              continuation=False, model_assets=None, **audit_inputs):
+              continuation=False, model_assets=None, clock=None, **audit_inputs):
     """Assemble the unsigned W10 launch from the confirmed predecessor, never a run grant."""
     from paid_direct_profile import direct_profile
     from . import direct_holder, direct_job, direct_resident
@@ -455,6 +455,8 @@ def seal_paid(root, *, allocation_sha256, installed, service, resident, job, hol
     from paid_direct_genesis import RESERVED_VERSION
     from .direct_preflight import require_supply, unsigned_preparation
     if installed.get("tb1CarriageVersion") == RESERVED_VERSION:
+        require(clock is not None, "W13 requires the original funding clock")
+        clock.check_scope(service["launch"], f.pin(predecessor), allocation_sha256)
         unsigned_preparation(installed, service, readback(installed,profile(root)[1]), resident["candidateIndex"])
     else:
         require_supply(installed, service)
@@ -503,7 +505,29 @@ def seal_paid(root, *, allocation_sha256, installed, service, resident, job, hol
     direct_holder.validate(root,manifest,topology,installed)
     direct_job.verify(root,terms,job)
     direct_resident.verify_inputs(root,resident_pin["sha256"],preparing=True)
-    return save("direct-paid-launch.json",manifest)
+    entry = save("direct-paid-launch.json",manifest)
+    if installed.get("tb1CarriageVersion") == RESERVED_VERSION:
+        _handoff(root, clock, manifest, entry["sha256"], f.pin(predecessor), allocation_sha256)
+    return entry
+
+
+def _handoff(root, clock, manifest, digest, predecessor, allocation):
+    """Retain the original suite. Only the bound copy can start the paid fleet."""
+    from tb1_session import bind_launch, ready_for_launch
+    clock.check_scope(manifest, predecessor, allocation)
+    source = document(clock.ledger, 8<<20)
+    require(sha256(source).hexdigest() == manifest["verification"]["planSha256"]
+            and sha256(canonical(manifest)).hexdigest() == digest, "changed preparation plan")
+    data = json.loads(source,object_pairs_hook=unique)
+    bind_launch(data, manifest, digest, manifest["genesis"])
+    path = clock.root.parent/"direct-verification.json"
+    raw = canonical(data)
+    retained(path, raw)
+    ready_for_launch(path, manifest, launch_digest=digest)
+    require(raw == document(path,8<<20) and canonical(manifest) == document(root/"direct-paid-launch.json",8<<20),
+            "different paid launch or verification plan")
+    require(clock.seal_direct(manifest, predecessor, allocation, sha256(raw).hexdigest()) == digest,
+            "different sealed launch")
 
 
 def production(root, topology, native, producer, entry, tip, allocation, models):

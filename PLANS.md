@@ -1,5 +1,15 @@
 # 実装計画と進捗
 
+## T13 44b　原資準備から有償運転までの時計
+
+固定版44a `5ca8dafdceea6c6b2ffef010c5646e619addce3f` の check44a、node44a、build44a は全て終了0。6本の埋込commit・SHA256一致、Rust 1,762件、Python 685件成功。10通りのGenesisで各8台の未起動構成と不正入力計80件を確認。版6の2構成で所有者の24コマンドずつを無署名で検査した。いずれも実会期には使わない。確認原本は統合ルートの evidence/t12-devnet-succession/verified44a.json と wallet44a/results.json。
+
+44bではPythonのみ変更した。版6の `direct_wallet.open_preparation` で選択前に確定できる原資配分、候補、Genesis、46行と6群、上限、初回Final観測条件を固定し、`fund_predecessor` は同じ準備時計でのみ署名処理へ進む。選択後に確定する `direct_launch.seal_paid` の起動原本と direct-verification.json を元の準備記録へ一度だけ対応付ける。元台帳を保全する。FirstFinalとFleetは実行前にその対応を照合する。短時間試験は準備を含む通算期限、長時間試験は準備最大3,000秒、準備完了後最大43,200秒を維持する。
+
+合成試験を含むPython回帰は364＋310＋15の異なる689件が成功。旧版と加算しない。検査ログと7ファイルのSHA256は evidence/t12-devnet-succession/verified44b.json（SHA256 ce8674fcd1c2eb52d9bf0ff3e133edb08bc9f9664adcbf5d0e241d49abd8ce0b）。共通GPT API予算不足で送信なし。
+
+未実証。8台の開始から原資配分、選択済み4 DBの監査、GC2有効化、常駐workerの有償運転までを自動起動する呼出元と実入力がまだ揃っていない。実台帳に基づく全工程の同時予約、初回・後続Final、6モデルCourt実測、全46行と追加6群を未合格とする。新会期、公開操作なし。
+
 ## T13 44a　選択親からの初回Job検査
 
 43cのPython回帰680件成功（統合ルート evidence/t12-devnet-succession/verified43c.json）。版6の起動前には未署名の計画、委員・有償担当の成熟、2 Jobの7区間、継続時の第3受付を検査する。旧版の起動条件を維持する。起動後の4登録とStartは毎回8台の選択位置と支払原本、3担当者は実受理、LeaseとJoint Readyは選択履歴を使う。

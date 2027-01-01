@@ -11,7 +11,7 @@ from pathlib import Path
 import time
 
 from protected_claim_observation import hash64, require, unsigned
-from tb1_session import unique
+from tb1_session import digest as valid_digest, unique
 from devnet_verification import RUN_SECONDS
 
 NS = 1_000_000_000
@@ -56,6 +56,20 @@ def _load(path):
     return data
 
 
+def _direct_scope(plan):
+    # The parent-dependent installation and worker files are not known at
+    # the first owner split. These fields must already be final.
+    keys = ('network','session','sourceCommit','nodeBinary','workerBinary','manifestSha256',
+            'genesis','verification','clock','firstPaidFinal')
+    require(plan['network'] == 'devnet-1' and plan['clock'] == {'mode':'wall'}
+            and plan['firstPaidFinal']['selectedSeries'] is True and plan['verification']['nodes'] == 8,
+            'expected an isolated direct preparation')
+    scope = {key:plan[key] for key in keys}
+    if 'longRunLimits' in plan:
+        scope['longRunLimits'] = plan['longRunLimits']
+    return sha256(_json(scope)).hexdigest()
+
+
 class SessionClock:
     """Keep preparation and operation separate, counting downtime in both.
 
@@ -63,23 +77,30 @@ class SessionClock:
     nor sleep can renew the lease. A reset of monotonic time can only shorten
     the estimate based on wall time. A wall rollback before the anchor stops.
     """
-    def __init__(self, ledger, plan, digest, started):
+    def __init__(self, ledger, plan, digest, started, *, allocation_sha256=None):
         prep, self.seconds = durations(plan)
         self.long = 'longRunLimits' in plan
         self.bound = dict(session=plan['session'], genesis=hash64(plan['genesis']), launchSha256=digest,
                           preparationSeconds=prep, sessionSeconds=self.seconds)
+        self.allocating = allocation_sha256 is not None
+        self.sealed = False
+        if self.allocating:
+            require(valid_digest(allocation_sha256) and valid_digest(digest) and 'directService' not in plan,
+                    'invalid allocation or already installed service')
+            self.bound.update(allocationSha256=allocation_sha256,scopeSha256=_direct_scope(plan))
+        self.ledger = ledger
         self.root = ledger.parent / 'paid-session-clock'
         self.root.mkdir(mode=0o700, exist_ok=True)
         require(not self.root.is_symlink(), 'invalid paid clock directory')
         self.lock = os.fdopen(os.open(self.root / 'lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), 'r+b')
         try:
             fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            self._open(started, prep)
+            self._open(started, prep, plan)
         except BaseException:
             self.lock.close()
             raise
 
-    def _open(self, started, prep):
+    def _open(self, started, prep, plan):
         anchor = self.root / 'preparation.json'
         run = self.root / 'operation.json'
         if not os.path.lexists(anchor):
@@ -89,6 +110,23 @@ class SessionClock:
             _save(anchor, dict(self.bound, wallNs=time.time_ns() - int(elapsed * NS),
                                monotonicNs=int(started * NS)))
         self.prep = _load(anchor)
+        link = self.root/'paid-launch.json'
+        self.prep_bound = self.bound
+        if self.allocating:
+            require(not os.path.lexists(link) and not os.path.lexists(run), 'owner preparation is already sealed')
+        elif 'allocationSha256' in self.prep:
+            require('directService' in plan and sha256(_json(plan)).hexdigest() == self.bound['launchSha256']
+                    and self.prep['scopeSha256'] == _direct_scope(plan)
+                    and os.path.lexists(link), 'different or unsealed direct preparation')
+            self.prep_bound = dict(self.bound,launchSha256=self.prep['launchSha256'])
+            self.ledger_sha256 = sha256(self.ledger.read_bytes()).hexdigest()
+            require(_load(link) == dict(self.bound,verificationSha256=self.ledger_sha256,
+                                        preparationSha256=sha256(_json(self.prep)).hexdigest()),
+                    'different sealed direct launch')
+            self.sealed = True
+        else:
+            require(not os.path.lexists(link), 'lost original allocation clock')
+        require(all(self.prep[k] == v for k,v in self.prep_bound.items()), 'different paid session or limits')
         self.resumed = os.path.lexists(run)
         require(not self.resumed or self.long, 'short session already entered operation')
         if self.resumed:
@@ -105,7 +143,8 @@ class SessionClock:
         self.check()
 
     def _deadline(self, record, duration):
-        require(all(record[k] == v for k, v in self.bound.items()), 'different paid session or limits')
+        expected = self.prep_bound if record is self.prep else self.bound
+        require(all(record[k] == v for k, v in expected.items()), 'different paid session or limits')
         self.wall_start = unsigned(record['wallNs'])
         self.wall_stop = self.wall_start + duration * NS
         return min(unsigned(record['monotonicNs']) / NS + duration,
@@ -122,8 +161,36 @@ class SessionClock:
         require(not self.expired(),
                 'paid preparation expired' if self.operation is None else 'paid session expired')
 
-    def begin(self):
+    def check_allocation(self, predecessor, allocation):
         self.check()
+        require(self.allocating and not self.lock.closed and self.operation is None
+                and not os.path.lexists(self.root/'paid-launch.json')
+                and self.bound['launchSha256'] == predecessor and self.bound['allocationSha256'] == allocation
+                and self.prep == _load(self.root/'preparation.json'), 'different or sealed owner preparation')
+
+    def check_scope(self, plan, predecessor, allocation):
+        self.check_allocation(predecessor, allocation)
+        require(self.bound['scopeSha256'] == _direct_scope(plan), 'changed direct session scope')
+
+    def seal_direct(self, plan, predecessor, allocation, verification_sha256):
+        """Keep the immutable preparation anchor, including for a short pair."""
+        self.check_scope(plan, predecessor, allocation)
+        require('directService' in plan and valid_digest(verification_sha256), 'missing paid installation')
+        final = dict(self.bound)
+        del final['scopeSha256'],final['allocationSha256']
+        final.update(launchSha256=sha256(_json(plan)).hexdigest(), verificationSha256=verification_sha256,
+                     preparationSha256=sha256(_json(self.prep)).hexdigest())
+        self.check()
+        _save(self.root/'paid-launch.json',final)
+        self.check()
+        return final['launchSha256']
+
+    def begin(self):
+        require(not self.allocating and not self.lock.closed, 'owner preparation cannot start operation')
+        self.check()
+        if self.sealed:
+            require(sha256(self.ledger.read_bytes()).hexdigest() == self.ledger_sha256
+                    and self.prep == _load(self.root/'preparation.json'), 'changed direct preparation or suite')
         if self.operation is None:
             anchor = dict(self.bound, preparationSha256=sha256(_json(self.prep)).hexdigest(),
                           monotonicNs=int(time.monotonic() * NS), wallNs=time.time_ns())

@@ -271,6 +271,27 @@ def ready_for_launch(path, manifest, *, launch_digest):
     return report
 
 
+def bind_launch(data, plan, launch_digest, direct_genesis=None):
+    """Bind an unstarted suite without replacing its original per-case procedures."""
+    require(digest(launch_digest) and not set(data).intersection(
+            ("launchSha256", "directGenesis", "courtModels", "sourceLedgerSha256")),
+            "expected an unbound verification plan")
+    require((plan["session"], plan["sourceCommit"], plan["nodeBinary"]["sha256"]) ==
+            (data["session"], data["commit"], data["binarySha256"]), "launch candidate differs")
+    data["launchSha256"] = launch_digest
+    if direct_genesis is not None:
+        require(identity(direct_genesis) and direct_genesis == plan["genesis"]
+                and plan["clock"] == {"mode":"wall"}, "expected direct Genesis of a pinned wall-clock launch")
+        data["directGenesis"] = direct_genesis
+        import devnet_court_traffic
+        models = devnet_court_traffic.models(plan)
+        if models:
+            data["courtModels"] = models
+            for row in data["cases"]:
+                if row["id"] in devnet_court_traffic.CASES:
+                    row["plan"] += " court/traffic.json で6モデル別に直接取得、公開要求、局所裁定、支払復元を照合。"
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
@@ -291,20 +312,9 @@ def main(argv=None):
         if args.launch:
             raw = args.launch.read_bytes()
             plan = json.loads(raw, object_pairs_hook=unique)
-            require((plan["session"], plan["sourceCommit"], plan["nodeBinary"]["sha256"]) ==
-                    (args.session, args.commit, args.binary_sha256), "launch candidate differs")
-            data["launchSha256"] = hashlib.sha256(raw).hexdigest()
-        if args.direct_genesis is not None:
-            require(args.launch and identity(args.direct_genesis) and args.direct_genesis == plan["genesis"]
-                    and plan["clock"] == {"mode":"wall"}, "expected direct Genesis of a pinned wall-clock launch")
-            data["directGenesis"] = args.direct_genesis
-            import devnet_court_traffic
-            models = devnet_court_traffic.models(plan)
-            if models:
-                data["courtModels"] = models
-                for row in data["cases"]:
-                    if row["id"] in devnet_court_traffic.CASES:
-                        row["plan"] = "court/traffic.json で6モデル別に直接取得、公開要求、局所裁定、支払復元を照合。"
+            bind_launch(data, plan, hashlib.sha256(raw).hexdigest(), args.direct_genesis)
+        else:
+            require(args.direct_genesis is None, "direct Genesis requires a launch")
         with args.path.open("x", encoding="utf-8") as stream:
             json.dump(data, stream, ensure_ascii=False, indent=2)
             stream.write("\n")

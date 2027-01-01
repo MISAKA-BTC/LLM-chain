@@ -450,6 +450,19 @@ def pinned_document(path, digest=None):
     return json.loads(raw,object_pairs_hook=unique)
 
 
+def check_preparation(root, observer):
+    clock = observer.clock
+    require(clock.sealed and not clock.lock.closed and clock.bound['launchSha256'] == observer.digest
+            and observer.ledger == clock.root.parent/'direct-verification.json'
+            and clock.ledger_sha256 == sha256(observer.ledger.read_bytes()).hexdigest(),
+            'W13 requires the original sealed allocation clock')
+    clock.check()
+    require(pinned_document(root/'direct-preparation.json') == dict(clock=str(clock.root.resolve()),
+            preparationSha256=sha256(canonical(clock.prep)).hexdigest()), 'different W13 owner preparation')
+    pinned_document(root/'direct-predecessor-launch.json',clock.prep['launchSha256'])
+    pinned_document(root/'direct-allocation.json',clock.prep['allocationSha256'])
+
+
 class Fleet:
     """The supervisor owns process lifetime, session lock and the original cutoff."""
     def __init__(self, observer, pin, nodes, rpc):
@@ -480,6 +493,7 @@ class Fleet:
         self.fixed = readback(native,(root/MANIFEST).read_bytes())
         from .direct_resident import verify_inputs
         if native.get('tb1CarriageVersion') == RESERVED_VERSION:
+            check_preparation(root,observer)
             require('publication' in resident and observer.clock.long == ('longRunLimits' in plan['launch']),
                     'W13 setup requires a paid resident and a matching session')
             verify_inputs(root,auth['residentSha256'],preparing=True)
