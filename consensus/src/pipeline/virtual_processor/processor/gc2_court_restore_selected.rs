@@ -1286,17 +1286,46 @@ impl<'a> History<'a> {
     ) -> io::Result<()> {
         let floor = self.selected.court_history_floor_v3();
         let account = state.gc2_court_material_account_v3(row.claim)?.ok_or_else(|| invalid("missing Court release account"))?;
-        self.replacements.include(state, row, &account, through, false)?;
-        self.direct_deposits(state, row, through, None, false)?;
-        // Neither an unpublished failure nor an older funded book can
-        // exclude a later selected ruling. No earlier carrier is assured
-        // on this branch, so retain its predecessor as the stopping point.
         let vp = self.vp;
         let header = |id| -> io::Result<(u64, u64)> {
             let h = vp.headers_store.get_header(id).map_err(reader_store_io_error)?;
             check_history_header_v1(&h, id)?;
             Ok((h.daa_score, h.blue_score))
         };
+        if self.tip != floor.0 {
+            let owner = self.court_floor_snapshot()?.state_owner();
+            let result = state.check_gc2_supplier_prefix_v3(&row, &owner, |block, daa, ms| {
+                if self.vp.is_consensus_exiting.load(std::sync::atomic::Ordering::Acquire) {
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
+                if block == floor.0 || daa < floor.1 || daa > through {
+                    return Err(invalid("new supplier observation is outside the retained suffix"));
+                }
+                // The fee and empty-turn readers below already queue each
+                // physical event once. Only the cuts can lack a carrier.
+                let point = ms.map(|ms| CourtPointV3 { block, daa, ms });
+                let score = if let Some(at) = point
+                    && (row.locked == Some(at) || row.missed.is_some_and(|m| m.0 == at))
+                {
+                    self.position(at, floor.1, through)?
+                } else {
+                    let (actual, score) = header(block)?;
+                    if actual != daa {
+                        return Err(invalid("supplier observation changed its original DAA"));
+                    }
+                    score
+                };
+                if score <= floor.2 {
+                    return Err(invalid("new supplier observation precedes its pinned account"));
+                }
+                Ok(score)
+            });
+            let pin = self.publication_floor.as_ref().ok_or_else(|| invalid("missing supplier checkpoint owner"))?;
+            self.vp.check_palw_historical_state_v1(pin)?;
+            result?;
+        }
+        self.replacements.include(state, row, &account, through, false)?;
+        self.direct_deposits(state, row, through, None, false)?;
         // Even a claim without a Publish can own paid material turns.
         // Keep them on the shared selected walk: payment occurs on the
         // next selected child, not in the block carrying the request.
@@ -1354,6 +1383,9 @@ impl<'a> History<'a> {
             },
         )?;
         self.materials.archived = archived;
+        // Neither an unpublished failure nor an older funded book can
+        // exclude a later selected ruling. No earlier carrier is assured
+        // on this branch, so retain its predecessor as the stopping point.
         if let Some((decision, _)) = row.adverse
             && retained_ruling(row.original, decision, floor, header)?
         {

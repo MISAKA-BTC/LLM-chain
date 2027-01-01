@@ -3,6 +3,7 @@
 //! created these retained obligations.
 use super::*;
 mod archive;
+mod prefix;
 use crate::{
     block::Block,
     palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
