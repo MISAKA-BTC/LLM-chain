@@ -109,7 +109,8 @@ impl State {
     /// Each successful delivery can clear at most one paid notice. The
     /// signed carrier's coordinate was installed immediately before the
     /// deletion. A later notice for this Claim is a different receipt.
-    pub fn gc2_resolved_capacity_v3(
+    #[cfg(test)]
+    fn gc2_resolved_capacity_v3(
         &self,
         claim: Hash64,
         delivery: &PalwStateDeltaV2,
