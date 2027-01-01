@@ -148,6 +148,46 @@ crate::palw_native_resource_v1::native_struct!(FaultRecord;lease,case,fault,acto
 crate::palw_native_resource_v1::wire::wire_struct!(FaultRecord;Hash64,WorkFactsCaseV1,WorkFactsFaultReceiptV1,Vec<IndividualWorkFaultV1>,PalwBlockContextV2,u64);
 
 impl PalwChainStateV2 {
+    // The separate archive walk re-authenticates all signatures. Join one
+    // physical debit back to that exact decision without another signature
+    // pass or attributing the current replacement's lot to an earlier seat.
+    pub(in crate::palw_state_v2) fn minimal_work_debit_actor(
+        &self, claim: Hash64, matches: impl Fn(&IndividualWorkFaultV1) -> bool,
+    ) -> io::Result<(IndividualWorkFaultV1, PalwBlockContextV2, Hash64)> {
+        let route = self.kernel_route.as_ref().ok_or_else(|| invalid("missing CCU Court route"))?;
+        let raw = route.aux.get(&(TABLE, key(FAULT, claim))).ok_or_else(|| invalid("missing CCU Court judgement"))?;
+        // Skip the variable-length disclosure in place. Only the fixed
+        // receipt, the original point and at most three actors are needed.
+        let mut reader = NativeWireReaderV1::new(raw.as_slice(), raw.len() as u64);
+        Hash64::scan_native_wire_v1(&mut reader)?; // lease
+        if reader.short()? != VERSION || Hash64::deserialize_reader(&mut reader)? != claim {
+            return Err(invalid("CCU debit changed filing scope"));
+        }
+        court::WorkFactsEvidenceV1::scan_native_wire_v1(&mut reader)?;
+        let fault = WorkFactsFaultReceiptV1::deserialize_reader(&mut reader)?;
+        let count = reader.word()?;
+        if fault.version != VERSION || fault.source.claim != claim || !(1..=3).contains(&count) {
+            return Err(invalid("CCU debit changed actor count or claim"));
+        }
+        let mut selected = None;
+        let decision = fault.id();
+        for _ in 0..count {
+            let actor = IndividualWorkFaultV1::deserialize_reader(&mut reader)?;
+            if actor.version != VERSION || actor.claim != claim || actor.fault != decision {
+                return Err(invalid("CCU principal debit changed actor or decision"));
+            }
+            if matches(&actor) && selected.replace(actor).is_some() {
+                return Err(invalid("ambiguous CCU principal debit"));
+            }
+        }
+        let accepted = PalwBlockContextV2::deserialize_reader(&mut reader)?;
+        let _clock_ms = u64::deserialize_reader(&mut reader)?;
+        if reader.remaining() != 0 || accepted.block == Hash64::default() {
+            return Err(invalid("invalid CCU principal debit point"));
+        }
+        Ok((selected.ok_or_else(|| invalid("unattributed CCU principal debit"))?, accepted, fault.evidence))
+    }
+
     pub(crate) fn minimal_work_fault_reporter_independent(&self,offence:Hash64,claim:Hash64,reporter:PalwBondKeyV2)
         ->io::Result<Option<bool>>{
         let Some(route)=&self.kernel_route else{return Ok(None)};
@@ -199,3 +239,6 @@ impl PalwChainStateV2 {
         Ok(row.actors.iter().map(super::super::bmr1::qf1::minimal_work_offence_id).collect())
     }
 }
+
+#[cfg(test)]
+mod debit_tests;

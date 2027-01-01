@@ -8,8 +8,10 @@ pub fn minimal_work_offence_id(f:&IndividualWorkFaultV1)->Hash64 {
 pub(in crate::palw_state_v2) fn collect_minimal_work_fault(b:&mut TransitionBuilder<'_>,p:&PalwBlockContextV2,
     proof:&VerifiedIndividualWorkFaultV1,evidence:Hash64,filing_daa:u64)->Result<Hash64,PalwStateV2Error>{
     let f=proof.receipt();let offence=minimal_work_offence_id(f);
-    if b.state.qf1_bmr1_recovery(offence).is_some(){return Ok(offence)}
-    if b.state.consumed_offence(&offence).is_some(){return Err(INVALID)}
+    // The only caller is binding a fresh judgement. A pre-existing
+    // receipt cannot be adopted by a second decision, even with zero debit.
+    if b.state.consumed_offence(&offence).is_some() || read::<RecoveryReceipt>(&b.state, recovery_key(offence))?.is_some()
+        || filing_daa != p.daa_score {return Err(INVALID)}
     let work=b.state.minimal_review_candidate_set(f.claim).map_err(|_|INVALID)?.ok_or(INVALID)?;
     let (d,pointer,cap)=match f.actor {
         WorkFaultActorV1::Miner=>{
@@ -24,7 +26,10 @@ pub(in crate::palw_state_v2) fn collect_minimal_work_fault(b:&mut TransitionBuil
             (if role==ReviewRoleV1::G14{Duty::Gc2G14}else{Duty::Gc2GateC},f.allocation,work.policy.role_liability_sompi[role.index()])
         }
     };
-    let lot=b.state.bmr1_lot(f.responsibility_source,f.liability_lot).ok_or(INVALID)?;
+    let lot=b.state.bmr1_lot_checked_v1(f.responsibility_source,f.liability_lot)?.ok_or(INVALID)?;
+    // Neither an unsigned replacement nor an already closed review lot
+    // supplies principal. The Miner can separately have a retirement.
+    if f.actor!=WorkFaultActorV1::Miner && (!lot.held || lot.remaining!=cap || lot.sequence!=0) {return Err(INVALID)}
     let source=b.state.bmr1_source(f.responsibility_source).ok_or(INVALID)?;
     if lot.owner!=f.operator||lot.model!=work.source.model||lot.purpose!=d.purpose()||lot.remaining>cap{return Err(INVALID)}
     let debit=if lot.remaining==0 {0}else{
@@ -80,7 +85,12 @@ pub(in crate::palw_state_v2) fn check_minimal_work_recovery(state:&PalwChainStat
         WorkFaultActorV1::G14=>work.policy.role_liability_sompi[0],
         WorkFaultActorV1::GateC=>work.policy.role_liability_sompi[1],
     };
-    let lot=state.bmr1_lot(f.responsibility_source,f.liability_lot).ok_or(INVALID)?;
+    let lot=state.bmr1_lot_checked_v1(f.responsibility_source,f.liability_lot)?.ok_or(INVALID)?;
+    if f.actor!=WorkFaultActorV1::Miner {
+        super::super::minimal_review::check_reviewer_debit(lot,cap,f,receipt)?;
+    } else if lot.purpose!=Purpose::Mining || lot.remaining.checked_add(receipt.principal_debit).is_none_or(|sum|sum>cap) {
+        return Err(INVALID);
+    }
     if receipt.cap!=cap||receipt.principal_debit>cap||receipt.opening_sequence>lot.sequence
         ||lot.owner!=f.operator||lot.model!=work.source.model||receipt.principal_debit>0&&receipt.opening_sequence>=lot.sequence {
         return Err(INVALID);

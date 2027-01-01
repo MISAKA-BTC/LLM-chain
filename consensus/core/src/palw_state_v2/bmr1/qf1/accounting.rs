@@ -371,8 +371,26 @@ pub(super) fn audit(state: &PalwChainStateV2, fence: Option<Finder40Fence>) -> C
         let lot = debits.record(state, r.funding, r.lot, r.opening_sequence, r.principal_debit)?;
         let service = consumed.kind == PalwOffenceKindV1::Tb1ReleaseConflict;
         let split = if service { service_split(route, r.claim) } else { split_from_route(route, r.claim) }.map_err(|_| INVALID)?;
-        if consumed.kind == PalwOffenceKindV1::CourtConviction && split == CourtSplit::Finder40 {
-            work_filing::check_receipt(state, r)?;
+        if consumed.kind == PalwOffenceKindV1::CourtConviction {
+            // The archive checks actor -> receipt. Reverse that join here:
+            // a surplus receipt must not survive merely because totals match.
+            let (actor, point, evidence) =
+                state.minimal_work_debit_actor(r.claim, |a| minimal_work_offence_id(a) == id).map_err(|_| INVALID)?;
+            if r.decision != point.block
+                || r.evidence_case != point.block
+                || r.filing_daa != point.daa_score
+                || consumed.accepted_daa != point.daa_score
+                || r.evidence != evidence
+                || r.case != actor.fault
+                || r.funding != actor.responsibility_source
+                || r.lot != actor.liability_lot
+            {
+                return Err(INVALID);
+            }
+            check_minimal_work_recovery(state, &actor, &r)?;
+            if split == CourtSplit::Finder40 {
+                work_filing::check_receipt(state, r)?;
+            }
         }
         if consumed.claim_id != r.claim
             || consumed.collected != r.principal_debit

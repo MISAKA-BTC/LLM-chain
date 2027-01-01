@@ -39,6 +39,31 @@ impl PalwChainStateV2 {
                 return Err(RIGHT);
             }
         }
+        // Individual CCU convictions always enter the ordinary reveal
+        // sweep. They cannot use another contract's immediate priority
+        // payment or forfeit at the inclusive last disclosure point.
+        if let Some(route) = &self.kernel_route {
+            for entry in records(route, row(COLLECTION, &[])) {
+                let (offence, raw) = entry?;
+                let conviction = self.consumed_offence(&offence).ok_or(RIGHT)?;
+                if conviction.kind != PalwOffenceKindV1::CourtConviction {
+                    continue;
+                }
+                let receipt: RecoveryReceipt = borsh::from_slice(raw).map_err(|_| RIGHT)?;
+                if receipt.finder_reserve == 0 {
+                    continue;
+                }
+                let end = conviction.accepted_daa.checked_add(params.window_receipt()).ok_or(RIGHT)?;
+                let award = native_reporter_binding_id_v1(offence);
+                let paid_at = self.bond_budget.as_ref().and_then(|book| book.reporter_income.get(&award)).and_then(|b| b.awarded_daa);
+                if receipt.remaining_reserve() != Some(if now <= end { receipt.finder_reserve } else { 0 })
+                    || self.reward_pending(&offence).is_some() != (now <= end)
+                    || paid_at.is_some_and(|at| at <= end)
+                {
+                    return Err(RIGHT);
+                }
+            }
+        }
         // A migrated old award can have a binding and legacy cash together.
         // Only post-fence awards require the permanent funded debt row.
         if params.reporter_income_active_at(now) {
@@ -102,6 +127,9 @@ impl PalwChainStateV2 {
                 || o.ordinal != 0
                 || r.accepted_daa > m.settled_daa
                 || m.amount > r.collected
+                || r.kind == PalwOffenceKindV1::CourtConviction
+                    && self.qf1_bmr1_recovery(id).is_some()
+                    && r.accepted_daa.checked_add(params.window_receipt()).is_none_or(|end| m.settled_daa <= end)
                 || self.qf1_bmr1_recovery(id).is_some_and(|receipt| receipt.awarded != m.amount)
                 || producer_award::settled_amount(self, id)?.is_some_and(|amount| amount != m.amount)
                 || self.reward_pending(&id).is_some()

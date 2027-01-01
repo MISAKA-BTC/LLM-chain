@@ -492,3 +492,76 @@ fn migration_keeps_only_the_winner_of_a_real_pending_reward() {
     state.consumed_offences.remove(&id_offence);
     assert!(state.check_bmr1_recoveries_v1().is_err());
 }
+
+#[test]
+fn individual_court_reserve_forfeits_only_after_reveal_and_counts_only_the_reserve() {
+    let mut initial = conviction();
+    let id = Hash64::from_u64_word;
+    let offence = id(8);
+    let params = PalwStateParamsV2::new(100, 10, 10, 20, 500, 1000, id(1), 4, 1000, 100, 1000, 0).unwrap().with_rcore_plus_mirrors(
+        Some(0),
+        100,
+        Vec::new(),
+    );
+    let end = 10 + params.window_receipt();
+    initial.last_point.as_mut().unwrap().daa_score = end;
+    initial.bonds.get_mut(&bond(1)).unwrap().slashed = 100;
+    let extras = PalwTransitionExtrasV1::default();
+    let mut b = TransitionBuilder::new(&initial, &params, false, false, false, false, &extras);
+    let reserve = CourtSplit::Legacy49.reserve(100) as u64;
+    let receipt = RecoveryReceipt {
+        claim: id(9),
+        decision: id(10),
+        case: id(11),
+        evidence_case: id(10),
+        evidence: id(12),
+        funding: bond(1),
+        lot: 1,
+        opening_sequence: 0,
+        cap: 200,
+        principal_debit: 100,
+        finder_reserve: reserve,
+        initial_burn: 100 - reserve,
+        filing_daa: 10,
+        finder_output: None,
+        awarded: 0,
+        terminal_burn: 0,
+    };
+    receipt.write_open(&mut b, offence).unwrap();
+    update_totals(&mut b, |t| {
+        t.recovered = 100;
+        t.finder_reserved = reserve.into();
+        t.court_burn = receipt.initial_burn.into();
+        Some(())
+    })
+    .unwrap();
+    b.write_reward_pending(
+        offence,
+        Some(PalwPendingRewardV1 { amount: reserve, reveal_until: end, evidence_id: receipt.evidence, best: None }),
+    )
+    .unwrap();
+    let point = *b.state.last_point().unwrap();
+    sweep_reward_reveals(&mut b, &point).unwrap();
+    assert!(b.state.reward_pending(&offence).is_some());
+    b.state.check_restored_reporter_payments_v1(&params).unwrap();
+    let held = b.state.clone();
+    let at = b.entries.len();
+    let closed = PalwBlockContextV2 { block: id(13), daa_score: end + 1, blue_score: point.blue_score + 1, ..point };
+    sweep_reward_reveals(&mut b, &closed).unwrap();
+    // The same terminal rows cannot have existed at the inclusive deadline.
+    assert!(b.state.check_restored_reporter_payments_v1(&params).is_err());
+    b.state.last_point = Some(closed);
+    b.state.check_restored_reporter_payments_v1(&params).unwrap();
+    disbursements(&b.state).unwrap();
+    assert_eq!(b.state.qf1_bmr1_recovery(offence).unwrap().terminal_burn, reserve);
+    assert_eq!(b.state.bmr1_supply_totals().unwrap().court_burn, 100);
+    assert_eq!(b.state.reporter_counters.forgone_sompi, u128::from(reserve));
+    let mut missing = b.state.clone();
+    missing.reporter_counters.forgone_sompi -= 1;
+    assert!(disbursements(&missing).is_err());
+    for entry in b.entries[at..].iter().rev() {
+        apply_delta_entry(&mut b.state, entry, true).unwrap();
+    }
+    b.state.last_point = Some(point);
+    assert_eq!(b.state.state_root(), held.state_root());
+}
