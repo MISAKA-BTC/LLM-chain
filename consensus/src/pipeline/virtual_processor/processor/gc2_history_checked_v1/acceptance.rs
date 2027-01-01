@@ -1,7 +1,9 @@
 //! A missing physical acceptance row can be reopened from full retained
 //! bodies only if the resulting groups reproduce BOTH commitments. An
 //! existing publication of the same fold may supply partial acceptance.
+//! For historical folds, the original UTXO delta may identify the sources.
 //! No subset search, status change, DB write or repair of malformed rows.
+mod delta;
 use super::{VirtualStateProcessor, binding_error, check_history_header_v1, invalid, reader_store_io_error};
 use crate::model::stores::{headers::HeaderStoreReader, qf1_legacy::verify_stored_body};
 use kaspa_consensus_core::{
@@ -68,13 +70,7 @@ fn project(groups: &mut AcceptanceData, ids: &[BlockHash]) -> bool {
     rest.is_empty()
 }
 
-fn authenticate<T>(
-    groups: &AcceptanceData,
-    previous: BlockHash,
-    expected: BlockHash,
-    missing: io::Error,
-    bind: impl FnOnce(&AcceptanceData) -> Result<T, HeaderBindingError>,
-) -> io::Result<T> {
+fn matches_ids(groups: &AcceptanceData, previous: BlockHash, expected: BlockHash) -> io::Result<bool> {
     let count = groups.iter().try_fold(0usize, |n, g| n.checked_add(g.accepted_transactions.len())).ok_or(ErrorKind::OutOfMemory)?;
     {
         // One ID vector, stable sort scratch, and fewer than 4N tree nodes.
@@ -86,10 +82,43 @@ fn authenticate<T>(
         for group in groups {
             ids.extend(group.accepted_transactions.iter().map(|tx| tx.transaction_id));
         }
-        if chained_accepted_id_root(previous, ids) != expected {
-            return Err(missing);
-        }
+        Ok(chained_accepted_id_root(previous, ids) == expected)
     }
+}
+
+fn authenticate<T>(
+    groups: &AcceptanceData,
+    previous: BlockHash,
+    expected: BlockHash,
+    missing: io::Error,
+    bind: impl FnOnce(&AcceptanceData) -> Result<T, HeaderBindingError>,
+) -> io::Result<T> {
+    if !matches_ids(groups, previous, expected)? {
+        return Err(missing);
+    }
+    bind_order(groups, missing, bind)
+}
+
+fn historical<T>(
+    groups: &mut AcceptanceData,
+    previous: BlockHash,
+    expected: BlockHash,
+    missing: io::Error,
+    recover: impl FnOnce(&mut AcceptanceData) -> io::Result<()>,
+    bind: impl FnOnce(&AcceptanceData) -> Result<T, HeaderBindingError>,
+) -> io::Result<T> {
+    if matches_ids(groups, previous, expected)? {
+        return bind_order(groups, missing, bind);
+    }
+    recover(groups)?;
+    authenticate(groups, previous, expected, missing, bind)
+}
+
+fn bind_order<T>(
+    groups: &AcceptanceData,
+    missing: io::Error,
+    bind: impl FnOnce(&AcceptanceData) -> Result<T, HeaderBindingError>,
+) -> io::Result<T> {
     // The ID tree sorts its leaves. Only restore_link binds order, source
     // and ordinal, including an empty merge group and the EXEC annex.
     bind(groups).map_err(|error| match error {
@@ -161,7 +190,7 @@ impl VirtualStateProcessor {
             }
             result
         } else {
-            authenticate(&groups, previous, header.accepted_id_merkle_root, missing, bind)
+            historical(&mut groups, previous, header.accepted_id_merkle_root, missing, |rows| delta::project(self, rows, header), bind)
         };
         visit(authenticated?, &groups)
     }
