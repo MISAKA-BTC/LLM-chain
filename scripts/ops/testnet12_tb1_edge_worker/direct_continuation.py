@@ -232,7 +232,7 @@ def projected(plan, service, candidate, *, materials=None, timeline=None, policy
             require(job_row['positions']['claim']['daa']<review_daa
                     and job_row['positions']['final']['daa']<deadline,
                     'projected pair exceeds original Claim or Job deadline')
-    after = second['positions']['final']['edge']+1
+    after = second.get('acceptingChildren',second['positions'])['final']['edge']+1
     until = min(end,initial+len(job['original_fee_inputs']))
     for sequence in generation['intakeSequences']:
         if not second['sequence'] < sequence < until:
@@ -246,10 +246,16 @@ def projected(plan, service, candidate, *, materials=None, timeline=None, policy
     raise ValueError('no eligible third intake after the projected pair within the initial lease')
 
 
-def _screen(plan,service,candidate,materials=None,policy=None):
+def _screen(plan,service,candidate,materials=None,policy=None,*,native=None):
     timeline = preflight.Timeline(service)
     report = {}
-    preflight._candidate(timeline,service,candidate,preflight._fleet(service,timeline),report,commissioned=True)
+    per_edge = native is not None and native.get('tb1CarriageVersion') in preflight.EDGE_VERSIONS
+    phases = None
+    if per_edge:
+        from .direct_carriage import profile_bounds
+        phases = profile_bounds(native).get('controlPhases')
+    preflight._candidate(timeline,service,candidate,preflight._fleet(service,timeline),report,
+                         commissioned=True,per_edge=per_edge,phases=phases)
     projected(plan,service,report,materials=materials,timeline=timeline,policy=policy)
 
 
@@ -270,4 +276,4 @@ def verify_inputs(network, plan, service, candidate, fixed):
             and job[256:320].hex()==job[3541:3605].hex()==service['pin']['fleetRoots'][plan['model']],
             'different TIR root or admission in the continuation template')
     direct_original._terms(native,plan,service,job,review)
-    _screen(plan,service,candidate,(job,fee,review),profile['review'])
+    _screen(plan,service,candidate,(job,fee,review),profile['review'],native=native)

@@ -208,6 +208,43 @@ class Rules(TestCase):
         candidate['terms'][0]['startEdge'] = 25
         return candidate
 
+    def test_w13_final_and_its_child_must_both_fit_the_native_cut(self):
+        self.w12_plan()
+        view = self.native['tb1CarriageCapacity']
+        self.r['version'] = view['version'] = self.native['tb1CarriageVersion'] = 6
+        self.r['rulesId'] = view['rulesId'] = self.native['tb1CarriageRulesId'] = c.rules_id(self.r,1000)
+        view['controlPhases'] = [[None,-30001,2],[-30000,-1,4],[0,30000,5],[210000,240000,3],
+                                 [240000,270000,5],[450000,480000,3],[480000,510000,2]]
+        def projection():
+            return preflight.compare(self.native,self.plan)['candidates'][0]
+        report = projection()
+        self.assertTrue(report['timelineFits'])
+        self.assertFalse(report['projected'])
+        first, second = report['pair']
+        for job in report['pair']:
+            start = self.plan['originMs']+job['sequence']*600000
+            self.assertGreaterEqual(job['positions']['final']['clockMs'],start+480000)
+            self.assertLessEqual(job['acceptingChildren']['final']['clockMs'],start+510000)
+            self.assertLess(job['acceptingChildren']['job']['clockMs'],start-30000)
+            self.assertEqual(len(job['phaseLowerBounds']),7)
+        self.assertGreater(second['positions']['job']['edge'],first['acceptingChildren']['final']['edge'])
+        cut = first['phaseLowerBounds']['final']['throughMs']
+        child = first['acceptingChildren']['final']['edge']
+        for row in self.plan['opportunities'][child:]:
+            row['clockMs'] = max(row['clockMs'],cut+1)
+        self.assertIn('W13 final needs 2 distinct',projection()['blocked'])
+
+    def test_w13_shared_inclusive_boundary_is_consumed_once(self):
+        from types import SimpleNamespace
+        t = SimpleNamespace(rows=[dict(daa=3)]*4,clocks=[10,20,30,40],end=4)
+        need = dict(a=dict(fromMs=10,throughMs=20,minimumPositions=2),
+                    b=dict(fromMs=20,throughMs=40,minimumPositions=2))
+        check = lambda: preflight._phase_positions(t,need,0,0,4,41)
+        self.assertEqual(check()['b']['firstEdge'],2)
+        t.rows[-1] = dict(daa=4)
+        with self.assertRaisesRegex(ValueError,'available 1'):
+            check()
+
     def test_w12_projected_start_lease_and_final_need_committing_children(self):
         candidate = self.w12_plan()
         report = preflight.compare(self.native,self.plan)['candidates'][0]

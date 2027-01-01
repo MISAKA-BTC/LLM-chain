@@ -383,7 +383,30 @@ def _round(t, lease, n, duty):
     return dict(sequence=n,startMs=start,intakeCut=start-CLOSE_LEAD,stages=cuts)
 
 
-def _job(t, cycle, previous, contract, duty, next_start):
+def _phase_positions(t, phases, s, edge, until_daa, until_ms):
+    """Necessary selected edges only. Never infer authority from a calendar.
+
+    Adjacent phase bounds are inclusive. In particular an edge at S+240s
+    cannot be both the last Original turn and the first PANEL turn.
+    """
+    cursor = edge
+    end = bisect_left(t.rows, until_daa, lo=edge, hi=t.end, key=lambda row:row['daa'])
+    available = {}
+    for name, phase in phases.items():
+        lower = phase['fromMs']
+        if lower is not None:
+            cursor = bisect_left(t.clocks, unsigned(s+lower), lo=cursor, hi=end)
+        hi = min(until_ms-1,unsigned(s+phase['throughMs']))
+        stop = bisect_right(t.clocks,hi,lo=cursor,hi=end)
+        needed = phase['minimumPositions']
+        require(stop-cursor >= needed,
+                f'W13 {name} needs {needed} distinct selected edges through {hi}, available {stop-cursor}')
+        available[name] = dict(firstEdge=cursor, lastEdge=cursor+needed-1, throughMs=hi)
+        cursor += needed
+    return available
+
+
+def _job(t, cycle, previous, contract, duty, next_start, *, phases=None):
     # Only the first eligible intake is bound. A downstream failure does
     # not retarget the accepted Job to a later cycle.
     stages = {}
@@ -410,8 +433,14 @@ def _job(t, cycle, previous, contract, duty, next_start):
     step('panelShares','panelStable',s+240_000,s+270_000)
     step('panelCertificate','panelShares',s+240_000,s+270_000)
     end = unsigned(contract['deadlineMs'])-1
-    step('g14','panelCertificate',s+240_000,end,'replay')
-    step('final','g14',s+240_000,end,'finality')
+    earliest = s+240_000
+    review_end = end
+    if phases:
+        review_end = min(end,s+phases['review']['throughMs'])
+        earliest = s+phases['final']['fromMs']
+        end = min(end,s+phases['final']['throughMs'])
+    step('g14','panelCertificate',s+240_000,review_end,'replay')
+    step('final','g14',earliest,end,'finality')
     require(t.rows[stages['panelCertificate']]['daa'] < duty['serviceUntilDaa']
             and t.rows[stages['final']]['daa'] < unsigned(contract['deadlineDaa'])
             and t.rows[stages['final']]['daa'] < duty['evidenceUntilDaa'], 'original DAA deadline missed')
@@ -471,7 +500,7 @@ def _accepted_child(t, carrier, name, until_daa, *, through=None):
     return child
 
 
-def _candidate(t, plan, candidate, fleet, result, *, commissioned=False, per_edge=False):
+def _candidate(t, plan, candidate, fleet, result, *, commissioned=False, per_edge=False, phases=None):
     terms = candidate['terms']
     require(len(terms) == (7 if t.long else 1), 'need seven ordinary assignments for a long run')
     starts = [unsigned(term['startEdge']) for term in terms]
@@ -589,18 +618,27 @@ def _candidate(t, plan, candidate, fleet, result, *, commissioned=False, per_edg
         cycle = next((c for c in first_cycles if previous+1 < t.end
                       and t.clocks[previous+1] < c['intakeCut']),None)
         require(cycle is not None, 'no further initial-term Job intake')
-        job = _job(t,cycle,previous,contract,terms[0],starts[1] if t.long else t.end)
+        job = _job(t,cycle,previous,contract,terms[0],starts[1] if t.long else t.end,phases=phases)
+        if phases:
+            job['phaseLowerBounds'] = _phase_positions(
+                t,phases,cycle['startMs'],job['positions']['job']['edge'],
+                min(terms[0]['serviceUntilDaa'],contract['deadlineDaa']),contract['deadlineMs'])
         first_cycles = [c for c in first_cycles if c['sequence'] > cycle['sequence']]
         result['pair'].append(job)
         events.extend((p['edge'],stage) for stage,p in job['positions'].items())
         previous = job['positions']['final']['edge']
         if per_edge:
             checks = {}
+            final_cut = contract['deadlineMs']-1
+            if phases:
+                final_cut = min(final_cut,cycle['startMs']+phases['final']['throughMs'])
+                checks['job'] = rows[_accepted_child(t,job['positions']['job']['edge'],'job',
+                    min(terms[0]['serviceUntilDaa'],contract['deadlineDaa']),through=cycle['intakeCut']-1)]
             for stage, through in (('execFreeze',cycle['startMs']-1),
                                    ('execCertificate',cycle['startMs']+30_000),
                                    ('claim',cycle['startMs']+240_000),
                                    ('panelCertificate',min(cycle['startMs']+270_000,contract['deadlineMs']-1)),
-                                   ('final',contract['deadlineMs']-1)):
+                                   ('final',final_cut)):
                 edge = job['positions'][stage]['edge']
                 until = min(terms[0]['serviceUntilDaa'],contract['deadlineDaa'])
                 checks[stage] = rows[_accepted_child(t,edge,stage,until,through=through)]
@@ -678,7 +716,8 @@ def compare(native, plan, *, fixed=None):
                 from paid_direct_genesis import AUTH_DEPTH
                 require(native.get('directRegistration') == AUTH_DEPTH and supply
                         and supply.get('capacity',{}).get('perEdge'), 'missing W12 registration or capacity')
-            _candidate(t,plan,candidate,fleet,report,commissioned='directRegistration' in native,per_edge=per_edge)
+            _candidate(t,plan,candidate,fleet,report,commissioned='directRegistration' in native,per_edge=per_edge,
+                       phases=supply['capacity'].get('controlPhases') if per_edge else None)
             if supply is not None and not supply['sufficient']:
                 report['timelineFits'] = True
                 report['projected'] = False

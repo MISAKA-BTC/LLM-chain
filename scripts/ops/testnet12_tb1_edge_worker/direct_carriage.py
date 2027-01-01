@@ -486,7 +486,8 @@ def _route(rows,rule,tip):
     return effects,positions
 
 
-def _check_pair(rows,events,plan,candidate,head,history,finals,observed,*,per_edge=False):
+def _check_pair(rows,events,plan,candidate,head,history,finals,observed,*,version):
+    per_edge = version in EDGE_VERSIONS
     """Join the existing full Minimal replay observations to the checked trace."""
     def locate(stage,sequence=None,seat=None,*,block=None,identity=None):
         item = events.get((stage,sequence,seat))
@@ -537,7 +538,7 @@ def _check_pair(rows,events,plan,candidate,head,history,finals,observed,*,per_ed
                 'second Job before observed first Final')
     enrollment = [locate('operator',seat=i)['edge'] for i in (5,6,7)]
     lower = service['edge']
-    if history['scope'].get('carriage',{}).get('version') in control_history.PAID_VERSIONS:
+    if version in control_history.PAID_VERSIONS:
         lower = max(locate('registration',seat=i)['edge'] for i in range(4))
         require(all(rows[e]['lane'] != 'control' or e < service['edge'] for e in enrollment),
                 'initial authority used after Start')
@@ -573,6 +574,13 @@ def _check_pair(rows,events,plan,candidate,head,history,finals,observed,*,per_ed
                 and points['panelFreeze']['clockMs']<start+270_000
                 and points['final']['daa']<min(first['serviceUntilDaa'],contract['deadlineDaa'])
                 and points['final']['clockMs']<contract['deadlineMs'],'original Job, service or Final deadline missed')
+        if version == RESERVED_VERSION:
+            child = points['final']['edge']+1
+            require(child < len(rows) and start+480_000 <= points['final']['clockMs']
+                    <= rows[child]['clockMs'] <= start+510_000
+                    and rows[child]['clockMs'] < contract['deadlineMs']
+                    and rows[child]['daa'] < min(first['serviceUntilDaa'],contract['deadlineDaa']),
+                    'W13 missing timely Final or accepting child')
         if per_edge:
             paid = claim['originalPayment']
             debit = locate('claim',n)['edge']+1
@@ -692,7 +700,7 @@ def measure(native,plan,index,*,history,start,resident,peers,read_native,guard):
         require(blocks[blocks.index(head['parent']):]==history['selected']['blocks'],
                 'different selected start or Final ancestry')
         stage = 'first-term original'
-        _check_pair(rows,events,plan,candidate,head,history,finals,observed,per_edge=rule['version'] in EDGE_VERSIONS)
+        _check_pair(rows,events,plan,candidate,head,history,finals,observed,version=rule['version'])
         guard()
         report.update(positions=positions,observedNs=observed,selectedSha256=common,
                       measuredFeesSompi=unsigned(sum(p['feeSompi'] for p in positions)),
