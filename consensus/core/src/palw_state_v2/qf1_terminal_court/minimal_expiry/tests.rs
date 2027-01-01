@@ -768,3 +768,121 @@ fn award_inventory_continues_across_filtered_receipts_and_rechecks_consumption()
     state.kernel_route.as_mut().unwrap().aux.remove(&receipt);
     assert!(state.qf1_award_source_pending(claim).unwrap());
 }
+
+#[test]
+fn expiry_checks_every_exec_owner_and_issuance_before_releasing_the_first_job() {
+    let f = fixture();
+    let id = f.reservations[1];
+    let old = *f.parent.bond_budget().unwrap().claim_row(&id).unwrap();
+    let mut wrong_bond = old;
+    wrong_bond.bond = PalwBondKeyV2(crate::tx::TransactionOutpoint::new(h(9201), 0));
+    let mut wrong_model = old;
+    wrong_model.model = Some((h(9202), old.model.unwrap().1));
+    let mut partial = old;
+    partial.reserved.reward_sompi -= 1;
+    let mut consumed = old;
+    consumed.consumed.claims = 1;
+    for changed in [wrong_bond, wrong_model, partial, consumed] {
+        let mut broken = f.parent.clone();
+        broken.bond_budget.as_mut().unwrap().apply_row(
+            PALW_BUDGET_TABLE_CLAIMS_V1, id.as_byte_slice(), &Some(borsh::to_vec(&old).unwrap()),
+            &Some(borsh::to_vec(&changed).unwrap()), false,
+        ).unwrap();
+        assert_rejected_before_any_expiry(&f, &broken, &f.extras);
+        assert!(broken.check_minimal_reward_expiries_v1().is_err());
+    }
+    for (kind, owner) in [(b'r', f.claims[1]), (b'U', f.claims[1]), (b'L', f.claims[1]), (b'G', id)] {
+        let mut broken = f.parent.clone();
+        let key = crate::palw_state_v2::moe3_award::row(kind, owner.as_byte_slice());
+        broken.kernel_route.as_mut().unwrap().aux.insert((TABLE, key), vec![]);
+        assert_rejected_before_any_expiry(&f, &broken, &f.extras);
+    }
+}
+
+#[test]
+fn expiry_replay_pairs_each_receipt_with_its_actual_reward_debit_and_due_delete() {
+    let f = fixture();
+    f.parent.check_minimal_reward_expiries_v1().unwrap();
+    let (mut child, delta) = ordered_component(&f, &f.parent, f.due[1]);
+    child.last_point = Some(delta.point);
+    child.check_minimal_reward_expiries_v1().unwrap();
+    check_delta(&f.parent, &delta, false).unwrap();
+    check_delta(&child, &delta, true).unwrap();
+    super::super::restore::check_minimal_expiry_prefix(&f.parent, &child, delta.point, &delta.entries).unwrap();
+    let marker = public_key(DEFERRED_AWARD_EXPIRED, f.claims[1]);
+    let id = f.reservations[1];
+    let index = delta.entries.iter().position(|entry| matches!(entry,
+        PalwDeltaEntryV2::KernelRouteRow {table: TABLE, key, ..} if key == &marker)).unwrap();
+    assert!(apply_delta_prefix_v2(&f.parent, &delta, index + 1, &f.params).is_err());
+    for amount in [0, UNIT - 1, UNIT + 1] {
+        let mut changed = delta.clone();
+        let record = (id, f.due[1], amount);
+        let PalwDeltaEntryV2::KernelRouteRow { new, .. } = &mut changed.entries[index] else { unreachable!() };
+        *new = Some(borsh::to_vec(&record).unwrap());
+        let mut altered = child.clone();
+        put(altered.kernel_route.as_mut().unwrap(), marker.clone(), &record);
+        assert!(check_delta(&f.parent, &changed, false).is_err());
+        assert!(check_delta(&altered, &changed, true).is_err());
+        if amount != 0 {
+            assert!(altered.check_minimal_reward_expiries_v1().is_err());
+        }
+    }
+    let debit = delta.entries.iter().position(|entry| matches!(entry,
+        PalwDeltaEntryV2::BondBudgetRow { table: PALW_BUDGET_TABLE_CLAIMS_V1, key, .. }
+        if key.as_slice() == id.as_byte_slice().as_slice())).unwrap();
+    // Removing an aggregate or a short-window debit keeps the main
+    // receipt and owner bytes intact, but cannot free another Job's capacity.
+    let account = debit - 1;
+    let model = debit - 2;
+    assert!(matches!(&delta.entries[model], PalwDeltaEntryV2::BondBudgetRow {table: PALW_BUDGET_TABLE_MODELS_V1, ..}));
+    for missing in [model, account, debit + 1, debit + 2] {
+        let mut changed = delta.clone();
+        changed.entries.remove(missing);
+        assert!(check_delta(&f.parent, &changed, false).is_err());
+        assert!(super::super::restore::finish_minimal_expiry(&f.parent, &changed, true).is_err());
+    }
+    for missing in [debit, index, index + 1] {
+        let mut changed = delta.clone();
+        changed.entries.remove(missing);
+        assert!(check_delta(&f.parent, &changed, false).is_err());
+        assert!(check_delta(&child, &changed, true).is_err());
+    }
+    child.last_point = Some(point(f.due[1] - 1));
+    assert!(child.check_minimal_reward_expiries_v1().is_err());
+}
+
+#[test]
+fn expired_exec_returns_reward_room_once_for_a_distinct_follow_on_job() {
+    let f = fixture();
+    let prior = f.parent.bond_budget().unwrap();
+    let old = *prior.claim_row(&f.reservations[0]).unwrap();
+    let model = old.model.unwrap().0;
+    // Reward expiry must not reset the separate short-window claim count.
+    let burst_end = old.accepted_daa + f.budget_policy.hold.as_ref().unwrap().burst_window_daa;
+    let now = f.due[1].max(burst_end);
+    let (mut after, delta) = ordered_component(&f, &f.parent, now);
+    after.last_point = Some(delta.point);
+    let book = after.bond_budget.as_mut().unwrap();
+    let mut writes = Vec::new();
+    book.release_due(now, &mut writes);
+    let next = h(9301);
+    let reward = prior.model_row(&model).unwrap().reserved_sompi;
+    assert_eq!(book.model_row(&model).unwrap().reserved_sompi, reward - 2 * UNIT);
+    let ask = PalwBudgetAskV1 { block_units: old.reserved.block_units, reward_sompi: UNIT,
+        final_weight: old.reserved.final_weight, liability_sompi: old.liability_sompi };
+    let origin = PalwBudgetOriginV1::FastJobOffer { offer: h(9302), source_anchor: h(9303), expires_at: now + 200 };
+    let grant = book.reserve_quoted_exec(&f.budget_policy, 1_000 * UNIT, next, old.bond, model,
+        now, ask, origin, false, &mut writes).unwrap();
+    assert_eq!(grant.reward_sompi, UNIT);
+    assert_eq!(book.model_row(&model).unwrap().reserved_sompi, reward - UNIT);
+    assert_eq!(book.bond_row(&old.bond).unwrap().window.reward_sompi,
+        prior.bond_row(&old.bond).unwrap().window.reward_sompi - UNIT);
+    assert_eq!(book.claim_row(&f.reservations[1]).unwrap().reserved.reward_sompi, 0);
+    assert_eq!(book.claim_row(&next).unwrap().origin, origin);
+    let before_retry = writes.len();
+    assert_eq!(book.expire_unawarded_exec_reward(&f.reservations[0], &mut writes), Ok(0));
+    assert_eq!(writes.len(), before_retry);
+    book.check_consistency().unwrap();
+    after.check_minimal_reward_expiries_v1().unwrap();
+    assert_zero_disposition(&after, &f, 0, UNIT);
+}

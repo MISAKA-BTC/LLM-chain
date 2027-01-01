@@ -149,6 +149,7 @@ fn check_queue(state: &PalwChainStateV2, key_bytes: &[u8], raw: &[u8]) -> Result
 
 pub(in crate::palw_state_v2) fn validate_state(state: &PalwChainStateV2) -> Result<(), PalwStateV2Error> {
     execution::validate_state(state).map_err(|_| INVALID)?;
+    state.check_minimal_reward_expiries_v1()?;
     let Some(route) = &state.kernel_route else { return Ok(()) };
     for ((table, k), raw) in route.aux.range((TABLE, PREFIX.to_vec())..) {
         if *table != TABLE || !k.starts_with(PREFIX) {
