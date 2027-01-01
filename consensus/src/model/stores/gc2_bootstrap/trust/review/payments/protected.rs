@@ -1165,7 +1165,21 @@ mod tests {
         }
         let groups = ledger.plan(&origins, |_, _| panic!()).unwrap();
         assert_eq!(groups.len(), 3);
-        assert_eq!(groups[&one.block].len(), 1);
+        // Both rows were created in the same block. The newer snapshot of
+        // the first row must still reopen its original, unpaid reservation.
+        let locks = &groups[&one.block];
+        assert_eq!(locks.len(), 2);
+        assert!(matches!(locks[&a], OpeningRow::Reservation(row) if *row == first));
+        assert!(matches!(locks[&b], OpeningRow::Reservation(row) if *row == two));
+        let verify = |pending| {
+            check_opening(one.block, locks, one.block, h(52), one.daa, |id| {
+                Ok(if id == a { Some(one) } else { pending })
+            })
+        };
+        verify(Some(two)).unwrap();
+        for invalid in [None, Some(one), Some(second)] {
+            assert!(verify(invalid).is_err());
+        }
         // The second payment was made after its reviewed pending point.
         // Both requests share the same accepting block.
         assert_eq!(groups[&receipt.block].len(), 2);

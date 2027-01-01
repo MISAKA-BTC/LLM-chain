@@ -487,6 +487,26 @@ fn new_due_namespace_covers_creation_shortening_positive_consumption_and_snapsho
     let source=f.parent.gc2_original_source(claim).unwrap().unwrap();
     let mut uncreated=f.parent.clone();
     let route=uncreated.kernel_route.as_mut().unwrap();
+    // These failed reviews have no outstanding material request. Preserve
+    // both original fee inputs and the remaining allowance, without a live
+    // supplier duty. A missing counter is distinct from a zero balance.
+    for (i, id) in f.claims.iter().copied().enumerate() {
+        let out = |index| crate::tx::TransactionOutpoint::new(h(9_500 + 3 * i as u64 + index), 0);
+        let terms = SupplierTerms {
+            bond: PalwBondKeyV2(out(0)), lot: 1, principal: 20, maximum_total_fee: 33, max_until_exclusive: 500,
+        };
+        let grant = SupplierFunding {
+            attribution: crate::palw_tb1::material_supplier::AttributionPolicy {
+                from_daa: 1, inclusion_delay_daa: 2, protected_pair_mass: 400, relay_sompi_per_kg: 2,
+            },
+            inputs: [out(1), out(2)], fees: [7, 4], reuse_response_change: true,
+        };
+        put(route, public_key(MATERIAL_PENDING, id), &0u64);
+        put(route, public_key(SUPPLIER_TERMS, id), &terms);
+        put(route, public_key(SUPPLIER_FUNDING, id), &grant);
+        put(route, public_key(SUPPLIER_FEE_REMAINING, id), &terms.maximum_total_fee);
+        supplier_inputs::pair(route, id, false).unwrap();
+    }
     route.aux.remove(&(TABLE,public_key(DEFERRED_AWARD_WINDOW,claim)));
     route.aux.remove(&(TABLE,scoped_deferred_award_due_key(MINIMAL_DEFERRED_AWARD_DUE,f.due[0],claim)));
     let mut b=TransitionBuilder::new(&uncreated,&f.params,false,false,false,false,&f.extras);
@@ -502,6 +522,11 @@ fn new_due_namespace_covers_creation_shortening_positive_consumption_and_snapsho
     assert!(snapshot_is_minimal(b.state.kernel_route.as_ref().unwrap(),claim,reservation,f.due[0]).unwrap());
     check_winner_stock_snapshot(b.state.kernel_route.as_ref().unwrap()).unwrap();
 
+    for tag in [MATERIAL_PENDING, SUPPLIER_TERMS, SUPPLIER_FUNDING, SUPPLIER_FEE_REMAINING] {
+        let mut incomplete = b.state.kernel_route.as_ref().unwrap().clone();
+        assert!(incomplete.aux.remove(&(TABLE, public_key(tag, claim))).is_some());
+        assert!(check_winner_stock_snapshot(&incomplete).is_err());
+    }
     let mut dual=b.state.clone();
     put(dual.kernel_route.as_mut().unwrap(),deferred_award_due_key(f.due[0],claim),&reservation);
     assert!(check_winner_stock_snapshot(dual.kernel_route.as_ref().unwrap()).is_err());

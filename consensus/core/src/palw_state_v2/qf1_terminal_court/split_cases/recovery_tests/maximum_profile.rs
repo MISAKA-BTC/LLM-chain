@@ -78,16 +78,27 @@ fn overlap(pricing: &crate::config::params::Params, profile: &Profile, stock: u6
         extra_transport: 0,
         retained_bytes: stock,
     };
-    let [c, t, v, io, net, _] = TESTNET12_INITIAL_POLICY.partition.0;
+    // Stock, I/O and transport have different ceilings. The full TB1
+    // partition consumes all shared I/O and transport. Check this negative
+    // case separately from overlap with the off-chain EXEC exchange.
+    let shared = crate::palw_gc2::shared_court_schedule::SHARED_SUPPLY;
+    let [c, t, v, io, net, _] = TESTNET12_INITIAL_POLICY.phases[0][0].0;
     let mut supply = PositionSupply {
         total: [1, cap, cap, cap, cap, rate.verification_units + v + 1],
         ordinary: [0, 1, 1, 1, 1, 1],
         tb1: [0, t.div_ceil(crate::constants::TRANSIENT_BYTE_TO_MASS_FACTOR), c, t, 0, v],
         court: [0; 6],
         gc2: [0; 6],
-        remaining_io: inventory - io,
-        remaining_transport: inventory - net,
+        remaining_io: shared.io_available.checked_sub(io).unwrap(),
+        remaining_transport: shared.transport_available.checked_sub(net).unwrap(),
     };
+    let [_, _, _, all_io, all_net, _] = TESTNET12_INITIAL_POLICY.partition.0;
+    let exhausted = PositionSupply {
+        remaining_io: shared.io_available.checked_sub(all_io).unwrap(),
+        remaining_transport: shared.transport_available.checked_sub(all_net).unwrap(),
+        ..supply
+    };
+    assert_eq!(measure(pricing, &exhausted, [0; 6], inventory, &action).unwrap().current_max, 0);
     let pair = measure(pricing, &supply, [0; 6], inventory, &action).unwrap();
     assert_eq!(pair.current_max, 1);
     assert_eq!(measure(pricing, &supply, [0; 6], inventory - stock, &action).unwrap().current_max, 0);
