@@ -477,3 +477,5 @@
 第292回 LLMarket実装末尾 `88c39bfbeb`、Studio `867deaeae5`。[過去の部分受理、供給者支払、補填と返金、独立承認原本の分割読取](t13-implementation-finish92-handoff.md#handoff292)。RFC-0001・0009・0010・0012・0015・0018。[全99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、外部2。両追加契約が適用外なら85行中80行が静的確認済み、R30・R05は継続。
 
 第293回 LLMarket実装末尾 `7e20536b74`、Studio `867deaeae5`。[初回申告と担保回収、取込世代の再検査、復旧時の支払履歴](t13-implementation-finish92-handoff.md#handoff293)。RFC-0001・0009・0010・0012・0015・0018。[全99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、外部2。両追加契約が適用外なら85行中80行が静的確認済み、R30・R05は継続。
+
+第294回 LLMarket実装末尾 `9be85db069`、Studio `867deaeae5`。[最小GC2の釣銭、部分受理の全入力、独立復旧後の通常更新](t13-implementation-finish92-handoff.md#handoff294)。RFC-0001・0009・0010・0012・0015・0018。[全99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、外部2。両追加契約が適用外なら85行中80行が静的確認済み、R30・R05は継続。

@@ -53,3 +53,5 @@
 | [0020](t13-recovery-closure-matrix.md#L95) | [RFC](../rfc/0020-devnet-release-and-migration.md)・[ADR](../adr/0020-devnet-activation-and-document-governance.md) | 新規Genesis、発効点、承認境界。①が同一候補と会期で全46項目・TB1追加6群を判定。 |
 
 [第293回の差分と対象回帰](t13-implementation-finish92-handoff.md#handoff293) ／ [①の観測条件](t13-recovery-closure-drill.md#funds293)
+
+[第294回の差分と対象回帰](t13-implementation-finish92-handoff.md#handoff294) ／ [①の観測条件](t13-recovery-closure-drill.md#funds294)。追加の保管義務がない場合も両釣銭の確認を要求するのは、欠落した差分を二表から復元する場合に限る。通常の受理条件は維持。
