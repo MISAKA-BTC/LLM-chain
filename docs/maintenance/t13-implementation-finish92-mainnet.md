@@ -1,13 +1,23 @@
 # T13 新規Genesisと初回Mainnetの実装対象
 
-第299回。判定日は固定候補の実測日とは独立。[原台帳99行](t13-implementation-finish92.md)と[復元表](t13-recovery-closure-matrix.md)のIDを維持する。[適用範囲の整理](t13-implementation-finish92-handoff.md#handoff284)と第283回の調査を引き継ぐ。初回構成は最小検証GC2。T12移行、EVM非搭載ノードでの有償PQ起動は別工程。網ID、鍵、発効値、承認履歴を共有しない。
+第300回。判定日は固定候補の実測日とは独立。[原台帳99行](t13-implementation-finish92.md)と[復元表](t13-recovery-closure-matrix.md)のIDを維持する。[適用範囲の整理](t13-implementation-finish92-handoff.md#handoff284)と第283回の調査を引き継ぐ。初回構成は最小検証GC2。T12移行、EVM非搭載ノードでの有償PQ起動は別工程。網ID、鍵、発効値、承認履歴を共有しない。
 
 | 集計条件 | 対象 | 実装確認 | 要修正 | 検証のみ | 承認・外部入力待ち | 条件付き延期 |
 |---|---:|---:|---:|---:|---:|---:|
 | 原台帳 | 99 | 80 | 16 | 1 | 2 | 0 |
 | 追加2契約の不採用、発効予定・既受理・継承債務なし | 85 | 80 | 2 | 1 | 2 | 14 |
+| 上記条件と第300回の共通経路の終了条件を適用 | 85 | 80 | 0 | 2 | 3 | 14 |
 
-集計は [minimal_projection](../../scripts/drills/t13_closure_coverage.py) に従う。候補の実値が未確定の間は下段を試算に限る。実装確認率80/85は静的な行数比。残る要修正はR30とR05。R19は独立二者の経済監査、R63は認証処理の時間と資源ピーク、R66は同一条件での逐次・並列比較を①が判定する。
+[集計スクリプト](../../scripts/drills/t13_closure_coverage.py) の minimal_projection は原判定から延期行だけを外す。initial_mainnet_projection は下表の2行を別判定する。下2段は条件付き試算。固定候補で適用外を確認できない契約は保留する。静的確認は80/85（94.1%）のまま。R19は独立二者の経済監査、R63は認証処理の実機測定、R66は同一条件の逐次・並列比較を①が判定する。
+
+## 共通経路の実装終了条件
+
+| ID | 初回判定 | 現仕様で残る本体修正 | 実装済みで実動確認を要する範囲 | 外部入力・仕様 | 残作業と再開条件 |
+|---|---|---|---|---|---|
+| R30 | 検証のみ | 通常の復元経路に特定した不足なし | 欠落時の保留、既払再実行の拒否、認証済み原本の再取得、既存IBDから再評価まで | 新規の取得仕様は不要。照合できる原本・採択起点がない間は停止 | ①が再編、再起動、両IBD後の資産と次の通常処理を実測。正しい原本が揃っても復帰しない場合や残高不一致で実装修正に戻す |
+| R05 | 承認・外部入力待ち | 採択済みの共通部に特定した不足なし | 承認要求の受付・検査、全原因と支払の再計算、全writer停止、隔離切替、再起動後の新writerとクライアント接続、旧世代拒否 | 独立承認原本、公開承認値、配布版固有の読取・最終支払値算出形式が未確定 | ①が先に未設定時の拒否を確認。形式決定後に配布版の読取器・算出器を実装し、正規原本で隔離復帰を実証。未承認の切替不可 |
+
+[本体の照合根拠と回帰](t13-implementation-finish92-handoff.md#handoff300) ／ [①の観測項目](t13-recovery-closure-drill.md#funds300)。要修正ゼロはこの範囲で特定できた本体の修正件数。未実装の配布版固有処理、外部承認、実動合格を含まない。
 
 ## 延期の条件
 
@@ -21,7 +31,7 @@
 ## 通常経路の照合
 
 - **R30**　[直接反証](../../consensus/core/src/palw_state_v2/minimal_review/fault.rs) の帰責と初回申告から個別の回収、原資別残高、立証者の予約、期限後支出・失権を追う。無回答だけでは違反にしない。[供給者の実支出](../../consensus/src/pipeline/virtual_processor/processor/bmr1_restore/minimal_supplier.rs) は搬送と受理を区別し、返金・残額・釣銭を再編時に同じ枝で戻す。未発行報酬・計算容量を実原資に加えない。
-- **履歴欠落**　[IBD](../../protocol/flows/src/ibd/gc2_bootstrap.rs) は共有地点または保持済みの採択起点から再生する。[資料取得](../../protocol/flows/src/ibd/cold_original.rs) は同じ取込世代の選択先端を検査。受理履歴は元の両rootと原資が再現できる場合のみ再読する。欠落があった同じ世代・先端で全ページを再確認したら [既存の再評価通知](../../consensus/src/consensus/gc2_material_gate.rs) で処理を再開する。実行済みの差分欠落を新規支払として処理しない。現用所有者を別のcheckpointで置き換えない。原本の再取得と現用DBの消失差分の補修は分ける。後者の全ケースの復帰を未確認のためR30は継続。任意の過去差分取得方式は追加していない。
+- **履歴欠落**　[IBD](../../protocol/flows/src/ibd/gc2_bootstrap.rs) は共有地点または保持済みの採択起点から再生する。[資料取得](../../protocol/flows/src/ibd/cold_original.rs) は同じ取込世代の選択先端を検査。受理履歴は元の両rootと原資が再現できる場合のみ再読する。欠落があった同じ世代・先端で全ページを再確認したら [既存の再評価通知](../../consensus/src/consensus/gc2_material_gate.rs) で処理を再開する。実行済みの差分欠落を新規支払として処理しない。現用所有者を別のcheckpointで置き換えない。原本の再取得と現用DBの消失差分の補修は分ける。現物を再構成できない場合は保留し、検証可能な原本または採択起点からの復元を要求する。任意のDB破損の自動補修は終了条件に含めない。任意の過去差分取得方式は追加していない。
 - **R05**　[起動処理](../../consensus/src/consensus/factory/gc2_recovery.rs) の finish_recovery_handoff → check_recovered_cut → [adopt](../../consensus/src/model/stores/gc2_bootstrap/trust/review/handoff.rs) → 管理情報の一括更新 → 物理原本切替 → 同じ固定値で再オープン → publish_verified_writer。旧writerは再開不可。全停止原因、支払履歴、未決義務、原本と所有者の照合を要求する。切替後は同じ操作を再実行しない。
 - **承認境界**　[原本の読取](../../consensus/src/model/stores/gc2_bootstrap/trust/review/record.rs) と [支払の再計算](../../consensus/src/model/stores/gc2_bootstrap/trust/review/payments.rs) には独立した承認版の読取器・再計算器が要る。RELEASES、APPROVED、INDEPENDENT は未設定。欠落時は review_status の lastRequiredCheck を観測し、署名・支払を止める。§11.8.1の起点形式から独立証拠の形式を推定しない。隔離専用の切替を公開復旧へ広げない。実際の入力と全writer・クライアントの復帰確認は残る。
 

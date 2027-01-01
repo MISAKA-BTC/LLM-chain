@@ -489,3 +489,5 @@
 第298回 LLMarket実装末尾 `7ca6c92165`、Studio `b5d33419d0`。[欠落した支払履歴の再読と中間出力の照合](t13-implementation-finish92-handoff.md#handoff298)。RFC-0001・0009・0010・0012・0015・0018。[全99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、外部2。両追加契約が適用外なら85行中80行が静的確認済み、R30・R05は継続。
 
 第299回 LLMarket実装末尾 `fec9068014`、Studio `b5d33419d0`。[再編の差分復元と復旧前後の観測](t13-implementation-finish92-handoff.md#handoff299)。RFC-0001・0009・0010・0012・0015・0016・0018・0019。[全99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、外部2。両追加契約が適用外なら85行中80行が静的確認済み、R30・R05は継続。
+
+第300回　[初回対象の別集計](t13-implementation-finish92-mainnet.md)と[①への引継ぎ](t13-implementation-finish92-handoff.md#handoff300)。両追加契約が適用外なら85行中、実装確認80、要修正0、検証のみ2（R30・R66）、承認・外部入力待ち3（R05・R19・R63）。99行・全契約の採択686件・復元20行の原判定を維持。配布版固有処理の実装と承認後の復帰実証は未了。

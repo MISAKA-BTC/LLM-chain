@@ -3845,3 +3845,30 @@ R05は[前回の接続確認](#handoff297)を継承。承認原本、配布版�
 [初回構成と適用根拠](t13-implementation-finish92-mainnet.md)。原本未取得、本文だけで説明できない残高変動、方式境界、読取上限超過では再生結果を使わない。既存の認証済み履歴再供給と採択起点からの再生を優先し、任意の過去差分取得は追加していない。実際の担保回収・返金等で全ての保留から正規の再取得で復帰できるかは未確認。R05の独立承認原本、配布版の読取器と最終支払commitment算出器は未設定。全停止原因の解消から全writerとクライアントの通常復帰までを継続確認。独立復旧は隔離専用。R19独立監査、R63実機資源測定、R66性能比較は①が別判定。
 
 第298回からRust 8ファイル +480/−31、追加回帰5件。Studioの差分なし。[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、外部2。条件付き集計は85行中80行の静的確認。LLMarket `dd1427441d`、Studio `4ea180a` からの現存差分でRust 1210・30（式断片1件は関数内）、Python 118、TOML 8、lock 1、JSON 3、proto 1、TS 19、TSX 11の構文・差分検査成功。仮マージ先LLMarket `348a9547dc`、Studio `44faee8ea8` に競合なし。既存のAGENTS.md差分は保全。[合成入力4件](t13-recovery-closure-api.md)は3件が予算不足でプレビュー照合まで、1件が入力検査で停止。①が型検査、ビルド、対象回帰、[全46項目とTB1追加6群](t13-recovery-closure-drill.md#funds299)を実施。実マージ、署名、資金操作、配備、公開発効、pushなし。
+
+<a id="handoff300"></a>
+## 第300回　初回構成の実装終了条件と①への統合引継ぎ
+
+作業枝は両方とも `codex/t13-implementation-finish92`。LLMarketの前回末尾 `6dcc763679`、本体の最終変更はR30 `77bcbe3e8d`、R05 `fec9068014`。Studio `b5d33419d0`。第300回は初回集計、集計の回帰コードと引継ぎを更新。合意・精算・復旧や起動設定への追加変更なし。①はこの節を含む専用枝とStudioを取り込み、統合後の固定候補で型検査、ビルド、回帰と[実機確認](t13-recovery-closure-drill.md#funds300)を行う。
+
+[初回対象の判定とRFC・ADR 20対](t13-implementation-finish92-mainnet.md)を参照。新規Genesisで両追加契約の採用、発効予定、既受理、継承債務がなく、共有部を除外しない条件でのみ85行。実装確認80、要修正0、検証のみ2、承認・外部入力待ち3。判定不能なら14行のうち該当行を保留し、適用が判明すれば対象に戻す。原台帳99行の判定と従来の全契約の母集団は維持。R30・R05を合格数に足していない。
+
+### R30　実動確認へ
+
+1. [反証の帰責](../../consensus/core/src/palw_state_v2/minimal_review/fault.rs)と[原資の記帳](../../consensus/core/src/palw_state_v2/minimal_review_fee/payment.rs)から[実支出の照合](../../consensus/src/pipeline/virtual_processor/utxo_validation/minimal_supplier.rs)へ。申立人、payer、提供者と受取人、同じ原資の拘束・使用量・釣銭を選択枝で照合する。未発行分や計算容量を現金化しない。
+2. 欠落時は[資料の保留](../../consensus/src/consensus/gc2_material_gate.rs)で業務を止め、[既存IBD](../../protocol/flows/src/ibd/flow.rs)の `sync_qf1_original_material` で選択されたClaim・EXEC原本を再要求する。取込中と待機中の再取得が対象。[原本の取込](../../consensus/src/consensus/mod.rs)で受理記録・本文を検査する。同じ世代・版・先端で連続して最終ページまで確認後、`take_completed_refill` が一度だけ `request_gc2_resolution` へ進める。再編中の途中結果は使わない。
+3. [履歴走査](../../consensus/src/pipeline/virtual_processor/processor/gc2_history_v1.rs)で実行済みの差分が欠けても新規支払へ戻さない。[一時差分](../../consensus/src/pipeline/virtual_processor/processor/bmr1_restore/minimal_supplier/walk.rs)は受理履歴と親子のUTXOが一致する場合だけ使う。再生不能なら保留し、[共有地点・採択起点](../../protocol/flows/src/ibd/gc2_bootstrap.rs)からの既存復元を用いる。Prunedの固定された[ページ再取得](../../consensus/src/model/stores/gc2_bootstrap/recovery/pages.rs)とArchivalの[所有履歴の再検査](../../consensus/src/consensus/factory/gc2_recovery/archive.rs)を区別する。欠損した任意のDB行が自動修復される保証はない。別起点への付替えや新規取得方式を追加しない。
+
+①は[第299回の回帰](#handoff299)に加え、`minimal_supplier_requires_exact_debits_and_held_change_after_replay`、`missing_locator_needs_exact_bootstrap_or_retained_replay`、`missing_second_page_resumes_from_another_mirror_after_reopen`、`court_inventory_wakes_virtual_once_after_the_last_verified_refill_page` を確認する。
+
+### R05　承認・配布版固有仕様待ち
+
+1. [停止記録](../../consensus/src/model/stores/gc2_bootstrap/trust.rs)で停止を永続化し、[writerと署名の許可](../../consensus/src/model/stores/gc2_bootstrap/trust/selection.rs)を停止。[独立審査](../../consensus/src/model/stores/gc2_bootstrap/trust/review.rs)の `with_drained_writers` で進行中の書込を待ち、要求・固定値・[原本](../../consensus/src/model/stores/gc2_bootstrap/trust/review/record.rs)を照合する。[全原因の再検査](../../consensus/src/model/stores/gc2_bootstrap/trust/review/remediation.rs)と[既払・未払・原資・釣銭・手数料の再計算](../../consensus/src/model/stores/gc2_bootstrap/trust/review/payments/replay.rs)に選択履歴を使う。
+2. [隔離専用の切替](../../consensus/src/model/stores/gc2_bootstrap/trust/review/handoff.rs)は承認対象と所有者を再検査し、管理情報を一括更新。原本移動の中断は保存済みの処理段階から再開する。[起動処理](../../consensus/src/consensus/factory/gc2_recovery.rs)は切替直後も停止し、修正版を同じ固定値で再起動したときだけ世代・選択状態・発行者を再検査して新writerを公開する。旧プロセスの権限を復活させない。[署名と送信](../../consensus/core/src/pq_accounts/trust_anchor.rs)にはローカルの許可を要求し、[RPC](../../rpc/core/src/gc2_protection.rs)と[SDK](../../misaka/palw/sdk/src/state_carriage_rpc.rs)、CLI、Wallet、Studioの再接続で旧観測を捨てる。画面表示で権限を付与しない。
+3. 独立承認原本・公開承認値は未提供。`RELEASES`、`APPROVED`、`INDEPENDENT` は空。共通の入力型・原本検査・履歴再計算はあるが、未決定の配布版固有の `record::Decoder` と `payments::Recompute` の実体は未実装。仕様確定後に実装・登録し、正規の独立承認で再検査する。未設定時は対象の復旧を拒否し、停止を維持する。公開復旧の権限を設けない。
+
+①の対象は `a_stopped_processor_can_only_observe_its_own_selection_without_payment_authority`、`stopped_payment_preflight_requires_both_legs_and_the_independent_reader_before_native_replay`、`committed_handoff_can_resume_on_either_side_of_archival_without_replacing_a_new_owner`、`fresh_and_recovered_writers_require_the_confirmed_issuer_and_same_selected_state_before_publication`、`a_committed_selection_veto_releases_the_recovered_companion_lease_and_never_reuses_it`、[第299回の読取回帰](#handoff299)。
+
+### 静的確認の範囲
+
+`python3 -B scripts/drills/t13_closure_coverage.py` で原台帳、全20復元行、46 IDと初回の別集計を照合。①は集計回帰 `test_initial_scope_cannot_award_a_pass_or_drop_unrelated_work` も対象に含める。比較元はLLMarket `dd1427441d` とStudio `4ea180a`。両枝の構文・差分を確認し、`codex/t13-integrated` のLLMarket `348a9547dc`・Studio `44faee8ea8` と仮マージ。既存AGENTS.md差分は対象外。型検査、ビルド、回帰実行、実機合格、実マージ、公開署名、実資金操作、配備、公開発効、pushは行っていない。EVM占有原本、D07、QF1のREVIEW_HOLDを維持。

@@ -33,6 +33,24 @@ class ClosureCoverage(unittest.TestCase):
         self.assertEqual(len(view["conditionally_deferred"]), 14)
         self.assertEqual(ledger.minimal_projection(rows)["statuses"]["要修正"], 16)
 
+    def test_initial_scope_cannot_award_a_pass_or_drop_unrelated_work(self):
+        rows = dict.fromkeys(ledger.EXPECTED, "実装確認")
+        rows["R30"] = rows["R05"] = rows["R07"] = "要修正"
+        funds = "| R30 | 検証のみ | a | b | c | d |\n"
+        recovery = "| R05 | 承認・外部入力待ち | a | b | c | d |\n"
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "scope.md"
+            path.write_text(funds + recovery, encoding="utf-8")
+            view = ledger.initial_mainnet_projection(rows, path)
+            self.assertEqual(view["remaining"], ["R07"])
+            self.assertEqual(view["statuses"]["実装確認"], 82)
+            self.assertEqual(rows["R30"], "要修正")
+            for invalid in (funds, funds + recovery * 2, funds.replace("検証のみ", "実装確認") + recovery,
+                            funds + recovery + funds.replace("R30", "R07")):
+                path.write_text(invalid, encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    ledger.initial_mainnet_projection(rows, path)
+
     def test_stale_recovery_link_cannot_replace_a_different_requirement(self):
         with tempfile.TemporaryDirectory() as directory:
             docs = Path(directory)

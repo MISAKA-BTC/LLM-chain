@@ -36,6 +36,25 @@ def minimal_projection(current, *, assignment_absent=False, gc2crt03_absent=Fals
             "conditionally_deferred": sorted(excluded)}
 
 
+def initial_mainnet_projection(current, path):
+    """Separate scoped decisions from the full-contract ledger, without awarding a pass."""
+    decisions = {}
+    allowed = {"R30": "検証のみ", "R05": "承認・外部入力待ち"}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not re.match(r"^\| [SMCR]\d\d \|", line):
+            continue
+        cells = [v.strip() for v in line.split("|")]
+        row, status = cells[1:3]
+        if (row not in allowed or row in decisions or current.get(row) != "要修正"
+                or status not in ("要修正", allowed[row]) or len(cells) != 8 or not all(cells[1:-1])):
+            raise ValueError(f"invalid initial scope decision for {row}")
+        decisions[row] = status
+    if decisions.keys() != allowed.keys():
+        raise ValueError("incomplete initial scope decisions")
+    view = minimal_projection({**current, **decisions}, assignment_absent=True, gc2crt03_absent=True)
+    return {**view, "scoped_decisions": decisions}
+
+
 def original_rows(path):
     """Keep the line number as well as the ID. A moved target breaks a handoff."""
     result = {}
@@ -110,6 +129,8 @@ def audit(docs=DOCS):
     return {"implementation": Counter(current.values()), "requirements": totals,
             "if_minimal_only_no_scheduled_or_inherited_contracts": minimal_projection(
                 current, assignment_absent=True, gc2crt03_absent=True),
+            "if_initial_mainnet_without_additional_contracts_or_obligations": initial_mainnet_projection(
+                current, docs / "t13-implementation-finish92-mainnet.md"),
             "restoration": Counter(status for _, status in restore.values()), "test_ids": len(impacts)}
 
 
