@@ -281,7 +281,7 @@ const WINNER_CLOSE_ASSIGNMENT: &[u8; 8] = b"TB1WCLS1";
 pub(super) const CLOCKS: &[u8; 8] = b"G14CLK01";
 use crate::palw_tb1::panel_material::MaterialPayment;
 wire_struct!(MaterialPayment; Hash64, crate::tx::TransactionOutpoint, Hash64, u64);
-const REFERENCE_PAYMENT: &[u8; 8] = b"G14RFee1";
+pub(super) const REFERENCE_PAYMENT: &[u8; 8] = b"G14RFee1";
 pub(super) const MATERIAL_PAYMENT: &[u8; 8] = b"G14MPAY1";
 const SPLIT_FILING_CONTRACT: &[u8; 8] = crate::palw_tb1::exec_registration::SPLIT_FILING_TAG;
 pub(super) const POST_FINAL_SUBJECT: &[u8; 8] = b"G14PFID1";
@@ -4368,7 +4368,7 @@ pub(super) fn close_elapsed_winner_cases(builder: &mut TransitionBuilder<'_>, po
     Ok(())
 }
 
-fn supplier_input_key(input: crate::tx::TransactionOutpoint) -> Vec<u8> {
+pub(super) fn supplier_input_key(input: crate::tx::TransactionOutpoint) -> Vec<u8> {
     [SUPPLIER_INPUT_OWNER.as_slice(), input.transaction_id.as_byte_slice(), &input.index.to_be_bytes()].concat()
 }
 
