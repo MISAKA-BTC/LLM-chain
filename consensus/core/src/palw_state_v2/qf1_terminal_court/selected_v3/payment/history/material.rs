@@ -8,7 +8,7 @@ use crate::palw_bond_budget_v1::{
     material_pending_id_v1,
 };
 
-fn pending(root: Option<Hash64>, award: Hash64, debt: Debt) -> io::Result<Option<Hold>> {
+pub(super) fn pending(root: Option<Hash64>, award: Hash64, debt: Debt) -> io::Result<Option<Hold>> {
     let amount = debt.reserved.reward_sompi.checked_sub(debt.consumed.reward_sompi).ok_or_else(invalid)?;
     Ok((amount > 0).then_some(Hold { root, accepted_daa: debt.accepted_daa, amount, payment: Payment::Pending { income: award } }))
 }
@@ -145,13 +145,12 @@ impl Tranche {
     pub(super) fn check_material(
         &self,
         run: &[Entry],
-        claim: Hash64,
+        root: Option<Hash64>,
         next: Debt,
         tip: &State,
         now: u64,
         stage: Stage,
     ) -> io::Result<()> {
-        let root = Some(claim);
         let mut previous = next;
         previous.consumed.reward_sompi = self.offset;
         let before = pending(root, self.award, previous)?;

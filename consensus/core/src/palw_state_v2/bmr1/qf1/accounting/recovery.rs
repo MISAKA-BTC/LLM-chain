@@ -5,7 +5,7 @@ use super::*;
 use crate::{
     palw_minimal_review_v1::court::WorkFaultActorV1 as Actor,
     palw_state_v2::{PalwDeltaEntryV2 as Entry, qf1_terminal_court::selected_v3 as journal},
-    palw_vesting_v1::PalwVestingNoteV1 as Note,
+    palw_vesting_v1::{PalwVestingLegKindV1 as Leg, PalwVestingNoteV1 as Note, PalwVestingSourceV1 as CashSource},
 };
 use std::io;
 
@@ -128,12 +128,83 @@ fn selected(state: &PalwChainStateV2, id: Hash64) -> io::Result<Option<(Recovery
     Ok(Some((r, reporter)))
 }
 
+// A pre-fence conviction keeps a one-shot award through migration.
+// Step 3d queues its sole leg, removes the vested row, then records the
+// movement. A drain here could only consume a prior block's queue.
+fn one_shot(
+    state: &PalwChainStateV2,
+    point: PalwBlockContextV2,
+    entries: &[Entry],
+    i: usize,
+    id: Hash64,
+    r: RecoveryReceipt,
+    params: &PalwStateParamsV2,
+) -> Checked<()> {
+    let queue = palw_reporter_payout_key_v1(&id);
+    let credit = PalwPayoutV2 { payload: r.finder_output.ok_or(INVALID)?, amount: r.awarded };
+    if params.reporter_income_active_at(r.filing_daa)
+        || point.daa_score <= r.filing_daa.checked_add(params.window_receipt()).ok_or(INVALID)?
+        || params.reporter_income_active_at(point.daa_score) && state.qf1_reporter_income(id).is_none()
+    {
+        return Err(INVALID);
+    }
+    check_disbursement(state, id, r.awarded, r.finder_output, None)?;
+    match &entries[i] {
+        Entry::ReporterReward { old: None, new: Some(p), .. } => {
+            if *p != credit
+                || !matches!(
+                    entries.get(i + 1),
+                    Some(Entry::VestingNote(Note::ReporterAwarded { offence_id, .. })) if *offence_id == id
+                )
+                || state.reporter_reward(&id).or_else(|| state.pending_payout(&queue)) != Some(&credit)
+            {
+                return Err(INVALID);
+            }
+        }
+        Entry::ReporterReward { old: Some(p), new: None, .. } => {
+            let Some(Entry::Payout { key, old: None, new: Some(queued) }) = i.checked_sub(1).and_then(|j| entries.get(j)) else {
+                return Err(INVALID);
+            };
+            let Some(Entry::VestingNote(Note::Moved { source: CashSource::Reporter { offence_id }, legs })) = entries.get(i + 1)
+            else {
+                return Err(INVALID);
+            };
+            let [leg] = legs.as_slice() else { return Err(INVALID) };
+            if *p != credit
+                || *key != queue
+                || *queued != credit
+                || *offence_id != id
+                || leg.kind != Leg::Reporter
+                || leg.payee_bond.is_some()
+                || leg.payload != credit.payload
+                || leg.amount != credit.amount
+                || leg.queue_key != Some(queue)
+                || state.reporter_reward(&id).is_some()
+                || state.pending_payout(&queue) != Some(&credit)
+            {
+                return Err(INVALID);
+            }
+        }
+        Entry::VestingNote(Note::Moved { .. })
+            if matches!(
+                i.checked_sub(1).and_then(|j| entries.get(j)),
+                Some(Entry::ReporterReward { key, old: Some(_), new: None }) if *key == id
+            ) =>
+        {
+            ()
+        }
+        _ => return Err(INVALID),
+    }
+    Ok(())
+}
+
 pub(in crate::palw_state_v2) fn check_recovery_entries(
     state: &PalwChainStateV2,
     point: PalwBlockContextV2,
     entries: &[Entry],
     params: &PalwStateParamsV2,
 ) -> Checked<()> {
+    journal::check_reporter_tick(state, point.daa_score, entries, params).map_err(|_| INVALID)?;
     let mut touched = false;
     for (i, e) in entries.iter().enumerate() {
         let id = match e {
@@ -143,7 +214,10 @@ pub(in crate::palw_state_v2) fn check_recovery_entries(
                 Hash64::from_bytes(key[PREFIX.len() + 1..].try_into().map_err(|_| INVALID)?)
             }
             Entry::RewardPending { key, .. } | Entry::ConsumedOffence { key, .. } => *key,
-            Entry::VestingNote(Note::ReporterAwarded { offence_id, .. }) => *offence_id,
+            Entry::ReporterReward { key, .. } => *key,
+            Entry::VestingNote(
+                Note::ReporterAwarded { offence_id, .. } | Note::Moved { source: CashSource::Reporter { offence_id }, .. },
+            ) => *offence_id,
             _ => continue,
         };
         let Some((r, reporter)) = selected(state, id).map_err(|_| INVALID)? else {
@@ -195,6 +269,9 @@ pub(in crate::palw_state_v2) fn check_recovery_entries(
                 {
                     return Err(INVALID);
                 }
+            }
+            Entry::ReporterReward { .. } | Entry::VestingNote(Note::Moved { source: CashSource::Reporter { .. }, .. }) => {
+                one_shot(state, point, entries, i, id, r, params)?;
             }
             Entry::VestingNote(Note::ReporterAwarded { payload, sompi, .. }) => {
                 // The original acceptance fence selects the funded debt.

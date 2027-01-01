@@ -33,6 +33,7 @@ mod escrow;
 mod liability;
 mod origin;
 mod payment;
+pub(in crate::palw_state_v2) use payment::history::check_reporter_tick;
 mod recovery;
 pub(in crate::palw_state_v2) use recovery::debits::{check_journal_debit, check_recovery_prefix};
 pub(in crate::palw_state_v2) use recovery::distribution::check_reporter_journal;

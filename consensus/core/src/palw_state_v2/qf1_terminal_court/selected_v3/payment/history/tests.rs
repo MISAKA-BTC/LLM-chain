@@ -230,6 +230,18 @@ fn check_finder_income(material_from: Option<u64>) {
     queued.bond_budget = Some(book.clone());
     queued.pending_payouts.insert(queue, credit);
     queued.last_point = Some(at(40, 19));
+    let mut route = Route::new(crate::palw_kernel_route_v1::palw_kernel_route_policy_v1(h(1), h(2)), None, Default::default());
+    route.aux.insert((ONCE, m.obligation.id_v1().to_vec()), borsh::to_vec(&m).unwrap());
+    queued.kernel_route = Some(route);
+    check_reporter_tick(&queued, 19, &open, &params).unwrap();
+    if material {
+        let mut changed = open.clone();
+        let Entry::BondBudgetRow { old: Some(raw), .. } = &mut changed[prefix + 4] else { panic!() };
+        let mut hold: crate::palw_bond_budget_v1::PalwMaterialIncomeV1 = borsh::from_slice(raw).unwrap();
+        hold.root = Some(h(98));
+        *raw = borsh::to_vec(&hold).unwrap();
+        assert!(check_reporter_tick(&queued, 19, &changed, &params).is_err());
+    }
     book.confirm_native_income_payment_v1(&policy, &income, 19, &mut writes).unwrap();
     let mut paid = vec![Entry::Payout { key: queue, old: Some(credit), new: None }];
     paid.extend(writes.drain(..).map(Entry::from));

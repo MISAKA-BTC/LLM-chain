@@ -303,6 +303,80 @@ fn queued_tranches_with_journal(last: &mut Vec<Entry>) -> (PalwChainStateV2, Pal
 }
 
 #[test]
+fn migrated_queue_reopens_payment_only_at_its_own_drain_even_on_the_first_tick() {
+    use crate::palw_state_v2::palw_bond_budget_fold_v1::legacy_queue_liability_id_v1;
+    let (state, params, _) = queued_tranches();
+    let queue = palw_reporter_payout_key_v1(&id(6));
+    let key = legacy_queue_liability_id_v1(queue);
+    let point = *state.last_point().unwrap();
+    let cash = PalwPayoutV2 { payload: id(81), amount: 25 };
+    for same_block in [true, false] {
+        let mut book = state.bond_budget().unwrap().clone();
+        let mut writes = vec![];
+        let current = PalwReporterIncomeBindingV1 {
+            recipient: None,
+            payload: cash.payload,
+            maximum: cash.amount,
+            accepted_daa: if same_block { point.daa_score } else { point.daa_score - 1 },
+            awarded_daa: None,
+            queue: Some(queue),
+            paid_daa: same_block.then_some(point.daa_score),
+            historical_boundary: None,
+        };
+        book.bind_reporter_income_v1(key, current, &mut writes).unwrap();
+        if !same_block {
+            writes.clear();
+            book.confirm_unattributed_payment_v1(key, point.daa_score, &mut writes).unwrap();
+        }
+        let mut child = state.clone();
+        child.bond_budget = Some(book);
+        let mut entries = vec![Entry::Payout { key: queue, old: Some(cash), new: None }];
+        entries.extend(writes.into_iter().map(Entry::from));
+        let check = |rows: &[Entry]| check_recovery_entries(&child, point, rows, &params);
+        check(&entries).unwrap();
+        assert!(check(&entries[1..]).is_err());
+        entries[0] = Entry::Payout { key: id(91), old: Some(cash), new: None };
+        assert!(check(&entries).is_err());
+    }
+}
+
+#[test]
+fn selected_reporter_tick_requires_the_original_window_and_credit_across_the_marker_fence() {
+    let mut entries = vec![];
+    let (state, params, _) = queued_tranches_with_journal(&mut entries);
+    let point = *state.last_point().unwrap();
+    let check = |rows: &[Entry], p: &PalwStateParamsV2| check_recovery_entries(&state, point, rows, p);
+    check(&entries, &params).unwrap();
+    for i in 0..entries.len() {
+        let mut missing = entries.clone();
+        missing.remove(i);
+        assert!(check(&missing, &params).is_err());
+    }
+    let mut wrong = entries.clone();
+    let Entry::Payout { new: Some(cash), .. } = wrong.last_mut().unwrap() else { panic!() };
+    cash.payload = id(22);
+    assert!(check(&wrong, &params).is_err());
+    let mut earlier = entries.clone();
+    let Entry::KernelRouteRow { table, key, .. } = earlier.remove(entries.len() - 2) else { panic!() };
+    let mut original = state.clone();
+    original.kernel_route.as_mut().unwrap().aux.remove(&(table, key));
+    assert!(check_recovery_entries(&original, point, &entries, &params).is_err());
+    let legacy = params.clone().with_settlement_once_from(Some(point.daa_score + 1));
+    check_recovery_entries(&original, point, &earlier, &legacy).unwrap();
+    assert!(check(&entries, &legacy).is_err());
+    let mut undo = state.clone();
+    for entry in entries.iter().rev() {
+        apply_delta_entry(&mut undo, entry, true).unwrap();
+    }
+    assert!(check_recovery_entries(&undo, point, &entries, &params).is_err());
+    for entry in &entries {
+        apply_delta_entry(&mut undo, entry, false).unwrap();
+    }
+    assert_eq!(undo.state_root(), state.state_root());
+    check_recovery_entries(&undo, point, &entries, &params).unwrap();
+}
+
+#[test]
 fn restored_reporter_credit_requires_the_funded_increment_then_seal_then_queue() {
     let mut entries = vec![];
     let (state, params, _) = queued_tranches_with_journal(&mut entries);
@@ -340,6 +414,9 @@ fn restored_reporter_drain_pairs_the_exact_queue_and_hold_on_each_selected_branc
         state.bond_budget.as_mut().unwrap().confirm_native_income_payment_v1(&policy, &receipt, 20, &mut writes).unwrap();
         let mut entries = vec![Entry::Payout { key, old: Some(row), new: None }];
         entries.extend(writes.into_iter().map(Entry::from));
+        let selected = |rows: &[Entry]| check_recovery_entries(&state, *state.last_point().unwrap(), rows, &params);
+        selected(&entries).unwrap();
+        assert!(selected(&entries[1..]).is_err());
         let check = |journal: &[Entry]| state.check_restored_reporter_drain_v1(&params, journal);
         check(&entries).unwrap();
         assert!(check(&entries[1..]).is_err());
@@ -351,10 +428,14 @@ fn restored_reporter_drain_pairs_the_exact_queue_and_hold_on_each_selected_branc
             (key, PalwPayoutV2 { amount: row.amount + 1, ..row }),
         ] {
             changed[0] = Entry::Payout { key: k, old: Some(p), new: None };
+            if k != key {
+                assert!(selected(&changed).is_err());
+            }
             assert!(check(&changed).is_err());
         }
         let mut reversed = entries.clone();
         reversed.rotate_left(1);
+        assert!(selected(&reversed).is_err());
         assert!(check(&reversed).is_err());
         for e in entries.iter().rev() {
             apply_delta_entry(&mut state, e, true).unwrap();
@@ -610,6 +691,37 @@ fn individual_court_sweep(best: Option<PalwRewardWinnerV1>) {
         assert!(check(&bad).is_err());
         assert_eq!(b.state.qf1_bmr1_recovery(offence).unwrap().awarded, reserve);
         assert_eq!(b.state.bmr1_supply_totals().unwrap().court_burn, u128::from(receipt.initial_burn));
+        use crate::palw_vesting_v1::{
+            PalwVestingLegKindV1, PalwVestingLegV1, PalwVestingMoveV1, PalwVestingNoteV1, PalwVestingSourceV1,
+        };
+        let mut moving = TransitionBuilder::new(&b.state, &params, false, false, false, false, &extras);
+        let next = PalwVestingMoveV1 {
+            source: PalwVestingSourceV1::Reporter { offence_id: offence },
+            legs: vec![PalwVestingLegV1 {
+                kind: PalwVestingLegKindV1::Reporter,
+                payee_bond: None,
+                payload: winner.payload,
+                amount: reserve,
+                queue_key: Some(palw_reporter_payout_key_v1(&offence)),
+            }],
+        };
+        moving.apply_vesting_move(&next, closed.daa_score).unwrap();
+        let check_move = |rows: &[Entry]| check_recovery_entries(&moving.state, closed, rows, &params);
+        let moved = &moving.entries;
+        check_move(moved).unwrap();
+        let mut same_block = journal.to_vec();
+        same_block.extend_from_slice(moved);
+        check_move(&same_block).unwrap();
+        assert!(check_move(&moved[1..]).is_err());
+        assert!(check_move(&moved[..2]).is_err());
+        let mut wrong = moved.to_vec();
+        let Entry::VestingNote(PalwVestingNoteV1::Moved { legs, .. }) = &mut wrong[2] else { panic!() };
+        legs[0].amount -= 1;
+        assert!(check_move(&wrong).is_err());
+        for entry in moved.iter().rev() {
+            apply_delta_entry(&mut moving.state, entry, true).unwrap();
+        }
+        assert_eq!(moving.state.state_root(), b.state.state_root());
         missing.reporter_counters.awarded_sompi -= 1;
     } else {
         assert_eq!(b.state.qf1_bmr1_recovery(offence).unwrap().terminal_burn, reserve);

@@ -13,7 +13,9 @@ pub(in super::super) mod grant;
 mod material;
 mod one_shot;
 mod reveal;
+mod tick;
 mod window;
+pub(in crate::palw_state_v2) use tick::check_reporter_tick;
 
 struct Held<T>(T, Option<NativeDemandLeaseV1>);
 
@@ -248,15 +250,8 @@ impl Trace {
                 continue;
             };
             let previous: Debt = borsh::from_slice(old)?;
-            let offset = previous.consumed.reward_sompi;
-            let amount = next.consumed.reward_sompi.checked_sub(offset).filter(|n| *n != 0).ok_or_else(invalid)?;
-            if (Debt { consumed: Vector { reward_sompi: offset, ..Vector::ZERO }, ..next }) != previous {
-                return Err(invalid());
-            }
-            let queue = reporter_tranche_queue_v1(key, offset);
-            let income = native_queued_income_id_v1(queue, &next.bond);
-            let credit = Payout { payload: a.payee, amount };
-            let tranche = Tranche { award: key, offset, credit, bond: next.bond, queue, income };
+            let tranche = Tranche::from_progress(key, a.payee, previous, next)?;
+            let (queue, income) = (tranche.queue, tranche.income);
             tranche.check_creation(run, now, window, params.settlement_once_active_at(now))?;
             let drain = self.outputs.remove(&queue).map(|v| v.0);
             let retired = self.retired.remove(&income).map(|v| v.0);
@@ -285,7 +280,7 @@ impl Trace {
                     (Some((_, _, Some(r), _)), Some((_, _, material::Expiry::One(end)))) if r == end => material::Stage::Expired(r),
                     _ => return Err(invalid()),
                 };
-                tranche.check_material(run, a.claim, next, tip, now, stage)?;
+                tranche.check_material(run, Some(a.claim), next, tip, now, stage)?;
             }
             match (payment, live.copied(), expired.map(|r| r.1)) {
                 (Some((_, paid)), Some(r), None) | (Some((_, paid)), None, Some(r)) if r == paid => {}
@@ -399,6 +394,17 @@ struct Tranche {
 }
 
 impl Tranche {
+    fn from_progress(award: Hash64, payload: Hash64, previous: Debt, next: Debt) -> io::Result<Self> {
+        let offset = previous.consumed.reward_sompi;
+        let amount = next.consumed.reward_sompi.checked_sub(offset).filter(|n| *n != 0).ok_or_else(invalid)?;
+        if (Debt { consumed: Vector { reward_sompi: offset, ..Vector::ZERO }, ..next }) != previous {
+            return Err(invalid());
+        }
+        let queue = reporter_tranche_queue_v1(award, offset);
+        let income = native_queued_income_id_v1(queue, &next.bond);
+        Ok(Self { award, offset, credit: Payout { payload, amount }, bond: next.bond, queue, income })
+    }
+
     fn receipt(&self, at: u64, end: u64, live: bool) -> Debt {
         let amount = Vector { reward_sompi: self.credit.amount, ..Vector::ZERO };
         Debt {
@@ -451,7 +457,7 @@ impl Tranche {
                 Entry::Payout { key, old: None, new: Some(p) } if *key == self.queue && *p == self.credit && marked == fenced => {
                     return Ok(());
                 }
-                Entry::Payout { .. } => return Err(invalid()),
+                Entry::Payout { .. } | Entry::BondBudgetRow { table: CLAIMS, .. } => return Err(invalid()),
                 _ => {}
             }
         }
