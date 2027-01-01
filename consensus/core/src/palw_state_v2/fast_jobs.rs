@@ -1077,7 +1077,7 @@ impl NativeWireScanV1 for JobPhaseV1 {
 }
 crate::palw_native_resource_v1::native_struct!(AcceptedJobOfferV1;offer,accepted,accepted_clock_ms,reward_reservation,reserved_reward_sompi,fee_source_amount,fee_payer,phase,original_fee_paid,original_fee_released);
 crate::palw_native_resource_v1::wire::wire_struct!(AcceptedJobOfferV1;JobOfferV1,PalwBlockContextV2,u64,Hash64,u64,u64,Hash64,JobPhaseV1,Option<Hash64>,bool);
-crate::palw_native_resource_v1::native_struct!(VerifiedJobAdmission;shared_job_capacity,expected_parent,registration_from,admission_block,receipt,capital,ask,review_snapshot,review_fee);
+crate::palw_native_resource_v1::native_struct!(VerifiedJobAdmission;controls,shared_job_capacity,expected_parent,registration_from,admission_block,receipt,capital,ask,review_snapshot,review_fee);
 
 crate::palw_native_resource_v1::native_struct!(PalwBudgetAskV1;block_units,reward_sompi,final_weight,liability_sompi);
 

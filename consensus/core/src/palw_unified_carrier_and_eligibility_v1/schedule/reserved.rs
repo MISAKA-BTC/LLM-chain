@@ -22,6 +22,8 @@ pub struct Booking {
     pub bits: u64,
 }
 
+crate::palw_native_resource_v1::native_struct!(Booking; owner, start, bits);
+
 impl Booking {
     pub fn slots(self) -> io::Result<Vec<u64>> {
         if self.start < 600 || self.start % 600 != 0 || self.owner == Hash64::default() || self.bits == 0 {
