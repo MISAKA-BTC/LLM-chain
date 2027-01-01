@@ -35,10 +35,13 @@ pub fn valid_diagnostic(doc: &Value) -> bool {
     {
         return false;
     }
-    if held
-        && (doc["phase"] == "published"
-            || !doc["publication"].is_null()
-                && ["secureHead", "confirmedHead"].iter().any(|k| doc["publication"].get(*k) != Some(&Value::Null)))
+    let publication = &doc["publication"];
+    if doc["phase"] == "published" && (held || !publication["profileFault"].is_boolean()) {
+        return false;
+    }
+    if (held || publication.get("profileFault").is_some_and(|fault| fault.as_bool() != Some(false)))
+        && !publication.is_null()
+        && ["secureHead", "confirmedHead"].iter().any(|k| publication.get(*k) != Some(&Value::Null))
     {
         return false;
     }
@@ -292,11 +295,32 @@ mod tests {
         let mut bad = doc.clone();
         bad["trustAnchor"]["distributionMatches"] = json!(true);
         assert!(!valid_diagnostic(&bad));
-        let mut fault = doc;
-        fault["publication"]["profileFault"] = json!(true);
-        assert!(valid_diagnostic(&fault));
-        assert!(!published(&fault));
-        fault["publication"]["profileFault"] = Value::Null;
-        assert!(!valid_diagnostic(&fault));
+    }
+
+    #[test]
+    fn protected_publication_requires_a_profile_result_and_hides_faulted_heads() {
+        let (mut doc, release) = publication();
+        doc["publication"].as_object_mut().unwrap().remove("profileFault");
+        assert!(!valid_diagnostic(&doc));
+        let mut legacy = doc.clone();
+        legacy.as_object_mut().unwrap().remove("trustAnchor");
+        assert!(published(&legacy));
+        doc["publication"]["profileFault"] = json!(true);
+        for key in ["secureHead", "confirmedHead"] {
+            let mut stale = doc.clone();
+            stale["publication"][key] = Value::Null;
+            assert!(!valid_diagnostic(&stale));
+        }
+        doc["publication"]["secureHead"] = Value::Null;
+        doc["publication"]["confirmedHead"] = Value::Null;
+        assert!(valid_diagnostic(&doc));
+        assert!(!published(&doc));
+        assert!(sample(&doc, &release, 4, Some(h(5))).is_none());
+        doc["publication"]["profileFault"] = Value::Null;
+        assert!(!valid_diagnostic(&doc));
+        doc["phase"] = json!("checkpointHold");
+        assert!(valid_diagnostic(&doc));
+        doc["publication"]["secureHead"] = json!(h(6));
+        assert!(!valid_diagnostic(&doc));
     }
 }

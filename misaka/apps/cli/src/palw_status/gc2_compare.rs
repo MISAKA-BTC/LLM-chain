@@ -124,6 +124,9 @@ mod tests {
         local["trustAnchor"] = serde_json::json!({"generation":4,"digest":"a".repeat(128),
             "protectionHold":false,"distributionMatches":true,"stagedRecoveryDigest":null,
             "unverifiedSuccessorDigest":null,"recovery":null});
+        assert!(compare(&local, &archive).is_err());
+        local["publication"]["profileFault"] = Value::from(false);
+        archive["publication"]["profileFault"] = Value::from(false);
         assert_ne!(compare(&local, &archive).unwrap()["result"], "equal");
         archive["trustAnchor"] = local["trustAnchor"].clone();
         assert_eq!(compare(&local, &archive).unwrap()["result"], "equal");
