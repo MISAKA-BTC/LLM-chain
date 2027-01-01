@@ -405,7 +405,7 @@ impl VirtualStateProcessor {
             if !coinbase.is_coinbase() || !coinbase.id_is_current() {
                 return Err(invalid("independent paid history lacks an authenticated coinbase"));
             }
-            self.check_ordered_outputs_v1(entries, &block, coinbase)?;
+            self.check_retained_drain_v1(state, entries, &block, coinbase)?;
         } else {
             self.check_payout_drain_v1(state, &block, coinbase)?;
         }
@@ -426,7 +426,20 @@ impl VirtualStateProcessor {
         if root != state.state_root() || state.last_point() != Some(&delta.point) || delta.point.block != sink {
             return Err(invalid("payout journal belongs to another selected native state"));
         }
-        self.check_ordered_outputs_v1(&delta.entries, block, coinbase)
+        self.check_retained_drain_v1(state, &delta.entries, block, coinbase)
+    }
+
+    // Keep the same authenticated child on both sides. The award's
+    // progress key is absent from the coinbase itself. The journal joins
+    // the physical output in queue order to this child's income receipt.
+    fn check_retained_drain_v1(
+        &self, state: &PalwChainStateV2, entries: &[PalwDeltaEntryV2], block: &Block, coinbase: &Transaction,
+    ) -> io::Result<()> {
+        self.check_ordered_outputs_v1(entries, block, coinbase)?;
+        if let Some(params) = self.palw_state_params_v2.as_ref() {
+            state.check_restored_reporter_drain_v1(params, entries).map_err(super::bmr1_restore::state_error)?;
+        }
+        Ok(())
     }
 
     /// Return the exclusive end of the native payout run only when
@@ -458,7 +471,7 @@ impl VirtualStateProcessor {
         }
         // The only output after the ordered native run can be the includer's
         // bounty, paid to this miner. Full pricing is checked at acceptance.
-        if self.fee_split_at(block.header.daa_score).is_some()
+        if self.fee_split_at(block.header.daa_score).is_some_and(|s| s.subsidy_worker_inclusion_bps != 0)
             && let Some((last, rest)) = coinbase.outputs.split_last()
             && last.value > 0
         {
@@ -541,6 +554,34 @@ mod tests {
         assert!(!matches_drain(&entries, &[output(8, 23), output(7, 23)]));
         entries.swap(0, 1);
         assert!(!matches_drain(&entries, &tx.outputs));
+    }
+
+    #[test]
+    fn selected_reporter_parts_need_their_own_coinbase_ranks_and_accepted_utxos() {
+        let part = |id, amount| PalwDeltaEntryV2::Payout {
+            key: BlockHash::from_u64_word(id),
+            old: Some(PalwPayoutV2 { payload: BlockHash::from_u64_word(21), amount }),
+            new: None,
+        };
+        let entries = [part(1, 15), part(2, 25)];
+        let pay = |outputs| Transaction::new(TX_VERSION, vec![], outputs, 0, SUBNETWORK_ID_COINBASE, 0, vec![1]);
+        let tx = pay(vec![output(7, 5), output(21, 15), output(21, 25)]);
+        let selected = accept(&tx, 31);
+        let check = |tx: &Transaction, view: &VirtualState| -> io::Result<()> {
+            court_run_end(&entries, &tx.outputs, 0, |_| panic!("no bounty"))?;
+            check_acceptance(tx, view, BlockHash::default(), &[], |point, coin| Ok(view.utxo_diff.add.get(point) == coin))
+        };
+        check(&tx, &selected).unwrap();
+        for other in [
+            pay(vec![output(7, 5), output(21, 40)]),
+            pay(vec![output(7, 5), output(21, 25), output(21, 15)]),
+            pay(vec![output(7, 5), output(21, 15), output(22, 25)]),
+        ] {
+            assert!(check(&other, &accept(&other, 31)).is_err());
+        }
+        let fork = pay(vec![output(8, 5), output(21, 15), output(21, 25)]);
+        assert!(check(&fork, &selected).is_err());
+        check(&fork, &accept(&fork, 31)).unwrap();
     }
 
     #[test]

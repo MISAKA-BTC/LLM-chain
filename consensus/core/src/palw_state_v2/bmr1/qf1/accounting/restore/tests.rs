@@ -3,6 +3,7 @@ use crate::palw_bond_budget_v1::{
     PalwBondBudgetPolicyV1, PalwBondBudgetStateV1, PalwBudgetClaimRowV1, PalwBudgetVectorV1, PalwReporterIncomeBindingV1,
 };
 use crate::palw_kernel_route_v1::palw_kernel_route_policy_v1;
+use crate::palw_state_v2::PalwDeltaEntryV2 as Entry;
 
 fn id(n: u64) -> Hash64 {
     Hash64::from_u64_word(n)
@@ -227,6 +228,10 @@ fn restored_open_reservations_cannot_wrap_liability_or_final_weight() {
 }
 
 fn queued_tranches() -> (PalwChainStateV2, PalwStateParamsV2, PalwBondBudgetPolicyV1) {
+    queued_tranches_with_journal(&mut vec![])
+}
+
+fn queued_tranches_with_journal(last: &mut Vec<Entry>) -> (PalwChainStateV2, PalwStateParamsV2, PalwBondBudgetPolicyV1) {
     use crate::palw_bond_budget_v1::PalwBondBudgetMirrorV1;
     use crate::palw_settlement_once_v1::*;
     use crate::palw_state_v2::palw_bond_budget_fold_v1::{native_queued_income_id_v1, reporter_tranche_queue_v1};
@@ -264,6 +269,7 @@ fn queued_tranches() -> (PalwChainStateV2, PalwStateParamsV2, PalwBondBudgetPoli
     );
     let mut journal = vec![];
     for (start, amount, daa) in [(0, 15, 19), (15, 25, 20)] {
+        journal.clear();
         let queue = reporter_tranche_queue_v1(award, start);
         let receipt = native_queued_income_id_v1(queue, &bond(2));
         let paid = state
@@ -275,17 +281,96 @@ fn queued_tranches() -> (PalwChainStateV2, PalwStateParamsV2, PalwBondBudgetPoli
         assert_eq!(paid, amount);
         state.pending_payouts.insert(queue, PalwPayoutV2 { payload: id(21), amount });
         assert!(state.check_restored_reporter_payments_v1(&params).is_err());
-        put(
-            &mut state,
-            PalwSettlementObligationV1::with_party(PalwSettlementLegV1::ReporterAwardTranche, award.as_bytes(), [0; 64], start),
-            PalwSettlementConsumerV1::BondBudgetTick,
-            amount,
-            daa,
-        );
+        let tranche =
+            PalwSettlementObligationV1::with_party(PalwSettlementLegV1::ReporterAwardTranche, award.as_bytes(), [0; 64], start);
+        put(&mut state, tranche, PalwSettlementConsumerV1::BondBudgetTick, amount, daa);
+        if daa == 20 {
+            last.extend(journal.drain(..).map(Entry::from));
+            let table = PALW_SETTLEMENT_ONCE_TABLE_V1;
+            let key = tranche.id_v1().to_vec();
+            let new = state.kernel_route.as_ref().unwrap().aux.get(&(table, key.clone())).cloned();
+            last.push(Entry::KernelRouteRow { table, key, old: None, new });
+            last.push(Entry::Payout { key: queue, old: None, new: state.pending_payout(&queue).copied() });
+        }
         state.check_restored_reporter_payments_v1(&params).unwrap();
     }
     state.check_bmr1_recoveries_v1().unwrap();
     (state, params, policy)
+}
+
+#[test]
+fn restored_reporter_credit_requires_the_funded_increment_then_seal_then_queue() {
+    let mut entries = vec![];
+    let (state, params, _) = queued_tranches_with_journal(&mut entries);
+    let check = |journal: &[Entry]| state.check_restored_reporter_drain_v1(&params, journal);
+    check(&entries).unwrap();
+    let end = entries.len();
+    assert!(check(&entries[1..]).is_err());
+    assert!(check(&entries[..end - 1]).is_err());
+    let mut replaced = entries.clone();
+    let Entry::KernelRouteRow { old, new, .. } = &mut replaced[end - 2] else { panic!("missing tranche marker") };
+    *old = new.take();
+    assert!(check(&replaced[end - 2..end - 1]).is_err());
+    let mut changed = entries.clone();
+    changed.swap(end - 1, end - 2);
+    assert!(check(&changed).is_err());
+    changed.remove(end - 1);
+    assert!(check(&changed).is_err());
+    entries.push(entries[end - 1].clone());
+    assert!(check(&entries).is_err());
+}
+
+#[test]
+fn restored_reporter_drain_pairs_the_exact_queue_and_hold_on_each_selected_branch() {
+    use crate::palw_state_v2::palw_bond_budget_fold_v1::{native_queued_income_id_v1, reporter_tranche_queue_v1};
+    let (before, params, policy) = queued_tranches();
+    let award = native_reporter_binding_id_v1(id(8));
+    // Different children at the same DAA. Only the older tranche
+    // needs a new deadline. Both require the live-to-paid transition.
+    for start in [0, 15] {
+        let mut state = before.clone();
+        let key = reporter_tranche_queue_v1(award, start);
+        let receipt = native_queued_income_id_v1(key, &bond(2));
+        let row = state.pending_payouts.remove(&key).unwrap();
+        let mut writes = vec![];
+        state.bond_budget.as_mut().unwrap().confirm_native_income_payment_v1(&policy, &receipt, 20, &mut writes).unwrap();
+        let mut entries = vec![Entry::Payout { key, old: Some(row), new: None }];
+        entries.extend(writes.into_iter().map(Entry::from));
+        let check = |journal: &[Entry]| state.check_restored_reporter_drain_v1(&params, journal);
+        check(&entries).unwrap();
+        assert!(check(&entries[1..]).is_err());
+        assert!(check(&entries[..1]).is_err());
+        let mut changed = entries.clone();
+        for (k, p) in [
+            (reporter_tranche_queue_v1(award, 15 - start), row),
+            (key, PalwPayoutV2 { payload: id(22), ..row }),
+            (key, PalwPayoutV2 { amount: row.amount + 1, ..row }),
+        ] {
+            changed[0] = Entry::Payout { key: k, old: Some(p), new: None };
+            assert!(check(&changed).is_err());
+        }
+        let mut reversed = entries.clone();
+        reversed.rotate_left(1);
+        assert!(check(&reversed).is_err());
+        for e in entries.iter().rev() {
+            apply_delta_entry(&mut state, e, true).unwrap();
+        }
+        assert_eq!(state.state_root(), before.state_root());
+        assert!(state.check_restored_reporter_drain_v1(&params, &entries).is_err());
+        for e in &entries {
+            apply_delta_entry(&mut state, e, false).unwrap();
+        }
+        state.check_restored_reporter_drain_v1(&params, &entries).unwrap();
+
+        let expiry = 20 + policy.window_daa;
+        let mut retired = vec![];
+        state.last_point.as_mut().unwrap().daa_score = expiry;
+        state.bond_budget.as_mut().unwrap().release_due(expiry, &mut retired);
+        let retired = retired.into_iter().map(Entry::from).collect::<Vec<_>>();
+        state.check_restored_reporter_drain_v1(&params, &retired).unwrap();
+        state.last_point.as_mut().unwrap().daa_score -= 1;
+        assert!(state.check_restored_reporter_drain_v1(&params, &retired).is_err());
+    }
 }
 
 #[test]
