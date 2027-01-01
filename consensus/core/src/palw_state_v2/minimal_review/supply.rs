@@ -63,12 +63,18 @@ impl PalwChainStateV2 {
         if !open.additional.is_empty()||!open.retain||!open.funded_capacity_notice(){return Ok(false)}
         let Some(work)=self.minimal_work_record(open.original)? else{return Ok(false)};
         let p=&work.set.policy.supply;
-        let (Some(payment), Some(reference)) = (open.payment, open.reference_payment) else { return Ok(false) };
+        let payment = open.payment.ok_or_else(|| invalid("supply fee missing"))?;
+        let reference = open.reference_payment.ok_or_else(|| invalid("supply reference fee missing"))?;
         let total = payment.fee.checked_add(reference.fee).ok_or_else(|| invalid("supply fees overflow"))?;
         if bytes.len() as u64>p.max_probe_bytes||total>p.max_probe_fee_sompi{return Ok(false)}
         if !self.minimal_supply_probe_coordinates(open.original)?.iter().any(|pos|pos.key(open.original)==open.actor
             &&open.case.public_position(open.original,open.actor)==Some(*pos)) { return Ok(false); }
-        payments::available(self, [payment.input, reference.input])
+        // A selected startup coordinate with a conflicting debit must
+        // not fall through to ordinary post-publication request handling.
+        if !payments::available(self, [payment.input, reference.input])? {
+            return Err(invalid("startup payment overlaps a reserved input"));
+        }
+        Ok(true)
     }
 }
 fn payment_equal(a:&MaterialPayment,b:&MaterialPayment)->bool{a.transaction==b.transaction&&a.input==b.input&&a.payer==b.payer&&a.fee==b.fee}

@@ -2,6 +2,7 @@
 //! actual outpoint. Release only unlocks the last unspent change and can
 //! share its acceptance point with the last payment.
 use super::*;
+use crate::palw_state_v2::minimal_review::point_at_or_before;
 use std::collections::BTreeSet;
 
 #[derive(Default)]
@@ -24,14 +25,11 @@ impl ReviewInputs {
 }
 
 pub(super) fn later(previous: PalwBlockContextV2, next: PalwBlockContextV2) -> bool {
-    next.block != Hash64::default()
-        && next.block != previous.block
-        && next.blue_score > previous.blue_score
-        && next.daa_score >= previous.daa_score
+    previous.block != next.block && point_at_or_before(previous, next)
 }
 
 pub(super) fn release_after(last: PalwBlockContextV2, release: PalwBlockContextV2) -> bool {
-    release == last || later(last, release)
+    point_at_or_before(last, release)
 }
 
 pub(super) fn release_delta(prior: &FeeAccount, next: &FeeAccount, point: PalwBlockContextV2) -> bool {
