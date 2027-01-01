@@ -6,6 +6,7 @@ authorizes activation. The funding and prefix stages retain one preparation lock
 import json
 import os
 import re
+import time
 
 from devnet_verification import unique
 import paid_direct_genesis as genesis
@@ -35,6 +36,15 @@ def _role(template, genesis_id, params, schedule):
     return rules
 
 
+def _term_span(role, start, end, evidence):
+    # Rules::fits and next_terms. A relative deadline may be exactly the end
+    # of a term, but both endpoints of the following term must still fit.
+    span = unsigned(end) - unsigned(start)
+    windows = role['daa_after_start']
+    require(len(windows) == 3 and len(windows[2]) == 2 and 0 < unsigned(windows[2][1]) <= span
+            and end < unsigned(evidence) and evidence + span < 1 << 64, 'ROLE exceeds successor duty or retention')
+
+
 def bind_genesis(directory, plan, role, *, node_binary, source_commit, deadline):
     """Run before creating keys. Keep public inputs outside the fresh Genesis directory."""
     private_directory(directory)
@@ -46,6 +56,7 @@ def bind_genesis(directory, plan, role, *, node_binary, source_commit, deadline)
             and plan.get('registrationVersion', 2) == 2
             and 0 < unsigned(role['activation_daa']) < unsigned(plan['startUntilExclusive']),
             'wrong W13 version or ROLE cut')
+    _term_span(role, plan['serviceUntilExclusive'], plan['successorUntilExclusive'], plan['successorEvidenceUntilExclusive'])
     genesis.carriage_wire(plan['carriage'])
     descriptor = _descriptor(directory, node, source_commit, role, deadline)
     _extend(plan['rounds']['ROLE'], freezePolicy=descriptor)
@@ -69,6 +80,7 @@ def _descriptor(directory, node, source_commit, role, deadline):
 
 def _check(cfg, fixed, proposal, policy, role):
     """Known inputs must agree before entering any funding lane."""
+    _term_span(role, fixed['serviceUntilDaa'], fixed['successorUntilDaa'], fixed['successorEvidenceUntilDaa'])
     network = network_domain('devnet-1', cfg['genesis']).hex()
     annex = proposal['exec_annex']
     release = policy['release']
@@ -87,8 +99,15 @@ def _check(cfg, fixed, proposal, policy, role):
             and not {'genesis', 'network', 'base_profile_id', 'adoption_anchor', 'prior_params_id',
                      'prior_schedule_id', 'prior_identity_id'}.intersection(minimal)
             and 'bootstrap' not in proposal, 'unexpected fixed observations')
-    require(0 < unsigned(proposal['maturity']['from_daa']) <= cut,
-            'missing original confirmation at the Minimal cut')
+    # palw_gc2::MaturityRules::validate. The actual bootstrap DAA is checked
+    # against the observed parent in _terms before the native profile audit.
+    maturity = proposal['maturity']
+    depth = unsigned(maturity['max_original_depth'])
+    progress = unsigned(maturity['max_progress_bytes'])
+    custody = unsigned(maturity['max_custody_bytes'])
+    require(0 < unsigned(maturity['from_daa']) <= cut and depth > 0
+            and progress >= 216 * depth + 150 and custody >= max(216 * depth + 506, 5921)
+            and custody + progress < 1 << 64, 'invalid original confirmation budget at the Minimal cut')
     bounds, cert, dealer = proposal['history'], proposal['certification'], proposal['dealer']
     require(unsigned(bounds['max_accepted_transactions'], 32) > 0
             and 2 <= unsigned(bounds['max_merge_groups'], 32) <= 1 + unsigned(bounds['max_parent_reads'], 32)
@@ -270,3 +289,97 @@ def prepare_paid(root, native, *, activation, started, guard, approved_sha256, *
     except BaseException:
         clock.lock.close()
         raise
+
+
+def _ledger(session, commit, binary):
+    from tb1_session import create
+    doc = create(session, commit, binary)
+    doc['profile'] = f'W13 v6 / devnet-1 / 8台・通常時計・新規Genesis / {commit}'
+    entries = dict(mining='direct_resident, paid_autonomous_four, tb1_selected_series',
+                   market='moe3_order, court6h, settlement', combined='direct_models, tb1_control_history',
+                   rewards='moe3_award, paid_submission, direct_continuation',
+                   recovery='common_role, gc2_bootstrap, direct_restart')
+    owners = {case: (name, suite) for name, suite in doc['suites'].items() for case in suite['cases']}
+    for row in doc['cases'] + doc['tb1']:
+        key = row['id']
+        name, suite = owners[key]
+        signals = ' '.join(suite['signals'].get(key, row.get('expected', {})))
+        require(signals, 'missing observation plan')
+        row['plan'] = (f"W13 v6の受付契約を {entries[name]} で確認。8台の選択親と原本から {signals} を"
+                       f"照合し {suite['file']} の {key} に記録する。")
+        if key in ('A05', 'B04', 'B08', 'B09', 'B10', 'B11', 'B13', 'B14', 'D11'):
+            row['plan'] += ' RFC-0020 court-p2pの6モデル×7条件、直接・公開通信、全台の受信量、署名と精算を分離する。'
+        row['result'] = '会期開始前。役務・資金・選択位置の実測なし。'
+        row['next'] = '同一候補の原期限と予約を確認し、受理原本・署名・台帳を記録する。'
+    return doc
+
+
+def fresh(directory, *, session, plan, activation, funding, node_binary, cli_binary, source_commit,
+          port_base, started, preparation_seconds, guard):
+    """Provision and inspect an empty isolated session. Never start, sign or transfer.
+
+    The funding caller must review the resulting allocation against the entire
+    service plan before passing its digest to prepare_paid with the same start.
+    """
+    private_directory(directory)
+    require(not any(directory.iterdir()) and 0 < unsigned(preparation_seconds) <= 3000
+            and set(activation) == {'role', 'market', 'proposal'}, 'expected a fresh W13 session and complete inputs')
+    # Snapshot inputs before calling a guard or an external inspector.
+    plan, activation, funding, node_binary, cli_binary = json.loads(
+        canonical([plan, activation, funding, node_binary, cli_binary]), object_pairs_hook=unique)
+    root = directory/'setup'
+    deadline = started + preparation_seconds
+
+    def check():
+        guard()
+        require(started <= time.monotonic() < deadline and not os.path.lexists(directory/'STOP')
+                and not os.path.lexists(root/'STOP'), 'stopped or expired W13 setup')
+        launch.space(directory)
+
+    check()
+    require(launch.executable(cli_binary, source_commit) != launch.executable(node_binary, source_commit),
+            'expected distinct Node and CLI')
+    ledger = directory/'verification.json'
+    bootstrap._save(ledger, canonical(_ledger(session, source_commit, node_binary['sha256'])))
+    launch.audit(ledger, ready=True)
+    plan_pin = bind_genesis(directory, plan, activation['role'], node_binary=node_binary,
+                            source_commit=source_commit, deadline=deadline)
+    check()
+    root.mkdir(mode=0o700)
+    digest = genesis.prepare_w10(root, launch.pinned(plan_pin))
+    check()
+    original = bootstrap._save(root/'direct-original.json', canonical(activation))
+    require(json.loads(launch.document(root/genesis.SUMMARY, 4096), object_pairs_hook=unique)['planSha256']
+            == plan_pin['sha256'], 'different Genesis plan')
+    bootstrap._save(root/'economics.json', launch.local.ECONOMICS.read_bytes())
+    argv = launch.inspection(root, node_binary, source_commit)
+    raw = _preflight_output(argv, preparation_seconds, deadline, env=launch.local.environment(root), cwd=root)
+    check()
+    require(0 < len(raw) <= 8 << 20, 'invalid Genesis inspection length')
+    native = json.loads(raw, object_pairs_hook=unique)
+    require(native['manifestSha256'] == digest and native['tb1CarriageVersion'] == genesis.RESERVED_VERSION,
+            'different bare Genesis')
+    native_pin = bootstrap._save(root/'direct-native-genesis.json', raw)
+    prepared = launch.install(root, verification=ledger, source_commit=source_commit, node_binary=node_binary,
+                              cli_binary=cli_binary, native=native, port_base=port_base)
+    cfg = prepared['launch']
+    fixed = launch.readback(native, launch.profile(root)[1])
+    policy, annex = bind_market(root, cfg, activation['market'], deadline)
+    proposal = dict(activation['proposal'])
+    _extend(proposal, exec_annex=annex)
+    _check(cfg, fixed, proposal, policy, activation['role'])
+    require(fixed['generationDescriptor'] == launch._json(directory, plan_pin, 16384)['rounds']['ROLE']['freezePolicy'],
+            'different initial ROLE contract')
+    check()
+    book = direct_wallet.allocation.plan(root, native, **funding)
+    parsed = direct_wallet.inspect(root, prepared, book)
+    check()
+    book_pin = bootstrap._save(root/'direct-owner-proposal.json', canonical(book))
+    require(parsed['planSha256'] == book_pin['sha256'], 'different owner command plan')
+    require(pay._same(launch._json(root, original, 131072), activation), 'activation inputs changed during setup')
+    check()
+    return bootstrap._save(directory/'unsigned-setup.json', canonical(dict(
+        session=session, sourceCommit=source_commit, native=native_pin, verification=cfg['verification'],
+        genesisPlan=plan_pin, predecessorSha256=f.pin(prepared), activation=original,
+        wallet=parsed, allocation=book_pin, preparationSeconds=preparation_seconds,
+        startedMonotonicNs=int(started*1_000_000_000), launchAuthorized=False, signingAuthorized=False)))

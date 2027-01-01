@@ -1,4 +1,26 @@
 # 実装計画と進捗
+## T13 46c　署名前の会期準備と46bの検証結果（2027-01-02 JST）
+
+固定ソース `12183a170ff54cce073c571ae4da40144222a8f9`。統合ルートの
+`evidence/t12-devnet-succession/verified46b.json`（SHA256 `d64c332e7a0cbbf53bb44d51af4d7fa1aaf9dbed8a650ce147cdfa5c530fbb52`）で
+check46b、node46b、build46bの終了コードは全て0。各最小空きは37.645、36.788、37.174 GiB。
+実行ファイル6本の埋込commitとSHA256を確認した。Nodeは `53fe1f1b3e55cdf96e82f03a5610ed2497cfe77cf01bee5c4cc22b73386efbb8`、
+CLIは `d5ce2fb7a90e50329f437d486fd210656e489a0355abd27362e89f58454b9e0b`。
+46bのRust 1,791件、Python 750件成功。保持監査は20組、7,296ファイルで検出エラー0件。
+10条件で各8台の設定を構成した。market46b/recheck.json では異なるGenesisの市場導出と不正入力5件の拒否を確認した。
+
+46cはPythonのみ変更し、同じ実行ファイルを使用。direct_activation.fresh は新規ディレクトリに
+46行とTB1追加6群の台帳を作り、ROLE相対期限と次期保全期限を検査し、Genesis、市場、成熟用の
+記録容量、4所有者の原資計画を照合する。公開要求と当事者間通信を分離するCourt検査も台帳に含める。
+`fresh46c-02/offline-check.json` は期限切れの合成条件で見積12件と送金12件のコマンド構成を確認。
+隔離鍵を生成した。署名・送金・起動は行っていない。unsigned-setup.json は実行許可に使用しない。
+`verified46c.json` のPython回帰は364＋356＋15＋18の重複なし753件成功。GPT APIは共通予算不足で未送信。
+
+実会期は0回、初回・後続Finalは0件、全52行が未実施。次は実会期の署名権限・費目別原資・役務・
+収録予約を同一の予定に固定し、準備開始時計を維持して prepare_paid から seal_paid へ接続する。
+選択親での供給、原本、署名、残高、8台の観測、6モデルのCourt通信と一括精算は未実証。
+公開操作なし。
+
 ## T13 46b　4原本監査の再検査
 
 46a `9287a23023` は check46a が101で終了。監査関数の抽出時に既存の audit_four から

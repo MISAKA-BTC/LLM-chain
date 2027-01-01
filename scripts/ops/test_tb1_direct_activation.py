@@ -16,7 +16,7 @@ put = fixture.put
 def relative():
     return dict(activation_daa=18, max_shift=15, receipt_calendar=True,
                 blue_after_result=[[12, 14, 16, 18, 20, 24], [12, 14, 16, 18, 20, 34], [13, 15, 17, 19, 21, 44]],
-                daa_after_start=[[48, 52], [54, 58], [64, 68]],
+                daa_after_start=[[16, 20], [21, 25], [32, 40]],
                 restart=dict(normal_until_offset=6, from_offset=8, until_offset=13),
                 edge_commitments=[h(40), h(41), h(42)], **{k: True for k, _ in a.ISOLATED_CONTROLS})
 
@@ -62,6 +62,42 @@ class Descriptor(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.bind(inputs(), dict(relative(), **patching))
 
+    def test_successor_relative_deadline_and_following_evidence_must_fit(self):
+        for patching in (dict(successorUntilExclusive=97), dict(successorEvidenceUntilExclusive=(1<<64)-40)):
+            with self.assertRaisesRegex(ValueError, 'successor duty'):
+                self.bind(dict(inputs(), **patching), relative())
+        self.assertFalse((self.root/'direct-role-descriptor.json').exists())
+
+    def test_unsigned_ledger_covers_all_rows_with_no_pass(self):
+        ledger = a._ledger('offline-session', self.commit, 'a'*64)
+        self.assertEqual((len(ledger['cases']), len(ledger['tb1'])), (46, 6))
+        for row in ledger['cases'] + ledger['tb1']:
+            self.assertEqual(row['status'], 'NOT_RUN')
+            self.assertFalse(row['evidence'])
+            if row['id'] in ('B10', 'B11', 'B13', 'B14', 'D11'):
+                self.assertIn('court-p2p', row['plan'])
+        path = self.root/'verification.json'
+        put(path, ledger)
+        a.launch.audit(path, ready=True)
+        a.launch.audit(path, close=True)
+
+    def test_stop_expiry_and_reuse_prevent_provisioning(self):
+        self.root = self.root/'empty'
+        self.root.mkdir(mode=0o700)
+
+        def attempt(start, guard):
+            return a.fresh(self.root, session='offline-session', plan={}, funding={},
+                           activation=dict(role={}, market={}, proposal={}), node_binary={}, cli_binary={},
+                           source_commit=self.commit, port_base=32000, started=start, preparation_seconds=3000, guard=guard)
+
+        with self.assertRaisesRegex(ValueError, 'expired'):
+            attempt(a.time.monotonic()-3001, lambda: None)
+        with self.assertRaisesRegex(ValueError, 'stopped'):
+            attempt(a.time.monotonic(), lambda: (self.root/'STOP').touch())
+        with self.assertRaisesRegex(ValueError, 'fresh'):
+            attempt(a.time.monotonic(), lambda: None)
+        self.assertEqual(list(self.root.iterdir()), [self.root/'STOP'])
+
     def test_expired_before_read(self):
         with self.assertRaises(TimeoutError):
             a.bind_genesis(self.root, inputs(), relative(), node_binary=self.pin, source_commit=self.commit, deadline=0)
@@ -86,7 +122,7 @@ class Activation(unittest.TestCase):
                      minimum_liability_per_position=100, max_replay_window_daa=10, max_certificate_bytes=10000,
                      max_certificates_per_block=2, max_observed_certificates=4),
                 confirmation_depth=1, exec_annex=dict(version=1, activation_daa=10, tx_profile=h(51), schedule_id=h(52)),
-                maturity=dict(from_daa=7))
+                maturity=dict(from_daa=7, max_original_depth=1, max_progress_bytes=366, max_custody_bytes=5921))
         self.policy = dict(version=8, market=dict(activation_daa=10),
                 release=dict(tx=dict(provisional=True, activation_daa=10, t13_market_1=h(44)),
                     minimal=dict(version=8, activation_daa=10,
@@ -183,12 +219,17 @@ class Activation(unittest.TestCase):
         self.assertFalse(self.seen)
 
     def test_cut_and_clock_must_match_before_funding(self):
-        fixed = dict(startUntilDaa=21)
+        fixed = dict(startUntilDaa=21, serviceUntilDaa=58, successorUntilDaa=98, successorEvidenceUntilDaa=135)
         a._check(self.cfg, fixed, self.proposal, self.policy, relative())
         for row, patching in ((self.proposal['exec_annex'], dict(activation_daa=11)),
                               (self.proposal['history'], dict(max_parent_reads=1)),
                               (self.proposal['dealer'], dict(enroll_until_daa=10)),
                               (self.proposal['certification'], dict(max_positions=3)),
+                              (self.proposal['maturity'], dict(max_original_depth=0)),
+                              (self.proposal['maturity'], dict(max_progress_bytes=365)),
+                              (self.proposal['maturity'], dict(max_custody_bytes=5920)),
+                              (self.proposal['maturity'], dict(max_original_depth=26, max_progress_bytes=5766)),
+                              (self.proposal['maturity'], dict(max_custody_bytes=(1 << 64)-366)),
                               (self.proposal, dict(confirmation_work_le=[0]*64)),
                               (self.policy['release']['minimal']['profile'], dict(network=h(12))),
                               (self.proposal, dict(bootstrap={})), (self.proposal['maturity'], dict(from_daa=11))):
