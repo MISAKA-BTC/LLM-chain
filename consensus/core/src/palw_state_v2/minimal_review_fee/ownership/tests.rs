@@ -106,6 +106,14 @@ fn prepare(state: &PalwChainStateV2, row: &AcceptedJobOfferV1, amount: u64) -> i
     .ok_or_else(|| invalid("missing fee proof"))
 }
 
+fn selected(state: &mut PalwChainStateV2, at: PalwBlockContextV2, elapsed: u64) {
+    let slot = elapsed / crate::palw_unified_carrier_and_eligibility_v1::UAI1_CARRIER_SLOT_MS_V1;
+    let cursor = crate::palw_state_v2::exec_carrier::CURSOR.to_vec();
+    let raw = borsh::to_vec(&(2u8, at.block, slot, elapsed, true)).unwrap();
+    state.kernel_route.as_mut().unwrap().aux.insert((TABLE, cursor), raw);
+    state.last_point = Some(at);
+}
+
 fn insert(b: &mut TransitionBuilder<'_>, row: &AcceptedJobOfferV1) {
     let proof = prepare(&b.state, row, 1001).unwrap();
     check_free(&b.state, &row.offer).unwrap();
@@ -117,6 +125,8 @@ fn insert(b: &mut TransitionBuilder<'_>, row: &AcceptedJobOfferV1) {
     bind_reserve(b, &row.accepted, &proof).unwrap();
     assert_eq!(retained_bytes(&b.state, lease).unwrap() - before, expected);
     check_original(&b.state, row).unwrap();
+    let origin = b.state.fast_cycle_lease(lease).unwrap().unwrap().profile.origin_ms;
+    selected(&mut b.state, row.accepted, row.accepted_clock_ms - origin);
     validate_state(&b.state).unwrap();
 }
 
@@ -125,7 +135,9 @@ fn independent_round_fee_race_and_underfunded_sibling_leave_no_partial_account()
     let (p, state, duty, e) = fixture();
     let mut b = TransitionBuilder::new(&state, &p, false, false, false, false, &e);
     let first = job(&duty, 102, 1, 2);
-    let second = job(&duty, 103, 3, 4);
+    let mut second = job(&duty, 103, 3, 4);
+    // This race needs both reservations live before the first sweep.
+    second.accepted_clock_ms = first.offer.review.unwrap().original_deadline_ms - 1;
     let before = b.state.kernel_route.clone();
     assert!(prepare(&b.state, &second, 1000).is_err());
     assert_eq!(b.state.kernel_route, before);
@@ -167,6 +179,7 @@ fn independent_round_released_fee_reopens_in_both_id_orders_and_after_cold_read(
     first.original_fee_released = true;
     write::<Hash64>(&mut b, duty.id(), fee_key(coin(1)), None).unwrap();
     write(&mut b, duty.id(), key(OFFER, first.id()), Some(&first)).unwrap();
+    selected(&mut b.state, point(127), end - duty.profile.origin_ms);
     validate_state(&b.state).unwrap();
     let released = b.state.clone();
     for descending in [false, true] {
@@ -297,4 +310,76 @@ fn distinct_paid_originals_cannot_spend_the_same_coin_after_both_locks_are_gone(
     spent.original(&later).unwrap();
     assert!(spent.check_legacy(coin(1)).is_err());
     spent.check_legacy(coin(2)).unwrap();
+}
+
+#[test]
+fn restored_fee_release_needs_its_selected_clock_and_cannot_borrow_a_future_seal() {
+    let (p, state, duty, e) = fixture();
+    let mut b = TransitionBuilder::new(&state, &p, false, false, false, false, &e);
+    let row = job(&duty, 102, 1, 2);
+    insert(&mut b, &row);
+    let elapsed = row.offer.review.unwrap().original_deadline_ms - duty.profile.origin_ms;
+    let at = point(191);
+    sweep(&mut b, &at, elapsed).unwrap();
+    selected(&mut b.state, at, elapsed);
+    validate_state(&b.state).unwrap();
+    let k = key(finalization::FINAL, row.id());
+    let mut seal = read::<MinimalReviewFeeFinalizationV1>(&b.state, k.clone()).unwrap().unwrap();
+    assert!(seal.finalized);
+    assert_eq!(seal.point, at);
+    for (tip, ms) in [(point(190), elapsed), (at, elapsed - 1), (at, elapsed + 1), (point(192), elapsed - 1)] {
+        let mut invalid = b.state.clone();
+        selected(&mut invalid, tip, ms);
+        assert!(validate_state(&invalid).is_err());
+    }
+    selected(&mut b.state, point(192), elapsed);
+    validate_state(&b.state).unwrap();
+    for changed in [point(192), PalwBlockContextV2 { block: h(888), ..at }] {
+        seal.point = changed;
+        b.state.kernel_route.as_mut().unwrap().aux.insert((TABLE, k.clone()), borsh::to_vec(&seal).unwrap());
+        assert!(validate_state(&b.state).is_err());
+    }
+    let account = read::<FeeAccount>(&b.state, key(ACCOUNT, row.id())).unwrap().unwrap();
+    let blank = finalization::initial(&account, seal.cutoff_daa);
+    b.state.kernel_route.as_mut().unwrap().aux.insert((TABLE, k), borsh::to_vec(&blank).unwrap());
+    assert!(validate_state(&b.state).is_err());
+}
+
+#[test]
+fn early_fee_release_requires_an_already_unexecuted_job() {
+    let (p, state, duty, e) = fixture();
+    let mut b = TransitionBuilder::new(&state, &p, false, false, false, false, &e);
+    let mut row = job(&duty, 102, 1, 2);
+    insert(&mut b, &row);
+    let clock_ms = row.offer.review.unwrap().original_deadline_ms - 1;
+    let elapsed = clock_ms - duty.profile.origin_ms;
+    row.phase = JobPhaseV1::Unexecuted { block: h(126), clock_ms };
+    write(&mut b, duty.id(), key(OFFER, row.id()), Some(&row)).unwrap();
+    sweep(&mut b, &point(127), elapsed).unwrap();
+    selected(&mut b.state, point(127), elapsed);
+    validate_state(&b.state).unwrap();
+    for (block, clock_ms) in [(h(127), clock_ms), (h(126), clock_ms + 1)] {
+        row.phase = JobPhaseV1::Unexecuted { block, clock_ms };
+        b.state.kernel_route.as_mut().unwrap().aux.insert((TABLE, key(OFFER, row.id())), borsh::to_vec(&row).unwrap());
+        assert!(validate_state(&b.state).is_err());
+    }
+}
+
+#[test]
+fn a_restored_idle_review_lock_cannot_survive_its_first_debt_free_sweep() {
+    let (p, state, duty, e) = fixture();
+    let mut b = TransitionBuilder::new(&state, &p, false, false, false, false, &e);
+    let row = job(&duty, 102, 1, 2);
+    insert(&mut b, &row);
+    let elapsed = row.offer.review.unwrap().original_deadline_ms - duty.profile.origin_ms;
+    let mut stale = b.state.clone();
+    selected(&mut stale, point(126), elapsed - 1);
+    validate_state(&stale).unwrap();
+    selected(&mut stale, point(127), elapsed);
+    assert!(validate_state(&stale).is_err());
+    sweep(&mut b, &point(127), elapsed).unwrap();
+    selected(&mut b.state, point(127), elapsed);
+    validate_state(&b.state).unwrap();
+    assert!(b.state.minimal_review_fee_locked_outpoints().unwrap().is_empty());
+    assert_eq!(stale.minimal_review_fee_locked_outpoints().unwrap(), vec![coin(2)]);
 }
