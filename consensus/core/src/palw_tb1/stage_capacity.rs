@@ -1191,6 +1191,29 @@ mod tests {
         assert_eq!(price(18, 26, false), [0, 0, 0, 0, 0, 3_145_728]);
         assert_eq!(price(18, 30, false), [0; 6]);
         assert_eq!(price(18, 30, true), [0, 0, 0, 0, 0, 3_145_728]);
+        // Check the actual funded W12 service floor even after every
+        // Blue-clock exchange has ended. A single possible overlapping
+        // DAA must still block that range, including at a repeated DAA.
+        use crate::palw_native_carriage_v22::{NativeCarriageMassParamsV22, NativeCarrierEnvelopeV22};
+        let native = NativeCarriageMassParamsV22::from_consensus_params(&crate::config::params::DEVNET_PARAMS);
+        let short = native.non_contextual_envelope(&NativeCarrierEnvelopeV22 {
+            max_payload_bytes: crate::palw_tb1::fast_cycle_release::SHORT_PACKET_BYTES as u64,
+            ..crate::palw_tb1::winner_capacity::funded_control_envelope()
+        }).unwrap();
+        let packet = Resources([short.compute_mass, short.transient_mass, 13, 70_000, 70_000, 2_000_000]);
+        let mut reader = SelectedRangeReader { rows: vec![(row.clone(), false)], blue: 18, daa: 19, remaining: 10 };
+        let mut room = |daa_min, daa_max| {
+            let held = reader.upper_at(SelectedPositionBounds { blue_min: 18, blue_max: 100, daa_min, daa_max }).unwrap();
+            ORIGINAL_WINDOW_POLICY.partition.subtract(Resources(held)).unwrap()
+        };
+        assert!(room(19, 19).subtract(packet).is_some());
+        for (low, high) in [(19, 20), (20, 20), (25, 26)] {
+            let free = room(low, high);
+            assert_eq!(short.compute_mass - free.0[0], 3_451);
+            assert_eq!(short.transient_mass - free.0[1], 25_284);
+            assert!(free.subtract(packet).is_none());
+        }
+        assert!(room(26, 29).subtract(packet).is_some());
         // The independent Blue and DAA extrema may coincide. An unrelated
         // reservation retains its original traffic and stock in full.
         assert_eq!(price(11, 20, false)[..2], [94_275, 248_580]);

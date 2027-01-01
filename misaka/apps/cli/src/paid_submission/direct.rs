@@ -624,6 +624,11 @@ pub(crate) async fn run(ctx: &Ctx, args: Args) -> CliResult {
         "evidenceUntilExclusive":scope.config.evidence_until_exclusive,"exposureSompi":scope.config.exposure_sompi,
         "joinInput":join.point,"startInput":start.point,"joinFeeCap":join.approved_fee_cap(),"startFeeCap":start.approved_fee_cap(),
         "registrations":checked.registrations,"action":if starting{"start"}else{"register"},"signed":false,"submitted":false});
+    // Bind the fleet preview and signed result to the same post-state.
+    // This quote covers only the next marker, never a future reservation.
+    if let Some(read) = &checked.position {
+        report["initialPosition"] = json!(&read.state);
+    }
     let recheck = || async {
         let current = paid_hex64::candidate_clock(&node.client, &node.params, &head, active).await.map_err(error)?;
         super::check_tb1_fee_clock(tip, head.hash, clock, current)?;

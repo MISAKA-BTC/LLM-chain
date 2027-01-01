@@ -339,6 +339,25 @@ pub fn plan(
     held: &[TransactionOutpoint],
     demands: &[Demand],
 ) -> Result<Vec<Placement>, Shortage> {
+    search(limits, positions, owners, held, demands, None)
+}
+
+type Calendar = BTreeMap<u64, [u64; 9]>;
+
+fn packet(edge: u64, cost: Load) -> Result<[u64; 9], Shortage> {
+    let [c, t, v, i, b, _] = cost.resources.0;
+    let work = b.checked_add(v).ok_or_else(|| shortage(edge, "packet work overflow", v, u64::MAX - b))?;
+    Ok([1, b, c, t, cost.storage_mass, work, i, b, 0])
+}
+
+fn search(
+    limits: Load,
+    positions: &[Position],
+    owners: &[Owner],
+    held: &[TransactionOutpoint],
+    demands: &[Demand],
+    calendar: Option<&Calendar>,
+) -> Result<Vec<Placement>, Shortage> {
     let ordered = prepare(limits, positions, owners, held, demands)?;
     let mut visits = SEARCH_LIMIT;
     let mut next = vec![0; ordered.len()];
@@ -382,6 +401,17 @@ pub fn plan(
             load.fee_sompi = 0;
             load.resources.0[5] = 0;
             check(edge, limits, p.protected, p.reserved, load)?;
+            // The selected book has independent caps (including packet
+            // work). Test them during enumeration, not only when writing
+            // the first provisional tuple. Do not add the same hold twice.
+            if let Some(calendar) = calendar {
+                let (_, room) = calendar.range(..=edge).next_back().ok_or_else(|| shortage(edge, "selected book", 1, 0))?;
+                for (required, &remaining) in packet(edge, load)?.into_iter().zip(room) {
+                    if required > remaining {
+                        return Err(shortage(edge, "selected book capacity", required, remaining));
+                    }
+                }
+            }
             Ok(child)
         };
         match trial() {
@@ -411,20 +441,20 @@ pub fn reserve(
     held: &[TransactionOutpoint],
     demands: &[Demand],
 ) -> Result<Vec<Placement>, Shortage> {
-    let placements = plan(limits, positions, owners, held, demands)?;
-    let base = positions[0].edge;
+    let base = positions.first().map_or(0, |p| p.edge);
     if batch == Hash64::default() || !book.exclusive_marker_limit() {
         return Err(shortage(base, "batch identity", 1, 0));
     }
+    let calendar = book.remaining_by_edge().map_err(|_| shortage(base, "selected book capacity", 1, 0))?;
+    let placements = search(limits, positions, owners, held, demands, Some(&calendar))?;
     let charges: BTreeMap<_, _> = demands.iter().map(|d| (d.id, d)).collect();
     let mut slots = Vec::with_capacity(placements.len() + 1);
     let mut inputs = Vec::new();
     let mut stock = 0u64;
     for placement in &placements {
         let d = charges[&placement.id];
-        let [c, t, v, i, b, s] = d.cost.resources.0;
-        let work = b.checked_add(v).ok_or_else(|| shortage(placement.edge, "packet work overflow", v, u64::MAX - b))?;
-        slots.push(Slot { start: placement.edge, end: placement.child, load: [1, b, c, t, d.cost.storage_mass, work, i, b, 0] });
+        let s = d.cost.resources.0[5];
+        slots.push(Slot { start: placement.edge, end: placement.child, load: packet(placement.edge, d.cost)? });
         inputs.extend(d.inputs.iter().map(coin));
         stock = stock.checked_add(s).ok_or_else(|| shortage(placement.edge, "retained", s, u64::MAX - stock))?;
     }

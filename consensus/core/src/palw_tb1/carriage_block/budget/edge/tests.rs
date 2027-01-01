@@ -243,3 +243,36 @@ fn search_bound_fails_closed_on_unplaceable_batch() {
     let batch: Vec<_> = (1..=9).map(|n| demand(n, &edges)).collect();
     assert_eq!(plan(limits(), &positions, &[owner()], &[], &batch).unwrap_err().axis, "search bound");
 }
+
+#[test]
+fn w12_search_preserves_selected_markers_and_packet_work_across_reopen() {
+    let mut cap = [u64::MAX; 9];
+    cap[0] = 1;
+    cap[5] = 70_013;
+    cap[8] = 246;
+    let mut book = Book::new(cap).unwrap();
+    // Marker-free work on the first edge exceeds the packet work budget
+    // by one. The following marker ends exactly at the next eligible edge.
+    let work = Slot { start: 9, end: 10, load: [0, 0, 0, 0, 0, 1, 0, 0, 0] };
+    let busy = Slot { start: 10, end: 11, load: [1, 0, 0, 0, 0, 0, 0, 0, 0] };
+    book.reserve(h(400).as_bytes(), &[work, busy], &[]).unwrap();
+    let mut restored = Book::decode(&book.encode()).unwrap();
+    let positions: Vec<_> = (9..=14).map(position).collect();
+    let first = demand(1, &[9, 10, 11, 12]);
+    let mut next = demand(2, &[12, 13]);
+    next.after.push(first.id);
+    let submit = |book: &mut Book, batch: &[Demand]| reserve(book, h(401), limits(), &positions, &[owner()], &[], batch);
+    let mut too_early = next.clone();
+    too_early.eligible.pop();
+    assert!(submit(&mut restored, &[first.clone(), too_early]).is_err());
+    assert_eq!(restored, book);
+    let placed = submit(&mut restored, &[next.clone(), first.clone()]).unwrap();
+    assert_eq!(placed, [Placement { id: h(1), edge: 11, child: 12 }, Placement { id: h(2), edge: 13, child: 14 }]);
+    assert_eq!(submit(&mut book, &[first, next]).unwrap(), placed);
+    assert_eq!(restored.encode(), book.encode());
+    let calendar = restored.remaining_by_edge().unwrap();
+    assert_eq!(calendar[&9][8], 0);
+    assert_eq!(calendar[&u64::MAX], cap);
+    assert!(reserve(&mut restored, h(402), limits(), &[], &[], &[], &[]).is_err());
+    assert_eq!(restored, book);
+}

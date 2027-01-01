@@ -135,6 +135,52 @@ def selected_direct(nodes,rpc,row,saved):
                 'W12 selected body differs from authorized transaction')
 
 
+def initial_position(cli, native, rows, view, fixed, seats, kind):
+    """Read one immediate quote from all peers. Never multiply it by the seat count."""
+    from .direct_resident import source
+    name = 'tb1-initial-position-v1'
+    require(kind in ('register','start') and len(rows)==8, 'missing W12 position observers')
+    def read(i):
+        row = cli.observe(i,name,view['block']+'/'+kind)
+        require(row['kind']==name and unsigned(row['version'])==1 and row['readOnly'] is True
+                and row['found'] is True and row['selectedBlock']==view['block']
+                and all(row[k]==native[k] for k in ('genesis','consensusParamsId','consensusScheduleId'))
+                and hash64(row['nativeMinimalActivation'])==row['configuredMinimalActivation']
+                and source.decimal(row['selectedDaa'])==unsigned(view['daa'])
+                and source.decimal(row['selectedBlue'])==unsigned(view['blue'])
+                and hash64(row['nativePostStateRoot'])==row['state']['root'],
+                'different W12 selected position')
+        if source.decimal(row['importEpoch'])!=unsigned(rows[i]['importEpoch']):
+            raise Pending('import changed during W12 position read')
+        source.decimal(row['virtualGeneration'])
+        return row
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        readings = list(pool.map(read,range(8)))
+    common = same([{k:v for k,v in r.items() if k not in ('importEpoch','virtualGeneration')} for r in readings])
+    q = common['state']
+    start = kind=='start'
+    payer = None
+    if start:
+        debit = seats[0]['registration']
+        payer = dict(transactionId=hash64(debit['transactionId']),index=unsigned(debit['index'],32))
+    require(q['starting'] is start and q['parent']==view['block']
+            and q['configuration']==native['tb1DirectService']['configuration']
+            and q['assignment']==view['assignment'] and q['rules']==native['tb1CarriageRulesId']
+            and 0 < unsigned(q['edge']) < unsigned(q['acceptingEdge'])==q['edge']+1
+            and unsigned(q['blue'])>view['blue'] and view['daa']<=unsigned(q['daa'])
+            < unsigned(q['untilDaa'])==fixed['startUntilDaa']
+            and q['registrations']==[r['id'] if r else '0'*128 for r in view['registrations']]
+            and canonical(q['startPayer'])==canonical(payer), 'wrong W12 position, deadline or payer')
+    profile = native['tb1CarriageCapacity']
+    operation = 'start' if start else 'join'
+    require(len(q['remaining'])==len(q['envelope'])==len(profile['stage'])==6
+            and q['envelope'][:2]==[profile[k][operation] for k in ('compute','transient')]
+            and all(0 < unsigned(cost) <= unsigned(room) <= unsigned(limit)
+                    for cost,room,limit in zip(q['envelope'],q['remaining'],profile['stage'],strict=True)),
+            'insufficient W12 position envelope')
+    return q, readings
+
+
 def previews(network, native, view, fixed, seats, cli):
     """Bind all four previews before the first signature. Never approve new fees on retry."""
     require(view['registrations'] == [None]*4 and view['start'] is None, 'lost original direct setup')
@@ -314,10 +360,31 @@ class Fleet:
             require(view['daa'] < self.fixed['startUntilDaa'], 'expired W10 start window')
             self.last = peers,tip
             return False
+        if direct_setup.per_edge(self.native) and decision['kind'] in ('register','start'):
+            kind = decision['kind']
+            def observe():
+                return initial_position(cli,self.native,rows,view,self.fixed,self.seats,kind)
+            quote, readings = observe()
+            check()
+            view = dict(view,initialPosition=quote)
+            # Import epochs and virtual generations are local. Preserve them
+            # per peer and recheck each against its own pre-signing read.
+            def confirm():
+                check()
+                if canonical(observe()[1]) != canonical(readings):
+                    raise Pending('W12 position changed before signing or relay')
+                check()
+            digest = sha256(canonical(readings)).hexdigest()
+            path = self.directory/f'position-{tip}-{digest}.json'
+            retained(path,canonical(dict(**self.binding,action=kind,
+                     observations=dict(zip(peers,readings,strict=True)))))
+        else:
+            confirm = None
         grants = self.grants(view,cli,check)
         check()
         result = direct_setup.drive(self.network,self.native,self.fixed,view,grants,cli,check,
-                                    queued=lambda saved:pending_direct(self.nodes,self.rpc,saved))
+                                    queued=lambda saved:pending_direct(self.nodes,self.rpc,saved),
+                                    confirm=confirm)
         if result['kind'] == 'resident':
             records = [receipt(row) for row in rows]
             same(records)

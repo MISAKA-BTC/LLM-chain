@@ -3,6 +3,7 @@
 //! No public transaction type: installers are for a funding-checked native
 //! transition, before opening or attaching the corresponding lease.
 pub mod batch;
+pub mod opening;
 use super::provisional::MarketLimitsV1;
 use crate::{
     Hash64,
@@ -172,8 +173,7 @@ impl Capacity {
 
 fn capacity(state: &PalwChainStateV2, lease: Option<Hash64>, model: Hash64, opening: Hash64, lane: u16) -> io::Result<Capacity> {
     let key = cap_key(lease, model, opening, lane);
-    let receipt: SignedCapacity = borsh::from_slice(read(state, &key).ok_or_else(invalid)?)?;
-    let c = receipt.terms;
+    let c = opening::lookup(state, &key, false)?;
     if c.key() != key || c.lease != lease || c.model != model || c.opening != opening || c.lane != lane {
         return Err(invalid());
     }
@@ -206,22 +206,24 @@ pub(crate) fn selected_capacity(
 // checked once in the installing transition, like native lease consent.
 fn visit(state: &PalwChainStateV2, lease: Option<Hash64>, mut f: impl FnMut(Capacity) -> io::Result<()>) -> io::Result<()> {
     let Some(route) = &state.kernel_route else { return Ok(()) };
-    let mut prefix = [PREFIX, b"C"].concat();
-    if let Some(id) = lease {
-        prefix.extend_from_slice(id.as_byte_slice())
-    }
     let mut total = 0u64;
-    for ((table, k), v) in route.aux.range((TABLE, prefix.clone())..) {
-        if *table != TABLE || !k.starts_with(&prefix) {
-            break;
+    for kind in [b'C', b'O'] {
+        let mut prefix = [PREFIX, &[kind]].concat();
+        if let Some(id) = lease {
+            prefix.extend_from_slice(id.as_byte_slice())
         }
-        let c = borsh::from_slice::<SignedCapacity>(v)?.terms;
-        c.check()?;
-        total = total.checked_add(c.max_bytes).filter(|n| *n <= LIMITS.max_disk_bytes).ok_or_else(invalid)?;
-        if c.key() != *k || lease.is_some() && lease != c.lease {
-            return Err(invalid());
+        for ((table, k), _) in route.aux.range((TABLE, prefix.clone())..) {
+            if *table != TABLE || !k.starts_with(&prefix) {
+                break;
+            }
+            let c = opening::lookup(state, k, false)?;
+            c.check()?;
+            total = total.checked_add(c.max_bytes).filter(|n| *n <= LIMITS.max_disk_bytes).ok_or_else(invalid)?;
+            if lease.is_some() && lease != c.lease {
+                return Err(invalid());
+            }
+            f(c)?;
         }
-        f(c)?;
     }
     Ok(())
 }
@@ -270,9 +272,14 @@ pub(in crate::palw_state_v2) fn install_capacity(
         return Err(BAD);
     }
     verify(&c.keys(&b.state).map_err(|_| BAD)?, &receipt.signatures, c.id(), CAPACITY_CONTEXT).map_err(|_| BAD)?;
+    check_room(&b.state, c)?;
+    b.write_kernel_row_encoded_v1(TABLE, &c.key(), Some(receipt))
+}
+
+fn check_room(state: &PalwChainStateV2, c: Capacity) -> Result<(), PalwStateV2Error> {
     let mut bytes = c.max_bytes;
     let mut records = c.max_records;
-    visit(&b.state, None, |old| {
+    visit(state, None, |old| {
         if old.obligation == c.obligation || old.funding == c.funding || old.key() == c.key() {
             return Err(invalid());
         }
@@ -283,8 +290,7 @@ pub(in crate::palw_state_v2) fn install_capacity(
         }
         Ok(())
     })
-    .map_err(|_| BAD)?;
-    b.write_kernel_row_encoded_v1(TABLE, &c.key(), Some(receipt))
+    .map_err(|_| BAD)
 }
 
 fn required_records() -> u64 {
@@ -508,6 +514,7 @@ pub(crate) fn scan<R: io::Read>(k: &[u8], r: &mut NativeWireReaderV1<R>) -> Opti
     }
     Some(match suffix[0] {
         b'C' => SignedCapacity::scan_native_wire_v1(r),
+        b'O' => opening::Bound::scan_native_wire_v1(r),
         b'T' => Transfer::scan_native_wire_v1(r),
         b'U' => Usage::scan_native_wire_v1(r),
         _ => Err(invalid()),
@@ -529,8 +536,9 @@ pub(crate) fn check_snapshot(state: &PalwChainStateV2, expected: Option<(Hash64,
         if expected != Some((c.network, c.genesis, c.book)) || !obligations.insert(c.obligation) || !funding.insert(c.funding) {
             return Err(invalid());
         }
-        let receipt: SignedCapacity = borsh::from_slice(read(state, &c.key()).ok_or_else(invalid)?)?;
-        verify(&c.keys(state)?, &receipt.signatures, c.id(), CAPACITY_CONTEXT)?;
+        if opening::lookup(state, &c.key(), true)? != c {
+            return Err(invalid());
+        }
         slots = slots.checked_add(c.max_records).filter(|n| *n <= LIMITS.max_changed_keys).ok_or_else(invalid)?;
         if let Some(lease) = c.lease {
             if let Some(row) = state.fast_cycle_lease(lease)? {
@@ -550,7 +558,7 @@ pub(crate) fn check_snapshot(state: &PalwChainStateV2, expected: Option<(Hash64,
             break;
         }
         match k.get(PREFIX.len()) {
-            Some(b'C') => continue,
+            Some(b'C' | b'O') => continue,
             Some(b'T') => {
                 let transfer: Transfer = borsh::from_slice(v).map_err(|_| BAD)?;
                 let r = transfer.reference;
@@ -614,6 +622,7 @@ pub(crate) fn check_replay(
 ) -> Result<(), PalwStateV2Error> {
     use crate::palw_state_v2::PalwDeltaEntryV2;
     let mut pending = None;
+    let mut openings = opening::Replay::default();
     let mut latest = std::collections::BTreeMap::new();
     for change in changes {
         let PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key: k, old, new } = change else { continue };
@@ -623,13 +632,14 @@ pub(crate) fn check_replay(
             return Err(BAD);
         }
         match suffix[0] {
-            b'C' if old.is_none() && pending.is_none() => {
-                let receipt: SignedCapacity = borsh::from_slice(raw).map_err(|_| BAD)?;
-                let c = receipt.terms;
-                if c.key() != *k || read(state, k) != Some(raw) {
+            b'C' | b'O' if old.is_none() && pending.is_none() => {
+                let c = opening::lookup(state, k, true).map_err(|_| BAD)?;
+                if read(state, k) != Some(raw) {
                     return Err(BAD);
                 }
-                verify(&c.keys(state).map_err(|_| BAD)?, &receipt.signatures, c.id(), CAPACITY_CONTEXT).map_err(|_| BAD)?;
+                if suffix[0] == b'O' {
+                    openings.add(state, c)?;
+                }
             }
             b'U' if pending.is_none() => {
                 let before = old.as_deref().map(borsh::from_slice::<Usage>).transpose().map_err(|_| BAD)?.unwrap_or_default();
@@ -662,6 +672,7 @@ pub(crate) fn check_replay(
             _ => return Err(BAD),
         }
     }
+    openings.finish(state, changes)?;
     if pending.is_some() || latest.into_iter().any(|(k, v)| read(state, k) != Some(v)) {
         return Err(BAD);
     }

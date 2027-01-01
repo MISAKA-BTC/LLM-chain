@@ -105,6 +105,57 @@ class DirectFleet(TestCase):
         with self.assertRaisesRegex(ValueError,'lost original'):
             fleet.previews(*args,review)
 
+    def test_initial_position_requires_selected_post_state_and_local_epoch(self):
+        self.view.update(blue=11)
+        self.native.update(tb1CarriageVersion=2,tb1CarriageRulesId=h(411),
+                           tb1CarriageCapacity=dict(stage=[100000,260000,16384,134217728,4194304,9437184],
+                                                   compute=dict(join=66834,start=23520),
+                                                   transient=dict(join=224496,start=51240)))
+        q = dict(rules=h(411),configuration=h(401),assignment=h(402),parent=h(301),root=h(412),
+                 edge=4,acceptingEdge=5,blue=13,daa=7,starting=False,untilDaa=15,
+                 registrations=[h(0)]*4,startPayer=None,envelope=[66834,224496,12,76000,75000,18543])
+        q['remaining'] = q['envelope'].copy()
+        kind = 'register'
+        changed = {}
+        def observe(i,name,key):
+            self.assertEqual((name,key),('tb1-initial-position-v1',h(301)+'/'+kind))
+            row = dict(kind=name,version=1,readOnly=True,found=True,selectedBlock=h(301),
+                       selectedDaa='6',selectedBlue='11',nativePostStateRoot=h(412),state=deepcopy(q),
+                       importEpoch=str(i),virtualGeneration=str(i+1),genesis=h(400),consensusParamsId='b'*64,
+                       consensusScheduleId='c'*64,nativeMinimalActivation=h(420),configuredMinimalActivation=h(420))
+            if i==7:
+                row.update(changed)
+            return row
+        from types import SimpleNamespace
+        def read():
+            return fleet.initial_position(SimpleNamespace(observe=observe),self.native,self.rows,self.view,
+                                          dict(startUntilDaa=15),self.seats,kind)
+        self.assertEqual(read()[0],q)
+        changed.update(importEpoch='8')
+        with self.assertRaises(fleet.Pending):
+            read()
+        changed.clear()
+        changed.update(state=dict(q,edge=5,acceptingEdge=6))
+        with self.assertRaises(ValueError):
+            read()
+        changed.clear()
+        for key,value in [('root',h(303)),('edge',3),('acceptingEdge',True),('daa',15),('blue',11),
+                          ('remaining',[66833,*q['remaining'][1:]]),('envelope',[0]*6)]:
+            old = q[key]
+            q[key] = value
+            with self.assertRaises(ValueError):
+                read()
+            q[key] = old
+        kind = 'start'
+        self.view['registrations'] = [dict(id=h(800+i)) for i in range(4)]
+        q.update(starting=True,registrations=[r['id'] for r in self.view['registrations']])
+        q['envelope'][:2]=[23520,51240]
+        with self.assertRaises(ValueError):
+            read()
+        debit = self.seats[0]['registration']
+        q.update(startPayer={k:debit[k] for k in ('transactionId','index')})
+        self.assertEqual(read()[0],q)
+
     def test_selected_start_receipt_uses_carrier_and_its_original_child(self):
         self.view['registrations'] = [dict(stable=True,id=h(200+i)) for i in range(4)]
         self.view['start'] = dict(block=h(100),acceptedChild=h(101),selectedRoot=h(102),

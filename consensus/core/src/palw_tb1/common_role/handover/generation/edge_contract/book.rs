@@ -78,6 +78,28 @@ impl Book {
         self.cap[0] == 1
     }
 
+    /// Residual capacity at each change of the existing calendar. The
+    /// prefix at zero also handles empty books. A persistent stock hold
+    /// must not expand the calendar out to u64::MAX. This view changes
+    /// neither the encoded book nor the admission order of earlier owners.
+    pub(crate) fn remaining_by_edge(&self) -> Result<BTreeMap<u64, [u64; 9]>, Error> {
+        let mut events = Vec::with_capacity(self.slots * 2);
+        for slot in self.owners.values().flatten().flat_map(|batch| &batch.slots) {
+            events.push((slot.start, true, &slot.load));
+            events.push((slot.end, false, &slot.load));
+        }
+        events.sort_unstable_by_key(|&(edge, start, _)| (edge, start));
+        let mut remaining = self.cap;
+        let mut calendar = BTreeMap::from([(0, remaining)]);
+        for (edge, start, load) in events {
+            for (room, amount) in remaining.iter_mut().zip(load) {
+                *room = if start { room.checked_sub(*amount) } else { room.checked_add(*amount) }.ok_or(Error::Overflow)?;
+            }
+            calendar.insert(edge, remaining);
+        }
+        Ok(calendar)
+    }
+
     pub fn contains(&self, owner: Id) -> bool {
         matches!(self.owners.get(&owner), Some(Some(_)))
     }

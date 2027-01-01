@@ -244,11 +244,27 @@ impl PalwChainStateV2 {
     }
 
     pub fn tb1_split_permits(&self, assignment: Hash64, purpose: RecoveryPurpose, service: Service, daa: u64) -> io::Result<bool> {
-        if let Some(row) = self.tb1_stage_reservation(assignment)? {
+        let row = self.tb1_stage_reservation(assignment)?;
+        if let Some(route) = self.kernel_route().filter(|r| r.aux.contains_key(&(TABLE, super::position::KEY.to_vec()))) {
+            // W12 START has no successor Decision or KEY05 enrollment.
+            // Use its actual four registrations and original ROLE interval.
+            // A missing START or reservation cannot grant legacy service.
+            let Some(start) = super::direct::selected(route)? else { return Ok(false) };
+            if start.assignment == assignment {
+                let row = row.ok_or_else(invalid)?;
+                if self.tb1_initial_capacity_network(&row)? != Some(start.network) {
+                    return Err(invalid());
+                }
+                let role = &start.plan.rounds[RecoveryPurpose::Role.ordinal() as usize];
+                return Ok(purpose == RecoveryPurpose::Role
+                    && (role.release_from_daa..role.deadline_exclusive_daa).contains(&daa));
+            }
+        }
+        if let Some(row) = row {
             if row.assignment != assignment {
                 return Err(invalid());
             }
-            if purpose != RecoveryPurpose::Role && (row.event_linked() || self.tb1_initial_capacity_network(&row)?.is_some()) {
+            if purpose != RecoveryPurpose::Role && row.event_linked() {
                 return Ok(false);
             }
             return Ok(row.split_windows()?.is_none_or(|s| s.permits(purpose, service, daa)));

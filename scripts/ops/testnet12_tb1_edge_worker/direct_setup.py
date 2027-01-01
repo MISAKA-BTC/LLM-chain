@@ -136,6 +136,12 @@ def check_review(native,fixed,view,review,i,kind):
             and review['serviceUntilExclusive'] == fixed['serviceUntilDaa']
             and review['evidenceUntilExclusive'] == fixed['evidenceUntilDaa']
             and review['exposureSompi'] == fixed['exposureSompi'], 'direct review differs from selected setup')
+    if per_edge(native):
+        quote = view['initialPosition']
+        require(canonical(review['initialPosition'])==canonical(quote)
+                and unsigned(review['candidateBlue'])==quote['blue'] and review['candidateDaa']==quote['daa']
+                and (kind!='start' or canonical(review['startInput'])==canonical(quote['startPayer'])),
+                'different W12 initial quote or candidate clock')
 
 
 class RelayPending(RuntimeError):
@@ -185,7 +191,7 @@ def _dispatch(row,cli):
     return pending
 
 
-def _batch(network,native,fixed,view,grants,cli,guard,decision,queued):
+def _batch(network,native,fixed,view,grants,cli,guard,decision,queued,confirm):
     # The initial consent grant is distinct from who may carry a block.
     # Stage every independent transaction before the first relay. One
     # occupied seat or an earlier pending JOIN cannot consume this turn.
@@ -195,12 +201,27 @@ def _batch(network,native,fixed,view,grants,cli,guard,decision,queued):
     saved = {i:r for i,home in homes.items() if (r:=original(home,native,i,kind,grants[i])) is not None}
     known = queued(saved) if saved else set()
     guard()
-    staged = []
+    # Re-read every unsent mandate on this tip before allowing even
+    # the first signer to act. A queued original still owns its debit.
+    reviews = {}
+    used = {canonical(saved[i]['input']) for i in known}
     for i in seats:
         if i in known:
             continue
-        old = saved.get(i)
-        row = _prepare(network,native,fixed,view,grants,cli,guard,i,kind,old)
+        args,review = _preview(network,native,fixed,view,grants,cli,i,kind)
+        for name in ('joinInput','startInput'):
+            point = canonical(review[name])
+            require(point not in used, 'reused W12 payment before signing')
+            used.add(point)
+        if i in saved:
+            require(saved[i]['input']==review['joinInput' if kind=='register' else 'startInput'],
+                    'changed W12 payment before replay')
+        reviews[i] = (args,review)
+    if reviews:
+        confirm()
+    staged = []
+    for i,preview in reviews.items():
+        row = _prepare(network,native,fixed,view,grants,cli,guard,i,kind,saved.get(i),preview)
         saved[i] = original(homes[i],native,i,kind,grants[i])
         staged.append(row)
     require(len({canonical(row['input']) for row in saved.values()})==
@@ -225,7 +246,7 @@ def _batch(network,native,fixed,view,grants,cli,guard,decision,queued):
             ready.append(row)
     awaiting = []
     if ready:
-        guard()
+        confirm()
         def send(row):
             retained(row[2].with_suffix('.dispatch'),canonical(row[3]))
             return _dispatch(row,cli)
@@ -245,7 +266,7 @@ def _batch(network,native,fixed,view,grants,cli,guard,decision,queued):
                 candidates=[dict(seat=i,transactionId=saved[i]['transactionId']) for i in seats])
 
 
-def drive(network, native, fixed, view, grants, cli, guard, *, queued=None):
+def drive(network, native, fixed, view, grants, cli, guard, *, queued=None, confirm=None):
     """Invoke the existing isolated node-local CLI with immutable per-seat grants.
 
     Caller supplies a freshly cross-checked selected view, the live session
@@ -261,8 +282,8 @@ def drive(network, native, fixed, view, grants, cli, guard, *, queued=None):
         return decision
     require(len(grants) == 4 and len(set(map(hash64,grants))) == 4, 'missing original seat grants')
     if per_edge(native):
-        require(callable(queued),'W12 needs live relay observations')
-        return _batch(network,native,fixed,view,grants,cli,guard,decision,queued)
+        require(callable(queued) and callable(confirm),'W12 needs live relay and position observations')
+        return _batch(network,native,fixed,view,grants,cli,guard,decision,queued,confirm)
     row = _prepare(network,native,fixed,view,grants,cli,guard,decision['seat'],decision['kind'],None)
     if row[2].exists():
         retained(row[2],canonical(row[3]))
@@ -271,8 +292,7 @@ def drive(network, native, fixed, view, grants, cli, guard, *, queued=None):
     return _dispatch(row,cli)
 
 
-def _prepare(network,native,fixed,view,grants,cli,guard,i,kind,old):
-    from testnet12_selected_carrier import transaction_hash
+def _preview(network,native,fixed,view,grants,cli,i,kind):
     home = network/f'node-{i+1}'/'keys'
     private_directory(home)
     setup = home/'direct-setup.json'
@@ -280,6 +300,14 @@ def _prepare(network,native,fixed,view,grants,cli,guard,i,kind,old):
     review = cli(i,*args)
     check_review(native,fixed,view,review,i,kind)
     require(review['approval'] == grants[i], 'changed original direct grant')
+    return args,review
+
+
+def _prepare(network,native,fixed,view,grants,cli,guard,i,kind,old,preview=None):
+    from testnet12_selected_carrier import transaction_hash
+    args,review = preview or _preview(network,native,fixed,view,grants,cli,i,kind)
+    home = network/f'node-{i+1}'/'keys'
+    private_directory(home)
     # Retain the same authorization across selected-tip changes. An interrupted
     # signature is governed by the native journal, never a new enrollment.
     retained(home/'direct-grant.json',canonical(dict(grant=grants[i],assignment=view['assignment'])))

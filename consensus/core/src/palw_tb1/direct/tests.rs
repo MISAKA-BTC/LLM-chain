@@ -373,29 +373,49 @@ fn w12_selected_capacity_requires_direct_start_and_all_four_registered_keys() {
     // The fixture bills one unit per axis, even on stock rows. A legacy
     // start still holds three exchange slices and three complete stocks.
     assert_eq!(at_start(&started).unwrap(), [6; 6]);
+    // A pre-W12 direct row still delegates the outer clock to its caller.
+    assert!(started.tb1_split_permits(s.assignment, RecoveryPurpose::Role, Service::Release, s.daa).unwrap());
     let cursor = borsh::to_vec(&(s.genesis, h(1234), s.parent, s.block, 5u64)).unwrap();
     started.kernel_route.as_mut().unwrap().aux.insert((TABLE, position::KEY.to_vec()), cursor);
     assert_eq!(at_start(&started).unwrap(), [4, 4, 4, 4, 4, 6]);
     assert_eq!(started.tb1_stage_reservation(s.assignment).unwrap().unwrap().id(), s.reservations);
-    for purpose in RecoveryPurpose::ORDERED {
-        assert_eq!(
-            started.tb1_split_permits(s.assignment, purpose, Service::Release, 180).unwrap(),
-            purpose == RecoveryPurpose::Role
-        );
+    let role = &s.plan.rounds[RecoveryPurpose::Role.ordinal() as usize];
+    let (first, end) = (role.release_from_daa, role.deadline_exclusive_daa);
+    // All four controls retain the same original window. W12 has no
+    // signed KEY05 subwindows to authorize a discount for either phase.
+    for service in [Service::ShortFreeze, Service::Release, Service::Certificate, Service::Handover] {
+        for purpose in RecoveryPurpose::ORDERED {
+            for daa in [first - 1, first, end - 1, end] {
+                assert_eq!(
+                    started.tb1_split_permits(s.assignment, purpose, service, daa).unwrap(),
+                    purpose == RecoveryPurpose::Role && (first..end).contains(&daa)
+                );
+            }
+        }
     }
+    let permits_role = |ledger: &PalwChainStateV2| {
+        ledger.tb1_split_permits(s.assignment, RecoveryPurpose::Role, Service::Certificate, first)
+    };
+    let mut missing = started.clone();
+    missing.kernel_route.as_mut().unwrap().aux.remove(&(TABLE, [RECORD, s.assignment.as_byte_slice()].concat()));
+    assert!(permits_role(&missing).is_err());
     for key in [registration(2), common_keys_row(s.assignment, 0), common_key_point_row(s.assignment, 3)] {
         let mut corrupted = started.clone();
         assert!(corrupted.kernel_route.as_mut().unwrap().aux.remove(&(TABLE, key)).is_some());
         assert!(at_start(&corrupted).is_err());
+        assert!(permits_role(&corrupted).is_err());
     }
     let mut mixed = started.clone();
     mixed.kernel_route.as_mut().unwrap().aux.insert((TABLE, split_duties::key(s.assignment, 1)), borsh::to_vec(&h(2345)).unwrap());
     assert!(at_start(&mixed).is_err());
+    assert!(permits_role(&mixed).is_err());
     let mut wrong = started.clone();
     wrong.kernel_route.as_mut().unwrap().aux.get_mut(&(TABLE, position::KEY.to_vec())).unwrap()[0] ^= 1;
     assert!(at_start(&wrong).is_err());
+    assert!(permits_role(&wrong).is_err());
     started.kernel_route.as_mut().unwrap().aux.remove(&(TABLE, START_KEY.to_vec()));
     assert_eq!(at_start(&started).unwrap(), [6; 6]);
+    assert!(!permits_role(&started).unwrap());
     assert!(validate_snapshot(started.kernel_route.as_ref().unwrap()).is_err());
 }
 

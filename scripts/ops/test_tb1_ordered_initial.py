@@ -348,7 +348,9 @@ class DirectInitialOrder(TestCase):
         self.view = dict(self.native,block=h(201),parent=h(200),sourceCommit='a'*40,assignment=h(133),daa=6,
                          stateRoot=h(202),registrations=[None]*4,start=None,legacyRecoveryUsed=False)
         self.fixed = dict(startUntilDaa=10,serviceUntilDaa=80,evidenceUntilDaa=160,exposureSompi=55)
+        self.view['initialPosition'] = dict(blue=10,daa=7,root=h(999))
         self.signed,self.sent,self.pending = [],[],set()
+        self.confirm = lambda:None
 
     def cli(self,i,*args):
         v,h = self.view,self.h
@@ -361,7 +363,9 @@ class DirectInitialOrder(TestCase):
                     registrations=[r['id'] if r else h(0) for r in v['registrations']],
                     pinnedBlock=v['block'],committedParent=v['parent'],candidateDaa=7,startUntilExclusive=10,
                     serviceUntilExclusive=80,evidenceUntilExclusive=160,exposureSompi=55,
-                    joinInput=self.tx[i]['inputs'][0]['previousOutpoint'])
+                    joinInput=self.tx[i]['inputs'][0]['previousOutpoint'],
+                    startInput=dict(transactionId=h(1102),index=i),candidateBlue=10,
+                    initialPosition=deepcopy(v['initialPosition']))
         if '--approved' in args:
             self.signed.append(i)
             info.update(signed=True,packet=args[-1],transactionId=self.ids[i])
@@ -371,7 +375,7 @@ class DirectInitialOrder(TestCase):
 
     def drive(self,cli=None):
         return self.setup.drive(self.network,self.native,self.fixed,self.view,self.grants,cli or self.cli,
-                                lambda:None,queued=lambda saved:set(saved)&self.pending)
+                                lambda:None,queued=lambda saved:set(saved)&self.pending,confirm=self.confirm)
 
     def test_four_originals_before_any_send_then_await_the_selected_child(self):
         result = self.drive()
@@ -415,3 +419,34 @@ class DirectInitialOrder(TestCase):
         with self.assertRaisesRegex(ValueError,'signed transaction'):
             self.drive()
         self.assertEqual(len(self.sent),4)
+
+    def test_last_preview_must_agree_before_first_signer(self):
+        for change in [dict(candidateBlue=11),dict(candidateDaa=8),
+                       dict(initialPosition=dict(self.view['initialPosition'],root=self.h(334))),
+                       dict(startInput=self.tx[0]['inputs'][0]['previousOutpoint'])]:
+            def changed(i,*args):
+                row = self.cli(i,*args)
+                if i==3:
+                    row.update(change)
+                return row
+            with self.assertRaises(ValueError):
+                self.drive(changed)
+            self.assertEqual(self.signed,[])
+            self.assertEqual(self.sent,[])
+
+    def test_post_state_change_stops_before_signature_or_before_relay(self):
+        for stop in (1,2):
+            checks = []
+            def confirm():
+                checks.append(1)
+                if len(checks)==stop:
+                    raise ValueError('position changed')
+            self.confirm = confirm
+            with self.assertRaisesRegex(ValueError,'position changed'):
+                self.drive()
+            self.assertEqual(len(self.signed),0 if stop==1 else 4)
+            self.assertFalse(self.sent)
+        self.confirm = lambda:None
+        self.drive()
+        self.assertEqual(len(self.signed),4)
+        self.assertEqual(sorted(self.sent),list(range(4)))
