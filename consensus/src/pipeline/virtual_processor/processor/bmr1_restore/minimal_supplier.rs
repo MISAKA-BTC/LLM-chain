@@ -142,7 +142,7 @@ fn rewind(
         let daa = vp.headers_store.get_daa_score(child).map_err(reader_store_io_error)?;
         vp.reopen_debits_v3(link, daa, None, edge, |e, r, p, c| e.observe(daa, r, p, c), |e| e.finish(daa)).or_else(|error| {
             let Some((tip, publication, store)) = published else { return Err(error) };
-            if !edge.custody || !adjacent::missing_delta(&error, child) {
+            if !adjacent::missing_delta(&error, child) {
                 return Err(error);
             }
             adjacent::reopen(vp, link, daa, edge, tip, publication, store)?.ok_or(error)

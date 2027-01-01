@@ -119,8 +119,19 @@ pub(super) fn reopen(
     let keys = Keys { points: watch(edge), unique_outputs: &edge.legs.map(|leg| leg.id) };
     snapshots(vp, link, daa, &keys, tip, publication, store, |before, after| {
         let seen = bind(edge, daa, true, before)?;
-        bind(seen, daa, false, after)?.finish(daa)
+        finish_snapshot(bind(seen, daa, false, after)?, daa)
     })
+    .map(Option::flatten)
+}
+
+// Ordinary replay has the complete delta. With only authenticated
+// endpoints require positive evidence for *both* changes, even if the
+// original contract allowed a later spend. An absent optional change
+// leaves the original missing-delta hold in place. A contradicted
+// reservation or a later spend pinned to another DAA is still invalid.
+fn finish_snapshot(edge: Edge, daa: u64) -> io::Result<Option<[Option<u64>; 2]>> {
+    let spent = edge.finish(daa)?;
+    Ok(edge.created.iter().all(|created| *created).then_some(spent))
 }
 
 // Return only observations joined to the same authenticated gap. No
@@ -317,6 +328,32 @@ mod tests {
         child.push(parent[1].clone());
         let survivor = VirtualState { multiset: sum(&child), ..Default::default() };
         assert!(read(seen, &child, sum(&child).finalize(), Some(&survivor)).is_err());
+    }
+
+    #[test]
+    fn supplier_snapshot_without_custody_resumes_only_on_two_positive_change_rows() {
+        let (parent, child) = tables();
+        let edge = Edge { custody: false, ..paid_edge() };
+        let before = read(edge, &parent, sum(&parent).finalize(), None).unwrap();
+        let restore = |edge, rows: &[Row]| {
+            let v = VirtualState { multiset: sum(rows), ..Default::default() };
+            let seen = read(edge, rows, sum(rows).finalize(), Some(&v))?;
+            finish_snapshot(seen, 15)
+        };
+        assert_eq!(restore(before, &child).unwrap(), Some([Some(8); 2]));
+        for partial in [&child[0..0], &child[..1], &child[1..]] {
+            assert_eq!(restore(before, partial).unwrap(), None);
+            assert!(restore(Edge { custody: true, ..before }, partial).is_err());
+            assert!(restore(Edge { required: [Some(15); 2], ..before }, partial).is_err());
+        }
+        let required = Edge { required: [Some(15), None], ..before };
+        assert_eq!(restore(required, &child[..1]).unwrap(), None);
+        assert!(restore(required, &child[1..]).is_err());
+        assert!(restore(Edge { required: [Some(14), None], ..before }, &child).is_err());
+        let mut wrong = child.clone();
+        wrong[0].1 = Arc::new(coin(12, 15));
+        assert!(restore(before, &wrong).is_err());
+        assert!(restore(edge, &child).is_err());
     }
 
     #[test]
