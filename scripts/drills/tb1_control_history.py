@@ -9,6 +9,9 @@ from protected_claim_observation import hash64, require, unsigned
 VIEW = 'tb1-control-acceptance-v1'
 CONTROL = 11
 NON_POSITION = (7, 10)
+# pow_layer0::is_palw_attempt_algo_id. Current W12 recovery cannot meet
+# the debit clock. Observing a real attempt never books a future one.
+ATTEMPT = (6, 9)
 CYCLE = ('vss', 'jointReady', 'execFreeze', 'execStable', 'execShares', 'execCertificate',
          'panelStable', 'panelShares', 'panelCertificate')
 INITIAL = ('registration', 'start', 'lease')
@@ -89,7 +92,7 @@ def read_receipt(peer, pin, tip, child):
     return doc['state']
 
 
-def _header(peer, block, parent, rule):
+def _header(peer, block, parent, rule, *, original=None):
     record = peer.call('getBlock', dict(hash=block, includeTransactions=False))['block']
     h, v = record['header'], record['verboseData']
     algo = unsigned(h['powAlgoId'], 8)
@@ -104,6 +107,11 @@ def _header(peer, block, parent, rule):
         row['gc2'] = True
     else:
         require('gc2Extension' not in h and algo != CONTROL, 'control without GC2')
+    if original is not None:
+        ids = v['transactionIds']
+        require(algo in ATTEMPT and row.get('gc2') is True and type(ids) is list and len(ids)>=2
+                and ids[0]!=original and ids[1:].count(hash64(original))==1,
+                'missing ordinary W12 Original transaction')
     if algo == CONTROL:
         ids = v['transactionIds']
         require(type(ids) is list and len(ids) in (2, 3) and len(set(map(hash64, ids))) == len(ids),
@@ -120,7 +128,7 @@ class Reader:
         self.headers = []
         self.receipts = {}
 
-    def collect(self, peer, pin, tip, blocks, guard, *, activations=()):
+    def collect(self, peer, pin, tip, blocks, guard, *, activations=(), originals=None):
         require(pin == self.pin and blocks[0] == pin['genesis'] and blocks[-1] == tip,
                 'different control reader or import epoch')
         # A changed child invalidates its parent's receipt too. Keep only
@@ -144,9 +152,18 @@ class Reader:
         # header timestamps without treating them as control receipts.
         stamps = {b:h['stamp'] for b,h in zip(blocks[1:],self.headers,strict=True) if b in activations}
         require(set(stamps)==set(activations), 'missing selected activation header')
-        return dict(prefix=blocks, algorithms=[h['algo'] for h in self.headers], activationStamps=stamps,
+        result = dict(prefix=blocks, algorithms=[h['algo'] for h in self.headers], activationStamps=stamps,
                     controls=[dict(edge=i, header=self.headers[i-1], child=self.headers[i],
                                    state=self.receipts[i]) for i in sorted(self.receipts)])
+        if originals is not None:
+            result['originals'] = {}
+            for block, tx in originals.items():
+                guard()
+                i = blocks.index(block)
+                require(0<i<len(blocks)-1 and _header(peer,block,blocks[i-1],self.rule,original=tx)==self.headers[i-1],
+                        'changed W12 Original carrier')
+                result['originals'][block] = tx
+        return result
 
 
 def slot(rule, state, previous, *, initial):
@@ -226,6 +243,11 @@ def verify(scope, body, head, finals, grant):
             and all(unsigned(a,8) not in NON_POSITION for a in algorithms), 'different W11 selected prefix')
     expected = [i for i,a in enumerate(algorithms[:-1],1) if a == CONTROL]
     require([unsigned(r['edge']) for r in trace['controls']] == expected, 'missing or reordered control receipt')
+    if rule['version'] in (2,3):
+        originals = {f['originalPayment']['source']['block']:f['originalPayment']['transaction'] for f in finals}
+        require(len(originals)==len(finals) and trace.get('originals')==originals
+                and all(algorithms[path.index(block)-1] in ATTEMPT for block in originals),
+                'different W12 Original debit carrier')
     ordinary = {f[k] for f in finals for k in ('jobBlock','finalBlock')}
     anchors = {}
     rounds = {}

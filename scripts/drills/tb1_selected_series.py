@@ -330,6 +330,7 @@ def _resident_read(peer, scope, tip, first, count, start, check, reader=None, *,
     require(len(roots)==1 and selected(peer,tip['block'])==tip, 'mixed selected snapshots')
     root,activation = roots.pop()
     points = set()
+    originals = {} if scope.get('carriage',{}).get('version') in (2,3) else None
     for c in cycles:
         points.add(c['lease']['acceptedBlock'])
         if c['ready']:
@@ -340,9 +341,10 @@ def _resident_read(peer, scope, tip, first, count, start, check, reader=None, *,
         if row['dualApproval']:
             points.add(row['dualApproval']['accepted']['block'])
         if row['nativeFinal']:
-            if scope.get('carriage',{}).get('version') in (2,3):
+            if originals is not None:
                 receipt = row.get('originalPayment')
                 require(type(receipt) is dict, 'missing selected W12 Original debit')
+                originals[receipt['source']['block']] = hash64(receipt['transaction'])
                 points.update(receipt[key]['block'] for key in ('source','accepted'))
             block = row['nativeFinal']['block']
             if block == tip['block']:
@@ -372,7 +374,7 @@ def _resident_read(peer, scope, tip, first, count, start, check, reader=None, *,
                 nativePostStateRoot=root,activation=activation)
     if reader:
         body['carriage'] = reader.collect(peer, pin, tip['block'], full, check,
-                                          activations=(start,cycles[0]['lease']['acceptedBlock']))
+                                          activations=(start,cycles[0]['lease']['acceptedBlock']), originals=originals)
         require(identity(peer) == pin and selected(peer,tip['block']) == tip, 'changed W11 checkpoint or import')
     return pin['peer'],dict(importEpoch=pin['importEpoch'],selectedSha256=native_digest(body)),body
 

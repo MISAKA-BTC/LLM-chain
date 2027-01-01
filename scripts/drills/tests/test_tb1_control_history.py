@@ -183,7 +183,12 @@ class ControlHistory(TestCase):
             def call(self,method,args=None):
                 if method=='getBlockDagInfo':
                     return dict(sink=h(1000+height))
-                return super().call(method,args)
+                reply = super().call(method,args)
+                if method=='getBlock' and args['hash'] in (h(1007),h(1015)):
+                    second = args['hash']==h(1015)
+                    reply['block']['header']['powAlgoId'] = 9 if second else 6
+                    reply['block']['verboseData']['transactionIds'][1] = h(304 if second else 204)
+                return reply
 
         for version in (2,3):
             for step in (1000,2000):
@@ -232,6 +237,14 @@ class ControlHistory(TestCase):
                     observed = direct.checked_snapshots(read,runtime,self.scope['peers'],mark,pair)
                     self.assertEqual([o['claim'] for o in observed],[h(210),h(310)])
                     self.assertEqual([o['originalPayment']['transaction'] for o in observed],[h(204),h(304)])
+                    for algo in (1,2,3,8,11):
+                        hist = read(direct.HISTORY)
+                        trace = hist['selected']['carriage']
+                        trace['algorithms'][trace['prefix'].index(h(1015))-1] = algo
+                        for source in hist['observers'].values():
+                            source.update(selectedSha256=direct.native_digest(hist['selected']))
+                        with self.assertRaisesRegex(ValueError,'W12 Original debit|control receipt'):
+                            direct.native_series(hist,self.start,self.resident,hist['scope'],self.scope['peers'],2)
                     for change in (dict(acceptedClockMs='4840001'),dict(acceptedClockMs='4809999'),
                                    dict(transaction=h(204)),dict(feeSompi='21'),
                                    dict(accepted=dict(block=h(2015),blue='156',daa='15')),
@@ -244,6 +257,14 @@ class ControlHistory(TestCase):
                             direct.native_series(hist,self.start,self.resident,hist['scope'],self.scope['peers'],2)
                     self.assertEqual([read(f)['selected']['tip']['daa'] for f in
                                       ('first-paid-final/report.json',direct.INTAKE,direct.HISTORY)],[11,13,19])
+
+    def test_w12_original_must_occur_once_after_coinbase(self):
+        for algo,ids in ((8,[h(1),h(204)]),(6,[h(204),h(2)]),(9,[h(1),h(204),h(204)]),(6,[h(1),h(2)])):
+            reply = self.peer.call('getBlock',dict(hash=h(1007)))
+            reply['block']['header']['powAlgoId'] = algo
+            reply['block']['verboseData']['transactionIds'] = ids
+            with patch.object(self.peer,'call',return_value=reply), self.assertRaisesRegex(ValueError,'W12 Original transaction'):
+                control._header(self.peer,h(1007),h(1006),self.rule,original=h(204))
 
     def test_new_child_reloads_its_parent_receipt_on_reorg(self):
         self.capture()
