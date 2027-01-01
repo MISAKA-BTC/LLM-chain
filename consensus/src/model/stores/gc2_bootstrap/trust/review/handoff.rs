@@ -676,24 +676,27 @@ fn review_attempt<T>(
             old.confirm_archives()?;
             confirm()?;
         }
-        use crate::model::stores::gc2_bootstrap::recovery::availability::Wait;
         let result = inspect();
-        // A temporary failure during replay belongs to the pinned writer.
-        // Do not arm a resource retry after losing that publication. If
-        // both reads wait, preserve the original resource diagnosis.
         match &result {
             Ok(_) => confirm()?,
-            Err(error) if Wait::classify(error).is_some() => {
-                if let Err(changed) = confirm()
-                    && Wait::classify(&changed).is_none()
-                {
-                    return Err(changed);
-                }
-            }
-            Err(_) => {}
+            Err(error) => confirm_before_wait(error, confirm)?,
         }
         result
     })
+}
+
+// A resource wait belongs to the same physical originals and selected
+// owner as the failed read. Preserve the first wait if both reads wait,
+// but never let it mask a displaced generation or an interrupted check.
+fn confirm_before_wait(error: &io::Error, confirm: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+    use crate::model::stores::gc2_bootstrap::recovery::availability::Wait;
+    if Wait::classify(error).is_some()
+        && let Err(changed) = confirm()
+        && Wait::classify(&changed).is_none()
+    {
+        return Err(changed);
+    }
+    Ok(())
 }
 
 fn inspect_selected_cut(
@@ -804,6 +807,12 @@ where
     });
     if handoff.is_none() {
         return Ok(result);
+    }
+    // If the replay stopped before requesting the handoff, the second
+    // owner check in the callback has not run. Check before arming a
+    // wait as well as on resume. Never probe a consumed staging attempt.
+    if !requested && let Err(error) = &result {
+        confirm_before_wait(error, confirm)?;
     }
     result?;
     Err(invalid("stopped review did not reach the authorized handoff"))
@@ -1237,6 +1246,54 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!((checks.get(), staged.get()), (2, 1));
+        assert!(handoff.is_none());
+    }
+
+    #[test]
+    fn stopped_review_checks_the_same_owner_before_waiting_without_consuming_the_handoff() {
+        use crate::model::stores::gc2_bootstrap::recovery::availability::Wait;
+        use std::cell::Cell;
+        let dir = kaspa_database::utils::get_kaspa_tempdir();
+        let target = local(dir.path()).manifest;
+        let cut = Publication { tip: target.block, generation: 7, import_epoch: 8 };
+        let mut handoff = Some(|_, _, _| Ok(()));
+        for (after, expected) in [
+            (Publication { import_epoch: 9, ..cut }, None),
+            (Publication { generation: 8, ..cut }, None),
+            (Publication { tip: Hash64::from_u64_word(1001), ..cut }, None),
+            (cut, Some(Wait::Memory)),
+        ] {
+            let checks = Cell::new(0);
+            let error = stopped_attempt(
+                &mut handoff,
+                || {
+                    checks.set(checks.get() + 1);
+                    if checks.get() == 1 {
+                        return Ok(());
+                    }
+                    confirm_publication(cut, after)?;
+                    Err(Wait::Storage.error("checking owner"))
+                },
+                |_| Err(Wait::Memory.error("reading original")),
+            )
+            .unwrap_err();
+            assert_eq!(Wait::classify(&error), expected);
+            assert_eq!(checks.get(), 2);
+            assert!(handoff.is_some());
+        }
+        let checks = Cell::new(0);
+        let interrupted = stopped_attempt(
+            &mut handoff,
+            || {
+                checks.set(checks.get() + 1);
+                Ok(())
+            },
+            |_| Err(io::ErrorKind::Interrupted.into()),
+        )
+        .unwrap_err();
+        assert_eq!(interrupted.kind(), io::ErrorKind::Interrupted);
+        assert_eq!(checks.get(), 1);
+        stopped_attempt(&mut handoff, || Ok(()), |finish| finish(target, 9, cut)).unwrap().unwrap();
         assert!(handoff.is_none());
     }
 
