@@ -1,4 +1,24 @@
 # 実装計画と進捗
+## T13 48a　通常時計と初回上場の位置（2027-01-02 JST）
+
+`bfb640b397` では5つの受理子をすべて役務開始後に取っていた。GenesisはDAA窓に含まれず、
+最初のHeartbeatがDAA 0。通常の単一Heartbeat経路では、最小の役務開始16から10位置を
+足した26まで少なくとも3,120秒で、準備3,000秒には収まらない。
+
+W13の既登録Genesisクラスは委員会の決定前にCLIで紐付ける。
+[手順](docs/maintenance/t13-recovery-calendar.md)に従い、実際のTIR発効と共通受付の条件を
+ネイティブで確認し、再生確認済みの選択親から通常受付に送る。D=16なら4所有者各7出力の
+最短受理DAA 14、紐付けの受理16、登録18、提案20、投票22、資本24。最短2,880秒は
+計算値。初期化と処理遅延を含めた成立は未判定。元の準備期限、Heartbeat、公開条件を維持。
+期限不足、資金準備の遅れ、選択の変化、未受理は停止。最終の採択親は引き続きP2発効後の実親。
+
+対象Python 51件成功。統合ルートの evidence/t12-devnet-succession/preserved47a に旧6本を保全し、
+SHA256照合済み。candidate48.sh で check48a、node48a、build48a を直列実行。
+再開点は resume48a.txt、記録は candidate48a.log と各段階の settings.json、cargo.log、
+resources.jsonl、exit。成果物は cargo-devnet01/debug。終了時に実行ファイル6本、埋込版と
+SHA256を照合し、inputs48a.py で署名なしの合成日程を検査する。実会期と全46行・追加6群には
+加算しない。GPT APIは共通予算不足で未送信。
+
 ## T13 48　初回MAD2の通常受付と選択確認（2027-01-02 JST）
 
 47aの次の作業。対象は隔離W13短時間2 Job。直接GenesisのMAD2が固定する割当IDと

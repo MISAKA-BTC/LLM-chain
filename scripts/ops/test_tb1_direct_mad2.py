@@ -49,7 +49,7 @@ class DirectAdmission(TestCase):
             program[k] for k in ('classId','inventoryRoot','container','programDisclosureHex')))).hexdigest()
         opening = dict(artifactRoot=program['inventoryRoot'],generation=1,kernelContract=h(7),
                        descriptor=program['descriptor'],registrationRef=registration)
-        window = dict(allocationFromDaa=11,epochDaa=720,seasoningEpochs=1,fromDaa=16,untilExclusive=731,serviceUntilExclusive=4112,serviceBondSompi=20165333013,
+        window = dict(bindingFromDaa=14,heartbeatIntervalMs=120000,allocationFromDaa=11,epochDaa=720,seasoningEpochs=1,fromDaa=16,untilExclusive=731,serviceUntilExclusive=4112,serviceBondSompi=20165333013,
                       planId=meta['planId'],policy=meta['authority']['policy'])
         a.retained(self.root/'direct-first-listing.json',a.canonical(dict(window=window,opening=opening)))
         meta.update(a._first_listing(self.root,self.native,meta))
@@ -96,13 +96,28 @@ class DirectAdmission(TestCase):
             self.assertEqual(g['fee_cap'],model.m.CAPS[name])
             self.assertEqual(Path(g['payer_seed']).name,'treasury.seed' if name=='committeeEnrollment' else 'model-payer.seed')
 
+    def test_clock_floor_before_first_signature(self):
+        from testnet12_tb1_edge_worker.direct_admission import preparation
+        proposal = dict(activation_daa=16,exec_annex=dict(activation_daa=26),maturity=dict(from_daa=16))
+        book = self.book()
+        self.assertEqual(preparation(book,proposal,3000),dict(
+            earliestFundingDaa=14,bindingParentDaa=14,enrollmentParentDaa=16,capitalChildDaa=24,
+            heartbeatIntervalMs=120000,minimumElapsedMs=2880000))
+        for changed,seconds in [(proposal,2880),(dict(proposal,activation_daa=17,exec_annex=dict(activation_daa=28)),3000),
+                (dict(proposal,exec_annex=dict(activation_daa=18)),3000),(dict(proposal,maturity=dict(from_daa=14)),3000)]:
+            with self.assertRaises(ValueError):
+                preparation(book,changed,seconds)
+        book['lanes'][0]['rows'][-1]['matureDaa']=13
+        with self.assertRaisesRegex(ValueError,'owner funding'):
+            preparation(book,proposal,3000)
+
     def test_first_listing_is_bound_to_service_term_and_opening(self):
         book = self.book()
         self.assertEqual(book['admission']['deadlineExclusive'],731)
         path = self.root/'direct-first-listing.json'
         original = json.loads(path.read_bytes())
         for section, key, value in [('opening','registrationRef',h(23)),('opening','kernelContract',h(42)),
-                                ('window','fromDaa',12),('window','untilExclusive',732),
+                                ('window','fromDaa',12),('window','bindingFromDaa',13),('window','heartbeatIntervalMs',1000),('window','untilExclusive',732),
                                 ('window','planId',h(17)),('window','serviceUntilExclusive',4136)]:
             bad = deepcopy(original)
             bad[section][key] = value
@@ -176,10 +191,10 @@ class DirectSelection(TestCase):
             return self.w._acceptance(self.peers,self.before,self.child,self.market,'enroll',lambda:None)
 
     def test_first_listing_requires_space_before_both_boundaries(self):
-        meta = dict(serviceFromDaa=17,deadlineExclusive=731,serviceUntilExclusive=4112)
-        self.assertEqual(self.w.window(meta,16,29),(17,27))
-        self.assertEqual(self.w.window(meta,18,30),(18,28))
-        for start,end in [(16,28),(720,732),(18,18)]:
+        meta = dict(bindingFromDaa=15,allocationFromDaa=11,serviceFromDaa=17,deadlineExclusive=731,serviceUntilExclusive=4112)
+        self.assertEqual(self.w.window(meta,16,27),(15,25))
+        self.assertEqual(self.w.window(meta,18,28),(16,26))
+        for start,end in [(16,26),(722,732),(18,18)]:
             with self.assertRaises(ValueError):
                 self.w.window(meta,start,end)
 

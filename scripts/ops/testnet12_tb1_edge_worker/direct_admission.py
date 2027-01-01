@@ -16,11 +16,35 @@ m, g, f = model.m, model.g, model.f
 
 def window(meta, activation, annex):
     """Check the five ordinary source/child pairs before funding and again after replay."""
-    start = max(unsigned(activation), unsigned(meta['serviceFromDaa']))
+    # The CLI reads the existing Genesis class before the service opens.
+    # Only enrollment, proposal, ballot and capital require the funded service.
+    start = max(unsigned(activation), unsigned(meta['serviceFromDaa'])) - 2
+    require(start >= unsigned(meta['bindingFromDaa']) >= unsigned(meta['allocationFromDaa'])
+            and meta['bindingFromDaa']+2 == meta['serviceFromDaa'], 'inactive Genesis binding')
     last = start + 2*len(g.GROUPS)
     require(last + 1 < min(unsigned(annex), unsigned(meta['deadlineExclusive']),
                           unsigned(meta['serviceUntilExclusive'])), 'insufficient pre-annex MAD2 positions')
     return start, last
+
+
+def preparation(book, proposal, remaining):
+    """Lower bound for this single-Heartbeat prefix, with no pre-mined selected blocks."""
+    meta = book['admission']
+    activation = unsigned(proposal['activation_daa'])
+    start, last = window(meta,activation,proposal['exec_annex']['activation_daa'])
+    # Genesis never enters the DAA window. The first HB is at DAA zero.
+    # Each lane spends only confirmed change, never a mempool ancestor.
+    lanes = book['lanes']
+    longest = max(len(lane['rows']) for lane in lanes)
+    require(len(lanes)==4 and 0 < 2*longest <= start
+            and 2*longest < min(activation,unsigned(proposal['maturity']['from_daa']))
+            and all(2*(j+1) <= unsigned(row['matureDaa']) for lane in lanes
+                    for j,row in enumerate(lane['rows'])), 'owner funding cannot precede Genesis binding')
+    interval = unsigned(meta['heartbeatIntervalMs'])
+    require(interval == 120_000 and last*interval < remaining*1000,
+            'insufficient preparation time for ordinary Heartbeats')
+    return dict(earliestFundingDaa=2*longest,bindingParentDaa=start,enrollmentParentDaa=start+2,
+                capitalChildDaa=last,heartbeatIntervalMs=interval,minimumElapsedMs=last*interval)
 
 
 def _ordered_ids(stage, originals):
@@ -147,7 +171,8 @@ class _Admission:
     def observe(self, point):
         s = self.session
         self.check()
-        require(self.meta['serviceFromDaa'] <= point['daa'] <= point['virtual'] and g.candidate(point)<self.stop,
+        earliest = self.meta['serviceFromDaa'] if s.records else self.meta['bindingFromDaa']
+        require(earliest <= point['daa'] <= point['virtual'] and g.candidate(point)<self.stop,
                 'no current MAD2 service before the annex')
         for record in s.records.values():
             for peer in self.peers:

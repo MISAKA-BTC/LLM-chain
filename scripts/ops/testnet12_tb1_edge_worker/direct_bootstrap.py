@@ -363,6 +363,7 @@ def advance_clock(root, prepared, native, peers, ids, clock, channel, check, *, 
     if admission is not None:
         from .direct_admission import window
         activation, _ = window(admission,activation,end)
+        require(base['bootstrapDaa'] <= activation, 'missed Genesis binding during funding')
         order['firstListing'] = True
     raw = canonical(order)
     require(0<len(raw)<=4096 and 0<order['untilMs']-time.time_ns()//1_000_000<=3_000_000,
@@ -384,7 +385,9 @@ def advance_clock(root, prepared, native, peers, ids, clock, channel, check, *, 
         connected |= linked
         if connected and len(sinks)==1:
             block = sinks.pop()
-            if block!=base['bootstrapBlock']:
+            # Only the independent binding can use the replay point. The
+            # eventual adoption anchor must still be a post-P2 child.
+            if block!=base['bootstrapBlock'] or (admission is not None and activation==base['bootstrapDaa']):
                 point = selected(peers[0],block)
                 require(point['daa']<end, 'P2 crossed the annex')
                 if point['daa']>=activation:

@@ -258,11 +258,11 @@ def prepare_paid(root, native, *, activation, started, guard, approved_sha256, *
     _extend(proposal, exec_annex=annex)
     _check(cfg, fixed, proposal, policy, role)
     if owner.get('paid_pair') is not None:
-        from .direct_admission import window
+        from .direct_admission import preparation
         book = direct_wallet.allocation.plan(root,native,**{k:owner[k] for k in
             ('seats','budget_sompi','reserved_sompi','protected','paid_pair')})
         require(f.pin(book)==approved_sha256,'changed MAD2 funding')
-        window(book['admission'],proposal['activation_daa'],annex['activation_daa'])
+        preparation(book,proposal,started + duration - time.monotonic())
     predecessor = f.pin(prepared)
     bootstrap._save(root/'direct-activation-pin.json', canonical(dict(activation=activation,
             predecessorSha256=predecessor, allocationSha256=approved_sha256, descriptor=descriptor)))
@@ -391,8 +391,9 @@ def fresh(directory, *, session, plan, activation, funding, node_binary, cli_bin
         genesis.create(root/'node-1'/'model-payer.seed', secrets.token_bytes(32))
     book = direct_wallet.allocation.plan(root, native, **funding)
     if paired:
-        from .direct_admission import window
-        window(book['admission'],proposal['activation_daa'],annex['activation_daa'])
+        from .direct_admission import preparation
+        calendar = preparation(book,proposal,deadline - time.monotonic())
+        bootstrap._save(root/'direct-listing-calendar.json', canonical(calendar))
     parsed = direct_wallet.inspect(root, prepared, book)
     check()
     book_pin = bootstrap._save(root/'direct-owner-proposal.json', canonical(book))

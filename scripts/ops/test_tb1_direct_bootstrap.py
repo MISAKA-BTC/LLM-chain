@@ -370,6 +370,32 @@ class ReplayBarrier(unittest.TestCase):
     def advance(self):
         return b.advance_clock(self.root,self.prepared,self.native,self.peers,self.ids,self.clock,self.stream,self.guard)
 
+    def test_first_binding_can_use_verified_replay_under_live_clock(self):
+        self.setup_clock()
+        self.native['isolatedGc2'].update(bootstrapDaa=14,activationDaa=16,execAnnex=dict(activationDaa=26))
+        for i,peer in enumerate(self.peers):
+            peer.call.side_effect=lambda m,p,i=i:self.linked(i,m) if self.stream.closed else self.reply[m]
+        meta=dict(serviceFromDaa=16,bindingFromDaa=14,allocationFromDaa=11,deadlineExclusive=731,serviceUntilExclusive=4112)
+        with patch('palw_fleet_pin.selected',return_value=dict(block=h(20),daa=14)):
+            block=b.advance_clock(self.root,self.prepared,self.native,self.peers,self.ids,self.clock,
+                                  self.stream,self.guard,admission=meta)
+        self.assertEqual(block,h(20))
+        order=b.pay._read(self.root/'direct-prefix-run'/'follow.json')
+        self.assertTrue(order['firstListing'])
+        self.assertNotIn('activationDaa',order)
+        self.assertEqual(order['untilMs'],2000)
+
+    def test_late_funding_never_starts_first_listing_clock(self):
+        self.setup_clock()
+        self.native['isolatedGc2'].update(bootstrapDaa=15,activationDaa=16,execAnnex=dict(activationDaa=26))
+        meta=dict(serviceFromDaa=16,bindingFromDaa=14,allocationFromDaa=11,deadlineExclusive=731,serviceUntilExclusive=4112)
+        with self.assertRaisesRegex(ValueError,'missed Genesis binding'):
+            b.advance_clock(self.root,self.prepared,self.native,self.peers,self.ids,self.clock,
+                            self.stream,self.guard,admission=meta)
+        self.assertFalse(self.stream.closed)
+        self.assertEqual(self.stream.getvalue(),b'')
+        self.assertFalse((self.root/'direct-prefix-run'/'follow.json').exists())
+
     def test_clock_only_after_replay_no_peer_rpc(self):
         self.setup_clock()
         self.assertEqual(self.advance(),h(21))

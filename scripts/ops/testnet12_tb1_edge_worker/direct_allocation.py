@@ -154,6 +154,7 @@ def _first_listing(root, native, admission):
     width = unsigned(window["epochDaa"])
     require(start+4 == native["fullDaa"] and width > 0 and end == min(start+width, admission["serviceUntilExclusive"])
             and pay._same(window, dict(fromDaa=admission["serviceFromDaa"], untilExclusive=end,
+            bindingFromDaa=admission["serviceFromDaa"]-2, heartbeatIntervalMs=120_000,
             allocationFromDaa=start, epochDaa=width, seasoningEpochs=1,
             serviceUntilExclusive=admission["serviceUntilExclusive"], serviceBondSompi=admission["serviceBondSompi"],
             planId=admission["planId"], policy=admission["authority"]["policy"]))
@@ -166,7 +167,8 @@ def _first_listing(root, native, admission):
             "different Genesis program disclosure")
     proposal = sha3_512(b"MISAKA/private/isolated/admission/v1" +
                         bytes.fromhex(native["genesis"]+opening["registrationRef"])).hexdigest()
-    return dict(opening=opening, proposalId=proposal, deadlineExclusive=end, allocationFromDaa=start, epochDaa=width)
+    return dict(opening=opening, proposalId=proposal, deadlineExclusive=end, allocationFromDaa=start, epochDaa=width,
+                bindingFromDaa=unsigned(window["bindingFromDaa"]), heartbeatIntervalMs=unsigned(window["heartbeatIntervalMs"]))
 
 
 def _admission_routes(root, native, wire, addresses, routes, duty, mature):
