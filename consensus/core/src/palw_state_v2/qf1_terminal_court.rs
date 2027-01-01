@@ -4,6 +4,7 @@ pub(super) mod selected_v3;
 mod shared_openings;
 pub(super) use shared_openings::check_fast_material_bytes;
 mod supplier_turn;
+pub(super) mod supplier_inputs;
 mod shared_parameters;
 mod split_duties;
 mod direct;
@@ -4375,14 +4376,23 @@ pub(super) fn supplier_input_key(input: crate::tx::TransactionOutpoint) -> Vec<u
 /// Release only the fee-input assignments of this expiring liability. The
 /// contract and selected-turn observation remain available to historical reads.
 pub(super) fn release_supplier_inputs(builder: &mut TransitionBuilder<'_>, claim: Hash64) -> Result<(), PalwStateV2Error> {
-    if let Some(funding) = builder.state.qf1_supplier_funding(claim) {
-        for input in funding.inputs {
-            let key = supplier_input_key(input);
-            if builder.state.kernel_route.as_ref().and_then(|route| route.aux_row::<Hash64>(TABLE, &key)) != Some(claim) {
-                return Err(PalwStateV2Error::DeltaMismatch("supplier fee input belongs to a different liability"));
-            }
-            builder.write_kernel_row(TABLE, key, None)?;
-        }
+    let invalid = || PalwStateV2Error::DeltaMismatch("inconsistent supplier input release");
+    let route = builder.state.kernel_route.as_ref().ok_or_else(invalid)?;
+    let funding = if builder.state.fast_final_contract_exists(claim).map_err(|_| invalid())?
+        && supplier_inputs::minimal_source(route, claim).map_err(|_| invalid())?
+    {
+        supplier_inputs::release_pair(&builder.state, claim).map_err(|_| invalid())?
+    } else {
+        // Historical supplier consent could be unfunded.
+        let Some(funding) = builder.state.qf1_supplier_funding(claim) else { return Ok(()) };
+        funding
+    };
+    let keys = funding.inputs.map(supplier_input_key);
+    if keys[0] == keys[1] || keys.iter().any(|key| route.aux_row::<Hash64>(TABLE, key) != Some(claim)) {
+        return Err(invalid());
+    }
+    for key in keys {
+        builder.write_kernel_row(TABLE, key, None)?;
     }
     Ok(())
 }

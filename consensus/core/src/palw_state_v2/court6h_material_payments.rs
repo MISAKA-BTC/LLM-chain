@@ -7,7 +7,7 @@ use crate::{
         PalwBondKeyV2,
         minimal_review_fee::ownership,
         moe3_award::funding_owner_key,
-        qf1_terminal_court::{MATERIAL_PAYMENT, REFERENCE_PAYMENT, supplier_input_key},
+        qf1_terminal_court::{MATERIAL_PAYMENT, REFERENCE_PAYMENT, supplier_input_key, supplier_inputs},
     },
     palw_tb1::panel_material::MaterialPayment,
 };
@@ -46,17 +46,27 @@ impl Postage {
         Ok(())
     }
 
-    // Inspect the accepting state only. A supplier can legitimately pay
-    // from its reserved response pair. The existing supplier fold verifies
-    // that use and owns the change. A request has no such right.
-    pub(super) fn check_live(self, state: &PalwChainStateV2, reply: Option<Hash64>) -> io::Result<()> {
+    fn check_reserved_pair(self, funding: crate::palw_tb1::material_supplier::SupplierFunding, payer: Hash64) -> io::Result<()> {
+        let pair = [self.carrier, self.reference.ok_or_else(invalid)?];
+        if pair.iter().enumerate().any(|(i, p)| p.input != funding.inputs[i] || p.payer != payer || p.fee > funding.fees[i]) {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
+    // A voluntary third-party reply can use its own inputs. Once either
+    // reserved input is used, the existing supplier fold must be able to
+    // assign both change outputs to this exact request's supplier.
+    pub(super) fn check_live(self, state: &PalwChainStateV2, reply: Option<(Hash64, Hash64)>) -> io::Result<()> {
         let route = state.kernel_route.as_ref().ok_or_else(invalid)?;
+        let mut reserved = false;
         for p in self.legs() {
             if let Some(raw) = route.aux.get(&(TABLE, supplier_input_key(p.input))) {
                 let owner: Hash64 = borsh::from_slice(raw)?;
-                if reply != Some(owner) {
+                if reply.map(|r| r.0) != Some(owner) {
                     return Err(invalid());
                 }
+                reserved = true;
             }
             if !ownership::available_for_probe(state, p.input)?
                 || state.bond(&PalwBondKeyV2(p.input)).is_some()
@@ -65,6 +75,22 @@ impl Postage {
             {
                 return Err(invalid());
             }
+        }
+        if reserved {
+            let (claim, actor) = reply.ok_or_else(invalid)?;
+            if !supplier_inputs::minimal_source(route, claim)? {
+                return Ok(());
+            }
+            let (terms, funding) = supplier_inputs::pair(route, claim, true)?;
+            let liability = state.qf1_material_request_supplier(claim, actor).ok_or_else(invalid)?;
+            if state.qf1_supplier_liability(claim) != Some(liability)
+                || (liability.1, liability.2) != (terms.bond, terms.lot)
+                || state.qf1_deadlines(claim).is_none()
+            {
+                return Err(invalid());
+            }
+            let owner = state.bond(&terms.bond).ok_or_else(invalid)?;
+            self.check_reserved_pair(funding, kaspa_hashes::blake2b_512_address_payload(&owner.pubkey))?;
         }
         Ok(())
     }
@@ -98,5 +124,37 @@ impl Postage {
             return Err(invalid());
         }
         Self::new(carrier.map(borsh::from_slice).transpose()?, reference.map(borsh::from_slice).transpose()?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::palw_tb1::material_supplier::{AttributionPolicy, SupplierFunding};
+    use crate::tx::TransactionOutpoint;
+
+    #[test]
+    fn reserved_reply_requires_both_current_legs_in_signed_order_with_their_own_caps() {
+        let h = Hash64::from_u64_word;
+        let payer = h(1);
+        let carrier = MaterialPayment { transaction: h(2), input: TransactionOutpoint::new(h(3), 0), payer, fee: 4 };
+        let reference = MaterialPayment { transaction: h(4), input: TransactionOutpoint::new(h(3), 1), payer, fee: 6 };
+        let funding = SupplierFunding {
+            attribution: AttributionPolicy { from_daa: 1, inclusion_delay_daa: 1, protected_pair_mass: 2, relay_sompi_per_kg: 1 },
+            inputs: [carrier.input, reference.input],
+            fees: [5, 6],
+            reuse_response_change: true,
+        };
+        let check = |a, b| Postage::new(Some(a), b).unwrap().check_reserved_pair(funding, payer);
+        check(carrier, Some(reference)).unwrap();
+        assert!(check(carrier, None).is_err());
+        assert!(check(reference, Some(carrier)).is_err());
+        for changed in [
+            MaterialPayment { fee: 7, ..reference },
+            MaterialPayment { payer: h(5), ..reference },
+            MaterialPayment { input: TransactionOutpoint::new(h(6), 0), ..reference },
+        ] {
+            assert!(check(carrier, Some(changed)).is_err());
+        }
     }
 }

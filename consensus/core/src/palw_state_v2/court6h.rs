@@ -1332,6 +1332,20 @@ pub(super) fn retained_final_position(route: &PalwKernelRouteStateV1, claim: Has
     Ok(selected_final(route, claim)?.map(|f| (f.block, f.subject)))
 }
 
+fn validate_supplier_reservations(route: &PalwKernelRouteStateV1, claim: Hash64) -> io::Result<()> {
+    use super::qf1_terminal_court::{MATERIAL_PENDING, supplier_inputs};
+    if !supplier_inputs::minimal_source(route, claim)? {
+        return Ok(());
+    }
+    let pending = read::<u64>(route, MATERIAL_PENDING, claim)?.ok_or_else(invalid)?;
+    let active = read::<bool>(route, ACTIVE_STOCK, claim)? == Some(true);
+    if pending != 0 && !active {
+        return Err(invalid());
+    }
+    supplier_inputs::pair(route, claim, active)?;
+    Ok(())
+}
+
 fn validate_claim_snapshot(route: &PalwKernelRouteStateV1, claim: Hash64) -> io::Result<()> {
     validate_claim_snapshot_for(route, claim, None)
 }
@@ -1397,6 +1411,7 @@ fn validate_claim_snapshot_for(
     {
         return Err(invalid());
     }
+    validate_supplier_reservations(route, claim)?;
     if let Some(r) = release {
         let w = window.ok_or_else(invalid)?;
         if r.version != 3
@@ -1430,8 +1445,11 @@ pub(super) fn finish_delta(state: &PalwChainStateV2, delta: &PalwStateDeltaV2) -
     let Some(route) = state.kernel_route.as_ref() else { return Ok(()) };
     material::finish_delta(route, delta).map_err(bad)?;
     job_capacity::finish_delta(state, delta).map_err(bad)?;
+    let mut supplier_claims = std::collections::BTreeSet::new();
     for entry in &delta.entries {
-        let PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key: k, .. } = entry else { continue };
+        let PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key: k, old, new } = entry else { continue };
+        let touched = super::qf1_terminal_court::supplier_inputs::touched(k, old.as_deref(), new.as_deref()).map_err(bad)?;
+        supplier_claims.extend(touched.into_iter().flatten());
         let claim = if let Some(p) =
             [CONTRACT, FINAL, TERMINAL, RELEASE, PUBLIC_WINDOW, NOTICE, ACTIVE_SERVICE, ACTIVE_STOCK].iter().find(|p| k.starts_with(p))
         {
@@ -1448,6 +1466,11 @@ pub(super) fn finish_delta(state: &PalwChainStateV2, delta: &PalwStateDeltaV2) -
             {
                 return Err(bad("orphan fast claim after replay"));
             }
+        }
+    }
+    for claim in supplier_claims {
+        if route.aux.contains_key(&(TABLE, key(CONTRACT, claim))) {
+            validate_supplier_reservations(route, claim).map_err(bad)?;
         }
     }
     Ok(())
@@ -1626,6 +1649,15 @@ mod tests {
         overflow.opened_ms = u64::MAX - 21_599_999;
         assert!(!overflow.valid());
     }
+    #[test]
+    fn pre_minimal_fast_source_keeps_its_original_supplier_contract() {
+        let (state, c) = fixture(0);
+        let route = state.kernel_route.as_ref().unwrap();
+        assert!(state.fast_final_contract_exists(c.claim).unwrap());
+        assert!(!super::super::qf1_terminal_court::supplier_inputs::minimal_source(route, c.claim).unwrap());
+        validate_supplier_reservations(route, c.claim).unwrap();
+    }
+
     #[test]
     fn time_alone_never_ends_obligations_or_grants_new_work_credit() {
         let (mut state, c) = fixture(0);

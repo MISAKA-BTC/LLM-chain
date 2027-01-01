@@ -331,13 +331,13 @@ mod tests {
             let owner = crate::palw_state_v2::qf1_terminal_court::supplier_input_key(point);
             put(state.kernel_route.as_mut().unwrap(), owner.clone(), id(9));
             assert!(fees.check_live(&state, None).is_err());
-            assert!(fees.check_live(&state, Some(id(10))).is_err());
-            fees.check_live(&state, Some(id(9))).unwrap();
+            assert!(fees.check_live(&state, Some((id(10), id(4)))).is_err());
+            assert!(fees.check_live(&state, Some((id(9), id(4)))).is_err());
             state.kernel_route.as_mut().unwrap().aux.remove(&(TABLE, owner));
             let review = [b"MinimalReviewFee/v2/lock/".as_slice(), &borsh::to_vec(&point).unwrap()].concat();
             put(state.kernel_route.as_mut().unwrap(), review.clone(), id(11));
             assert!(fees.check_live(&state, None).is_err());
-            assert!(fees.check_live(&state, Some(id(9))).is_err());
+            assert!(fees.check_live(&state, Some((id(9), id(4)))).is_err());
             state.kernel_route.as_mut().unwrap().aux.remove(&(TABLE, review));
             fees.check_live(&state, None).unwrap();
         }

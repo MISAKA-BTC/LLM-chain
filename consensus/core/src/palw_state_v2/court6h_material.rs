@@ -100,7 +100,7 @@ pub(in crate::palw_state_v2) fn accept_material_reply(
         return Err(bad("ms material reply outside its accepted service window"));
     }
     let fees = payments::Postage::new(answer.payment, answer.reference_payment).map_err(bad)?;
-    fees.check_live(&b.state, Some(answer.original)).map_err(bad)?;
+    fees.check_live(&b.state, Some((answer.original, answer.actor))).map_err(bad)?;
     fees.independent_of(payments::Postage::read_at(route, clock.request).map_err(bad)?).map_err(bad)?;
     clock.reply = Some((p.block, now));
     b.write_kernel_row_encoded_v1(TABLE, &case_key(answer.original, answer.actor), Some(&clock))?;
