@@ -165,11 +165,34 @@ impl<'a> Book<'a> {
     }
 }
 
+// A pruned predecessor can have several surviving observations of the
+// same older block. Its V1 holds, V2 reservations and receipts must all
+// agree, even when the block predates the direct payment edge list.
+fn prior_clocks(old: ManifestV1, prior: External<'_>) -> io::Result<BTreeMap<Hash64, u64>> {
+    let mut known = BTreeMap::from([(old.block, old.daa)]);
+    let events = prior
+        .locks
+        .iter()
+        .map(|row| (row.block, row.daa))
+        .chain(prior.payouts.iter().map(|row| (row.block, row.daa)))
+        .chain(prior.payouts.iter().filter_map(|row| row.paid).map(|paid| (paid.block, paid.daa)));
+    for (block, daa) in events {
+        if daa > old.daa || known.insert(block, daa).is_some_and(|seen| seen != daa) {
+            return Err(invalid("inherited obligations disagree on a block or the prior recovery clock"));
+        }
+    }
+    Ok(known)
+}
+
 // The signed prefix must be later in DAA than both protected inputs.
 // A block without a retained event need not have a known DAA. Its first
 // subsequent observed clock is still an upper bound on its signing time.
 // Position zero is also the upper bound for signatures before the archive.
-fn signing_bounds(rows: &[v2::LockRow], path: &BTreeMap<Hash64, usize>) -> io::Result<BTreeMap<usize, u64>> {
+fn signing_bounds(
+    rows: &[v2::LockRow],
+    path: &BTreeMap<Hash64, usize>,
+    prior: &BTreeMap<Hash64, u64>,
+) -> io::Result<BTreeMap<usize, u64>> {
     let mut origins = BTreeMap::new();
     for payment in rows.iter().filter_map(|row| row.paid) {
         if origins.insert(payment.tx, (payment.block, payment.daa)).is_some() {
@@ -187,8 +210,8 @@ fn signing_bounds(rows: &[v2::LockRow], path: &BTreeMap<Hash64, usize>) -> io::R
             }
             lower = lower.max(daa);
         }
-        if payment.daa <= lower {
-            return Err(invalid("recovery payment does not follow its funding"));
+        if payment.daa <= lower || prior.get(&payment.prefix.block).is_some_and(|&score| score <= lower || score > payment.daa) {
+            return Err(invalid("recovery signature or payment does not follow its funding"));
         }
         let bound = bounds.entry(signed).or_default();
         *bound = (*bound).max(lower);
@@ -206,25 +229,16 @@ impl<'a> History<'a> {
         installed: External<'a>,
     ) -> io::Result<Projection<'a>> {
         // Drop the temporary fee-origin index before allocating the book.
-        let mut signed = signing_bounds(installed.payouts, path)?.into_iter().peekable();
+        let mut signed = signing_bounds(installed.payouts, path, &prior_clocks(old, opening.prior_external)?)?.into_iter().peekable();
         let mut book = Book::default();
         // These payments are already recorded at the prior origin. Consume
         // their inputs once, but never add them to a later block's flow.
-        let inherited = |block, daa| {
-            if daa > old.daa || (block == old.block && daa != old.daa) {
-                return Err(invalid("inherited obligation or payment conflicts with the prior recovery clock"));
-            }
-            Ok(())
-        };
         for row in opening.prior_external.locks {
-            inherited(row.block, row.daa)?;
             book.legacy(row)?;
         }
         for row in opening.prior_external.payouts {
-            inherited(row.block, row.daa)?;
             book.reserve(Reservation(row))?;
-            if let Some(receipt) = row.paid {
-                inherited(receipt.block, receipt.daa)?;
+            if row.paid.is_some() {
                 book.settle(row)?;
             }
         }
@@ -369,7 +383,7 @@ fn signing_bounds_combine_the_latest_funding_without_requiring_a_distinct_paymen
     let first = v2::LockRow { paid: Some(receipt), ..lock };
     let path = BTreeMap::from([(receipt.prefix.block, 3)]);
     for rows in [[first, later], [later, first]] {
-        assert_eq!(signing_bounds(&rows, &path).unwrap(), BTreeMap::from([(3, later.daa)]));
+        assert_eq!(signing_bounds(&rows, &path, &BTreeMap::new()).unwrap(), BTreeMap::from([(3, later.daa)]));
     }
 }
 
@@ -495,6 +509,62 @@ fn recompute_carries_prior_payments_once_and_replays_each_later_settlement_befor
     assert!(run(lock.intent_tx, receipt).is_err());
     assert!(run(prior.fee_tx, receipt).is_err());
     assert!(run(pending.intent_tx, v2::Payment { fee_tx: lock.intent_tx, fee_index: 0, ..receipt }).is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn inherited_payment_clocks_are_checked_before_preflight_and_independent_recomputation() {
+    use super::super::super::tests::local;
+    let dir = kaspa_database::utils::get_kaspa_tempdir();
+    let mut owner = local(dir.path());
+    let h = Hash64::from_u64_word;
+    let (lock, receipt) = payout_fixture();
+    owner.manifest = ManifestV1 { block: h(60), daa: 17, ..owner.manifest };
+    let old = owner.manifest;
+    let target = ManifestV1 { generation: 2, previous: old.digest().unwrap(), block: h(61), ..old };
+    let cut = PaymentCut::at_anchor(target);
+    let edges = [Edge { parent: old.block, block: target.block, coinbase: h(62), drain: &[] }];
+    let paid = v2::LockRow { paid: Some(receipt), ..lock };
+    let check = |block, daa, valid| {
+        let legacy = v1::LockRow {
+            request: v1::Request { source: h(63), ..legacy_fixture(lock).request },
+            source_tx: h(64),
+            intent_tx: h(65),
+            block,
+            daa,
+        };
+        let rows = External { locks: &[legacy], payouts: &[paid] };
+        let verifier: Recompute = if valid {
+            |_, _, _, _, _, _, _| Ok(Hash64::from_u64_word(50))
+        } else {
+            |_, _, _, _, _, _, _| panic!("conflicting inherited clocks reached the release reader")
+        };
+        let opening = Opening {
+            key: Binding {
+                old: old.digest().unwrap(),
+                corrected: target.digest().unwrap(),
+                record_sha256: "review",
+                generation_sha256: "export",
+                commitment: h(50),
+            },
+            payments: &edges,
+            prior_external: rows,
+            corrected_external: rows,
+            exported_external: None,
+            verifier: Some(verifier),
+        };
+        assert_eq!(opening.preflight(&owner, target, cut).is_ok(), valid);
+        assert_eq!(opening.recompute(old, h(16), target, cut).is_ok(), valid);
+    };
+    check(lock.block, lock.daa, true);
+    check(lock.block, lock.daa + 1, false);
+    check(receipt.block, receipt.daa, true);
+    check(receipt.block, receipt.daa - 1, false);
+    check(receipt.prefix.block, lock.daa, false);
+    check(receipt.prefix.block, lock.daa + 1, true);
+    check(receipt.prefix.block, receipt.daa, true);
+    check(receipt.prefix.block, receipt.daa + 1, false);
+    check(h(66), receipt.daa, true);
 }
 
 #[cfg(test)]
