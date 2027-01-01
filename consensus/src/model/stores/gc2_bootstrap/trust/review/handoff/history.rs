@@ -610,8 +610,12 @@ mod tests {
             Some((Release { digest: d.digest().unwrap(), ..stopped.release }, fs::File::open(moved.join(companion::OWNER)).unwrap()));
         verify(&stopped);
         interrupted::check_pending(&request, c, d, &updated, &moved, &active, d.expires_ms, 14).unwrap();
-        install(&active, &second_dir, &staged, true, |original| {
-            interrupted::check_pending(&request, c, d, &updated, original, &active, d.expires_ms, 14)
+        install(&active, &second_dir, &staged, true, |original, issuer| {
+            if issuer == staged {
+                interrupted::check_pending(&request, c, d, &updated, original, &active, d.expires_ms, 14)?;
+            }
+            assert_eq!(updated[HANDOFF], receipt(&request, c, d, &updated, original, issuer)?);
+            Ok(())
         })
         .unwrap();
         verify(&stopped);

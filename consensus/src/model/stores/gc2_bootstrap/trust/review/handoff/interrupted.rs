@@ -215,11 +215,15 @@ fn committed_handoff_can_resume_on_either_side_of_archival_without_replacing_a_n
         if moved {
             fs::create_dir(&destination).unwrap();
             assert!(check(&props).is_err());
-            assert!(install(&destination, &archive, &staged, true, |_| Ok(())).is_err());
+            assert!(install(&destination, &archive, &staged, true, |_, _| Ok(())).is_err());
             fs::remove_dir(&destination).unwrap();
         }
-        install(&destination, &archive, &staged, moved, |original| {
-            check_pending(&request, from, target, &props, original, &destination, target.expires_ms, 12)
+        install(&destination, &archive, &staged, moved, |original, issuer| {
+            if issuer == staged {
+                check_pending(&request, from, target, &props, original, &destination, target.expires_ms, 12)?;
+            }
+            assert_eq!(props[HANDOFF], receipt(&request, from, target, &props, original, issuer)?);
+            Ok(())
         })
         .unwrap();
         assert_eq!(read(&archive.join("original").join(companion::OWNER)).unwrap(), from);
