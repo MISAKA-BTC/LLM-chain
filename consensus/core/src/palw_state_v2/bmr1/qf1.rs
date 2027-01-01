@@ -43,7 +43,7 @@ pub(super) const PRODUCER40: u8 = 22;
 const PRODUCER_RECOVERY: u8 = 23;
 const WORK_FILING: u8 = 24;
 mod work_filing;
-pub(in crate::palw_state_v2) use work_filing::bind_work_filing;
+pub(in crate::palw_state_v2) use work_filing::{WorkDisclosure, bind_work_filing};
 mod producer_award;
 pub(in crate::palw_state_v2) use producer_award::open_producer;
 mod accounting;

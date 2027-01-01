@@ -207,6 +207,7 @@ pub(in crate::palw_state_v2) fn check_recovery_entries(
     journal::check_reporter_tick(state, point.daa_score, entries, params).map_err(|_| INVALID)?;
     let mut touched = false;
     for (i, e) in entries.iter().enumerate() {
+        work_filing::check_selected(state, point, e)?;
         let id = match e {
             Entry::KernelRouteRow { table: TABLE, key, .. }
                 if key.strip_prefix(PREFIX).is_some_and(|k| k.first() == Some(&COLLECTION)) =>
@@ -242,6 +243,9 @@ pub(in crate::palw_state_v2) fn check_recovery_entries(
             Entry::KernelRouteRow { table: TABLE, old, new: Some(raw), .. } => {
                 if borsh::from_slice::<RecoveryReceipt>(raw).map_err(|_| INVALID)? != r {
                     return Err(INVALID);
+                }
+                if claim_split(state, r.claim)? == CourtSplit::Finder40 {
+                    work_filing::check_receipt(state, r)?;
                 }
                 if old.is_none() {
                     opened(state, point, entries, i, id, r)?;
