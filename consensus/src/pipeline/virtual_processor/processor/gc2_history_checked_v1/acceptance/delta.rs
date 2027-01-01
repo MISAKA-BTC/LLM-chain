@@ -6,7 +6,7 @@ use super::{
     reserve_native_pending_requests_v1, verify_stored_body,
 };
 use crate::model::stores::{headers::HeaderStoreReader, utxo_multisets::UtxoMultisetsStoreReader};
-use kaspa_consensus_core::tx::TransactionOutpoint;
+use kaspa_consensus_core::tx::{TransactionInput, TransactionOutpoint};
 use std::io::{self, ErrorKind};
 
 struct Source {
@@ -18,6 +18,21 @@ struct Source {
 
 type Debit = ((BlockHash, u32), BlockHash);
 
+// A consumed coin can be the second or later input of a paid transfer.
+// Keep all competing users of every outpoint, including transactions
+// that were ultimately omitted. The first authenticated pass sized this
+// array before either the body or its sources were reopened.
+fn index_inputs(debits: &mut Vec<Debit>, maximum: usize, id: BlockHash, inputs: &[TransactionInput]) -> io::Result<()> {
+    if inputs.len() > maximum.saturating_sub(debits.len()) {
+        return Err(invalid("GC2 projection input inventory grew during replay"));
+    }
+    for input in inputs {
+        let at = input.previous_outpoint;
+        debits.push(((at.transaction_id, at.index), id));
+    }
+    Ok(())
+}
+
 fn source(rows: &mut [Source], id: BlockHash) -> Option<&mut Source> {
     let at = rows.partition_point(|r| r.id < id);
     rows.get_mut(at).filter(|r| r.id == id)
@@ -25,7 +40,7 @@ fn source(rows: &mut [Source], id: BlockHash) -> Option<&mut Source> {
 
 // A surviving output identifies its creator. A removed input can also
 // identify a fee-only or fully retired transaction. Never break a tie
-// between competing first inputs by arrival order.
+// between competing spends by arrival order.
 fn mark(rows: &mut [Source], debits: &[Debit], removed: bool, point: TransactionOutpoint) {
     let id = if removed {
         let key = (point.transaction_id, point.index);
@@ -60,7 +75,7 @@ fn read_group(
     group: &Group,
     n: usize,
     remaining_bytes: &mut u64,
-    mut visit: impl FnMut(u32, &kaspa_consensus_core::tx::Transaction),
+    mut visit: impl FnMut(u32, &kaspa_consensus_core::tx::Transaction) -> io::Result<()>,
 ) -> io::Result<()> {
     if vp.is_consensus_exiting.load(std::sync::atomic::Ordering::Acquire) {
         return Err(ErrorKind::Interrupted.into());
@@ -80,7 +95,7 @@ fn read_group(
                     .get(entry.index_within_block as usize)
                     .filter(|tx| tx.id() == entry.transaction_id)
                     .ok_or_else(|| invalid("GC2 projection source changed"))?;
-                visit(entry.index_within_block, tx);
+                visit(entry.index_within_block, tx)?;
             }
             Ok(())
         })
@@ -93,6 +108,7 @@ pub(super) fn project(
     groups: &mut AcceptanceData,
     header: &Header,
     remaining_bytes: &mut u64,
+    input_count: usize,
 ) -> io::Result<()> {
     // The caller has already verified and bounded every source body,
     // including every omitted transaction, against the installed profile.
@@ -108,20 +124,23 @@ pub(super) fn project(
         return Ok(());
     }
     let count = groups.iter().try_fold(0usize, |n, g| n.checked_add(g.accepted_transactions.len())).ok_or(ErrorKind::OutOfMemory)?;
-    let bytes = count.checked_mul(size_of::<Source>() + size_of::<Debit>()).ok_or(ErrorKind::OutOfMemory)?;
+    let bytes = count
+        .checked_mul(size_of::<Source>())
+        .and_then(|rows| rows.checked_add(input_count.checked_mul(size_of::<Debit>())?))
+        .ok_or(ErrorKind::OutOfMemory)?;
     let owner = reserve_native_pending_requests_v1(bytes as u64).map_err(super::super::pending)?;
     let mut rows = Vec::new();
     let mut debits = Vec::new();
     rows.try_reserve_exact(count).map_err(|_| ErrorKind::OutOfMemory)?;
-    debits.try_reserve_exact(count).map_err(|_| ErrorKind::OutOfMemory)?;
+    debits.try_reserve_exact(input_count).map_err(|_| ErrorKind::OutOfMemory)?;
     for (group, g) in groups.iter().enumerate() {
         read_group(vp, g, group, remaining_bytes, |index, tx| {
             rows.push(Source { id: tx.id(), group, index, selected: group == 0 && index == 0 });
-            if let Some(input) = tx.inputs.first() {
-                let at = input.previous_outpoint;
-                debits.push(((at.transaction_id, at.index), tx.id()));
-            }
+            index_inputs(&mut debits, input_count, tx.id(), &tx.inputs)
         })?;
+    }
+    if debits.len() != input_count {
+        return Err(invalid("GC2 projection input inventory shrank during replay"));
     }
     if let Some(owner) = &owner {
         owner.materialized_v1();
@@ -150,6 +169,7 @@ pub(super) fn project(
                         follow(&mut rows, group, input.previous_outpoint.transaction_id);
                     }
                 }
+                Ok(())
             })?;
         }
         g.accepted_transactions.retain(|e| chosen(&mut rows, group, e.index_within_block, e.transaction_id));
@@ -189,6 +209,31 @@ mod tests {
         follow(&mut rows, 2, h(3));
         follow(&mut rows, 1, h(2));
         assert!(chosen(&mut rows, 0, 0, h(1)) && chosen(&mut rows, 0, 1, h(2)) && chosen(&mut rows, 1, 1, h(3)));
+    }
+
+    #[test]
+    fn historical_projection_reopens_multi_input_payments_without_selecting_a_shared_debit() {
+        let input = |id| TransactionInput::new(point(id, 0), vec![], 0, 0);
+        let mut rows = [row(2, 0, 1), row(3, 1, 1), row(4, 1, 2)];
+        rows.sort_unstable_by_key(|r| r.id);
+        let mut debits = Vec::with_capacity(5);
+        index_inputs(&mut debits, 5, h(2), &[input(10), input(11)]).unwrap();
+        index_inputs(&mut debits, 5, h(3), &[input(10)]).unwrap();
+        index_inputs(&mut debits, 5, h(4), &[input(12), input(13)]).unwrap();
+        assert!(index_inputs(&mut debits, 5, h(3), &[input(11)]).is_err());
+        assert_eq!(debits.len(), 5);
+        debits.sort_unstable();
+        mark(&mut rows, &debits, true, point(10, 0));
+        assert!(!chosen(&mut rows, 0, 1, h(2)) && !chosen(&mut rows, 1, 1, h(3)));
+        mark(&mut rows, &debits, true, point(11, 0));
+        assert!(chosen(&mut rows, 0, 1, h(2)));
+        assert!(!chosen(&mut rows, 1, 1, h(3)));
+        // A first input can also collide with another transfer's later input.
+        let mut competing = vec![((h(13), 0), h(3))];
+        index_inputs(&mut competing, 3, h(4), &[input(12), input(13)]).unwrap();
+        competing.sort_unstable();
+        mark(&mut rows, &competing, true, point(13, 0));
+        assert!(!chosen(&mut rows, 1, 1, h(3)) && !chosen(&mut rows, 1, 2, h(4)));
     }
 
     #[test]

@@ -18,7 +18,13 @@ use kaspa_consensus_core::{
 };
 use std::io::{self, ErrorKind};
 
-fn entries(block: &Block, hash: BlockHash, parent: bool, lease: &mut Option<NativeDemandLeaseV1>) -> io::Result<Group> {
+fn entries(
+    block: &Block,
+    hash: BlockHash,
+    parent: bool,
+    lease: &mut Option<NativeDemandLeaseV1>,
+    input_count: &mut usize,
+) -> io::Result<Group> {
     verify_stored_body(block, hash)?;
     let count = block.transactions.len() - usize::from(!parent);
     if count > 0
@@ -35,6 +41,7 @@ fn entries(block: &Block, hash: BlockHash, parent: bool, lease: &mut Option<Nati
             return Err(invalid("GC2 acceptance source changed coinbase position"));
         }
         if parent || i != 0 {
+            *input_count = input_count.checked_add(tx.inputs.len()).ok_or(ErrorKind::OutOfMemory)?;
             accepted_transactions.push(AcceptedTxEntry {
                 transaction_id: tx.id(),
                 index_within_block: u32::try_from(i).map_err(|_| invalid("GC2 acceptance index overflow"))?,
@@ -161,6 +168,7 @@ impl VirtualStateProcessor {
         if let Some(owner) = &lease {
             owner.materialized_v1();
         }
+        let mut input_count = 0;
         let mut remaining = u64::from(limits.max_accepted_transactions);
         for (i, &hash) in blocks.iter().enumerate() {
             if self.is_consensus_exiting.load(std::sync::atomic::Ordering::Acquire) {
@@ -171,7 +179,7 @@ impl VirtualStateProcessor {
             let group = self
                 .block_transactions_store
                 .with_acceptance_body_v1(hash, remaining + u64::from(i != 0), &mut remaining_bytes, |body| {
-                    entries(&Block::from_arcs(header, body.clone()), hash, i == 0, &mut lease)
+                    entries(&Block::from_arcs(header, body.clone()), hash, i == 0, &mut lease, &mut input_count)
                 })
                 .map_err(reader_store_io_error)?;
             let Some(group) = group else { return Err(missing) };
@@ -207,7 +215,7 @@ impl VirtualStateProcessor {
                 previous,
                 header.accepted_id_merkle_root,
                 missing,
-                |rows| delta::project(self, rows, header, &mut remaining_bytes),
+                |rows| delta::project(self, rows, header, &mut remaining_bytes, input_count),
                 bind,
             )
         };
@@ -265,9 +273,30 @@ mod tests {
     }
 
     #[test]
+    fn historical_projection_counts_all_original_inputs_before_reserving_the_debit_index() {
+        use kaspa_consensus_core::tx::{TransactionInput, TransactionOutpoint};
+        let base = body(false);
+        let mut txs = base.transactions.to_vec();
+        let point = |i| TransactionOutpoint::new(BlockHash::from_u64_word(i), 0);
+        let inputs = (1..=3).map(|i| TransactionInput::new(point(i), vec![], 0, 0)).collect();
+        txs.push(Transaction::new(0, inputs, vec![], 0, SUBNETWORK_ID_NATIVE, 0, vec![7]));
+        let mut header = (*base.header).clone();
+        header.hash_merkle_root = kaspa_consensus_core::merkle::calc_hash_merkle_root(txs.iter());
+        header.finalize();
+        let b = Block::new(header, txs);
+        let mut count = 5;
+        let group = entries(&b, b.hash(), false, &mut None, &mut count).unwrap();
+        assert_eq!((group.accepted_transactions.len(), count), (1, 8));
+        entries(&base, base.hash(), false, &mut None, &mut count).unwrap();
+        assert_eq!(count, 8);
+        count = usize::MAX - 2;
+        assert_eq!(entries(&b, b.hash(), false, &mut None, &mut count).unwrap_err().kind(), ErrorKind::OutOfMemory);
+    }
+
+    #[test]
     fn recovered_acceptance_charges_original_indices_and_empty_groups_before_delivery() {
         let b = body(true);
-        let mut groups = vec![entries(&b, b.hash(), true, &mut None).unwrap()];
+        let mut groups = vec![entries(&b, b.hash(), true, &mut None, &mut 0).unwrap()];
         let first = bincode::serialize(&groups).unwrap().len() as u64;
         groups.push(Group { block_hash: BlockHash::from_u64_word(42), accepted_transactions: vec![] });
         let complete = bincode::serialize(&groups).unwrap().len() as u64;
@@ -279,16 +308,16 @@ mod tests {
     #[test]
     fn reopened_acceptance_keeps_parent_coinbase_empty_groups_and_original_indices() {
         let b = body(true);
-        let parent = entries(&b, b.hash(), true, &mut None).unwrap();
+        let parent = entries(&b, b.hash(), true, &mut None, &mut 0).unwrap();
         assert_eq!(parent.accepted_transactions.len(), 2);
         assert_eq!(parent.accepted_transactions[0].index_within_block, 0);
-        let merged = entries(&b, b.hash(), false, &mut None).unwrap();
+        let merged = entries(&b, b.hash(), false, &mut None, &mut 0).unwrap();
         assert_eq!(merged.accepted_transactions.len(), 1);
         assert_eq!(merged.accepted_transactions[0].index_within_block, 1);
         assert_eq!(merged.accepted_transactions[0].transaction_id, b.transactions[1].id());
         let empty = body(false);
-        assert!(entries(&empty, empty.hash(), false, &mut None).unwrap().accepted_transactions.is_empty());
-        assert_eq!(entries(&b, empty.hash(), false, &mut None).unwrap_err().kind(), ErrorKind::InvalidData);
+        assert!(entries(&empty, empty.hash(), false, &mut None, &mut 0).unwrap().accepted_transactions.is_empty());
+        assert_eq!(entries(&b, empty.hash(), false, &mut None, &mut 0).unwrap_err().kind(), ErrorKind::InvalidData);
     }
 
     #[test]
@@ -320,7 +349,7 @@ mod tests {
     #[test]
     fn reopened_acceptance_needs_both_roots_and_preserves_partial_acceptance_as_missing() {
         let b = body(true);
-        let mut groups = vec![entries(&b, b.hash(), true, &mut None).unwrap()];
+        let mut groups = vec![entries(&b, b.hash(), true, &mut None, &mut 0).unwrap()];
         let previous = BlockHash::from_u64_word(7);
         let root = chained_accepted_id_root(previous, b.transactions.iter().map(|t| t.id()).collect());
         let partial = chained_accepted_id_root(previous, vec![b.transactions[0].id()]);
