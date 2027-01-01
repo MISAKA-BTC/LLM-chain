@@ -466,4 +466,4 @@
 
 第287回 LLMarket実装末尾 `edd047f276`、Studio `867deaeae5`。[供給者の実支払・原資選択、未発行枠の返却と独立復帰](t13-implementation-finish92-handoff.md#handoff287)。RFC-0001・0009・0010・0012・0015・0018。[全99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、外部2。両追加契約が適用外なら85行中80行が静的確認済み、R30・R05は継続。
 
-第288回 LLMarket実装末尾 `869ded348e`、Studio `867deaeae5`。[供給者の支払条件、受理後の拘束と独立復旧時の停止](t13-implementation-finish92-handoff.md#handoff288)。RFC-0001・0009・0010・0012・0015・0018。[全99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、外部2。両追加契約が適用外なら85行中80行が静的確認済み、R30・R05は継続。
+第288回 LLMarket実装末尾 `c7c8d2f18e`、Studio `867deaeae5`。[供給者の支払条件、受理後の拘束と独立復旧時の停止](t13-implementation-finish92-handoff.md#handoff288)。RFC-0001・0009・0010・0012・0015・0018。[全99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、外部2。両追加契約が適用外なら85行中80行が静的確認済み、R30・R05は継続。
