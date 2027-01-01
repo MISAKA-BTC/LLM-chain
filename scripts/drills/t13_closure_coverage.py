@@ -14,6 +14,28 @@ NEW = {"実装確認", "要修正", "検証のみ", "承認・外部入力待ち
 EXPECTED = {f"{group}{n:02d}" for group, count in zip("SCMR", (13, 4, 4, 78)) for n in range(1, count + 1)}
 
 
+# Planning view only. The actual activation history and obligations must
+# be checked on the fixed candidate before applying either exclusion.
+CONDITIONAL = {
+    "assignment": frozenset("R01 R02 R20 R21 R22 R23 R24 R25".split()),
+    "gc2crt03": frozenset("R09 R10 R13 R14 R17 R26".split()),
+}
+
+
+def minimal_projection(current, *, assignment_absent=False, gc2crt03_absent=False):
+    """Unknown, scheduled and inherited contracts all stay in scope."""
+    excluded = set()
+    for name, absent in (("assignment", assignment_absent), ("gc2crt03", gc2crt03_absent)):
+        if absent is True:
+            excluded.update(CONDITIONAL[name])
+    if current.keys() != EXPECTED or excluded.intersection({"R30", "R05", "R19", "R63", "R66"}):
+        raise ValueError("invalid launch scope")
+    active = {row: status for row, status in current.items() if row not in excluded}
+    return {"in_scope": len(active), "statuses": Counter(active.values()),
+            "remaining": sorted(row for row, status in active.items() if status == "要修正"),
+            "conditionally_deferred": sorted(excluded)}
+
+
 def original_rows(path):
     """Keep the line number as well as the ID. A moved target breaks a handoff."""
     result = {}
@@ -86,6 +108,8 @@ def audit(docs=DOCS):
         if totals[rfc]["対象外"] != excluded or sum(totals[rfc].values()) != accepted + excluded:
             raise ValueError(f"RFC {rfc} no longer matches the fixed inventory")
     return {"implementation": Counter(current.values()), "requirements": totals,
+            "if_minimal_only_no_scheduled_or_inherited_contracts": minimal_projection(
+                current, assignment_absent=True, gc2crt03_absent=True),
             "restoration": Counter(status for _, status in restore.values()), "test_ids": len(impacts)}
 
 

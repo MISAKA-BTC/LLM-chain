@@ -16,6 +16,23 @@ class ClosureCoverage(unittest.TestCase):
         self.assertEqual(result["test_ids"], 46)
         self.assertEqual(sum(sum(c.values()) - c["対象外"] for c in result["requirements"].values()), 686)
 
+    def test_minimal_projection_requires_explicit_absence_and_preserves_shared_work(self):
+        rows = dict.fromkeys(ledger.EXPECTED, "実装確認")
+        for row in (*ledger.CONDITIONAL["assignment"], *ledger.CONDITIONAL["gc2crt03"], "R30", "R05"):
+            rows[row] = "要修正"
+        rows["R19"] = rows["R63"] = "承認・外部入力待ち"
+        rows["R66"] = "検証のみ"
+        self.assertEqual(ledger.minimal_projection(rows)["in_scope"], 99)
+        self.assertEqual(ledger.minimal_projection(rows, assignment_absent=True)["in_scope"], 91)
+        self.assertEqual(ledger.minimal_projection(rows, gc2crt03_absent=True)["in_scope"], 93)
+        self.assertEqual(ledger.minimal_projection(rows, assignment_absent="unknown")["in_scope"], 99)
+        view = ledger.minimal_projection(rows, assignment_absent=True, gc2crt03_absent=True)
+        self.assertEqual(view["in_scope"], 85)
+        self.assertEqual(view["remaining"], ["R05", "R30"])
+        self.assertEqual(view["statuses"], {"実装確認": 80, "要修正": 2, "検証のみ": 1, "承認・外部入力待ち": 2})
+        self.assertEqual(len(view["conditionally_deferred"]), 14)
+        self.assertEqual(ledger.minimal_projection(rows)["statuses"]["要修正"], 16)
+
     def test_stale_recovery_link_cannot_replace_a_different_requirement(self):
         with tempfile.TemporaryDirectory() as directory:
             docs = Path(directory)
