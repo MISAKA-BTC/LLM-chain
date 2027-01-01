@@ -9797,3 +9797,5 @@ Rust固定版 `ba0326b262`。first13 の旧標準G14保存点と復元記録を�
 |初回Final|初代Holderの既存Job、EXEC、推論、Original、PANEL、受付契約の再実行と承認、Finalの受理子を tb1_selected_series で確認。first-paid-final/report.json、first-selected.json|後続Claimが未確定でも初回を単独で記録。後続のFinalを初回へ代入しない|
 |後続Job受理|Holderの order_permits と selected_final が元の権限・選択Final・別回Readyを照合。観測側が direct/second-job.json に同じ8台の選択原本を保存|同じ任期、初回の確定子より後の受付、固有予約、独立EXEC・PANEL、支払、受理子、import世代を再読。マーカーに署名や起動の権限は与えない|
 |後続Final|同じ受理Jobを direct/selected.json、selected-pair.json に結合|再編・すり替え・中断と実運転の合否を区別。全46行と追加6群、実機の無人性・実費、6交代、全モデルの長期運転は別判定|
+
+[33・34の検証結果と再開条件](docs/maintenance/t12-devnet-succession-progress.md#w12-33)。Rust `ba0326b262` 648件、Python `08f3361e6c` 610件。W12の4構成で初回Final、後続Job受理、後続Finalを独立に保存する模擬RPC回帰に合格。実動会期0。次は通常の選択台帳に基づく供給の読取り、全工程の一括予約・復元、ROLE競合と市場移管を接続する。原期限と供給検査を維持し、起動条件を満たした最初の会期で初回Finalを直ちに記録する。
