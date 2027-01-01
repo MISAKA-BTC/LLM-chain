@@ -219,7 +219,7 @@ pub(super) async fn check_exec_settlement_rewind(
     let (_, close_delta) = store.delta_of(close).unwrap();
     drop(store);
     use kaspa_consensus_core::palw_tb1::exec_registration::{MOE2_QUOTE_DOMAIN, QF1_LOCAL_CONTEXT_DOMAIN, registration_key};
-    let keys = libcrux_ml_dsa::ml_dsa_65::generate_key_pair([31; 32]);
+    let keys = libcrux_ml_dsa::ml_dsa_87::generate_key_pair([31; 32]);
     let mut court_registration = QF1_LOCAL_CONTEXT_DOMAIN.to_vec();
     court_registration.extend_from_slice(&[0; 128]); // descriptor and source commitments
     for field in [
@@ -522,7 +522,7 @@ pub(super) async fn check_exec_settlement_rewind(
         borsh::BorshSerialize::serialize(&roots.each_ref().map(|root| root.digest), &mut writer).unwrap();
         borsh::BorshSerialize::serialize(&ticket(roots.each_ref()).unwrap(), &mut writer).unwrap();
         let original = signing_id(&chain, &slot.registration, slot.slot, &attempt, &body);
-        let signature = libcrux_ml_dsa::ml_dsa_65::sign(
+        let signature = libcrux_ml_dsa::ml_dsa_87::sign(
             &keys.signing_key,
             original.as_byte_slice(),
             b"MISAKA/private/QF1/local-original-signature/v1",

@@ -141,14 +141,16 @@ struct Hit {
     text: String,
 }
 
-/// Lines of a file up to its first `#[cfg(test)] mod`, with each line ending in `dns_state_store` joined to the next.
+/// Lines of a file up to its first inline `#[cfg(test)] mod`, with each line ending in `dns_state_store` joined to the next.
 fn scanned_lines(text: &str) -> Vec<String> {
     let raw: Vec<&str> = text.lines().collect();
     let mut out = Vec::new();
     let mut i = 0;
     while i < raw.len() {
         let t = raw[i].trim();
-        if t == "#[cfg(test)]" && raw.get(i + 1).is_some_and(|n| n.trim_start().starts_with("mod ")) {
+        // An out-of-line test module (e.g. shutdown_tests;) may precede
+        // all production methods. The file continues after that declaration.
+        if t == "#[cfg(test)]" && raw.get(i + 1).is_some_and(|n| n.trim_start().starts_with("mod ") && n.contains('{')) {
             break;
         }
         if t.ends_with("dns_state_store") && i + 1 < raw.len() {
@@ -203,11 +205,19 @@ fn is_gated(inventory: &BTreeMap<&'static str, Why>, bodies: &BTreeMap<String, S
     let voting_retires_dns = bodies.get("dns_voting_retired_at").is_some_and(|body| {
         body.lines().any(|line| line.trim() == "self.dns_retired_at(daa) || self.palw_current_protocol_active_at(daa)")
     });
+    let params_retire_dns = include_str!("../../../../core/src/config/params.rs")
+        .split_once("pub fn dns_voting_retired_at(&self, daa_score: u64) -> bool {")
+        .and_then(|(_, body)| body.split_once('}'))
+        .is_some_and(|(body, _)| {
+            body.trim() == "self.palw_dns_retired_at(daa_score) || self.palw_current_protocol_active_at(daa_score)"
+        });
     matches!(inventory.get(f), Some(Why::Gated))
         && bodies.get(f).is_some_and(|body| {
-            body.lines()
-                .filter(|line| !line.trim_start().starts_with("//"))
-                .any(|line| line.contains("dns_retired_at(") || (voting_retires_dns && line.contains("self.dns_voting_retired_at(")))
+            body.lines().filter(|line| !line.trim_start().starts_with("//")).any(|line| {
+                line.contains("dns_retired_at(")
+                    || (voting_retires_dns && line.contains("self.dns_voting_retired_at("))
+                    || (params_retire_dns && line.contains("self.config.params.dns_voting_retired_at("))
+            })
         })
 }
 

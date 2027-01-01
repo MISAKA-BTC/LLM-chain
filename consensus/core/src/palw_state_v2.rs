@@ -24880,11 +24880,21 @@ pub(crate) fn replay_delta_owned_v1(
             gc2_certification::verify_replay_parent(&state, original)?;
         }
     }
+    // A pre-activation winner writes only the legacy carrier table. A cold
+    // child already indexes this row, whereas a live child defers the index
+    // until activation. Undo must not leave the removed winner in either view.
+    let legacy = !params.claim_local_settlement_active_at(delta.point.daa_score);
+    let mut legacy_winner_changed = false;
     let mut owner_schedule_changed = false;
     let mut replay_entry = |i: usize, entry: &PalwDeltaEntryV2| {
         if !revert && let Some(edge) = &release {
             edge.before_row(&state, i)?
         }
+        legacy_winner_changed |= legacy
+            && matches!(
+                entry,
+                PalwDeltaEntryV2::KernelRouteRow { table: crate::palw_fp_answer_accounting_v1::PALW_FP_WINNING_CARRIER_TABLE_V1, .. }
+            );
         owner_schedule_changed |= matches!(entry, PalwDeltaEntryV2::StagedCourtSeed { key: CourtKey::TirOwnerSchedule(_), .. });
         apply_delta_entry(&mut state, entry, revert)?;
         if revert && let Some(edge) = &release {
@@ -24899,6 +24909,15 @@ pub(crate) fn replay_delta_owned_v1(
     } else {
         for (i, entry) in delta.entries.iter().enumerate() {
             replay_entry(i, entry)?;
+        }
+    }
+    if legacy_winner_changed {
+        if revert {
+            // Read the completed parent, never an intermediate row set.
+            palw_claim_local_carrier_lineage_v9::rebuild_legacy_index_v9(&mut state)?;
+        } else {
+            // Mirror write_actual_winner_v9. The activation fold rebuilds it.
+            state.claim_local_legacy_carriers_ready_v9 = false;
         }
     }
     if let Some(edge) = &release {

@@ -10,6 +10,12 @@
 - 手元の回帰では実ハッシュによる履歴認証、原期限の失効と消費済み予約、容量エラーの詳細、ネイティブ行の nonce 索引、N4 の共通入口などに追随。GC2 の履歴試験に必要な fixture-held5565 は元の公知 manifest の照合を必須とし、欠損を成功扱いしない。公開操作と外部 API 評価は未実施。
 - 手元で commit 埋め込みの Git fixture、Testnet12 配布 feature 検査、`scripts/ci-gates.sh --group fast` の 7 項目に合格。必須ジョブの最終判定は GitHub Actions 上の同一リビジョンの結果による。検査用ビルドと Testnet12 配備を区別する。
 
+### CI 再検査 2027-01-01
+
+- [8da3b3fd4 の実測](https://github.com/MISAKA-BTC/LLM-chain/actions/runs/52964867179) は Windows を含めて 11 件成功、Test Suite 4 件と集計が失敗。分割 2 は OS-main 専用テストが nextest の一覧要求を拒否。他 3 件はログ API が 404 で個別原因未確認。専用試験の本体、親子プロセスと Source profile の確認を維持する。
+- 5fd38592b の対象再試験は 33 件中 19 件成功。DNS の先頭の外部テストモジュール以降と Params の投票終了条件を検査対象に含め、単体で 2 件成功。旧形式の勝者の索引は順方向で無効化、巻き戻しでは全行の適用後に親から再構築する。公開配備前には履歴再生と複数台一致の確認が別途必要。
+- P2 は 274 ブランチを調査。公開 GC2 設定は履歴と一致するが、Blue 5565 の親状態、実取引と 366 件の祖先を設定から再生成できない。保存された公開用エクスポートがある場合は `python3 scripts/ci/recover_p2.py consensus/core/tests/fixtures/fixture-held5565 EXPORT_DIR...` で元の manifest と 6 入力を照合する。秘密鍵や DB、署名の再生成は不要。新規網の代替データで過去の一致を主張しない。原本未入手時には該当試験が失敗する。
+
 **12月20日 文書の役割整理**　整理前の [main a5fb791](https://github.com/MISAKA-BTC/LLM-chain/tree/a5fb79108b24b8a671dcbebde2dbcb6e98e70c3f) を基準に旧手順・草案・引き継ぎを削除した。公開参加の入口をTestnet-12に統一し、互換試験の入力・生ログを維持した。[検査記録](docs/maintenance/full-docs-validation.json)。
 
 **12月20日 文書整理**　公開main `0ab3bb21f9eca57f3dec72662baa2879416084bc` を基準に、Markdown 823件をGitの一覧と照合。Testnet-12の参加案内を統一し、過去の証跡リンクを収録コミットに固定した。[厳格検査の結果](docs/maintenance/full-docs-validation.json)・[作業機固有の参照と検査範囲](docs/maintenance/README.md)。

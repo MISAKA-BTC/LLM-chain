@@ -4306,6 +4306,18 @@ mod exit_tests {
                     "{name}: a block submit at byte {at} is not raced against the exit signal"
                 );
             }
+            for (at, _) in production.match_indices(".submit_rpc_block_if_current(") {
+                submits += 1;
+                let before = production[..at].trim_end();
+                let after = production[at..].split_once(';').expect("submit statement").1.trim_start();
+                assert!(before.ends_with("let submit = self.flow_context"));
+                assert!(
+                    after.starts_with(
+                        "let Some(submitted) = crate::palw_producer::palw_until_exit_v1(&self.shutdown.listener, submit).await else"
+                    ),
+                    "{name}: a conditional submit at byte {at} is not raced against shutdown"
+                );
+            }
             assert!(submits > 0, "{name} submits blocks");
         }
     }

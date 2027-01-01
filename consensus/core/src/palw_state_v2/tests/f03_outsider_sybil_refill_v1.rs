@@ -14,7 +14,7 @@
 //! fresh Sybil retakes the freed reservation before the outsider. The rule bounds that refill only by cost (fee + challenger-side
 //! loss per cycle, at most `hard window / session window` cycles); it does not order outside filers fairly.
 //!
-//! TEST-ONLY values: ingress fee `FEE = 5` sompi (injected, not the V4 schedule), rung window 8 (cap 8, R = 4), collaterals 1,000.
+//! TEST-ONLY values: ingress fee `FEE = 5` sompi (injected, not the V4 schedule), rung window 8 (cap 8, R = 4), producer collateral 2,000, other collaterals 1,000.
 //! Fixture values, not adopted parameters. Distinct bond keys here are NOT evidence of independence or of a lottery approval.
 #![allow(warnings)]
 use super::*;
@@ -57,6 +57,10 @@ fn world() -> World {
     let p = params().with_turn_deadline_daa(8).unwrap().with_court_outsider_lane_from_daa(Some(0));
     assert_eq!(palw_max_concurrent_court_sessions_v1(p.turn_deadline_daa()), 8, "the fixture's cap");
     let mut objects = register_class_and_bond();
+    // The insider must fund ingress from free principal while four
+    // concurrent claims still encumber its bond.
+    let PalwConsensusObjectV2::BondRegistered { collateral, .. } = &mut objects[1] else { unreachable!() };
+    *collateral = 2_000;
     for n in 2..=4 {
         objects.push(unlinked_bond(n));
     }

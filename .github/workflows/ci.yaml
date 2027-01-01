@@ -423,6 +423,9 @@ jobs:
         env:
           # This job's quarter of the suite (`scripts/ci-gates.sh` leaves it unset: the whole suite).
           NEXTEST_SHARD: ${{ matrix.shard }}
+          # Only the exact historical public export is accepted. Both test
+          # modules check the pinned manifest before reading any input.
+          MISAKA_P2_OWNER_FIXTURE_DIR: ${{ github.workspace }}/consensus/core/tests/fixtures/fixture-held5565
           # The `ci` profile (.config/nextest.toml) adds a JUnit report for the summary below.
           NEXTEST_PROFILE: ci
           # This step runs the WHOLE workspace, `misaka-palw-derive` included, so it needs the

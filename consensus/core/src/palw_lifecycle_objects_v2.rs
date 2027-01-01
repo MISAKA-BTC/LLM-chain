@@ -3061,6 +3061,8 @@ pub const PALW_A2_KIND_FENCE_TABLE_V1: &[PalwA2RowV1] = &[
         "RFC-0016 V8 verifier capacity attestation (76)",
         true,
     ),
+    a2_row(PalwA2SlotV1::KernelInner { lo: 77, hi: 77 }, "palw_settlement_once_v1", "Verifier fee consent (77)", true),
+    a2_row(PalwA2SlotV1::KernelInner { lo: 78, hi: 78 }, "palw_verifier_pay_v1", "Verifier pool watch (78)", true),
     a2_row(
         PalwA2SlotV1::StateEncoding {
             what: "kernel route aux135 0x05 capacity attestations: (verifier bond, compute/memory/DA/court, window and expiry, \
