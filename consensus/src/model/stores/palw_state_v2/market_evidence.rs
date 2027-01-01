@@ -12,6 +12,7 @@ use kaspa_consensus_core::{
         evidence::{
             Capacity, MAX_ORIGINAL_BYTES, Reference,
             batch::{CustodyBatch, MAX_BATCH},
+            payment::plan::Plan,
         },
         provisional::MarketLimitsV1,
     },
@@ -137,12 +138,49 @@ struct Allocation {
     charged: u64,
 }
 
+impl Allocation {
+    fn pending(grant: Capacity, replica: Replica) -> StoreResult<Self> {
+        if replica.generation == Hash64::default() || grant.owners.get(usize::from(replica.seat)) != Some(&replica.owner) {
+            return Err(bad());
+        }
+        let mut a = Self { grant, replica, count: 0, charged: 0 };
+        let size =
+            encode(&a)?.len() + reservation_key(&grant, replica)?.len() + BASE.len() + 1 + encode(&Totals::default())?.len() + 64;
+        a.charged = u64::try_from(size).map_err(|_| bad())?;
+        if a.charged > grant.max_bytes || grant.max_records == 0 {
+            return Err(bad());
+        }
+        Ok(a)
+    }
+
+    // Only the selected batch reader may resolve a pre-opening reservation.
+    // Every field except the formerly unknown opening must still match.
+    fn bind(mut self, grant: Capacity, replica: Replica, batch: bool) -> StoreResult<Self> {
+        if self.count == 0 {
+            if !batch || self != Self::pending(self.grant, replica)? {
+                return Err(bad());
+            }
+            if self.grant.opening == Hash64::default() {
+                self.grant.opening = grant.opening;
+            }
+        }
+        if self.grant != grant
+            || grant.opening == Hash64::default()
+            || self.replica != replica
+            || self.count > grant.max_records
+            || self.charged > grant.max_bytes
+        {
+            return Err(bad());
+        }
+        Ok(self)
+    }
+}
+
 impl DbPalwStateV2Store {
     fn market_item<T: BorshDeserialize>(&self, k: &[u8]) -> StoreResult<Option<T>> {
         self.db.get_pinned(k)?.map(|raw| borsh::from_slice(&raw).map_err(|_| bad())).transpose()
     }
-    fn market_flush(&self, batch: WriteBatch, unfilled: u64) -> StoreResult<()> {
-        let size = batch.size_in_bytes() as u64;
+    fn market_quota(&self, size: u64, unfilled: u64) -> StoreResult<()> {
         if size > WORKSPACE / 4 {
             return Err(unavailable("oversized batch"));
         }
@@ -155,10 +193,72 @@ impl DbPalwStateV2Store {
                 return Err(unavailable("host quota, pending reservations or WAL"));
             }
         }
+        Ok(())
+    }
+
+    fn market_flush(&self, batch: WriteBatch, unfilled: u64) -> StoreResult<()> {
+        self.market_quota(batch.size_in_bytes() as u64, unfilled)?;
         let mut options = rocksdb::WriteOptions::default();
         options.set_sync(true);
         self.db.write_opt(batch, &options)?;
         Ok(())
+    }
+
+    // The zero-count allocation uses the existing reservation key and
+    // budget. Restarting a holder never buys the same bytes a second time.
+    fn reserve_market_space(&self, grant: Capacity, replica: Replica, room: MarketHeadroom) -> StoreResult<()> {
+        let _guard = WRITER.lock();
+        let _ticket = reserve_native_requests_v1(WORKSPACE).map_err(|e| unavailable(&e.to_string()))?;
+        let gk = reservation_key(&grant, replica)?;
+        let tk = [&BASE[..], b"S"].concat();
+        let pending = Allocation::pending(grant, replica)?;
+        let mut totals = self.market_item::<Totals>(&tk)?.unwrap_or_default();
+        if let Some(old) = self.market_item::<Allocation>(&gk)? {
+            if old != pending || totals.reserved < grant.max_bytes || totals.slots < grant.max_records {
+                return Err(bad());
+            }
+            room.admit(totals)?;
+            return self.market_quota(0, totals.reserved.checked_sub(totals.original_bytes).ok_or_else(bad)?);
+        }
+        totals.reserved = add(totals.reserved, grant.max_bytes)?;
+        totals.slots = add(totals.slots, grant.max_records)?;
+        room.admit(totals)?;
+        let mut batch = WriteBatch::default();
+        batch.put(&gk, encode(&pending)?);
+        batch.put(&tk, encode(&totals)?);
+        self.market_flush(batch, totals.reserved.checked_sub(totals.original_bytes).ok_or_else(bad)?)?;
+        if self.market_item::<Allocation>(&gk)? != Some(pending) || self.market_item::<Totals>(&tk)? != Some(totals) {
+            return Err(bad());
+        }
+        Ok(())
+    }
+
+    /// Prepare the exact role signing message, never a signature. The
+    /// caller supplies its own tested endpoint and holds quota admission.
+    /// A transfer requires this replica's durable prior reservation, a
+    /// synchronous original write and successful selected-state reread.
+    pub fn prepare_market_consent(
+        &self,
+        plan: &Plan<'_>,
+        replica: Replica,
+        endpoint: Hash64,
+        room: MarketHeadroom,
+    ) -> StoreResult<(&'static [u8], Hash64)> {
+        let message = plan.holder_message(replica.seat, replica.owner, endpoint).map_err(|_| bad())?;
+        let grant = plan.grant();
+        if let Some(batch) = plan.batch() {
+            let reserved = self
+                .market_item::<Allocation>(&reservation_key(grant, replica)?)?
+                .ok_or_else(|| unavailable("holder reservation missing"))?;
+            reserved.bind(*grant, replica, true)?;
+            let id = self.retain_market_batch(plan.parent(), grant, replica, batch, room)?;
+            if id != message.1 || self.reopen_market_batch(plan.parent(), grant, replica, id)? != *batch {
+                return Err(bad());
+            }
+        } else {
+            self.reserve_market_space(*grant, replica, room)?;
+        }
+        Ok(message)
     }
 
     fn put_original(&self, entry: Entry, raw: &[u8], room: MarketHeadroom) -> StoreResult<()> {
@@ -177,15 +277,11 @@ impl DbPalwStateV2Store {
         first.validate()?;
         let gk = first.reservation()?;
         let tk = [&BASE[..], b"S"].concat();
-        let allocation = self.market_item::<Allocation>(&gk)?;
+        let allocation =
+            self.market_item::<Allocation>(&gk)?.map(|a| a.bind(first.grant, first.replica, manifest.is_some())).transpose()?;
         let counts = self.market_item::<Totals>(&tk)?;
         if allocation.is_some_and(|a| {
-            a.grant != first.grant
-                || a.replica != first.replica
-                || a.count == 0
-                || a.count > first.grant.max_records
-                || a.charged > first.grant.max_bytes
-                || counts.is_none_or(|t| t.references < a.count || t.reserved < a.grant.max_bytes || t.slots < a.grant.max_records)
+            counts.is_none_or(|t| t.references < a.count || t.reserved < a.grant.max_bytes || t.slots < a.grant.max_records)
         }) {
             return Err(bad());
         }
@@ -195,9 +291,7 @@ impl DbPalwStateV2Store {
         } else {
             t.reserved = add(t.reserved, first.grant.max_bytes)?;
             t.slots = add(t.slots, first.grant.max_records)?;
-            let mut a = Allocation { grant: first.grant, replica: first.replica, count: 0, charged: 0 };
-            a.charged = (encode(&a)?.len() + gk.len() + tk.len() + encode(&t)?.len() + 64) as u64;
-            a
+            Allocation::pending(first.grant, first.replica)?
         };
         let mut batch = WriteBatch::default();
         // An already charged object missing after interruption is restored
@@ -218,7 +312,7 @@ impl DbPalwStateV2Store {
             let ok = entry.original()?;
             let old = self.market_item::<Reference>(&rk)?;
             let bytes = self.db.get_pinned(&ok)?;
-            if old.is_some_and(|existing| existing != entry.reference || allocation.is_none())
+            if old.is_some_and(|existing| existing != entry.reference || allocation.is_none_or(|a| a.count == 0))
                 || bytes.as_ref().is_some_and(|v| v.as_ref() != raw || counts.is_none())
             {
                 return Err(bad());
@@ -269,10 +363,10 @@ impl DbPalwStateV2Store {
                 }
             }
         }
-        if batch.is_empty() {
-            return Ok(());
-        }
         room.admit(t)?;
+        if batch.is_empty() {
+            return self.market_quota(0, t.reserved.checked_sub(t.original_bytes).ok_or_else(bad)?);
+        }
         batch.put(gk, encode(&a)?);
         batch.put(tk, encode(&t)?);
         self.market_flush(batch, t.reserved.checked_sub(t.original_bytes).ok_or_else(bad)?)
@@ -643,7 +737,12 @@ mod tests {
         ))
         .unwrap();
         let terms: CustodyBatch = borsh::from_slice(&frame).unwrap();
+        let pending = Capacity { opening: Hash64::default(), ..first.grant };
+        db.reserve_market_space(pending, first.replica, room()).unwrap();
+        assert!(db.put_originals(&rows[..MAX_BATCH], room()).is_err());
         db.put_group(&rows[..MAX_BATCH], room(), Some(&terms)).unwrap();
+        assert_eq!(counts(&db).reserved, first.grant.max_bytes);
+        assert!(db.reserve_market_space(pending, first.replica, room()).is_err());
         let key = first.reservation().unwrap();
         let charged = db.market_item::<Allocation>(&key).unwrap().unwrap().charged;
         drop(db);
@@ -659,6 +758,35 @@ mod tests {
         for &(entry, raw) in &rows[..MAX_BATCH] {
             assert_eq!(db.reread_original(entry).unwrap(), raw)
         }
+    }
+
+    #[test]
+    fn w12_market_holder_reservation_survives_restart_and_fails_closed_on_replacement() {
+        let dir = kaspa_database::utils::get_kaspa_tempdir();
+        let open = || {
+            DbPalwStateV2Store::new(
+                ConnBuilder::default().with_files_limit(10).with_db_path(dir.path().to_owned()).build().unwrap(),
+                CachePolicy::Empty,
+            )
+        };
+        let sample = fixture(36);
+        let grant = Capacity { opening: Hash64::default(), ..sample.grant };
+        let replica = sample.replica;
+        let db = open();
+        let full = MarketHeadroom { other_disk_and_temporary: LIMITS.max_disk_bytes, ..room() };
+        assert!(db.reserve_market_space(grant, replica, full).is_err());
+        assert!(db.reserve_market_space(grant, Replica { seat: 1, ..replica }, room()).is_err());
+        assert!(db.market_item::<Allocation>(&sample.reservation().unwrap()).unwrap().is_none());
+        db.reserve_market_space(grant, replica, room()).unwrap();
+        drop(db);
+        let db = open();
+        db.reserve_market_space(grant, replica, room()).unwrap();
+        assert!(db.reserve_market_space(grant, replica, full).is_err());
+        for changed in [Capacity { funding: h(95), ..grant }, Capacity { until_daa: grant.until_daa + 1, ..grant }, sample.grant] {
+            assert!(db.reserve_market_space(changed, replica, room()).is_err());
+        }
+        assert_eq!(counts(&db), Totals { reserved: grant.max_bytes, slots: grant.max_records, ..Default::default() });
+        assert!(db.reread_original(sample).is_err());
     }
 
     #[test]

@@ -60,6 +60,12 @@ pub fn profile_bounds(params: &Params) -> io::Result<Value> {
             let role = &policy.phases[crate::palw_tb1::rebootstrap::RecoveryPurpose::Role.ordinal() as usize];
             bounds["roleRelease"] = json!(role[6].0[axis]);
             bounds["roleCertificate"] = json!(role[7].0[axis]);
+            let reference = NativeCarriageMassParamsV22::from_consensus_params(params)
+                .non_contextual_envelope(&NativeCarrierEnvelopeV22 {
+                    max_payload_bytes: crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePlan::RELEASE_REFERENCE_BYTES,
+                    ..funded_control_envelope()
+                }).map_err(io::Error::other)?;
+            bounds["planReference"] = json!(if axis == 0 { reference.compute_mass } else { reference.transient_mass });
             let short = NativeCarriageMassParamsV22::from_consensus_params(params)
                 .non_contextual_envelope(&NativeCarrierEnvelopeV22 {
                     max_payload_bytes: crate::palw_tb1::fast_cycle_release::SHORT_PACKET_BYTES as u64,

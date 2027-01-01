@@ -158,15 +158,25 @@ fn transfer() {
     let fee_input = TransactionOutpoint::new(h(45), 0);
     let coin = UtxoEntry::new(1000, p2pkh_mldsa87_spk(payer.as_byte_slice()), 100, false);
     let view = UtxoCollection::from([(fee_input, coin.clone())]);
-    let mut tx = Transaction::new(
-        TX_VERSION,
-        vec![TransactionInput::new(fee_input, vec![], MAX_TX_IN_SEQUENCE_NUM, 1)],
-        vec![TransactionOutput::new(990, coin.script_public_key.clone())],
-        0,
-        SUBNETWORK_ID_PALW_LIFECYCLE,
-        0,
-        request().payload(accepted.block, parent.state_root()).unwrap(),
-    );
+    let fee = plan::Sponsor { input: fee_input, payer, amount: 1000, native_fee: 10 };
+    assert!(plan::Plan::transfer(&params, &parent, &view, c.model, c.opening, round, fee).is_err());
+    let prepare = |fee| plan::Plan::fixture(&parent, &view, ConsensusTimeMs(accepted.clock_ms), c, f, Some((round, fee)));
+    for wrong in [
+        plan::Sponsor { payer: h(90), ..fee },
+        plan::Sponsor { amount: 999, ..fee },
+        plan::Sponsor { native_fee: 0, ..fee },
+        plan::Sponsor { native_fee: 1000, ..fee },
+    ] {
+        assert!(prepare(wrong).is_err());
+    }
+    let plan = prepare(fee).unwrap();
+    assert_eq!(plan.batch(), Some(&terms));
+    assert_eq!(plan.holder_message(3, c.owners[3], f.endpoints[3]).unwrap(), (batch::CONTEXT, terms.id()));
+    let (assembled, mut tx) = plan.unsigned(signed.signatures).unwrap();
+    assert!(matches!(assembled, Request::Transfer(_)));
+    assert_eq!(tx.payload, request().payload(accepted.block, parent.state_root()).unwrap());
+    assert_eq!(tx.outputs, [TransactionOutput::new(990, coin.script_public_key.clone())]);
+    assert_eq!(tx.inputs[0].previous_outpoint, fee_input);
     sign_sponsor(&mut tx, &coin);
     let tx = ValidatedTransaction::new(PopulatedTransaction::new(&tx, vec![coin]), 10);
     let holds = direct::funding::Holds::default();

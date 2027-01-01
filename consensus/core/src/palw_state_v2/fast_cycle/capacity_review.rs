@@ -121,7 +121,8 @@ fn schedule_usage(
     let point = state.last_point().ok_or_else(|| invalid("native SCHEDULE review lacks selected parent"))?;
     let history = policy.history_stock_bytes().ok_or_else(|| invalid("native SCHEDULE history reservation is invalid"))?;
     let outside = params.palw_tb1_stage_capacity_policy().and_then(|p| p.partition.subtract(policy.schedule_partition));
-    let old_duties_fit = outside.map(|remaining| stage_capacity::existing_duties_fit(state, remaining)).transpose()?;
+    let first = edge_schedule::first_candidate_blue(params, state)?;
+    let old_duties_fit = outside.map(|remaining| edge_schedule::duties_fit(state, remaining, first)).transpose()?;
     let mut view = json!({
         "policyId": Params::fast_final600_schedule_id(&policy), "planAnchor": policy.plan_anchor,
         "activationDaa": policy.activation_daa, "activeAtEvaluation": daa >= policy.activation_daa,
@@ -155,7 +156,7 @@ fn schedule_usage(
     }
     // Exactly the existing lease-admission projection: history plus each signed
     // plan's retained stock, including the W12 remaining Blue calendar.
-    let available = schedule_available(&policy, &plans, params.palw_tb1_carriage.filter(|r| r.per_edge()).map(|_| point.blue_score))?;
+    let available = schedule_available(&policy, &plans, first)?;
     let reserved = policy.schedule_partition.subtract(available).ok_or_else(|| invalid("native SCHEDULE subtraction differs"))?;
     let mut plan_peak = reserved;
     plan_peak.0[5] = plan_peak.0[5].checked_sub(history).ok_or_else(|| invalid("native plan stock is below history reservation"))?;

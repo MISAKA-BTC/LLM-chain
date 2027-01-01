@@ -703,15 +703,21 @@ fn add_window(events: &mut BTreeMap<u64, Delta>, row: &Window, now: u64, hold: b
 }
 
 fn peak(events: BTreeMap<u64, Delta>) -> Delta {
-    let mut running = [0; DIMENSIONS];
+    peak_from(&events, 0)
+}
+
+// Include intervals that straddle the lower bound, but not intervals
+// that end at it. Events at one coordinate already contain the net delta.
+fn peak_from(events: &BTreeMap<u64, Delta>, first: u64) -> Delta {
+    let mut running: Delta = [0; DIMENSIONS];
     let mut peaks = running;
-    for event in events.values() {
+    for (&at, event) in events {
         for i in 0..DIMENSIONS {
+            if at > first { peaks[i] = peaks[i].max(running[i]); }
             running[i] += event[i];
-            peaks[i] = peaks[i].max(running[i]);
         }
     }
-    peaks
+    std::array::from_fn(|i| peaks[i].max(running[i]))
 }
 
 impl Window {
@@ -727,7 +733,7 @@ struct Calendar {
     // There is just one direct start. Price its two possible marker
     // states against the entire rest of the calendar, never pairing
     // separate owners, generations or clocks as alternatives.
-    direct_role: Option<[Window; 2]>,
+    direct_role: Option<(u64, [Window; 2])>,
 }
 
 impl Calendar {
@@ -736,6 +742,12 @@ impl Calendar {
     }
 
     fn add_in_range(&mut self, reservation: &Reservation, bounds: SelectedPositionBounds, pending_case: bool) -> io::Result<bool> {
+        self.add_scoped(reservation, bounds, pending_case, false)
+    }
+
+    fn add_scoped(
+        &mut self, reservation: &Reservation, bounds: SelectedPositionBounds, pending_case: bool, exchange_booked: bool,
+    ) -> io::Result<bool> {
         let mut live = false;
         let separate = reservation.direct_role == DirectRole::SeparateMarkers;
         if separate {
@@ -747,15 +759,21 @@ impl Calendar {
             {
                 return Err(io::Error::other("invalid W12 exclusive ROLE reservation"));
             }
-            if batch.start <= bounds.daa_max && bounds.daa_min < batch.end {
-                self.direct_role = Some([batch, control].map(|mut row| {
+            // CommonRoleFreeze::from_parent fixes the exact Blue cut.
+            // ShortFreeze needs it on an ancestor. Release, selection
+            // and handover all require the preceding selected controls.
+            // This is a Blue lower bound, never a conversion from DAA.
+            let after_freeze = role[5].end;
+            if after_freeze <= bounds.blue_max && batch.start <= bounds.daa_max && bounds.daa_min < batch.end {
+                self.direct_role = Some((after_freeze, [batch, control].map(|mut row| {
                     row.start = row.start.max(bounds.daa_min);
                     row
-                }));
+                })));
                 live = true;
             }
         }
         reservation.visit_capacity_windows(|purpose, phase, row, blue_axis| {
+            if exchange_booked && blue_axis && phase != 0 { return; }
             if separate && purpose == RecoveryPurpose::Role && matches!(phase, 6 | 7) { return; }
             let (axis, min, max) = if blue_axis { (&mut self.blue, bounds.blue_min, bounds.blue_max) }
                 else { (&mut self.daa, bounds.daa_min, bounds.daa_max) };
@@ -769,20 +787,21 @@ impl Calendar {
     }
 
     fn peaks(self) -> Delta {
-        let blue = peak(self.blue);
-        let Some([batch, control]) = self.direct_role else {
-            let daa = peak(self.daa);
-            return std::array::from_fn(|i| blue[i] + daa[i]);
-        };
+        let blue = peak_from(&self.blue, 0);
+        let daa = peak_from(&self.daa, 0);
+        let base: Delta = std::array::from_fn(|i| blue[i] + daa[i]);
+        let Some((after_freeze, [batch, control])) = self.direct_role else { return base };
+        let later = peak_from(&self.blue, after_freeze);
         // A retry keeps the original DAA interval. In every position
         // check both the marked batch and the unmarked control case,
-        // including all concurrent holds and the independent Blue peak.
+        // including every other Blue obligation still possible after the
+        // freeze. The whole calendar without that turn remains a case too.
         let mut marked = self.daa.clone();
         let mut unmarked = self.daa;
         add_window(&mut marked, &batch, batch.start, false);
         add_window(&mut unmarked, &control, control.start, false);
         let [release, certificate] = [marked, unmarked].map(peak);
-        std::array::from_fn(|i| blue[i] + release[i].max(certificate[i]))
+        std::array::from_fn(|i| base[i].max(later[i] + release[i]).max(later[i] + certificate[i]))
     }
 
     fn fits(self, partition: Resources) -> bool {
@@ -875,6 +894,8 @@ impl SelectedRangeReader {
             let mut busy = false;
             booking.visit_capacity_windows(|purpose, phase, window, blue_axis| {
                 if phase == 8 || (window.resources.0[0] == 0 && window.resources.0[1] == 0) { return; }
+                if booking.direct_role == DirectRole::SeparateMarkers && purpose == RecoveryPurpose::Role
+                    && !blue_axis && bounds.blue_max < booking.windows[purpose.ordinal() as usize][5].end { return; }
                 let (low, high) = if blue_axis { (bounds.blue_min, bounds.blue_max) } else { (bounds.daa_min, bounds.daa_max) };
                 if window.start > high || low >= window.end { return; }
                 // The same generation's own publication carriers are all
@@ -974,9 +995,9 @@ impl SelectedRangeReader {
         if !full.fits(room) { return Err(invalid()); }
         // At admission only Blue phase zero is active. Keep every
         // original DAA interval and use the same ROLE accounting as full.
-        other.add_in_range(row, SelectedPositionBounds {
-            blue_min: self.blue, blue_max: self.blue, daa_min: self.daa, daa_max: u64::MAX,
-        }, held)?;
+        other.add_scoped(row, SelectedPositionBounds {
+            blue_min: self.blue, blue_max: u64::MAX, daa_min: self.daa, daa_max: u64::MAX,
+        }, held, true)?;
         let mut remaining = room;
         for (free, peak) in remaining.0.iter_mut().zip(other.peaks()) {
             *free = free.checked_sub(peak.try_into().map_err(io::Error::other)?).ok_or_else(invalid)?;
@@ -1534,6 +1555,30 @@ mod tests {
                 reservation.windows[purpose][7].resources.0[dimension] += 1;
             }
         }
+    }
+
+    #[test]
+    fn w12_role_keeps_other_clocks_and_holds_across_the_freeze_cut() {
+        let row = |start, end, n| Window { start, end, resources: Resources([n, n, n, n, n, 0]) };
+        let mut calendar = Calendar::default();
+        calendar.direct_role = Some((18, [row(30, 40, 7), row(30, 40, 9)]));
+        // The first obligation ends at the cut. An independent obligation
+        // straddles it, another starts later and all DAA holds still count.
+        add_window(&mut calendar.blue, &row(11, 18, 10), 0, false);
+        add_window(&mut calendar.blue, &row(17, 21, 4), 0, false);
+        add_window(&mut calendar.blue, &row(20, 22, 3), 0, false);
+        let mut held = row(20, 30, 1);
+        held.resources.0[5] = 42;
+        add_window(&mut calendar.daa, &held, 0, true);
+        add_window(&mut calendar.daa, &row(39, 41, 2), 0, false);
+        assert_eq!(peak_from(&calendar.blue, 18), [7, 7, 7, 7, 7, 0]);
+        assert_eq!(peak_from(&calendar.blue, 21), [3, 3, 3, 3, 3, 0]);
+        assert_eq!(peak_from(&calendar.blue, 22), [0; DIMENSIONS]);
+        assert_eq!(calendar.clone().peaks(), [19, 19, 19, 19, 19, 42]);
+        // A larger early load still dominates. A missing publication
+        // cannot be used to discard any pre-freeze obligation.
+        add_window(&mut calendar.blue, &row(16, 18, 10), 0, false);
+        assert_eq!(calendar.peaks(), [27, 27, 27, 27, 27, 42]);
     }
 
     #[test]

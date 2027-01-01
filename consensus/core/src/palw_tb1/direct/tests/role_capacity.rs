@@ -191,10 +191,14 @@ fn w12_direct_role_reserves_both_marker_cases_on_every_original_edge() {
     let mut old = SelectedRangeReader::new(&legacy).unwrap();
     assert_eq!(old.upper_at(at(180, 180)).unwrap(), [71_166, 198_984, 4_224, 34_603_008, 131_072, stock]);
 
-    // The entire independent Blue peak still counts, even if it can
-    // coincide with just one DAA inside the original publication interval.
-    let full = Resources([61_914, 161_976, 8_192, 67_108_864, 1_114_112, stock]);
-    assert_eq!(future_mass_peak(&state, s.blue, s.daa, None).unwrap(), [61_914, 161_976]);
+    // The original freeze occupies the last Blue in phase five. No
+    // valid publication can precede its selected parent, even at the
+    // same DAA. At the next Blue the entire publication remains covered.
+    let close = SelectedPositionBounds { blue_min: 170, blue_max: 170, ..at(180, 180) };
+    assert_eq!(reader.upper_at(close).unwrap(), [18_437, 30_908, 4_096, 33_554_432, 65_536, stock]);
+    assert_eq!(reader.upper_at(SelectedPositionBounds { blue_max: 171, ..close }).unwrap(), published);
+    let full = Resources([38_673, 111_852, 4_096, 33_554_432, 1_048_576, stock]);
+    assert_eq!(future_mass_peak(&state, s.blue, s.daa, None).unwrap(), [38_673, 111_852]);
     assert!(existing_duties_fit(&state, full).unwrap());
     for axis in 0..6 {
         let mut less = full;
@@ -202,7 +206,19 @@ fn w12_direct_role_reserves_both_marker_cases_on_every_original_edge() {
         assert!(!existing_duties_fit(&state, less).unwrap());
     }
     let remaining = ORIGINAL_WINDOW_POLICY.partition.subtract(full).unwrap();
-    assert!(remaining.subtract(Resources([32_285, 86_300, 13, 70_000, 70_000, 2_000_000])).is_some());
+    // Different obligation: SCHEDULE reserves its batch *and* funded
+    // publication reference. They may coincide with ROLE, so never
+    // credit either of them against the predecessor's reservation.
+    use crate::palw_native_carriage_v22::{NativeCarriageMassParamsV22, NativeCarrierEnvelopeV22};
+    let native = NativeCarriageMassParamsV22::from_consensus_params(&crate::config::params::DEVNET_PARAMS);
+    let reference = native.non_contextual_envelope(&NativeCarrierEnvelopeV22 {
+        max_payload_bytes: 8 + 2 * 64, ..crate::palw_tb1::winner_capacity::funded_control_envelope()
+    }).unwrap();
+    let schedule = Resources([38_673 + reference.compute_mass, 111_852 + reference.transient_mass, 256, 2_097_152, 131_072, 2_000_000]);
+    assert!(existing_duties_fit(&state, ORIGINAL_WINDOW_POLICY.partition.subtract(schedule).unwrap()).unwrap());
+    let lease = Resources([32_285, 86_300, 13, 70_000, 70_000, 2_000_000]);
+    assert!(remaining.subtract(lease).is_some());
+    assert!(remaining.subtract(schedule).unwrap().subtract(lease).is_none());
     assert!(remaining.subtract(Resources([0, 181_236, 0, 0, 0, 0])).is_none());
 
     // A retransmitted marked batch and an unmarked control must not

@@ -179,6 +179,9 @@ def _edge_bounds(view, native):
     # A Genesis read cannot establish a split or disjoint clock windows.
     # Report the overlap independently of the unconditional structural floors.
     overlap = result['roleOverlapIfUnsplit'] = dict(selected=False,axes={})
+    # SCHEDULE phases 6 and 7 reserve the same interval. The initial
+    # ROLE freeze and release may only be separated by the selected reader.
+    result['planWithServiceIfConcurrent'] = dict(selected=False,axes={})
     for axis,name,expected in zip(range(2),axes,((66_834,23_520,56_019,38_673,32_285,38_673,32_493),
                                                (224_496,51_240,181_236,111_852,86_300,111_852,87_132)),strict=True):
         data = view[name]
@@ -186,13 +189,21 @@ def _edge_bounds(view, native):
                 tuple(unsigned(data[k]) for k in ('join','start','lease','planRelease','serviceShort',
                                                    'roleRelease','roleCertificate'))==expected,
                 'different W12 funded envelope')
-        result[name] = dict(data)
+        require(unsigned(data.get('planReference'))==(18_337,30_508)[axis],
+                'different W12 funded release reference')
+        full = unsigned(data['planRelease']+data['planReference'])
+        result[name] = dict(data,planPublication=full)
+        role = max(data['roleRelease'],data['roleCertificate'])
+        conditional = min(stage[axis]-role,schedule[axis] if schedule else stage[axis])
+        demand = unsigned(full+data['serviceShort'])
+        result['planWithServiceIfConcurrent']['axes'][name] = dict(
+            required=demand,remaining=conditional,deficit=max(0,demand-conditional))
         room = stage[axis]-data['roleRelease']-data['roleCertificate']
         if schedule is not None:
             room = min(room,schedule[axis])
         overlap['axes'][name] = dict(remaining=room,required=data['serviceShort'],
                                      deficit=max(0,data['serviceShort']-room))
-    for op in ('join','start','lease','planRelease','serviceShort','preparation'):
+    for op in ('join','start','lease','planPublication','serviceShort','preparation'):
         needs = {}
         if op=='preparation':
             if limit<PAIR_STOCK:
@@ -200,7 +211,7 @@ def _edge_bounds(view, native):
         else:
             for i,axis in enumerate(axes):
                 need = result[axis][op]
-                room = schedule[i] if schedule and op in ('serviceShort','planRelease') else stage[i]
+                room = schedule[i] if schedule and op in ('serviceShort','planPublication') else stage[i]
                 if need>room:
                     needs[axis] = dict(required=need,remaining=room,deficit=need-room)
         if needs:

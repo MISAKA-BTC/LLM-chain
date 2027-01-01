@@ -274,6 +274,10 @@ impl SchedulePlan {
         Ok(Self { body, votes, round, timing, policy: *policy, anchor_blue, tb1_capacity: None })
     }
 
+    // Phase 7 shares the full release interval with phase 6, including
+    // for the W12 preflight before the selected plan is available.
+    pub(crate) const RELEASE_REFERENCE_BYTES: u64 = 8 + 2 * 64;
+
     fn carriage_demands(cuts: [u64; 7]) -> [(usize, u64, u64, u64); 7] {
         use crate::palw_tb1::ready_carrier;
         let ready = ready_carrier::READY_PACKET_BYTES as u64;
@@ -287,7 +291,7 @@ impl SchedulePlan {
             (4, 16, ready, cuts[4] - cuts[3]),
             (5, 1, freeze, 1),
             (6, 1, release, 1),
-            (7, 1, 8 + 2 * 64, 1),
+            (7, 1, Self::RELEASE_REFERENCE_BYTES, 1),
         ]
     }
 

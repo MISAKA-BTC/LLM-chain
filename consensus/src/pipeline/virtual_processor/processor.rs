@@ -6429,6 +6429,39 @@ impl VirtualStateProcessor {
                 )
             ).map_err(|_| refused());
         }
+        // A locked FastJob fee may enter the pool only for its own
+        // Original. This is also re-run on the template's selected parent.
+        // The block and its child still require the ordinary payment proofs.
+        let params = &self.native_redemption_params_v33;
+        if params.palw_tb1_carriage.is_some_and(|r| r.per_edge())
+            && params.isolated_gc2_profile_at(daa).is_some_and(|p| p.manifest().version == 2)
+            && tx.subnetwork_id == kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
+            && tx.payload.starts_with(kaspa_consensus_core::palw_tb1::qf1_original_carrier::TAG)
+        {
+            let (_, state) = gate.case_source_parent.as_ref().filter(|(p, _)| *p == parent).ok_or_else(refused)?;
+            if tx.inputs.len() != 1 { return Err(refused()); }
+            let entry = view.get(&outpoint).ok_or_else(refused)?;
+            if let Some(mut meter) = self.transaction_validator.source_auth_meter(daa) {
+                // The native census covers Original and annex signatures.
+                // Reserve the additional ALL payer recheck before verification.
+                meter.reserve_native(tx).and_then(|_| meter.reserve_ml_recheck(tx, 1))
+                    .map_err(|_| TxRuleError::AuthorizationResourceLimit)?;
+            }
+            let result = self.gc2_checked_history_read_v1(|| self.with_carrier_history(state, |native|
+                kaspa_consensus_core::palw_state_v2::fast_jobs::funding::relay_original(
+                    params, native, state, parent, daa, tx, entry,
+                )
+            ));
+            return match result {
+                Ok(()) => Ok(()),
+                Err(why) if why.kind() != std::io::ErrorKind::InvalidData => Err(TxRuleError::LocalNativeCapacityUnavailable(
+                    kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>(
+                        "W12 Original relay funding history", &why.to_string(),
+                    ),
+                )),
+                Err(_) => Err(refused()),
+            };
+        }
         if tx.payload.starts_with(kaspa_consensus_core::palw_minimal_review_v1::fees::TAG) {
             let (_,state)=gate.case_source_parent.as_ref().filter(|(p,_)|*p==parent).ok_or_else(refused)?;
             let entries=tx.inputs.iter().map(|i|view.get(&i.previous_outpoint)).collect::<Option<Vec<_>>>().ok_or_else(refused)?;

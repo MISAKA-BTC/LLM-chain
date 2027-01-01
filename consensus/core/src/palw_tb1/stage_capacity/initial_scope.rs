@@ -20,7 +20,7 @@ impl Reservation {
         }
         if let Some(start) = state.tb1_initial_capacity_start(&row)? {
             row.direct_network = Some(start.network);
-            row.bind_role_markers()?;
+            row.bind_role_markers(state)?;
             if consumed_role_batch(state, &start)? {
                 row.direct_role = DirectRole::Consumed;
             }
@@ -73,7 +73,7 @@ impl Reservation {
         state.tb1_selected_position(params.genesis.hash, rules.id())?;
         self.check_plan_intervals(&expected, evidence_end)?;
         self.direct_network = Some(network);
-        self.bind_role_markers()
+        self.bind_role_markers(state)
     }
 
     // Called only after checking the Genesis-bound plan or reconstructing
@@ -82,11 +82,14 @@ impl Reservation {
     // ROLE controls require a separate turn: short before batch, CRA naming
     // an ancestral batch, HCR after the selected CRA and successor keys.
     // Retransmissions may still use any eligible edge in the original window.
-    fn bind_role_markers(&mut self) -> io::Result<()> {
+    fn bind_role_markers(&mut self, state: &PalwChainStateV2) -> io::Result<()> {
         if self.policy != ORIGINAL_WINDOW_POLICY.id() {
             return Ok(());
         }
-        if self.direct_network.is_none_or(|id| id == Hash64::default())
+        // A Decision could select the successor's edge-based ROLE lock.
+        // Only the initial, fixed-Blue freeze proves the ordering used here.
+        if state.tb1_generation_decision(self.assignment)?.is_some()
+            || self.direct_network.is_none_or(|id| id == Hash64::default())
             || self.windows.iter().zip(ORIGINAL_WINDOW_POLICY.phases)
                 .any(|(lanes, prices)| lanes.iter().zip(prices).any(|(lane, price)| lane.resources != price))
         {

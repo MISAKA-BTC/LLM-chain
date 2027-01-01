@@ -327,7 +327,8 @@ impl PalwChainStateV2 {
         let policy = params.palw_exec_schedule.ok_or_else(|| invalid("missing Job SCHEDULE"))?;
         let partition = params.palw_tb1_stage_capacity_policy().ok_or_else(|| invalid("missing native TB1 capacity profile"))?;
         let Some(outside) = partition.partition.subtract(policy.schedule_partition) else { return Ok(false) };
-        if !crate::palw_tb1::stage_capacity::existing_duties_fit(self, outside)? { return Ok(false); }
+        let first = edge_schedule::first_candidate_blue(params, self)?;
+        if !edge_schedule::duties_fit(self, outside, first)? { return Ok(false); }
         let parent = self.last_point().ok_or(io::ErrorKind::WouldBlock)?.block;
         let plans = if params.resident_service_v3_active_at(daa) {
             SchedulePlan::read_all_resident(native, &policy, parent)?
@@ -338,8 +339,7 @@ impl PalwChainStateV2 {
             SchedulePlan::read_all(native, &policy, parent)?
         };
         if plans.is_empty() { return Err(invalid("Job lacks authenticated SCHEDULE plans")); }
-        let blue = self.last_point().ok_or(io::ErrorKind::WouldBlock)?.blue_score;
-        let mut remaining = schedule_available(&policy, &plans, params.palw_tb1_carriage.filter(|r| r.per_edge()).map(|_| blue))?;
+        let mut remaining = schedule_available(&policy, &plans, first)?;
         let mut closed = stock::total(self)?;
         for duty in self.fast_cycle_leases()? {
             closed = closed.checked_sub(retained_stock(self,duty.id())?).ok_or_else(||invalid("Job lease stock underflow"))?;
@@ -546,9 +546,17 @@ fn project_admission(
     if plans.is_empty() {
         return Err(invalid("cycle admission lacks authenticated SCHEDULE plans"));
     }
-    let available = schedule_available(&policy, &plans, params.palw_tb1_carriage.filter(|r| r.per_edge()).map(|_| point.blue_score))?;
-    let max_live =
-        params.palw_tb1_stage_capacity_policy().ok_or_else(|| invalid("missing native TB1 capacity profile"))?.max_open_assignments;
+    let first = edge_schedule::first_candidate_blue(params, state)?;
+    let available = schedule_available(&policy, &plans, first)?;
+    let stage = params.palw_tb1_stage_capacity_policy().ok_or_else(|| invalid("missing native TB1 capacity profile"))?;
+    if first.is_some() {
+        let outside = stage.partition.subtract(policy.schedule_partition).ok_or_else(|| invalid("SCHEDULE exceeds TB1 capacity"))?;
+        if !edge_schedule::duties_fit(state, outside, first)? {
+            if payload.is_none() { return Err(LeaseCapacityHold::Range.refusal()); }
+            return Err(invalid("existing TB1 duties exceed the remaining W12 partition"));
+        }
+    }
+    let max_live = stage.max_open_assignments;
     if !state.fast_cycle_resources_fit(&lease, available, max_live)? || state.fast_cycle_lease(lease.id())?.is_some() {
         if payload.is_none() {
             return Err(LeaseCapacityHold::Range.refusal());

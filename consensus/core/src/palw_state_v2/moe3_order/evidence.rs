@@ -141,6 +141,12 @@ impl Capacity {
     }
     fn keys(&self, state: &PalwChainStateV2) -> io::Result<Keys> {
         self.check()?;
+        self.duty_keys(state)
+    }
+
+    // Also used after Intent::prepare has validated the envelope whose
+    // final opening block is not known until acceptance.
+    fn duty_keys(&self, state: &PalwChainStateV2) -> io::Result<Keys> {
         let mut keys = [[0; 2592]; 4];
         let mut bonds = Vec::with_capacity(4);
         for (i, key) in keys.iter_mut().enumerate() {

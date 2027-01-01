@@ -61,6 +61,9 @@ class Rules(TestCase):
             view[axis]['start'],view[axis]['serviceShort'] = (23520,32285) if axis=='compute' else (51240,86300)
             view[axis]['roleRelease'] = view[axis]['planRelease']
             view[axis]['roleCertificate'] = 32493 if axis=='compute' else 87132
+            view[axis]['planReference'] = 18337 if axis=='compute' else 30508
+        if market is not None:
+            view['schedule'][:2] = [57010,142360]
         view.pop('listingDeficit')
         return view
 
@@ -191,15 +194,34 @@ class Rules(TestCase):
         report = preflight.compare(self.native,self.plan)['candidates'][0]
         self.assertIn('start missing accepting child',report['blocked'])
 
+    def test_w12_plan_includes_funded_reference_without_presuming_a_concurrent_lease(self):
+        view = self.edge_capacity(None)
+        report = c.profile_bounds(self.native)
+        self.assertIsNone(report['firstCapacityShortage'])
+        overlap = report['planWithServiceIfConcurrent']
+        self.assertFalse(overlap['selected'])
+        self.assertEqual(overlap['axes']['compute'],dict(required=89295,remaining=61327,deficit=27968))
+        self.assertEqual(overlap['axes']['transient'],dict(required=228660,remaining=148148,deficit=80512))
+        view['compute']['planReference'] -= 1
+        with self.assertRaisesRegex(ValueError,'funded release reference'):
+            c.profile_bounds(self.native)
+
+    def test_w12_fails_at_exactly_one_missing_compute_unit_of_plan_reference(self):
+        view = self.edge_capacity(True)
+        view['schedule'][0] -= 1
+        shortage = c.profile_bounds(self.native)['firstCapacityShortage']
+        self.assertEqual(shortage['stage'],'planPublication')
+        self.assertEqual(shortage['axes'],dict(compute=dict(required=57010,remaining=57009,deficit=1)))
+
     def test_w12_keeps_selected_schedule_and_market_checks(self):
         view = self.edge_capacity(True)
         report = c.profile_bounds(self.native)
         self.assertIsNone(report['firstCapacityShortage'])
-        view['schedule'][1] = 111851
+        view['schedule'][1] = 142359
         blocked = c.profile_bounds(self.native)['firstCapacityShortage']
-        self.assertEqual(blocked['stage'],'planRelease')
+        self.assertEqual(blocked['stage'],'planPublication')
         self.assertEqual(blocked['axes']['transient']['deficit'],1)
-        view['schedule'][1] = 120000
+        view['schedule'][1] = 142360
         resources = [32285,86300,13,70000,70000,2000000]
         c.require_lease_resources(self.native, resources)
         for axis in (0,1,2):

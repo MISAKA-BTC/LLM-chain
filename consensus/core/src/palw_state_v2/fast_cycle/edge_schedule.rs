@@ -3,6 +3,29 @@
 use super::*;
 use std::collections::BTreeMap;
 
+/// The selected parent cannot itself carry the next admission. Advancing
+/// a W12 cursor requires strictly greater Blue, even at unchanged DAA.
+/// Do not predict the actual jump, or derive an edge number from it.
+pub(super) fn first_candidate_blue(params: &Params, state: &PalwChainStateV2) -> io::Result<Option<u64>> {
+    let Some(rules) = params.palw_tb1_carriage.filter(|r| r.per_edge()) else { return Ok(None) };
+    let point = state.last_point().ok_or(io::ErrorKind::WouldBlock)?;
+    state.tb1_selected_position(params.genesis.hash, rules.id())?.checked_add(1)
+        .ok_or_else(|| invalid("W12 selected position overflow"))?;
+    point.blue_score.checked_add(1).map(Some).ok_or_else(|| invalid("W12 candidate Blue overflow"))
+}
+
+/// The full signed SCHEDULE partition remains protected. Check its
+/// complement against every still reachable selected TB1 obligation.
+pub(super) fn duties_fit(state: &PalwChainStateV2, outside: Resources, first: Option<u64>) -> io::Result<bool> {
+    use crate::palw_tb1::stage_capacity::{SelectedPositionBounds, SelectedRangeReader, existing_duties_fit};
+    let Some(blue_min) = first else { return existing_duties_fit(state, outside) };
+    let daa_min = state.last_point().ok_or(io::ErrorKind::WouldBlock)?.daa_score;
+    let held = SelectedRangeReader::new(state)?.upper_at(SelectedPositionBounds {
+        blue_min, blue_max: u64::MAX, daa_min, daa_max: u64::MAX,
+    })?;
+    Ok(outside.subtract(Resources(held)).is_some())
+}
+
 fn pressure<'a>(rows: impl Iterator<Item = ([u64; 7], &'a [Resources; 9])>, min: u64, max: u64) -> io::Result<Resources> {
     if min > max {
         return Err(invalid("inverted Blue range"));
@@ -226,4 +249,40 @@ fn w12_first_packet_does_not_reserve_admission_mass_on_later_edges() {
     }
     lease.role_epoch = 2;
     assert!(check_lease_carriage(&params, &lease, Some(packet)).is_err());
+}
+
+#[test]
+fn w12_selected_parent_cannot_occupy_the_next_plan_release_position() {
+    let mut params = crate::config::params::DEVNET_PARAMS;
+    let (_, mut state, _, _) = super::tests::fixture();
+    let mut point = *state.last_point().unwrap();
+    point.block = params.genesis.hash;
+    point.blue_score = 120;
+    state.last_point = Some(point);
+    assert_eq!(first_candidate_blue(&params, &state).unwrap(), None);
+    params.palw_tb1_carriage = Some(crate::palw_tb1::carriage::Rules {
+        version: 2, origin_ms: 10_000, interval_ms: 1_000, slot_limit: 48_000, order: [2, 0, 1, 3],
+        max_faults: 1, quorum: 3, max_skew_ms: 10, signature_ms: 35, propagation_ms: 50, verification_ms: 20,
+    });
+    let first = first_candidate_blue(&params, &state).unwrap().unwrap();
+    assert_eq!(first, 121);
+    let mut phases = [Resources([0; 6]); 9];
+    phases[6] = Resources([38_673, 111_852, 128, 1_048_576, 65_536, 4]);
+    phases[7] = Resources([18_337, 30_508, 128, 1_048_576, 65_536, 3]);
+    phases[8].0[5] = 40;
+    let plan = |end| ([110, 111, 112, 113, 114, 115, end], &phases);
+    let cap = Resources([61_327, 148_148, 12_288, 100_663_296, 3_145_728, 6_291_456]);
+    let lease = Resources([32_285, 86_300, 13, 70_000, 70_000, 2_000_000]);
+    let room = |from, end| cap.subtract(pressure([plan(end)].into_iter(), from, u64::MAX).unwrap()).unwrap();
+    assert!(room(120, 121).subtract(lease).is_none());
+    assert!(room(first, 122).subtract(lease).is_none());
+    assert!(room(first, 121).subtract(lease).is_some());
+    assert_eq!(room(first, 121).0[5], cap.0[5] - 47);
+    point.blue_score = u64::MAX;
+    state.last_point = Some(point);
+    assert!(first_candidate_blue(&params, &state).is_err());
+    point.blue_score = 121;
+    point.block = Hash64::from_u64_word(123);
+    state.last_point = Some(point);
+    assert!(first_candidate_blue(&params, &state).is_err());
 }

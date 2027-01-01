@@ -150,6 +150,25 @@ pub fn quote(
     payload: &[u8],
     input: TransactionOutpoint,
 ) -> io::Result<Option<FastJobOriginalFunding>> {
+    let daa = state.last_point().ok_or_else(|| pending_error("Original quote parent unavailable"))?.daa_score;
+    quote_for_candidate(params, native, state, offer_id, payload, input, daa)
+}
+
+pub fn quote_for_candidate(
+    params: &Params,
+    native: &dyn ConsensusApi,
+    state: &PalwChainStateV2,
+    offer_id: Hash64,
+    payload: &[u8],
+    input: TransactionOutpoint,
+    daa: u64,
+) -> io::Result<Option<FastJobOriginalFunding>> {
+    if params.palw_tb1_carriage.is_some_and(|r| r.per_edge()) {
+        let parent = state.last_point().ok_or_else(|| pending_error("Original quote parent unavailable"))?.block;
+        if relay::selected(params, native, state, parent, daa, input)?.is_none_or(|r| r.id() != offer_id) {
+            return Ok(None);
+        }
+    }
     quote_at(params, native, state, offer_id, payload, input, QuoteScope::LiveTip)
 }
 
@@ -382,6 +401,9 @@ fn bound_offer(state: &PalwChainStateV2, reference: Moe2AwardReference) -> io::R
     Ok(row)
 }
 
+mod relay;
+pub use relay::relay_original;
+
 /// A producer's unsigned attempt is not an admission. Re-open the same
 /// native fee lock and Ticket on its selected parent before drawing work.
 pub fn check_attempt_payment(
@@ -397,8 +419,8 @@ pub fn check_attempt_payment(
     let row = bound_offer(state, reference)?;
     if state.last_point().is_none_or(|p| p.block != parent || p.daa_score > daa)
         || entry.block_daa_score > daa
-        || entry.is_coinbase && entry.block_daa_score.checked_add(params.coinbase_maturity()).is_none_or(|m| m > daa)
-        || read_pending(state, row.id())?.is_some()
+        || entry.is_coinbase && entry.block_daa_score.checked_add(params.coinbase_spend_maturity()).is_none_or(|m| m > daa)
+        || relay::selected(params, native, state, parent, daa, row.offer.original_fee.input)?.is_none_or(|r| r.id() != row.id())
     {
         return Err(invalid("stale Original source or unavailable fee input"));
     }

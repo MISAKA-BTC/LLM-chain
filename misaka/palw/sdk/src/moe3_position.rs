@@ -9,6 +9,18 @@ pub mod movement;
 
 pub use kaspa_consensus_core::palw_market_observation_v1::atoms;
 
+/// Selected-state holder preparation and unsigned custody payments. These
+/// do not use a POSITION order, a wallet allowance or the submission RPC.
+pub mod custody {
+    pub use kaspa_consensus_core::palw_state_v2::moe3_order::evidence::{
+        Capacity,
+        payment::{
+            Funding, Request,
+            plan::{Plan, Sponsor},
+        },
+    };
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "operation", rename_all = "camelCase", deny_unknown_fields)]
 pub enum PositionAction {

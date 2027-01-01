@@ -17,6 +17,10 @@ fn put(s: &mut PalwChainStateV2, prefix: &[u8], id: Hash64, row: &impl BorshSeri
 }
 
 fn fixture(same_edge: bool) -> (PalwChainStateV2, Bound) {
+    fixture_with_parent(same_edge, |_, _, _| {})
+}
+
+fn fixture_with_parent(same_edge: bool, inspect: impl FnOnce(&PalwChainStateV2, Capacity, Hash64)) -> (PalwChainStateV2, Bound) {
     let actors: [_; 4] = std::array::from_fn(|i| ml_dsa_87::generate_key_pair([i as u8 + 144; 32]));
     let keys: Keys = std::array::from_fn(|i| actors[i].verification_key.as_slice().try_into().unwrap());
     let (_, mut state, lease, _) = lease_fixture(keys, CycleLeaseV1::RESIDENT);
@@ -61,6 +65,7 @@ fn fixture(same_edge: bool) -> (PalwChainStateV2, Bound) {
         until_ms: duty.lease.coverage_until_ms,
         ..terms()
     };
+    inspect(&state, c, lease);
     let intent = Intent::prepare(&state, c).unwrap();
     for bad in [
         Capacity { opening, ..c },
@@ -162,4 +167,66 @@ fn w12_preconsent_binds_all_four_signers_proposal_funding_and_selected_parent() 
     vote.yes = false;
     put(&mut state, b"k", row.decision, &vote);
     assert!(row.resolve(&state, true).is_err());
+}
+
+#[test]
+fn w12_opening_consent_assembles_exact_four_payments_before_the_opening_is_known() {
+    std::thread::Builder::new().stack_size(16 * 1024 * 1024).spawn(opening_payments).unwrap().join().unwrap();
+}
+
+fn opening_payments() {
+    use crate::{
+        config::params::DEVNET_PARAMS,
+        mldsa87_primitives::p2pkh_mldsa87_spk,
+        tx::{TransactionOutpoint, UtxoEntry},
+        utxo::utxo_collection::UtxoCollection,
+    };
+    use payment::{Funding, Request, plan::Plan};
+    fixture_with_parent(false, |parent, mut c, lease| {
+        let actors: [_; 4] = std::array::from_fn(|i| ml_dsa_87::generate_key_pair([i as u8 + 144; 32]));
+        let duty = parent.fast_cycle_lease(lease).unwrap().unwrap();
+        let f = Funding {
+            input: TransactionOutpoint::new(h(81), 1),
+            payer: h(82),
+            amount: 1000,
+            recipients: c.owners,
+            credits: [40, 70, 50, 30],
+            native_fee: 10,
+            endpoints: [h(83), h(84), h(85), h(86)],
+        };
+        let coin = |n, id: Hash64| UtxoEntry::new(n, p2pkh_mldsa87_spk(id.as_byte_slice()), 10, false);
+        let mut view = UtxoCollection::from(duty.seats.map(|(owner, bond)| (bond.0, coin(1_000_000, owner))));
+        c.fee_sompi = 200;
+        c.funding = f.id();
+        c.routes = f.routes(parent, &c).unwrap();
+        let clock = ConsensusTimeMs(duty.accepted_clock_ms);
+        assert!(Plan::fixture(parent, &view, clock, c, f, None).is_err());
+        view.insert(f.input, coin(f.amount, f.payer));
+        assert!(Plan::reserve(&DEVNET_PARAMS, parent, &view, c, f).is_err());
+        assert!(Plan::fixture(parent, &view, clock, Capacity { root: h(99), ..c }, f, None).is_err());
+        let plan = Plan::fixture(parent, &view, clock, c, f, None).unwrap();
+        assert!(plan.batch().is_none());
+        let intent = Intent::prepare(parent, c).unwrap();
+        let (domain, digest) = plan.holder_message(0, c.owners[0], f.endpoints[0]).unwrap();
+        assert_eq!((domain, digest), (CONTEXT, intent.id()));
+        assert!(plan.holder_message(0, c.owners[1], f.endpoints[0]).is_err());
+        assert!(plan.holder_message(0, c.owners[0], f.endpoints[1]).is_err());
+        let mut signatures: Signatures = std::array::from_fn(|i| {
+            ml_dsa_87::sign(&actors[i].signing_key, digest.as_byte_slice(), domain, [0; 32]).unwrap().as_slice().try_into().unwrap()
+        });
+        let (request, tx) = plan.unsigned(signatures).unwrap();
+        assert_eq!(tx.payload, request.payload(c.parent, c.root).unwrap());
+        assert!(matches!(request,Request::Opening(_,payment) if payment==f));
+        assert!(tx.inputs[0].signature_script.is_empty());
+        assert_eq!(tx.inputs[0].previous_outpoint, f.input);
+        assert_eq!(tx.outputs.len(), 5);
+        for i in 0..4 {
+            assert_eq!(tx.outputs[i].value, f.credits[i]);
+            assert_eq!(tx.outputs[i].script_public_key, coin(f.credits[i], f.recipients[i]).script_public_key);
+        }
+        assert_eq!(tx.outputs[4].value, 800);
+        assert_eq!(tx.outputs[4].script_public_key, coin(800, f.payer).script_public_key);
+        signatures.swap(0, 3);
+        assert!(plan.unsigned(signatures).is_err());
+    });
 }

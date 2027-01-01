@@ -117,10 +117,20 @@ impl PalwChainStateV2 {
         Ok(point.index == 0 && self.payout_value(&escrow(point.transaction_id))?.is_some())
     }
     pub fn external_payout_conflicts(&self, points: &[Point]) -> io::Result<bool> {
+        self.payment_conflicts(points, true)
+    }
+
+    /// The dedicated Original payer opens its own FastJob lock separately.
+    /// All other reservations still block relay of that transaction.
+    pub(super) fn non_job_payment_conflicts(&self, points: &[Point]) -> io::Result<bool> {
+        self.payment_conflicts(points, false)
+    }
+
+    fn payment_conflicts(&self, points: &[Point], include_fast_job: bool) -> io::Result<bool> {
         Ok(points.iter().any(|&pt| self.qf1_supplier_input_reserved(pt) || self.bond(&PalwBondKeyV2(pt)).is_some())
             || self.funded_escrows_v1().values().any(|e| e.settled_by.is_none() && points.contains(&e.funding_outpoint))
             || self.gc2_native_locked_fee_outpoints()?.iter().any(|pt| points.contains(pt))
-            || self.fast_job_locked_fee_outpoints()?.iter().any(|pt| points.contains(pt))
+            || (include_fast_job && self.fast_job_locked_fee_outpoints()?.iter().any(|pt| points.contains(pt)))
             || self.tb1_edge_locked_fee_outpoints()?.iter().any(|pt| points.contains(pt))
             || self.minimal_review_fee_locked_outpoints()?.iter().any(|pt| points.contains(pt)))
     }

@@ -3781,21 +3781,23 @@ impl ConsensusApi for Consensus {
     fn palw_fast_job_original_funding_v1(&self, tip: Hash64, offer: Hash64, payload: &[u8],
         input: kaspa_consensus_core::tx::TransactionOutpoint)
         -> std::io::Result<Option<kaspa_consensus_core::palw_state_v2::fast_jobs::funding::FastJobOriginalFunding>> {
-        self.virtual_processor.gc2_checked_history_read_v1(|| {
-            if self.get_sink() != tip { return Err(std::io::ErrorKind::WouldBlock.into()); }
-            let Some(entry) = self.get_virtual_utxo_entry(input) else { return Ok(None) };
-            if self.palw_bond_payout_payload_v2(kaspa_consensus_core::palw_state_v2::PalwBondKeyV2(input)).is_some()
-                || entry.is_coinbase && !kaspa_consensus_core::dns_finality::coinbase_spend_settled(
-                    entry.block_daa_score,self.get_virtual_daa_score(),self.config.params.coinbase_spend_maturity(),None) {
-                return Ok(None);
-            }
-            let quote = self.read_holder_state(tip, |state,_|
-                kaspa_consensus_core::palw_state_v2::fast_jobs::funding::quote(&self.config.params,self,state,offer,payload,input))?;
-            if self.get_sink() != tip || self.get_virtual_utxo_entry(input).as_ref() != Some(&entry) {
-                return Err(std::io::ErrorKind::WouldBlock.into());
-            }
-            Ok(quote.filter(|q|q.source_amount()==entry.amount
-                && kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_payload(&entry.script_public_key)==Some(q.payer())))
+        self.with_gc2_candidate_clock(tip, |_, daa| {
+            self.virtual_processor.gc2_checked_history_read_v1(|| {
+                if self.get_sink() != tip { return Err(std::io::ErrorKind::WouldBlock.into()); }
+                let Some(entry) = self.get_virtual_utxo_entry(input) else { return Ok(None) };
+                if self.palw_bond_payout_payload_v2(kaspa_consensus_core::palw_state_v2::PalwBondKeyV2(input)).is_some()
+                    || entry.is_coinbase && !kaspa_consensus_core::dns_finality::coinbase_spend_settled(
+                        entry.block_daa_score,daa,self.config.params.coinbase_spend_maturity(),None) {
+                    return Ok(None);
+                }
+                let quote = self.read_holder_state(tip, |state,_|
+                    kaspa_consensus_core::palw_state_v2::fast_jobs::funding::quote_for_candidate(&self.config.params,self,state,offer,payload,input,daa))?;
+                if self.get_sink() != tip || self.get_virtual_utxo_entry(input).as_ref() != Some(&entry) {
+                    return Err(std::io::ErrorKind::WouldBlock.into());
+                }
+                Ok(quote.filter(|q|q.source_amount()==entry.amount
+                    && kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_payload(&entry.script_public_key)==Some(q.payer())))
+            })
         })
     }
 

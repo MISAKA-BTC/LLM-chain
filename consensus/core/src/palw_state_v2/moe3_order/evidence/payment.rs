@@ -2,6 +2,8 @@
 //! or dispatch rule is assigned here. The native caller owns the accepted
 //! transaction, selected parent, original UTXO view, work budget and rollback.
 //! An isolated signature, local disk receipt or fee quote cannot call a writer.
+pub mod plan;
+
 use super::*;
 use crate::{
     constants::{MAX_TX_IN_SEQUENCE_NUM, TX_VERSION},
@@ -77,30 +79,12 @@ impl Funding {
     // fields, including the four duty signatures, are retained by C/O + P.
     // Reconstruct the original ID, never a newly authorized transaction.
     fn transaction_id(&self, state: &PalwChainStateV2, c: &Capacity) -> io::Result<Hash64> {
-        use crate::{
-            mldsa87_primitives::p2pkh_mldsa87_spk,
-            tx::{Transaction, TransactionInput, TransactionOutput},
-        };
         let request = match (read(state, &c.key()), read(state, &opening::opening_key(*c))) {
             (Some(raw), None) => Request::Lease(borsh::from_slice(raw)?, *self),
             (None, Some(raw)) => Request::Opening(borsh::from_slice::<opening::Bound>(raw)?.signed, *self),
             _ => return Err(invalid()),
         };
-        let mut outputs = Vec::with_capacity(5);
-        for (address, amount) in self.recipients.iter().zip(self.credits) {
-            outputs.push(TransactionOutput::new(amount, p2pkh_mldsa87_spk(address.as_byte_slice())));
-        }
-        outputs.push(TransactionOutput::new(self.change(c.fee_sompi)?, p2pkh_mldsa87_spk(self.payer.as_byte_slice())));
-        Ok(Transaction::new(
-            TX_VERSION,
-            vec![TransactionInput::new(self.input, vec![], MAX_TX_IN_SEQUENCE_NUM, 1)],
-            outputs,
-            0,
-            SUBNETWORK_ID_PALW_LIFECYCLE,
-            0,
-            request.payload(c.parent, c.root)?,
-        )
-        .id())
+        Ok(plan::grant_transaction(&request, c, self)?.id())
     }
 
     fn selected(&self, state: &PalwChainStateV2, c: &Capacity) -> io::Result<()> {
@@ -201,6 +185,25 @@ fn selected_receipt(state: &PalwChainStateV2, c: &Capacity) -> io::Result<Receip
 
 pub fn selected(state: &PalwChainStateV2, c: &Capacity) -> io::Result<Funding> {
     Ok(selected_receipt(state, c)?.funding)
+}
+
+// A payment at the tip has exactly its coordinates. Earlier cuts
+// may share its DAA and clock, but cannot share its Blue score.
+fn prior_payment(parent: &PalwChainStateV2, c: &Capacity, lease: Hash64) -> io::Result<(Receipt, ConsensusTimeMs)> {
+    let receipt = selected_receipt(parent, c)?;
+    let paid = receipt.accepted;
+    let tip = parent.last_point().ok_or_else(invalid)?;
+    let elapsed = parent.selected_rate_clock_ms()?.ok_or_else(invalid)?;
+    let tip_time = parent.fast_cycle_lease(lease)?.ok_or_else(invalid)?.elapsed_clock(elapsed)?;
+    let selected = if paid.block == tip.block {
+        paid.blue_score == tip.blue_score && paid.daa_score == tip.daa_score && paid.clock_ms == tip_time.0
+    } else {
+        paid.blue_score < tip.blue_score && paid.daa_score <= tip.daa_score && paid.clock_ms <= tip_time.0
+    };
+    if !selected {
+        return Err(invalid());
+    }
+    Ok((receipt, tip_time))
 }
 
 pub(super) fn restore(
@@ -315,20 +318,8 @@ impl Request {
             Self::Transfer(signed) => {
                 let t = signed.terms;
                 let c = capacity(parent, Some(t.lease), t.model, t.opening, t.lane)?;
-                let paid = selected_receipt(parent, &c)?.accepted;
-                let tip = parent.last_point().ok_or_else(invalid)?;
-                let elapsed = parent.selected_rate_clock_ms()?.ok_or_else(invalid)?;
-                let tip_time = parent.fast_cycle_lease(t.lease)?.ok_or_else(invalid)?.elapsed_clock(elapsed)?;
-                // Payment must already be on the selected branch. A cut at
-                // the tip has exactly its coordinates. Earlier cuts may
-                // share its DAA, but cannot share its Blue score.
-                let selected = if paid.block == tip.block {
-                    paid.blue_score == tip.blue_score && paid.daa_score == tip.daa_score && paid.clock_ms == tip_time.0
-                } else {
-                    paid.blue_score < tip.blue_score && paid.daa_score <= tip.daa_score && paid.clock_ms <= tip_time.0
-                };
-                if !selected
-                    || paid.block == point.block
+                let (paid, tip_time) = prior_payment(parent, &c, t.lease)?;
+                if paid.accepted.block == point.block
                     || tip_time.0 > clock.0
                     || c.id() != t.grant
                     || t.originals(parent, &c)?.is_empty()
