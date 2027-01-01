@@ -3633,3 +3633,22 @@ RFC-0012 §13.1・§13.5に従いT13新規Genesisで明示採用された最小�
 R05の `trust/review.rs` の APPROVED、`review/payments.rs` の INDEPENDENT は空。独立承認原本と対応する読取・再計算、配布競合以外の停止原因別の復帰、全writerの切替が残る。R19の独立監査、R63の資源測定、R66の性能比較は別判定。
 
 第287回からRust 23ファイル +1525/−98、追加回帰21件。[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、外部2。初回の条件付き集計は85行中80行の静的確認。LLMarket `dd1427441d` とStudio `4ea180a` からの現存差分でRust 1186・30（式断片1件は関数内）、Python 118、TOML 8、lock 1、JSON 3、proto 1、TS 19、TSX 11の構文・差分確認済み。仮マージ先LLMarket `348a9547dc`・Studio `44faee8ea8` に競合なし。既存のAGENTS.md差分は保全。[合成入力10件](t13-recovery-closure-api.md)は予算不足でプレビュー照合まで。①が型検査・ビルド・対象回帰と[全46行・TB1追加6群](t13-recovery-closure-drill.md#funds288)を実施。実マージ、署名、資金操作、配備、公開発効、pushなし。
+
+<a id="handoff289"></a>
+## 第289回　選択親と候補本体の原資、役務費・発行予約の再生と独立停止の保全
+
+第288回 `1ea8438dca` から `codex/t13-implementation-finish92` で継続。LLMarket実装末尾 `bebe02a190`、Studio `867deaeae5` は変更なし。[初回構成](#handoff284)で限定Assignment 8行・従来型GC2CRT03 6行を条件付き保留。発効予定・適用済み契約・継承債務があれば対象へ戻す。EVM占有原本、D07、QF1のREVIEW_HOLD、公開条件を維持。T12移行は対象外。
+
+### ①の対象回帰と期待結果
+
+- R30 `471586d279`。`supplier_body_needs_both_exact_receipts_and_the_same_successor_owner`、`supplier_body_never_reuses_the_change_in_its_own_candidate`、`supplier_body_protects_first_reservation_release_and_all_input_positions`。通常の入力検査とCourt適用を経た `prepare_palw_candidate_v3` から `minimal_supplier::body::check` を呼ぶ。選択親の拘束と適用後の拘束を候補本体の全入力に対して確認する。同じClaimの応答・参照が両方とも記録された場合にのみ旧ペアを消費できる。初回予約の転用、余分な入力、片側の支払、同じ候補での釣銭再使用を拒否し、受理子で実際のUTXO差分を独立に確認する。
+- R30 `586d318deb`・`9ecc62e5a5`。`idle_supplier_funds_stay_locked_until_actual_release_at_the_selected_tip`、`missing_supplier_delta_keeps_both_pending_edges_until_exact_retry`、`pending_supplier_virtual_inputs_cannot_be_replaced_after_custody_activation`、`released_supplier_still_created_both_locked_changes_under_custody`、`supplier_body_reopens_only_an_exact_missing_payload_and_preserves_source_holds`。`bmr1_restore/minimal_supplier.rs` で、後に解放・使用した釣銭も受理時の両出力に遡って確認。未決の元入力、拘束中の元本、釣銭の仮想差替を拒否。取引本文だけが欠けた場合は同一IDの保管原本を再読する。確認が済むまで処理中の表から当該支払を除かない。ヘッダーや差分の欠落を推定で補わず、同一原本が揃ったら既存の検証を再試行する。
+- R30 `0e5d02c5d9`・`fdea932efe`。`review_debit_and_same_block_release_require_the_exact_intermediate_change`、`review_reserve_requires_both_original_role_slots_and_unchanged_cutoff`、`supplier_prefix_cannot_borrow_the_pending_count_or_debit_from_later_rows`、`supplier_prefix_requires_one_exact_change_pair_and_no_third_owner` と拡張した `same_acceptance_review_change_replays_both_fees_after_account_release`。通常の口座更新と再生は `advance_account` を共有。元のロック削除、釣銭拘束、担当枠への実払記録、口座更新の順序を確認。続いて同じブロックで解除した場合も途中の残額と責任を検査する。`apply_delta_prefix_v2` は読み込んだ範囲だけで `check_fee_entries` と `check_supplier_prefix` を実行し、後続行を使わず支払・未決数・両入力の更新が一体かを判定する。第3の供給者入力や余分な削除を拒否。
+- R30 `bebe02a190`。`review_award_rekeys_one_prepaid_slot_only_at_its_actual_issuance`。審査料の初回予約に同じJob・役務契約の未発行枠を要求。`minimal_review::check_binding` は実際の発行ブロック、DAA、Claim、Work、選択親と元の確認履歴枠の版・容量を照合する。予約削除と発行記録を連続した一組で読み、片方だけの再生や他のJobの予約への差替を拒否。報酬の実額・未発行額、確定原本と選択履歴の確認を維持。回帰の合成データは差分形式の検査に限り、自然受賞の証跡には使わない。
+- R05 `a0bf5e290d`。`a_foreign_file_torn_intent_or_wrong_original_cannot_fill_a_marker_only_restart`、`restart_preserves_an_orphaned_stage_beside_an_earlier_conflict_and_retries_only_with_intent`。停止後の `prepare_stopped_reader` が保存意図と既存の停止原因を照合する。無関係なファイル・不完全な仮保存・別の競合原本で最初の原因の消失を隠さない。該当時は `lost-custody-v1` を残して停止を維持し、正しい保存意図と完全な原本がある処理だけを再試行する。
+
+### 残件と統合
+
+T13の供給者拘束は新規Genesisで明示採択された契約に限定。APPROVEDは未設定。既存隔離Devnetで自動発効しない。R30は原本不足時のネットワーク再取得から再開までの接続、反証・回収・返金から再編・再起動・両IBDまでの全経路が未確認。今回の再読は保管済み原本がある場合に限る。R05の独立承認原本と対応する読取器・再計算器、停止原因ごとの承認後復帰と全writerの切替も継続。独立の承認・配布権限を追加していない。R19監査・R63資源測定・R66性能比較は別判定。
+
+第288回からRust 24ファイル +1205/−201、追加回帰15件。[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、外部2。条件付き集計は85行中80行の静的確認。LLMarket `dd1427441d`、Studio `4ea180a` からの現存差分でRust 1189・30（式断片1件は関数内）、Python 118、TOML 8、lock 1、JSON 3、proto 1、TS 19、TSX 11の構文・差分検査成功。仮マージ先LLMarket `348a9547dc`、Studio `44faee8ea8` に競合なし。既存のAGENTS.md差分は保全。[合成入力10件](t13-recovery-closure-api.md)は予算不足でプレビュー照合まで。①が型検査、ビルド、対象回帰、[全46項目とTB1追加6群](t13-recovery-closure-drill.md#funds289)を実施。実マージ、署名、資金操作、配備、公開発効、pushなし。
