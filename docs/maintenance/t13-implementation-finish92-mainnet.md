@@ -21,7 +21,7 @@
 ## 通常経路の照合
 
 - **R30**　[直接反証](../../consensus/core/src/palw_state_v2/minimal_review/fault.rs) の帰責と初回申告から個別の回収、原資別残高、立証者の予約、期限後支出・失権を追う。無回答だけでは違反にしない。[供給者の実支出](../../consensus/src/pipeline/virtual_processor/processor/bmr1_restore/minimal_supplier.rs) は搬送と受理を区別し、返金・残額・釣銭を再編時に同じ枝で戻す。未発行報酬・計算容量を実原資に加えない。
-- **履歴欠落**　[IBD](../../protocol/flows/src/ibd/gc2_bootstrap.rs) は共有地点または保持済みの採択起点から再生する。[資料取得](../../protocol/flows/src/ibd/cold_original.rs) は同じ取込世代の選択先端を検査。受理履歴は元の両rootと原資が再現できる場合のみ再読する。実行済みの差分欠落を新規支払として処理しない。現用所有者を別のcheckpointで置き換えない。原本の再取得と現用DBの消失差分の補修は分ける。後者の全ケースの復帰を未確認のためR30は継続。任意の過去差分取得方式は追加していない。
+- **履歴欠落**　[IBD](../../protocol/flows/src/ibd/gc2_bootstrap.rs) は共有地点または保持済みの採択起点から再生する。[資料取得](../../protocol/flows/src/ibd/cold_original.rs) は同じ取込世代の選択先端を検査。受理履歴は元の両rootと原資が再現できる場合のみ再読する。欠落があった同じ世代・先端で全ページを再確認したら [既存の再評価通知](../../consensus/src/consensus/gc2_material_gate.rs) で処理を再開する。実行済みの差分欠落を新規支払として処理しない。現用所有者を別のcheckpointで置き換えない。原本の再取得と現用DBの消失差分の補修は分ける。後者の全ケースの復帰を未確認のためR30は継続。任意の過去差分取得方式は追加していない。
 - **R05**　[起動処理](../../consensus/src/consensus/factory/gc2_recovery.rs) の finish_recovery_handoff → check_recovered_cut → [adopt](../../consensus/src/model/stores/gc2_bootstrap/trust/review/handoff.rs) → 管理情報の一括更新 → 物理原本切替 → 同じ固定値で再オープン → publish_verified_writer。旧writerは再開不可。全停止原因、支払履歴、未決義務、原本と所有者の照合を要求する。切替後は同じ操作を再実行しない。
 - **承認境界**　[原本の読取](../../consensus/src/model/stores/gc2_bootstrap/trust/review/record.rs) と [支払の再計算](../../consensus/src/model/stores/gc2_bootstrap/trust/review/payments.rs) には独立した承認版の読取器・再計算器が要る。RELEASES、APPROVED、INDEPENDENT は未設定。欠落時は review_status の lastRequiredCheck を観測し、署名・支払を止める。§11.8.1の起点形式から独立証拠の形式を推定しない。隔離専用の切替を公開復旧へ広げない。実際の入力と全writer・クライアントの復帰確認は残る。
 

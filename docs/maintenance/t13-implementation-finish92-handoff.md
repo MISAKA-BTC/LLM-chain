@@ -3713,13 +3713,14 @@ R30の過去の部分受理は原本から両rootを再現できない場合、�
 <a id="handoff293"></a>
 ## 第293回　初回公開の適用範囲、直接反証と回収、履歴の再取得と独立復旧
 
-第292回 `26d396f63d` から `codex/t13-implementation-finish92` で継続。LLMarket実装末尾 `9715cd5a43`、Studio `867deaeae5` は変更なし。[初回構成](#handoff284)で限定Assignment 8行・従来型GC2CRT03 6行を条件付き保留。発効予定・適用済み契約・継承債務があれば対象へ戻す。EVM占有原本、D07、QF1のREVIEW_HOLD、公開条件を維持。T12移行は対象外。
+第292回 `26d396f63d` から `codex/t13-implementation-finish92` で継続。LLMarket実装末尾 `7e20536b74`、Studio `867deaeae5` は変更なし。[初回構成](#handoff284)で限定Assignment 8行・従来型GC2CRT03 6行を条件付き保留。発効予定・適用済み契約・継承債務があれば対象へ戻す。EVM占有原本、D07、QF1のREVIEW_HOLD、公開条件を維持。T12移行は対象外。
 
 ### ①の対象回帰と期待結果
 
 - R30 `740a73f0b5`。`direct_disclosure_pairs_all_individual_debits_before_the_same_judgment` と拡張した `first_disclosure_cannot_be_replaced_or_reused_for_another_case`。直接反証で申告・個別の担保回収・裁定の対応を検査。二重計上、順序入替、異なる反証への転用、申告人の差替えを拒否。旧配分の契約へ新しい申告行を強制しない。
 - R30 `c0eea724b2`・`9190da78c0`。`minimal_recovery_pins_direct_and_deferred_decisions_even_without_a_reply` と `supplier_source_holds_only_apply_to_the_same_import_generation`。供給者の応答がなくても記録済みの申告・裁定のDAAと選択順序を再検査。記録のない不履行は推定しない。最初の読取失敗時も取込世代が異なれば保留。
 - R30 `c50716dec9`・`245072d2c3`。`court_refill_needs_a_checked_publication_inside_one_import_epoch`、`court_refill_rechecks_the_selected_claim_before_classifying_a_failed_import`、`court_refill_terminal_observation_cannot_complete_an_earlier_import` と拡張した `retry_unstable_failed_and_changed_imports_on_the_same_peer`。取込失敗を相手に帰する前、完了記録の更新前に選択枝と取込世代を再検査。待機・中断・不整合を区別。照合中に世代が変わったら旧完了記録で再取得を飛ばさない。
+- R30 `7e20536b74`。`court_inventory_wakes_virtual_once_after_the_last_verified_refill_page`、`bounded_history_wakes_rearm_before_resolution_and_survive_send_failure` と `missing_gc2_utxo_history_cannot_reenter_payment_execution`。最後のブロック到着後にOriginalまたはEXECを再取得した場合、同じ世代・先端で連続した全ページの欠落が解消された時に一度だけ再評価を要求。途中、別枝、未確認の後半、再通知だけでは進めない。実行済みのUTXO差分欠落は引き続き保留する。
 - R05 `9715cd5a43`。`payment_review_does_not_schedule_a_wait_for_a_displaced_writer` と拡張した `selected_payment_review_preserves_header_waits_and_rejects_a_different_cut_on_resume`。支払履歴の読取が資源待ちになる場合、先端・取込世代・発行者を待機前にも照合。選択変更は停止。両読取が資源待ちなら最初の原因を維持。中断・不整合を再試行しない。
 
 ### 残件と統合
@@ -3728,4 +3729,4 @@ R30の過去の部分受理は原本から両rootを再現できない場合、�
 
 R05は `recovery_resolves_both_reviewed_readers_before_opening_the_record_or_recomputing`、`matching_record_pins_do_not_replace_recomputation_on_the_corrected_reader`、`fresh_and_recovered_writers_require_the_confirmed_issuer_and_same_selected_state_before_publication` も対象。独立承認原本、承認済み読取器と既払の再計算器が未設定。全writerと通常クライアントの復帰は未確認。独立復旧は隔離専用。R19独立監査、R63実機資源測定、R66性能比較は①が別判定。
 
-第292回からRust 9ファイル +413/−15、追加回帰6件。[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、外部2。条件付き集計は85行中80行の静的確認。LLMarket `dd1427441d`、Studio `4ea180a` からの現存差分でRust 1206・30（式断片1件は関数内）、Python 118、TOML 8、lock 1、JSON 3、proto 1、TS 19、TSX 11の構文・差分検査成功。仮マージ先LLMarket `348a9547dc`、Studio `44faee8ea8` に競合なし。既存のAGENTS.md差分は保全。[合成入力8件](t13-recovery-closure-api.md)は予算不足でプレビュー照合まで。①が型検査、ビルド、対象回帰、[全46項目とTB1追加6群](t13-recovery-closure-drill.md#funds293)を実施。実マージ、署名、資金操作、配備、公開発効、pushなし。
+第292回からRust 11ファイル +467/−17、追加回帰7件。[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、外部2。条件付き集計は85行中80行の静的確認。LLMarket `dd1427441d`、Studio `4ea180a` からの現存差分でRust 1207・30（式断片1件は関数内）、Python 118、TOML 8、lock 1、JSON 3、proto 1、TS 19、TSX 11の構文・差分検査成功。仮マージ先LLMarket `348a9547dc`、Studio `44faee8ea8` に競合なし。既存のAGENTS.md差分は保全。[合成入力8件](t13-recovery-closure-api.md)は予算不足でプレビュー照合まで。①が型検査、ビルド、対象回帰、[全46項目とTB1追加6群](t13-recovery-closure-drill.md#funds293)を実施。実マージ、署名、資金操作、配備、公開発効、pushなし。
