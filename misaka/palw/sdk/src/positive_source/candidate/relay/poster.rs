@@ -285,18 +285,7 @@ pub(super) async fn rebuild(
     .await?;
     let original = original.map(|o| o.relay);
     drop(open_raw);
-    reopen(client, params, publication, close.header.origin, |tx| {
-        tx.payload.strip_prefix(&[1, 0, 176]).is_some_and(|raw| {
-            close::inner_extent(&close, raw)
-                && kaspa_consensus_core::palw_positive_assignment_funds_v2::authenticated_return_close_v2(
-                    &close.header,
-                    a,
-                    raw,
-                    &f.payer_key,
-                )
-        })
-    })
-    .await?;
+    close::reopen_control(client, params, publication, &close, &rooted).await?;
     let (pin, _) = position(publication, old.origin)?;
     Box::pin(sponsor::registered_carrier(client, params, pin, &old, &prior, None)).await?;
     let reserve = a.bundle.terms.reserve_until_daa;

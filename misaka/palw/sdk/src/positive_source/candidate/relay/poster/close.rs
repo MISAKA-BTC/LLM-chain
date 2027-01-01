@@ -17,7 +17,31 @@ pub(super) fn inner_extent(frame: &AssignmentJournalFrameRow, body: &[u8]) -> bo
 #[derive(Debug, PartialEq, Eq)]
 pub(in crate::positive_source::candidate::relay) struct Evidence {
     pub(in crate::positive_source::candidate::relay) close: AssignmentJournalFrameRow,
-    payment: Option<AssignmentJournalFrameRow>,
+    pub(super) payment: Option<AssignmentJournalFrameRow>,
+}
+
+// Both the payer and a joined observer must authenticate the actual
+// Cancel/Expire, never a later settlement which cites the same digest.
+pub(super) async fn reopen_control(
+    client: &(impl RpcApi + ?Sized),
+    params: &Params,
+    publication: &PositionPublication,
+    close: &AssignmentJournalFrameRow,
+    rooted: &kaspa_consensus_core::palw_positive_rows_v2::assignment::PositiveAssignmentRowsV2,
+) -> io::Result<()> {
+    let (a, f) = (&rooted.assignment, &rooted.funding);
+    super::reopen(client, params, publication, close.header.origin, |tx| {
+        tx.payload.strip_prefix(&[1, 0, 176]).is_some_and(|raw| {
+            inner_extent(close, raw)
+                && kaspa_consensus_core::palw_positive_assignment_funds_v2::authenticated_return_close_v2(
+                    &close.header,
+                    a,
+                    raw,
+                    &f.payer_key,
+                )
+        })
+    })
+    .await
 }
 
 pub(in crate::positive_source::candidate::relay) fn selected(

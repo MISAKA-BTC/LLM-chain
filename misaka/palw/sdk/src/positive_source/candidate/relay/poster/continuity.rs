@@ -108,6 +108,30 @@ pub(super) fn service(
     (Projection::from(posted) == expected).then_some(()).ok_or_else(unavailable)
 }
 
+// Unused r1 returns have no Case. They release only worker and surplus
+// from the intact Open. The first return keeps all fee and liability
+// capital in output one, even when both refunds share output zero.
+pub(super) fn unused_refund(
+    old: &AssignmentFundingRow,
+    posted: &AssignmentFundingRow,
+    event: misaka_palw_positive_contract::rows::AcceptedMaterial,
+) -> io::Result<()> {
+    if !Projection::matches_poster_history_v2(posted, old, None)
+        || !Projection::retained_poster_history_v2(old, posted)
+        || posted.last_settlement != Some(event)
+    {
+        return Err(unavailable());
+    }
+    let mut expected = Projection::from(old);
+    for leg in [&mut expected.worker, &mut expected.surplus] {
+        leg.refunded = leg.initial;
+        leg.remaining = 0;
+    }
+    expected.worker_reserve = 0;
+    expected.current_outpoint = Some(NativeOutpoint { transaction: event.origin.carrier_transaction, index: 1 });
+    (Projection::from(posted) == expected).then_some(()).ok_or_else(unavailable)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -167,6 +191,38 @@ mod tests {
             reservation: mark(1),
             liability: mark(1),
             last_settlement: Some(at),
+        }
+    }
+
+    #[test]
+    fn joined_unused_return_keeps_original_fee_and_capital_until_full() {
+        for extra in [0, 3] {
+            let mut returned = refund();
+            returned.initial_locked += extra;
+            returned.authorization.max_locked += extra;
+            returned.surplus.initial = extra;
+            returned.surplus.refunded = extra;
+            let mut old = returned.clone();
+            old.current_outpoint = Some(old.original_outpoint);
+            old.last_settlement = None;
+            old.worker.remaining = 7;
+            old.worker.refunded = 0;
+            old.worker_reserve = 7;
+            old.surplus.remaining = extra;
+            old.surplus.refunded = 0;
+            unused_refund(&old, &returned, mark(2)).unwrap();
+            assert!(unused_refund(&old, &returned, mark(3)).is_err());
+            assert!(unused_refund(&returned, &returned, mark(2)).is_err());
+            let mut changed = returned.clone();
+            changed.worker.refunded = 0;
+            changed.worker.paid = 7;
+            assert!(unused_refund(&old, &changed, mark(2)).is_err());
+            let mut changed = returned.clone();
+            changed.fee.remaining -= 1;
+            changed.fee.refunded += 1;
+            assert!(unused_refund(&old, &changed, mark(2)).is_err());
+            returned.liability_floor -= 1;
+            assert!(unused_refund(&old, &returned, mark(2)).is_err());
         }
     }
 

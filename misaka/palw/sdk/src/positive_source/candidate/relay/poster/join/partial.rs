@@ -5,6 +5,7 @@ use super::*;
 mod poster_debit;
 mod rotation;
 pub(super) mod tail;
+mod unused;
 use kaspa_consensus_core::{
     palw_positive_assignment_funds_v2::{
         assignment_payment_follows_v2, assignment_tx_precedes_v2, fixed_service_purpose_v2, record_fixed_service_purpose_v2,
@@ -56,7 +57,11 @@ pub(super) fn lines(
             AssignmentSettlementFundingV2::Poster
                 if matches!(s.leg, AssignmentSettlementLegV2::WorkerPayment | AssignmentSettlementLegV2::Refund) =>
             {
-                if decision.len() == 2 || s.assignment != f.assignment || s.amount == 0 || a.use_row.is_none() {
+                if decision.len() == 2
+                    || s.assignment != f.assignment
+                    || s.amount == 0
+                    || (a.use_row.is_none() && s.leg != AssignmentSettlementLegV2::Refund)
+                {
                     return Err(missing());
                 }
                 validate_assignment_once_reference_v2(aux, &s).map_err(|_| missing())?;
@@ -190,6 +195,24 @@ pub(super) struct Checked {
     pub(super) current: Option<relay_history::Pair>,
 }
 
+// A's proof is relative to Open, not this prover's later Join. A
+// worker decision or Cancel/Expire is not a retention confirmation.
+fn poster_period(
+    end: u64,
+    refund_width: u64,
+    check_width: u64,
+    retention: u64,
+    admission: AcceptedMaterial,
+    poster: &[AssignmentSettlementRow],
+) -> io::Result<()> {
+    let checks = poster
+        .iter()
+        .filter(|s| s.leg == AssignmentSettlementLegV2::ServiceFee && s.receipt != admission)
+        .map(|s| s.receipt.origin.accepted_daa);
+    relay_history::check_period(end, refund_width, check_width, retention, admission.origin.accepted_daa, checks)?;
+    Ok(())
+}
+
 pub(super) async fn check(
     client: &(impl RpcApi + ?Sized),
     params: &Params,
@@ -201,6 +224,16 @@ pub(super) async fn check(
     open: Option<open::Original>,
 ) -> io::Result<Checked> {
     let Charges { personal: lines, poster } = lines(view, a, f, admission)?;
+    if let Some(o) = open {
+        poster_period(
+            o.relay.refund_before_daa(),
+            o.refund_window_daa,
+            o.check_window_daa,
+            a.assignment.source_consent.budget.retention_until,
+            a.assignment.admission_material,
+            &poster,
+        )?;
+    }
     Box::pin(poster_debit::check(client, params, publication, view, a, &poster, open)).await?;
     let owner = kaspa_hashes::blake2b_512_address_payload(&f.payer_key);
     let mut cursor = Cursor { debit: f.original_outpoint, at: f.funding_origin, amount: f.initial_locked };
@@ -393,4 +426,39 @@ fn joined_poster_refund_merges_two_sources_into_one_output_in_selected_order() {
     insert_decision(&mut service_only, vec![payment]).unwrap();
     assert_eq!(service_only[1], payment);
     assert!(insert_decision(&mut Vec::new(), vec![payment, lines[0]]).is_err());
+}
+
+#[test]
+fn joined_poster_window_distinguishes_retention_from_decisions_and_open() {
+    let proof = |n: u8| AcceptedMaterial {
+        origin: AcceptedOrigin {
+            carrier_block: NativeHash64([n; 64]),
+            accepting_block: NativeHash64([n + 1; 64]),
+            carrier_transaction: NativeHash64([n + 2; 64]),
+            accepted_tx_ordinal: 1,
+            event_ordinal: 0,
+            accepted_daa: u64::from(n),
+            accepted_blue_score: u64::from(n),
+        },
+        digest: Digest([n + 3; 64]),
+    };
+    let line = |leg, n| AssignmentSettlementRow {
+        assignment: AssignmentId(Digest([4; 64])),
+        funding: AssignmentSettlementFundingV2::Poster,
+        leg,
+        party: principal(&[9; PUBKEY_BYTES]),
+        ordinal: 0,
+        debit: NativeOutpoint { transaction: proof(1).origin.carrier_transaction, index: 0 },
+        recipient: Digest([11; 64]),
+        amount: 1,
+        receipt: proof(n),
+        once: proof(101),
+        origin: proof(101).origin,
+    };
+    use AssignmentSettlementLegV2::{Refund, ServiceFee, WorkerPayment};
+    let check = |rows: &[AssignmentSettlementRow]| poster_period(110, 10, 5, 100, proof(1), rows);
+    check(&[line(WorkerPayment, 40), line(ServiceFee, 1), line(ServiceFee, 95)]).unwrap();
+    check(&[line(Refund, 40), line(ServiceFee, 99)]).unwrap();
+    assert!(check(&[line(WorkerPayment, 40), line(ServiceFee, 94)]).is_err());
+    assert!(check(&[line(ServiceFee, 100)]).is_err());
 }

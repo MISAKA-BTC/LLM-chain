@@ -124,10 +124,11 @@ pub(super) async fn check(
         if first.leg == AssignmentSettlementLegV2::WorkerPayment {
             Box::pin(worker_destination(client, params, publication, a, first)).await?;
         }
+        let unused = first.leg == AssignmentSettlementLegV2::Refund && a.use_row.is_none();
         let mut old = None;
         let (before, frame, next) = Box::pin(debit(client, params, publication, view, a, group, owner, |parent| {
             let row = continuity::read(parent, a.funding.assignment)?;
-            if first.leg != AssignmentSettlementLegV2::ServiceFee {
+            if first.leg != AssignmentSettlementLegV2::ServiceFee && !unused {
                 AssignmentControlBoundaryV2::check_retained_poster_decision_v2(
                     &parent.state,
                     a.use_row.as_ref().ok_or_else(missing)?,
@@ -143,6 +144,11 @@ pub(super) async fn check(
         .await?;
         let old = old.ok_or_else(missing)?;
         rotation::postings(&before, view, group, &frame, false)?;
+        let close = if unused {
+            Some(Box::pin(unused::check(client, params, publication, &before, view, a, group, &frame)).await?)
+        } else {
+            None
+        };
         let pending = Box::pin(successor(client, params, publication, &before, &old, next, open)).await?;
         drop(before);
         let accepting = Hash64::from_bytes(next.at.accepting_block.0);
@@ -158,6 +164,15 @@ pub(super) async fn check(
         let amount = group.iter().try_fold(0u64, |n, row| n.checked_add(row.amount)).ok_or_else(missing)?;
         if first.leg == AssignmentSettlementLegV2::ServiceFee {
             continuity::service(&old, &posted, frame.payload, next.debit, amount)?;
+        } else if let Some(close) = close {
+            let current = PositiveRowsV2::new(&after.state).assignment(old.assignment).map_err(|_| missing())?;
+            if current.use_row.is_some()
+                || current.assignment.status != a.assignment.status
+                || close::selected(after, &current.journal, first.receipt, Some(first.origin))? != close
+            {
+                return Err(missing());
+            }
+            continuity::unused_refund(&old, &posted, frame.payload)?;
         } else {
             AssignmentControlBoundaryV2::check_retained_poster_posting_v2(a.assignment.status, &old, group, &posted)
                 .map_err(|_| missing())?;
