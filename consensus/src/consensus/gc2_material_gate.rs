@@ -218,16 +218,22 @@ fn issue_receipt(
     epoch: u64,
     detached: u64,
     fresh: impl FnOnce() -> io::Result<()>,
+    writer: impl FnOnce() -> io::Result<()>,
     action: &mut dyn FnMut() -> io::Result<()>,
 ) -> io::Result<()> {
     if progress.at_detach(detached).held(epoch) {
         return Err(io::ErrorKind::WouldBlock.into());
     }
     fresh()?;
+    writer()?;
     action()
 }
 
 impl Consensus {
+    pub(super) fn require_gc2_writer(&self) -> io::Result<()> {
+        crate::model::stores::gc2_bootstrap::VerifiedBootstrapV1::check_publication_owner(&self.config.params, &self.virtual_processor)
+    }
+
     pub(super) fn read_external_publication<T>(&self, expected: u64, read: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
         if self.virtual_processor.issuing_market_receipt_v1() {
             return Err(io::ErrorKind::WouldBlock.into());
@@ -264,7 +270,8 @@ impl Consensus {
             }
             let guard = self.material_gate.progress.try_lock().ok_or(busy)?;
             issue_receipt(*guard, cut.epoch, self.lkg_virtual_state.last_gc2_detach(),
-                || crate::model::stores::gc2_bootstrap::freshness::ready(&self.config.params, !self.config.is_archival), action)
+                || crate::model::stores::gc2_bootstrap::freshness::ready(&self.config.params, !self.config.is_archival),
+                || self.require_gc2_writer(), action)
         }).map(|_| ())
     }
 
@@ -414,14 +421,31 @@ mod tests {
             calls += 1;
             Err(io::Error::other("journal result uncertain"))
         };
-        assert!(issue_receipt(p, 2, 2, || Ok(()), &mut action).is_err());
-        assert!(issue_receipt(p, 1, 3, || Ok(()), &mut action).is_err());
-        assert!(issue_receipt(p, 1, 2, || Err(io::ErrorKind::WouldBlock.into()), &mut action).is_err());
-        let err = issue_receipt(p, 1, 2, || Ok(()), &mut action).unwrap_err();
+        assert!(issue_receipt(p, 2, 2, || Ok(()), || panic!(), &mut action).is_err());
+        assert!(issue_receipt(p, 1, 3, || Ok(()), || panic!(), &mut action).is_err());
+        assert!(issue_receipt(p, 1, 2, || Err(io::ErrorKind::WouldBlock.into()), || panic!(), &mut action).is_err());
+        let err = issue_receipt(p, 1, 2, || Ok(()), || Ok(()), &mut action).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::Other);
         p.report_gap(1, None);
-        assert!(issue_receipt(p, 1, 2, || Ok(()), &mut action).is_err());
+        assert!(issue_receipt(p, 1, 2, || Ok(()), || Ok(()), &mut action).is_err());
         assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn receipt_rejects_a_retired_writer_after_freshness_before_the_journal_callback() {
+        let mut p = Progress::default();
+        p.page(Cut { epoch: 1, version: 2, tip: h(1) }, None, &[], None).unwrap();
+        let active = std::cell::Cell::new(true);
+        let result = issue_receipt(
+            p, 1, 2,
+            || {
+                active.set(false);
+                Ok(())
+            },
+            || if active.get() { Ok(()) } else { Err(io::ErrorKind::WouldBlock.into()) },
+            &mut || panic!("retired writer must not enter the journal"),
+        );
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::WouldBlock);
     }
 
     #[test]

@@ -633,8 +633,9 @@ impl Guard {
 }
 
 fn issuer_permit() -> io::Result<std::sync::RwLockReadGuard<'static, ()>> {
-    super::VERIFIED.get().and_then(|proof| proof.anchor.as_deref())
-        .ok_or_else(|| unavailable("no independently verified issuer"))?.permit()
+    let owner = super::VERIFIED.get().and_then(|proof| proof.anchor.as_deref())
+        .ok_or_else(|| unavailable("no independently verified issuer"))?;
+    owner.selection.signing_permit(owner)
 }
 
 /// A signing key alone cannot identify a network. Do not share the
@@ -655,7 +656,7 @@ pub fn install_issuer(params: &Params) -> io::Result<()> {
 
 pub fn require_local_issuer() -> io::Result<()> {
     if let Some(g) = super::VERIFIED.get().and_then(|proof| proof.anchor.as_deref()) {
-        drop(g.permit()?);
+        drop(g.selection.signing_permit(g)?);
     }
     Ok(())
 }

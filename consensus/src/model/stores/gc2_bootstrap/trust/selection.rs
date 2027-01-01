@@ -67,6 +67,25 @@ impl<T> Owner<T> {
             .ok_or_else(|| unavailable("missing selected writer payment history"))
     }
 
+    // A process-wide signing hook has no processor argument. Even a
+    // valid lease requires a live writer binding, never a stopped observer
+    // or a processor that disappeared without completing its exit hook.
+    pub(super) fn signing_permit<'a>(&self, guard: &'a Guard) -> io::Result<std::sync::RwLockReadGuard<'a, ()>> {
+        let permit = guard.permit()?;
+        self.payments().inspect_err(|_| guard.withdraw_writer())?;
+        Ok(permit)
+    }
+
+    // Synchronization may inspect the same checkpoint from a staging
+    // instance. Only the exact processor published by the factory may
+    // report a safe external view or write a receipt against that view.
+    fn check_writer(&self, reader: &T, guard: &Guard) -> io::Result<()> {
+        if !self.owns(reader) || !guard.published.load(Ordering::Acquire) || guard.is_held() {
+            return Err(unavailable("GC2 publication requires the active factory writer"));
+        }
+        self.payments().map(|_| ())
+    }
+
     // Serialize the shutdown flag with the first binding as well as
     // republication. A staged processor can exit while the incumbent
     // still has a live lease. Never withdraw on a matching tip alone.
@@ -142,6 +161,13 @@ impl Guard {
 }
 
 impl VerifiedBootstrapV1 {
+    pub(crate) fn check_publication_owner(params: &Params, processor: &VirtualStateProcessor) -> io::Result<()> {
+        if let Some(owner) = super::guard(params)? {
+            owner.selection.check_writer(processor, owner)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn on_processor_exit(processor: &VirtualStateProcessor, signal: impl FnOnce()) {
         if let Some(owner) = super::super::VERIFIED.get().and_then(|proof| proof.anchor.as_deref()) {
             owner.selection.exiting(processor, owner, signal);
@@ -236,6 +262,62 @@ fn published_payout_origins_cannot_be_replaced_or_inherited_by_another_processor
     assert!(binding.prior_root(h(6)).is_err());
     drop(active);
     assert!(binding.prior_root(h(3)).is_err());
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn only_the_published_factory_processor_can_announce_an_external_writer_cut() {
+    use super::tests::local;
+    let d = kaspa_database::utils::get_kaspa_tempdir();
+    let guard = local(d.path());
+    guard.seal(true).unwrap();
+    guard.prepare_initial_issuer().unwrap();
+    let binding = Owner::<u64>::default();
+    let active = Arc::new(7);
+    let staging = Arc::new(7);
+    guard
+        .publish_writer(|| {
+            binding.bind(&active, &Arc::default())?;
+            assert!(binding.check_writer(&active, &guard).is_err());
+            Ok(())
+        })
+        .unwrap();
+    binding.check_writer(&active, &guard).unwrap();
+    assert!(binding.check_writer(&staging, &guard).is_err());
+    assert!(!guard.is_held());
+    drop(binding.signing_permit(&guard).unwrap());
+    let observer = Owner::<u64>::default();
+    observer.bind_stopped(&active).unwrap();
+    assert!(observer.check_writer(&active, &guard).is_err());
+    binding.check_writer(&active, &guard).unwrap();
+    binding.exiting(&active, &guard, || ());
+    assert!(binding.check_writer(&active, &guard).is_err());
+    assert!(binding.signing_permit(&guard).is_err());
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn missing_writer_during_signing_withdraws_both_leases_without_creating_a_stop_cause() {
+    use super::{File, HEALTHY, companion, tests::local};
+    let d = kaspa_database::utils::get_kaspa_tempdir();
+    let guard = local(d.path());
+    guard.seal(true).unwrap();
+    guard.prepare_initial_issuer().unwrap();
+    let binding = Owner::<u64>::default();
+    let active = Arc::new(7);
+    guard.publish_writer(|| binding.bind(&active, &Arc::default())).unwrap();
+    let owner = File::open(guard.evidence.join(companion::OWNER)).unwrap();
+    drop(binding.signing_permit(&guard).unwrap());
+    assert!(owner.try_lock_shared().is_err());
+    // Simulate a dropped processor without an exit signal. The healthy
+    // marker and its file lease alone must not authorize another signature.
+    drop(active);
+    assert!(binding.signing_permit(&guard).is_err());
+    owner.try_lock_shared().unwrap();
+    assert!(guard.is_held() && guard.permit().is_err());
+    assert!(guard.evidence.join(HEALTHY).is_file());
+    assert!(!guard.evidence.join("stopped-v1").exists());
+    assert!(!guard.evidence.join("lost-custody-v1").exists());
 }
 
 #[cfg(all(test, unix))]

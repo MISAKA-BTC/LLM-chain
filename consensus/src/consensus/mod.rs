@@ -7475,12 +7475,21 @@ impl ConsensusApi for Consensus {
     }
 
     fn gc2_publication_ready_v1(&self) -> std::io::Result<u64> {
+        // Staging IBD may use the checkpoint gate alone. An external
+        // publication must come from the bound processor on both sides.
+        self.require_gc2_writer()?;
         let version = self.lkg_virtual_state.load_versioned().0;
         self.gc2_checkpoint_ready_v1()?;
         let Some(profile) = self.config.params.isolated_gc2_profile() else { return Ok(version) };
         self.require_materials(version)?;
         let clean = self.virtual_processor.gc2_clean_generation_v1(profile, version)?;
         crate::model::stores::gc2_bootstrap::freshness::ready(&self.config.params, !self.config.is_archival)?;
+        self.require_gc2_writer()?;
+        if self.lkg_virtual_state.load_versioned().0 != clean {
+            return Err(crate::model::stores::gc2_bootstrap::recovery::availability::generation_changed(
+                "GC2 publication changed during writer confirmation",
+            ));
+        }
         Ok(clean)
     }
 
@@ -7537,7 +7546,7 @@ impl ConsensusApi for Consensus {
                 }
                 self.checked_publication_at_v1(&state, row.as_ref())
             },
-            || self.gc2_checkpoint_ready_v1(),
+            || self.require_gc2_writer().and_then(|()| self.gc2_checkpoint_ready_v1()),
         );
         let history = if phase == "materialHold" { materials.cause(session.epoch) } else { history };
         let retention=|| -> std::io::Result<_> {
@@ -7620,6 +7629,7 @@ impl ConsensusApi for Consensus {
             self.require_materials(version)?;
             self.virtual_processor.gc2_clean_generation_v1(profile, version)?;
             crate::model::stores::gc2_bootstrap::freshness::ready(&self.config.params, !self.config.is_archival)?;
+            self.require_gc2_writer()?;
         }
         // Custody can change without moving the tip or import epoch.
         // Sample the latest review step, but never splice two hold states.
