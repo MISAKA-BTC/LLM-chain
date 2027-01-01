@@ -181,6 +181,33 @@ fn poster_retention_replay_cannot_charge_a_secondary_open_or_join_admission() {
     }
 }
 
+// Only the shared worker prefix is under test here. A full J replay
+// separately reopens the prover account, custody and its actual Join.
+fn join_prefix(
+    rows: &mut PositiveAuxRowsV2,
+    template: AssignmentSettlementRow,
+    prover: NativeOutpoint,
+    receipt_at: AcceptedOrigin,
+    at: AcceptedOrigin,
+) -> AssignmentSettlementRow {
+    let receipt = AcceptedMaterial { origin: receipt_at, digest: Digest([41; 64]) };
+    let obligation = PalwSettlementObligationV1::assignment_service_v2(template.assignment, receipt.digest, template.party);
+    let row = AssignmentSettlementRow {
+        ordinal: 1,
+        funding: AssignmentSettlementFundingV2::Prover(prover),
+        origin: at,
+        debit: NativeOutpoint { transaction: receipt_at.carrier_transaction, index: 0 },
+        once: AcceptedMaterial { origin: at, digest: Digest(obligation.id_v1()) },
+        amount: 1,
+        receipt,
+        ..template
+    };
+    insert(rows, Body::AssignmentSettlement(row));
+    let marker = assignment_marker(obligation, row.debit, row.amount, at.accepted_daa);
+    rows.insert((PALW_SETTLEMENT_ONCE_TABLE_V1, row.once.digest.0.to_vec()), borsh::to_vec(&marker).unwrap());
+    row
+}
+
 // This is the writer's existing ordinal scan. Keep a J payment by
 // the same worker in the middle, and reuse the original prefix on undo.
 #[test]
@@ -217,14 +244,7 @@ fn poster_writer_counts_only_its_own_earned_units_before_and_during_a_spend() {
     let once_key = (PALW_SETTLEMENT_ONCE_TABLE_V1, first.once.digest.0.to_vec());
     let once_value = borsh::to_vec(&marker).unwrap();
     insert(&mut rows, Body::AssignmentSettlement(first));
-    let other = AssignmentSettlementRow {
-        ordinal: 1,
-        origin: at(4),
-        once: AcceptedMaterial { origin: at(4), digest: Digest([12; 64]) },
-        funding: AssignmentSettlementFundingV2::Prover(a.bundle.terms.prover),
-        ..paid
-    };
-    insert(&mut rows, Body::AssignmentSettlement(other));
+    let other = join_prefix(&mut rows, paid, a.bundle.terms.prover, at(2), at(4));
     builder.state.kernel_route.as_mut().unwrap().aux = rows;
     assert!(check(&mut builder, &funds, &retention).is_err());
     let fresh = funds.clone();
@@ -244,6 +264,10 @@ fn poster_writer_counts_only_its_own_earned_units_before_and_during_a_spend() {
         assert!(check(&mut builder, &funds, &retention).is_err());
     }
     builder.state.kernel_route.as_mut().unwrap().aux.insert(once_key.clone(), once_value.clone());
+    let other_key = (PALW_SETTLEMENT_ONCE_TABLE_V1, other.once.digest.0.to_vec());
+    let saved = builder.state.kernel_route.as_mut().unwrap().aux.remove(&other_key).unwrap();
+    assert!(check(&mut builder, &funds, &retention).is_err());
+    builder.state.kernel_route.as_mut().unwrap().aux.insert(other_key, saved);
     assert_eq!(check(&mut builder, &funds, &retention).unwrap(), 2);
     let redirected = AssignmentAuthorizedDueV2 { recipient: Digest([76; 64]), ..retention.clone() };
     assert!(check(&mut builder, &funds, &redirected).is_err());

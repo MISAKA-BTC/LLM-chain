@@ -238,17 +238,7 @@ fn poster_replay_reopens_its_fee_total_across_an_intervening_join_ordinal() {
         carrier_transaction: NativeHash64([ordinal as u8; 64]),
         ..first.boundary.origin
     };
-    insert(
-        &mut rows,
-        Body::AssignmentSettlement(AssignmentSettlementRow {
-            ordinal: 1,
-            funding: AssignmentSettlementFundingV2::Prover(now.assignment.bundle.terms.prover),
-            origin: at(5),
-            once: AcceptedMaterial { origin: at(5), digest: Digest([41; 64]) },
-            amount: 1,
-            ..charge
-        }),
-    );
+    join_prefix(&mut rows, charge, now.assignment.bundle.terms.prover, at(2), at(5));
     let second =
         AssignmentSettlementRow { ordinal: 2, debit: now.funding.current_outpoint.unwrap(), origin: at(6), amount: 3, ..charge };
     replay(&rows, second, true);
@@ -282,4 +272,43 @@ fn poster_service_replay_discharges_the_exact_unpaid_amount_at_each_debit() {
         assert!(check_replay_tail(aux, *table, key, Some(old), Some(new)).is_err());
         spend.verify_debit(before, false);
     }
+}
+
+#[test]
+fn poster_replay_requires_the_intervening_join_debit_and_worker_marker_on_both_walks() {
+    let (prefix, charge, [retention, _]) = recorded();
+    let paid = Spend::new(&prefix, charge, &[(retention, 2)]).verify(&prefix, true);
+    let now = PositiveRowsV2::new(&paid).assignment(charge.assignment).unwrap();
+    let mut rows = paid.kernel_route.as_ref().unwrap().aux.clone();
+    let at = |ordinal| AcceptedOrigin {
+        accepted_tx_ordinal: ordinal,
+        carrier_transaction: NativeHash64([ordinal as u8; 64]),
+        ..now.assignment.last_event
+    };
+    let join = join_prefix(&mut rows, charge, now.assignment.bundle.terms.prover, at(2), at(5));
+    let next =
+        AssignmentSettlementRow { ordinal: 2, debit: now.funding.current_outpoint.unwrap(), origin: at(6), amount: 3, ..charge };
+    replay(&rows, next, true);
+    let key = (PALW_SETTLEMENT_ONCE_TABLE_V1, join.once.digest.0.to_vec());
+    let saved = rows.remove(&key).unwrap();
+    replay(&rows, next, false);
+    let obligation = PalwSettlementObligationV1::assignment_service_v2(join.assignment, join.receipt.digest, join.party);
+    for wrong in [
+        assignment_marker(obligation, next.debit, join.amount, join.origin.accepted_daa),
+        assignment_marker(obligation, join.debit, join.amount + 1, join.origin.accepted_daa),
+    ] {
+        rows.insert(key.clone(), borsh::to_vec(&wrong).unwrap());
+        replay(&rows, next, false);
+    }
+    rows.insert(key, saved);
+    for changed in [
+        AssignmentSettlementRow { recipient: Digest([93; 64]), ..join },
+        AssignmentSettlementRow { receipt: AcceptedMaterial { digest: Digest([43; 64]), ..join.receipt }, ..join },
+        AssignmentSettlementRow { receipt: AcceptedMaterial { origin: join.origin, ..join.receipt }, ..join },
+    ] {
+        insert(&mut rows, Body::AssignmentSettlement(changed));
+        replay(&rows, next, false);
+    }
+    insert(&mut rows, Body::AssignmentSettlement(join));
+    replay(&rows, next, true);
 }

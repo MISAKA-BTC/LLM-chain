@@ -81,14 +81,31 @@ impl Paid {
         recipient: Digest,
         paying: &mut u64,
     ) -> Result<(), PalwStateV2Error> {
-        if prior.funding != AssignmentSettlementFundingV2::Poster {
-            return Ok(());
-        }
-        if prior.recipient != recipient || prior.once.origin != prior.origin || prior.leg != AssignmentSettlementLegV2::ServiceFee {
+        if prior.assignment != f.assignment
+            || prior.recipient != recipient
+            || prior.once.origin != prior.origin
+            || prior.leg != AssignmentSettlementLegV2::ServiceFee
+        {
             return Err(mismatch());
         }
         let key = (PALW_SETTLEMENT_ONCE_TABLE_V1, prior.once.digest.0.to_vec());
         let marker = marker_data(&key.1, aux.get(&key).ok_or_else(mismatch)?, &prior)?;
+        if let AssignmentSettlementFundingV2::Prover(_) = prior.funding {
+            // A and J have the same service beneficiary and ordinal space.
+            // A missing J debit cannot justify skipping an ordinal, but a
+            // valid J debit must not reduce A's fee or occupy its units.
+            if marker.obligation
+                != PalwSettlementObligationV1::assignment_service_v2(prior.assignment, prior.receipt.digest, prior.party)
+                || prior.debit == f.original_outpoint
+                || Some(prior.debit) == f.current_outpoint
+                || !assignment_tx_precedes_v2(f.funding_origin, prior.receipt.origin)
+                || !assignment_tx_precedes_v2(prior.receipt.origin, prior.origin)
+                || !assignment_tx_precedes_v2(prior.origin, at)
+            {
+                return Err(mismatch());
+            }
+            return Ok(());
+        }
         self.record(f, prior, marker)?;
         if prior.origin == at {
             if Some(prior.debit) != f.current_outpoint {
