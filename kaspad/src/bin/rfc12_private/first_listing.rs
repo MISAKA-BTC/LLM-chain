@@ -18,7 +18,7 @@ struct Candidate {
     program_disclosure_hex: String,
 }
 
-pub(super) fn preview(params: &Params, listing: &Value, input: &str) -> Result<Value, String> {
+pub(super) fn preview(params: &Params, listing: &Value, input: &str) -> Result<(Value, Option<Value>), String> {
     let candidate: Candidate = serde_json::from_str(input).map_err(|e| e.to_string())?;
     let Candidate { class_id, inventory_root, descriptor, container, program_disclosure_hex } = candidate;
     if !params.is_paid_devnet() || *listing != json!({"model": class_id, "artifact": inventory_root}) {
@@ -30,13 +30,33 @@ pub(super) fn preview(params: &Params, listing: &Value, input: &str) -> Result<V
     }
     let mut wire = vec![0; hex.len() / 2];
     faster_hex::hex_decode(hex, &mut wire).map_err(|e| e.to_string())?;
-    // Fixed isolated first vote interval [12, 732). Never sample a replacement kernel.
-    let kernel = active_kernel(params, 12).ok_or("missing first listing kernel")?;
-    if (13..732).any(|daa| active_kernel(params, daa) != Some(kernel)) {
+    let mut window = None;
+    let (from, until) = if params.palw_tb1_carriage.is_some_and(|r| r.version == kaspa_consensus_core::palw_tb1::carriage::RESERVED_MARKET_VERSION) {
+        let from = params.palw_tb1_direct.as_ref().ok_or("missing direct service")?.open_daa;
+        let profile = params.public_model_profile_at(from).ok_or("inactive direct MAD2 enrollment")?;
+        let allocation = params.palw_model_bond_allocation_v1.as_ref().ok_or("missing allocation epoch")?;
+        let start = allocation.activation.daa_score();
+        let until = start.checked_add(allocation.policy.epoch_daa).ok_or("allocation epoch overflow")?
+            .min(profile.service_until_exclusive);
+        if from != profile.activation_daa || from < start || from >= until || params.palw_mad2_plan_at(from) != Some(profile.admission_plan) {
+            return Err("direct MAD2 service cannot open in the first allocation epoch".into());
+        }
+        window = Some(json!({
+            "fromDaa": from, "untilExclusive": until, "serviceUntilExclusive": profile.service_until_exclusive,
+            "allocationFromDaa": start, "epochDaa": allocation.policy.epoch_daa, "seasoningEpochs": allocation.policy.seasoning_epochs,
+            "serviceBondSompi": profile.service_bond_sompi, "planId": profile.admission_plan, "policy": profile.policy_id,
+        }));
+        (from, until)
+    } else {
+        // Original V09/W09 vote interval. Never sample a replacement kernel.
+        (12, 732)
+    };
+    let kernel = active_kernel(params, from).ok_or("missing first listing kernel")?;
+    if (from + 1..until).any(|daa| active_kernel(params, daa) != Some(kernel)) {
         return Err("first listing kernel changes during vote".into());
     }
-    Ok(json!({
+    Ok((json!({
         "generation": 1, "kernelContract": kernel, "descriptor": descriptor, "artifactRoot": inventory_root,
         "registrationRef": hex64_registration_ref(class_id, inventory_root, container, &wire),
-    }))
+    }), window))
 }

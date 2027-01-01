@@ -23,6 +23,24 @@ def committee(wire, native):
           and wire.startswith((b'MSKPDV09', b'MSKPDW09')) and wire[8:28] == struct.pack('<IQQ',1,16,40)
           and m.hash_bytes(wire) == native['manifestSha256'] and native['network'] == NET,
           'wrong isolated genesis')
+    return _committee(wire, native, direct=False)
+
+
+def direct_committee(wire, native):
+    """Open the MAD2 assignment of a W13 Genesis without any predecessor service."""
+    from paid_direct_genesis import RESERVED_VERSION, WIRE_SIZE, direct_wire
+    check(type(wire) is bytes and wire.startswith(b'MSKPDW13') and direct_wire(wire)
+          and native['tb1CarriageVersion'] == RESERVED_VERSION == struct.unpack_from('<H', wire, WIRE_SIZE)[0]
+          and m.hash_bytes(wire) == native['manifestSha256'] and native['network'] == NET
+          and wire[8:28] == struct.pack('<IQQ', 1, native['fullDaa'], native['tb1DirectService']['openDaa'])
+          and not any(wire[PLAN_START+64:PLAN_START+PLAN_LEN])
+          and 'predecessorPlan' not in native and 'recoveryDaa' not in native,
+          'wrong direct Genesis or nonzero predecessor rights')
+    g.check_deferred_listing(native)
+    return _committee(wire, native, direct=True)
+
+
+def _committee(wire, native, *, direct):
     plan = wire[PLAN_START:PLAN_START+PLAN_LEN]
     table = [wire[i:i+KEY_WIDTH] for i in range(BOND_START-KEY_WIDTH, BOND_START+28*KEY_WIDTH, KEY_WIDTH)]
     check(len(set(table)) == 29 and all(any(k) for k in table), 'invalid genesis identities')
@@ -35,7 +53,7 @@ def committee(wire, native):
           'uncommitted assignment')
     seats = [dict(bond=dict(transactionId=digest(native['premineTxid']),index=i+4),
                   stopKeyHex=stop[i].hex(),resumeKeyHex=resume[i].hex()) for i in range(4)]
-    document = dict(network=NET,planId=sha3_512(b'MISAKA/private/TB1/isolated-bootstrap/v1'+plan).hexdigest(),
+    document = dict(network=NET,planId=plan[:64].hex() if direct else sha3_512(b'MISAKA/private/TB1/isolated-bootstrap/v1'+plan).hexdigest(),
                     mad2TermsHex=terms.hex(),mad2EnrollmentPayloadHex=(b'MAD2AU01'+plan+terms).hex(),serviceSeats=seats)
     expected = dict(policy=policy.hex(),version=1,rosterMarker=m.marker(digest(native['genesis']),roster))
     return document, expected, m.dev_address(table[1]), m.dev_address(table[0])
@@ -236,13 +254,19 @@ def check_model_input(row, stage, parent, *, vote=None, proposal=None):
           'unexpected model blocker or existing decision')
 
 
+def consent_owner(root, native, index):
+    check(index in range(4,8), 'unknown committee bond')
+    node = index+1 if native.get('tb1CarriageVersion') == 6 else index-3
+    return root/f'node-{node}/keys/bond-{index}-owner.seed'
+
+
 class Stage:
     def __init__(self, parent, stage, point, folder, commitment):
         self.parent,self.s,self.plan = parent,parent.session,parent.plan
         self.stage,self.point,self.folder,self.commitment = stage,point,folder,commitment
         self.output = folder/'signed-stage.json'
         self.files = {}
-        self.base = dict(version=1,genesis=self.s.native['genesis'],sourceCommit=g.PIN,stage=stage,point=point,
+        self.base = dict(version=1,genesis=self.s.native['genesis'],sourceCommit=self.s.native['build']['sourceCommit'],stage=stage,point=point,
                          reportPin=parent.market.report_pin,planPin=parent.plan_pin,directory=str(folder),
                          coins={r:deepcopy(parent.market.coins[r]) for r in g.GROUPS[stage]})
         self.write('intent.json',self.base)
@@ -337,6 +361,11 @@ class Stage:
               and receipt['dry_run'] is True and receipt['submitted'] is False, 'wrong binding preview')
         return {}
 
+    def service_end(self):
+        if self.s.native.get('tb1CarriageVersion') == 6:
+            return number(self.plan['serviceUntilExclusive'],1)
+        return 4136
+
     def enrollment(self,manifest,companion,label):
         r = self.cli(label,'review-mad2-enrollment','--class',g.SMOL,'--manifest',manifest)
         bind = r['bindingReview']
@@ -346,7 +375,7 @@ class Stage:
               and r['authorityEnrolled'] is False and r['fundedGovernanceActive'] is True
               and r['commonAdmissionActive'] is True and r['marketMigrationActive'] is True
               and r['enrollmentEligibilityError'] is None and r['committeeConsentTransactionPresent'] is companion
-              and r['marketAndAuthorityPreflightPassed'] is companion and r['serviceUntilExclusive']==4136
+              and r['marketAndAuthorityPreflightPassed'] is companion and r['serviceUntilExclusive']==self.service_end()
               and same({k:r[k] for k in self.parent.terms},self.parent.terms)
               and bind['class']==g.SMOL and bind['inventory']==g.INVENTORY and bind['container']==g.CONTAINER
               and bind['activeRegistrant'] is None and r['genesisMarkets']
@@ -359,13 +388,13 @@ class Stage:
         self.enrollment(manifest,False,'base')
         review = self.cli('seats','review-mad2-service-bonds','--manifest',manifest)
         seats = review['seats']
-        check(review['admissionPlan']==base['planId'] and review['serviceUntilExclusive']==4136
+        check(review['admissionPlan']==base['planId'] and review['serviceUntilExclusive']==self.service_end()
               and len(seats)==4 and len({digest(x['message']) for x in seats})==4
               and all(number(row['slot'])==i and same(row['bond'],base['serviceSeats'][i]['bond'])
                       for i,row in enumerate(seats)), 'unreviewed service seats')
         signatures = []
         for i,row in enumerate(seats):
-            owner = self.parent.root/f'node-{i+1}/keys/bond-{i+4}-owner.seed'
+            owner = consent_owner(self.parent.root,self.s.native,i+4)
             item = self.cli('owner'+str(i+4),'sign-mad2-service-bond','--manifest',manifest,'--slot',i,
                             '--approved-message',row['message'],'--owner-seed',owner,roles=(f'owner{i+4}',))
             check(set(item)=={'slot','message','signatureHex'} and number(item['slot'])==i

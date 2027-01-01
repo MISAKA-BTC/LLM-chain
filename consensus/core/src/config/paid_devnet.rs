@@ -504,6 +504,14 @@ impl GenesisManifest {
         }
         manifest.pin = pin;
         manifest.genesis_hash = manifest.genesis()?.hash;
+        if manifest.direct.is_some() {
+            let domain = crate::palw_attempt_v2::palw_network_domain_v2_for(NETWORK.to_string().as_bytes(), Some(manifest.genesis_hash));
+            let payload = mad2_authority::enrollment_payload(&manifest.predecessor, &terms).map_err(io::Error::other)?;
+            let marker = mad2_authority::roster_marker(domain.as_bytes(), 1, 1, manifest.ballot.iter().map(|key| key.as_slice()));
+            if mad2_authority::assigned_payload(&payload, manifest.predecessor_id(), domain.as_bytes()) != Some((marker, safety, 1)) {
+                return Err(io::Error::other("direct MAD2 enrollment does not open the Genesis assignment"));
+            }
+        }
         Ok(manifest)
     }
 

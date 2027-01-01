@@ -92,9 +92,25 @@ pub fn assigned_payload(payload: &[u8], plan_id: Hash64, network: [u8; 64]) -> O
 }
 
 pub fn enrolled_terms(payload: &[u8], plan_id: Hash64) -> Option<&[u8]> {
-    let mut terms = payload.strip_prefix(TAG)?;
+    committed_terms(payload.strip_prefix(TAG)?, plan_id)
+}
+
+// A direct Genesis pins the assignment alone. The fixed-width predecessor
+// area after isolation is reserved zero, so it cannot confer a Holder key or
+// a calendar. Historical plans still commit every byte via Tb1BootstrapPlan::id.
+// Use this same opening for CLI review, template selection and funded admission.
+fn committed_terms(body: &[u8], plan_id: Hash64) -> Option<&[u8]> {
+    let mut terms = body;
     let plan: Tb1BootstrapPlan = borsh::BorshDeserialize::deserialize(&mut terms).ok()?;
-    if plan.id() != plan_id || plan.isolation != assignment_digest(terms) {
+    if plan.isolation != assignment_digest(terms) {
+        return None;
+    }
+    if plan.isolation == plan_id {
+        let end = body.len().checked_sub(terms.len())?;
+        if body.get(plan.isolation.as_byte_slice().len()..end)?.iter().any(|&byte| byte != 0) {
+            return None;
+        }
+    } else if plan.id() != plan_id {
         return None;
     }
     Some(terms)
@@ -168,13 +184,9 @@ pub fn funded_roster(
     authority: AdmissionAuthorityReceipt, state: &crate::palw_state_v2::PalwChainStateV2, daa: u64,
     unspent: impl FnMut(&crate::tx::TransactionOutpoint) -> Option<u64>,
 ) -> Option<FundedRoster> {
-    use borsh::BorshDeserialize;
     if authority.policy != profile.policy_id || daa >= profile.service_until_exclusive { return None; }
-    let terms = super::mad2_admission::carrier(txs, TAG)?;
-    let mut input = terms;
-    let plan = Tb1BootstrapPlan::deserialize(&mut input).ok()?;
-    if plan.id() != profile.admission_plan || assignment_digest(input) != plan.isolation
-        || decode_terms(input, network)? != (authority.marker, authority.policy, authority.version) { return None; }
+    let input = committed_terms(super::mad2_admission::carrier(txs, TAG)?, profile.admission_plan)?;
+    if decode_terms(input, network)? != (authority.marker, authority.policy, authority.version) { return None; }
     fund_terms(input, txs, profile, network, authority, state, unspent)
 }
 
@@ -231,3 +243,41 @@ pub(super) fn fund_terms(
 /// Elapsed native clock since an authenticated activity observation. DNS replay
 /// applies its historical leak threshold; model governance uses the age only.
 pub(crate) fn silence_daa(now: u64, last: u64) -> u64 { now.saturating_sub(last) }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mad2_direct_assignment_opens_only_with_reserved_zero_predecessor() {
+        let keys: [_; 4] = std::array::from_fn(|i| MLDSA87VerificationKey::new([i as u8 + 1; KEY_BYTES]));
+        let policy = Hash64::from_u64_word(47);
+        let terms = assignment_terms(policy, 1, 1, 1, &keys).unwrap();
+        let id = assignment_digest(&terms);
+        let mut plan = Tb1BootstrapPlan {
+            isolation: id, holder_keys: [[0; KEY_BYTES]; 4], exchange_blue: 0, complaint_blue: 0, reveal_blue: 0,
+            consistent_blue: 0, ready_blue: 0, rounds: [[0; 3]; 2],
+        };
+        let payload = enrollment_payload(&plan, &terms).unwrap();
+        let domain = [8; 64];
+        let expected = (roster_marker(domain, 1, 1, keys.iter().map(|key| key.as_slice())), policy, 1);
+        assert_ne!(id, plan.id());
+        assert_eq!(assigned_payload(&payload, id, domain), Some(expected));
+        assert_eq!(assigned_payload(&payload, plan.id(), domain), Some(expected));
+        assert!(assigned_payload(&payload, policy, domain).is_none());
+        let end = payload.len() - terms.len();
+        let mut bad = payload.clone();
+        for i in [0, TAG.len(), TAG.len() + 64, end - 1, end, payload.len() - 1] {
+            bad[i] ^= 1;
+            assert!(assigned_payload(&bad, id, domain).is_none());
+            bad[i] ^= 1;
+        }
+        assert!(assigned_payload(&payload[..end - 1], id, domain).is_none());
+        plan.rounds[0][0] = 1;
+        plan.holder_keys[1][0] = 2;
+        let legacy = enrollment_payload(&plan, &terms).unwrap();
+        assert_eq!(assigned_payload(&legacy, plan.id(), domain), Some(expected));
+        assert!(assigned_payload(&legacy, id, domain).is_none());
+        assert!(assigned_payload(&payload, plan.id(), domain).is_none());
+    }
+}

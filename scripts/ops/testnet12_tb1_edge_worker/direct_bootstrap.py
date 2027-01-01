@@ -336,7 +336,7 @@ def _links(peer, ids, i, *, required):
     return seen==expected
 
 
-def advance_clock(root, prepared, native, peers, ids, clock, channel, check):
+def advance_clock(root, prepared, native, peers, ids, clock, channel, check, *, admission=None):
     """A single bounded cutover after independent receipt checks. No RPC mining or peer override."""
     from palw_fleet_pin import selected
     from paid_direct_genesis import RESERVED_VERSION
@@ -360,6 +360,10 @@ def advance_clock(root, prepared, native, peers, ids, clock, channel, check):
     order = dict(genesis=hash64(native['genesis']),profile=hash64(base['profileId']),
                  sink=hash64(base['bootstrapBlock']),peers=ids,portBase=prepared['portBase'],
                  payAddress=treasury,untilMs=clock.wall_stop//1_000_000)
+    if admission is not None:
+        from .direct_admission import window
+        activation, _ = window(admission,activation,end)
+        order['firstListing'] = True
     raw = canonical(order)
     require(0<len(raw)<=4096 and 0<order['untilMs']-time.time_ns()//1_000_000<=3_000_000,
             'expired or invalid preparation order')
@@ -414,13 +418,30 @@ def run_prefix(root, clock, *, terms, guard):
 
     def ready(check,peers,ids,channel):
         evidence = verify_replay(peers,ids,native,report,confirmation,check)
+        if "paidPair" in book:
+            from .direct_allocation import selected_admission
+            check()
+            selected = selected_admission(root,native,book,confirmation,report)
+            # Retain public sources only. A payment review cannot supply a YES.
+            proof = dict(planSha256=allocation, confirmationSha256=f.pin(confirmation),
+                         committeeSha256=f.pin(selected["manifest"]), coins=selected["coins"])
+            _save(root/'direct-prefix-run'/'admission-sources.json', canonical(proof))
+            check()
         _save(root/'direct-prefix-run'/'replayed.json',canonical(dict(**evidence,prefixSha256=f.pin(prefix))))
         check()
         # A worker may identify the new block. Never accept roots or scores from it.
-        block = advance_clock(root,prepared,native,peers,ids,clock,channel,check)
+        worker = None
+        if "paidPair" in book:
+            from .direct_admission import _Admission
+            worker = _Admission(root,prepared['launch'],prefix,inspected,evidence,peers,ids,book,selected,check)
+        block = advance_clock(root,prepared,native,peers,ids,clock,channel,check,
+                              admission=worker.meta if worker else None)
+        if worker:
+            block = worker.follow(block)
         parent = observe_anchor(peers,native,evidence,block,check)
         if "paidPair" in book:
             parent["admission"] = pair_admission(peers, native, parent, check)
+            worker.confirm(parent["admission"])
         return parent
 
     observation = _run_nodes(root,prefix,native,active,ready)

@@ -40,7 +40,7 @@ Paid isolated inspection/node: --print-paid-devnet-genesis|--paid-devnet-node|--
   Only this stage accepts --prefix-history ABSOLUTE_JSON SHA256 for ordinary block-by-block predecessor validation.
   --prefix-follow on one W13 archive waits for the eight replayed identities on stdin before ordinary clock recovery.
   --paid-exec-realtime enables current-round-only production on an isolated GC2 EXEC annex with a TX profile.
-  --tb1-first-listing JSON previews a private MSKPDV09 opening in inspection mode only.
+  --tb1-first-listing JSON previews the deferred private MAD2 opening in inspection mode only.
   --paid-native-pq FILE SHA256 activates native AccountPolicy only on fresh paid genesis. Cannot combine with --paid-falcon.
   --paid-falcon FILE SHA256 pins the PQ account and Falcon schedule from first startup on a fresh paid genesis.
   --isolated-delivery-receiver ABSOLUTE_JSON SHA256 pins the paid P2 local receipt service (Unix archival only).
@@ -691,7 +691,11 @@ fn run(raw: Vec<String>) -> Result<(), String> {
                 match (network.as_str(), flag.as_str()) {
                     ("devnet-1", "--tb1-edge-preview") => summary["tb1EdgePreview"] = edge_preview::preview(&params, preimages)?,
                     ("devnet-1", "--tb1-first-listing") => {
-                        summary["firstListing"] = first_listing::preview(&params, &summary["deferredListing"], preimages)?;
+                        let (opening, window) = first_listing::preview(&params, &summary["deferredListing"], preimages)?;
+                        summary["firstListing"] = opening;
+                        if let Some(window) = window {
+                            summary["firstListingWindow"] = window;
+                        }
                     }
                     _ => return Err("invalid isolated TB1 inspection".into()),
                 }

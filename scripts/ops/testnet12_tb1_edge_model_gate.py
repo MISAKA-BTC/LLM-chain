@@ -74,18 +74,22 @@ def funded_sources(report, report_pin, genesis, peers):
     return result
 
 
+def read_model_views(peer, point, bond):
+    from testnet12_public_fence_preflight import unique_object
+    result = {}
+    for name, view, key in (('model', 'mad2-admission', SMOL), ('capital', 'capital-assignment', bond),
+                            ('market', 'moe3-market', SMOL)):
+        reply = peer.call('getPalwFenceSchedule', dict(view=view, key=key))
+        check(reply['available'] is True and reply['found'] is True and reply['nowDaa'] == candidate(point),
+              'unavailable or stale native view')
+        result[name] = json.loads(reply['viewJson'], object_pairs_hook=unique_object)
+    return result
+
+
 def observe_views(fleet, point, bond):
     """Use only the parent's already connected private Fleet, bracketed on the same selection."""
-    from testnet12_public_fence_preflight import unique_object
-
     def read(peer):
-        result = {}
-        for name, view, key in (('model', 'mad2-admission', SMOL), ('capital', 'capital-assignment', bond),
-                                ('market', 'moe3-market', SMOL)):
-            reply = peer.call('getPalwFenceSchedule', dict(view=view, key=key))
-            check(reply['available'] is True and reply['found'] is True and reply['nowDaa'] == candidate(point),
-                  'unavailable or stale native view')
-            result[name] = json.loads(reply['viewJson'], object_pairs_hook=unique_object)
+        result = read_model_views(peer,point,bond)
         if 'firstExecV4Daa' in fleet.after.get('tb1Generation', {}):
             from testnet12_paid_producer import _view
             result['allocation'] = _view(peer, 'model-allocation', '')
@@ -186,7 +190,8 @@ class EarlyModel:
     def next_stage(self):
         return next((s for s in GROUPS if s not in self.records), None)
 
-    def _views(self, point, views, count):
+    def _views(self, point, views, count, *, allocation_from=FROM, width=WIDTH):
+        promote = allocation_from + 2*width
         check(set(views) == set(self.peers) and all(same(v, views[self.peers[0]]) for v in views.values()),
               'eight different or absent observations')
         docs = views[self.peers[0]]
@@ -200,8 +205,8 @@ class EarlyModel:
               and a['commonAdmissionActive'] is True and row['model'] == m['model'] == SMOL
               and row['registeredTirInventoryRoot'] == INVENTORY and row['stopped'] is m['stopped'] is False
               and row['burnPaused'] is False and c['bondActive'] is True and c['bond'] == self.bond
-              and c['fence']['status'] == 'active' and c['fence']['allocationFromDaa'] == FROM
-              and number(c['fence']['allocationEpoch']) == (now-FROM)//WIDTH, 'wrong clock, model or bond')
+              and c['fence']['status'] == 'active' and c['fence']['allocationFromDaa'] == allocation_from
+              and number(c['fence']['allocationEpoch']) == (now-allocation_from)//width, 'wrong clock, model or bond')
         binding = row['containerBinding']
         if count == 0:
             check(binding is None, 'already bound')
@@ -213,11 +218,12 @@ class EarlyModel:
             check(a['authorityEnrolled'] is True and same(a['authority'], self.authority), 'wrong enrollment')
         if count < 4:
             check(row['effectiveAdmissionYes'] is None, 'unexpected previous decision')
-            if 'firstExecV4Daa' in self.native['tb1Generation']:
+            first_pool = 'firstExecV4Daa' in self.native.get('tb1Generation', {})
+            if first_pool or self.native.get('tb1CarriageVersion') == 6:
                 check(row['marketExists'] is row['marketMigrationPending'] is False
                       and m['market'] is None and m['wholeMarketMigrated'] is m['wholeMarketMigrationPending'] is False,
                       'market already opened or migrating before the first YES')
-                if count == 3:
+                if first_pool and count == 3:
                     from testnet12_tb1_first_exec import observe_proposal
                     observe_proposal(self.native, point, [views[p]['allocation'] for p in self.peers],
                                      model=SMOL, anchor=self.records['proposal']['block'], deadline=self.deadline)
@@ -247,13 +253,13 @@ class EarlyModel:
                   'wrong capital sequence or epoch')
             if count == 5:
                 check(same(c['pending'], target) and c['effective'] == [] and c['pendingPromotionEpoch'] == 2
-                      and c['pendingPromotionDaa'] == PROMOTE, 'wrong pending capital')
+                      and c['pendingPromotionDaa'] == promote, 'wrong pending capital')
             else:
                 check(same(c['effective'], target) and c['pending'] is c['pendingPromotionEpoch'] is
                       c['pendingPromotionDaa'] is None, 'capital not effective')
                 alloc = row['selectedEpochAllocation']
-                check(row['selectedAllocationEpoch'] == alloc['epoch'] == 2 and alloc['epochStartDaa'] == PROMOTE
-                      and row['nextAllocationBoundaryDaa'] == PROMOTE+WIDTH and isinstance(alloc['weight'], str)
+                check(row['selectedAllocationEpoch'] == alloc['epoch'] == 2 and alloc['epochStartDaa'] == promote
+                      and row['nextAllocationBoundaryDaa'] == promote+width and isinstance(alloc['weight'], str)
                       and re.fullmatch('[1-9][0-9]*', alloc['weight']) and int(alloc['weight']) >= self.minimum['weight']
                       and all(number(alloc[k]) >= self.minimum[k] for k in ('availableSompi','availableBlockUnits')),
                       'missing or insufficient selected allocation')

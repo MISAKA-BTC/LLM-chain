@@ -950,6 +950,26 @@ pub fn palw_status_view_checked_with_fees_v1(
     Ok(doc)
 }
 
+// Report an observed empty allocation epoch separately from an absent
+// model row. This is not a grant: all ordinary per-bond checks still apply.
+fn selected_allocation_bootstrap(
+    budget: &crate::palw_bond_budget_v1::PalwBondBudgetStateV1,
+    mirror: &crate::palw_bond_budget_v1::PalwBondBudgetMirrorV1,
+    model: &Hash64, selected: u64, now: u64,
+) -> Option<Value> {
+    let epoch = budget.header.allocation?;
+    let policy = mirror.allocation_at(selected)?;
+    let end = mirror.next_allocation_boundary(selected)?;
+    if !budget.allocation_bootstrapping_v1() || budget.models.contains_key(model)
+        || mirror.policy.digest() != budget.header.policy_digest
+        || mirror.allocation_epoch_at(selected)? != epoch.index || end.checked_sub(policy.epoch_daa)? != epoch.start_daa
+        || now < selected || now >= end
+    {
+        return None;
+    }
+    Some(json!({"epoch": epoch.index, "epochStartDaa": epoch.start_daa, "untilExclusive": end, "sumA": epoch.sum_a.to_string()}))
+}
+
 fn palw_status_view_unchecked_with_cut_v1(
     state: &PalwChainStateV2,
     params: &PalwStateParamsV2,
@@ -1206,6 +1226,8 @@ fn palw_status_view_unchecked_with_cut_v1(
                     "containerBinding": crate::palw_tir_container_v1::palw_tir_bound_container_v1(state, m)
                         .map(|row| json!({"containerRoot": row.container_root, "boundDaa": row.bound_daa})),
                     "selectedEpochAllocation": allocation,
+                    "selectedAllocationBootstrap": state.bond_budget().and_then(|budget|
+                        selected_allocation_bootstrap(budget, allocation_policy?, &m, selected_daa?, now)),
                     "selectedAllocationEpoch": selected_epoch,
                     "nextAllocationBoundaryDaa": next_boundary,
                     "stopped": state.common_model_stopped(m),
@@ -1247,6 +1269,31 @@ fn palw_status_view_unchecked_with_cut_v1(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mad2_empty_epoch_requires_current_selected_allocation_and_no_roll() {
+        use crate::palw_bond_budget_v1::{
+            PalwAllocationEpochV1, PalwAllocationWeightV1, PalwBondBudgetMirrorV1, PalwBondBudgetStateV1,
+            PalwModelAllocationPolicyV1,
+        };
+        let mirror = PalwBondBudgetMirrorV1 {
+            from_daa: 11, policy: crate::palw_values_p4_v1::palw_bond_budget_policy_provisional_v1(),
+            allocation: Some((11, PalwModelAllocationPolicyV1::equal_weight_v4())),
+        };
+        let mut book = PalwBondBudgetStateV1::new(11, &mirror.policy);
+        let id = Hash64::from_u64_word(1);
+        assert!(selected_allocation_bootstrap(&book, &mirror, &id, 16, 17).is_none());
+        book.header.allocation = Some(PalwAllocationEpochV1 {
+            index: 0, start_daa: 11, sum_a: PalwAllocationWeightV1::ZERO, accrued_sompi: 0,
+        });
+        assert_eq!(selected_allocation_bootstrap(&book, &mirror, &id, 16, 17),
+                   Some(json!({"epoch":0,"epochStartDaa":11,"untilExclusive":731,"sumA":"0"})));
+        for (selected, now) in [(10, 11), (16, 15), (730, 731), (731, 732)] {
+            assert!(selected_allocation_bootstrap(&book, &mirror, &id, selected, now).is_none());
+        }
+        book.header.allocation.as_mut().unwrap().sum_a = PalwAllocationWeightV1::from(1u64);
+        assert!(selected_allocation_bootstrap(&book, &mirror, &id, 16, 17).is_none());
+    }
 
     #[test]
     fn first_exec_allocation_view_preserves_unweighted_listings_and_the_original_boundary() {

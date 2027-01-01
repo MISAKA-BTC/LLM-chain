@@ -44,8 +44,8 @@ class Review:
         return self.original.model_original(stage,point,report_pin)
     def check(self,request):
         self.guard()
-        need(request['version']==1 and request['genesis']==self.p.capture.native['genesis']
-             and request['sourceCommit']==g.PIN and request['reportPin']==self.p.report_pin
+        need(request['version']==1 and request['genesis']==self.original.session.native['genesis']
+             and request['sourceCommit']==self.original.session.native['build']['sourceCommit'] and request['reportPin']==self.p.report_pin
              and request['planPin']==self.inv.admission_pin==f.pin(self.inv.admission)
              and request['stage']==self.stage and request['point']==self.point
              and request['directory']==str(self.directory)
@@ -66,7 +66,7 @@ class Review:
              m.decode(orig.read(self.directory/(step+'.request.json')))==request,'wrong signer request')
         tail=argv[len(prefix):]
         group='palw' if step=='binding' else 'bond' if step in ('assign','capital') else 'mining'
-        need(local_command(tail,self.p.watch.root) and tail[0]==group,'wrong command or nonlocal arguments')
+        need(local_command(tail,self.original.root) and tail[0]==group,'wrong command or nonlocal arguments')
         if step in ('assign','capital'):
             expected=[dict(model=g.SMOL,splitSompi=0,rewardSompi=0,blockUnits=1000000,userEscrow=False)]
             path=self.directory/'continuity.json'
@@ -84,7 +84,7 @@ class Review:
                  and tail[tail.index('--model')+1]==g.SMOL,'wrong vote')
         if step.startswith('owner'):
             i=int(step[-1])
-            need(tail[tail.index('--owner-seed')+1]==str(self.p.watch.root/f'node-{i-3}/keys/bond-{i}-owner.seed'),
+            need(tail[tail.index('--owner-seed')+1]==str(orig.consent_owner(self.original.root,self.original.session.native,i)),
                  'wrong consent owner')
         orig.save(self.directory/(step+'.authorized.json'),f.encoded(dict(request=f.pin(request))))
         self.last=deepcopy(request)
@@ -97,7 +97,7 @@ class Review:
             need(not called and self.last is None and self.supplier is None, 'reused or early owner input')
             called=True
             self.guard()
-            path=self.p.watch.root/'node-1/keys/bond-0-owner.seed'
+            path=self.original.root/'node-1/keys/bond-0-owner.seed'
             seed=orig.read(path)
             need(len(seed)==32,'invalid seed')
             import mac_paid_devnet_genesis as k
@@ -110,7 +110,7 @@ class Review:
         prefix=self.original.prefix
         need(cwd==self.directory and stage==self.stage and argv[:len(prefix)]==prefix
              and type(signing) is bool and prefix[:2]==['--network','devnet-1']
-             and local_command(argv[len(prefix):],self.p.watch.root),
+             and local_command(argv[len(prefix):],self.original.root),
              'wrong model invocation')
         if signing:
             self.check(self.last)
@@ -118,14 +118,14 @@ class Review:
             self.last=self.supplier=None
         else:
             need(self.last is None and stdin is None and argv[len(prefix)]=='mining' and argv[len(prefix)+1] in READ,'unexpected unsigned command')
-        return wallet._execute(self.w.root,self.w.cli,argv,cwd,self.guard,stdin,original=True)
+        return wallet._execute(self.original.root,self.w.cli,argv,cwd,self.guard,stdin,original=True)
     def review(self,scope,*,packet,receipt,terms):
         self.check(scope)
         stage=self.stage
         reply=m.decode(receipt)
         if stage=='binding':
             parts=dict(packet)
-            txs=m.binding(self.p.capture.native,self.p.market.coins['modelBinding'],self.point,packet,reply)
+            txs=m.binding(self.original.session.native,self.p.market.coins['modelBinding'],self.point,packet,reply)
         else:
             parts={'signed-stage.json':packet}
             txs=m.decode(packet)['transactions']

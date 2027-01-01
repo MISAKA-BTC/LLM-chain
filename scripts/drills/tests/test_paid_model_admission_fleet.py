@@ -160,6 +160,25 @@ class FleetTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             confirm_decisions(self.peers, h(2), pin)
 
+    def test_only_explicit_unrolled_empty_epoch_can_explain_missing_model_row(self):
+        from paid_autonomous_four import confirm_decisions
+        pin = dict(MANIFEST, modelDecisions={IDS[1]: h(61)}, requireSelectedEconomics=True)
+        rows = [p.responses[IDS[1]]['model'] for p in self.peers]
+        for row in rows:
+            row.update(selectedEpochAllocation=None, selectedAllocationEpoch=0, nextAllocationBoundaryDaa=731,
+                       selectedAllocationBootstrap=dict(epoch=0, epochStartDaa=11, untilExclusive=731, sumA='0'))
+        report = confirm_decisions(self.peers, h(2), pin)
+        self.assertIsNone(report['models'][IDS[1]][1]['model']['selectedEpochAllocation'])
+        for k,value in [('sumA','1'), ('sumA',0), ('epoch',1), ('epochStartDaa',29), ('untilExclusive',29)]:
+            before = rows[-1]['selectedAllocationBootstrap']
+            rows[-1]['selectedAllocationBootstrap'] = dict(before,**{k:value})
+            with self.subTest(key=k), self.assertRaisesRegex(ValueError,'invalid_allocation_bootstrap'):
+                confirm_decisions(self.peers, h(2), pin)
+            rows[-1]['selectedAllocationBootstrap'] = before
+        rows[-1]['selectedAllocationBootstrap'] = None
+        with self.assertRaisesRegex(ValueError,'allocation_unconfirmed'):
+            confirm_decisions(self.peers,h(2),pin)
+
     def test_all_peers_must_observe_selected_model_allocation_and_market_before_fleet_start(self):
         from paid_autonomous_four import confirm_decisions
         pin = dict(MANIFEST, modelDecisions={m: h(60+i) for i, m in enumerate(IDS[:-1])},

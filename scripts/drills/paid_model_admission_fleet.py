@@ -136,7 +136,10 @@ def read_admission(peer, model, point):
         "effectiveAdmissionOpening", "effectiveAdmissionAuthority", "authorized", "miningAuthorized", "stopped")}
     # Retain exactly the selected-parent economic fields. Older sources
     # can lack them. Absence is not an observed allocation or an empty one.
-    for field in ("marketExists", "selectedEpochAllocation", "selectedAllocationEpoch"):
+    fields = ("marketExists", "selectedEpochAllocation", "selectedAllocationEpoch")
+    if row.get("selectedAllocationBootstrap") is not None:
+        fields += ("selectedAllocationBootstrap", "nextAllocationBoundaryDaa")
+    for field in fields:
         if field in row:
             result["model"][field] = row[field]
     return result
@@ -147,6 +150,19 @@ def selected_economics(row, point):
     allocation = row.get("selectedEpochAllocation")
     if row.get("marketExists") is not True:
         return "market_unconfirmed"
+    empty = row.get("selectedAllocationBootstrap")
+    if empty is not None:
+        # Empty capital is an explicit consensus observation. It supplies
+        # neither a per-model allocation nor a reserved first EXEC.
+        try:
+            if (row["selectedEpochAllocation"] is not None or empty["sumA"] != "0"
+                    or score(empty["epoch"]) != score(row["selectedAllocationEpoch"])
+                    or score(empty["untilExclusive"]) != score(row["nextAllocationBoundaryDaa"])
+                    or not score(empty["epochStartDaa"]) <= score(point["daa"]) < score(point["nowDaa"]) < empty["untilExclusive"]):
+                return "invalid_allocation_bootstrap"
+        except (KeyError, ValueError, TypeError):
+            return "invalid_allocation_bootstrap"
+        return "observed"
     if not isinstance(allocation, dict):
         return "allocation_unconfirmed"
     try:

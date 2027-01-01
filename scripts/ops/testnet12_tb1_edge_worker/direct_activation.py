@@ -257,6 +257,12 @@ def prepare_paid(root, native, *, activation, started, guard, approved_sha256, *
     proposal = dict(content['proposal'])
     _extend(proposal, exec_annex=annex)
     _check(cfg, fixed, proposal, policy, role)
+    if owner.get('paid_pair') is not None:
+        from .direct_admission import window
+        book = direct_wallet.allocation.plan(root,native,**{k:owner[k] for k in
+            ('seats','budget_sompi','reserved_sompi','protected','paid_pair')})
+        require(f.pin(book)==approved_sha256,'changed MAD2 funding')
+        window(book['admission'],proposal['activation_daa'],annex['activation_daa'])
     predecessor = f.pin(prepared)
     bootstrap._save(root/'direct-activation-pin.json', canonical(dict(activation=activation,
             predecessorSha256=predecessor, allocationSha256=approved_sha256, descriptor=descriptor)))
@@ -353,12 +359,19 @@ def fresh(directory, *, session, plan, activation, funding, node_binary, cli_bin
             == plan_pin['sha256'], 'different Genesis plan')
     bootstrap._save(root/'economics.json', launch.local.ECONOMICS.read_bytes())
     argv = launch.inspection(root, node_binary, source_commit)
+    paired = funding.get('paid_pair') is not None
+    if paired:
+        argv.extend(['--tb1-first-listing', canonical(launch.local.first_candidate()).decode()])
     raw = _preflight_output(argv, preparation_seconds, deadline, env=launch.local.environment(root), cwd=root)
     check()
     require(0 < len(raw) <= 8 << 20, 'invalid Genesis inspection length')
     native = json.loads(raw, object_pairs_hook=unique)
     require(native['manifestSha256'] == digest and native['tb1CarriageVersion'] == genesis.RESERVED_VERSION,
             'different bare Genesis')
+    if paired:
+        listing = dict(opening=native.pop('firstListing'), window=native.pop('firstListingWindow'))
+        bootstrap._save(root/'direct-first-listing.json', canonical(listing))
+        raw = canonical(native)
     native_pin = bootstrap._save(root/'direct-native-genesis.json', raw)
     prepared = launch.install(root, verification=ledger, source_commit=source_commit, node_binary=node_binary,
                               cli_binary=cli_binary, native=native, port_base=port_base)
@@ -371,7 +384,15 @@ def fresh(directory, *, session, plan, activation, funding, node_binary, cli_bin
     require(fixed['generationDescriptor'] == launch._json(directory, plan_pin, 16384)['rounds']['ROLE']['freezePolicy'],
             'different initial ROLE contract')
     check()
+    if paired:
+        # One purpose-specific payer, outside all bond, committee and Job keys.
+        # A resume reads it from the original directory and cannot mint another.
+        import secrets
+        genesis.create(root/'node-1'/'model-payer.seed', secrets.token_bytes(32))
     book = direct_wallet.allocation.plan(root, native, **funding)
+    if paired:
+        from .direct_admission import window
+        window(book['admission'],proposal['activation_daa'],annex['activation_daa'])
     parsed = direct_wallet.inspect(root, prepared, book)
     check()
     book_pin = bootstrap._save(root/'direct-owner-proposal.json', canonical(book))

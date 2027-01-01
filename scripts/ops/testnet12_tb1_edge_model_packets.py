@@ -151,7 +151,7 @@ def check_terms(session, stage, terms, receipt, payloads, ids, fees, point, comm
               and receipt['committeeConsentTransactionId'] == ids[1] and receipt['class'] == gate.SMOL
               and receipt['containerRoot'] == gate.CONTAINER, 'wrong enrollment or committee consent')
     elif stage == 'proposal':
-        check(set(terms) == {'proposalId','deadlineExclusive'} and terms['deadlineExclusive'] <= 4136,
+        check(set(terms) == {'proposalId','deadlineExclusive'} and terms['deadlineExclusive'] <= getattr(session,'service_until',4136),
               'proposal scope outside reviewed term')
         expected, original = proposal_wire(session.opening,session.authority,terms,payloads['proposalCarrier2'])
         check(payloads['proposalCarrier1'] == expected and receipt['transactionIds'] == ids
@@ -321,7 +321,11 @@ class Batches:
               and stage not in self.pins and number(point['blue']) >= self.session.funded_blue and gate.FROM <= number(point['virtual']) < gate.CLOSE
               and gate.candidate(point) < 732 and digest(point['sink']) != digest(point['parent']),
               'wrong stage, clock or repeated request')
-        check(funding.pin(review) == review_pin, 'changed independent review')
+        return self._checked(point,stage,packet,receipt,review,review_pin,self._live(point,stage,views))
+
+    def _checked(self, point, stage, packet, receipt, review, review_pin, commitment):
+        s = self.session
+        check(stage not in self.pins and funding.pin(review) == review_pin, 'repeated or changed independent review')
         if stage == 'binding':
             check(isinstance(packet,dict) and set(packet) == set(JOURNAL), 'need complete native journal')
             parts = dict(packet)
@@ -329,7 +333,7 @@ class Batches:
             parts = {'signed-stage.json':packet}
         parts['receipt.json'] = receipt
         check(all(type(x) is bytes and 0 < len(x) <= LIMIT for x in parts.values()), 'unbounded original')
-        expected = dict(version=1, sourceCommit=gate.PIN, genesis=s.native['genesis'], reportPin=self.report_pin,
+        expected = dict(version=1, sourceCommit=s.native['build']['sourceCommit'], genesis=s.native['genesis'], reportPin=self.report_pin,
                         stage=stage, point=point, files=scope_digest(parts), terms=review['terms'], rows=review['rows'])
         check(same(review,expected), 'different session, grant or original bytes')
         reply = decode(receipt)
@@ -353,7 +357,6 @@ class Batches:
         check(max(axes) <= 500000, 'bundle over block Mass')
         if stage == 'enroll':
             check(reply['payer'] == self.coins['committeeEnrollment']['address'], 'different enrollment payer')
-        commitment = self._live(point,stage,views)
         payloads = {role:raw(tx['payload']) for role,tx in zip(roles,txs,strict=True)}
         check_terms(s,stage,review['terms'],reply,payloads,ids,fees,point,commitment)
         # All bytes are existing CLI outputs, never key material or signer inputs.

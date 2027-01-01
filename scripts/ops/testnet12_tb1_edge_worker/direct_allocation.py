@@ -5,7 +5,7 @@ change can fund the next purpose. The supervisor owns exclusive authority,
 session deadlines, uncommitted reservations, processes and private stdin.
 No command line, implicit approval, retry of a signed request or new key.
 """
-from hashlib import blake2b, sha256
+from hashlib import blake2b, sha256, sha3_512
 import json
 import os
 from types import SimpleNamespace
@@ -23,7 +23,7 @@ f = pay.f
 OWNER_FLOAT = 100 * 10**8
 
 
-def _budget(budget, reserved, fixed, rows):
+def _budget(budget, reserved, fixed, rows, *, admission=None):
     require(set(budget) == set(reserved) == set(CEILINGS)
             and all(unsigned(reserved[k]) <= unsigned(budget[k]) <= cap for k,cap in CEILINGS.items())
             and reserved["splitFees"] <= reserved["allocationsIncludingSplit"],
@@ -33,6 +33,15 @@ def _budget(budget, reserved, fixed, rows):
     held.update(splitFees=split, allocationsIncludingSplit=split+sum(r["allocationTargetSompi"] for r in rows),
                 roles=fixed["cumulativeCapSompi"]+sum(r["capSompi"] for r in rows if r["stage"] == "ready"),
                 committee=4*fixed["exposureSompi"])
+    if admission is not None:
+        # Four independent MAD2 consents (bonds 4..7). TB1 service exposure
+        # on 0..3 must fit alongside its fees under the ROLE ceiling.
+        held["roles"] += held["committee"]
+        held["committee"] = 4 * unsigned(admission["serviceBondSompi"])
+        held["capital"] = unsigned(admission["assignmentSompi"])
+        held["dedicatedGenesisFees"] = unsigned(admission["bindingCapSompi"])
+        require(min(held[k] for k in ("capital","committee","dedicatedGenesisFees")) > 0,
+                "missing initial MAD2 obligations")
     remaining = {k:budget[k]-reserved[k]-held[k] for k in budget}
     require(min(remaining.values()) >= 0, "insufficient uncommitted session budget")
     return dict(budgetSompi=budget, otherReservationsSompi=reserved, heldSompi=held, remainingSompi=remaining)
@@ -121,6 +130,77 @@ def _pair_routes(pair, addresses, wire):
     return lanes
 
 
+def _check_admission_custody(root, wire):
+    """The four MAD2 seats use ballot keys 0..3 and bond owners 4..7."""
+    from testnet12_tb1_isolated_holders import BOND_START, KEY_WIDTH
+    expected = [(root/"node-1"/"keys"/"treasury.seed", -1)]
+    for i in range(4):
+        home = root/f"node-{i+1}"/"keys"
+        expected.append((root/f"node-{i+5}"/"keys"/f"bond-{i+4}-owner.seed", 2*(i+4)))
+        for j,role in enumerate(("ballot","stop","resume")):
+            expected.append((home/f"mad2-{role}.seed", 16+j*4+i))
+    for path, index in expected:
+        begin = BOND_START + index*KEY_WIDTH
+        require(sponsor_public(path) == wire[begin:begin+KEY_WIDTH], "different MAD2 payer, consent or roster key")
+
+
+def _first_listing(root, native, admission):
+    """Cross-check the native opening with the fixed local program and Genesis roster."""
+    import testnet12_tb1_paired_model as model
+    listing = pay._read(root/"direct-first-listing.json")
+    opening, window = listing["opening"], listing["window"]
+    end = unsigned(window["untilExclusive"])
+    start = unsigned(window["allocationFromDaa"])
+    width = unsigned(window["epochDaa"])
+    require(start+4 == native["fullDaa"] and width > 0 and end == min(start+width, admission["serviceUntilExclusive"])
+            and pay._same(window, dict(fromDaa=admission["serviceFromDaa"], untilExclusive=end,
+            allocationFromDaa=start, epochDaa=width, seasoningEpochs=1,
+            serviceUntilExclusive=admission["serviceUntilExclusive"], serviceBondSompi=admission["serviceBondSompi"],
+            planId=admission["planId"], policy=admission["authority"]["policy"]))
+            and admission["serviceFromDaa"] < end <= admission["serviceUntilExclusive"]
+            and set(opening) == {"generation","artifactRoot","registrationRef","descriptor","kernelContract"},
+            "wrong first MAD2 term or authority")
+    _, candidate = model.materials(opening)
+    candidate.pop("tokenizerId")
+    require(pay._same(dict(candidate,container=model.g.CONTAINER),dict(launch.local.first_candidate(),network="devnet-1")),
+            "different Genesis program disclosure")
+    proposal = sha3_512(b"MISAKA/private/isolated/admission/v1" +
+                        bytes.fromhex(native["genesis"]+opening["registrationRef"])).hexdigest()
+    return dict(opening=opening, proposalId=proposal, deadlineExclusive=end, allocationFromDaa=start, epochDaa=width)
+
+
+def _admission_routes(root, native, wire, addresses, routes, duty, mature):
+    """Route the seven ordinary lifecycle fees without sharing Job/ROLE inputs."""
+    import testnet12_tb1_paired_model as model
+    from testnet12_tb1_edge_treasury import BINDING_FLOAT
+    manifest, terms, owner, treasury = model.direct_committee(wire, native)
+    _check_admission_custody(root, wire)
+    payer = launch.local.dev_address(sponsor_public(root/"node-1"/"model-payer.seed"))
+    require(owner == addresses[0][0] and payer not in sum(addresses, ())
+            and all(launch.local.dev_address(wire[i:i+2592]) != payer for i in range(10644,85812,2592)),
+            "shared model fee key or changed binding owner")
+    # The fee UTXO is independent of the designated signer. Select a different
+    # source lane for owner 0 and distribute the two proposal carriers.
+    targets = {"modelBinding": (1,owner), "committeeEnrollment": (0,treasury),
+               "committeeBondConsent": (2,payer), "proposalCarrier1": (3,payer),
+               "proposalCarrier2": (0,payer), "quorumCarrier": (1,payer),
+               "capitalAssignmentCarrier": (2,payer)}
+    require(targets.keys() == model.m.CAPS.keys(), "different MAD2 carrier inventory")
+    for name,(index,address) in targets.items():
+        amount = BINDING_FLOAT if name == "modelBinding" else 416_625_000
+        routes[index].append((name, dict(availableSompi=amount, capSompi=model.m.CAPS[name],
+                                         matureDaa=unsigned(mature)), address))
+    gov = duty["model_governance"]
+    opened = unsigned(native["tb1DirectService"]["openDaa"])
+    term = unsigned(gov["service_until_exclusive"]) - unsigned(gov["activation_daa"])
+    require(term > 0, "expired governance term")
+    return dict(planId=manifest["planId"], committeeSha256=f.pin(manifest), authority=terms,
+                serviceBondSompi=unsigned(gov["service_bond_sompi"]), serviceFromDaa=opened,
+                serviceUntilExclusive=unsigned(opened + term), voteSlots=model.m.private_vote_slots(),
+                bindingCapSompi=model.m.CAPS["modelBinding"], payerAddress=payer,
+                assignmentSompi=unsigned(duty["bond_policy"]["registrant_principal"]))
+
+
 def _duty(root):
     data = launch.document(root/"economics.json", 8<<20)
     require(sha256(data).hexdigest() == launch.RELEASE_PROFILE_SHA256, "different paid duty")
@@ -160,7 +240,11 @@ def plan(root, native, *, seats, budget_sompi, reserved_sompi, protected, paid_p
         require(native.get("tb1CarriageVersion") == RESERVED_VERSION, "paid pair requires W13")
         routes = _pair_routes(paid_pair, addresses, wire)
         protected = [*protected, *(f.out(native["premineTxid"], 41+i) for i in (5, 6, 7))]
-        pair = dict(paidPair=paid_pair)
+        duty = _duty(root)
+        admission = _admission_routes(root, native, wire, addresses, routes, duty,
+                                      max(r[1]["matureDaa"] for items in routes for r in items))
+        admission.update(_first_listing(root, native, admission))
+        pair = dict(paidPair=paid_pair, admission=admission)
     lanes = [_lane(i, native, s, seats[i], addresses[i], fixed["startUntilDaa"], routes[i])
              for i,s in enumerate(bindings)]
     rows = [r for lane in lanes for r in lane["rows"]]
@@ -169,9 +253,8 @@ def plan(root, native, *, seats, budget_sompi, reserved_sompi, protected, paid_p
     new = {(r["transactionId"],j) for r in rows for j in (0,1)}
     require(len(blocked) == len(protected) and len(new | original) == 2*len(rows)+4
             and blocked.isdisjoint(new | original), "shared or reserved owner payment")
-    limits = _budget(budget_sompi, reserved_sompi, fixed, rows)
+    limits = _budget(budget_sompi, reserved_sompi, fixed, rows, admission=pair.get("admission"))
     if paid_pair is not None:
-        duty = _duty(root)
         post = native["v5Registration"]["postFinalPolicy"]
         pair["supplierPrincipalSompi"] = unsigned(duty["bond_policy"]["registrant_principal"])
         claims = 2 * (pair["supplierPrincipalSompi"] + unsigned(post["miner_liability_sompi"])
@@ -460,6 +543,11 @@ def _paired_rows(book):
     rows = [r for lane in book["lanes"] for r in lane["rows"]
             if r["stage"] not in ("join", "registration", "ready")]
     wanted = {f"{name}{i}" for name in PAIR_FEES for i in range(2)} | {"producer"}
+    if "admission" in book:
+        from testnet12_tb1_edge_model_packets import CAPS
+        require(len(rows) == len(wanted) + len(CAPS) and {r["stage"] for r in rows} == wanted | CAPS.keys(),
+                "missing or duplicate MAD2 output")
+        rows = [r for r in rows if r["stage"] not in CAPS]
     require(len(rows) == len(wanted) and {r["stage"] for r in rows} == wanted,
             "incomplete or duplicate paid funding")
     return {r["stage"]: r for r in rows}
@@ -483,6 +571,40 @@ def selected_producer(book, confirmation, checkpoint):
                 and pay._same(output, f.coin(row["transactionId"], 0, row["allocationTargetSompi"], row["address"], daa)),
                 "different selected fee, address or maturity")
     return next(o for o in outputs if o["outpoint"] == f.out(producer["transactionId"], 0))
+
+
+def selected_admission(root, native, book, confirmation, checkpoint):
+    """Re-open the selected seven fee outputs, never a quote or a change output."""
+    import testnet12_tb1_paired_model as model
+    selected_producer(book, confirmation, checkpoint)
+    meta = book["admission"]
+    listing = _first_listing(root, native, meta)
+    require(all(pay._same(meta[k],v) for k,v in listing.items()), "changed MAD2 opening or deadline")
+    wire = launch.profile(root)[1]
+    manifest, terms, owner, treasury = model.direct_committee(wire, native)
+    _check_admission_custody(root, wire)
+    payer = root/"node-1"/"model-payer.seed"
+    plan = dict(payerKeyFile=str(payer), payerAddress=launch.local.dev_address(sponsor_public(payer)))
+    require(book["identity"]["genesis"] == native["genesis"] and f.pin(manifest) == meta["committeeSha256"]
+            and pay._same(terms,meta["authority"]) and manifest["planId"] == meta["planId"]
+            and plan["payerAddress"] == meta["payerAddress"] and plan["payerAddress"] not in (owner,treasury),
+            "different selected MAD2 roster or payer")
+    coins = {}
+    rows = [row for lane in book["lanes"] for row in lane["rows"]]
+    for row, proof in zip(rows, confirmation["receipts"], strict=True):
+        role = row["stage"]
+        if role not in model.m.CAPS:
+            continue
+        address = {"modelBinding":owner, "committeeEnrollment":treasury}.get(role, plan["payerAddress"])
+        require(row["address"] == address and row["capSompi"] == model.m.CAPS[role]
+                and role not in coins, "different selected MAD2 destination or maximum")
+        coins[role] = dict(transactionId=row["transactionId"], index=0, address=address,
+                           amountSompi=row["allocationTargetSompi"], accepted=proof["receipt"]["acceptingDaa"])
+    require(coins.keys() == model.m.CAPS.keys() and len({c["transactionId"] for c in coins.values()}) == len(coins)
+            and coins["modelBinding"]["amountSompi"] == model.f.treasury.BINDING_FLOAT,
+            "incomplete or shared MAD2 payments")
+    grants = {k:model.grant(coins,k,plan,root) for k in coins if k != "modelBinding"}
+    return dict(manifest=manifest, coins=coins, grants=grants, **plan)
 
 
 def bind_pair(book, service, resident, job, duty):

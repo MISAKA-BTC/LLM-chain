@@ -38,9 +38,21 @@ struct Order {
     port_base: u16,
     pay_address: String,
     until_ms: u64,
+    #[serde(default)]
+    first_listing: bool,
 }
 
 impl Order {
+    // One ordinary carrier and its accepting child for binding, enrollment,
+    // proposal, quorum and capital. Never advance beyond the reviewed window.
+    fn stop_at(&self, activation: u64, open: Option<u64>, end: u64) -> Result<u64, String> {
+        if !self.first_listing {
+            return Ok(activation);
+        }
+        let start = activation.max(open.ok_or("missing W13 service opening")?);
+        start.checked_add(10).filter(|last| last.saturating_add(1) < end).ok_or_else(|| "insufficient pre-annex listing positions".into())
+    }
+
     fn check(&self, listen: SocketAddr, own: PeerId, now: u64) -> Result<Duration, String> {
         if !(1024..=65535 - 74).contains(&self.port_base)
             || self.address(0) != listen
@@ -99,7 +111,7 @@ pub(super) async fn advance(core: &Core, flow: &Arc<FlowContext>, listen: Socket
     let params = &flow.config.params;
     let end = super::require_audited_prefix(params)?;
     let profile = params.isolated_gc2_profile().ok_or("missing P2")?;
-    let activation = profile.manifest().activation_daa;
+    let stop = order.stop_at(profile.manifest().activation_daa, params.palw_tb1_direct.as_ref().map(|p| p.open_daa), end)?;
     let until = Instant::now() + order.check(listen, flow.node_id, unix_now())?;
     let address = kaspa_addresses::Address::try_from(order.pay_address.as_str()).map_err(|e| e.to_string())?;
     if order.sink != sink
@@ -171,7 +183,7 @@ pub(super) async fn advance(core: &Core, flow: &Arc<FlowContext>, listen: Socket
         if daa >= end {
             break Err("prefix crossed annex".into());
         }
-        if daa >= activation {
+        if daa >= stop {
             break Ok(());
         }
     };
@@ -193,7 +205,15 @@ mod tests {
             port_base: 32000,
             pay_address: String::new(),
             until_ms: 3_000_001,
+            first_listing: false,
         };
+        assert_eq!(order.stop_at(16, None, 18).unwrap(), 16);
+        order.first_listing = true;
+        assert!(order.stop_at(16, None, 40).is_err());
+        assert!(order.stop_at(16, Some(17), 28).is_err());
+        assert_eq!(order.stop_at(16, Some(17), 29).unwrap(), 27);
+        assert_eq!(order.stop_at(17, Some(16), 29).unwrap(), 27);
+        assert!(order.stop_at(u64::MAX, Some(16), u64::MAX).is_err());
         let own = order.peers[0];
         let addr = order.address(0);
         assert_eq!(order.check(addr, own, 1).unwrap(), Duration::from_secs(3000));

@@ -21,19 +21,25 @@ from testnet12_tb1_trial_progress import document
 
 def ballots(watch,wire,admission):
     """Only the four manifest seats from this private session may open voting journals."""
+    def check():
+        need(watch.guard() and watch.authority.check_setup(), 'revoked ballot custody')
+    install_ballots(watch.root,wire,admission,check)
+
+
+def install_ballots(root,wire,admission,check):
     directories=admission['ballotDirectories']
-    need(directories==[str(watch.root/f'node-{i+1}/ballot-journal') for i in range(4)]
+    need(directories==[str(root/f'node-{i+1}/ballot-journal') for i in range(4)]
          and not any(os.path.lexists(p) for p in directories)
          and admission['voteSlots']==inventory.packets.private_vote_slots()
          and sha256(wire).hexdigest()==admission['manifestSha256'], 'wrong or reused seat journals')
     exe=local.genesis.check_genesis_openssl()
     for i,directory in enumerate(directories):
-        need(watch.guard() and watch.authority.check_setup(),'revoked ballot custody')
+        check()
         path=Path(directory)
         raw=read(path.parent/'keys/mad2-ballot.seed')
         start=inventory.BOND_START+(16+i)*inventory.KEY_WIDTH
-        need(len(raw)==32 and local.genesis._derive_public_key(exe,raw)==wire[start:start+inventory.KEY_WIDTH]
-             and watch.guard() and watch.authority.check_setup(), 'different voting seat')
+        need(len(raw)==32 and local.genesis._derive_public_key(exe,raw)==wire[start:start+inventory.KEY_WIDTH], 'different voting seat')
+        check()
         reserve(path)
         save(path/'signing.seed',raw)
 
