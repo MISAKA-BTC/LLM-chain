@@ -1041,6 +1041,23 @@ impl<'a> Opening<'a> {
     }
 }
 
+// ReviewedFunding already retains the reservation inputs, intent and
+// accepting DAA. Keep the other two original reservation fields here so
+// that a signed fee change can be checked without retaining a second
+// inventory of requests and receipts.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct SelectedFunding {
+    inputs: ReviewedFunding,
+    block: Hash64,
+    fee: u64,
+}
+
+impl From<&v2::LockRow> for SelectedFunding {
+    fn from(row: &v2::LockRow) -> Self {
+        Self { inputs: ReviewedFunding::from(row), block: row.block, fee: row.fee }
+    }
+}
+
 // A matching lock may have settled since the reviewed snapshot. The
 // accepting block must strictly follow the last shared unpaid point and
 // still belong to this tip. Do the ancestry reads after the schedule
@@ -1062,7 +1079,7 @@ pub(super) struct Settlements<'a> {
     spent: recompute::Spent,
     // Only the selected observations are combined, never competing
     // reservations from two branches or the unselected export itself.
-    funding: BTreeMap<Hash64, ReviewedFunding>,
+    funding: BTreeMap<Hash64, SelectedFunding>,
 }
 
 fn pin_root(roots: &mut BTreeMap<Hash64, Hash64>, prefix: v2::Prefix) -> io::Result<()> {
@@ -1127,7 +1144,7 @@ impl<'a> Settlements<'a> {
     }
 
     fn observe_funding(&mut self, id: Hash64, row: &v2::LockRow) -> io::Result<()> {
-        let funding = ReviewedFunding::from(row);
+        let funding = SelectedFunding::from(row);
         if *self.funding.entry(id).or_insert(funding) != funding {
             return Err(invalid("different funding for a single selected payout request"));
         }
@@ -1156,7 +1173,7 @@ impl<'a> Settlements<'a> {
     ) -> io::Result<BTreeMap<Hash64, Hash64>> {
         // Individual primary reads do not check funding across requests.
         // Include still-unpaid locks and reacceptances alongside receipts.
-        ReviewedFunding::check(self.funding.values()).map_err(|e| match e.kind() {
+        ReviewedFunding::check(self.funding.values().map(|row| &row.inputs)).map_err(|e| match e.kind() {
             io::ErrorKind::InvalidData => invalid("selected recovery requests reuse funding or spend incompatible change"),
             _ => e,
         })?;

@@ -104,11 +104,17 @@ fn check_locks_at(
 // This only indexes known receipts. Other inputs still require native
 // carrier and UTXO replay, never a guessed origin from a transaction ID.
 #[derive(Default)]
-pub(in crate::model::stores::gc2_bootstrap::trust) struct FeeChanges(BTreeMap<Hash64, (Hash64, Hash64, v2::Payment)>);
+pub(in crate::model::stores::gc2_bootstrap::trust) struct FeeChanges(BTreeMap<Hash64, FeeOrigin>);
+
+struct FeeOrigin {
+    id: Hash64,
+    funding: SelectedFunding,
+    payment: v2::Payment,
+}
 
 impl FeeChanges {
     pub(super) fn origin_block(&self, fee_tx: Hash64) -> Option<Hash64> {
-        self.0.get(&fee_tx).map(|(_, _, origin)| origin.block)
+        self.0.get(&fee_tx).map(|origin| origin.payment.block)
     }
 
     fn check(
@@ -117,12 +123,12 @@ impl FeeChanges {
         daa: u64,
         mut read: impl FnMut(Hash64) -> io::Result<Option<v2::LockRow>>,
     ) -> io::Result<()> {
-        let Some(&(id, intent, origin)) = self.0.get(&receipt.fee_tx) else { return Ok(()) };
-        if receipt.fee_index != 1 || origin.daa >= daa || origin.block == receipt.prefix.block {
+        let Some(origin) = self.0.get(&receipt.fee_tx) else { return Ok(()) };
+        if receipt.fee_index != 1 || origin.payment.daa >= daa || origin.payment.block == receipt.prefix.block {
             return Err(invalid("recovered fee change does not predate the signed payment prefix"));
         }
-        let row = read(id)?.ok_or_else(|| invalid("signed payout prefix omits the fee change origin"))?;
-        if row.request.id()? != id || row.intent_tx != intent || row.paid != Some(origin) {
+        let row = read(origin.id)?.ok_or_else(|| invalid("signed payout prefix omits the fee change origin"))?;
+        if row.request.id()? != origin.id || row.paid != Some(origin.payment) || SelectedFunding::from(&row) != origin.funding {
             return Err(invalid("signed payout prefix changed the original fee payment"));
         }
         Ok(())
@@ -153,15 +159,16 @@ impl Settlements<'_> {
     // escrow carriers can supply fee change. The full funding check also
     // excludes other carrier roles and duplicate outpoints.
     pub(in super::super) fn fee_changes(&self) -> io::Result<FeeChanges> {
-        let wanted: BTreeMap<_, _> =
-            self.receipts.values().filter_map(|(m, _)| self.spent.payment_intent(m.fee_tx).map(|intent| (m.fee_tx, intent))).collect();
+        let wanted: BTreeSet<_> =
+            self.receipts.values().filter_map(|(m, _)| self.spent.payment_intent(m.fee_tx).map(|_| m.fee_tx)).collect();
         let mut changes = FeeChanges::default();
         if wanted.is_empty() {
             return Ok(changes);
         }
         for (&id, &(receipt, _)) in &self.receipts {
-            if let Some(&intent) = wanted.get(&receipt.tx) {
-                changes.0.insert(receipt.tx, (id, intent, receipt));
+            if wanted.contains(&receipt.tx) {
+                let funding = *self.funding.get(&id).ok_or_else(|| invalid("missing selected reservation for fee change"))?;
+                changes.0.insert(receipt.tx, FeeOrigin { id, funding, payment: receipt });
             }
         }
         for (receipt, _) in self.receipts.values() {
@@ -840,6 +847,56 @@ mod tests {
     }
 
     #[test]
+    fn signed_fee_change_requires_the_selected_original_reservation_at_the_reviewed_cut() {
+        let h = Hash64::from_u64_word;
+        let (lock, receipt) = payout_fixture();
+        let paid = v2::LockRow { paid: Some(receipt), ..lock };
+        let later = v2::LockRow {
+            request: v2::Request { nonce: 2, source: h(71), ..lock.request },
+            source_tx: h(72),
+            fee_tx: h(73),
+            intent_tx: h(74),
+            ..lock
+        };
+        let payment = v2::Payment {
+            tx: h(75),
+            fee_tx: receipt.tx,
+            fee_index: 1,
+            block: h(76),
+            daa: 18,
+            prefix: v2::Prefix { block: h(77), root: h(78) },
+            ..receipt
+        };
+        // The archived consumer can still be pending. Its selected payment
+        // must reopen exactly the producer from the selected inventory.
+        let history = [paid, later];
+        let selected = Inherited::Selected(External { locks: &[], payouts: &history }, payment.prefix.block);
+        let check = |origin| {
+            let mut rows = [origin, later];
+            rows.sort_by_key(|row| row.request.id().unwrap().as_bytes());
+            let mut ledger = Settlements::default();
+            let pin = Snapshot { block: payment.prefix.block, daa: 17, rows: &rows, locks: &[] };
+            ledger.snapshots.insert(pin.block, pin);
+            selected.inspect(
+                |_| panic!(),
+                |id| Ok(Some(if id == lock.request.id()? { paid } else { v2::LockRow { paid: Some(payment), ..later } })),
+                &mut ledger,
+            )?;
+            ledger.fee_changes().map(drop)
+        };
+        for changed in [
+            v2::LockRow { block: h(80), ..paid },
+            v2::LockRow { daa: lock.daa - 1, ..paid },
+            v2::LockRow { fee: lock.fee + 1, ..paid },
+            v2::LockRow { fee_tx: h(81), ..paid },
+            v2::LockRow { fee_index: 0, ..paid },
+        ] {
+            assert_eq!(check(changed).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        }
+        check(paid).unwrap();
+    }
+
+    #[test]
     fn signed_payout_reopens_the_fee_change_origin_before_using_an_older_pending_reservation() {
         let h = Hash64::from_u64_word;
         let (first, receipt) = payout_fixture();
@@ -870,7 +927,7 @@ mod tests {
         for order in [[paid, settled], [settled, paid]] {
             let mut ledger = Settlements::default();
             for row in order {
-                ledger.observe(row.request.id().unwrap(), &row, row.paid.unwrap()).unwrap();
+                ledger.check_paid(&[row], |_| Ok(Some(row))).unwrap();
             }
             // Both principal locks predate the first pin. The retained
             // fee payment alone places the signature after that pin.

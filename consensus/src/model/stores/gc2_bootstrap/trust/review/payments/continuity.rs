@@ -460,7 +460,8 @@ mod tests {
         let id = second.request.id().unwrap();
         let mut ledger = Settlements::default();
         ledger.observe(id, &second, receipt).unwrap();
-        ledger.observe(lock.request.id().unwrap(), &lock, prior).unwrap();
+        let paid = v2::LockRow { paid: Some(prior), ..lock };
+        ledger.check_paid(&[paid], |_| Ok(Some(paid))).unwrap();
         let fees = ledger.fee_changes().unwrap();
         let changed = Changed::from([(id, Change { row: v2::LockRow { paid: Some(receipt), ..second }, new_reservation: false })]);
         let imported = h(119);
@@ -479,7 +480,18 @@ mod tests {
         let selected = payment_points(&changed, &fees, imported, receipt.block, |_, _| Ok(true)).unwrap();
         let check = |row| fees.check_group(signed, prior.daa + 1, &selected[&signed], |_| Ok(Some(row)));
         assert!(check(lock).is_err());
-        check(v2::LockRow { paid: Some(prior), ..lock }).unwrap();
+        for changed in [
+            v2::LockRow { source_tx: h(124), ..paid },
+            v2::LockRow { source_index: 1, ..paid },
+            v2::LockRow { fee_tx: h(125), ..paid },
+            v2::LockRow { fee_index: 0, ..paid },
+            v2::LockRow { fee: lock.fee + 1, ..paid },
+            v2::LockRow { block: h(126), ..paid },
+            v2::LockRow { daa: lock.daa - 1, ..paid },
+        ] {
+            assert_eq!(check(changed).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        }
+        check(paid).unwrap();
     }
 
     #[test]
