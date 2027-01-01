@@ -450,3 +450,106 @@ class DirectInitialOrder(TestCase):
         self.drive()
         self.assertEqual(len(self.signed),4)
         self.assertEqual(sorted(self.sent),list(range(4)))
+
+    def published(self,kind='register'):
+        """Synthetic native stage records, with no signing keys or real network."""
+        from testnet12_tb1_edge_paid_inputs import jd
+        from testnet12_selected_carrier import transaction_hash
+        home = self.network/'node-1/keys'
+        grant = self.grants[0]
+        journal = home/f"tb1-direct-{self.native['genesis']}-0"
+        journal.mkdir(mode=0o700,exist_ok=True)
+        def put(path,data):
+            self.setup.retained(path,self.setup.canonical(data))
+        def stage(name,request,payload):
+            intent = dict(version=1,binding=grant,request=request)
+            put(journal/f'{name}.intent.json',intent)
+            put(journal/f'{name}.completed.json',dict(version=1,binding=grant,request=jd(intent,False),
+                payload=payload,payload_digest=jd(payload)))
+        if kind=='register':
+            put(home/'direct-grant.json',dict(grant=grant,assignment=self.view['assignment']))
+            put(journal/'scope.json',dict(version=1,binding=grant))
+            tx = self.tx[0]
+            body = b'TB1G1R01'+bytes(684)
+            request = jd(list(body))
+            for i,name in enumerate(('owner','operator','duty','exec','panel','role','payer')):
+                sig = bytes([i+1])*4627
+                stage(name,request,list(sig))
+                body += (bytes(2592) if i else b'')+sig
+            tx['payload'] = body.hex()
+            self.ids[0] = transaction_hash(tx,identifier=True)
+            self.signed.append(0)
+            funding,carrier = 'join','registration'
+        else:
+            tx = deepcopy(self.tx[0])
+            tx['inputs'][0]['previousOutpoint'] = dict(transactionId=self.h(1102),index=0)
+            body = b'TB1G1S01'+bytes.fromhex(self.view['assignment']+''.join(r['id'] for r in self.view['registrations']))
+            tx['payload'] = body.hex()
+            funding,carrier = 'registration','start'
+        point = tx['inputs'][0]['previousOutpoint']
+        put(home/f'direct-{funding}-funding.json',dict(point=point,output=dict(value=100,scriptPublicKey='000051'),fee_cap=1))
+        stage(carrier+'-carrier',jd([grant,jd(list(body)),point,1],False),tx)
+        packet = home/f"direct-{kind}-{self.view['block']}.packet"
+        put(packet,dict(genesis=self.native['genesis'],pinned_block=self.view['block'],
+                        source_parent=self.view['parent'],transactions=[tx]))
+        return home,journal,packet
+
+    def test_resume_after_publication_or_first_index_without_a_new_signature(self):
+        from unittest.mock import patch
+        from testnet12_tb1_edge_worker import direct_restart
+        home,_,packet = self.published()
+        raw = packet.read_bytes()
+        def interrupt(path,data):
+            if path.name.endswith('-transaction.json'):
+                raise InterruptedError()
+            self.setup.retained(path,data)
+        with patch.object(direct_restart,'retained',side_effect=interrupt),self.assertRaises(InterruptedError):
+            self.drive()
+        self.assertFalse(self.sent)
+        self.assertTrue((home/'direct-register-original.json').exists())
+        self.assertEqual([r['transactionId'] for r in self.drive()['candidates']],self.ids)
+        self.drive()
+        self.assertEqual(self.signed,list(range(4)))
+        self.assertEqual(sorted(self.sent),list(range(4)))
+        self.assertEqual(packet.read_bytes(),raw)
+
+    def test_recovery_rejects_changed_witness_consent_payment_scope_or_dispatch(self):
+        home,journal,packet = self.published()
+        for path,field,value in [(packet,'transactions',[dict(self.tx[0],inputs=[dict(self.tx[0]['inputs'][0],signatureScript='56')])]),
+                                 (journal/'role.completed.json','payload',[1]),
+                                 (journal/'scope.json','binding',self.grants[1]),
+                                 (home/'direct-join-funding.json','fee_cap',2)]:
+            with self.subTest(path=path):
+                raw = path.read_bytes()
+                path.write_text(json.dumps(dict(json.loads(raw),**{field:value})))
+                with self.assertRaises(ValueError):
+                    self.drive()
+                path.write_bytes(raw)
+        packet.with_suffix('.dispatch').touch()
+        for missing in (False,True):
+            if missing:
+                packet.unlink()
+            with self.assertRaisesRegex(ValueError,'dispatch'):
+                self.drive()
+        self.assertEqual(self.signed,[0])
+        self.assertFalse(self.sent)
+        self.assertFalse((home/'direct-register-original.json').exists())
+
+    def test_start_recovery_needs_the_same_selected_registrations(self):
+        from testnet12_tb1_edge_worker.direct_restart import recover
+        home,_,_ = self.published()
+        def resume(kind):
+            recover(home,self.native,0,kind,self.grants[0],self.view,lambda:None,self.setup._packet)
+        resume('register')
+        self.view['registrations'] = [dict(id=self.h(700+i),transactionId=txid) for i,txid in enumerate(self.ids)]
+        self.published('start')
+        self.view['registrations'].reverse()
+        with self.assertRaises(ValueError):
+            resume('start')
+        self.view['registrations'].reverse()
+        self.view['registrations'][3]['id'] = self.h(999)
+        with self.assertRaisesRegex(ValueError,'terms'):
+            resume('start')
+        self.view['registrations'][3]['id'] = self.h(703)
+        resume('start')
+        self.assertTrue(self.setup.original(home,self.native,0,'start',self.grants[0]))

@@ -225,7 +225,20 @@ class LocalCli:
         cmd = [self.command[0],'--network','devnet-1','--rpc',f'127.0.0.1:{port}',*self.command[1:],*args]
         remaining = self.until-time.monotonic()
         require(remaining > 0, 'direct preparation expired')
-        proc = subprocess.run(cmd,stdin=subprocess.DEVNULL,capture_output=True,timeout=min(60,remaining))
+        try:
+            proc = subprocess.run(cmd,stdin=subprocess.DEVNULL,capture_output=True,timeout=min(60,remaining))
+        except subprocess.TimeoutExpired:
+            self.guard()
+            if args[:2]==('mining','submit-paid-hex64'):
+                raise direct_setup.RelayPending('timed out awaiting paid relay acknowledgement')
+            if args[:2]==('mining','tb1-direct'):
+                if args[-2:]==('--action','status'):
+                    raise Pending('direct observation timed out')
+                if (args[-4::2]==('--approved','--output-packet')
+                        and Path(args[-1]).is_file() and not Path(args[-1]).is_symlink()):
+                    # The next pass checks the complete journal before dispatch.
+                    raise Pending('direct packet published before CLI timeout')
+            raise
         self.guard()
         if proc.returncode:
             if proc.returncode in (30,39) and args[:2]==('mining','submit-paid-hex64'):

@@ -189,6 +189,22 @@ class DirectFleet(TestCase):
             with self.assertRaises(RuntimeError):
                 cli(0,'mining','tb1-direct','--action','status')
 
+    def test_timeout_never_retries_an_unpublished_signature_or_confirms_a_relay(self):
+        from tempfile import TemporaryDirectory
+        cli = fleet.LocalCli([dict(ports=dict(borsh=9988))],['test'],None,lambda:None,time.monotonic()+5)
+        with patch.object(fleet.subprocess,'run',side_effect=fleet.subprocess.TimeoutExpired('test',1)), TemporaryDirectory() as tmp:
+            packet = fleet.Path(tmp)/'result.packet'
+            args = ('mining','tb1-direct','--action','register','--approved',h(500),'--output-packet',str(packet))
+            with self.assertRaises(fleet.subprocess.TimeoutExpired):
+                cli(0,*args)
+            packet.touch()
+            with self.assertRaises(fleet.Pending):
+                cli(0,*args)
+            with self.assertRaises(fleet.direct_setup.RelayPending):
+                cli(0,'mining','submit-paid-hex64','--packet',str(packet))
+            with self.assertRaises(fleet.Pending):
+                cli(0,'mining','tb1-direct','--action','status')
+
     def test_readback_rejects_one_changed_parent_or_capacity_policy(self):
         for key in ('committedParentStateRoot','capacityPolicy','configuration','sourceCommit'):
             with self.subTest(key=key):

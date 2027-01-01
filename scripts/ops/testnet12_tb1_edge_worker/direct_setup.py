@@ -198,6 +198,9 @@ def _batch(network,native,fixed,view,grants,cli,guard,decision,queued,confirm):
     kind = decision['kind']
     seats = [i for i,row in enumerate(view['registrations']) if row is None] if kind=='register' else [0]
     homes = {i:network/f'node-{i+1}'/'keys' for i in seats}
+    from .direct_restart import recover
+    for i,home in homes.items():
+        recover(home,native,i,kind,grants[i],view,guard,_packet)
     saved = {i:r for i,home in homes.items() if (r:=original(home,native,i,kind,grants[i])) is not None}
     known = queued(saved) if saved else set()
     guard()
