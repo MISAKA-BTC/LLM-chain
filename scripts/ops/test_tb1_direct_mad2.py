@@ -111,6 +111,29 @@ class DirectAdmission(TestCase):
         with self.assertRaisesRegex(ValueError,'owner funding'):
             preparation(book,proposal,3000)
 
+    def test_capital_child_is_not_an_active_market(self):
+        from testnet12_tb1_edge_worker.direct_admission import preparation, market_opening
+        proposal = dict(activation_daa=16,exec_annex=dict(activation_daa=26),maturity=dict(from_daa=16))
+        calendar = preparation(self.book(),proposal,3000)
+        for remaining in (3000,3120):
+            with self.assertRaisesRegex(ValueError,'selected market DAA 26 requires at least 3120000 ms'):
+                market_opening(calendar,26,remaining)
+        for bad in (dict(calendar,heartbeatIntervalMs=119000),dict(calendar,minimumElapsedMs=0)):
+            with self.assertRaisesRegex(ValueError,'different single-leader'):
+                market_opening(bad,26,3000)
+        with self.assertRaisesRegex(ValueError,'different single-leader'):
+            market_opening(calendar,25,3000)
+
+    def test_market_floor_uses_actual_cut_and_remaining_time(self):
+        from testnet12_tb1_edge_worker.direct_admission import market_opening
+        # Arithmetic fixture only. No shorter governance fence is installed.
+        calendar = dict(heartbeatIntervalMs=120000,capitalChildDaa=22,minimumElapsedMs=2640000)
+        self.assertEqual(market_opening(calendar,24,2880.001),2880000)
+        with self.assertRaises(ValueError):
+            market_opening(calendar,24,2880)
+        with self.assertRaises(ValueError):
+            market_opening(calendar,25,3000)
+
     def test_first_listing_is_bound_to_service_term_and_opening(self):
         book = self.book()
         self.assertEqual(book['admission']['deadlineExclusive'],731)

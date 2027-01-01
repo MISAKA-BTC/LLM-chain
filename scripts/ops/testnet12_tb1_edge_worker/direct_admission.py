@@ -47,6 +47,26 @@ def preparation(book, proposal, remaining):
                 capitalChildDaa=last,heartbeatIntervalMs=interval,minimumElapsedMs=last*interval)
 
 
+def market_opening(calendar, activation, remaining):
+    """Necessary wall time for this one-leader prefix, never a selected RateClock sample.
+
+    The market query needs a selected block at or after the annex. The current
+    predecessor has only Heartbeats until then. DAA 0 can be immediate. Neither
+    a virtual score nor the capital receipt is a selected listing.
+    """
+    cut = unsigned(activation)
+    interval = unsigned(calendar['heartbeatIntervalMs'])
+    capital = unsigned(calendar['capitalChildDaa'])
+    require(interval == 120_000 and capital+1 < cut
+            and unsigned(calendar['minimumElapsedMs']) == capital*interval,
+            'different single-leader market calendar')
+    earliest = unsigned(cut*interval)
+    require(earliest < remaining*1000,
+            f'W13 selected market DAA {cut} requires at least {earliest} ms before operation'
+            f' (capital child DAA {capital}, remaining {int(remaining*1000)} ms)')
+    return earliest
+
+
 def _ordered_ids(stage, originals):
     roles = g.GROUPS[stage]
     require(originals.keys() == roles.keys(), 'different MAD2 original roles')

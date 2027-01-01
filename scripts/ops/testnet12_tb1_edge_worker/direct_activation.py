@@ -258,11 +258,13 @@ def prepare_paid(root, native, *, activation, started, guard, approved_sha256, *
     _extend(proposal, exec_annex=annex)
     _check(cfg, fixed, proposal, policy, role)
     if owner.get('paid_pair') is not None:
-        from .direct_admission import preparation
+        from .direct_admission import preparation, market_opening
         book = direct_wallet.allocation.plan(root,native,**{k:owner[k] for k in
             ('seats','budget_sompi','reserved_sompi','protected','paid_pair')})
         require(f.pin(book)==approved_sha256,'changed MAD2 funding')
-        preparation(book,proposal,started + duration - time.monotonic())
+        remaining = started + duration - time.monotonic()
+        calendar = preparation(book,proposal,remaining)
+        market_opening(calendar,policy['market']['activation_daa'],remaining)
     predecessor = f.pin(prepared)
     bootstrap._save(root/'direct-activation-pin.json', canonical(dict(activation=activation,
             predecessorSha256=predecessor, allocationSha256=approved_sha256, descriptor=descriptor)))
@@ -524,6 +526,18 @@ def prepare_and_seal_pair(directory, *, setup, funding, draft, assets, guard):
             and pay._same(book,direct_wallet.allocation.plan(root,native,**funding))
             and pay._same(direct_wallet.inspect(root,predecessor,book),review['wallet']),
             'changed unsigned allocation or wallet plan')
+    # Reject an impossible market opening before model inspection or owner
+    # dispatch. Recompute against the native policy in prepare_paid as well.
+    from .direct_admission import preparation, market_opening
+    readback = pay._read(root/'direct-market-readback.json')
+    require(readback['sourceCommit'] == cfg['sourceCommit'] and readback['genesis'] == cfg['genesis']
+            and readback['inputSha256'] == f.pin(content['market'])
+            and pay._same(readback['policy']['market'],content['market']['market']),
+            'different unsigned market calendar')
+    proposal = dict(content['proposal'])
+    _extend(proposal, exec_annex=readback['execAnnex'])
+    remaining = until - time.monotonic()
+    market_opening(preparation(book,proposal,remaining),content['market']['market']['activation_daa'],remaining)
     from . import direct_job
     material = direct_job.inspect_pair(root,native,guard=active,deadline=until,
         model=draft['resident']['gateways']['model'],**assets)
