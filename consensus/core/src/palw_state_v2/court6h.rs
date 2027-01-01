@@ -30,6 +30,7 @@ mod timing;
 pub(super) use timing::DeltaTime;
 #[path = "court6h_material.rs"]
 mod material;
+pub(super) use material::history::check_supplier_parent;
 pub(super) use job_capacity::{release_job_capacity, reserve_job_capacity, job_capacity_row_growth, check_job_capacity, job_capacity_hold};
 pub(super) use material::{accept_material_reply, reserve_material_batch, startup_material_receipt_matches};
 
@@ -1233,6 +1234,7 @@ pub(super) fn validate_completed_state(state: &PalwChainStateV2) -> io::Result<(
 /// silently discard the clock/index half of a transition.
 pub(super) fn check_delta(state: &PalwChainStateV2, delta: &PalwStateDeltaV2, revert: bool) -> Result<(), PalwStateV2Error> {
     let mut changed = false;
+    if !revert { check_supplier_parent(state, delta)?; }
     let mut public_final = None;
     let mut native_final = None;
     for entry in &delta.entries {
@@ -1448,6 +1450,7 @@ pub(super) fn finish_delta(state: &PalwChainStateV2, delta: &PalwStateDeltaV2) -
     let mut supplier_claims = std::collections::BTreeSet::new();
     for entry in &delta.entries {
         let PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key: k, old, new } = entry else { continue };
+        material::history::check_assignment(route, k, delta.point.block).map_err(bad)?;
         let touched = super::qf1_terminal_court::supplier_inputs::touched(k, old.as_deref(), new.as_deref()).map_err(bad)?;
         supplier_claims.extend(touched.into_iter().flatten());
         let claim = if let Some(p) =
@@ -1460,6 +1463,9 @@ pub(super) fn finish_delta(state: &PalwChainStateV2, delta: &PalwStateDeltaV2) -
         if let Some(claim) = claim {
             if read::<Contract>(route, CONTRACT, claim).map_err(bad)?.is_some() {
                 validate_claim_snapshot(route, claim).map_err(bad)?;
+                if k.starts_with(CONTRACT) && old.is_none() {
+                    material::history::check_initial(route, claim).map_err(bad)?;
+                }
             } else if [FINAL, TERMINAL, RELEASE, PUBLIC_WINDOW, NOTICE, ACTIVE_SERVICE, ACTIVE_STOCK]
                 .iter()
                 .any(|p| route.aux.contains_key(&(TABLE, key(p, claim))))

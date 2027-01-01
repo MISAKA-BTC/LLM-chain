@@ -5,6 +5,8 @@ use super::*;
 use crate::palw_tb1::panel_material::{MaterialCaseAnswered, MaterialCaseOpened, PanelMaterialCase};
 #[path = "court6h_material_payments.rs"]
 mod payments;
+#[path = "court6h_supplier_history.rs"]
+pub(super) mod history;
 #[path = "court6h_material_reservation.rs"]
 mod reservation;
 

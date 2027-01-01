@@ -537,11 +537,11 @@ const COVERED_MATERIAL_SERVICE: &[u8; 8] = b"G14MSRV2";
 const MATERIAL_SERVICE: &[u8; 8] = b"G14MSRV1";
 const MATERIAL_RESERVED_UNTIL: &[u8; 8] = b"G14MRSV1";
 pub(super) const MATERIAL_PENDING: &[u8; 8] = b"G14MPND1";
-const SUPPLIER_TERMS: &[u8;8] = b"G14SCNT1";
+pub(super) const SUPPLIER_TERMS: &[u8;8] = b"G14SCNT1";
 use crate::palw_tb1::material_supplier::{SupplierFunding, SupplierTerms};
-const SUPPLIER_CHANGE: &[u8;8] = b"G14SCH02";
+pub(super) const SUPPLIER_CHANGE: &[u8;8] = b"G14SCH02";
 const SUPPLIER_INPUT_OWNER: &[u8;8] = b"G14SOWN2";
-const SUPPLIER_FUNDING: &[u8;8] = b"G14SFND2";
+pub(super) const SUPPLIER_FUNDING: &[u8;8] = b"G14SFND2";
 const SUPPLIER_DEFAULT_DUE: &[u8;8] = b"G14SDUE2";
 const SUPPLIER_DEFAULT: &[u8;8] = b"G14SDEF2";
 impl PalwStateCarriageV2 {
@@ -611,8 +611,8 @@ const MATERIAL_FUNDED_INPUTS: &[u8;8] = b"G14MFI02";
 const MATERIAL_FUNDED_BLOCK: &[u8;8] = b"G14MFB02";
 wire_struct!(SupplierFunding; u64, u64, u64, u64, crate::tx::TransactionOutpoint, crate::tx::TransactionOutpoint, u64, u64, bool);
 wire_struct!(SupplierTerms; PalwBondKeyV2, u64, u64, u64, u64);
-const REQUEST_SUPPLIER: &[u8;8] = b"G14MSUP1";
-const SUPPLIER_FEE_REMAINING: &[u8;8] = b"G14SFEE1";
+pub(super) const REQUEST_SUPPLIER: &[u8;8] = b"G14MSUP1";
+pub(super) const SUPPLIER_FEE_REMAINING: &[u8;8] = b"G14SFEE1";
 const MATERIAL_TURN_DUE: &[u8;8] = b"G14MTD01";
 const MATERIAL_EMPTY_BLOCK: &[u8;8] = b"G14MEB01";
 // A catch-up marker is a scheduling hint for an already funded coordinate.

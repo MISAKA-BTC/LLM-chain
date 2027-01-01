@@ -24706,6 +24706,7 @@ pub(crate) fn apply_delta_prefix_v2(
     qf1_terminal_court::succession::check_delta(&state, delta.point, entries)?;
     qf1_terminal_court::edge_booking::check_successor(&state, entries)?;
     qf1_terminal_court::edge_booking::finish_delta(&state, entries)?;
+    qf1_terminal_court::restore::check_minimal_expiry_prefix(parent, &state, delta.point, entries)?;
     palw_claim_local_execution_cohort_census_v15::replay_fold_v15(&mut state, delta, false, params)?;
     palw_claim_local_context_gc_v3::settle_state_v3(&mut state).map_err(palw_claim_local_paid_archive_v2::state_error)?;
     palw_panel_v3_fold_v1::refresh_derived_v1(&mut state)?;
@@ -24988,13 +24989,14 @@ fn check_delta_after_replay_v2(
         qf1_terminal_court::edge_booking::check_successor(state, &delta.entries)?;
     }
     if !revert { qf1_terminal_court::selected_v3::check_child(state, delta)?; }
+    qf1_terminal_court::restore::finish_minimal_expiry(state, delta, revert)?;
     qf1_terminal_court::edge_booking::finish_delta(state, &delta.entries)?;
     fast_cycle::finish_delta(state, delta)?;
     bmr1::common_tb1::finish_delta(state, delta, revert)?;
     fast_jobs::finish_delta(state, delta)?;
     minimal_review_fee::finish_delta(state, delta)?;
     minimal_review::finish_delta(state, delta)?;
-    if revert { minimal_review::check_parent(state, delta)?; }
+    if revert { minimal_review::check_parent(state, delta)?; court6h::check_supplier_parent(state, delta)?; }
     fast_vss::finish_delta(state, delta)?;
     canonical_ccu::validate_state(state)
         .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("replayed canonical CCU state: {error}")))?;
@@ -28229,6 +28231,7 @@ impl PalwStateCarriageV2 {
             .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("FastFinal600 restored lease: {error}")))?;
         bmr1::common_tb1::validate_restored_state(&state)?;
         bmr1::qf1::validate_recoveries(&state)?;
+        state.check_minimal_supplier_history()?;
         state.check_position_supply()?;
         moe3_order::batch::mdc::history::validate_state(&state)?;
         fast_jobs::validate_state(&state)?;

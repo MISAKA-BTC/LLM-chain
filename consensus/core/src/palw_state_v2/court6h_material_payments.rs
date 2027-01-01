@@ -18,8 +18,8 @@ fn overlaps(a: MaterialPayment, b: MaterialPayment) -> bool {
 
 #[derive(Clone, Copy)]
 pub(super) struct Postage {
-    carrier: MaterialPayment,
-    reference: Option<MaterialPayment>,
+    pub(super) carrier: MaterialPayment,
+    pub(super) reference: Option<MaterialPayment>,
 }
 
 impl Postage {
@@ -35,7 +35,7 @@ impl Postage {
         Self::new(read(route, MATERIAL_PAYMENT, block)?, read(route, REFERENCE_PAYMENT, block)?)
     }
 
-    fn legs(self) -> impl Iterator<Item = MaterialPayment> {
+    pub(super) fn legs(self) -> impl Iterator<Item = MaterialPayment> {
         std::iter::once(self.carrier).chain(self.reference)
     }
 
@@ -46,7 +46,7 @@ impl Postage {
         Ok(())
     }
 
-    fn check_reserved_pair(self, funding: crate::palw_tb1::material_supplier::SupplierFunding, payer: Hash64) -> io::Result<()> {
+    pub(super) fn check_reserved_pair(self, funding: crate::palw_tb1::material_supplier::SupplierFunding, payer: Hash64) -> io::Result<()> {
         let pair = [self.carrier, self.reference.ok_or_else(invalid)?];
         if pair.iter().enumerate().any(|(i, p)| p.input != funding.inputs[i] || p.payer != payer || p.fee > funding.fees[i]) {
             return Err(invalid());
