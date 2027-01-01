@@ -3549,30 +3549,20 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
     }
     async fn sync_qf1_original_material(&mut self, consensus: &ConsensusProxy, tip: BlockHash) -> Result<(), ProtocolError> {
         self.checkpoint.ready(consensus)?;
-        let mut after = if self.checkpoint.enabled() {
-            consensus.clone().spawn_blocking(move |c| c.gc2_material_resume_v1(tip)).await
-                .map_err(|error| ProtocolError::LocalNativeResourceUnavailable(format!("QF1 Original resume: {error}")))?
+        let (scan, mut after) = if self.checkpoint.enabled() {
+            let (scan, after) = consensus.clone().spawn_blocking(move |c| super::material_scan::MaterialScan::resume(c, tip)).await?;
+            (Some(scan), after)
         } else {
-            None
+            (None, None)
         };
         let mut passes = 0;
         loop {
             self.checkpoint.ready(consensus)?;
-            let checkpoint = self.checkpoint;
-            let (scope, (missing, next)) = consensus.clone().spawn_blocking(move |c| {
-                let scope = checkpoint.enabled().then(|| c.gc2_material_scope_v1(tip)).transpose()?;
-                let page = c.palw_qf1_missing_original_page(tip, after)?;
-                if let Some(expected) = scope {
-                    // A concurrent recheck can revoke a previously verified
-                    // prefix. The last page alone never completes an import.
-                    let terminal = page.0.is_empty() && page.1.is_none();
-                    if c.gc2_material_scope_v1(tip)? != expected || (terminal && c.gc2_material_refill_needed_v1(expected.0)) {
-                        return Err(std::io::Error::from(std::io::ErrorKind::WouldBlock));
-                    }
-                }
-                Ok((scope, page))
-            }).await
-                .map_err(|error| ProtocolError::LocalNativeResourceUnavailable(format!("QF1 Original inventory: {error}")))?;
+            let (missing, next) = consensus.clone().spawn_blocking(move |c| match scan {
+                Some(scan) => scan.page(c, after).map_err(ProtocolError::from),
+                None => c.palw_qf1_missing_original_page(tip, after)
+                    .map_err(|error| ProtocolError::LocalNativeResourceUnavailable(format!("QF1 Original inventory: {error}"))),
+            }).await?;
             // A legacy EXEC becomes discoverable only after retrieving
             // the authenticated Original. Reopen this same page after
             // each batch, including the last one, before advancing.
@@ -3595,9 +3585,12 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
                 use kaspa_consensus_core::api::gc2_fetch::Step;
                 // GC2 requests are serialized one source per message. Keep
                 // the guard in the flow across send, receive and native I/O.
-                let mut attempt = scope.and_then(|(epoch, _)| {
+                if let Some(scan) = scan {
+                    consensus.clone().spawn_blocking(move |c| scan.check(c, after)).await?;
+                }
+                let mut attempt = scan.and_then(|scan| {
                     let [(claim, source)] = chunk else { return None };
-                    consensus.with_consensus_api_v1(|c| c.gc2_material_fetch_v1(epoch, tip, *claim, *source))
+                    consensus.with_consensus_api_v1(|c| c.gc2_material_fetch_v1(scan.epoch(), tip, *claim, *source))
                 });
                 self.router.enqueue(make_message!(Payload::RequestIbdBlocks, RequestIbdBlocksMessage {
                     hashes: chunk.iter().map(|(_, hash)| hash.into()).collect()
@@ -3614,21 +3607,18 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
                     self.checkpoint.ready(consensus)?;
                     if let Some(a) = &attempt { a.step(Step::Importing); }
                     consensus.clone().spawn_blocking(move |c| {
-                        if let Some(expected) = scope {
-                            c.gc2_checkpoint_ready_v1()?;
-                            if c.gc2_material_scope_v1(tip)? != expected { return Err(std::io::ErrorKind::WouldBlock.into()); }
+                        if let Some(scan) = scan { scan.check(c, after)?; }
+                        if !kaspa_utils::storage_budget::global_writable() {
+                            return Err(ProtocolError::LocalNativeResourceUnavailable("QF1 Original storage unavailable".into()));
                         }
-                        if !kaspa_utils::storage_budget::global_writable() { return Err(std::io::ErrorKind::WouldBlock.into()); }
-                        c.palw_qf1_import_original(tip, claim, block)?;
-                        if let Some(expected) = scope && c.gc2_material_scope_v1(tip)? != expected {
-                            return Err(std::io::ErrorKind::WouldBlock.into());
-                        }
-                        Ok::<(),std::io::Error>(())
-                    }).await
-                        .map_err(|error| match error.kind() {
+                        c.palw_qf1_import_original(tip, claim, block).map_err(|error| match error.kind() {
                             std::io::ErrorKind::InvalidData => ProtocolError::OtherOwned(format!("invalid QF1 Original: {error}")),
+                            _ if scan.is_some() => ConsensusError::History(c.history_read_kind_v1(&error), format!("QF1 Original import: {error}")).into(),
                             _ => ProtocolError::LocalNativeResourceUnavailable(format!("QF1 Original import: {error}")),
                         })?;
+                        if let Some(scan) = scan { scan.check(c, after)?; }
+                        Ok::<(), ProtocolError>(())
+                    }).await?;
                     if let Some(a) = attempt.take() { a.confirm(); }
                 }
             }
