@@ -21,7 +21,7 @@ import stat
 import struct
 
 from devnet_verification import unique
-from paid_direct_genesis import MANIFEST, JOB_SIGNERS, PAID_SIGNERS, base
+from paid_direct_genesis import MANIFEST, JOB_SIGNERS, PAID_SIGNERS, RESERVED_VERSION, base
 from protected_claim_observation import hash64, require, unsigned
 from testnet12_mad2_payments import canonical, private_directory, retained
 from . import direct_preflight, direct_readback, direct_setup
@@ -146,9 +146,13 @@ def _projection(plan, service, native, fixed, *, preparing=False):
     if 'tb1CarriageRulesId' in native:
         from .direct_carriage import require_lease_resources
         require_lease_resources(native,plan['lease'].get('resources'))
-    from paid_direct_genesis import RESERVED_VERSION
-    if preparing and native.get('tb1CarriageVersion') == RESERVED_VERSION:
+    reserved = preparing and native.get('tb1CarriageVersion') == RESERVED_VERSION
+    if reserved:
         candidate = direct_preflight.unsigned_preparation(native,service,fixed,plan['candidateIndex'])
+        require(len(plan['operators']) == len(candidate['operatorRegistrations']) == 3
+                and all(unsigned(row['fee']['matureDaa']) <= at['daa'] for row,at in
+                        zip(plan['operators'],candidate['operatorRegistrations'],strict=True)),
+                'W13 operator payment matures after its pre-Start position')
     else:
         projection = direct_preflight.compare(native,service,fixed=fixed)
         candidate = projection['candidates'][unsigned(plan['candidateIndex'])]
@@ -166,7 +170,12 @@ def _projection(plan, service, native, fixed, *, preparing=False):
             'finite Job stock does not reach the projected second intake')
     if 'continuationSha256' in plan:
         from . import direct_continuation
-        direct_continuation.projected(plan,service,candidate)
+        if reserved:
+            # The continuation screen computes a timetable. It does not
+            # consume a live admission or upgrade unsigned_preparation.
+            direct_continuation._screen(plan,service,service['candidates'][plan['candidateIndex']],native=native)
+        else:
+            direct_continuation.projected(plan,service,candidate)
 
 
 def _terms(plan, service, candidate, fixed, selected, decision, view):
@@ -229,9 +238,13 @@ def _preview(cli, seat, stage, terms):
     return ident,data['derived_lease']
 
 
-def _grant(cli, guard, seat, stage, kind, terms, keys, *, offer=None, public=None):
+def _grant(cli, guard, seat, stage, kind, terms, keys, *, offer=None, public=None, confirm=None):
     """Recover only the same prepared body and inspect existing signatures."""
     src, prepared, signed = [stage/(kind+ext) for ext in ('.json','.prepared','.signed')]
+    if confirm is not None:
+        require(kind == 'job-template' and offer is not None, 'expected a pinned Job offer')
+        # Abandoned unsigned previews can never claim the durable authority.
+        prepared = stage/(hash64(offer.stem)+'.job-template.prepared')
     retained(src,canonical(terms))
     if not prepared.exists():
         require(not signed.exists(),'lost prepared authority')
@@ -251,6 +264,8 @@ def _grant(cli, guard, seat, stage, kind, terms, keys, *, offer=None, public=Non
     if not signed.exists():
         require(not intent.exists(), 'unresolved resident signature, preserve the original journal')
         guard()
+        if confirm is not None:
+            confirm()
         retained(intent,sha256(raw).digest())
         args = [part for key in keys for part in ('--key-file',key)]
         result = _call(cli,seat,'sign','--prepared',prepared,*args,'--out',signed)
@@ -483,7 +498,7 @@ def _selected(row, lease_id, lease):
             'selected lease differs from the native authorization')
 
 
-def drive(network: Path, native, view, plan_sha256, cli, guard):
+def drive(network: Path, native, view, plan_sha256, cli, guard, *, observers=None):
     guard()
     decision = direct_setup.action(native,view)
     require(decision['kind'] == 'resident','direct service not selected')
@@ -494,7 +509,11 @@ def drive(network: Path, native, view, plan_sha256, cli, guard):
     i = unsigned(plan['candidateIndex'])
     candidate = service['candidates'][i]
     direct_readback.match(native,fixed,service,candidate)
-    _projection(plan,service,native,fixed)
+    reserved = native.get('tb1CarriageVersion') == RESERVED_VERSION
+    if reserved:
+        require('publication' in plan and observers is not None and len(observers) == 8,
+                'W13 needs eight selected setup observations')
+    _projection(plan,service,native,fixed,preparing=reserved)
     roots = [network/f'node-{i+1}'/'keys' for i in range(4)]
     selected = observe(cli,guard,view,source.KIND,'/initial')
     require(view['stateRoot'] == view['committedParentStateRoot'] and view['capacityPolicy'] == native['capacityPolicy'],
@@ -555,9 +574,48 @@ def drive(network: Path, native, view, plan_sha256, cli, guard):
         guard()
         offer = job_draft(cli,0,dict(stage=stage,tip=view['block'],network=lease['network'],
                                       model=plan['model'],materials=materials,terms=job,resourcesV2=resources))
-        retained(offer_record,canonical(dict(tip=view['block'],sha256=sha256(_read(offer)).hexdigest())))
+        if not reserved:
+            retained(offer_record,canonical(dict(tip=view['block'],sha256=sha256(_read(offer)).hexdigest())))
+    options = {}
+    if reserved:
+        if resume:
+            require((stage/'job-template.signed').exists() and (stage/'job-template.intent').exists(),
+                    'unresolved W13 signing journal, preserve the original')
+        else:
+            require(not any(os.path.lexists(stage/name) for name in ('job-template.signed','job-template.intent')),
+                    'missing W13 signing parent')
+        def confirm():
+            if resume:
+                raise ValueError('never re-sign the saved W13 template')
+            guard()
+            fresh = direct_preflight.require_supply(native,service,live_job=live)
+            guard()
+            if canonical(fresh) != canonical(observed):
+                from .direct_fleet import Pending
+                raise Pending('W13 Job resources changed before signature')
+            require(_read(offer,16384) == live['offer'], 'changed prepared W13 offer')
+            evidence = canonical(dict(plan=plan_sha256,observations=observed))
+            digest = sha256(evidence).hexdigest()
+            retained(stage/(digest+'.job-resources.json'),evidence)
+            retained(offer_record,canonical(dict(tip=view['block'],sha256=sha256(live['offer']).hexdigest(),
+                                                 resourcesSha256=digest)))
+        if not resume:
+            live = dict(cli=cli,rows=observers,view=view,root=selected['nativePostStateRoot'],
+                        offer=_read(offer,16384),plan=plan,terms=job)
+            guard()
+            observed = direct_preflight.require_supply(native,service,live_job=live)
+            guard()
+        else:
+            digest = parent['resourcesSha256']
+            require(type(digest) is str and len(digest) == 64 and all(c in '0123456789abcdef' for c in digest),
+                    'invalid W13 observations digest')
+            evidence = _document(_pin(stage/(digest+'.job-resources.json'),digest))
+            require(evidence['plan'] == plan_sha256 and len(evidence['observations']) == 8
+                    and all(v['selectedBlock'] == parent['tip'] for v in evidence['observations']),
+                    'different W13 template source')
+        options['confirm'] = confirm
     signers = PAID_SIGNERS if 'publication' in plan else JOB_SIGNERS
-    template,packet = _grant(cli,guard,0,stage,'job-template',job,[root/k for k in signers],offer=offer)
+    template,packet = _grant(cli,guard,0,stage,'job-template',job,[root/k for k in signers],offer=offer,**options)
     if 'publication' in plan:
         from . import direct_original
         direct_original.install(network,native,plan,service,template,cli,guard)

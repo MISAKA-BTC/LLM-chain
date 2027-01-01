@@ -594,7 +594,14 @@ def _prepare(manifest, authority_inspections, preparation_deadline, inspection_w
         direct_holder.validate(Path(wire).parent, manifest, topology, pin)
         if 'directRegistration' in pin:
             from testnet12_tb1_edge_worker.direct_preflight import require_supply
-            require_supply(pin,direct.service)
+            from paid_direct_genesis import RESERVED_VERSION
+            if pin.get('tb1CarriageVersion') == RESERVED_VERSION:
+                # Setup only. Every initial payment has a native position
+                # check, and no Job template is installed at this stage.
+                from testnet12_tb1_edge_worker import direct_resident
+                direct_resident.verify_inputs(Path(wire).parent,manifest['directService']['residentSha256'],preparing=True)
+            else:
+                require_supply(pin,direct.service)
             from testnet12_tb1_edge_worker import direct_launch, direct_publication
             root = Path(wire).parent
             resident = direct_launch._json(root,dict(path=str(root/'direct-resident-plan.json'),

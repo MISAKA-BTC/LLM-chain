@@ -482,7 +482,7 @@ def seal_paid(root, *, allocation_sha256, installed, service, resident, job, hol
     resident = _model_inventory(root, installed, service, resident, model_assets, continuation)
     if continuation:
         from . import direct_continuation
-        resident = dict(resident, continuationSha256=direct_continuation.prepare(root, resident, service))
+        resident = dict(resident, continuationSha256=direct_continuation.prepare(root, resident, service, native=installed))
     grant = direct_holder.grant_from_allocation(root,installed,profile=resident["profile"],**holder)
     from . import direct_publication, direct_gateways
     require(launch["sourceProducer"] == 0, "W10 publisher requires the local heartbeat and award producer")

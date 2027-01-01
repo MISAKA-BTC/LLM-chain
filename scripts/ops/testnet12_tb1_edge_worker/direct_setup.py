@@ -9,7 +9,7 @@ import os
 import json
 from pathlib import Path
 
-from paid_direct_genesis import MANIFEST, EDGE_VERSIONS
+from paid_direct_genesis import MANIFEST, EDGE_VERSIONS, RESERVED_VERSION
 from protected_claim_observation import hash64, require, unsigned
 from testnet12_mad2_payments import canonical, private_directory, retained
 from devnet_verification import unique
@@ -82,10 +82,14 @@ def install(network: Path, *, selected, plan_sha256, candidate_index):
     fixed = readback(native,(network/MANIFEST).read_bytes())
     candidate = plan['candidates'][unsigned(candidate_index)]
     match(native,fixed,plan,candidate)
-    projection = compare(native,plan,fixed=fixed)
-    require(projection['candidates'][candidate_index]['projected']
-            and ('longRunLimits' not in plan['launch'] or projection['longScenarioFits']),
-            'direct service opportunities do not fit the original run')
+    if native.get('tb1CarriageVersion') == RESERVED_VERSION:
+        from .direct_preflight import unsigned_preparation
+        unsigned_preparation(native,plan,fixed,candidate_index)
+    else:
+        projection = compare(native,plan,fixed=fixed)
+        require(projection['candidates'][candidate_index]['projected']
+                and ('longRunLimits' not in plan['launch'] or projection['longScenarioFits']),
+                'direct service opportunities do not fit the original run')
     require(plan['activationDaa'] <= unsigned(selected['daa']), 'direct generation not yet active')
     files = records(network,native,fixed,candidate,selected)
     for home in {path.parent for path,_ in files}:

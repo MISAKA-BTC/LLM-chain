@@ -62,13 +62,18 @@ def _position_bounds(native, capacity):
                               ordinaryStages=list(ORDINARY)))
 
 
-def initial_supply(native, plan=None):
+def initial_supply(native, plan=None, *, live_job=None):
     """Necessary bound for W10 through W13 before any paid Final, independent of a simulated timeline.
 
-    The regular producer can win draws, but no such wins are reserved at
-    Genesis. Count only the recovery path here. Its phase, burst cooldown,
-    signatures and stable confirmations can reduce this optimistic bound.
+    At Genesis count only the recovery path. No natural draws are booked.
+    The W13 live read is scoped to the current prepared offer and does not
+    approve a future offer, release, or finalization.
     """
+    if live_job is not None:
+        from paid_direct_genesis import RESERVED_VERSION
+        require(plan is not None and native.get('tb1CarriageVersion') == RESERVED_VERSION
+                and 'directSupply' in native and 'tb1CarriageRulesId' in native,
+                'selected Job preview requires installed W13')
     data = native.get('directSupply')
     capacity = None
     if 'tb1CarriageRulesId' in native:
@@ -127,6 +132,15 @@ def initial_supply(native, plan=None):
                                 and result['carriage']['sufficient']
                                 and capacity['firstCapacityShortage'] is None
                                 and not result.get('physicalBound',{}).get('deficit',0))
+        if live_job is not None:
+            # Only the exact unsigned Job at this selected parent. Never merge
+            # observations supplied by the service plan or extrapolate a pair.
+            from .direct_fleet import job_position
+            observations = job_position(native,plan,**live_job)
+            result['scope'] = 'first-job-selected-parent'
+            result['observations'] = observations
+            result['sufficient'] = (len(observations) == 8 and capacity['firstCapacityShortage'] is None
+                                    and capacity['listing']['selected'] is True and not result['physicalBound']['deficit'])
     return result
 
 
@@ -185,8 +199,12 @@ def require_genesis_capacity(native):
         raise ValueError('W11 Genesis cannot reserve initial service' + _capacity_reason(capacity))
 
 
-def require_supply(native, plan=None):
-    supply = initial_supply(native,plan)
+def require_supply(native, plan=None, *, live_job=None):
+    supply = initial_supply(native,plan,live_job=live_job)
+    if live_job is not None:
+        require(supply.get('scope') == 'first-job-selected-parent' and supply['sufficient'],
+                'missing W13 selected Job resources')
+        return supply['observations']
     missing = ', '.join(f"{k}={w['additionalPositions']}" for k,w in supply['windows'].items()
                         if w['additionalPositions'])
     if 'carriage' in supply:
@@ -725,8 +743,8 @@ def _screen_candidate(native, plan, fixed, t, fleet, supply, candidate, report):
 def unsigned_preparation(native, plan, fixed, index):
     """Screen installed W13 files before there is a selected Lease.
 
-    This may prepare the supervisor inputs only. The supervisor, fleet and
-    live resident independently require selected supply before execution.
+    This may prepare the supervisor inputs only. Each registration needs a
+    live position. The resident checks the prepared Job before signing.
     """
     from paid_direct_genesis import RESERVED_VERSION
     from . import direct_carriage, direct_fees

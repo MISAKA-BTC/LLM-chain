@@ -4539,12 +4539,13 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
                 | crate::resident_observation::REFUND_VIEW
                 | crate::resident_observation::INCOME_VIEW
                 | kaspa_rpc_core::service_income::VIEW
+                | crate::resident_observation::JOB_VIEW
                 | crate::resident_observation::INITIAL_VIEW
                 | crate::resident_observation::CONTROL_VIEW
                 | crate::resident_observation::LEASE_SOURCE_VIEW
                 | "minimal-resident-state-v1" | "minimal-resident-cycle-v1" | "minimal-resident-claim-v1" | "mad2-model-stop-v1"
         ) {
-            let query = crate::resident_observation::parse(&request.view, &request.key)
+            let (query, prepared) = crate::resident_observation::request(&request.view, &request.key)
                 .map_err(|e| RpcError::General(e.to_string()))?;
             let tip = query.tip();
             let permit = crate::resident_observation::admission::enter().await?;
@@ -4561,7 +4562,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
                 if !manager.is_current_consensus_v1(api) {
                     return Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "resident observation consensus instance changed"));
                 }
-                let result = crate::resident_observation::inspect(api, &config.params, query)?;
+                let result = crate::resident_observation::inspect_request(api, &config.params, query, prepared.as_deref())?;
                 if !manager.is_current_consensus_v1(api) {
                     return Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "resident observation consensus instance changed"));
                 }

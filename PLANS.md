@@ -1,5 +1,15 @@
 # 実装計画と進捗
 
+## T13 44a　選択親からの初回Job検査
+
+43cのPython回帰680件成功（統合ルート evidence/t12-devnet-succession/verified43c.json）。版6の起動前には未署名の計画、委員・有償担当の成熟、2 Jobの7区間、継続時の第3受付を検査する。旧版の起動条件を維持する。起動後の4登録とStartは毎回8台の選択位置と支払原本、3担当者は実受理、LeaseとJoint Readyは選択履歴を使う。
+
+`minimal-resident-job-resources-v1` は既存の getPalwFenceSchedule にTIPと準備済みの正規JobOfferV1を渡す。発効済み版6、GC2 checkpoint、同一取込世代・仮想UTXO世代・候補時計で通常の `check_fast_job_resources_v1` を使う。制御枠、Court負担、署名・搬送費用、担保、原期限、選択済みの負担を照合する。選択済み分の読取りであり、手元の未確定分を含む排他予約は通常Holderが署名前に再実施する。
+
+`direct_fleet` → `direct_resident.drive` → `direct_preflight.initial_supply` は各台で全序数の2系統の支払入力・未確定取引と同じJob原本の読取りを行う。署名直前に8台を再読し、異なる親、世代、費用なら署名しない。原本、観測記録、意図を最初の鍵領域の direct-resident に保全し、再署名を禁止する。通常Holderが各Jobを実際に受け付けた後、選択枝でFinalと受理子を確認する。計画や読取りでFinalを認定しない。
+
+合成回帰71件成功（court43/commission44-pre.log）。候補44aの型検査・対象回帰・一括ビルドは check44a、node44a、build44a で記録。実台帳での全工程の同時予約、初回と後続Final、6モデルCourt実測、再編・復元、全46行と追加6群は未判定。共通API予算不足のため送信なし。公開操作なし。
+
 ## T13 43c　有償運転の準備と実行条件
 
 43b `3bb49adc2a` のPython回帰678件を統合ルートの evidence/t12-devnet-succession/verified43b.json に記録。Rust固定版は43aを再利用する。旧候補との件数合算なし。

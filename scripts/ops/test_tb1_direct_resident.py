@@ -185,6 +185,27 @@ class InitialResident(TestCase):
         with self.assertRaises(ValueError):
             r.job_draft(cli,0,request)
 
+    def test_W13_job_recheck_precedes_intent_and_retries_only_unsigned_new_parent(self):
+        from testnet12_tb1_edge_worker.direct_fleet import Pending
+        events = []
+        def cli(i,group,sub,action,*args):
+            events.append(action)
+            self.assertEqual(action,'prepare')
+            record = dict(version=1,kind='job-template',terms={},authority_id=h(10),source_offer_hex='ab')
+            r.retained(Path(args[args.index('--out')+1]),r.canonical(record))
+            return dict(kind='job-template',terms={},authorityId=h(10),signaturesVerified=False,
+                        runtimeConfigurationInstalled=False,nativeAdmissionConfirmed=False)
+        def changed():
+            events.append('read')
+            raise Pending('generation')
+        for tip in (h(1),h(2)):
+            offer = self.root/(tip+'.offer')
+            r.retained(offer,bytes.fromhex('ab'))
+            with self.assertRaises(Pending):
+                r._grant(cli,Mock(),0,self.root,'job-template',{},['mock'],offer=offer,confirm=changed)
+            self.assertFalse((self.root/'job-template.intent').exists())
+        self.assertEqual(events,['prepare','read','prepare','read'])
+
     def test_verified_authority_is_never_resigned(self):
         terms,events = dict(version=1,not_before_daa=3),[]
         def cli(i,group,sub,action,*args):

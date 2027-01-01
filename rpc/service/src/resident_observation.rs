@@ -4,7 +4,7 @@
 use kaspa_consensus_core::{
     api::ConsensusApi, blockstatus::BlockStatus, config::params::Params,
     hashing::header::hash, palw_minimal_review_v1::{MinimalRandomnessV1, ReviewRoleV1},
-    palw_fast_final600::cycle::CycleLeaseV1,
+    palw_fast_final600::{cycle::CycleLeaseV1, offer::JobOfferV1},
     palw_state_v2::{PalwBlockContextV2, PalwChainStateV2,
         moe3_order::batch::venue::LISTING_VIEW,
         fast_cycle::FastCycleLeaseReceipt,
@@ -34,6 +34,7 @@ pub(crate) const INCOME_VIEW: &str = "resident-service-income-v1";
 pub(crate) const REFUND_VIEW: &str = "minimal-resident-refund-v1";
 pub(crate) const ORDER_VIEW: &str = "moe3-continuous-order-v1";
 pub(crate) use kaspa_consensus_core::palw_tb1::carriage_block::budget::initial::VIEW as INITIAL_VIEW;
+pub(crate) const JOB_VIEW: &str = "minimal-resident-job-resources-v1";
 pub(crate) const CONTROL_VIEW: &str = "tb1-control-acceptance-v1";
 pub(crate) const LEASE_SOURCE_VIEW: &str = "minimal-resident-lease-source-v2";
 const MAX_ROWS: usize = 64;
@@ -68,6 +69,7 @@ pub(crate) enum Query {
     Settlement { tip: Hash64, order: Hash64, previous: Option<(Hash64, Hash64)> },
     Order { tip: Hash64, order: Hash64 },
     State { tip: Hash64 },
+    JobResources { tip: Hash64, id: Hash64 },
     InitialPosition { tip: Hash64, starting: bool },
     Control { tip: Hash64, child: Hash64 },
     LeaseSource { tip: Hash64 },
@@ -84,7 +86,7 @@ impl Query {
     /// None of them authorizes a payment against the protected prefix.
     pub(crate) fn requires_checkpoint(self) -> bool {
         match self {
-            Self::InitialPosition { .. } | Self::Control { .. } | Self::Settlement { .. } | Self::Action(_) | Self::OrderedAction(_) | Self::TargetAction(_) | Self::ProceedsOrigin(_) | Self::ProceedsPayment(_) | Self::RefundWriters(_) | Self::WindowWriters(_) | Self::OrderSteps(_) | Self::RefundExpiry(_) | Self::TradeOrigin(_) | Self::TradePayment(_) | Self::TradePlacement(_) | Self::RefundOrigin(_) | Self::RefundPayment(_) | Self::FundedRefund(_) | Self::ActionSources { .. } | Self::Payout(_) | Self::Income(_) | Self::Reuse { .. } | Self::InitialLeaseSource { .. } => true,
+            Self::JobResources { .. } | Self::InitialPosition { .. } | Self::Control { .. } | Self::Settlement { .. } | Self::Action(_) | Self::OrderedAction(_) | Self::TargetAction(_) | Self::ProceedsOrigin(_) | Self::ProceedsPayment(_) | Self::RefundWriters(_) | Self::WindowWriters(_) | Self::OrderSteps(_) | Self::RefundExpiry(_) | Self::TradeOrigin(_) | Self::TradePayment(_) | Self::TradePlacement(_) | Self::RefundOrigin(_) | Self::RefundPayment(_) | Self::FundedRefund(_) | Self::ActionSources { .. } | Self::Payout(_) | Self::Income(_) | Self::Reuse { .. } | Self::InitialLeaseSource { .. } => true,
             Self::OwnerBook { .. } | Self::PositionPublication { .. } | Self::Order { .. } | Self::Listing { .. } | Self::Capacity(_) | Self::RoundSupply(..) | Self::State { .. }
             | Self::LeaseSource { .. } | Self::CertifiedLeaseSource { .. } | Self::Stop { .. } | Self::Cycle { .. } | Self::Claim { .. } => false,
         }
@@ -98,7 +100,7 @@ impl Query {
             Self::RefundExpiry(q) | Self::TradeOrigin(q) | Self::TradePayment(q) | Self::TradePlacement(q) | Self::RefundOrigin(q) | Self::RefundPayment(q) => q.tip,
             Self::Capacity(q) | Self::RoundSupply(q, _) => q.tip,
             Self::Action(q) | Self::OrderedAction(q) | Self::TargetAction(q) | Self::RefundWriters(q) | Self::WindowWriters(q) | Self::OrderSteps(q) | Self::FundedRefund(q) => q.tip,
-            Self::InitialPosition { tip, .. } | Self::Control { tip, .. } | Self::ActionSources { tip, .. } => tip,
+            Self::JobResources { tip, .. } | Self::InitialPosition { tip, .. } | Self::Control { tip, .. } | Self::ActionSources { tip, .. } => tip,
             Self::Payout(q) => q.tip,
             Self::OwnerBook { tip, .. } | Self::PositionPublication { tip, .. } | Self::Settlement { tip, .. } | Self::Order { tip, .. } | Self::Listing { tip, .. } | Self::Stop { tip, .. } | Self::State { tip } | Self::LeaseSource { tip } | Self::InitialLeaseSource { tip } | Self::CertifiedLeaseSource { tip, .. }
             | Self::Cycle { tip, .. } | Self::Claim { tip, .. } | Self::Reuse { tip, .. } => tip,
@@ -129,6 +131,7 @@ impl Query {
             Self::Payout(_) => kaspa_rpc_core::market_payout::VIEW,
             Self::Listing { .. } => LISTING_VIEW,
             Self::Settlement { .. } => SETTLEMENT_VIEW,
+            Self::JobResources { .. } => JOB_VIEW,
             Self::InitialPosition { .. } => INITIAL_VIEW,
             Self::Control { .. } => CONTROL_VIEW,
             Self::Order { .. } => ORDER_VIEW,
@@ -672,7 +675,28 @@ fn decimal_book_values(value: &mut Value) {
     }
 }
 
+/// Only canonical prepared bytes are accepted. Epoch, clock, UTXOs, capacity
+/// and the selected reservation set all come from the same native reader.
+pub(crate) fn request(view: &str, key: &str) -> io::Result<(Query, Option<Box<JobOfferV1>>)> {
+    if view != JOB_VIEW {
+        return Ok((parse(view, key)?, None));
+    }
+    let (tip, offer) = crate::natural_target::parse_review_snapshot(key)?;
+    offer.review.as_ref().ok_or_else(input)?.validate()?;
+    Ok((Query::JobResources { tip, id: offer.id() }, Some(Box::new(offer))))
+}
+
+#[cfg(test)]
 pub(crate) fn inspect(native: &dyn ConsensusApi, params: &Params, query: Query) -> io::Result<(u64, bool, Value)> {
+    inspect_request(native, params, query, None)
+}
+
+pub(crate) fn inspect_request(native: &dyn ConsensusApi, params: &Params, query: Query,
+    prepared: Option<&JobOfferV1>) -> io::Result<(u64, bool, Value)> {
+    let job = matches!(query, Query::JobResources { .. });
+    if job != prepared.is_some() || job && !params.palw_tb1_carriage.is_some_and(|r| r.reserved_control()) {
+        return Err(bad("prepared resident Job requires reserved control carriage"));
+    }
     if matches!(query, Query::Listing { .. } | Query::Order { .. } | Query::Settlement { .. })
         && params.palw_batch_auction.and_then(|p| params.palw_market_book_at(p.activation_daa)).and_then(|p| p.listing).is_none()
     {
@@ -683,7 +707,7 @@ pub(crate) fn inspect(native: &dyn ConsensusApi, params: &Params, query: Query) 
     }
     let payment_read = matches!(query, Query::Reuse { .. } | Query::Income(_));
     let certified = matches!(query, Query::CertifiedLeaseSource { .. });
-    let position = matches!(query, Query::InitialPosition { .. });
+    let position = job || matches!(query, Query::InitialPosition { .. });
     if position && !params.palw_tb1_carriage.is_some_and(|r| r.per_edge()) {
         return Err(bad("initial position requires per-edge carriage"));
     }
@@ -935,6 +959,41 @@ pub(crate) fn inspect(native: &dyn ConsensusApi, params: &Params, query: Query) 
             (_,None) => None,
         };
         let body = match query {
+            Query::JobResources { id, .. } => {
+                let offer = prepared.ok_or_else(input)?;
+                let profile = params.isolated_gc2_profile_at(p.daa_score).ok_or_else(||pending("inactive GC2"))?;
+                let (blue, daa) = certified_child.ok_or_else(||pending("missing selected candidate clock"))?;
+                let review = offer.review.as_ref().ok_or_else(input)?;
+                if offer.source_anchor != tip || offer.id() != id || review.snapshot_parent != tip
+                    || native_activation.is_none() || absolute_clock.is_none()
+                    || state.gc2_consensus_fault_receipt(profile.id())?.is_some()
+                {
+                    return Err(bad("Job resources require the active healthy selected parent"));
+                }
+                state.check_gc2_configured_state(params)?;
+                // Selected obligations only. The holder keeps its own pending
+                // prefix under exclusion and must price it again before signing.
+                let q = state.check_fast_job_resources_v1(params, native, blue, daa, offer, &[])?;
+                if q.parent != tip || q.state_root != state.state_root() || q.offer != id
+                    || q.proposed.as_slice() != [id] || q.candidate_blue != blue || q.candidate_daa != daa
+                {
+                    return Err(bad("inconsistent selected Job projection"));
+                }
+                Some(json!({
+                    "offer":q.offer, "profile":offer.profile, "lease":q.lease, "sequence":q.sequence,
+                    "model":q.model, "candidateSnapshot":review.candidate_snapshot,
+                    "blue":blue, "daa":daa, "deadlineMs":review.original_deadline_ms,
+                    "deadlineDaa":review.original_deadline_daa, "rewardSompi":q.reward_sompi,
+                    "liabilitySompi":q.liability_sompi.to_string(), "bond":q.bond.0,
+                    "originalInput":offer.original_fee.input, "reviewInput":review.fee_input,
+                    "originalCap":offer.original_fee.maximum_fee, "reviewCap":review.fee_maximum_sompi,
+                    "controlSlots":q.control_slots, "carrier":q.carrier.0, "selectedTb1":q.selected_tb1.0,
+                    "leaseBytes":q.initial_lease_bytes, "reviewBytes":q.initial_review_bytes,
+                    "courtService":[q.court_service.compute_mass,q.court_service.transient_mass,q.court_service.verification_units],
+                    "winnerMaterialBytes":q.winner_material_bytes, "pendingIncluded":false,
+                    "admissionProven":false, "fundsReserved":false, "signed":false
+                }))
+            }
             Query::InitialPosition { starting, .. } => {
                 let profile = params.isolated_gc2_profile_at(p.daa_score).ok_or_else(||pending("inactive GC2"))?;
                 if native_activation.is_none() || state.gc2_consensus_fault_receipt(profile.id())?.is_some() {
@@ -1549,6 +1608,22 @@ mod tests {
         assert!(bounded(MAX_ROWS,"too many").is_ok());
         assert_eq!(bounded(MAX_ROWS+1,"too many").unwrap_err().kind(),io::ErrorKind::InvalidData);
         assert_eq!(point(&PalwBlockContextV2{block:h(1),daa_score:u64::MAX,blue_score:u64::MAX,subsidy:0})["daa"],u64::MAX.to_string());
+    }
+
+    #[test]
+    fn w13_job_projection_requires_checkpoint_and_canonical_prepared_terms() {
+        let tip = Hash64::from_u64_word(1);
+        let id = Hash64::from_u64_word(2);
+        let query = Query::JobResources { tip, id };
+        assert!(query.requires_checkpoint());
+        assert_eq!((query.kind(), query.tip()), (JOB_VIEW, tip));
+        for key in [tip.to_string(), format!("{tip}/{id}"), format!("{tip}/00/1"),
+                    format!("{tip}/{}", "ff".repeat(16385))] {
+            assert!(request(JOB_VIEW, &key).is_err());
+        }
+        let (original, body) = request(INITIAL_VIEW, &format!("{tip}/start")).unwrap();
+        assert!(body.is_none());
+        assert_eq!(original, Query::InitialPosition {tip, starting:true});
     }
 
     #[test]

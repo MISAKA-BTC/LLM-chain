@@ -101,7 +101,7 @@ def _stock(plan,service,candidate,points,count):
     return sum(caps)
 
 
-def prepare(root, plan, service):
+def prepare(root, plan, service, *, native=None):
     """Retain public inputs only, before any signature or installed template."""
     private_directory(root)
     keys = root/'node-1'/'keys'
@@ -116,7 +116,7 @@ def prepare(root, plan, service):
     require(plan.get('continuationSha256',digest) == digest, 'different continuation pin')
     candidate = service['candidates'][doc['candidateIndex']]
     validate(dict(plan,continuationSha256=digest),service,candidate,None)
-    _screen(plan,service,candidate)
+    _screen(plan,service,candidate,native=native)
     retained(root/FILE,canonical(doc))
     return digest
 

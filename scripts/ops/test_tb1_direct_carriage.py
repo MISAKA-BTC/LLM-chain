@@ -235,6 +235,124 @@ class Rules(TestCase):
         self.native['finalityDepth'] = 1
         self.native['build']['privateIntegrationConfig'] = True
 
+    def selected_job(self):
+        from types import SimpleNamespace
+        from testnet12_tb1_edge_worker.direct_resident import _point
+        self.reserved_pair()
+        self.native.update(consensusParamsId='b'*64,consensusScheduleId='c'*64)
+        tip, root = h(10), h(11)
+        view = dict(block=tip,blue=17,daa=13,start=dict(block=h(12)),virtualDaa=14,coinbaseSpendMaturity=5)
+        rows = [dict(view,importEpoch=i) for i in range(8)]
+        orig,review = [dict(transactionId=h(700),index=i) for i in (0,1)]
+        terms = dict(profile=h(2),lease=h(3),first_sequence=4,not_before_daa=12,expires_daa=18,
+                     maximum_total_original_fees_sompi=10,maximum_total_review_fees_sompi=20,
+                     maximum_total_reward_sompi=30,original_fee_inputs=[orig,dict(orig,index=2)],
+                     review_fee_inputs=[review,dict(review,index=3)])
+        plan = dict(candidateIndex=0,model=self.plan['firstModel'],profile=h(2),lease=dict(resources=[100]*6))
+        raw = bytearray(8800)
+        for start,value in ((66,h(2)),(130,h(3)),(194,tip),(-416,h(5)),(-352,tip)):
+            raw[start:start+64] = bytes.fromhex(value)
+        raw[:2] = b'\x02\x00'
+        raw[-606:-538] = _point(orig)
+        raw[-172:-104] = _point(review)
+        for start,value in ((258,4),(-220,3400000),(-212,16),(-538,5),(-104,10)):
+            raw[start:start+8] = value.to_bytes(8,'little')
+        q = dict(offer=sha3_512(b'MISAKA/PALW/MinimalGC2/job-offer/id/v2'+raw).hexdigest(),profile=h(2),
+                 model=plan['model'],lease=h(3),sequence=4,blue=18,daa=14,candidateSnapshot=h(5),
+                 bond=self.plan['candidates'][0]['registrations'][0]['bond'],originalInput=orig,reviewInput=review,
+                 deadlineMs=3400000,deadlineDaa=16,originalCap=5,reviewCap=10,rewardSompi=15,
+                 signed=False,fundsReserved=False,pendingIncluded=False,admissionProven=False,
+                 controlSlots=[2372,2404,2644],carrier=[90,60,4,20,20,0],selectedTb1=[0]*6,
+                 leaseBytes=123,reviewBytes=45,winnerMaterialBytes=100,courtService=[2,3,4],liabilitySompi='4')
+        answers = [dict(kind='minimal-resident-job-resources-v1',version=1,readOnly=True,found=True,selectedBlock=tip,
+                        selectedDaa='13',selectedBlue='17',nativePostStateRoot=root,genesis=self.native['genesis'],
+                        consensusParamsId='b'*64,consensusScheduleId='c'*64,importEpoch=str(i),virtualGeneration=str(40+i),
+                        configuredMinimalActivation=h(6),nativeMinimalActivation=h(6),rateClockAbsoluteMs='2100000',
+                        state=deepcopy(q)) for i in range(8)]
+        def observe(i,kind,key):
+            self.assertEqual((kind,key),(answers[0]['kind'],tip+'/'+raw.hex()))
+            return deepcopy(answers[i])
+        from hashlib import blake2b
+        payer = blake2b(bytes(2592),key=b'kaspa-pq-v2/address/mldsa87').hexdigest()
+        def rpc(i,method,options):
+            if method == 'getMempoolEntries':
+                return dict(mempoolEntries=[])
+            self.assertEqual(method,'getPalwAcceptanceReads')
+            self.assertEqual(options['outpoints'],[h(700)+':'+str(i) for i in (0,2,1,3)])
+            coins = [dict(present=True,outpoint=k,scriptVersion=0,scriptHex='76c440'+payer+'88a6',
+                          amount=20,isCoinbase=True,blockDaaScore=7) for k in options['outpoints']]
+            return dict(sink=tip,virtualDaa=14,available=True,reserveBalances=[],outpoints=coins)
+        cli = SimpleNamespace(nodes=list(range(8)),observe=observe,rpc=rpc)
+        return dict(cli=cli,rows=rows,view=view,root=root,offer=bytes(raw),plan=plan,terms=terms),answers
+
+    def test_w13_selected_job_supply_is_scoped_to_one_offer_and_eight_readers(self):
+        live,answers = self.selected_job()
+        result = preflight.initial_supply(self.native,self.plan,live_job=live)
+        self.assertTrue(result['sufficient'])
+        self.assertEqual(result['scope'],'first-job-selected-parent')
+        self.assertEqual([r['state'] for r in result['observations']],[r['state'] for r in answers])
+        self.assertEqual(len({r['feeInputsSha256'] for r in result['observations']}),1)
+        self.assertEqual(result['unreservedDrawsCredited'],0)
+        self.assertFalse(result['carriage']['signingAuthorized'])
+        self.assertFalse(preflight.initial_supply(self.native,dict(self.plan,live_job=live))['sufficient'])
+        for v in answers:
+            v['state']['controlSlots'] = []
+        self.assertEqual(len(preflight.require_supply(self.native,self.plan,live_job=live)),8)
+
+    def test_w13_next_ordinal_cannot_reuse_a_spent_or_pending_input(self):
+        from testnet12_tb1_edge_worker.direct_fleet import Pending
+        live,_ = self.selected_job()
+        rpc = live['cli'].rpc
+        change = {}
+        def changed(i,method,options):
+            value = rpc(i,method,options)
+            if i == 7 and method == 'getPalwAcceptanceReads':
+                value['outpoints'][-1].update(change)
+            if i == 7 and method == 'getMempoolEntries' and not change:
+                pending = live['terms']['review_fee_inputs'][1]
+                value['mempoolEntries'] = [dict(transaction=dict(inputs=[dict(previousOutpoint=pending)]))]
+            return value
+        live['cli'].rpc = changed
+        for record,error in [({},Pending),({'present':False},ValueError),({'amount':10},ValueError),
+                             ({'scriptHex':''},ValueError),({'blockDaaScore':10},Pending),({'amount':21},ValueError)]:
+            with self.subTest(record=record),patch.dict(change,record),self.assertRaises(error):
+                preflight.require_supply(self.native,self.plan,live_job=live)
+
+    def test_w13_rejects_stale_and_different_selected_job_quotes(self):
+        from testnet12_tb1_edge_worker.direct_fleet import Pending
+        live,answers = self.selected_job()
+        def read():
+            preflight.require_supply(self.native,self.plan,live_job=live)
+        with patch.dict(answers[7],importEpoch='11'),self.assertRaises(Pending):
+            read()
+        with patch.dict(answers[7],nativePostStateRoot=h(21)),self.assertRaises(ValueError):
+            read()
+        with patch.dict(answers[7]['state'],leaseBytes=555),self.assertRaisesRegex(ValueError,'eight independent'):
+            read()
+        for field,value in dict(offer=h(9),lease=h(9),deadlineDaa=19,originalCap=6,reviewInput={},signed=True,
+                                fundsReserved=True,admissionProven=True,pendingIncluded=True,controlSlots=[2400],
+                                carrier=[101,60,4,20,20,0],candidateSnapshot=h(7),blue=17,daa=16).items():
+            with self.subTest(field=field),patch.dict(answers[7]['state'],{field:value}),self.assertRaises(ValueError):
+                read()
+        with patch.dict(live,rows=live['rows'][:7]),self.assertRaises(ValueError):
+            read()
+
+    def test_w13_continuation_uses_pre_start_maturity_and_keeps_job_approval_separate(self):
+        from test_tb1_direct_continuation import grant
+        from testnet12_tb1_edge_worker import direct_resident
+        self.reserved_pair()
+        _,service,candidate,plan,fixed = grant()
+        candidate['terms'][0]['startEdge'] = 25
+        plan.update(continuationSha256='a'*64)
+        with patch('testnet12_tb1_edge_worker.direct_readback.match'), \
+                patch('testnet12_tb1_edge_worker.direct_fees.check'),patch.object(c,'require_lease_resources'):
+            direct_resident._projection(plan,service,self.native,fixed,preparing=True)
+            with self.assertRaisesRegex(ValueError,'initial lease'):
+                direct_resident._projection(plan,service,self.native,fixed)
+            plan['operators'][0]['fee']['matureDaa'] = 1
+            with self.assertRaisesRegex(ValueError,'pre-Start position'):
+                direct_resident._projection(plan,service,self.native,fixed,preparing=True)
+
     def test_unsigned_pair_is_never_a_live_projection(self):
         from testnet12_tb1_edge_worker import direct_resident
         self.reserved_pair()

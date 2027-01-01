@@ -1,6 +1,6 @@
 """Selected W10 setup inside the bounded paid supervisor. No independent run clock."""
 from concurrent.futures import ThreadPoolExecutor
-from hashlib import sha256
+from hashlib import blake2b, sha256, sha3_512
 import json
 import os
 from pathlib import Path
@@ -137,6 +137,7 @@ def selected_direct(nodes,rpc,row,saved):
 
 
 _INITIAL_VIEW = 'tb1-initial-position-v1'
+_JOB_VIEW = 'minimal-resident-job-resources-v1'
 _POSITION_WAITS = (
     'another service needs the initial marker',
     'live SCHEDULE or Court load occupies the W12 initial position',
@@ -176,6 +177,122 @@ def _position_wait(error, tip):
             and detail.get('message') in _POSITION_WAITS
             and all(detail.get(k) is None for k in ('root','claim','case_id'))
             and detail.get('sources',[]) in ([],[detail['message']]))
+
+
+def _job_inputs(cli, i, view, payer, debits):
+    # Each template ordinal has its own inputs. Even a skipped ordinal
+    # cannot recycle the input committed to a different job.
+    reads = []
+    for start in range(0,len(debits),64):
+        group = debits[start:start+64]
+        points = [key for key,_ in group]
+        data = cli.rpc(cli.nodes[i],'getPalwAcceptanceReads',dict(reserveBlocks=[],outpoints=points))
+        if data['sink'] != view['block'] or unsigned(data['virtualDaa']) != view['virtualDaa']:
+            raise Pending('W13 Job payment selection moved')
+        require(data['available'] is True and data['reserveBalances'] == []
+                and [coin['outpoint'] for coin in data['outpoints']] == points, 'missing Job inputs')
+        for (_,fee),coin in zip(group,data['outpoints'],strict=True):
+            require(coin['present'] is True and unsigned(coin['scriptVersion'],16) == 0
+                    and coin['scriptHex'] == '76c440'+payer+'88a6' and unsigned(coin['amount']) > fee
+                    and type(coin['isCoinbase']) is bool, 'spent, underfunded or different Job payer')
+            maturity = unsigned(coin['blockDaaScore'])+(view['coinbaseSpendMaturity'] if coin['isCoinbase'] else 0)
+            if maturity > view['daa']:
+                raise Pending('W13 Job fee input not yet mature')
+        reads.extend(data['outpoints'])
+    reserved = {key for key,_ in debits}
+    pool = cli.rpc(cli.nodes[i],'getMempoolEntries',dict(includeOrphanPool=True,filterTransactionPool=False))
+    for entry in pool['mempoolEntries']:
+        for txin in entry['transaction']['inputs']:
+            coin = txin['previousOutpoint']
+            if f"{hash64(coin['transactionId'])}:{unsigned(coin['index'],32)}" in reserved:
+                raise Pending('W13 Job input already pending')
+    return sha256(canonical(reads)).hexdigest()
+
+
+def job_position(native, service, *, cli, rows, view, root, offer, plan, terms):
+    """Price one prepared offer on eight independent selected readers.
+
+    A template is permission to try. The Holder still serializes local
+    pending owners and rechecks their funding before each Job signature.
+    """
+    from .direct_resident import source, _point
+    tip = hash64(view['block'])
+    require(native['tb1CarriageVersion'] == RESERVED_VERSION and len(rows) == len(cli.nodes) == 8
+            and len(offer) <= 16384 and len(offer) > 956+3198 and offer[:2] == b'\x02\0'
+            and offer[66:130].hex() == hash64(plan['profile']) == terms['profile']
+            and offer[130:194].hex() == hash64(terms['lease']) and offer[194:258].hex() == tip
+            and int.from_bytes(offer[258:266],'little') == unsigned(terms['first_sequence'])
+            and offer[-352:-288].hex() == tip and hash64(root) and view['start'] is not None,
+            'wrong W13 Job source, lease or selected fleet')
+    digest = sha3_512(b'MISAKA/PALW/MinimalGC2/job-offer/id/v2'+offer).hexdigest()
+    key = tip+'/'+offer.hex()
+    index = unsigned(plan['candidateIndex'])
+    bond = service['candidates'][index]['registrations'][0]['bond']
+    inputs = [terms[k][0] for k in ('original_fee_inputs','review_fee_inputs')]
+    # JobOfferV1 V2 trailer: OriginalFeeV1 (2716) + Review (482).
+    require(_point(inputs[0]) == offer[-606:-538] and _point(inputs[1]) == offer[-172:-104]
+            and inputs[0] != inputs[1], 'different W13 original or review input')
+    expected = dict(offer=digest,profile=plan['profile'],lease=terms['lease'],model=plan['model'],
+                    sequence=terms['first_sequence'],candidateSnapshot=hash64(offer[-416:-352].hex()),
+                    bond=bond,originalInput=inputs[0],reviewInput=inputs[1],
+                    deadlineMs=int.from_bytes(offer[-220:-212],'little'),
+                    deadlineDaa=int.from_bytes(offer[-212:-204],'little'),
+                    originalCap=int.from_bytes(offer[-538:-530],'little'),
+                    reviewCap=int.from_bytes(offer[-104:-96],'little'),
+                    signed=False,admissionProven=False,fundsReserved=False,pendingIncluded=False)
+    payer = blake2b(offer[-3198:-606],key=b'kaspa-pq-v2/address/mldsa87').hexdigest()
+    debits = [(f"{hash64(p['transactionId'])}:{unsigned(p['index'],32)}",expected[cap])
+              for field,cap in (('original_fee_inputs','originalCap'),('review_fee_inputs','reviewCap'))
+              for p in terms[field]]
+    require(2 <= len(terms['original_fee_inputs']) == len(terms['review_fee_inputs']) <= 1120
+            and len({key for key,_ in debits}) == len(debits), 'repeated or incomplete W13 Job inputs')
+    def read(i):
+        inputs_digest = _job_inputs(cli,i,view,payer,debits)
+        try:
+            v = cli.observe(i,_JOB_VIEW,key)
+        except WsRpcError as error:
+            if not _position_wait(error,tip):
+                raise
+            return None
+        require(v['kind'] == _JOB_VIEW and unsigned(v['version']) == 1 and v['readOnly'] is True
+                and v['found'] is True and v['selectedBlock'] == tip == rows[i]['block']
+                and all(v[k] == native[k] for k in ('genesis','consensusParamsId','consensusScheduleId'))
+                and hash64(v['nativeMinimalActivation']) == v['configuredMinimalActivation']
+                and source.decimal(v['selectedDaa']) == unsigned(view['daa'])
+                and source.decimal(v['selectedBlue']) == unsigned(view['blue'])
+                and v['nativePostStateRoot'] == root, 'different W13 Job branch')
+        q = v['state']
+        require(all(canonical(q[k]) == canonical(value) for k,value in expected.items())
+                and unsigned(q['blue']) > view['blue']
+                and max(view['daa'],terms['not_before_daa']) <= unsigned(q['daa'])
+                    < min(terms['expires_daa'],q['deadlineDaa'])
+                and source.decimal(v['rateClockAbsoluteMs']) < q['deadlineMs']
+                and 0 < unsigned(q['rewardSompi']) <= terms['maximum_total_reward_sompi']
+                and 0 < q['originalCap'] <= terms['maximum_total_original_fees_sompi']
+                and 0 < q['reviewCap'] <= terms['maximum_total_review_fees_sompi'],
+                'different W13 Job commitments or expired authority')
+        slots = q['controlSlots']
+        start = 600*terms['first_sequence']
+        require(type(slots) is list and slots == sorted(set(map(unsigned,slots)))
+                and all(n-start in (*range(-28,29,8),*range(244,269,8)) for n in slots)
+                and len(q['carrier']) == len(q['selectedTb1']) == len(plan['lease']['resources']) == 6
+                and all(unsigned(cost) <= unsigned(room) for cost,room in
+                        zip(q['carrier'],plan['lease']['resources'],strict=True))
+                and all(q['carrier'][:5]) and all(unsigned(x)>=0 for x in q['selectedTb1'])
+                and len(q['courtService']) == 3 and all(map(unsigned,q['courtService']))
+                and unsigned(q['winnerMaterialBytes']) and unsigned(q['leaseBytes']) > 0
+                and unsigned(q['reviewBytes']) <= q['leaseBytes'],
+                'inconsistent W13 control calendar, carrier or Court resources')
+        source.decimal(v['virtualGeneration'])
+        if source.decimal(v['importEpoch']) != unsigned(rows[i]['importEpoch']):
+            return None
+        return dict(v,feeInputsSha256=inputs_digest)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        observations = list(pool.map(read,range(8)))
+    if any(row is None for row in observations):
+        raise Pending('W13 Job import epoch or selected position changed')
+    same([{k:v for k,v in r.items() if k not in ('importEpoch','virtualGeneration')} for r in observations])
+    return observations
 
 
 def initial_position(cli, native, rows, view, fixed, seats, kind):
@@ -274,12 +391,12 @@ class LocalCli:
 
     def observe(self,i,view,key):
         self.guard()
-        if view == _INITIAL_VIEW:
+        if view in (_INITIAL_VIEW,_JOB_VIEW):
             require(time.monotonic() < self.until, 'direct preparation expired')
         try:
             row = self.rpc(self.nodes[i],'getPalwFenceSchedule',dict(view=view,key=key))
         finally:
-            if view == _INITIAL_VIEW:
+            if view in (_INITIAL_VIEW,_JOB_VIEW):
                 self.guard()
                 require(time.monotonic() < self.until, 'direct preparation expired')
         require(row['available'] is True and row['found'] is True, 'missing native schedule observation')
@@ -361,11 +478,16 @@ class Fleet:
         require(all(k in pin and canonical(v) == canonical(pin[k]) for k,v in native.items()),
                 'direct installation does not match current native inspection')
         self.fixed = readback(native,(root/MANIFEST).read_bytes())
-        report = compare(native,plan,fixed=self.fixed)
-        require(report['candidates'][index]['projected'] is True and
-                (not observer.clock.long or report['longScenarioFits']), 'direct launch opportunity unavailable')
         from .direct_resident import verify_inputs
-        verify_inputs(root,auth['residentSha256'])
+        if native.get('tb1CarriageVersion') == RESERVED_VERSION:
+            require('publication' in resident and observer.clock.long == ('longRunLimits' in plan['launch']),
+                    'W13 setup requires a paid resident and a matching session')
+            verify_inputs(root,auth['residentSha256'],preparing=True)
+        else:
+            report = compare(native,plan,fixed=self.fixed)
+            require(report['candidates'][index]['projected'] is True and
+                    (not observer.clock.long or report['longScenarioFits']), 'direct launch opportunity unavailable')
+            verify_inputs(root,auth['residentSha256'])
         self.seats = plan['candidates'][index]['registrations']
         self.directory = observer.ledger.parent/'direct'
         self.directory.mkdir(mode=0o700,exist_ok=True)
@@ -502,7 +624,8 @@ class Fleet:
                 peerIds=dict(zip(self.plan['peers'],peers,strict=True)),
                 peers=dict(zip(self.plan['peers'],records,strict=True)))))
             require(view['daa'] < self.fixed['serviceUntilDaa'], 'first service already expired')
-            result = direct_resident.drive(self.network,self.native,view,self.auth['residentSha256'],cli,check)
+            options = dict(observers=rows) if version == RESERVED_VERSION else {}
+            result = direct_resident.drive(self.network,self.native,view,self.auth['residentSha256'],cli,check,**options)
             check()
             require(result['kind'] in ('await-lease','await-operators','await-ready','resident-ready'), 'unexpected resident preparation status')
             if result['kind'] == 'resident-ready':
