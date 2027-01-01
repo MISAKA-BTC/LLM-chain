@@ -340,6 +340,10 @@ def _resident_read(peer, scope, tip, first, count, start, check, reader=None, *,
         if row['dualApproval']:
             points.add(row['dualApproval']['accepted']['block'])
         if row['nativeFinal']:
+            if scope.get('carriage',{}).get('version') in (2,3):
+                receipt = row.get('originalPayment')
+                require(type(receipt) is dict, 'missing selected W12 Original debit')
+                points.update(receipt[key]['block'] for key in ('source','accepted'))
             block = row['nativeFinal']['block']
             if block == tip['block']:
                 return None

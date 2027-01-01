@@ -84,6 +84,12 @@ def _capacity_reason(capacity):
             for axis, cost in first['axes'].items():
                 missing += f", {axis} requires {cost['required']} with {cost['remaining']} available"
         if capacity.get('perEdge'):
+            original = capacity['originalRecovery']
+            if original['shortageMs']:
+                source = 'installed' if original['installed'] else 'conditional'
+                missing += (f", {source} recovery Original debit earliest S+{original['earliestDebitMs']} ms"
+                            f" exceeds S+{original['throughMs']} by {original['shortageMs']} ms"
+                            ", require an eligible ordinary Original source and in-window UTXO acceptance")
             for axis, cost in capacity['roleOverlapIfUnsplit']['axes'].items():
                 if cost['deficit']:
                     missing += f", unsplit ROLE overlap would lack {cost['deficit']} {axis} Mass"
@@ -528,6 +534,7 @@ def _candidate(t, plan, candidate, fleet, result, *, commissioned=False, per_edg
             checks = {}
             for stage, through in (('execFreeze',cycle['startMs']-1),
                                    ('execCertificate',cycle['startMs']+30_000),
+                                   ('claim',cycle['startMs']+240_000),
                                    ('panelCertificate',min(cycle['startMs']+270_000,contract['deadlineMs']-1)),
                                    ('final',contract['deadlineMs']-1)):
                 edge = job['positions'][stage]['edge']

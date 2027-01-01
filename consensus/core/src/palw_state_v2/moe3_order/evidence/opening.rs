@@ -29,7 +29,7 @@ wire_struct!(Signed;Intent,Signatures);
 
 #[derive(BorshSerialize, BorshDeserialize)]
 pub(super) struct Bound {
-    signed: Signed,
+    pub(super) signed: Signed,
     opening: Hash64,
     decision: Hash64,
 }
@@ -146,7 +146,7 @@ impl Bound {
     }
 }
 
-fn opening_key(c: Capacity) -> Vec<u8> {
+pub(super) fn opening_key(c: Capacity) -> Vec<u8> {
     let mut k = c.key();
     k[PREFIX.len()] = b'O';
     k
@@ -184,7 +184,7 @@ pub(super) fn lookup(state: &PalwChainStateV2, k: &[u8], signatures: bool) -> io
 /// and absolute service clock after registration, before lane allocation.
 /// All writes share the opening's rollback. The capacity row alone gives
 /// no right to open, spend, transfer bytes or release a service copy.
-pub(in crate::palw_state_v2) fn install(
+pub(super) fn install(
     b: &mut TransitionBuilder<'_>,
     parent: &PalwChainStateV2,
     params: &Params,

@@ -258,6 +258,24 @@ def native_series(history, start, resident, scope, peers, count):
                      work=original['work'],sequence=seq,lease=grant['lease'],profile=scope['profile'],
                      model=scope['model'],decision=scope['decision'],g14Claim=row['claim'],finalClaim=row['claim'],
                      paid=True,nativeReplayApproved=True,peers={p:[row['claim'],row['final']] for p in peers})
+        if scope.get('carriage',{}).get('version') in (2,3):
+            # The offer identifies the debit, not its selected acceptance point.
+            # Bind both points to this import epoch before publishing a milestone.
+            paid = claim.get('originalPayment')
+            require(type(paid) is dict and paid['claim']==row['claim'] and paid['offer']==offer['id']
+                    and paid['transaction']==offer['originalFeePaid']==claim['offer']['originalFeePaid']
+                    and identity(paid['transactionHash']) and paid['source']['block']==row['original']
+                    and 0 < latency.amount(paid['feeSompi']) <= latency.amount(paid['maximumFeeSompi'])
+                    and all(prev['originalPayment']['transaction']!=paid['transaction'] for prev in finals),
+                    'unbound W12 Original debit')
+            for point in (paid['source'],paid['accepted']):
+                header = path.get(point['block'],({},))[0]
+                require(header and all(latency.amount(point[k])==unsigned(header[k]) for k in ('blue','daa')),
+                        'unselected W12 Original debit header')
+            elapsed = latency.amount(paid['acceptedClockMs'])-latency.amount(cycle['cycleStartMs'])
+            require(index[row['original']] < index[paid['accepted']['block']] < index[row['panel']]
+                    and 210_000 <= elapsed <= 240_000, 'late or out-of-order W12 Original debit')
+            final['originalPayment'] = paid
         if finals:
             final.update(previousFinal=finals[0]['finalBlock'])
         finals.append(final)

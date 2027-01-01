@@ -1063,7 +1063,28 @@ pub(crate) fn inspect(native: &dyn ConsensusApi, params: &Params, query: Query) 
                 Some(view)
             }
             Query::Cycle { lease,sequence,.. } => cycle(state,lease,sequence)?,
-            Query::Claim { claim:id,.. } => claim(state,id)?,
+            Query::Claim { claim:id,.. } => {
+                let mut row = claim(state,id)?;
+                if params.palw_tb1_carriage.is_some_and(|rules| rules.per_edge())
+                    && let Some(view) = row.as_mut()
+                {
+                    let offer = state.minimal_review_original_offer(id)?.ok_or_else(||bad("missing W12 Original offer"))?;
+                    view["originalPayment"] = match offer.original_fee_paid {
+                        None => Value::Null,
+                        Some(tx) => {
+                            if !state.fast_job_original_payment_matches(offer.id(), id)? {
+                                return Err(bad("W12 Original payment differs from selected Claim"));
+                            }
+                            let receipt = state.fast_job_original_payment(tx)?.ok_or_else(||bad("missing W12 paid receipt"))?;
+                            json!({"claim":id, "offer":offer.id(), "transaction":tx,
+                                "transactionHash":receipt.transaction_hash(), "source":point(receipt.source()),
+                                "accepted":point(&receipt.accepted), "acceptedClockMs":receipt.accepted_clock_ms.to_string(),
+                                "feeSompi":receipt.fee_sompi().to_string(), "maximumFeeSompi":offer.offer.original_fee.maximum_fee.to_string()})
+                        }
+                    };
+                }
+                row
+            },
             Query::Income(_) | Query::Reuse { .. } => {
                 if matches!(query, Query::Income(_)) {
                     state.check_gc2_configured_state(params)?;

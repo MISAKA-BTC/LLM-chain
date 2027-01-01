@@ -122,6 +122,26 @@ def listing_pressure(lanes, stage, schedule, protected):
                 required=floor,remaining=room,deficit=max(0,floor-room))
 
 
+def original_recovery(view,native):
+    """The recovery source must fit both the proposal and actual debit.
+    All offsets use the signed cycle start. Bare Genesis is conditional."""
+    installed = 'directSupply' in native
+    policy = native['directSupply']['recovery'] if installed else dict(
+        idle_ms=120000,interval_ms=120000,burst_limit=4,cooldown_ms=180000)
+    idle = unsigned(policy['idle_ms'])
+    cooldown = unsigned(policy['cooldown_ms'])
+    burst = unsigned(policy['interval_ms']) if unsigned(policy['burst_limit'])>1 else cooldown
+    debit = unsigned(210000+min(idle,burst))
+    expected = dict(installed=installed,fromMs=210000,throughMs=240000,idleMs=idle,burstMs=burst,
+                    cooldownMs=cooldown,earliestDebitMs=debit,shortageMs=max(0,debit-240000),
+                    withinWindow=debit<=240000)
+    actual = view.get('originalRecovery')
+    require(type(actual) is dict and set(actual)==set(expected) and
+            all(type(actual[k]) is type(v) and actual[k]==v for k,v in expected.items()),
+            'different W12 native Original recovery bounds')
+    return expected
+
+
 def _edge_bounds(view, native):
     # Only necessary inequalities. No presumed positions, custodians,
     # transfers, acceptance children or reusable payment inputs.
@@ -142,7 +162,7 @@ def _edge_bounds(view, native):
         require(unsigned(r['version'])==view['version'] and r['rulesId']==view['rulesId'],
                 'different W12 selected rules')
     limit = stage[5] if schedule is None else schedule[5]
-    result = dict(available=True,perEdge=True,launchAuthorized=False,
+    result = dict(available=True,perEdge=True,launchAuthorized=False,originalRecovery=original_recovery(view,native),
                   listing=dict(selected=market,bytesPerLane=view['listingLane'],custodyConfirmed=False),
                   preparation=dict(paidPair=PAIR_STOCK,minimum=PAIR_STOCK,limit=limit,
                                    minimumDeficit=max(0,PAIR_STOCK-limit)),
@@ -517,6 +537,17 @@ def _check_pair(rows,events,plan,candidate,head,history,finals,observed,*,per_ed
                 and points['panelFreeze']['clockMs']<start+270_000
                 and points['final']['daa']<min(first['serviceUntilDaa'],contract['deadlineDaa'])
                 and points['final']['clockMs']<contract['deadlineMs'],'original Job, service or Final deadline missed')
+        if per_edge:
+            paid = claim['originalPayment']
+            debit = locate('claim',n)['edge']+1
+            accepted = paid['accepted']['block']
+            if rows[debit]['block'] != accepted:
+                # The actual debit can be later. It cannot be inferred from
+                # a source, a template preview or an uncharged child.
+                debit = next((i for i in range(debit,len(rows)) if rows[i]['block']==accepted),None)
+            require(debit is not None and rows[debit]['clockMs']==int(paid['acceptedClockMs'])
+                    and start+210_000<=rows[debit]['clockMs']<=start+240_000
+                    and debit<points['panelCertificate']['edge'], 'missing original fee acceptance within the signed window')
         for old,new,key in (('execFreeze','execStable','stable'),('panelFreeze','panelStable','stable'),
                              ('execCertificate','claim','inference'),('panelCertificate','g14','replay'),
                              ('g14','final','finality')):

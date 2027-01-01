@@ -1,5 +1,6 @@
 //! Necessary lower bounds before choosing a SCHEDULE partition. No clock,
 //! future Job, draw or unselected transaction can lift a failed inequality.
+mod original;
 use super::*;
 use crate::{
     palw_fast_final600::cycle::CycleLeaseV1,
@@ -71,6 +72,7 @@ pub fn profile_bounds(params: &Params) -> io::Result<Value> {
             "version":rules.version, "genesis":params.genesis.hash, "rulesId":rules.id(), "policy":config.policy,
             "compute":prices(0)?, "transient":prices(1)?, "schedule":schedule, "stage":policy.partition.0,
             "market1":market, "retainedStage":stock, "listingLane":lane, "paidPair":fast_cycle::pair_stock_floor(),
+            "originalRecovery":original::recovery(params)?,
         }));
     }
     let limit = schedule.map_or(stock, |s| s[5].min(stock));

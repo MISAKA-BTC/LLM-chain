@@ -319,6 +319,10 @@ pub struct Reservation {
     // reservation bytes. A bare decode always restores the full envelope.
     #[borsh(skip)]
     direct_network: Option<Hash64>,
+    // Only a selected, consumed ROLE result can retire future phase-six
+    // traffic. A replayed wire row by itself always charges both phases.
+    #[borsh(skip)]
+    direct_release_consumed: bool,
 }
 
 impl Reservation {
@@ -480,11 +484,13 @@ impl Reservation {
         }
         for (purpose, lanes) in RecoveryPurpose::ORDERED.into_iter().zip(&self.windows) {
             for (phase, lane) in lanes.iter().enumerate() {
-                if self.direct_network.is_some() && purpose != RecoveryPurpose::Role && phase < 8 {
-                    // CommonVssEpoch::permits_scheduled_purpose forbids both
-                    // fixed paid rounds. Their independent resident leases
-                    // pay for their own traffic. Keep every original stock,
-                    // interval and hold (including when rebuilding ACTIVE).
+                let independent = purpose != RecoveryPurpose::Role && phase < 8;
+                let consumed = purpose == RecoveryPurpose::Role && phase == 6 && self.direct_release_consumed;
+                if self.direct_network.is_some() && (independent || consumed) {
+                    // Fixed paid rounds are replaced by independent leases.
+                    // The selected ROLE election consumed its unique batch,
+                    // but phase 7 still owns predecessor certification. Keep
+                    // every original stock, interval and unresolved hold.
                     let mut stock = *lane;
                     stock.resources.0[..5].fill(0);
                     visit(purpose, phase, &stock, phase < 6);
@@ -669,7 +675,7 @@ impl Reservation {
                 *row = Window { start, end, resources };
             }
         }
-        Some(Self { policy: policy.id(), assignment, accepted_blue: blue, accepted_daa: daa, windows, direct_network: None })
+        Some(Self { policy: policy.id(), assignment, accepted_blue: blue, accepted_daa: daa, windows, direct_network: None, direct_release_consumed: false })
     }
 }
 

@@ -160,6 +160,7 @@ fn compose(c: &Capacity, round: Hash64, slots: [Slot; MAX_BATCH], rows: &[Refere
 /// ordering and membership never depend on local packet arrival time.
 pub fn next_batch(state: &PalwChainStateV2, c: &Capacity, round: Hash64) -> io::Result<Option<CustodyBatch>> {
     let lease = c.lease.ok_or_else(invalid)?;
+    payment::selected(state, c)?;
     let (cycle, _) = state.fast_vss_round(round)?.ok_or_else(invalid)?;
     if cycle.plan.lease != lease
         || cycle.plan.listing_pair().is_none_or(|p| p / fast_vss::listing::PAIRS != c.lane)
@@ -241,7 +242,7 @@ impl SignedBatch {
 /// Only a native caller owning the authenticated payer, mass/work
 /// reservation and transaction rollback may commit these writes. The
 /// original contract and selected grant are checked again at acceptance.
-pub(in crate::palw_state_v2) fn install_batch(
+pub(super) fn install_batch(
     b: &mut TransitionBuilder<'_>,
     point: &PalwBlockContextV2,
     clock: ConsensusTimeMs,
@@ -281,6 +282,7 @@ pub(super) fn write_verified(
     rows: Vec<OwnedOriginal>,
 ) -> Result<(), PalwStateV2Error> {
     let lease = c.lease.ok_or(BAD)?;
+    payment::selected(&b.state, c).map_err(|_| BAD)?;
     let usage_key = index(b'U', Some(lease), c.id());
     let mut used = read(&b.state, &usage_key).map(borsh::from_slice::<Usage>).transpose().map_err(|_| BAD)?.unwrap_or_default();
     let mut writes = Vec::with_capacity(rows.len());

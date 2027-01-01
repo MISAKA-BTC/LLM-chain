@@ -231,16 +231,34 @@ impl PalwChainStateV2 {
                 [ordinary_io, ordinary_transport],
             );
         }
+        // An already selected ROLE result cannot consume another batch.
+        // Source replay still checks its original header, including flat DAA.
+        if purpose == RecoveryPurpose::Role && service == Service::Release
+            && self.last_point().is_some_and(|p| blue > p.blue_score)
+            && self.kernel_route().is_some_and(|r| r.aux.contains_key(&(TABLE, super::position::KEY.to_vec())))
+            && self.tb1_common_role_assignment(common_round_ref(assignment, purpose))?.is_some()
+            && let Some(row) = self.tb1_stage_reservation(assignment)?
+            && self.tb1_initial_capacity_start(&row)?.is_some()
+        {
+            return Ok(false);
+        }
         self.tb1_split_permits(assignment, purpose, service, daa)
     }
     /// Reconstruct the direct-only scope from selected rows, never from
     /// the current cohort. The direct receipt survives a later handover.
-    pub(crate) fn tb1_initial_capacity_network(&self, row: &stage_capacity::Reservation) -> io::Result<Option<Hash64>> {
+    pub(crate) fn tb1_initial_capacity_start(
+        &self, row: &stage_capacity::Reservation,
+    ) -> io::Result<Option<crate::palw_tb1::direct::StartReceipt>> {
         let Some(route) = self.kernel_route() else { return Ok(None) };
-        let Some(network) = initial_capacity_network(route, row)? else { return Ok(None) };
+        if initial_capacity_network(route, row)?.is_none() { return Ok(None); }
         // Includes all four registrations, duty keys and the authority.
-        self.tb1_common_direct_start()?.ok_or_else(invalid)?;
-        Ok(Some(network))
+        let start = self.tb1_common_direct_start()?.ok_or_else(invalid)?;
+        // The same cursor must name the point being priced. A valid row
+        // belonging to another selected branch cannot free capacity here.
+        let raw = route.aux.get(&(TABLE, super::position::KEY.to_vec())).ok_or_else(invalid)?;
+        let ([_, rules, _, _], _): ([Hash64; 4], u64) = borsh::from_slice(raw)?;
+        self.tb1_selected_position(start.genesis, rules)?;
+        Ok(Some(start))
     }
 
     pub fn tb1_split_permits(&self, assignment: Hash64, purpose: RecoveryPurpose, service: Service, daa: u64) -> io::Result<bool> {
@@ -252,7 +270,7 @@ impl PalwChainStateV2 {
             let Some(start) = super::direct::selected(route)? else { return Ok(false) };
             if start.assignment == assignment {
                 let row = row.ok_or_else(invalid)?;
-                if self.tb1_initial_capacity_network(&row)? != Some(start.network) {
+                if self.tb1_initial_capacity_start(&row)?.is_none() {
                     return Err(invalid());
                 }
                 let role = &start.plan.rounds[RecoveryPurpose::Role.ordinal() as usize];

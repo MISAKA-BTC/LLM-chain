@@ -87,6 +87,10 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        Self::with_role_policy(h(302))
+    }
+
+    fn with_role_policy(role_policy: Hash64) -> Self {
         let params = PalwStateParamsV2::new(100, 10, 40, 20, 500, 1000, h(1), 4, 1000, 100, 1000, 0).unwrap();
         let mut genesis = PalwChainStateV2::genesis();
         genesis.last_point = Some(point(120));
@@ -155,7 +159,7 @@ impl Fixture {
                 vss_and_freeze_blue: [140, 141, 142, 143, 144, 150 + i as u64 * 10],
                 release_from_daa: 160 + i as u64 * 10,
                 deadline_exclusive_daa: 170 + i as u64 * 10,
-                freeze_policy: if i == 1 { replay_policy_id(1) } else { h(300 + i as u64) },
+                freeze_policy: [h(300), replay_policy_id(1), role_policy][i],
             }),
         };
         let expected = RecoveryPlan { suite: config.suite, roster: CommonRecovery::roster(&seats), rounds: config.rounds.clone() };
@@ -507,3 +511,6 @@ fn w12_initial_fees_follow_selected_registrations_and_undo() {
     replayed.last_point = Some(point(132));
     assert!(from_rows(&replayed, 130, 120).unwrap().points().is_empty());
 }
+
+#[path = "tests/role_capacity.rs"]
+mod role_capacity;

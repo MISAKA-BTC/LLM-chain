@@ -187,7 +187,7 @@ fn quote_at(
     check_original_slot(state, &cycle, offer_id, slot)?;
     let clock = super::inclusion_clock(params, native, state, &profile)?;
     let calendar = cycle.calendar().map_err(invalid)?;
-    if !(calendar.original_start_ms..=calendar.original_end_ms).contains(&clock.0)
+    if !calendar.accepts_original(clock)
         || !(registration.open_daa..registration.deadline_exclusive_daa).contains(&point.daa_score)
     {
         return Ok(None);
@@ -301,6 +301,9 @@ impl OriginalPaymentV1 {
     /// by fast_job_original_payment_matches before granting any authority.
     pub fn offer(&self) -> Hash64 { self.opening.offer }
     pub fn claim(&self) -> Hash64 { self.opening.claim }
+    pub fn source(&self) -> &PalwBlockContextV2 { &self.opening.source }
+    pub fn fee_sompi(&self) -> u64 { self.opening.fee }
+    pub fn transaction_hash(&self) -> Hash64 { self.opening.transaction_hash }
 }
 
 fn read_pending(state: &PalwChainStateV2, offer: Hash64) -> io::Result<Option<OriginalOpening>> {
@@ -355,7 +358,7 @@ pub(in crate::palw_state_v2) fn original_payment_matches_from_route(
         || payment.accepted.block == payment.opening.source.block
         || payment.accepted.blue_score <= payment.opening.source.blue_score
         || payment.accepted.daa_score < payment.opening.source.daa_score
-        || !(calendar.original_start_ms..=calendar.original_end_ms).contains(&payment.accepted_clock_ms)
+        || !calendar.accepts_original(crate::palw_fast_final600::ConsensusTimeMs(payment.accepted_clock_ms))
     {
         return Err(invalid("Original payment has no actual in-window accepting point"));
     }
@@ -542,7 +545,7 @@ pub fn verify_original_debit(
     let clock = super::inclusion_clock(params, native, state, &profile)?;
     let start = profile.cycle_start(row.offer.cycle_sequence).map_err(invalid)?;
     let calendar = crate::palw_fast_final600::CycleCalendarV1::new(start).map_err(invalid)?;
-    if !(calendar.original_start_ms..=calendar.original_end_ms).contains(&clock.0) {
+    if !calendar.accepts_original(clock) {
         return Ok(None);
     }
     Ok(Some(FastJobOriginalDebit { transfer, parent, accepted: *accepted, accepted_clock_ms: clock.0 }))
@@ -667,7 +670,7 @@ pub fn validate_offer_payment(state: &PalwChainStateV2, row: &AcceptedJobOfferV1
         let lease = state.fast_cycle_lease(row.offer.lease)?.ok_or_else(|| invalid("Original payment lost its admitted profile"))?;
         let start = lease.profile.cycle_start(row.offer.cycle_sequence).map_err(invalid)?;
         let calendar = crate::palw_fast_final600::CycleCalendarV1::new(start).map_err(invalid)?;
-        if !(calendar.original_start_ms..=calendar.original_end_ms).contains(&payment.accepted_clock_ms) {
+        if !calendar.accepts_original(crate::palw_fast_final600::ConsensusTimeMs(payment.accepted_clock_ms)) {
             return Err(invalid("Original payment was accepted outside its signed consensus-time window"));
         }
         if state.last_point().is_some_and(|p| p.block == payment.accepted.block)

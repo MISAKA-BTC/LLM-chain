@@ -42,12 +42,13 @@ class Chain:
         if method == 'getBlock':
             block = args['hash']
             i = self.path.index(block)
-            n = max(0,i-3)
+            n = max(0,int(block,16)%1000) if i>=3 else 0
+            extra_blue = 5 if block in (h(2007),h(2015)) else 0
             gc2 = dict(securityParent=self.path[i-1],contractId=h(800))
             txs = [h(57)] if block == h(1000) else [h(900+i)]
             if self.controls.get(block) == 'execFreeze':
                 txs.append(h(810))
-            return dict(block=dict(header=dict(version=3,hash=block,daaScore=n,blueScore=10*n,
+            return dict(block=dict(header=dict(version=3,hash=block,daaScore=n,blueScore=10*n+extra_blue,
                         timestamp=10000+i*scope['carriage']['intervalMs']+10,powAlgoId=11 if block in self.controls else 8,
                         gc2Extension=gc2,palwStateRoot=h(500+n),utxoCommitment=h(99)),
                         verboseData=dict(hash=block,selectedParentHash=self.path[i-1],isChainBlock=True,
@@ -82,13 +83,13 @@ class Chain:
             extra = dict(accepting=subject)
         else:
             state = body['cycles'][int(sequence[0])-5] if sequence else body['claims'][subject]
-            n = self.path.index(tip)-3
+            n = int(tip,16)-1000
             extra = dict(selectedBlue=str(10*n),selectedDaa=str(n),nativePostStateRoot=h(77+n),
                          nativeMinimalActivation=h(95),configuredMinimalActivation=h(95),
                          consensusParamsId=scope['params'],consensusScheduleId=scope['schedule'])
         doc = dict(kind=args['view'],state=state,selectedBlock=tip,found=True,readOnly=True,version=1,
                    importEpoch='1',genesis=scope['genesis'],**extra)
-        return dict(available=True,found=True,nowDaa=self.path.index(tip)-3,viewJson=json.dumps(doc))
+        return dict(available=True,found=True,nowDaa=int(tip,16)-1000,viewJson=json.dumps(doc))
 
 
 class ControlHistory(TestCase):
@@ -166,7 +167,19 @@ class ControlHistory(TestCase):
 
     def test_w12_publishes_each_milestone_before_the_next_becomes_available(self):
         from tb1_short_plan import _publish
+        for i,n in enumerate((7,15)):
+            claim = self.body['claims'][h(210+100*i)]
+            offer = claim['offer']
+            claim['originalPayment'] = dict(claim=claim['claim'],offer=offer['id'],transaction=offer['originalFeePaid'],
+                transactionHash=h(850+i),source=dict(block=h(1000+n),blue=str(10*n),daa=str(n)),
+                accepted=dict(block=h(2000+n),blue=str(10*n+5),daa=str(n)),acceptedClockMs=str(4240000+600000*i),
+                feeSompi='10',maximumFeeSompi='20')
         class Live(Chain):
+            def __init__(self,*args):
+                super().__init__(*args)
+                for n in (7,15):
+                    self.path.insert(self.path.index(h(1000+n))+1,h(2000+n))
+
             def call(self,method,args=None):
                 if method=='getBlockDagInfo':
                     return dict(sink=h(1000+height))
@@ -218,6 +231,17 @@ class ControlHistory(TestCase):
                     mark,pair = read('first-selected.json'),read('selected-pair.json')
                     observed = direct.checked_snapshots(read,runtime,self.scope['peers'],mark,pair)
                     self.assertEqual([o['claim'] for o in observed],[h(210),h(310)])
+                    self.assertEqual([o['originalPayment']['transaction'] for o in observed],[h(204),h(304)])
+                    for change in (dict(acceptedClockMs='4840001'),dict(acceptedClockMs='4809999'),
+                                   dict(transaction=h(204)),dict(feeSompi='21'),
+                                   dict(accepted=dict(block=h(2015),blue='156',daa='15')),
+                                   dict(accepted=dict(block=h(1015),blue='150',daa='15'))):
+                        hist = read(direct.HISTORY)
+                        hist['selected']['claims'][h(310)]['originalPayment'].update(change)
+                        for source in hist['observers'].values():
+                            source.update(selectedSha256=direct.native_digest(hist['selected']))
+                        with self.assertRaisesRegex(ValueError,'W12 Original debit'):
+                            direct.native_series(hist,self.start,self.resident,hist['scope'],self.scope['peers'],2)
                     self.assertEqual([read(f)['selected']['tip']['daa'] for f in
                                       ('first-paid-final/report.json',direct.INTAKE,direct.HISTORY)],[11,13,19])
 

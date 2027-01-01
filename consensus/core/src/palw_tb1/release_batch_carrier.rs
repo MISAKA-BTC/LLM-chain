@@ -662,6 +662,9 @@ pub fn source_windows_permit(
         let reservation = state.tb1_stage_reservation(assignment)?.ok_or_else(|| std::io::Error::other("missing indexed TB1 reservation"))?;
         if reservation.event_linked() || reservation.split_windows()?.is_some()
             || receipt::active(params, state, assignment)?
+            // Direct W12 has no successor Decision. It still owns a
+            // signed ROLE interval and can consume its batch only once.
+            || state.tb1_initial_capacity_start(&reservation)?.is_some()
         {
             reservations.push((assignment, reservation.event_linked()));
         }

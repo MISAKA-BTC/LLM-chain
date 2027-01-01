@@ -51,6 +51,9 @@ class Rules(TestCase):
         self.r['version'] = self.native['tb1CarriageVersion'] = 3
         view = self.native['tb1CarriageCapacity']
         view.update(version=3, paidPair=c.PAIR_STOCK,
+                    originalRecovery=dict(installed=market is not None,fromMs=210000,throughMs=240000,
+                        idleMs=120000,burstMs=120000,cooldownMs=180000,earliestDebitMs=330000,
+                        shortageMs=90000,withinWindow=False),
                     stage=[100000,260000,16384,134217728,4194304,9437184])
         self.r['rulesId'] = view['rulesId'] = self.native['tb1CarriageRulesId'] = c.rules_id(self.r,1000)
         for axis in ('compute','transient'):
@@ -60,6 +63,41 @@ class Rules(TestCase):
             view[axis]['roleCertificate'] = 32493 if axis=='compute' else 87132
         view.pop('listingDeficit')
         return view
+
+    def test_w12_recovery_cannot_pay_an_on_time_original(self):
+        for market in (None,True):
+            self.setUp()
+            view = self.edge_capacity(market)
+            supply = preflight.initial_supply(self.native)
+            bound = supply['capacity']['originalRecovery']
+            self.assertIs(bound['installed'],market is not None)
+            self.assertEqual(bound['shortageMs'],90000)
+            self.assertFalse(bound['withinWindow'])
+            with self.assertRaisesRegex(ValueError,'Original debit earliest S.330000.*90000 ms'):
+                preflight.require_supply(self.native)
+            for key,value in [('earliestDebitMs',240000),('shortageMs',0),('withinWindow',0),
+                              ('installed',market is None),('throughMs',330000)]:
+                view['originalRecovery'][key] = value
+                with self.assertRaisesRegex(ValueError,'Original recovery bounds'):
+                    preflight.initial_supply(self.native)
+                view['originalRecovery'][key] = bound[key]
+
+    def test_w12_payment_child_deadline_is_inclusive_and_no_later_child_can_rescue_it(self):
+        self.w12_plan()
+        first = preflight.compare(self.native,self.plan)['candidates'][0]['pair'][0]
+        claim = first['positions']['claim']
+        self.assertEqual(first['acceptingChildren']['claim']['edge'],claim['edge']+1)
+        rows = self.plan['opportunities']
+        cap = self.plan['originMs']+first['sequence']*600000+240000
+        for i in range(claim['edge']+1,len(rows)):
+            rows[i]['clockMs'] = max(rows[i]['clockMs'],cap)
+        result = preflight.compare(self.native,self.plan)['candidates'][0]
+        self.assertTrue(result['timelineFits'])
+        self.assertEqual(result['pair'][0]['acceptingChildren']['claim']['clockMs'],cap)
+        for i in range(claim['edge']+1,len(rows)):
+            rows[i]['clockMs'] = max(rows[i]['clockMs'],cap+1)
+        result = preflight.compare(self.native,self.plan)['candidates'][0]
+        self.assertIn('claim missing accepting child',result['blocked'])
 
     def test_w12_genesis_passes_only_structural_capacity(self):
         view = self.edge_capacity(None)

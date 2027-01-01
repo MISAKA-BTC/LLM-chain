@@ -4,6 +4,7 @@
 //! transition, before opening or attaching the corresponding lease.
 pub mod batch;
 pub mod opening;
+pub mod payment;
 use super::provisional::MarketLimitsV1;
 use crate::{
     Hash64,
@@ -191,6 +192,9 @@ pub(crate) fn selected_capacity(
     minimum: u64,
 ) -> io::Result<u64> {
     let c = capacity(state, lease, model, opening, lane)?;
+    // Old C/O rows remain decodable evidence. A new commitment needs
+    // the actual payment and the four original delivery designations.
+    payment::selected(state, &c)?;
     if c.rules != rules || c.max_bytes < minimum || state.last_point().is_some_and(|p| p.daa_score >= c.until_daa) {
         return Err(invalid());
     }
@@ -254,8 +258,9 @@ pub(crate) fn check_grant(state: &PalwChainStateV2, lease: &CycleLeaseV1) -> io:
 /// Called only after the native transition authenticates the dedicated
 /// funding lot, rule profile, retrieval routes and selected opening. Never
 /// consult local disk usage while validating a previously accepted block.
-pub(in crate::palw_state_v2) fn install_capacity(
+fn install_capacity(
     b: &mut TransitionBuilder<'_>,
+    parent: &PalwChainStateV2,
     params: &Params,
     point: &PalwBlockContextV2,
     receipt: &SignedCapacity,
@@ -267,7 +272,8 @@ pub(in crate::palw_state_v2) fn install_capacity(
         || params.listing_contract_at(point.daa_score) != Some((c.network, c.genesis, c.book))
         || point.daa_score >= c.until_daa
         || b.state.last_point().map(|p| p.block) != Some(c.parent)
-        || c.root != b.state.state_root()
+        || b.state.last_point() != parent.last_point()
+        || c.root != parent.state_root()
     {
         return Err(BAD);
     }
@@ -515,6 +521,7 @@ pub(crate) fn scan<R: io::Read>(k: &[u8], r: &mut NativeWireReaderV1<R>) -> Opti
     Some(match suffix[0] {
         b'C' => SignedCapacity::scan_native_wire_v1(r),
         b'O' => opening::Bound::scan_native_wire_v1(r),
+        b'P' => payment::Receipt::scan_native_wire_v1(r),
         b'T' => Transfer::scan_native_wire_v1(r),
         b'U' => Usage::scan_native_wire_v1(r),
         _ => Err(invalid()),
@@ -531,6 +538,7 @@ pub(crate) fn check_snapshot(state: &PalwChainStateV2, expected: Option<(Hash64,
     let mut grants = BTreeMap::new();
     let mut obligations = BTreeSet::new();
     let mut funding = BTreeSet::new();
+    let mut spent = BTreeSet::new();
     let mut slots = 0u64;
     visit(state, None, |c| {
         if expected != Some((c.network, c.genesis, c.book)) || !obligations.insert(c.obligation) || !funding.insert(c.funding) {
@@ -559,6 +567,7 @@ pub(crate) fn check_snapshot(state: &PalwChainStateV2, expected: Option<(Hash64,
         }
         match k.get(PREFIX.len()) {
             Some(b'C' | b'O') => continue,
+            Some(b'P') => payment::restore(state, k, v, None, &mut spent)?,
             Some(b'T') => {
                 let transfer: Transfer = borsh::from_slice(v).map_err(|_| BAD)?;
                 let r = transfer.reference;
@@ -623,9 +632,12 @@ pub(crate) fn check_replay(
     use crate::palw_state_v2::PalwDeltaEntryV2;
     let mut pending = None;
     let mut openings = opening::Replay::default();
+    let mut previous_grant = None;
+    let mut spent = std::collections::BTreeSet::new();
     let mut latest = std::collections::BTreeMap::new();
     for change in changes {
         let PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key: k, old, new } = change else { continue };
+        let prior = previous_grant.take();
         let Some(suffix) = k.strip_prefix(PREFIX) else { continue };
         let raw = new.as_deref().ok_or(BAD)?;
         if suffix.len() != 129 {
@@ -637,10 +649,12 @@ pub(crate) fn check_replay(
                 if read(state, k) != Some(raw) {
                     return Err(BAD);
                 }
+                previous_grant = Some(c.id());
                 if suffix[0] == b'O' {
                     openings.add(state, c)?;
                 }
             }
+            b'P' if old.is_none() && pending.is_none() => payment::restore(state, k, raw, Some(prior.ok_or(BAD)?), &mut spent)?,
             b'U' if pending.is_none() => {
                 let before = old.as_deref().map(borsh::from_slice::<Usage>).transpose().map_err(|_| BAD)?.unwrap_or_default();
                 let after = borsh::from_slice::<Usage>(raw).map_err(|_| BAD)?;
