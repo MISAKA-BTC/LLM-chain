@@ -1,7 +1,6 @@
-//! The last accepted supplier edge can have two complete physical views.
-//! The served table must be the exact SecurityParent, and the publication
-//! must undo to that child. Neither table can establish transaction order:
-//! the caller checks the signed carrier and accepted link first.
+//! Authenticate both sides of one missing edge between the served
+//! table and the selected tip. The caller checks the signed carrier
+//! and accepted order before reopening any supplier coins.
 use super::*;
 use crate::model::stores::gc2_bootstrap::recovery::availability;
 use crate::pipeline::virtual_processor::processor::{
@@ -14,6 +13,23 @@ use kaspa_database::{
 };
 use kaspa_muhash::{MuHash, MuHashScheme};
 use std::sync::Arc;
+#[path = "span.rs"]
+mod span;
+pub(in super::super) use span::{Coins, Keys};
+
+fn watch(edge: Edge) -> [TransactionOutpoint; 4] {
+    let [a, b] = edge.legs;
+    [a.input, b.input, change(a), change(b)]
+}
+
+fn bind(mut edge: Edge, daa: u64, removed: bool, rows: Coins<4>) -> io::Result<Edge> {
+    for (point, coin) in watch(edge).into_iter().zip(rows) {
+        if let Some(coin) = coin {
+            edge.observe(daa, removed, point, coin).map_err(reader_store_io_error)?;
+        }
+    }
+    Ok(edge)
+}
 
 pub(super) fn missing_delta(error: &io::Error, child: Hash64) -> bool {
     let Some(StoreError::KeyNotFound(key)) = error.get_ref().and_then(|e| e.downcast_ref::<StoreError>()) else {
@@ -29,26 +45,23 @@ fn changed() -> io::Error {
 // Only the four supplier outpoints are retained. Hash all physical rows,
 // including unrelated coins. A virtual removal restores a selected coin
 // only if its full value reproduces the child's authenticated commitment.
-fn scan(
-    mut edge: Edge,
-    daa: u64,
+fn scan_table<const N: usize>(
+    keys: &Keys<'_, N>,
     commitment: (MuHashScheme, Hash64),
     publication: Option<&VirtualState>,
     rows: impl Iterator<Item = io::Result<(TransactionOutpoint, Arc<UtxoEntry>)>>,
     limit: u32,
     mut guard: impl FnMut() -> io::Result<()>,
-) -> io::Result<Edge> {
+) -> io::Result<Coins<N>> {
     if limit == 0 {
         return Err(invalid("zero supplier snapshot work budget"));
     }
     let mut left = limit;
     let mut sum = MuHash::new_with_scheme(commitment.0);
+    let mut found = [const { None }; N];
     let mut observe = |point: TransactionOutpoint, coin: &UtxoEntry| {
         sum.add_utxo(&point, coin);
-        if edge.legs.iter().any(|leg| point == leg.input || point.transaction_id == leg.id) {
-            edge.observe(daa, publication.is_none(), point, coin.clone()).map_err(reader_store_io_error)?;
-        }
-        Ok::<_, io::Error>(())
+        keys.record(&mut found, point, || coin.clone()).map_err(reader_store_io_error)
     };
     let mut physical = publication.map(|v| MuHash::new_with_scheme(v.multiset.scheme()));
     let mut added = 0usize;
@@ -91,7 +104,7 @@ fn scan(
     if sum.finalize() != commitment.1 {
         return Err(invalid("supplier snapshot differs from the selected header"));
     }
-    Ok(edge)
+    Ok(found)
 }
 
 pub(super) fn reopen(
@@ -99,14 +112,35 @@ pub(super) fn reopen(
     link: Gc2AcceptedLink,
     daa: u64,
     edge: Edge,
+    tip: Hash64,
     publication: &VirtualState,
     store: &DbUtxoSetStore,
 ) -> io::Result<Option<[Option<u64>; 2]>> {
+    let keys = Keys { points: watch(edge), unique_outputs: &edge.legs.map(|leg| leg.id) };
+    snapshots(vp, link, daa, &keys, tip, publication, store, |before, after| {
+        let seen = bind(edge, daa, true, before)?;
+        bind(seen, daa, false, after)?.finish(daa)
+    })
+}
+
+// Return only observations joined to the same authenticated gap. No
+// derived delta is persisted or used as a substitute acceptance record.
+pub(in super::super) fn snapshots<const N: usize, R>(
+    vp: &VirtualStateProcessor,
+    link: Gc2AcceptedLink,
+    daa: u64,
+    keys: &Keys<'_, N>,
+    tip: Hash64,
+    publication: &VirtualState,
+    store: &DbUtxoSetStore,
+    finish: impl FnOnce(Coins<N>, Coins<N>) -> io::Result<R>,
+) -> io::Result<Option<R>> {
+    if N == 0 || keys.points.iter().enumerate().any(|(i, key)| keys.points[..i].contains(key)) {
+        return Err(invalid("supplier snapshot keys must be nonempty and distinct"));
+    }
     let Some(profile) = vp.native_redemption_params_v33.isolated_gc2_profile_at(daa) else { return Ok(None) };
     let view = vp.palw_historical_view_checked_v1()?;
-    if view.chain_history_scope_v1().pruning_point != link.parent() {
-        return Ok(None);
-    }
+    let point = view.chain_history_scope_v1().pruning_point;
     let generation = vp.lkg_virtual_state.load_versioned().0;
     let guard = || {
         if vp.is_consensus_exiting.load(Ordering::Acquire) {
@@ -114,9 +148,7 @@ pub(super) fn reopen(
         }
         vp.check_palw_historical_view_v1(&view)?;
         let meta = vp.pruning_meta_stores.try_read().ok_or_else(changed)?;
-        if meta.utxoset_position().map_err(reader_store_io_error)? != link.parent()
-            || vp.lkg_virtual_state.load_versioned().0 != generation
-        {
+        if meta.utxoset_position().map_err(reader_store_io_error)? != point || vp.lkg_virtual_state.load_versioned().0 != generation {
             return Err(changed());
         }
         Ok(())
@@ -127,49 +159,79 @@ pub(super) fn reopen(
         let child = vp.headers_store.get_header(link.block()).map_err(reader_store_io_error)?;
         check_history_header_v1(&parent, link.parent())?;
         check_history_header_v1(&child, link.block())?;
+        let served_header = vp.headers_store.get_header(point).map_err(reader_store_io_error)?;
+        let tip_header = vp.headers_store.get_header(tip).map_err(reader_store_io_error)?;
+        check_history_header_v1(&served_header, point)?;
+        check_history_header_v1(&tip_header, tip)?;
+        if served_header.blue_score > parent.blue_score {
+            return Ok(None);
+        }
+        // The audited bootstrap is a valid physical starting table even
+        // though its own header predates the first accepted GC2 link.
+        if !profile.active_at(served_header.daa_score) {
+            let pin = profile.manifest().bootstrap;
+            if point != pin.block {
+                return Ok(None);
+            }
+            vp.gc2_verified_bootstrap_v1(profile)?;
+            if (served_header.daa_score, served_header.blue_score, served_header.utxo_commitment)
+                != (pin.daa_score, pin.blue_score, pin.utxo_state)
+            {
+                return Err(invalid("supplier snapshot differs from the audited bootstrap"));
+            }
+        }
         if link.profile() != profile.id()
+            || parent.blue_score >= child.blue_score
             || !profile.active_at(parent.daa_score)
             || parent.daa_score > daa
             || child.daa_score != daa
             || child.utxo_commitment != link.record().utxo_commitment
-            || vp.gc2_virtual_ledger_tip_store_v1(publication).map_err(reader_store_io_error)? != link.block()
+            || vp.gc2_virtual_ledger_tip_store_v1(publication).map_err(reader_store_io_error)? != tip
             || publication.multiset.scheme() != vp.utxo_commitment_scheme_at(publication.daa_score)
         {
             return Err(invalid("supplier snapshot pair differs from the selected edge"));
         }
-        // Reserve a row, its decoding and one copied coin. The two iterators
-        // run serially and never populate the hot UTXO cache.
+        // One resolved side + a net pair + one in-flight pair. Ordinary
+        // replay also reserves its own archive. No list of blocks is kept.
+        let slots = N.checked_mul(5).and_then(|n| n.checked_add(3)).ok_or_else(|| invalid("supplier snapshot slots overflow"))?;
         let bytes = vp
             .native_redemption_params_v33
             .max_script_public_key_len
-            .checked_add(size_of::<TransactionOutpoint>() + size_of::<UtxoEntry>())
-            .and_then(|n| n.checked_mul(3))
+            .checked_add(size_of::<TransactionOutpoint>() + size_of::<Option<UtxoEntry>>())
+            .and_then(|n| n.checked_mul(slots))
             .and_then(|n| n.checked_add(3 * size_of::<MuHash>()))
             .ok_or_else(|| invalid("supplier snapshot workspace overflow"))?;
         let _lease = reserve_native_pending_requests_v1(bytes as u64).map_err(availability::native)?;
         let limit = profile.manifest().history.max_parent_reads;
+        let Some(prefix) = span::walk(vp, keys, profile, &served_header, parent, limit, guard)? else {
+            return Ok(None);
+        };
+        guard()?;
         let served = vp.pruning_meta_stores.try_read().ok_or_else(changed)?.utxo_set.clone_with_new_cache(CachePolicy::Empty);
-        let edge = scan(
-            edge,
-            daa,
-            (vp.utxo_commitment_scheme_at(parent.daa_score), parent.utxo_commitment),
+        let rows = scan_table(
+            keys,
+            (vp.utxo_commitment_scheme_at(served_header.daa_score), served_header.utxo_commitment),
             None,
             served.iterator().map(|row| row.map_err(availability::iterator)),
             limit,
             guard,
         )?;
+        let before = prefix.open(rows, false)?;
+        guard()?;
+        let Some(suffix) = span::walk(vp, keys, profile, &child, tip_header.clone(), limit, guard)? else {
+            return Ok(None);
+        };
         guard()?;
         let table = store.clone_with_new_cache(CachePolicy::Empty);
-        let edge = scan(
-            edge,
-            daa,
-            (vp.utxo_commitment_scheme_at(daa), child.utxo_commitment),
+        let rows = scan_table(
+            keys,
+            (vp.utxo_commitment_scheme_at(tip_header.daa_score), tip_header.utxo_commitment),
             Some(publication),
             table.iterator().map(|row| row.map_err(availability::iterator)),
             limit,
             guard,
         )?;
-        edge.finish(daa).map(Some)
+        finish(before, suffix.open(rows, true)?).map(Some)
     })();
     guard()?;
     result
@@ -197,6 +259,20 @@ mod tests {
         let old = legs.map(|leg| (leg.input, Arc::new(coin(14, 8))));
         let new = legs.map(|leg| (change(leg), Arc::new(coin(11, 15))));
         (old.to_vec(), new.to_vec())
+    }
+
+    fn scan(
+        edge: Edge,
+        daa: u64,
+        commitment: (MuHashScheme, Hash64),
+        publication: Option<&VirtualState>,
+        rows: impl Iterator<Item = io::Result<Row>>,
+        limit: u32,
+        guard: impl FnMut() -> io::Result<()>,
+    ) -> io::Result<Edge> {
+        let keys = Keys { points: watch(edge), unique_outputs: &edge.legs.map(|leg| leg.id) };
+        let found = scan_table(&keys, commitment, publication, rows, limit, guard)?;
+        bind(edge, daa, publication.is_none(), found)
     }
 
     fn read(edge: Edge, rows: &[Row], root: Hash64, publication: Option<&VirtualState>) -> io::Result<Edge> {
