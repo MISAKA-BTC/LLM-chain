@@ -114,6 +114,17 @@ impl State {
         claim: Hash64,
         delivery: &PalwStateDeltaV2,
     ) -> io::Result<Option<(PanelMaterialCase, PublicOpening, MaterialPayment, MaterialPayment, u64)>> {
+        self.gc2_resolved_capacity_record_v3(claim, delivery, |_, _| Ok(()))
+    }
+
+    /// Compare the selected leaf with the actual signed delivery even
+    /// after the bulk record and siblings have been released.
+    pub fn gc2_resolved_capacity_record_v3(
+        &self,
+        claim: Hash64,
+        delivery: &PalwStateDeltaV2,
+        check: impl FnOnce(PublicOpening, &[u8]) -> io::Result<()>,
+    ) -> io::Result<Option<(PanelMaterialCase, PublicOpening, MaterialPayment, MaterialPayment, u64)>> {
         use crate::palw_state_v2::qf1_terminal_court::shared_openings;
         let route = self.kernel_route.as_ref().ok_or_else(invalid)?;
         let Some((i, raw)) = removed(claim, delivery)? else { return Ok(None) };
@@ -133,6 +144,7 @@ impl State {
         {
             return Err(invalid());
         }
+        check(notice.position, record)?;
         Ok(Some((notice.case, notice.position, notice.main, notice.reference, notice.daa)))
     }
 
@@ -166,7 +178,9 @@ impl State {
         let route = self.kernel_route.as_ref().ok_or_else(invalid)?;
         let (_, raw) = removed(claim, delivery)?.ok_or_else(invalid)?;
         let pin = snapshot.kernel_route.as_ref().ok_or_else(invalid)?;
-        if pin.aux.get(&(TABLE, public_key(OPENING_EXHAUSTED, claim))).map(Vec::as_slice) != Some(raw)
+        if snapshot.qf1_deadlines(claim) != self.qf1_deadlines(claim)
+            || snapshot.qf1_winner_trace_descriptor(claim) != self.qf1_winner_trace_descriptor(claim)
+            || pin.aux.get(&(TABLE, public_key(OPENING_EXHAUSTED, claim))).map(Vec::as_slice) != Some(raw)
             || current(pin, claim)?.ok_or_else(invalid)?.fees()? != Notice::read(route, claim, raw)?.fees()?
         {
             return Err(invalid());
@@ -260,6 +274,19 @@ mod tests {
         assert_eq!((case.request_block(), pos.index, main.input, extra.input, daa), (h(7), 0, input(30), input(31), 20));
         state.check_gc2_capacity_origin_v3(claim, &delivery, &original).unwrap();
         state.check_gc2_capacity_snapshot_v3(claim, &delivery, &pin).unwrap();
+        let (mut shifted, _) = fixture();
+        let mut clock = shifted.qf1_deadlines(claim).unwrap();
+        clock.notice_until -= 1;
+        shifted.kernel_route.as_mut().unwrap().aux.insert((TABLE, public_key(CLOCKS, claim)), borsh::to_vec(&clock).unwrap());
+        assert!(state.check_gc2_capacity_snapshot_v3(claim, &delivery, &shifted).is_err());
+        let compare = |at: PublicOpening, record: &[u8]| if at == pos && record == [0, 1, 5] { Ok(()) } else { Err(invalid()) };
+        state.gc2_resolved_capacity_record_v3(claim, &delivery, compare).unwrap().unwrap();
+        let mut changed = delivery.clone();
+        let Entry::KernelRouteRow { new: Some(bytes), .. } = &mut changed.entries[0] else { unreachable!() };
+        bytes[2] ^= 1;
+        assert!(state.gc2_resolved_capacity_record_v3(claim, &changed, compare).is_err());
+        let missing = state.gc2_resolved_capacity_record_v3(claim, &delivery, |_, _| Err(io::ErrorKind::WouldBlock.into()));
+        assert_eq!(missing.err().unwrap().kind(), io::ErrorKind::WouldBlock);
         assert!(state.check_gc2_capacity_snapshot_v3(claim, &delivery, &state).is_err());
         assert!(state.gc2_resolved_capacity_v3(h(5), &delivery).unwrap().is_none());
         for i in 0..3 {

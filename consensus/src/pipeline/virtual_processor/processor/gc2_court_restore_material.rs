@@ -59,6 +59,9 @@ pub(super) enum Purpose {
     Ordinary,
     Delivery(Hash64),
     ResolvedNotice(Hash64),
+    // This is still the physical delivery turn. The earlier notice
+    // contributes only a negative custody check at the pinned boundary.
+    ClearedArchive { claim: Hash64, source: Hash64 },
 }
 
 struct Turn {
@@ -260,10 +263,26 @@ impl Trail {
         })
     }
 
+    // The pinned notice and both fees survived in the selected snapshot.
+    // Keep their identity even if their signed carrier has been pruned.
+    // Never create a spendable turn or claim an incoming acceptance here.
+    pub(super) fn cleared_archive(&mut self, delivery: Hash64, source: Hash64) -> io::Result<()> {
+        if self.has_turn(source) {
+            return Err(invalid("archived notice overlaps a retained turn"));
+        }
+        let (turn, _) = self.turns.get_mut(&delivery).ok_or_else(|| invalid("missing notice delivery"))?;
+        let Purpose::Delivery(claim) = turn.purpose else {
+            return Err(invalid("archived notice lacks a distinct delivery"));
+        };
+        turn.purpose = Purpose::ClearedArchive { claim, source };
+        Ok(())
+    }
+
     pub(super) fn resolved_notices(&self) -> impl Iterator<Item = (Hash64, Hash64)> + Clone + '_ {
-        self.turns.iter().filter_map(|(&block, (turn, _))| {
-            let Purpose::ResolvedNotice(claim) = turn.purpose else { return None };
-            Some((claim, block))
+        self.turns.iter().filter_map(|(&block, (turn, _))| match turn.purpose {
+            Purpose::ResolvedNotice(claim) => Some((claim, block)),
+            Purpose::ClearedArchive { claim, source } => Some((claim, source)),
+            _ => None,
         })
     }
 
@@ -529,6 +548,27 @@ mod tests {
 
     fn coin(daa: u64) -> UtxoEntry {
         UtxoEntry::new(14, p2pkh_mldsa87_spk(&h(5).as_bytes()), daa, false)
+    }
+
+    #[test]
+    fn pruned_capacity_notice_keeps_both_conflict_checks_without_a_physical_turn() {
+        let mut trail = Trail::default();
+        let (claim, source, delivery) = (h(9), h(4), h(5));
+        let main = fixture(2);
+        trail.remember_as(delivery, 12, main, None, Purpose::Delivery(claim)).unwrap();
+        trail.remember(h(8), 12, fixture(3), None).unwrap();
+        assert!(trail.cleared_archive(h(8), source).is_err());
+        assert!(trail.cleared_archive(delivery, h(8)).is_err());
+        assert!(trail.cleared_archive(delivery, delivery).is_err());
+        trail.cleared_archive(delivery, source).unwrap();
+        assert!(trail.cleared_archive(delivery, h(7)).is_err());
+        assert_eq!(trail.resolved_notices().collect::<Vec<_>>(), vec![(claim, source)]);
+        assert!(trail.next_delivery(None).is_none());
+        assert!(!trail.has_turn(source));
+        assert_eq!(trail.turns.len(), 2);
+        let (mut turn, _lease) = trail.turns.remove(&delivery).unwrap();
+        turn.observe(12, true, main.input, coin(11)).unwrap();
+        turn.finish().unwrap();
     }
 
     #[test]
