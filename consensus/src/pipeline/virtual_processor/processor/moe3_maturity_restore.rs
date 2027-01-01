@@ -63,7 +63,11 @@ impl VirtualStateProcessor {
         let expected = header.as_ref().and_then(|h| params.palw_market_book_at(h.daa_score));
         // T13-MARKET-1 owns native rewards and queued payments even without
         // a Falcon launch. Keep the old checkpoint for earlier contracts.
-        let fresh_accounts = kaspa_consensus_core::pq_accounts::fresh_falcon_profile(params).is_some();
+        // An activated native registry also depends on the original
+        // occupancy view. It never installs an EVM spending profile.
+        let fresh_accounts = self.pq_history_profile_v1().is_some_and(|history| {
+            params.native_pq_v1.is_none() || tip.daa_score >= history.activation_daa()
+        });
         if listing.is_none() && !fresh_accounts {
             return state.check_market_checkpoint_v1(expected).map_err(bmr1_restore::state_error);
         }
@@ -94,6 +98,9 @@ impl VirtualStateProcessor {
                 Err(error) => return Err(crate::consensus::reader_store_io_error(error)),
             };
             let invalid = |why: &'static str| Error::new(ErrorKind::InvalidData, why);
+            if header.version < kaspa_consensus_core::constants::EVM_HEADER_VERSION {
+                return Err(invalid("selected header does not commit to EVM occupancy"));
+            }
             let accounts = kaspa_evm::pq_assets::SelectedAccounts::read(header.evm_commitment_root, &execution, &snapshot)
                 .map_err(invalid)?;
             let launch = params.evm_pq_launch.filter(|p| p.activation_daa <= holdings.daa);

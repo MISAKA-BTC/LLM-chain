@@ -1920,12 +1920,61 @@ impl Consensus {
         Ok((generation, import.epoch, tip, state.daa_score))
     }
 
+    fn flat_account_at_head(
+        &self,
+        address: kaspa_consensus_core::evm::EvmAddress,
+        expected: Option<kaspa_consensus_core::evm::EvmLatestStatePtr>,
+    ) -> ConsensusResult<kaspa_consensus_core::evm::FlatHeadAccount> {
+        use crate::model::stores::evm::EvmCodeStoreReader;
+        use kaspa_consensus_core::evm::{EVM_EMPTY_CODE_HASH, FlatHeadAccount};
+        // Trust the flat rows ONLY when the latest pointer (231) is the current sink:
+        // the shadow dual-write advances the flat rows + pointer atomically per commit
+        // (S4) and re-bases both together on reorg (S5), so `ptr.canonical_head == sink`
+        // ⇔ the flat rows materialize the head. An absent pointer (shadow backend never
+        // wrote it), a stale pointer (shadow disabled, or a re-base mid-flight), or any
+        // flat-store read hiccup ⇒ `Stale` ⇒ the caller falls back to the authoritative
+        // full-snapshot path. The flat fast path is never authoritative on its own.
+        let Ok(Some(ptr)) = self.storage.evm_latest_state_ptr_store.read().get() else {
+            return Ok(FlatHeadAccount::Stale);
+        };
+        if expected.is_some_and(|pin| ptr != pin) || ptr.canonical_head != self.get_sink() {
+            return Ok(FlatHeadAccount::Stale);
+        }
+        let row = self.storage.evm_flat_account_store.get(address);
+        // The pointer and account are different reads. A rebase between
+        // them invalidates both the presence and the absence fast paths.
+        if self.storage.evm_latest_state_ptr_store.read().get().ok().flatten().as_ref() != Some(&ptr)
+            || ptr.canonical_head != self.get_sink()
+        {
+            return Ok(FlatHeadAccount::Stale);
+        }
+        let flat = match row {
+            Ok(Some(flat)) => flat,
+            // Flat store is at the head and has no row for this address ⇒ the account
+            // does not exist at head (authoritative for this query).
+            Ok(None) => return Ok(FlatHeadAccount::AtHead(None)),
+            Err(_) => return Ok(FlatHeadAccount::Stale),
+        };
+        // Resolve code via the content-addressed code store (222); an EOA's
+        // `KECCAK_EMPTY` needs no lookup. A referenced-but-missing code row ⇒ fall back
+        // (the authoritative snapshot inlines code) rather than report empty code.
+        let code = if flat.core.code_hash == EVM_EMPTY_CODE_HASH {
+            Vec::new()
+        } else {
+            match self.storage.evm_code_store.get(flat.core.code_hash) {
+                Ok(Some(code)) => code,
+                Ok(None) | Err(_) => return Ok(FlatHeadAccount::Stale),
+            }
+        };
+        Ok(FlatHeadAccount::AtHead(Some(flat.to_snapshot(address, code))))
+    }
+
     fn read_selected_pq_account(&self, tip: BlockHash, owner: BlockHash, reader: kaspa_consensus_core::pq_accounts::wallet::Reader)
         -> std::io::Result<kaspa_consensus_core::pq_accounts::wallet::Snapshot>
     {
         use crate::model::stores::virtual_state::VirtualStateStoreReader;
         use kaspa_consensus_core::{
-            evm::{EvmAddress, FlatHeadAccount},
+            evm::{EvmAddress, EvmLatestStatePtr, FlatHeadAccount},
             pq_accounts::{internal_address, wallet::{Authority, Snapshot}},
         };
         use std::io::Error;
@@ -1942,11 +1991,21 @@ impl Consensus {
             let network = BlockHash::from_bytes(registry.header.policy.network_domain);
             let address = EvmAddress::from_bytes(internal_address(network, owner));
             let account = Authority::read_for(registry, owner, rules.falcon)?;
-            let evm = match self.get_evm_flat_account_at_head(address).map_err(|e| Error::other(e.to_string()))? {
+            let execution = self.virtual_processor.pq_occupancy_source(tip, daa)?;
+            let pin = EvmLatestStatePtr { canonical_head: tip, state_root: execution.state_root };
+            let evm = match self.flat_account_at_head(address, Some(pin)).map_err(|e| Error::other(e.to_string()))? {
                 FlatHeadAccount::AtHead(row) => row,
-                FlatHeadAccount::Stale if !params.is_paid_devnet() => return Err(Error::other("selected EVM index unavailable")),
-                FlatHeadAccount::Stale => self.get_evm_state_snapshot_of(tip).map_err(|e| Error::other(e.to_string()))?
-                    .ok_or_else(|| Error::other("missing EVM snapshot"))?.accounts.into_iter().find(|a| a.address == address),
+                #[cfg(feature = "evm")]
+                FlatHeadAccount::Stale if params.is_paid_devnet() => {
+                    let snapshot = self.get_evm_state_snapshot_of(tip).map_err(|e| Error::other(e.to_string()))?
+                        .ok_or_else(|| Error::new(std::io::ErrorKind::WouldBlock, "missing selected EVM snapshot"))?;
+                    // No full-state materialization for public queries. The paid
+                    // fallback must open the same root, even for an empty slot.
+                    kaspa_evm::pq_assets::SelectedAccounts::read(execution.commitment_root(), &execution, &snapshot)
+                        .map_err(|why| Error::new(std::io::ErrorKind::InvalidData, why))?;
+                    snapshot.accounts.into_iter().find(|a| a.address == address)
+                }
+                FlatHeadAccount::Stale => return Err(Error::new(std::io::ErrorKind::WouldBlock, "selected EVM index unavailable")),
             };
             let deposit_locked = {
                 let stores = self.virtual_stores.read();
@@ -9791,48 +9850,7 @@ impl ConsensusApi for Consensus {
         &self,
         address: kaspa_consensus_core::evm::EvmAddress,
     ) -> ConsensusResult<kaspa_consensus_core::evm::FlatHeadAccount> {
-        use crate::model::stores::evm::EvmCodeStoreReader;
-        use kaspa_consensus_core::evm::{EVM_EMPTY_CODE_HASH, FlatHeadAccount};
-        // Trust the flat rows ONLY when the latest pointer (231) is the current sink:
-        // the shadow dual-write advances the flat rows + pointer atomically per commit
-        // (S4) and re-bases both together on reorg (S5), so `ptr.canonical_head == sink`
-        // ⇔ the flat rows materialize the head. An absent pointer (shadow backend never
-        // wrote it), a stale pointer (shadow disabled, or a re-base mid-flight), or any
-        // flat-store read hiccup ⇒ `Stale` ⇒ the caller falls back to the authoritative
-        // full-snapshot path. The flat fast path is never authoritative on its own.
-        let Ok(Some(ptr)) = self.storage.evm_latest_state_ptr_store.read().get() else {
-            return Ok(FlatHeadAccount::Stale);
-        };
-        if ptr.canonical_head != self.get_sink() {
-            return Ok(FlatHeadAccount::Stale);
-        }
-        let row = self.storage.evm_flat_account_store.get(address);
-        // The pointer and account are different reads. A rebase between
-        // them invalidates both the presence and the absence fast paths.
-        if self.storage.evm_latest_state_ptr_store.read().get().ok().flatten().as_ref() != Some(&ptr)
-            || ptr.canonical_head != self.get_sink()
-        {
-            return Ok(FlatHeadAccount::Stale);
-        }
-        let flat = match row {
-            Ok(Some(flat)) => flat,
-            // Flat store is at the head and has no row for this address ⇒ the account
-            // does not exist at head (authoritative for this query).
-            Ok(None) => return Ok(FlatHeadAccount::AtHead(None)),
-            Err(_) => return Ok(FlatHeadAccount::Stale),
-        };
-        // Resolve code via the content-addressed code store (222); an EOA's
-        // `KECCAK_EMPTY` needs no lookup. A referenced-but-missing code row ⇒ fall back
-        // (the authoritative snapshot inlines code) rather than report empty code.
-        let code = if flat.core.code_hash == EVM_EMPTY_CODE_HASH {
-            Vec::new()
-        } else {
-            match self.storage.evm_code_store.get(flat.core.code_hash) {
-                Ok(Some(code)) => code,
-                Ok(None) | Err(_) => return Ok(FlatHeadAccount::Stale),
-            }
-        };
-        Ok(FlatHeadAccount::AtHead(Some(flat.to_snapshot(address, code))))
+        self.flat_account_at_head(address, None)
     }
 
     fn get_evm_block_by_l1_hash(&self, l1_hash: BlockHash) -> ConsensusResult<Option<kaspa_consensus_core::evm::EvmBlockResponse>> {
