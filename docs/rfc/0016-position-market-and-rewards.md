@@ -82,7 +82,7 @@ A=\lfloor200C/1000\rfloor,\quad J=\lfloor200C/1000\rfloor,
 D=C-F-P-A-J,\qquad B=D+J.
 \]
 
-FはBFT5%、PはPanel5%、AはMISAKA側LP20%、JはLP用POSITION購入20%、DはMiner等のPOSITION購入50%と通貨端数。Bは合計購入予算であり、名目70%。常に `C=F+P+A+J+D=F+P+A+B`。Dを独立にfloorして端数を失わない。DそのものをMISAKAでMinerへ渡さない。
+FはBFT5%枠（新規版の内訳は[§4.5](#low-participation)）、PはPanel5%、AはMISAKA側LP20%、JはLP用POSITION購入20%、DはMiner等のPOSITION購入50%と通貨端数。Bは合計購入予算であり、名目70%。常に `C=F+P+A+J+D=F+P+A+B`。Dを独立にfloorして端数を失わない。DそのものをMISAKAでMinerへ渡さない。
 
 これは割合をCへ一度適用する方式である。5%控除後の残額へ再び5%等を掛けたり、Cとは別に追加の50%・20%を徴収したりしない。
 
@@ -96,13 +96,26 @@ FはBFT5%、PはPanel5%、AはMISAKA側LP20%、JはLP用POSITION購入20%、Dは
 
 Pの全額はPanel役務のMISAKA原資とする。元assignment、完全再実行承認、成熟、受取先、整数端数を版付き支払planに結ぶ。選出外の公開反証は個別Courtの40%枠から元offenceに結び付けて精算する。D内の採掘役割にはPOSITIONで支払い、P・Fの役務を重複計上しない。
 
-Fは[RFC-0017](0017-model-stop-and-retirement.md)のBFT継続役務planでMISAKA配布する。未設定の受取資格・planをcallerが選べず、元の有限予約・期限・責任を満たしてから支払う。MainnetではFの確定済み権利と未設定分を分け、未設定分は元の期限・残余規則で一度だけ処理する。委員不在、plan未設定、受取遅延でも他の配分・次Jobを進める。再配分、追加発行、委員署名待ちによる全体保留を禁止する。
+BFT役務分（通常はF、[§4.5](#low-participation)ではFから補填額を引いた残り）は[RFC-0017](0017-model-stop-and-retirement.md)のBFT継続役務planでMISAKA配布する。未設定の受取資格・planをcallerが選べず、元の有限予約・期限・責任を満たしてから支払う。MainnetではFの確定済み権利と未設定分を分け、未設定分は元の期限・残余規則で一度だけ処理する。委員不在、plan未設定、受取遅延でも他の配分・次Jobを進める。再配分、追加発行、委員署名待ちによる全体保留を禁止する。
 
 ### 4.4 検証報酬の分離
 
 canonical予算割当時にP、F、市場原資B+Aを用途別に予約し、元原資の消費は一回だけ記録する。正当に成立した検証報酬は、採掘報酬のPOSITION決済失敗又はモデル廃止によって取り消さない。裁定待ちの検証役務資金も専用予約へ残し、Minerの未確定報酬へ混ぜない。
 
 市場の成功はP/Fの正当性の代用ではなく、市場失敗も既に成立したP/Fを消す理由ではない。未成立分は元の役務契約・有限期限で精算し、追加の発行や他modelからの補填を作らない。
+
+<a id="low-participation"></a>
+
+### 4.5 過疎時の継続運転・復旧予算（2027-01-01 正式採択・未発効）
+
+T13系新規Genesisで本版を明示した新規契約に限り、§4.2のBFT枠Fの内訳を変更する。**通常Coinbase総額Cの最大2%**を実費補填に充てる。ノード数を測って料率を変えず、同じ選択履歴からすべてのノードが算出する。以下のFは§4.2の枠を指し、最小検証GC2版2の固定料金実払額と区別する。
+
+1. **原資。** [事前に原資を確保して支払った役務費](0012-bonds-budgets-and-slashing.md#low-participation)のうち、直前の締切までに確定した対象期間の未補填額を[対象期間の認証済みplan](0017-model-stop-and-retirement.md#low-participation)に固定する。既存の配分対象sourceごとに、元の役務配分を確定する選択遷移で一回だけ計算する。Job・モデル・受取人別に上限を掛け直さない。原額は名目Cとし、Panelの不発行額や市場結果で再計算しない。
+2. **金額。** 適格な未補填残額をE残、認可された当期補填枠の残りをL残とする。最小単位の非負整数でオーバーフローを検査し、`S = min(C div 50, E残, L残)`、`BFT役務枠 = F − S`。divは切捨て。残額は支払済みと確保済みの双方を差し引く。`C = (F − S) + S + P + A + J + D`、`F − S ≥ floor(3C/100)` を検査し、端数は§4.2に従う。BFTの役務資格や実受取額は別に判定する。
+3. **消費。** 複数のsourceは元の正規受理順、同一遷移内はcanonical source keyのバイト昇順で処理する。planの順に各残額までSを充当し、各元payerの既存のnative支払先へ戻す。役務者への再払いを禁止する。割当額、元receipt別の残量、期間残枠、支払先を同じ差分で確保する。全履歴走査を避け、planの件数・支払slot・認証量を事前に上限検査する。
+4. **決済。** 元sourceの発行・成熟・確定条件を維持し、成立済みBFT分とSの合計だけをFから既存の役務支払へ移す。従来のF全額支払を重ねない。Panel精算、未発行分、他の4配分、MDC-24の発行上限は不変。各支払は元sourceと元receiptの組で一回限り。未補填分は期末で本制度の対象を外れ、次期への自動繰越しや追加発行をしない。確保済みの権利は元期限・残余規則で終端する。
+
+例としてCが10,000、当期残枠が十分なら、対象実費が0、80、250のとき、補填額は順に0、80、200、BFT役務枠は500、420、300となる。Cが0なら補填も0で、役務の実払いは元契約に残る。
 
 ## 5. 購入・LP・採掘POSITION配布
 
@@ -308,7 +321,7 @@ GC2のAwardLockedと派生POSITIONは[RFC-0015](0015-dag-blocks-and-settlement.m
 
 新規sourceの `MNRISS02` は名目Cを宣言し、Nodeは元CCUのCと一致させる。実coinbase出力はC-Uを基礎とする。版付け `MinimalReviewAwardReceiptV2` は元source、受賞block、Work、reservation、offer/claim、payer、F確定ID、C/P/F/R/U/実発行額を保持する。旧 `AwardReceipt.coinbase` と `panel` は元の名目配分の意味を保持し、新版sidecarが実発行と実精算を明示する。保存則 `C=(C-U)+U`、`P=R+U` をchecked arithmeticで検査する。
 
-新版のservice debitは元source実入力からRと成立済みBFT分だけを引き、Rを元payerの支払キューへ一度だけ登録する。市場のpurchase・LP、元未設定BFT枠、同じ出力に含まれる通常手数料、原期限と用途別remainderは既存の意味を維持する。`AwardReceipt.unallocated_cash` へUを混ぜず、Uを実burnや架空の共有poolへの返還と数えない。元sourceの入力額は実支払、reserve振替、正当な市場burn、残額の和と一致する。
+新版のservice debitは元source実入力からRと成立済みBFT分（[§4.5](#low-participation)適用時は分割後の成立分とSの合計）だけを引き、Rを元payerの支払キューへ一度だけ登録する。市場のpurchase・LP、元未設定BFT枠、同じ出力に含まれる通常手数料、原期限と用途別remainderは既存の意味を維持する。`AwardReceipt.unallocated_cash` へUを混ぜず、Uを実burnや架空の共有poolへの返還と数えない。元sourceの入力額は実支払、reserve振替、正当な市場burn、残額の和と一致する。
 
 C=0では市場・報酬発行・精算receiptを作らない元規則を維持し、元仕事・役務義務を免除しない。元Original受理時に保存した未受賞期限索引を、元 `last_award_daa+1` で通常expiry foldが処理し、未消費報酬予約だけを一度解放する。新sourceやAwardを捏造せず、C=0を新しいI17権利の根拠にしない。正額の新版Awardについては、sealed source確認と実funding・一回Work消費が同じ最初の金銭成熟を認証した場合だけ、元SCHEDULEの発効・寿命・model/producer条件で既存I17を一度発行する。新版EXECの元ROLE所有はnative closeから読み、復元では版付sidecar・元Original・実消費・確認DAAを照合する。不成功Jobも新しいC/Pを発行せず、既に成立した正当な固定役務料金は元Jobの依頼費用として残る。虚偽CCU・虚偽承認の帰責と回収はRFC-0013 §10.4の別権限に従う。
 

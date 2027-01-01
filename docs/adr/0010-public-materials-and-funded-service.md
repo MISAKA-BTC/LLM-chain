@@ -53,6 +53,12 @@
 
 資料の同一性は元の正規bytesとcommitmentで確かめる。取得先の申告や外部サービスへの信頼を新しい承認条件にせず、元の公開供給と自己完結反証の役務を残す。cache命中や共有保存は転送・再実行・責任の消滅を意味しないため、cold取得、複数受信者、供給者停止を含めて費用と能力を評価する。専用Seeder制度、DA委員会、別報酬は追加しない。規範は[RFC-0010](../rfc/0010-materials-and-funded-delivery.md#material-delivery-optimization)に置く。
 
+<a id="low-participation"></a>
+
+## 少ない供給元からでも検証を続ける（2027-01-01 正式採択・未発効）
+
+必要な瞬間に新しい提供者を探す方式は、参加の少ない時期ほど反証の機会を失いやすい。既存の供給計画で先に代替先を確保し、残る一つの経路も検証に使う。これにより第三者が原本を取得できる間も、冗長性の低下を見落とさずに済む。 [対応規則](../rfc/0010-materials-and-funded-delivery.md#low-participation)
+
 <a id="claim-material-storage"></a>
 
 ### 第三者が同じ原本を取得できるようにする理由（2027-01-01 正式採択・未発効）
