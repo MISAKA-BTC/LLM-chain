@@ -67,7 +67,15 @@ impl VirtualStateProcessor {
         let mut scratch = diff.clone();
         let mut view = bonds.clone();
         for &block in path {
-            let delta = self.utxo_diffs_store.get(block).map_err(pending)?;
+            // Restoring an accepted link calls annex_plan with no live
+            // state, so it cannot recursively enter this disposable fold.
+            let (delta, _owner) = match self.utxo_diffs_store.get(block) {
+                Ok(delta) => (delta, None),
+                Err(error @ StoreError::KeyNotFound(_)) => self
+                    .replay_gc2_walk_step_v1(&stores.utxo_set, &scratch, block, true)?
+                    .ok_or_else(|| pending(error))?,
+                Err(error) => return Err(pending(error)),
+            };
             scratch.with_diff_in_place(&delta.as_reversed()).map_err(|_| pending("EXEC parent UTXO history"))?;
             if self.dns_params.is_some() {
                 view.revert(&self.dns_bond_mutations_for_chain_block(block, &view));

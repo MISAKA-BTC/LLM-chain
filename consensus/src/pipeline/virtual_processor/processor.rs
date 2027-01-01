@@ -2805,7 +2805,8 @@ impl VirtualStateProcessor {
                     }
                 }
             }
-            let mergeset_diff = self.utxo_diffs_store.get(current).map_err(|error| self.gc2_wake.read_fault(error))?;
+            let (mergeset_diff, _replay_owner) = self.walk_utxo_step_v1(stores, diff, current, true)?
+                .ok_or_else(|| gc2_virtual_v1::local("reverse walk requires a complete accepted UTXO step"))?;
             // Apply the diff in reverse
             compose_virtual_diff_v1(diff, &mergeset_diff.as_reversed())?;
             if track_bonds {
@@ -2850,8 +2851,8 @@ impl VirtualStateProcessor {
                 continue;
             }
 
-            match self.utxo_diffs_store.get(current) {
-                Ok(mergeset_diff) => {
+            match self.walk_utxo_step_v1(stores, diff, current, false)? {
+                Some((mergeset_diff, _replay_owner)) => {
                     if self.native_redemption_params_v33.isolated_gc2_profile_at(
                         self.headers_store.get_daa_score(current).map_err(native_store_capacity_v1)?
                     ).is_some() {
@@ -2862,7 +2863,7 @@ impl VirtualStateProcessor {
                         }
                     }
                     // Unit C, forward leg: this block was validated before, so its delta is on
-                    // disk and re-applying it reproduces the transition bit-for-bit. Re-running
+                    // disk or recovered from both authenticated endpoints. Re-running
                     // the transition here instead would be a second computation of one fact, and
                     // a second chance to disagree with what the chain already committed to.
                     //
@@ -2924,7 +2925,7 @@ impl VirtualStateProcessor {
                         bond_view.apply(&self.dns_bond_mutations_for_chain_block(current, bond_view));
                     }
                 }
-                Err(missing @ StoreError::KeyNotFound(_)) => {
+                None => {
                     let status = self.statuses_store.read().get(current).map_err(|error| self.gc2_wake.read_fault(error))?;
                     let header = self.headers_store.get_header(current).map_err(|error| self.gc2_wake.read_fault(error))?;
                     let pov_daa_score = header.daa_score;
@@ -2936,7 +2937,9 @@ impl VirtualStateProcessor {
                         && !gc2_history_v1::may_execute_without_delta(status)
                     {
                         warn!("Holding GC2 forward walk at {diff_point}: UTXO history for {current} ({status:?}) is missing");
-                        return Err(self.gc2_wake.read_fault(missing));
+                        return Err(PalwLocalTransitionFaultV1::Context(
+                            kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable,
+                        ));
                     }
                     if status == StatusDisqualifiedFromChain {
                         // A persisted disqualified status is only a cache of a past validation result. Re-run the
@@ -3474,7 +3477,6 @@ impl VirtualStateProcessor {
                         chain_block_counter += 1;
                     }
                 }
-                Err(err) => return Err(self.gc2_wake.read_fault(err)),
             }
         }
         self.check_shutdown_boundary()?;

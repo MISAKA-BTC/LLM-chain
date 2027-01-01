@@ -173,7 +173,14 @@ impl PruningProcessor {
             if scheme != actual.scheme() {
                 actual = rebuild(&table, scheme, || self.serving_check())?;
             }
-            let diff = self.utxo_diffs_store.get(next).map_err(pending)?;
+            let (diff, _owner) = match self.utxo_diffs_store.get(next) {
+                Ok(diff) => (diff, None),
+                Err(error @ kaspa_database::prelude::StoreError::KeyNotFound(_)) => self
+                    .virtual_processor
+                    .replay_gc2_walk_step_v1(&table, &UtxoDiff::default(), next, false)?
+                    .ok_or_else(|| pending(error))?,
+                Err(error) => return Err(pending(error)),
+            };
             actual = transition(&table, actual, &diff, header.utxo_commitment)?;
             // No lock is held over an ancestry read or a table scan.
             let pp = self.pruning_point_store.try_read().ok_or_else(|| pending("GC2 serving point busy"))?;

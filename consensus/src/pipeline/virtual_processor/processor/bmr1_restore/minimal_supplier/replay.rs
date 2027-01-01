@@ -6,6 +6,9 @@ use crate::model::stores::utxo_multisets::UtxoMultisetsStoreReader;
 use crate::pipeline::virtual_processor::processor::gc2_history_checked_v1::{matches_accepted_ids, read_accepted_group};
 use kaspa_consensus_core::tx::Transaction;
 
+#[path = "walk.rs"]
+mod walk;
+
 fn output(tx: &Transaction, index: u32, daa: u64) -> Option<UtxoEntry> {
     let out = tx.outputs.get(index as usize)?;
     Some(UtxoEntry::new(out.value, out.script_public_key.clone(), daa, tx.is_coinbase()))
@@ -117,12 +120,24 @@ impl<const N: usize> Projection<N> {
         Self { sum, change: Change::empty(), complete: true }
     }
 
+    #[cfg(test)]
     fn apply(
         &mut self,
         keys: &Keys<'_, N>,
         tx: &Transaction,
         daa: u64,
+        read: impl FnMut(TransactionOutpoint) -> io::Result<Option<UtxoEntry>>,
+    ) -> io::Result<()> {
+        self.apply_observed(keys, tx, daa, read, |_, _, _| Ok(()))
+    }
+
+    fn apply_observed(
+        &mut self,
+        keys: &Keys<'_, N>,
+        tx: &Transaction,
+        daa: u64,
         mut read: impl FnMut(TransactionOutpoint) -> io::Result<Option<UtxoEntry>>,
+        mut observe: impl FnMut(bool, TransactionOutpoint, &UtxoEntry) -> io::Result<()>,
     ) -> io::Result<()> {
         if !self.complete {
             return Ok(());
@@ -136,12 +151,14 @@ impl<const N: usize> Projection<N> {
             if coin.block_daa_score > daa {
                 return Ok(());
             }
+            observe(true, point, &coin)?;
             self.sum.remove_utxo(&point, &coin);
             keys.record(&mut self.change.before, point, || coin).map_err(reader_store_io_error)?;
         }
         for (i, out) in tx.outputs.iter().enumerate() {
             let point = TransactionOutpoint::new(tx.id(), u32::try_from(i).map_err(|_| invalid("supplier output index overflow"))?);
             let coin = UtxoEntry::new(out.value, out.script_public_key.clone(), daa, tx.is_coinbase());
+            observe(false, point, &coin)?;
             self.sum.add_utxo(&point, &coin);
             keys.record(&mut self.change.after, point, || coin).map_err(reader_store_io_error)?;
         }
@@ -163,8 +180,34 @@ pub(super) fn project<const N: usize>(
     parent: &Header,
     child: &Header,
     edge: Gc2AcceptedLink,
+    left: u32,
+    guard: &impl Fn() -> io::Result<()>,
+) -> io::Result<Option<Change<N>>> {
+    project_with(
+        vp,
+        keys,
+        parent,
+        child,
+        edge,
+        left,
+        guard,
+        |point, left| source(vp, served, edge, point, left, guard),
+        |_, _, _| Ok(()),
+    )
+}
+
+// The observer owns only scratch state. Neither a partial projection nor
+// an unmatched endpoint can be consumed by the virtual walk.
+fn project_with<const N: usize>(
+    vp: &VirtualStateProcessor,
+    keys: &Keys<'_, N>,
+    parent: &Header,
+    child: &Header,
+    edge: Gc2AcceptedLink,
     mut left: u32,
     guard: &impl Fn() -> io::Result<()>,
+    mut input: impl FnMut(TransactionOutpoint, &mut u32) -> io::Result<Option<UtxoEntry>>,
+    mut observe: impl FnMut(bool, TransactionOutpoint, &UtxoEntry) -> io::Result<()>,
 ) -> io::Result<Option<Change<N>>> {
     guard()?;
     let mut sum = vp.utxo_multisets_store.get(parent.hash).map_err(reader_store_io_error)?;
@@ -210,24 +253,30 @@ pub(super) fn project<const N: usize>(
             }
             guard()?;
             read_accepted_group(vp, group, None, &mut remaining, |_, tx| {
-                projection.apply(keys, tx, child.daa_score, |point| {
-                    let Ok(index) = ids.binary_search_by_key(&point.transaction_id, |row| row.0) else {
-                        return source(vp, served, edge, point, &mut left, guard);
-                    };
-                    let earlier = ids[index].1;
-                    internal_input(keys, point, earlier, i, &mut left, &mut spent, || {
-                        guard()?;
-                        let mut found = None;
-                        let mut bytes = u64::MAX;
-                        read_accepted_group(vp, &groups[earlier], None, &mut bytes, |_, origin| {
-                            if origin.id() == point.transaction_id {
-                                found = output(origin, point.index, child.daa_score);
-                            }
-                            Ok(())
-                        })?;
-                        Ok(found)
-                    })
-                })
+                projection.apply_observed(
+                    keys,
+                    tx,
+                    child.daa_score,
+                    |point| {
+                        let Ok(index) = ids.binary_search_by_key(&point.transaction_id, |row| row.0) else {
+                            return input(point, &mut left);
+                        };
+                        let earlier = ids[index].1;
+                        internal_input(keys, point, earlier, i, &mut left, &mut spent, || {
+                            guard()?;
+                            let mut found = None;
+                            let mut bytes = u64::MAX;
+                            read_accepted_group(vp, &groups[earlier], None, &mut bytes, |_, origin| {
+                                if origin.id() == point.transaction_id {
+                                    found = output(origin, point.index, child.daa_score);
+                                }
+                                Ok(())
+                            })?;
+                            Ok(found)
+                        })
+                    },
+                    &mut observe,
+                )
             })?;
             if !projection.complete {
                 return Ok(None);
@@ -248,7 +297,7 @@ mod tests {
         tx::{TransactionInput, TransactionOutput},
     };
 
-    fn spend(input: TransactionOutpoint, amount: u64) -> Transaction {
+    pub(super) fn spend(input: TransactionOutpoint, amount: u64) -> Transaction {
         Transaction::new(
             0,
             vec![TransactionInput::new(input, vec![], 0, 1)],

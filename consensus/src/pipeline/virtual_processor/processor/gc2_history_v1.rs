@@ -54,6 +54,36 @@ impl std::ops::Deref for LedgerChainPathV1 {
 }
 
 impl VirtualStateProcessor {
+    // Only a missing physical row permits reconstruction. A decode or
+    // storage failure remains a local fault. None is first execution on
+    // the forward leg and is never returned for an accepted GC2 step.
+    pub(super) fn walk_utxo_step_v1(
+        &self, stores: &VirtualStores, overlay: &UtxoDiff, current: BlockHash, reverse: bool,
+    ) -> Result<Option<(Arc<UtxoDiff>, Option<NativeDemandLeaseV1>)>, PalwLocalTransitionFaultV1> {
+        let missing = match self.utxo_diffs_store.get(current) {
+            Ok(step) => return Ok(Some((step, None))),
+            Err(error @ StoreError::KeyNotFound(_)) => error,
+            Err(error) => return Err(self.gc2_wake.read_fault(error)),
+        };
+        let status = self.statuses_store.read().get(current).map_err(|e| self.gc2_wake.read_fault(e))?;
+        if !reverse && may_execute_without_delta(status) {
+            return Ok(None);
+        }
+        let header = self.headers_store.get_header(current).map_err(|e| self.gc2_wake.read_fault(e))?;
+        if self.native_redemption_params_v33.isolated_gc2_profile_at(header.daa_score).is_none() {
+            if !reverse && header.version != kaspa_consensus_core::header::GC2_HEADER_VERSION {
+                return Ok(None);
+            }
+        } else if status == StatusUTXOValid {
+            let recovered = self.replay_gc2_walk_step_v1(&stores.utxo_set, overlay, current, reverse)
+                .map_err(|e| self.gc2_wake.history_fault(e))?;
+            if recovered.is_some() {
+                return Ok(recovered);
+            }
+        }
+        Err(self.gc2_wake.read_fault(missing))
+    }
+
     pub(super) fn prepare_gc2_accepted_link_v1(
         &self, header: &Header, ctx: &UtxoProcessingContext<'_>,
         parent: Option<&kaspa_consensus_core::palw_state_v2::PalwChainStateV2>,
