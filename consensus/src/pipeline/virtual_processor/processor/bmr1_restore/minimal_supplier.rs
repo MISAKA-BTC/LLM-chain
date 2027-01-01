@@ -156,18 +156,27 @@ fn retired(point: TransactionOutpoint, coin: Option<UtxoEntry>, diff: Option<&Ut
     Ok(())
 }
 
+// A live reservation excludes even reacceptance at a different DAA.
+// Legacy or released coins retain the ordinary virtual exit rule.
+fn idle_coin(point: TransactionOutpoint, diff: &UtxoDiff, held: bool, custody: bool) -> io::Result<()> {
+    if custody && held && (diff.remove.contains_key(&point) || diff.add.contains_key(&point)) {
+        return Err(invalid("virtual acceptance replaced reserved supplier funding"));
+    }
+    check_virtual_exit(&point, diff, || Ok(held))
+}
+
 // Virtual acceptance can settle both tip transactions. If it has not, the
 // inputs are still locked. The pruning table has no virtual layer at all.
 fn check_tip_pair(legs: [Leg; 2], v: &VirtualState, custody: bool) -> io::Result<()> {
     let diff = &v.utxo_diff;
     let accepted = legs.map(|leg| v.accepted_tx_ids.iter().filter(|&&id| id == leg.id).count());
-    if custody && legs.iter().any(|&leg| diff.remove.contains_key(&change(leg)) || diff.add.contains_key(&leg.input)) {
+    if custody && legs.iter().any(|&leg| diff.remove.contains_key(&change(leg))) {
         return Err(invalid("virtual supplier roll replaced a locked coin"));
     }
     match accepted {
         [0, 0] => {
             for leg in legs {
-                check_virtual_exit(&leg.input, diff, || Ok(true))?;
+                idle_coin(leg.input, diff, true, custody)?;
                 if diff.add.contains_key(&change(leg)) {
                     return Err(invalid("unaccepted supplier change in virtual view"));
                 }
@@ -319,7 +328,7 @@ pub(super) fn check(
                 }
             }
             if let Some(diff) = diff {
-                check_virtual_exit(&point, diff, || Ok(held))?;
+                idle_coin(point, diff, held, custody_from.is_some_and(|activation| tip.daa_score >= activation))?;
             }
         }
         if let Some(id) = prior {
@@ -493,6 +502,21 @@ mod tests {
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[&h(1)].0.required, [Some(8); 2]);
         consume(&mut pending, h(2), |_| panic!("paid edge replayed twice")).unwrap();
+    }
+
+    #[test]
+    fn idle_supplier_funds_stay_locked_until_actual_release_at_the_selected_tip() {
+        for point in [pair()[0].input, change(pair()[1])] {
+            let mut diff = UtxoDiff::default();
+            idle_coin(point, &diff, true, true).unwrap();
+            diff.remove.insert(point, coin(14, 8));
+            idle_coin(point, &diff, false, true).unwrap();
+            assert!(idle_coin(point, &diff, true, true).is_err());
+            diff.add.insert(point, coin(14, 15));
+            idle_coin(point, &diff, true, false).unwrap();
+            idle_coin(point, &diff, false, true).unwrap();
+            assert!(idle_coin(point, &diff, true, true).is_err());
+        }
     }
 
     #[test]
