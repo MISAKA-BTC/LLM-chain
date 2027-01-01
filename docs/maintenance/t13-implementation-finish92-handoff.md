@@ -3554,3 +3554,22 @@ Rust 23ファイル +1162/−140、回帰10件追加。LLMarket `dd1427441d`・S
 ### 静的確認と担当境界
 
 第283回からRust 30ファイル +1227/−140、Python 2ファイル +41、追加回帰Rust 18件・Python 1件。LLMarket `dd1427441d`・Studio `4ea180a` からの現存差分Rust 1164・30（式断片1件は関数内）、Python 118、TOML 8、lock 1、JSON 3、proto 1、TS 19、TSX 11を構文確認。差分検査と仮マージ先LLMarket `348a9547dc`・Studio `44faee8ea8` に競合なし。作業中のAGENTS.mdは保全。[合成入力10件](t13-recovery-closure-api.md)は共通予約不足でプレビュー照合まで。型検査・ビルド・回帰実行・[実動](t13-recovery-closure-drill.md#funds284)は①の担当。独立監査R19・実機測定R63・並列比較R66を保持。会期、実マージ、署名・資金操作、配備、公開発効、pushなし。
+
+<a id="handoff285"></a>
+## 第285回　最小GC2の実原資、立証者への分割支払、独立復帰後の再読
+
+第284回 `439a3d8c98` から `codex/t13-implementation-finish92` で継続。LLMarket実装末尾 `f7bebdf065`、Studio `867deaeae5` は変更なし。T13新規Genesis。前回の[初回構成](#handoff284)を維持し、限定Assignment・GC2CRT03の個別実装は保留。発効・予定・継承債務・原本不明があれば契約別に対象を戻す。EVM占有原本、D07、QF1のREVIEW_HOLDと公開条件は維持。
+
+### ①の対象回帰と観測
+
+- R30 `c6baaa0a25`。冷起動、Pruned提供・取込、復旧時の `check_restored_custody_v1 → check_restored_minimal_job_fees_v1`。仮想差分の手前に戻した選択UTXOと、JobごとのOriginal・役務料の2入力を照合。原受付時の成熟、金額、payer、未受理のOriginalの入力原本、支払済入力の消費、選択済支払の残存出力と拘束中の釣銭を確認する。解放済みの釣銭・通常の受取出力は後続支出を許容。読取失敗を未存在扱いしない。`cold_job_fee_custody_requires_both_coins_only_on_the_selected_holding_branch`、`fee_source_must_have_matured_at_admission_and_change_is_never_coinbase`、`selected_fee_restore_checks_spent_input_optional_service_and_held_change_separately`、拡張 `same_acceptance_review_change_replays_both_fees_after_account_release` で確認。2回目の支払入力は1回目の実釣銭の受理DAA・金額・所有者から再構成した原本と一致すること。
+- R30 `9d82d35255`。`minimal_review_fee::validation::validate_state` は通常の差分再確認と復元時に、独立Jobの支払済Originalを役務料と同じ入力集合に登録する。`distinct_paid_originals_cannot_spend_the_same_coin_after_both_locks_are_gone` で両Jobの読込順を入れ替え、同一入力の二重使用を拒否し未使用の解放後は再予約を許す。旧版だけの履歴は当初の判定を維持。
+- R30 `33188dcf1e`。最小GC2の `reserve_material_batch → accept_material_reply` と `check_delta_receipts → Postage::from_delta` で本体と任意の参照料を対応付ける。`material_fees_preserve_unpaid_job_inputs_and_the_original_supplier_owner`、`one_batch_debit_covers_its_coordinates_but_cannot_fund_their_reply_references`、`undo_and_redo_reopen_the_same_material_reference_against_the_original_request`。複数座標の一括要求、同一payerの別出力と当該Claim用応答入力は保持。応答への再流用、他の拘束原資の消費、撤回時の片残りを拒否。搬送手数料から新たな返金権を作らない。
+- R30 `f7bebdf065`。`check_payout_body_v1 → check_retained_drain_v1 → check_restored_reporter_drain_v1` で、同じ選択差分の実回収由来の立証者分とcoinbaseの出力位置を照合。`restored_reporter_credit_requires_the_funded_increment_then_seal_then_queue`、`restored_reporter_drain_pairs_the_exact_queue_and_hold_on_each_selected_branch`、`selected_reporter_parts_need_their_own_coinbase_ranks_and_accepted_utxos`。一回消費記録、受領枠、待機列、支払順、再利用期限を同一DAAの別ブロックでも区別。Pruned境界で保持差分がなければ元の一致済みスナップショットで判定し、過去の個別実払の証跡には算入しない。必要な個別履歴はArchival等から再取得して照合する。
+- R05 `f1389e8a4a`。`VerifiedPayments::check_opened` を復帰直前、復帰後のwriterと支払履歴再読に接続。`recovered_writer_rechecks_endpoint_and_native_payment_roots_without_promoting_receipts`、`recovered_writer_checks_both_reservation_clocks_against_native_payment_history`、`live_v1_reacceptance_at_an_archive_endpoint_requires_its_exact_original`。独立確認した旧点・訂正点・出力点と実際に読み直した支払点の内部状態root・DAAを照合。V1・V2再予約の時計とV1原本を再確認し、受領書だけから署名権を復帰させない。
+
+### 引き続き確認する条件
+
+R30は直接反証から個別回収・原資別返金までの終端、未発行予約と実支払、後続支出・再編・再起動・両IBDの一貫性が残る。R05は `trust/review.rs` の `APPROVED` と `review/payments.rs` の `INDEPENDENT` が空。独立配布物・対応する読取器と再計算器、原因別の全停止解除と全writerの切替は未確認。既存の停止を維持し、承認原本を合成しない。R19の独立監査、R63資源測定、R66並列比較は別判定。
+
+第284回からRust 22ファイル +1079/−72、回帰13件追加。[99行](t13-implementation-finish92.md)は80・16・1・2、条件付きの初回構成は85行中80行の静的確認を維持。LLMarket `dd1427441d`・Studio `4ea180a` からの現存差分Rust 1170・30（式断片1件は関数内）、Python 118、TOML 8、lock 1、JSON 3、proto 1、TS 19、TSX 11の構文・差分確認済み。仮マージ先LLMarket `348a9547dc`・Studio `44faee8ea8` に競合なし。既存のAGENTS.md差分を保全。[合成入力8件](t13-recovery-closure-api.md)は予算不足でプレビュー照合まで。①が型検査・ビルド・回帰実行と[全46行・TB1追加6群](t13-recovery-closure-drill.md#funds285)の実動を管理。実マージ・署名・資金操作・公開発効・配備・pushなし。
