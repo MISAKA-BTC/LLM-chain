@@ -21,6 +21,9 @@ pub(super) struct Progress {
     complete_epoch: Option<u64>,
     completed_at: u64,
     gap_version: u64,
+    // A real inventory gap can block virtual processing after the last
+    // block arrived. Preserve it across intermediate pages, never on disk.
+    refill_cut: Option<Cut>,
     pending: bool,
     cut: Option<Cut>,
     next: Option<BlockHash>,
@@ -69,6 +72,7 @@ impl Progress {
             }
             self.pending = true;
             self.reason = Some(("missingSourceOrPayload", H::Source));
+            self.refill_cut = Some(cut);
             self.missing = missing.len();
             self.first = missing.first().copied();
         }
@@ -90,6 +94,15 @@ impl Progress {
             self.reason = Some(("checkingRemainingPages", H::Continue));
         }
         Ok(())
+    }
+    // Only the end of a contiguous, rechecked inventory may wake the
+    // worker. A stale observation cannot clear a newer gap or authorize
+    // execution. The worker independently loads the current commitments.
+    fn take_completed_refill(&mut self, cut: Cut) -> bool {
+        if self.held(cut.epoch) || self.cut != Some(cut) || self.next.is_some() || self.completed_at != cut.version {
+            return false;
+        }
+        self.refill_cut.take() == Some(cut)
     }
     fn suspend(&mut self, cut: Cut, after: Option<BlockHash>, wait: Wait) {
         let (why, kind) = match wait {
@@ -335,7 +348,15 @@ impl Consensus {
         let started = self.material_gate.progress.lock().gap_version;
         let result = read();
         let current = self.material_cut();
-        self.material_gate.progress.lock().observe(started, cut, after, result, current)
+        let mut progress = self.material_gate.progress.lock();
+        let page = progress.observe(started, cut, after, result, current)?;
+        let resume = progress.take_completed_refill(cut);
+        drop(progress);
+        drop(_reader);
+        if resume {
+            self.virtual_processor.request_gc2_resolution();
+        }
+        Ok(page)
     }
 
     // Called before the first external observer. Interrupted imports are
@@ -617,6 +638,37 @@ mod tests {
         assert!(progress.held(cut.epoch));
         assert_eq!(progress.reason, Some(("invalidSource", H::InvalidData)));
         assert_eq!(progress.pages, 0);
+    }
+
+    #[test]
+    fn court_inventory_wakes_virtual_once_after_the_last_verified_refill_page() {
+        let cut = Cut { epoch: 2, version: 3, tip: h(1) };
+        let mut p = Progress::default();
+        p.page(cut, None, &[], None).unwrap();
+        assert!(!p.take_completed_refill(cut));
+        p.page(cut, None, &[(h(4), h(6))], Some(h(5))).unwrap();
+        p.page(cut, Some(h(5)), &[], None).unwrap();
+        assert!(!p.take_completed_refill(cut));
+        p.page(cut, None, &[], Some(h(5))).unwrap();
+        assert!(!p.take_completed_refill(cut));
+        let start = p.gap_version;
+        p.report_gap(cut.epoch, Some(h(8)));
+        assert!(p.observe(start, cut, Some(h(5)), Ok((vec![], None)), Ok(cut)).is_err());
+        assert!(!p.take_completed_refill(cut));
+        p.observe(p.gap_version, cut, Some(h(5)), Ok((vec![], None)), Ok(cut)).unwrap();
+        assert!(p.take_completed_refill(cut));
+        assert!(!p.take_completed_refill(cut));
+        for replacement in [
+            Cut { epoch: 4, ..cut },
+            Cut { version: 5, ..cut },
+            Cut { tip: h(9), ..cut },
+        ] {
+            p.page(cut, None, &[(h(4), h(6))], None).unwrap();
+            p.page(replacement, None, &[], None).unwrap();
+            assert!(!p.take_completed_refill(replacement));
+            p.page(cut, None, &[], None).unwrap();
+            assert!(!p.take_completed_refill(cut));
+        }
     }
 
     #[test]
