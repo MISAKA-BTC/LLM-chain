@@ -1,6 +1,6 @@
 # T13 新規Genesisと初回Mainnetの実装対象
 
-第298回。判定日は固定候補の実測日とは独立。[原台帳99行](t13-implementation-finish92.md)と[復元表](t13-recovery-closure-matrix.md)のIDを維持する。[適用範囲の整理](t13-implementation-finish92-handoff.md#handoff284)と第283回の調査を引き継ぐ。初回構成は最小検証GC2。T12移行、EVM非搭載ノードでの有償PQ起動は別工程。網ID、鍵、発効値、承認履歴を共有しない。
+第299回。判定日は固定候補の実測日とは独立。[原台帳99行](t13-implementation-finish92.md)と[復元表](t13-recovery-closure-matrix.md)のIDを維持する。[適用範囲の整理](t13-implementation-finish92-handoff.md#handoff284)と第283回の調査を引き継ぐ。初回構成は最小検証GC2。T12移行、EVM非搭載ノードでの有償PQ起動は別工程。網ID、鍵、発効値、承認履歴を共有しない。
 
 | 集計条件 | 対象 | 実装確認 | 要修正 | 検証のみ | 承認・外部入力待ち | 条件付き延期 |
 |---|---:|---:|---:|---:|---:|---:|
@@ -65,3 +65,5 @@
 [第297回の差分と対象回帰](t13-implementation-finish92-handoff.md#handoff297) ／ [①の観測条件](t13-recovery-closure-drill.md#funds297)。診断で判明した資料欠落も全件確認後に再評価し、独立復旧中の枝変更で再走査する。公開応答の検査状態と停止した起点をRPC・CLI・Studioで照合。
 
 [第298回の差分と対象回帰](t13-implementation-finish92-handoff.md#handoff298) ／ [①の観測条件](t13-recovery-closure-drill.md#funds298)。最小GC2の支払復元で先行グループの中間出力を既存の読取上限内で再検査する。対象原資や釣銭を残高へ重ねて加えず、同じ出力の二重使用を拒否。
+
+[第299回の差分と対象回帰](t13-implementation-finish92-handoff.md#handoff299) ／ [①の観測条件](t13-recovery-closure-drill.md#funds299)。受理済み本文と親子のUTXOから復元した一時差分を再編・配信・EXECで照合。復旧前後で起点や世代が同じ場合もGC2公開内容とPOSITIONの仮想DAAを再検査。

@@ -3826,3 +3826,22 @@ R05は `recovery_resolves_both_reviewed_readers_before_opening_the_record_or_rec
 R05は[前回の接続確認](#handoff297)を継承。承認原本、配布版固有の読取器と最終支払commitment算出器は未設定。独立復旧の隔離専用範囲を維持し、全writer・通常クライアントの復帰確認は継続。R19独立監査、R63実機資源測定、R66性能比較は①が別判定。
 
 第297回からRust 1ファイル +105/−11、追加回帰2件。Studioの差分なし。[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、外部2。条件付き集計は85行中80行の静的確認。LLMarket `dd1427441d`、Studio `4ea180a` からの現存差分でRust 1209・30（式断片1件は関数内）、Python 118、TOML 8、lock 1、JSON 3、proto 1、TS 19、TSX 11の構文・差分検査成功。仮マージ先LLMarket `348a9547dc`、Studio `44faee8ea8` に競合なし。既存のAGENTS.md差分は保全。[合成入力2件](t13-recovery-closure-api.md)は予算不足でプレビュー照合まで。①が型検査、ビルド、対象回帰、[全46項目とTB1追加6群](t13-recovery-closure-drill.md#funds298)を実施。実マージ、署名、資金操作、配備、公開発効、pushなし。
+
+<a id="handoff299"></a>
+## 第299回　再編・配信用UTXO・EXECでの差分復元と復旧前後の観測
+
+第298回 `e887e374e2` から `codex/t13-implementation-finish92` で継続。LLMarket実装末尾 `fec9068014`、Studio `b5d33419d0` は変更なし。[初回構成](#handoff284)で限定Assignment 8行・従来型GC2CRT03 6行を条件付き保留。発効予定・適用済み契約・継承債務があれば対象へ戻す。EVM占有原本、D07、QF1のREVIEW_HOLD、公開条件を維持。T12移行は対象外。
+
+### ①の対象回帰と期待結果
+
+- R30 `77bcbe3e8d`。`gc2_recovered_walk_drops_partial_scratch_and_unexplained_side_effects`、`gc2_recovered_walk_requires_exact_view_and_propagates_unavailable_inputs`、`gc2_recovered_walk_round_trips_a_net_debit_without_reexecuting_the_payment`。既存の `missing_gc2_utxo_history_cannot_reenter_payment_execution`、`serving_diff_reopens_at_the_exact_cursor_and_rehashes_mapping_transition`、`serving_index_rejects_a_detached_cursor_after_equal_length_reorg` も対象。
+- [再編](../../consensus/src/pipeline/virtual_processor/processor.rs)の両方向、[配信](../../consensus/src/pipeline/pruning_processor/gc2_serving.rs)の前進と[EXEC](../../consensus/src/pipeline/virtual_processor/processor/gc2_exec_annex.rs)の巻戻しで、物理差分のKeyNotFoundに限り[受理済み本文を再読](../../consensus/src/pipeline/virtual_processor/processor/bmr1_restore/minimal_supplier/walk.rs)。StatusUTXOValidと受理済みSecurityParentを照合。最初の辺は監査済みの起点と照合する。前進時は現物と作業中の差分、巻戻し時は保存位置を確認した配信用UTXOまたは上限内の元取引から入力を再取得する。
+- 第298回の投影処理で親子のUTXOと全受理IDを照合し、許容した中間消費を相殺する。世代・取込・現在の全対象出力と使用量を確認後、一時差分だけを従来の処理に渡す。既存履歴の補記や支払再実行は行わない。配信用UTXOは従来通り選択索引・元位置を再照合して保存。EXECの履歴読取は `annex_plan` のliveなしに限り、実行へ再入しない。
+- R05 `fec9068014`。`protected_position_rejects_a_different_virtual_clock_without_equating_generation_counters`、`protected_recovery_reads_cannot_mix_sidecars_at_the_same_tip_and_generation`。ノードの `confirm_installation` が区別する公開内容を、[保護されたRPC読取](../../rpc/core/src/gc2_protection.rs)でも比較する。従来は同じ起点・先端・世代・両headであれば、UTXO・認証集合等が異なる応答も同一と判定していた。既存のGC2応答の網・profile・実効順・仮想状態・認証集合・PALW・UTXO・EVMを保持する。非稼働EVMは明示的なゼロを認め、欠落は拒否する。
+- `PositionPublication::read` では保護された応答とPOSITIONの仮想DAAを一致させ、プロセス固有の版と保存世代は別々に比較。Walletの `Live::after_signing`・`compare`、CLI支払の `ReaderPoint::matches`、SDKの `state_carriage_rpc` は読取前後の相違で保留。4観測者間の共通起点と各観測者固有の物理状態は分ける。署名・送信には引き続きローカルの許可が必要。
+
+### 残件と統合
+
+[初回構成と適用根拠](t13-implementation-finish92-mainnet.md)。原本未取得、本文だけで説明できない残高変動、方式境界、読取上限超過では再生結果を使わない。既存の認証済み履歴再供給と採択起点からの再生を優先し、任意の過去差分取得は追加していない。実際の担保回収・返金等で全ての保留から正規の再取得で復帰できるかは未確認。R05の独立承認原本、配布版の読取器と最終支払commitment算出器は未設定。全停止原因の解消から全writerとクライアントの通常復帰までを継続確認。独立復旧は隔離専用。R19独立監査、R63実機資源測定、R66性能比較は①が別判定。
+
+第298回からRust 8ファイル +480/−31、追加回帰5件。Studioの差分なし。[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、外部2。条件付き集計は85行中80行の静的確認。LLMarket `dd1427441d`、Studio `4ea180a` からの現存差分でRust 1210・30（式断片1件は関数内）、Python 118、TOML 8、lock 1、JSON 3、proto 1、TS 19、TSX 11の構文・差分検査成功。仮マージ先LLMarket `348a9547dc`、Studio `44faee8ea8` に競合なし。既存のAGENTS.md差分は保全。[合成入力4件](t13-recovery-closure-api.md)は3件が予算不足でプレビュー照合まで、1件が入力検査で停止。①が型検査、ビルド、対象回帰、[全46項目とTB1追加6群](t13-recovery-closure-drill.md#funds299)を実施。実マージ、署名、資金操作、配備、公開発効、pushなし。
