@@ -46,7 +46,11 @@ impl Postage {
         Ok(())
     }
 
-    pub(super) fn check_reserved_pair(self, funding: crate::palw_tb1::material_supplier::SupplierFunding, payer: Hash64) -> io::Result<()> {
+    pub(super) fn check_reserved_pair(
+        self,
+        funding: crate::palw_tb1::material_supplier::SupplierFunding,
+        payer: Hash64,
+    ) -> io::Result<()> {
         let pair = [self.carrier, self.reference.ok_or_else(invalid)?];
         if pair.iter().enumerate().any(|(i, p)| p.input != funding.inputs[i] || p.payer != payer || p.fee > funding.fees[i]) {
             return Err(invalid());
@@ -98,10 +102,15 @@ impl Postage {
     // Both redo and undo retain the original forward delta. Read the
     // carrier and reference from that delta, including when the undo has
     // already removed them from the selected route.
-    pub(super) fn from_delta(route: &PalwKernelRouteStateV1, delta: &PalwStateDeltaV2, applied: bool) -> io::Result<Self> {
+    pub(super) fn from_entries(
+        route: &PalwKernelRouteStateV1,
+        at: Hash64,
+        entries: &[PalwDeltaEntryV2],
+        applied: bool,
+    ) -> io::Result<Self> {
         let mut carrier = None;
         let mut reference = None;
-        for entry in &delta.entries {
+        for entry in entries {
             let PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key: k, old, new } = entry else { continue };
             let (block, target) = if let Some(block) = k.strip_prefix(MATERIAL_PAYMENT) {
                 (block, &mut carrier)
@@ -110,12 +119,12 @@ impl Postage {
             } else {
                 continue;
             };
-            if block != delta.point.block.as_byte_slice() || old.is_some() || target.is_some() {
+            if block != at.as_byte_slice() || old.is_some() || target.is_some() {
                 return Err(invalid());
             }
             *target = Some(new.as_deref().ok_or_else(invalid)?);
         }
-        let selected = |prefix: &[u8]| route.aux.get(&(TABLE, key(prefix, delta.point.block))).map(Vec::as_slice);
+        let selected = |prefix: &[u8]| route.aux.get(&(TABLE, key(prefix, at))).map(Vec::as_slice);
         let current = (selected(MATERIAL_PAYMENT), selected(REFERENCE_PAYMENT));
         // After undo neither debit may remain. When present, the selected
         // pair must be byte-for-byte the one journaled on this edge.

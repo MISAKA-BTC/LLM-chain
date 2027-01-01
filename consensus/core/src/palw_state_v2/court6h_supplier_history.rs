@@ -263,7 +263,35 @@ pub(in crate::palw_state_v2) fn check_supplier_parent(
     delta: &PalwStateDeltaV2,
 ) -> Result<(), PalwStateV2Error> {
     let Some(route) = &state.kernel_route else { return Ok(()) };
-    parent_edge(state, route, delta).map_err(bad)
+    parent_edge(state, route, delta.point.block, &delta.entries).map_err(bad)
+}
+
+// A retained checkpoint can only expose a complete material event.
+// Never borrow a payment, expiry or sibling pointer from the unapplied suffix.
+pub(in crate::palw_state_v2) fn check_supplier_prefix(
+    parent: &PalwChainStateV2,
+    state: &PalwChainStateV2,
+    at: Hash64,
+    entries: &[PalwDeltaEntryV2],
+) -> Result<(), PalwStateV2Error> {
+    if let Some(route) = &parent.kernel_route {
+        parent_edge(parent, route, at, entries).map_err(bad)?;
+    }
+    let Some(route) = &state.kernel_route else { return Ok(()) };
+    reservation::check_receipt_entries(route, at, entries).map_err(bad)?;
+    for entry in entries {
+        let PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key: k, old, new } = entry else { continue };
+        if super::owns(k) {
+            super::check_delta(k, old, new)?;
+        }
+        check_assignment(route, k, at).map_err(bad)?;
+        for claim in supplier_inputs::touched(k, old.as_deref(), new.as_deref()).map_err(bad)?.into_iter().flatten() {
+            if route.aux.contains_key(&(TABLE, key(CONTRACT, claim))) {
+                validate_supplier_reservations(route, claim).map_err(bad)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 #[derive(Default)]
@@ -303,7 +331,7 @@ impl Writes {
     }
 }
 
-fn parent_edge(state: &PalwChainStateV2, route: &PalwKernelRouteStateV1, delta: &PalwStateDeltaV2) -> io::Result<()> {
+fn parent_edge(state: &PalwChainStateV2, route: &PalwKernelRouteStateV1, at: Hash64, entries: &[PalwDeltaEntryV2]) -> io::Result<()> {
     use crate::palw_state_v2::qf1_terminal_court::SUPPLIER_TERMS;
     let tracked = |claim| -> io::Result<bool> {
         Ok(route.aux.contains_key(&(TABLE, key(CONTRACT, claim))) && supplier_inputs::minimal_source(route, claim)?)
@@ -311,7 +339,7 @@ fn parent_edge(state: &PalwChainStateV2, route: &PalwKernelRouteStateV1, delta: 
     let mut reply = None;
     let mut changed = None;
     let mut writes = Writes::default();
-    for entry in &delta.entries {
+    for entry in entries {
         let PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key: k, old, new } = entry else { continue };
         if k.starts_with(CASE) && old.is_some() {
             let clock: MaterialClock = borsh::from_slice(new.as_deref().ok_or_else(inconsistent)?)?;
@@ -368,9 +396,9 @@ fn parent_edge(state: &PalwChainStateV2, route: &PalwKernelRouteStateV1, delta: 
     let duty = state.qf1_supplier_liability(claim).ok_or_else(inconsistent)?;
     let payer = kaspa_hashes::blake2b_512_address_payload(&state.bond(&terms.bond).ok_or_else(inconsistent)?.pubkey);
     let (block, ms) = clock.reply.ok_or_else(inconsistent)?;
-    let fees = Postage::from_delta(route, delta, false)?;
+    let fees = Postage::from_entries(route, at, entries, false)?;
     let booked = assigned(route, claim, clock.actor, duty)?;
-    if (duty.1, duty.2) != (terms.bond, terms.lot) || block != delta.point.block {
+    if (duty.1, duty.2) != (terms.bond, terms.lot) || block != at {
         return Err(inconsistent());
     }
     for leg in fees.legs() {
@@ -382,32 +410,34 @@ fn parent_edge(state: &PalwChainStateV2, route: &PalwKernelRouteStateV1, delta: 
     }
     writes.reconcile(route, claim, grant, payer, Event { block, ms, reply: Some(booked), fees })?;
     if let Some((_, next)) = writes.next {
-        check_rollover(delta, claim, grant.inputs, next)?;
+        check_rollover(entries, claim, grant.inputs, next)?;
     }
     Ok(())
 }
 
 // A second handoff must also discard both intermediate owners. The
 // original and current pointers alone do not reveal a stranded middle row.
-fn check_rollover(delta: &PalwStateDeltaV2, claim: Hash64, before: Pair, after: Pair) -> io::Result<()> {
+fn check_rollover(entries: &[PalwDeltaEntryV2], claim: Hash64, before: Pair, after: Pair) -> io::Result<()> {
     let previous = before.map(supplier_input_key);
     let next = after.map(supplier_input_key);
     let mut removed = [false; 2];
     let mut inserted = [false; 2];
-    for entry in &delta.entries {
+    for entry in entries {
         let PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key: k, old, new } = entry else { continue };
         if let Some(i) = previous.iter().position(|key| key == k) {
             if removed[i] || new.is_some() || old.as_deref() != Some(claim.as_byte_slice().as_slice()) {
                 return Err(inconsistent());
             }
             removed[i] = true;
-        } else if let Some(i) = next.iter().position(|key| key == k)
-            && new.is_some()
-        {
+        } else if let Some(i) = next.iter().position(|key| key == k) {
             if inserted[i] || old.is_some() || new.as_deref() != Some(claim.as_byte_slice().as_slice()) {
                 return Err(inconsistent());
             }
             inserted[i] = true;
+        } else if supplier_inputs::is_owner_key(k)
+            && [old.as_deref(), new.as_deref()].contains(&Some(claim.as_byte_slice().as_slice()))
+        {
+            return Err(inconsistent());
         }
     }
     if removed != [true; 2] || inserted != [true; 2] {
@@ -520,9 +550,36 @@ mod tests {
     }
 
     #[test]
+    fn supplier_prefix_requires_one_exact_change_pair_and_no_third_owner() {
+        let claim = h(5);
+        let mut entries = Vec::new();
+        let row = |point, old: Option<Hash64>, new: Option<Hash64>| PalwDeltaEntryV2::KernelRouteRow {
+            table: TABLE,
+            key: supplier_input_key(point),
+            old: old.map(|v| borsh::to_vec(&v).unwrap()),
+            new: new.map(|v| borsh::to_vec(&v).unwrap()),
+        };
+        for (before, after) in pair(40).into_iter().zip(pair(20)) {
+            entries.push(row(before, Some(claim), None));
+            entries.push(row(after, None, Some(claim)));
+        }
+        let check = |entries: &[PalwDeltaEntryV2]| check_rollover(entries, claim, pair(40), pair(20));
+        for end in 0..entries.len() {
+            assert!(check(&entries[..end]).is_err());
+        }
+        check(&entries).unwrap();
+        entries.push(row(pair(90)[0], Some(h(7)), None));
+        check(&entries).unwrap();
+        entries.push(row(pair(90)[1], None, Some(claim)));
+        assert!(check(&entries).is_err());
+        entries.pop();
+        entries.push(row(pair(20)[0], Some(claim), None));
+        assert!(check(&entries).is_err());
+    }
+
+    #[test]
     fn minimal_pair_journal_cannot_leave_an_intermediate_owner_on_either_replay_direction() {
         let claim = h(5);
-        let at = PalwBlockContextV2 { block: h(55), daa_score: 301, blue_score: 301, subsidy: 0 };
         let mut entries = Vec::new();
         for (before, after) in pair(40).into_iter().zip(pair(20)) {
             let owner = Some(borsh::to_vec(&claim).unwrap());
@@ -534,7 +591,7 @@ mod tests {
             });
             entries.push(PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key: supplier_input_key(after), old: None, new: owner });
         }
-        let valid = |entries| check_rollover(&PalwStateDeltaV2 { point: at, entries }, claim, pair(40), pair(20));
+        let valid = |entries: Vec<_>| check_rollover(&entries, claim, pair(40), pair(20));
         valid(entries.clone()).unwrap();
         for i in 0..entries.len() {
             let mut torn = entries.clone();

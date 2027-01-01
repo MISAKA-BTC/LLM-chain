@@ -17268,6 +17268,7 @@ fn apply_palw_transition_v7_inner(
     let delta = PalwStateDeltaV2 { point: *ctx, entries: builder.entries };
     bmr1::common_tb1::finish_delta(&builder.state, &delta, false)?;
     fast_jobs::finish_delta(&builder.state,&delta)?;
+    minimal_review_fee::check_delta(&delta)?;
     minimal_review_fee::finish_delta(&builder.state,&delta)?;
     minimal_review::finish_delta(&builder.state,&delta)?;
     fast_vss::finish_delta(&builder.state,&delta)?;
@@ -24686,6 +24687,7 @@ pub(crate) fn apply_delta_prefix_v2(
 ) -> Result<PalwChainStateV2, PalwStateV2Error> {
     let entries = delta.entries.get(..end).ok_or(PalwStateV2Error::DeltaMismatch("recorded prefix exceeds actual delta"))?;
     positive_assignment_funds::settlement::check_prefix(parent, delta.point, entries)?;
+    minimal_review_fee::check_fee_entries(delta.point, entries)?;
     crate::pq_accounts::check_adoption(parent, delta)?;
     mad2_first::replay(parent, delta, false)?;
     gc2_protocol_profile::check_minimal_activation_replay_boundary(parent, delta, false)?;
@@ -24707,6 +24709,7 @@ pub(crate) fn apply_delta_prefix_v2(
     qf1_terminal_court::edge_booking::check_successor(&state, entries)?;
     qf1_terminal_court::edge_booking::finish_delta(&state, entries)?;
     qf1_terminal_court::restore::check_minimal_expiry_prefix(parent, &state, delta.point, entries)?;
+    court6h::check_supplier_prefix(parent, &state, delta.point.block, entries)?;
     palw_claim_local_execution_cohort_census_v15::replay_fold_v15(&mut state, delta, false, params)?;
     palw_claim_local_context_gc_v3::settle_state_v3(&mut state).map_err(palw_claim_local_paid_archive_v2::state_error)?;
     palw_panel_v3_fold_v1::refresh_derived_v1(&mut state)?;

@@ -107,6 +107,10 @@ pub(super) fn release_pair(state: &PalwChainStateV2, claim: Hash64) -> io::Resul
     Ok(funding)
 }
 
+pub(in crate::palw_state_v2) fn is_owner_key(key: &[u8]) -> bool {
+    key.starts_with(SUPPLIER_INPUT_OWNER)
+}
+
 // Check the selected side of a reversible edge. A released input can have a
 // different owner on a later edge. Include both owners when checking a swap.
 pub(in crate::palw_state_v2) fn touched(key: &[u8], old: Option<&[u8]>, new: Option<&[u8]>) -> io::Result<[Option<Hash64>; 2]> {
@@ -116,7 +120,7 @@ pub(in crate::palw_state_v2) fn touched(key: &[u8], old: Option<&[u8]>, new: Opt
         let ((bond, _), (_, claim)) = crate::palw_bmr1::duty_pointer(key, raw)?;
         return Ok([(Duty::Qf1Supplier.key(claim, bond) == key).then_some(claim), None]);
     }
-    if key.starts_with(SUPPLIER_INPUT_OWNER) {
+    if is_owner_key(key) {
         if key.len() != SUPPLIER_INPUT_OWNER.len() + 68 {
             return Err(invalid());
         }

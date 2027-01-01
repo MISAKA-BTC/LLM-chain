@@ -124,13 +124,17 @@ pub(super) fn check_snapshot(route: &PalwKernelRouteStateV1, claim: Hash64, inte
 /// The replay path visits only the changed coordinates. In either direction
 /// the journal stores the original forward transition in old/new order.
 pub(super) fn check_delta_receipts(route: &PalwKernelRouteStateV1, delta: &PalwStateDeltaV2) -> io::Result<()> {
+    check_receipt_entries(route, delta.point.block, &delta.entries)
+}
+
+pub(super) fn check_receipt_entries(route: &PalwKernelRouteStateV1, at: Hash64, entries: &[PalwDeltaEntryV2]) -> io::Result<()> {
     let mut batch: Option<(Hash64, u64, u64, usize)> = None;
     let mut cursor = None;
     let mut answer = None;
     let mut direct = None;
     let mut pending_owner = None;
     let mut applied = None;
-    for entry in &delta.entries {
+    for entry in entries {
         let PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key: k, old, new } = entry else { continue };
         if k.starts_with(CASE) {
             // The retained clock determines the replay direction even if
@@ -142,11 +146,11 @@ pub(super) fn check_delta_receipts(route: &PalwKernelRouteStateV1, delta: &PalwS
             }
             let row: MaterialClock = borsh::from_slice(new.as_ref().ok_or_else(invalid)?)?;
             if old.is_some() {
-                if answer.replace((row.claim, row.request)).is_some() || row.reply.map(|(block, _)| block) != Some(delta.point.block) {
+                if answer.replace((row.claim, row.request)).is_some() || row.reply.map(|(block, _)| block) != Some(at) {
                     return Err(invalid());
                 }
             } else {
-                if row.request != delta.point.block {
+                if row.request != at {
                     return Err(invalid());
                 }
                 if row.deadline_ms == row.accepted_ms {
@@ -193,15 +197,15 @@ pub(super) fn check_delta_receipts(route: &PalwKernelRouteStateV1, delta: &PalwS
     if pending_owner != (change != 0).then_some(claim) {
         return Err(invalid());
     }
-    let paid = Postage::from_delta(route, delta, applied.ok_or_else(invalid)?)?;
+    let paid = Postage::from_entries(route, at, entries, applied.ok_or_else(invalid)?)?;
     if let Some((_, request)) = answer {
-        if request == delta.point.block {
+        if request == at {
             return Err(invalid());
         }
         paid.independent_of(Postage::read_at(route, request)?)?;
     }
     let pending = key(MATERIAL_PENDING, claim);
-    for entry in &delta.entries {
+    for entry in entries {
         let PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key: k, old, new } = entry else { continue };
         if *k == pending {
             let before: u64 = borsh::from_slice(old.as_ref().ok_or_else(invalid)?)?;
@@ -369,6 +373,32 @@ mod tests {
         let change = TransactionOutpoint::new(debit(31).transaction, 0);
         put(&mut route, key(REFERENCE_PAYMENT, id(22)), MaterialPayment { input: change, ..debit(33) });
         check_receipts(&route, &row).unwrap();
+    }
+
+    #[test]
+    fn supplier_prefix_cannot_borrow_the_pending_count_or_debit_from_later_rows() {
+        let (mut state, c) = super::super::super::tests::fixture(1_000_000);
+        let at = state.last_point().unwrap().block;
+        let route = state.kernel_route.as_mut().unwrap();
+        let prior = MaterialClock { claim: c.claim, ..clock(10, 20, 100, 111) };
+        let reply = MaterialClock { reply: Some((at, 500)), ..prior };
+        put(route, key(MATERIAL_PAYMENT, prior.request), debit(30));
+        put(route, key(REFERENCE_PAYMENT, prior.request), debit(31));
+        let entries = [
+            update(case_key(c.claim, prior.actor), Some(borsh::to_vec(&prior).unwrap()), reply),
+            update(key(REFERENCE_PAYMENT, at), None, debit(33)),
+            update(key(MATERIAL_PAYMENT, at), None, debit(32)),
+            update(key(MATERIAL_PENDING, c.claim), Some(borsh::to_vec(&1u64).unwrap()), 0u64),
+        ];
+        record(route, reply);
+        put(route, key(MATERIAL_PAYMENT, at), debit(32));
+        put(route, key(REFERENCE_PAYMENT, at), debit(33));
+        check_receipt_entries(route, at, &[]).unwrap();
+        for end in 1..entries.len() {
+            assert!(check_receipt_entries(route, at, &entries[..end]).is_err());
+        }
+        check_receipt_entries(route, at, &entries).unwrap();
+        assert!(check_receipt_entries(route, id(55), &entries).is_err());
     }
 
     #[test]

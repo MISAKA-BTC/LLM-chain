@@ -30,7 +30,7 @@ mod timing;
 pub(super) use timing::DeltaTime;
 #[path = "court6h_material.rs"]
 mod material;
-pub(super) use material::history::check_supplier_parent;
+pub(super) use material::history::{check_supplier_parent, check_supplier_prefix};
 pub(super) use job_capacity::{release_job_capacity, reserve_job_capacity, job_capacity_row_growth, check_job_capacity, job_capacity_hold};
 pub(super) use material::{accept_material_reply, reserve_material_batch, startup_material_receipt_matches};
 
