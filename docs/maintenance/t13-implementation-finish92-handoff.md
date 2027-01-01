@@ -3499,3 +3499,20 @@ LLMarket実装末尾 65ec919fdf。再開後はRust 24ファイル +627/−128、
 ### 静的確認と実動の分担
 
 Rust 15ファイル +834/−62、回帰10件追加。Pythonは台帳点検と回帰2件を追加。LLMarket `dd1427441d`・Studio `4ea180a` からの現存差分でRust 1155・30（式断片1件は関数内）、Python 118、TOML 8、lock 1、JSON 3、proto 1、TS 19、TSX 11を構文確認。差分検査成功。仮マージ先はLLMarket `348a9547dc`・Studio `44faee8`、競合なし。既存のAGENTS.mdは保全。 [合成入力8件](t13-recovery-closure-api.md)は予算予約に足りず未送信。型検査・ビルド・回帰実行・[実動判定](t13-recovery-closure-drill.md#funds282)・R19独立監査・R63資源実測・R66性能は①へ引継ぎ。署名、実資金操作、配備、公開発効、push、実マージなし。
+
+<a id="handoff283"></a>
+## 第283回　交代後の個人別上限、A口支払履歴、資料解放と復旧の時計
+
+第282回 `2194f630e0` から復元専用枝を統合済みの `codex/t13-implementation-finish92` で継続。LLMarket実装末尾 `49ddc0012f`、Studio `867deaeae5` は変更なし。T13新規Genesis。T12移行は対象外。市場7件は静的確認まで。EVM非搭載の有償PQ起動は占有原本が必要なため拒否を維持。D07、公開発効、QF1の条件は不変。
+
+### ①の対象回帰と期待値
+
+- R01系の交代。 `6f6ce64cd8` は通常受付の `find_prover_step` と保存履歴 `check_case → RetainedCaseFundingV2` で個人別の署名上限を共用。 `retained_join_charges_late_rejections_and_retries_to_the_original_personal_budget`、`retained_personal_cursor_requires_exact_original_bytes_and_drops_detached_attempts` で初代とop13交代、旧試行の遅着・拒否、再試行、総計と個人の提出量・件数、分岐撤回後の再読を確認。上限のない入力や集計不一致を通さない。
+- R01系のSDK。 `36d60fcc96` の `observed_assignment_join → partial::check → poster_debit` でJ口と同じ選択履歴からA口の固定役務費、実入力、外部手数料・釣銭、受取先、R・R2と消込を再取得。 `poster_service_reopens_the_exact_fee_and_worker_reserves_before_and_after_a_join`、`poster_service_cannot_reinstate_a_paid_unit_inside_the_same_receipt` で支払額だけを未払額から減らし、報酬・担保の変更と同じ役務の復活を拒否する。
+- R01系の成功・不成功。 `49ddc0012f` はop12の実出力と各消込、直前のUse・Case・P、A口の全残高と後継出力を照合。成功時はResultの選択位置と前後の担保にある支払先を確認。不成功時は報酬原資と余剰の別々の消込を一つの返金出力に突合。 `joined_poster_decision_keeps_capital_and_requires_both_return_sources`、`joined_poster_refund_merges_two_sources_into_one_output_in_selected_order` で原資の片落ち・重複、別のFinish、担保の解放、分割出力、異なる支払種別の同時混載を拒否。SDKの観測は支払権限を与えない。合意側は引き続きResult直前の実行状態を使用。同一ブロックの中間状態など必要な履歴が得られない場合は保留して再取得。新版目録の署名用途・搬送、未割当C、全口の終了とFull通常受付が残る。
+- R06系。 `e55e15dd66` は `Entry::check_native_release` で拘束・返金・裁定・復元の原資、世代、最終部分の署名済み受取人とブロック末尾を再照合。 `a_balanced_ruling_does_not_authorize_another_native_release_or_adjudicator`、`a_mid_block_sweep_cannot_unlock_custody_or_fund_a_native_refund_after_restore`、既存拡張 `storage_reopen_requires_the_original_publication_and_held_first_after_release` で金額一致だけの別解放やブロック途中の掃出しを拒否。個別保管者の全期間履行と失権の原本、原資別全額精算が残る。放棄や時間経過から不履行を推定しない。
+- R05系。 `f0b62eb90f` の `Opening::preflight` と `recompute_observed → History::reconstruct` は継承支払・予約、署名、釣銭の元時点を照合。 `signed_recovery_change_must_predate_the_first_known_clock_after_an_empty_signing_edge`、`signing_bounds_combine_the_latest_funding_without_requiring_a_distinct_payment_daa`、既存の `reviewed_replay_uses_the_old_inner_signing_root_and_rejects_another_root_before_attestation` で同一DAAを許し、未来の原資と別の署名根を拒否。署名時の時計欠落時は次の既知時点を上限として扱う。独立配布・承認済みの原本読取、既払の再計算確定、停止原因別の解除と全writerの復帰は未完。
+
+### 静的確認と引継ぎ
+
+Rust 23ファイル +1162/−140、回帰10件追加。LLMarket `dd1427441d`・Studio `4ea180a` からの現存差分のRust 1156・30（式断片1件は関数内）、Python 118、TOML 8、lock 1、JSON 3、proto 1、TS 19、TSX 11を構文確認。差分検査成功。仮マージ先はLLMarket `348a9547dc`・Studio `44faee8ea8`、競合なし。既存のAGENTS.mdの変更を保全。[合成入力8件](t13-recovery-closure-api.md)は共通予約不足でプレビュー照合まで。 `python3 -B scripts/drills/t13_closure_coverage.py` で[99行](t13-implementation-finish92.md)と[5表・全20行](t13-recovery-closure-matrix.md#coverage282)を再集計。実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。型検査・ビルド・回帰実行・[実動判定](t13-recovery-closure-drill.md#funds283)、R19独立監査・R63資源実測・R66性能は①に引継ぎ。署名・実資金操作、配備、公開発効、push、実マージなし。
