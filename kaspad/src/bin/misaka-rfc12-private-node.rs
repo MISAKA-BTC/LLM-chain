@@ -38,6 +38,7 @@ const USAGE: &str = "misaka-rfc12-private-node (requires --features private-inte
 Paid isolated inspection/node: --print-paid-devnet-genesis|--paid-devnet-node|--stage-paid-p2-prefix NETWORK MANIFEST SHA256 RELEASE_PROFILE
   --stage-paid-p2-prefix creates a fresh loopback archive strictly before the audited P2 annex.
   Only this stage accepts --prefix-history ABSOLUTE_JSON SHA256 for ordinary block-by-block predecessor validation.
+  --prefix-follow on one W13 archive waits for the eight replayed identities on stdin before ordinary clock recovery.
   --paid-exec-realtime enables current-round-only production on an isolated GC2 EXEC annex with a TX profile.
   --tb1-first-listing JSON previews a private MSKPDV09 opening in inspection mode only.
   --paid-native-pq FILE SHA256 activates native AccountPolicy only on fresh paid genesis. Cannot combine with --paid-falcon.
@@ -268,6 +269,7 @@ fn run(raw: Vec<String>) -> Result<(), String> {
         let mut isolated = None;
         let mut preparing_p2 = false;
         let mut prefix_history = None;
+        let mut prefix_follow = false;
         let mut falcon_input = None;
         let mut native_pq_input = None;
         let mut capacity_input: Option<(std::path::PathBuf, String)> = None;
@@ -279,6 +281,14 @@ fn run(raw: Vec<String>) -> Result<(), String> {
         let mut audit_sources:Option<(std::path::PathBuf,String)>=None;
         let mut index = 0;
         while index < options.len() {
+            if options[index] == "--prefix-follow" {
+                if !prefix || prefix_follow {
+                    return Err("prefix follow is a single isolated archive option".into());
+                }
+                prefix_follow = true;
+                options.remove(index);
+                continue;
+            }
             if options[index] == "--prefix-history" {
                 if !prefix || prefix_history.is_some() || options.len() < index + 3 {
                     return Err("one pinned predecessor history is allowed only during fresh P2 prefix construction".into());
@@ -374,6 +384,9 @@ fn run(raw: Vec<String>) -> Result<(), String> {
         }
         if prefix {
             kaspad_lib::private_integration::initial_prefix::check_options(&options)?;
+            if prefix_follow && prefix_history.is_none() {
+                return Err("prefix follow requires the audited block archive".into());
+            }
             if minimal_input.is_some() || isolated.is_none() || audit_sources.is_none() {
                 return Err("prefix requires an audited initial P2 and no Minimal policy".into());
             }
@@ -636,12 +649,12 @@ fn run(raw: Vec<String>) -> Result<(), String> {
                 kaspad_lib::private_integration::PrivateHistoricalClockV1::start_paid_devnet(&args, &config, Path::new(&path), origin)
             }).transpose()?;
             let runtime = Runtime::from_args(&args);
+            if let Some(history) = replay {
+                return history.run(&runtime, &args, private_fd_budget(&args)?, config, prefix_follow);
+            }
             let (core, rpc) = create_private_integration_core_with_runtime(&runtime, &args, private_fd_budget(&args)?, config)?;
             Arc::new(kaspa_core::signals::Signals::new(&core)).init();
             drop(rpc);
-            if let Some(history) = replay {
-                return history.run(core);
-            }
             core.run();
         } else {
             if let [flag, preimages] = options.as_slice() {

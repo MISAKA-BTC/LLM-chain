@@ -1,4 +1,13 @@
 # 実装計画と進捗
+## T13 45a　初代P2の履歴再生から後続ブロックへ
+
+`3bddef7ea4` の隔離準備に通常のHeartbeatを接続した。 [再生、接続、採択親の条件](docs/maintenance/t13-recovery-calendar.md)を参照。
+`direct_bootstrap.run_prefix` は外部の生成関数を受け取らず、`verify_replay` の後で `advance_clock` が先頭1台の標準入力に8台のIDと元の期限を渡す。
+`private_integration::initial_prefix::fleet` は通常の接続管理・Heartbeatを使う。接続先と支払先のすり替え、早期の接続、期限切れを検査し、確定前の状態・原資の変更では採択親を出力しない。
+証跡は direct-prefix-run/{replayed,follow,stopped}.json と direct-prefix-checkpoint.json。実運転での合格には8台の台帳・受理記録・処理後Rootの一致、原期限、正常停止が必要。新しい採掘権や合意条件を追加しない。
+
+Python対象51件成功。前候補と合算しない。固定後は evidence/t12-devnet-succession/candidate45.sh で check、node（initial_prefix:: 含む）、build を直列実行し、埋込コミット、SHA256、回帰、事前検査を照合する。共通API予算不足で送信なし。
+実会期用の初期条件と資源予約、前身起動から本関数への引渡し、Minimalと世代の入力確定、有償常駐への接続は残る。初回・後続Final、自然受賞、資産復元、Courtの有償一括精算と6モデル実測、46行・追加6群の合格は未確認。
 ## T13 45準備　原資の履歴再生とMinimal採択親の検査
 
 44c `1f412ab0d7` の後続。W13版6の通常時計を保持する。[隔離準備](docs/maintenance/t13-recovery-calendar.md)に入口と制約を記載した。

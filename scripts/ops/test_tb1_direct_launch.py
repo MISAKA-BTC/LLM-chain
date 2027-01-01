@@ -192,6 +192,21 @@ class DirectLaunch(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     w.prefix(self.root,launch,port_base=34000,history=entry,**inputs)
 
+    def test_prefix_clock_requires_w13_and_only_one_follow_receiver(self):
+        launch, inputs = self.audit_fixture()
+        history = put(self.root/'blocks.json',dict(genesis=launch['genesis'],sink=h(20),blocks=[dict(block=h(20))]))
+        inputs['native']['tb1CarriageVersion']=5
+        with self.assertRaisesRegex(ValueError,'W13 follow'):
+            w.prefix(self.root,launch,port_base=34000,history=history,follow=True,**inputs)
+        inputs['native']['tb1CarriageVersion']=6
+        with self.assertRaisesRegex(ValueError,'W13 follow'):
+            w.prefix(self.root,launch,port_base=34000,follow=True,**inputs)
+        result=w.prefix(self.root,launch,port_base=34000,history=history,follow=True,**inputs)
+        for i,(spec,node) in enumerate(zip(result['specs'],result['topology']['node'],strict=True)):
+            self.assertEqual(spec['argv'][1:],node['argv'])
+            self.assertEqual(spec['argv'].count('--prefix-follow'),int(i==0))
+            self.assertNotIn('--unsaferpc',spec['argv'])
+
     def test_prefix_requires_second_native_audit_and_exclusive_empty_store(self):
         launch, inputs = self.audit_fixture()
         result = w.prefix(self.root, launch, port_base=34000, **inputs)

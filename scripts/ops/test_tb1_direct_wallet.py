@@ -236,6 +236,25 @@ class Predecessor(unittest.TestCase):
         self.assertEqual(list(self.logs.iterdir()),[])
         self.assertEqual(w.pay._read(self.root/'direct-prefix-run'/'stopped.json')['exits'],[0]*8)
 
+    def test_follow_restricted_to_verified_first_process(self):
+        from testnet12_tb1_edge_worker import direct_bootstrap
+        self.specs.update(kind='w10-p2-prefix-v1')
+        self.specs['specs']=[dict(row,argv=list(row['argv'])) for row in self.specs['specs']]
+        self.specs['specs'][1]['argv'].append('--prefix-follow')
+        with self.assertRaisesRegex(ValueError,'recipient'):
+            self.run_stage()
+        self.spawn.assert_not_called()
+        self.specs['specs'][1]['argv'].pop()
+        self.specs['specs'][0]['argv'].append('--prefix-follow')
+        def replay(layout,native,check,callback):
+            return callback(check,[],[])
+        with patch.object(direct_bootstrap,'wait_replay',side_effect=replay):
+            self.run_stage()
+        self.assertEqual([c.kwargs['stdin'] for c in self.spawn.call_args_list],
+                         [w.subprocess.PIPE]+[w.subprocess.DEVNULL]*7)
+        self.assertIs(self.fund.call_args.args[-1],self.children[0].stdin)
+        self.connect.assert_not_called()
+
     def test_start_failure_stops_only_owned_nodes_before_wallet(self):
         self.spawn.side_effect=[*self.children[:3], OSError('launch failed')]
         with self.assertRaisesRegex(OSError,'launch failed'):

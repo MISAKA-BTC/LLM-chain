@@ -760,7 +760,7 @@ pub fn create_private_integration_core_with_runtime(
     fd_total_budget: i32,
     config: Config,
 ) -> Result<(Arc<Core>, Arc<RpcCoreService>), String> {
-    private_runtime(runtime, args, fd_total_budget, config, None)
+    private_runtime(runtime, args, fd_total_budget, config, None, None)
 }
 
 use kaspa_consensus::consensus::isolated_owner::{ResultPage, producer::Launch};
@@ -810,7 +810,7 @@ pub fn create_private_integration_core_with_isolated_owner(
     }
     let mut observed = None;
     let owner = OwnerStartup { launch, observed: &mut observed };
-    let (core, rpc) = private_runtime(runtime, args, fd_total_budget, config, Some(owner))?;
+    let (core, rpc) = private_runtime(runtime, args, fd_total_budget, config, Some(owner), None)?;
     Ok((core, rpc, observed.ok_or("isolated owner startup did not complete")?))
 }
 
@@ -820,12 +820,17 @@ fn private_runtime(
     fd_total_budget: i32,
     config: Config,
     owner: Option<OwnerStartup<'_, '_, '_>>,
+    prefix: Option<initial_prefix::fleet::Capture>,
 ) -> Result<(Arc<Core>, Arc<RpcCoreService>), String> {
     prepare_private_integration_probe(args, &config)?;
     kaspa_core::warn!("RFC12 PRIVATE INTEGRATION PROBE: injected test policy; release/soundness evidence remains unapproved");
-    let observer = config.params.palw_material_release_recovery_v2.is_some().then(|| {
-        Box::new(|ctx: crate::palw_native_custody_v3::PalwNativeCustodyContextV3| {
-            recovery_observation_v4::start(&ctx)?;
+    let recovery = config.params.palw_material_release_recovery_v2.is_some();
+    let observer = (recovery || prefix.is_some()).then(|| {
+        Box::new(move |ctx: crate::palw_native_custody_v3::PalwNativeCustodyContextV3| {
+            if recovery { recovery_observation_v4::start(&ctx)?; }
+            if let Some(target) = prefix {
+                target.set(ctx.flow_context).map_err(|_| "duplicated prefix flow")?;
+            }
             Ok(None)
         }) as crate::palw_native_custody_v3::PalwNativeCustodyHookV3
     });

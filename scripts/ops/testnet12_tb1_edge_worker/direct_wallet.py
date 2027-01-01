@@ -231,7 +231,7 @@ def fund_predecessor(root, native, *, verification, approved_sha256, guard, cloc
 
 
 def _run_nodes(root, prepared, native, guard, fund):
-    """Run rederived specs only. Prefix archives are never linked or funded here."""
+    """Only the first replay process can receive the post-verification W13 clock request."""
     from .direct_launch import PORTS, local
     nodes = prepared['topology']['node']
     layout = dict(ports=[[row['ports'][name] for name in PORTS] for row in nodes], candidates=[])
@@ -239,6 +239,8 @@ def _run_nodes(root, prepared, native, guard, fund):
     local.free_ports(layout)
     prefix = local.node_stack_prefix()
     replay = prepared.get('kind')=='w10-p2-prefix-v1'
+    receivers = [i for i,spec in enumerate(prepared['specs']) for arg in spec['argv'] if arg=='--prefix-follow']
+    require(not receivers or (replay and receivers==[0]), 'unexpected prefix clock recipient')
     logs = root/('direct-prefix-run' if replay else 'direct-predecessor-run')
     logs.mkdir(mode=0o700)
     active, stopped = [], False
@@ -262,14 +264,21 @@ def _run_nodes(root, prepared, native, guard, fund):
         for number,spec in enumerate(prepared['specs'],1):
             check()
             with (logs/f'node-{number}.log').open('xb') as stream:
+                pipe = bool(receivers) and number==1
                 proc = subprocess.Popen([*prefix,*spec['argv']],cwd=spec['cwd'],env=spec['environment'],
-                                        stdin=subprocess.DEVNULL,stdout=stream,stderr=subprocess.STDOUT,
+                                        stdin=subprocess.PIPE if pipe else subprocess.DEVNULL,stdout=stream,stderr=subprocess.STDOUT,
                                         start_new_session=True)
                 active.append(proc)
             retained(logs/f'node-{number}.json',canonical(dict(pid=proc.pid,specSha256=f.pin(spec))))
         if replay:
             from .direct_bootstrap import wait_replay
-            return wait_replay(layout,native,check,fund)
+            callback = fund
+            if receivers:
+                def callback(check,peers,ids):
+                    return fund(check,peers,ids,active[0].stdin)
+            result = wait_replay(layout,native,check,callback)
+            check()
+            return result
         ids = local.connect(layout,native,check,count=8)
         check()
         retained(logs/'connected.json',canonical(dict(peers=ids,genesis=native['genesis'],
@@ -279,6 +288,11 @@ def _run_nodes(root, prepared, native, guard, fund):
         return result
     finally:
         try:
+            if receivers and active and active[0].stdin and not active[0].stdin.closed:
+                try:
+                    active[0].stdin.close()
+                except OSError:
+                    pass
             exits,issues = local.stop_nodes(active,logs)
             retained(logs/'stopped.json',canonical(dict(exits=exits,issues=issues,pids=[p.pid for p in active])))
             require(not issues and exits == [0]*len(active), 'unclean predecessor shutdown')

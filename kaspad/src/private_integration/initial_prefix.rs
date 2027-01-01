@@ -1,6 +1,7 @@
 //! One fresh loopback archive for ordinary validation up to, but excluding,
 //! the annex pinned in a four-DB audited P2. No operator, holder, import,
 //! producer configuration, or alternate clock authority is supplied here.
+pub(super) mod fleet;
 pub mod history;
 
 use crate::args::Args;

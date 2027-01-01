@@ -309,8 +309,12 @@ def _audited(root, launch, sources, p2, native):
     return argv
 
 
-def prefix(root, launch, *, sources, p2, native, port_base, history=None):
-    """New archive per node, for native replay below H. No peer override or miner."""
+def prefix(root, launch, *, sources, p2, native, port_base, history=None, follow=False):
+    """Independent replay below H. One optional W13 receiver waits for the complete fleet."""
+    from paid_direct_genesis import RESERVED_VERSION
+    require(type(follow) is bool and (not follow or
+            (history is not None and native.get('tb1CarriageVersion')==RESERVED_VERSION)),
+            'W13 follow needs the original replay')
     argv = _audited(root, launch, sources, p2, native)
     if history is not None:
         index = _json(root,history,8<<20)
@@ -320,6 +324,9 @@ def prefix(root, launch, *, sources, p2, native, port_base, history=None):
                 "different predecessor replay point")
         argv += _flags("--prefix-history",history)
     topology, specs = fleet(root, argv[0], argv[2:6], port_base, prefix_flags=argv[6:])
+    if follow:
+        specs[0]['argv'].insert(6,'--prefix-follow')
+        topology['node'][0]['argv']=specs[0]['argv'][1:]
     return dict(kind="w10-p2-prefix-v1", topology=topology, specs=specs, clock=dict(mode="wall"),
                 prefixEndExclusive=native["isolatedGc2"]["execAnnex"]["activationDaa"],
                 launchAuthorized=False, signingAuthorized=False)

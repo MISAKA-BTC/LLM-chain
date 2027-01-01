@@ -280,7 +280,71 @@ def verify_replay(peers, ids, native, report, confirmation, check):
     return dict(**last,receiptsSha256=proofs,originalCheckpointSha256=f.pin(report))
 
 
-def run_prefix(root, clock, *, terms, guard, advance):
+def _links(peer, ids, i, *, required):
+    entries = peer.call('getConnectedPeerInfo',{})['peerInfo']
+    expected = set(ids[1:] if i==0 else ids[:1])
+    seen = {entry['id'] for entry in entries}
+    require(len(seen)==len(entries) and seen<=expected
+            and all(e['is_outbound'] is (i==0) for e in entries), 'foreign or reversed P2 link')
+    if required:
+        require(seen==expected, 'lost P2 peer')
+    return seen==expected
+
+
+def advance_clock(root, prepared, native, peers, ids, clock, channel, check):
+    """A single bounded cutover after independent receipt checks. No RPC mining or peer override."""
+    from palw_fleet_pin import selected
+    from paid_direct_genesis import RESERVED_VERSION
+    check()
+    base = native['isolatedGc2']
+    profile,wire = launch.profile(root)
+    treasury = launch.local.dev_address(wire[10644:10644+2592])
+    require(native['tb1CarriageVersion']==RESERVED_VERSION and len(peers)==len(set(ids))==len(ids)==8
+            and prepared['topology']['profile']==profile and profile[2]==native['manifestSha256']
+            and [arg for spec in prepared['specs'] for arg in spec['argv'] if arg.startswith('--palw-heartbeat-miner-address=')]
+            ==['--palw-heartbeat-miner-address='+treasury], 'changed predecessor clock owner')
+    activation = unsigned(base['activationDaa'])
+    end = unsigned(base['execAnnex']['activationDaa'])
+    require(unsigned(base['bootstrapDaa'])<activation<end, 'invalid P2 recovery window')
+    for i,peer in enumerate(peers):
+        check()
+        require(launch.local.identity(peer,native)==ids[i]
+                and peer.call('getConnectedPeerInfo',{})['peerInfo']==[]
+                and peer.call('getBlockDagInfo',{})['sink']==base['bootstrapBlock'],
+                'changed fleet before P2 recovery')
+    order = dict(genesis=hash64(native['genesis']),profile=hash64(base['profileId']),
+                 sink=hash64(base['bootstrapBlock']),peers=ids,portBase=prepared['portBase'],
+                 payAddress=treasury,untilMs=clock.wall_stop//1_000_000)
+    raw = canonical(order)
+    require(0<len(raw)<=4096 and 0<order['untilMs']-time.time_ns()//1_000_000<=3_000_000,
+            'expired or invalid preparation order')
+    _save(root/'direct-prefix-run'/'follow.json',raw)
+    check()
+    with channel:
+        require(channel.write(raw)==len(raw), 'incomplete prefix order')
+    connected = False
+    while True:
+        check()
+        sinks = set()
+        linked = True
+        for i,peer in enumerate(peers):
+            check()
+            require(launch.local.identity(peer,native)==ids[i], 'replaced P2 peer')
+            linked &= _links(peer,ids,i,required=connected)
+            sinks.add(hash64(peer.call('getBlockDagInfo',{})['sink']))
+        connected |= linked
+        if connected and len(sinks)==1:
+            block = sinks.pop()
+            if block!=base['bootstrapBlock']:
+                point = selected(peers[0],block)
+                require(point['daa']<end, 'P2 crossed the annex')
+                if point['daa']>=activation:
+                    check()
+                    return block
+        time.sleep(.25)
+
+
+def run_prefix(root, clock, *, terms, guard):
     """Parent retains its preparation lock. Only a checked replay can enter ordinary production."""
     from .direct_wallet import _run_nodes
     prepared = pay._read(root/'direct-predecessor-launch.json')
@@ -299,16 +363,16 @@ def run_prefix(root, clock, *, terms, guard, advance):
     require(pay._same(report,pay._read(root/'direct-predecessor-checkpoint.json'))
             and pay._same(prepared,pay._read(root/'direct-predecessor-launch.json')),
             'changed predecessor during inspection')
-    prefix = launch.prefix(root,prepared['launch'],port_base=prepared['portBase'],history=report['bodies'],**inspected)
+    prefix = launch.prefix(root,prepared['launch'],port_base=prepared['portBase'],history=report['bodies'],follow=True,**inspected)
     native = inspected['native']
     _save(root/'direct-prefix-launch.json',canonical(prefix))
 
-    def ready(check,peers,ids):
+    def ready(check,peers,ids,channel):
         evidence = verify_replay(peers,ids,native,report,confirmation,check)
         _save(root/'direct-prefix-run'/'replayed.json',canonical(dict(**evidence,prefixSha256=f.pin(prefix))))
         check()
         # A worker may identify the new block. Never accept roots or scores from it.
-        block = hash64(advance(check,peers,native))
+        block = advance_clock(root,prepared,native,peers,ids,clock,channel,check)
         return observe_anchor(peers,native,evidence,block,check)
 
     observation = _run_nodes(root,prefix,native,active,ready)
@@ -338,11 +402,12 @@ def observe_anchor(peers, native, replayed, block, check):
             and unsigned(base['activationDaa'])<=unsigned(point['daa'])<unsigned(base['execAnnex']['activationDaa']),
             'no eligible pre-annex P2 parent')
     roots = set()
-    for peer,node,original in zip(peers,cut['nodes'],replayed['nodes'],strict=True):
+    ids = [n['peer'] for n in replayed['nodes']]
+    for i,(peer,node,original) in enumerate(zip(peers,cut['nodes'],replayed['nodes'],strict=True)):
         check()
         require(node['sink']==block and node['selectedDaa']==point['daa']
                 and all(node[k]==original[k] for k in ('peer','importEpoch','genesis','params','schedule'))
-                and peer.call('getConnectedPeerInfo',{})['peerInfo']==[]
+                and _links(peer,ids,i,required=True)
                 and selected(peer,base['bootstrapBlock'])['block']==base['bootstrapBlock'],
                 'different prefix generation or ancestry')
         raw = peer.call('getPalwFenceSchedule',dict(view=STATE,key=block))
@@ -358,6 +423,8 @@ def observe_anchor(peers, native, replayed, block, check):
         roots.add(hash64(view['nativePostStateRoot']))
     check()
     last = observe_eight_local(peers,block)
+    for i,peer in enumerate(peers):
+        _links(peer,ids,i,required=True)
     require(len(roots)==1 and len(peers)==8 and all(pay._same(last[k],cut[k]) for k in ('nodes','checkpoint')),
             'changed P2 post-state or selection')
     return dict(last,anchor=dict(block=block,daa_score=point['daa'],blue_score=point['blue'],palw_state=roots.pop()),

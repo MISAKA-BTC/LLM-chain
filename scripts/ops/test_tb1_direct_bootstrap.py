@@ -268,7 +268,14 @@ class ReplayBarrier(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'receipts'):
             self.verify()
 
+    def linked(self,i,method):
+        if method=='getConnectedPeerInfo':
+            return dict(peerInfo=[dict(id=peer,is_outbound=i==0) for peer in (self.ids[1:] if i==0 else self.ids[:1])])
+        return self.reply[method]
+
     def anchor_setup(self):
+        for i,peer in enumerate(self.peers):
+            peer.call.side_effect=lambda m,p,i=i:self.linked(i,m)
         self.native['isolatedGc2'].update(bootstrapBlue=3,activationDaa=4,execAnnex=dict(activationDaa=7))
         self.cut['checkpoint'].update(daa=4,blue=5,block=h(21),parentStateRoot=h(80))
         for node in self.cut['nodes']:
@@ -298,6 +305,72 @@ class ReplayBarrier(unittest.TestCase):
         self.view.update(nativeMinimalActivation=None)
         different = dict(self.view,nativePostStateRoot=h(83))
         self.peers[-1].call.side_effect=lambda m,p:(dict(available=True,found=True,viewJson=b.json.dumps(different))
-                                                   if m=='getPalwFenceSchedule' else self.reply[m])
+                                                   if m=='getPalwFenceSchedule' else self.linked(7,m))
         with self.assertRaisesRegex(ValueError,'post-state'):
+            self.anchor()
+
+    def setup_clock(self):
+        from io import BytesIO
+        self.root=Path(self.enterContext(TemporaryDirectory())).resolve()
+        (self.root/'direct-prefix-run').mkdir(mode=0o700)
+        self.native.update(tb1CarriageVersion=6,manifestSha256='d'*64)
+        self.native['isolatedGc2'].update(bootstrapDaa=3,activationDaa=4,execAnnex=dict(activationDaa=7),profileId=h(99))
+        profile=['devnet-1','manifest','d'*64,'economics']
+        self.enterContext(patch.object(b.launch,'profile',return_value=(profile,bytes(14000))))
+        self.enterContext(patch.object(b.launch.local,'dev_address',return_value='treasury'))
+        self.enterContext(patch.object(b.time,'time_ns',return_value=1000_000_000))
+        self.enterContext(patch('palw_fleet_pin.selected',return_value=dict(block=h(21),daa=4)))
+        self.clock=SimpleNamespace(wall_stop=2000_000_000)
+        self.prepared=dict(topology=dict(profile=profile),specs=[dict(argv=['--palw-heartbeat-miner-address=treasury'])],
+                           portBase=32000)
+        self.stream=BytesIO()
+        def call(i,m):
+            if not self.stream.closed:
+                return self.reply[m]
+            return dict(sink=h(21)) if m=='getBlockDagInfo' else self.linked(i,m)
+        for i,peer in enumerate(self.peers):
+            peer.call.side_effect=lambda m,p,i=i:call(i,m)
+
+    def advance(self):
+        return b.advance_clock(self.root,self.prepared,self.native,self.peers,self.ids,self.clock,self.stream,self.guard)
+
+    def test_clock_only_after_replay_no_peer_rpc(self):
+        self.setup_clock()
+        self.assertEqual(self.advance(),h(21))
+        self.assertTrue(self.stream.closed)
+        self.assertEqual(b.pay._read(self.root/'direct-prefix-run'/'follow.json'),
+                         dict(genesis=h(1),profile=h(99),sink=h(20),untilMs=2000,
+                              payAddress='treasury',portBase=32000,peers=self.ids))
+        for peer in self.peers:
+            self.assertEqual({c.args[0] for c in peer.call.call_args_list},{'getConnectedPeerInfo','getBlockDagInfo'})
+
+    def test_expiry_or_changed_owner_prevents_order(self):
+        self.setup_clock()
+        self.clock.wall_stop=1000_000_000
+        with self.assertRaisesRegex(ValueError,'expired'):
+            self.advance()
+        self.clock.wall_stop=2000_000_000
+        self.prepared['specs'][0]['argv'][0]+='extra'
+        with self.assertRaisesRegex(ValueError,'owner'):
+            self.advance()
+        self.assertEqual(self.stream.getvalue(),b'')
+
+    def test_peer_reversal_or_missing_or_duplicate(self):
+        for links in ([],[dict(id='0',is_outbound=True)],[dict(id='4',is_outbound=False)],
+                      [dict(id='0',is_outbound=False)]*2):
+            self.reply['getConnectedPeerInfo']['peerInfo']=links
+            with self.assertRaises(ValueError):
+                b._links(self.peers[1],self.ids,1,required=True)
+
+    def test_changed_identity_while_waiting_for_clock(self):
+        self.setup_clock()
+        def replace(peer, native):
+            return 'other' if self.stream.closed else self.ids[self.peers.index(peer)]
+        with patch.object(b.launch.local,'identity',side_effect=replace),self.assertRaisesRegex(ValueError,'replaced'):
+            self.advance()
+
+    def test_lost_peer_at_anchor(self):
+        self.anchor_setup()
+        self.peers[7].call.side_effect=lambda m,p:self.reply[m]
+        with self.assertRaisesRegex(ValueError,'lost P2 peer'):
             self.anchor()

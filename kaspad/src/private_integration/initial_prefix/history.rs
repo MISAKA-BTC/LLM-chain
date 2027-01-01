@@ -151,19 +151,38 @@ impl Replay {
         Ok(())
     }
 
-    pub fn run(self, core: Arc<Core>) -> Result<(), String> {
+    pub fn run(
+        self,
+        runtime: &crate::daemon::Runtime,
+        args: &crate::args::Args,
+        budget: i32,
+        config: kaspa_consensus_core::config::Config,
+        follow: bool,
+    ) -> Result<(), String> {
+        let capture = follow.then(|| super::fleet::prepare(&config.params)).transpose()?;
+        let (core, rpc) = super::super::private_runtime(runtime, args, budget, config, None, capture.clone())?;
+        Arc::new(kaspa_core::signals::Signals::new(&core)).init();
+        drop(rpc);
         let manager = Arc::downcast::<ConsensusManager>(
             core.find(ConsensusManager::IDENT).ok_or_else(|| why("missing consensus manager"))?.into_any_arc(),
         )
         .map_err(|_| why("wrong consensus service"))?;
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(why)?;
         let workers = core.start();
-        let result = runtime.block_on(self.validate(&core, &manager));
+        let result = runtime.block_on(async {
+            self.validate(&core, &manager).await?;
+            eprintln!("Replayed audited predecessor {}", self.index.sink);
+            if let Some(target) = &capture {
+                let flow = target.get().ok_or("prefix networking not initialized")?;
+                let listen = args.listen.ok_or("missing private listener")?.normalize(0);
+                super::fleet::advance(&core, flow, listen.into(), self.index.sink).await?;
+            }
+            Ok::<(), String>(())
+        });
+        drop(capture);
         drop(manager);
         if result.is_err() {
             core.shutdown();
-        } else {
-            eprintln!("Replayed audited predecessor {}", self.index.sink);
         }
         core.join(workers);
         result
