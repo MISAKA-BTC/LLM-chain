@@ -6,6 +6,7 @@ from devnet_verification import evidence_digest, require, unique, text
 
 START = 'direct/start.json'
 HISTORY = 'direct/selected.json'
+INTAKE = 'direct/second-job.json'
 CASES = ('A01','A02','A03','A04','A05','A09')
 
 
@@ -267,7 +268,49 @@ def native_series(history, start, resident, scope, peers, count):
     return finals
 
 
-def checked_snapshots(read_record,scope,peers,mark,pair=None):
+def second_intake(history, first):
+    """After native_series authenticated the same eight reads, bind Job 2
+    without requiring any EXEC result, Claim, award or Final for that Job."""
+    from protected_claim_observation import hash64, unsigned
+    from tb1_selected_series import latency_reader
+    latency = latency_reader()
+    body, scope = history['selected'], history['scope']
+    jobs = [(cycle,offer) for cycle in body['cycles'] for offer in target_offers(cycle,scope)]
+    require(len(jobs)==2 and jobs[0][1]['id']==first['job'], 'missing first or second paid offer')
+    cycle,offer = jobs[1]
+    ready = cycle['ready']
+    block = hash64(offer['accepted']['block'])
+    order = {b:i for i,b in enumerate(body['blocks'])}
+    points = {p['block']:p for p in body['points']}
+    require(order[first['committingChild']] < order[block] < len(order)-1
+            and order[cycle['lease']['acceptedBlock']] < order[ready['accepted']['block']] < order[block]
+            and latency.amount(offer['sequence']) > first['sequence']
+            and unsigned(offer['version'])==2 and offer['minimalReview'] is True
+            and hash64(offer['id'])!=first['job'] and hash64(offer['rewardReservation'])!=first['reservation']
+            and hash64(offer['feePayer']) and latency.amount(offer['reservedRewardSompi'])>0
+            and (offer['originalFeePaid'] is None or identity(offer['originalFeePaid'])),
+            'second Job lacks a distinct funded intake after the first committing child')
+    for record in (ready['accepted'],offer['accepted']):
+        require(all(latency.amount(record[k])==unsigned(points[record['block']][k]) for k in ('blue','daa')),
+                'different second Job or Ready header')
+    child = body['blocks'][order[block]+1]
+    require(points[child]['parent']==block and identity(points[child]['palwCommitment']),
+            'missing second Job committing child')
+    rounds = [hash64(r['round']) for r in ready['rounds']]
+    require(len(rounds)==2 and len(set([first['execRound'],first['panelRound'],*rounds]))==4,
+            'second Job reused a signed round')
+    if 'carriage' in scope:
+        from tb1_control_history import CONTROL
+        trace = body['carriage']
+        require(trace['algorithms'][trace['prefix'].index(block)-1]!=CONTROL, 'ordinary Job on a control edge')
+    return dict(job=offer['id'],request=hash64(offer['job']),jobBlock=block,child=child,
+                root=points[child]['palwCommitment'],ready=hash64(ready['id']),readyBlock=ready['accepted']['block'],
+                lease=offer['lease'],sequence=latency.amount(offer['sequence']),reservation=offer['rewardReservation'],
+                payer=offer['feePayer'],reward=offer['reservedRewardSompi'],rounds=rounds,
+                previousFinal=first['finalBlock'])
+
+
+def checked_snapshots(read_record,scope,peers,mark,pair=None,*,intake_sha256=None):
     start,resident = read_record(START),read_record(RESIDENT)
     require(mark['launchSha256']==scope['launchSha256'] and mark['workerStart']==scope['baseline']
             and mark['qualification'] is False, 'different direct first observation')
@@ -277,6 +320,18 @@ def checked_snapshots(read_record,scope,peers,mark,pair=None):
     jobs = native_series(first,start,resident,scope,peers,1)
     require(jobs[0]['claim'] == mark['claim'] and jobs[0]['finalBlock'] == mark['finalBlock'],
             'different first selected receipt')
+    if pair is not None and 'intakeSha256' in pair:
+        require(pair['intakeSha256'] is not None and (intake_sha256 is None or pair['intakeSha256']==intake_sha256), 'second Job digest changed')
+        intake_sha256 = pair['intakeSha256']
+    if intake_sha256 is not None:
+        require(type(intake_sha256) is str and len(intake_sha256)==64, 'missing second Job digest')
+        evidence = read_record(INTAKE,32<<20,expected=intake_sha256)
+        require(native_series(evidence,start,resident,scope,peers,1)==jobs
+                and all(first['observers'][p]['importEpoch']==evidence['observers'][p]['importEpoch'] for p in peers),
+                'different first Final or import epoch at second admission')
+        intake = second_intake(evidence,jobs[0])
+        if pair is None:
+            return intake
     if pair is None:
         return jobs
     require(pair['scope']==DIRECT_PAIR and pair['qualification'] is False
@@ -288,4 +343,6 @@ def checked_snapshots(read_record,scope,peers,mark,pair=None):
     require(observed[:1]==jobs and pair['claims']==[j['claim'] for j in observed]
             and all(first['observers'][p]['importEpoch']==second['observers'][p]['importEpoch'] for p in peers),
             'changed first selected Final, peers or import generation')
+    if intake_sha256 is not None:
+        require(intake==second_intake(second,observed[0]), 'second paid intake left the selected path')
     return observed

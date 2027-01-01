@@ -9787,3 +9787,13 @@ GPT API testsは `../evidence/integrated-devnet90/api-restart95/`。合成入力
 |初代ROLEと市場保管|選択済み登録、開始、元の役務窓、開設元と事前同意を照合|旧版を保全。役務窓外と異なる開設への転用を拒否。署名済みの排他・保管移管が未確定なら重複分を引かない|
 
 固定後の一括検査はツリー外の33系列に保存。毎会期の全46行と追加6群、通常供給と選択済み一括拘束、実機の受領・復元・連続Finalを別途照合する。
+
+### W12 初回Final、後続Job受理、後続Finalの個別観測（34）
+
+Rust固定版 `ba0326b262`。first13 の旧標準G14保存点と復元記録を読取専用で照合する。新規会期は同会期の8台・同一選択枝だけを観測する。旧契約の資金、鍵、期限、署名、DBを再利用しない。
+
+|成立時点|通常経路と保存|再確認|
+|---|---|---|
+|初回Final|初代Holderの既存Job、EXEC、推論、Original、PANEL、受付契約の再実行と承認、Finalの受理子を tb1_selected_series で確認。first-paid-final/report.json、first-selected.json|後続Claimが未確定でも初回を単独で記録。後続のFinalを初回へ代入しない|
+|後続Job受理|Holderの order_permits と selected_final が元の権限・選択Final・別回Readyを照合。観測側が direct/second-job.json に同じ8台の選択原本を保存|同じ任期、初回の確定子より後の受付、固有予約、独立EXEC・PANEL、支払、受理子、import世代を再読。マーカーに署名や起動の権限は与えない|
+|後続Final|同じ受理Jobを direct/selected.json、selected-pair.json に結合|再編・すり替え・中断と実運転の合否を区別。全46行と追加6群、実機の無人性・実費、6交代、全モデルの長期運転は別判定|

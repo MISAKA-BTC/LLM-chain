@@ -93,6 +93,39 @@ class MiningEvidence(unittest.TestCase):
         self.assertEqual(self.observation()["status"], "PARTIAL")
         self.assertNotIn("finals", self.observation())
 
+    def test_direct_intake_survives_interruption_before_second_claim(self):
+        from unittest.mock import patch
+        import devnet_genesis_service as direct
+        from test_tb1_selected_series import direct_history
+        plan = json.loads((self.root/'launch.json').read_bytes())
+        plan['directService'] = {}
+        self.data.update(directGenesis=h(1),launchSha256=self.put('launch.json',plan))
+        binding = dict(genesis=h(1),launchSha256=self.data['launchSha256'],
+                       ledgerSha256=self.put('ledger.json',self.data))
+        start,resident,history = direct_history(binding)
+        scope = history['scope']
+        first,second = direct.native_series(history,start,resident,scope,self.peers,2)
+        body = history['selected']
+        del body['claims'][second['claim']]
+        body['cycles'][1].update(exec=None,certificates=[])
+        body['cycles'][1]['offers'][0].update(phase=dict(kind='queued'),originalFeePaid=None)
+        for record in history['observers'].values():
+            record.update(selectedSha256=direct.native_digest(body))
+        self.put(direct.START,start)
+        self.put(direct.RESIDENT,resident)
+        self.put(direct.INTAKE,history)
+        self.put('first-selected.json',dict(launchSha256=self.data['launchSha256'],workerStart=scope['baseline'],
+                 qualification=False,claim=first['claim'],finalBlock=first['finalBlock'],
+                 reportSha256=self.put('first-paid-final/report.json',history)))
+        mining.save_close(self.ledger,completed=False,node_exits=[0]*8,worker_exits=[-15],reader_exit=-15)
+        with patch('tb1_selected_series.direct_targets',return_value=scope):
+            result = self.observation()
+            self.assertEqual(result['status'],'PARTIAL',result['result'])
+            self.assertEqual(result['secondJob']['job'],second['job'])
+            self.assertNotIn('finals',result)
+            self.put(direct.INTAKE,{})
+            self.assertEqual(self.observation()['status'],'FAIL')
+
     def test_interrupted_worker_is_not_clean(self):
         self.close(worker_exits=[0, -15])
         self.assertIn("正常終了を未確認", self.observation()["result"])

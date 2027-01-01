@@ -14,6 +14,7 @@ from tb1_paid_limits import SessionClock, durations, scope, verify_quotes
 
 class FirstFinal:
     direct = False
+    intake_sha256 = None
 
     def __init__(self, path, ledger, plan, started):
         from paid_autonomous_four import checked_file
@@ -58,7 +59,7 @@ class FirstFinal:
             self.series = targets(plan, fresh=True)
             require(all(not os.path.lexists(self.ledger.parent/name)
                         for name in ("second-paid-final", "selected-pair.json", "first-selected.json",
-                                     "mining-close.json", "suites/mining.json")), "previous series evidence")
+                                     "mining-close.json", "suites/mining.json", "direct/second-job.json")), "previous series evidence")
             return
         self.dirs = [Path(spec[key]) for key in ("producerDirectory", "panelDirectory")]
         require(all(p.is_absolute() and p.resolve(strict=True) == p and p.is_dir() for p in self.dirs)
@@ -152,6 +153,8 @@ class FirstFinal:
             require(time.monotonic() < self.stop, "paid session expired")
             if self.series and self.first_sha256 is None:
                 self.observe_first()
+            if self.direct and self.first_sha256 is not None and self.intake_sha256 is None:
+                self.observe_intake()
             status = self.child.poll()
             if status is not None and not self.checked:
                 path = self.output / "report.json"
@@ -173,7 +176,7 @@ class FirstFinal:
                 self.live_claim = final["claim"]
                 self.checked = True
 
-    def direct_records(self,mark,pair=None):
+    def direct_records(self,mark,pair=None,*,intake_sha256=None):
         from devnet_genesis_service import checked_snapshots
         from paid_archive_file import read_public
         def read(name,limit=4<<20,*,expected=None):
@@ -182,7 +185,7 @@ class FirstFinal:
             return json.loads(raw,object_pairs_hook=unique)
         require(self.opening_digest == sha256(self.ledger.read_bytes()).hexdigest(), "changed initial ledger")
         scope = dict(self.series,launchSha256=self.digest,ledgerSha256=self.opening_digest,baseline=self.baseline)
-        return checked_snapshots(read,scope,self.live_peers,mark,pair)
+        return checked_snapshots(read,scope,self.live_peers,mark,pair,intake_sha256=intake_sha256)
 
     def observe_first(self):
         """Report the first verified Final independently of successor eligibility."""
@@ -215,6 +218,21 @@ class FirstFinal:
         print(json.dumps(dict(event="first-selected-final", claim=mark["claim"], finalBlock=mark["finalBlock"],
                               peers=4, qualification=False)), flush=True)
 
+    def observe_intake(self):
+        """Read-only milestone. Only the Holder may authorize the second Job."""
+        from devnet_genesis_service import INTAKE
+        from paid_archive_file import read_public
+        root = self.ledger.parent
+        if not (root/INTAKE).exists():
+            return
+        raw = read_public(root,'first-selected.json',8192)
+        require(sha256(raw).hexdigest()==self.first_sha256, 'changed initial Final marker')
+        digest = sha256(read_public(root,INTAKE,32<<20)).hexdigest()
+        accepted = self.direct_records(json.loads(raw,object_pairs_hook=unique),intake_sha256=digest)
+        self.intake_sha256 = digest
+        print(json.dumps(dict(event='second-job-accepted',job=accepted['job'],jobBlock=accepted['jobBlock'],
+                              previousFinal=accepted['previousFinal'],peers=8,qualification=False)),flush=True)
+
     def check_pair(self):
         from tb1_selected_series import ordered, targets, verify_fleets, _file
         self.check_inputs()
@@ -228,8 +246,13 @@ class FirstFinal:
         pair = json.loads(pair_raw, object_pairs_hook=unique)
         if self.direct:
             mark = json.loads(_file(root/"first-selected.json",8192),object_pairs_hook=unique)
-            self.direct_records(mark,pair)
+            if self.intake_sha256 is None:
+                self.observe_intake()
+            require(self.intake_sha256 and pair['intakeSha256']==self.intake_sha256, 'changed second Job receipt')
+            first,second = self.direct_records(mark,pair,intake_sha256=self.intake_sha256)
             self.pair_sha256 = sha256(pair_raw).hexdigest()
+            print(json.dumps(dict(event='second-selected-final',claim=second['claim'],finalBlock=second['finalBlock'],
+                                  previousFinal=first['finalBlock'],peers=8,qualification=False)),flush=True)
             return
         require(pair["scope"] == "two isolated paid Finals" and pair["qualification"] is False
                 and pair["launchSha256"] == self.digest and pair["workerStart"] == self.baseline,

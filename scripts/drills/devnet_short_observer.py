@@ -51,7 +51,18 @@ def close_series(observer, completed):
     pins = {p['path']: p['sha256'] for p in pair['sources']}
     if observer.pair_sha256 is not None and pins.get(PAIR) != observer.pair_sha256:
         pair.update(status='FAIL', result='運転終了時に連続Finalの原本が変化', next='原本と選択履歴を再確認')
+    if getattr(observer,'intake_sha256',None) is not None:
+        from devnet_genesis_service import INTAKE
+        if pins.get(INTAKE) != observer.intake_sha256:
+            pair.update(status='FAIL',result='運転終了時に後続Jobの受理記録が変化',next='原本と選択履歴を再確認')
     rows = {'A05': pair}
+    if getattr(observer,'direct',False) and observer.first_sha256 is None and (root/'first-selected.json').exists():
+        # Supervisor shutdown can race the next poll after the reader publishes.
+        try:
+            observer.observe_first()
+        except (OSError, KeyError, TypeError, ValueError, IndexError, AttributeError) as exc:
+            rows['A04'] = dict(status='FAIL',result=f'初回Finalの照合不一致 {exc}',sources=[],
+                               next='初回Finalの保存原本を再確認')
     if observer.first_sha256 is not None:
         rows['A04'] = first_observation(root, observer)
     folder = root/'suites'

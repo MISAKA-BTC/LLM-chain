@@ -173,7 +173,7 @@ def direct_history(binding):
         phase = dict(kind='exec-bound',close=h(1002+n),reservation=tag(1),slot='0')
         offer = dict(id=tag(2),version=2,minimalReview=True,lease=h(90),sequence=seq,profile=h(91),job=h(77),
                      model=h(93),accepted=point(n+1),acceptedClockMs=str(3950000+i*600000),phase=phase,
-                     rewardReservation=tag(3),reservedRewardSompi='55',originalFeePaid=tag(4))
+                     rewardReservation=tag(3),reservedRewardSompi='55',originalFeePaid=tag(4),feePayer=tag(45))
         offer['class'] = h(92)
         cert = dict(purposeIndex=0,accepted=point(n+3),close=phase['close'],round=tag(5),freeze=tag(6))
         panel = dict(purposeIndex=1,accepted=point(n+5),round=tag(7),freeze=tag(8))
@@ -306,6 +306,32 @@ class DirectSeries(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.read()
 
+    def test_second_intake_is_independent_of_later_original_fee_and_final(self):
+        first,second = self.read()
+        body = self.history['selected']
+        expected = self.d.second_intake(self.history,first)
+        cycle = body['cycles'][1]
+        offer = cycle['offers'][0]
+        offer.update(phase=dict(kind='queued'),originalFeePaid=None)
+        cycle.update(exec=None,certificates=[])
+        del body['claims'][second['claim']]
+        for record in self.history['observers'].values():
+            record.update(selectedSha256=self.d.native_digest(body))
+        scope = self.history['scope']
+        self.assertEqual(self.d.native_series(self.history,self.start,self.resident,scope,scope['peers'],1),[first])
+        self.assertEqual(self.d.second_intake(self.history,first),expected)
+        self.assertEqual(expected['job'],second['job'])
+        for key,bad in [('rewardReservation',first['reservation']),('feePayer',h(0)),
+                        ('accepted',dict(offer['accepted'],block=first['committingChild']))]:
+            old = offer[key]
+            offer[key] = bad
+            with self.assertRaises(ValueError):
+                self.d.second_intake(self.history,first)
+            offer[key] = old
+        cycle['ready']['rounds'][1]['round'] = first['execRound']
+        with self.assertRaises(ValueError):
+            self.d.second_intake(self.history,first)
+
     def test_rpc_pair_is_published_then_rechecked_at_shutdown(self):
         from hashlib import sha256
         from tb1_paid_watch import FirstFinal
@@ -365,8 +391,18 @@ class DirectSeries(unittest.TestCase):
             observer.series = {k:v for k,v in scope.items() if k not in ('lease','initialEnd','launchSha256','ledgerSha256','baseline')}
             observer.observe_first()
             self.assertEqual(observer.live_claim,h(210))
+            self.assertNotIn(h(310),json.loads((root/'first-paid-final/report.json').read_bytes())['selected']['claims'])
+            observer.observe_intake()
+            intake = root/self.d.INTAKE
+            raw = intake.read_bytes()
+            self.assertEqual(observer.intake_sha256,sha256(raw).hexdigest())
+            self.assertNotIn(h(310),json.loads(raw)['selected']['claims'])
             with patch.object(series,'targets',return_value=observer.series):
                 observer.check_pair()
+                intake.write_bytes(b'{}')
+                with self.assertRaises(ValueError):
+                    observer.check_pair()
+                intake.write_bytes(raw)
                 self.assertEqual(observer.pair_sha256,sha256((root/'selected-pair.json').read_bytes()).hexdigest())
                 (root/self.d.HISTORY).write_bytes(b'{}')
                 with self.assertRaises(ValueError):

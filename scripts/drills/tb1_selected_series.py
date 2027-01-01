@@ -281,7 +281,7 @@ def direct_targets(plan):
                 params=plan['consensusParamsId'],schedule=plan['consensusScheduleId'],continuationSha256=extension)
 
 
-def _resident_read(peer, scope, tip, first, count, start, check, reader=None):
+def _resident_read(peer, scope, tip, first, count, start, check, reader=None, *, intake=False):
     """No transactions. Query the exact same selected sink throughout the native reads."""
     from palw_fleet_pin import identity, selected
     from devnet_genesis_service import native_digest,target_offers
@@ -308,19 +308,23 @@ def _resident_read(peer, scope, tip, first, count, start, check, reader=None):
 
     cycles,claims = [],{}
     lease = scope['lease']
-    jobs = 0
+    jobs = []
     for seq in range(first,scope['initialEnd']):
         c = query(latency.CYCLE,f'{lease}/{seq}')
         cycles.append(c)
-        wanted = {o['id'] for o in target_offers(c,scope)}
-        jobs += len(wanted)
+        offers = target_offers(c,scope)
+        jobs.extend(offers)
+        # A later Claim must never delay the first receipt or supply it.
+        wanted = {o['id'] for o in offers} if len(jobs)<=count else set()
         for slot in (c.get('exec') or {}).get('slots',[]):
             if slot['offer'] in wanted and slot['claim'] is not None:
                 key = hash64(slot['claim'])
                 require(key not in claims and len(claims)<2, 'unexpected extra resident Claim')
                 claims[key] = query(latency.CLAIM,key)
-        if jobs >= 2 and scope['continuationSha256']:
+        if len(jobs) >= 2 and scope['continuationSha256']:
             break
+    if len(jobs)<(2 if intake else count) or (intake and jobs[1]['accepted']['block']==tip['block']):
+        return None
     if len([r for r in claims.values() if r['nativeFinal']]) < count:
         return None
     require(len(roots)==1 and selected(peer,tip['block'])==tip, 'mixed selected snapshots')
@@ -347,6 +351,10 @@ def _resident_read(peer, scope, tip, first, count, start, check, reader=None):
     require(start in full[:-1] and identity(peer) == pin, 'selected path lost direct start or changed import epoch')
     blocks = full[full.index(start):]
     points.add(blocks[1])
+    if intake or count==2:
+        second = jobs[1]['accepted']['block']
+        require(second in blocks[:-1], 'missing second Job in selected ancestry')
+        points.add(blocks[blocks.index(second)+1])
     for claim in claims.values():
         if claim['nativeFinal']:
             block = claim['nativeFinal']['block']
@@ -367,7 +375,7 @@ def _resident_read(peer, scope, tip, first, count, start, check, reader=None):
 
 def _resident_pair(local, root, scope, guard, pins):
     from concurrent.futures import ThreadPoolExecutor
-    from devnet_genesis_service import START,RESIDENT,HISTORY,DIRECT_PAIR,native_series,bound_observers
+    from devnet_genesis_service import START,RESIDENT,HISTORY,INTAKE,DIRECT_PAIR,native_series,bound_observers,second_intake
     from palw_fleet_pin import selected, identity
     from misaka_wrpc_json import WsRpcError
     from tb1_short_plan import _publish, _encode
@@ -400,7 +408,7 @@ def _resident_pair(local, root, scope, guard, pins):
     saved = []
     previous = None
     with ThreadPoolExecutor(max_workers=8) as pool:
-        for count in (1,2):
+        for count,intake in ((1,False),(1,True),(2,False)):
             while True:
                 guard()
                 head = sink(local[0])
@@ -409,7 +417,7 @@ def _resident_pair(local, root, scope, guard, pins):
                     continue
                 tip = selected(local[0],head)
                 def observe(p):
-                    return _resident_read(p,scope,tip,first,count,anchor,guard,readers.get(id(p)))
+                    return _resident_read(p,scope,tip,first,count,anchor,guard,readers.get(id(p)),intake=intake)
                 tasks = []
                 try:
                     # W11 must not serialize two long history scans against a moving sink.
@@ -442,7 +450,11 @@ def _resident_pair(local, root, scope, guard, pins):
                 finals = native_series(evidence,start,resident,scope,peers,count)
                 pins()
                 require(load(START)==start and load(RESIDENT)==resident,'changed direct setup evidence')
-                if count == 1:
+                if intake:
+                    require(finals==saved, 'first Final changed before second intake')
+                    admitted = second_intake(evidence,finals[0])
+                    intake_digest = save(INTAKE,evidence)
+                elif count == 1:
                     (root/'first-paid-final').mkdir(mode=0o700)
                     first_digest = save('first-paid-final/report.json',evidence)
                     saved = finals
@@ -451,9 +463,10 @@ def _resident_pair(local, root, scope, guard, pins):
                          observedNs=time.monotonic_ns(),qualification=False))
                 else:
                     require(finals[:1] == saved,'first native Final left the selected path')
+                    require(second_intake(evidence,finals[0])==admitted, 'different second Job after intake')
                     second_digest = save(HISTORY,evidence)
                     save('selected-pair.json',dict(scope=DIRECT_PAIR,launchSha256=scope['launchSha256'],
-                         workerStart=scope['baseline'],reports=[first_digest,second_digest],
+                         workerStart=scope['baseline'],reports=[first_digest,second_digest],intakeSha256=intake_digest,
                          claims=[j['claim'] for j in finals],qualification=False))
                 break
 

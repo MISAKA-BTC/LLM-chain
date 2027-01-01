@@ -33,6 +33,12 @@ def save_close(ledger, *, completed, node_exits, worker_exits, reader_exit):
     except FileNotFoundError:
         pair = None
     record = {key: data[key] for key in KEYS}
+    if 'directGenesis' in data:
+        from devnet_genesis_service import INTAKE
+        try:
+            record['intakeSha256'] = sha256(read_public(root, INTAKE, 32 << 20)).hexdigest()
+        except FileNotFoundError:
+            record['intakeSha256'] = None
     record.update(openingLedger=ledger.name, ledgerSha256=sha256(raw).hexdigest(),
                   selectedPairSha256=pair, completed=completed, nodeExits=node_exits,
                   workerExits=worker_exits, readerExit=reader_exit)
@@ -105,17 +111,30 @@ def a05(root, data, peers):
                 and launch.get("network", "devnet-1") == "devnet-1" and hash64(launch["genesis"]) != GENESIS
                 and launch["sourceCommit"] == data["commit"] and launch["nodeBinary"]["sha256"] == data["binarySha256"]
                 and launch["session"] == data["session"], "different isolated launch")
-        if close["selectedPairSha256"] is None:
+        pair = None
+        if close["selectedPairSha256"] is not None:
+            require(digest(close["selectedPairSha256"]), "missing pair digest")
+            pair = read(PAIR, 128 << 10, expected=close["selectedPairSha256"])
+            require(isinstance(pair,dict), 'invalid Final pair')
+        elif close.get('intakeSha256') is None:
             raise FileNotFoundError(PAIR)
-        require(digest(close["selectedPairSha256"]), "missing pair digest")
-        pair = read(PAIR, 128 << 10, expected=close["selectedPairSha256"])
         if 'directService' in launch or 'directGenesis' in data:
             from devnet_genesis_service import checked_snapshots
             from tb1_selected_series import direct_targets
             require(data['directGenesis']==launch['genesis'],'missing direct opening ledger')
+            mark = read('first-selected.json',8192)
             scope = dict(direct_targets(launch),launchSha256=data['launchSha256'],ledgerSha256=close['ledgerSha256'],
-                         baseline=hash64(pair['workerStart']))
-            finals = checked_snapshots(read,scope,peers,read('first-selected.json'),pair)
+                         baseline=hash64(mark['workerStart']))
+            if pair is None:
+                admission = checked_snapshots(read,scope,peers,mark,intake_sha256=close['intakeSha256'])
+                result.update(status='PARTIAL',secondJob=admission,
+                              result='初回Final後の後続Job受理を8台で照合。後続Finalは未確認',
+                              next='同一会期の選択履歴で後続Claim、完全再実行とFinalを照合')
+                return result
+            if 'intakeSha256' in close:
+                require(digest(close['intakeSha256']) and pair.get('intakeSha256')==close['intakeSha256'],
+                        'second Job receipt differs from shutdown record')
+            finals = checked_snapshots(read,scope,peers,mark,pair)
             clean = (close['completed'] is True and len(close['nodeExits']) == 8
                      and len(close['workerExits']) == len(launch['workers'])
                      and all(type(c) is int and c == 0 for c in [*close['nodeExits'],*close['workerExits'],close['readerExit']]))
