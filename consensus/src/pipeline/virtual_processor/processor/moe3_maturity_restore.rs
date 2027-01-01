@@ -39,15 +39,11 @@ fn import_fault(point: BlockHash, error: std::io::Error) -> PruningImportError {
 impl VirtualStateProcessor {
     fn restored_body_v1(&self, hash: BlockHash) -> std::io::Result<kaspa_consensus_core::block::Block> {
         use crate::{consensus::reader_store_io_error, model::stores::block_transactions::BlockTransactionsStoreReader};
-        use kaspa_consensus_core::{block::Block, palw_native_resource_v1::NativeDecodeErrorV1};
-        use std::io::{Error, ErrorKind};
+        use kaspa_consensus_core::block::Block;
         let header = self.headers_store.get_header(hash).map_err(reader_store_io_error)?;
         let body = self.block_transactions_store.get(hash).map_err(reader_store_io_error)?;
         let block = Block::from_arcs(header, body);
-        kaspa_consensus_core::palw_tb1::verify_accepted_body(&block, hash).map_err(|error| match error {
-            NativeDecodeErrorV1::Decode(()) => Error::new(ErrorKind::InvalidData, "restored block body differs from its header"),
-            NativeDecodeErrorV1::Resource(why) => Error::new(ErrorKind::WouldBlock, why),
-        })?;
+        crate::model::stores::qf1_legacy::verify_stored_body(&block, hash)?;
         Ok(block)
     }
 

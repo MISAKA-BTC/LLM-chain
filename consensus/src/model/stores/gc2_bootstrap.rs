@@ -257,14 +257,7 @@ pub(crate) fn available_body(db:&Arc<DB>,state:&PalwChainStateV2,block:Hash64)->
         Ok(value)=>value,Err(kaspa_database::prelude::StoreError::KeyNotFound(_))=>return Ok(None),Err(e)=>return Err(recovery::availability::completed(e))
     };
     let body=Block::from_arcs(header,transactions);
-    if body.is_header_only() || !body.transactions.iter().all(kaspa_consensus_core::tx::Transaction::id_is_current) {
-        return Err(invalid("empty or stale Court transaction body"));
-    }
-    use kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1;
-    kaspa_consensus_core::palw_tb1::verify_accepted_body(&body,block).map_err(|e| match e {
-        NativeDecodeErrorV1::Decode(()) => invalid("Court body commitment mismatch"),
-        NativeDecodeErrorV1::Resource(why) => recovery::availability::native(why),
-    })?;
+    super::qf1_legacy::verify_stored_body(&body, block)?;
     Ok(Some(body))
 }
 pub(crate) fn body(db:&Arc<DB>,state:&PalwChainStateV2,block:Hash64)->io::Result<Block>{

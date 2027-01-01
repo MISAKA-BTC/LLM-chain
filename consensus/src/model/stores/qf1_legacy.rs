@@ -37,12 +37,15 @@ pub(crate) fn parse_key(k: &[u8]) -> io::Result<BlockHash> {
     let raw = k.strip_prefix(&[PREFIX]).ok_or_else(|| bad("foreign legacy Court key"))?;
     BlockHash::try_from_slice(raw).map_err(|_| bad("invalid legacy Court key"))
 }
-fn verify(block: &Block, expected: BlockHash) -> io::Result<()> {
+// Stored transaction IDs determine payment outpoints but are outside the
+// header Merkle preimage. A damaged local record is not a missing source
+// and must never be repaired silently while reopening accepted history.
+pub(crate) fn verify_stored_body(block: &Block, expected: BlockHash) -> io::Result<()> {
     if block.is_header_only() || !block.transactions.iter().all(Transaction::id_is_current) {
-        return Err(bad("empty legacy Court source or stale transaction identifier"));
+        return Err(bad("empty stored body or stale transaction identifier"));
     }
     verify_accepted_body(block, expected).map_err(|e| match e {
-        NativeDecodeErrorV1::Decode(()) => bad("legacy Court source commitment mismatch"),
+        NativeDecodeErrorV1::Decode(()) => bad("stored body commitment mismatch"),
         NativeDecodeErrorV1::Resource(why) => availability::native(why),
     })
 }
@@ -109,7 +112,7 @@ impl Inventory {
             self.1 = Some(total);
         }
         let hash = block.hash();
-        verify(block, hash)?;
+        verify_stored_body(block, hash)?;
         let data = (block.header.as_ref(), block.transactions.as_ref());
         let len = borsh::object_length(&data).map_err(bad)?;
         let used = match self.0 {
@@ -261,4 +264,26 @@ mod tests {
         assert!(charge((0, u64::MAX), 1).is_err());
         assert_eq!(charge((MAX_ROWS - 1, MAX_BYTES - 66), 1).unwrap(), (MAX_ROWS, MAX_BYTES));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn restored_payments_reject_stale_outpoints_even_when_the_header_commits_to_the_transaction_bytes() {
+    let block = Block::from(&kaspa_consensus_core::config::genesis::SIMNET_GENESIS);
+    verify_stored_body(&block, block.hash()).unwrap();
+    let mut txs = block.transactions.to_vec();
+    txs[0].payload.push(7);
+    assert!(!txs[0].id_is_current());
+    let mut header = (*block.header).clone();
+    header.hash_merkle_root = kaspa_consensus_core::merkle::calc_hash_merkle_root(txs.iter());
+    header.finalize();
+    let stale = Block::new(header.clone(), txs.clone());
+    verify_accepted_body(&stale, stale.hash()).unwrap();
+    assert_eq!(verify_stored_body(&stale, stale.hash()).unwrap_err().kind(), io::ErrorKind::InvalidData);
+    txs[0].finalize();
+    let current = Block::new(header, txs);
+    verify_stored_body(&current, stale.hash()).unwrap();
+    assert_eq!(verify_stored_body(&current, block.hash()).unwrap_err().kind(), io::ErrorKind::InvalidData);
+    let empty = Block::from_header_arc(block.header.clone());
+    assert_eq!(verify_stored_body(&empty, block.hash()).unwrap_err().kind(), io::ErrorKind::InvalidData);
 }

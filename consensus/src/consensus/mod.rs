@@ -4143,11 +4143,15 @@ impl ConsensusApi for Consensus {
         let local = self.storage.headers_store.get_header(hash).and_then(|header|
             self.virtual_processor.qf1_source_transactions(hash).map(|transactions| Block::from_arcs(header, transactions)));
         match local {
-            Ok(block) => Ok(block),
+            Ok(block) => {
+                crate::model::stores::qf1_legacy::verify_stored_body(&block, hash)
+                    .map_err(VirtualStateProcessor::history_read_error_v1)?;
+                Ok(block)
+            }
             Err(kaspa_database::prelude::StoreError::KeyNotFound(_)) => self.read_holder_state(self.get_sink(),
                 |state, _| crate::model::stores::gc2_bootstrap::available_body(&self.db,state,hash))
-                .map_err(|e| ConsensusError::GeneralOwned(e.to_string()))?.ok_or(ConsensusError::BlockNotFound(hash)),
-            Err(e) => Err(ConsensusError::GeneralOwned(e.to_string())),
+                .map_err(VirtualStateProcessor::history_read_error_v1)?.ok_or(ConsensusError::BlockNotFound(hash)),
+            Err(e) => Err(VirtualStateProcessor::history_read_error_v1(reader_store_io_error(e))),
         }
     }
 
@@ -4562,11 +4566,7 @@ impl ConsensusApi for Consensus {
             } else if !native && !award_only {
                 return Err(Error::new(ErrorKind::WouldBlock, "legacy clocked Court needs its accepted header"));
             }
-            use kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1;
-            kaspa_consensus_core::palw_tb1::verify_accepted_body(&block, hash).map_err(|e| match e {
-                NativeDecodeErrorV1::Decode(()) => Error::from(ErrorKind::InvalidData),
-                NativeDecodeErrorV1::Resource(why) => crate::model::stores::gc2_bootstrap::recovery::availability::native(why),
-            })?;
+            crate::model::stores::qf1_legacy::verify_stored_body(&block, hash)?;
             if !kaspa_consensus_core::evm::evm_payload_matches_header(&block.header, &block.evm_payload) {
                 return Err(ErrorKind::InvalidData.into());
             }
