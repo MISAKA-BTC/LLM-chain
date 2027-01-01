@@ -3,6 +3,8 @@
 //! or signing policy and accepts no verifier, layout or fields from the CLI.
 use super::*;
 
+mod stream;
+
 // The release supplies the decoder, including its version and canonicality
 // checks. Its only input here is the already pinned original byte stream.
 // Never pass expected facts to it as a fallback for an incomplete record.
@@ -42,27 +44,14 @@ impl Approved<'_> {
             return Err(invalid("record scope differs from its protected and corrected origins"));
         }
         let decode = self.require_decoder()?;
-        let max = usize::try_from(self.record.bytes).map_err(|_| invalid("unrepresentable recovery record"))?;
-        let stat = fs::symlink_metadata(path)?;
-        if !path.is_absolute() || !stat.is_file() || max == 0 || stat.len() != self.record.bytes {
-            return Err(invalid("recovery record type or length differs"));
-        }
+        let before = companion::recovery::stamp(path, false)?;
         let file = fs::File::open(path)?;
         super::super::mounted::same(&file, path)?;
-        // Pin the exact complete body, including bytes beyond the evidence
-        // header retained by Original::check. Do not decode a second open.
-        let mut raw = Vec::new();
-        raw.try_reserve_exact(max).map_err(|e| io::Error::new(io::ErrorKind::OutOfMemory, e))?;
-        raw.resize(max, 0);
-        let mut source = &file;
-        source.read_exact(&mut raw)?;
-        if source.read(&mut [0])? != 0 || sha256_reader(raw.as_slice())? != self.record.sha256 {
-            return Err(invalid("independent record differs from its approved original"));
+        if file.metadata()?.len() != self.record.bytes {
+            return Err(invalid("recovery record length differs"));
         }
-        let mut stream = raw.as_slice();
-        let actual = decode(&mut stream)?;
-        if !stream.is_empty()
-            || actual.old != self.old.digest
+        let actual = stream::decode(&file, self.record, decode)?;
+        if actual.old != self.old.digest
             || actual.corrected != self.corrected.digest
             || actual.verifier != self.corrected.verifier
             || actual.profile != self.profile
@@ -85,7 +74,7 @@ impl Approved<'_> {
         if self.causes.iter().any(|c| !ids.remove(c.name)) || !ids.is_empty() {
             return Err(invalid("independent recovery record omits or replaces a stopped cause"));
         }
-        if file.metadata()?.len() != self.record.bytes {
+        if companion::recovery::stamp(path, false)? != before {
             return Err(invalid("independent recovery record changed during verification"));
         }
         super::super::mounted::same(&file, path)
@@ -117,7 +106,7 @@ fn an_independent_record_must_decode_all_causes_and_commitments_from_the_pinned_
         certified: target.roots.authorization_index,
         liabilities: target.roots.liabilities,
         paid: h(117),
-        causes: (1..65).map(|i| format!("notice-{}", h(i))).collect(),
+        causes: (1..513).map(|i| format!("notice-{}", h(i))).collect(),
     };
     let causes =
         facts.causes.iter().map(|id| Cause { name: id, original: Original { sha256: "fixture", bytes: 1 } }).collect::<Vec<_>>();
@@ -125,7 +114,7 @@ fn an_independent_record_must_decode_all_causes_and_commitments_from_the_pinned_
     let verify = |facts_in: &Facts, trailing: &[u8], decoder: Option<Decoder>| {
         let mut raw = borsh::to_vec(facts_in).unwrap();
         raw.extend_from_slice(trailing);
-        assert!(raw.len() > 4097);
+        assert!(raw.len() > 65536);
         fs::write(&path, &raw).unwrap();
         let digest = sha256_reader(raw.as_slice()).unwrap();
         let record = Approved {
