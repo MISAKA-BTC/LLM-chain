@@ -1892,18 +1892,36 @@ impl Consensus {
     // A selected action is distinct from fetching the historical originals
     // needed to complete restart. Keep those raw readers available while the
     // virtual worker replays, but do not prepare new work on the saved prefix.
-    fn gc2_selected_action_v1<T>(&self, tip: BlockHash, read: impl FnOnce() -> std::io::Result<T>) -> std::io::Result<T> {
+    fn gc2_selected_action_v1<T>(
+        &self,
+        tip: BlockHash,
+        read: impl FnOnce(
+            Option<(kaspa_consensus_core::palw_gc2::profile::Gc2Profile, BlockHash)>,
+            &dyn Fn() -> std::io::Result<()>,
+        ) -> std::io::Result<T>,
+    ) -> std::io::Result<T> {
         let (generation, state, sidecar) = self.lkg_virtual_state.load_gc2_versioned();
-        let Some(profile) = self.config.params.isolated_gc2_profile_at(state.daa_score) else { return read() };
-        let row = sidecar.ok_or(std::io::ErrorKind::WouldBlock)?;
-        if row.ledger_tip != tip || row.confirmed_head().is_none() {
-            return Err(std::io::ErrorKind::WouldBlock.into());
-        }
-        self.virtual_processor.gc2_clean_generation_v1(profile, generation)?;
-        row.check_view(profile, &state).map_err(reader_store_io_error)?;
-        let value = self.virtual_processor.gc2_checked_history_read_v1(read);
-        self.virtual_processor.gc2_clean_generation_v1(profile, generation)?;
-        value
+        let selected = if let Some(profile) = self.config.params.isolated_gc2_profile_at(state.daa_score) {
+            let row = sidecar.ok_or(std::io::ErrorKind::WouldBlock)?;
+            if row.ledger_tip != tip || row.confirmed_head().is_none() {
+                return Err(std::io::ErrorKind::WouldBlock.into());
+            }
+            row.check_view(profile, &state).map_err(reader_store_io_error)?;
+            Some((profile, row.parent_palw_commitment))
+        } else {
+            None
+        };
+        gc2_material_gate::selected_worker(
+            || {
+                if let Some((profile, _)) = selected {
+                    self.virtual_processor.gc2_clean_generation_v1(profile, generation)?;
+                } else if self.lkg_virtual_state.load_versioned().0 != generation {
+                    return Err(std::io::ErrorKind::WouldBlock.into());
+                }
+                self.require_gc2_writer()
+            },
+            |confirm| self.virtual_processor.gc2_checked_history_read_v1(|| read(selected, confirm)),
+        )
     }
 
     // Re-reading the same block hash does not detect A -> B -> A, or a
@@ -2935,31 +2953,33 @@ impl ConsensusApi for Consensus {
         let profile = self.config.params.isolated_gc2_profile_at(state.daa_score).ok_or(ErrorKind::Unsupported)?;
         let row = sidecar.ok_or(ErrorKind::WouldBlock)?;
         if row.ledger_tip != tip { return Err(ErrorKind::WouldBlock.into()); }
-        self.virtual_processor.gc2_clean_generation_v1(profile, generation)?;
-        row.check_view(profile, &state).map_err(reader_store_io_error)?;
-        let header = self.get_header(tip).map_err(Error::other)?;
-        let accepted = self.virtual_processor.gc2_accepted_link_checked_v1(tip)?;
-        if header.gc2_extension.contract_id != profile.id() || accepted.profile() != profile.id()
-            || accepted.block() != tip || accepted.effective_order() != header.gc2_extension.ordered_acceptance_root
-        {
-            return Err(Error::new(ErrorKind::InvalidData, "tip has no matching GC2 history"));
-        }
-        let stopped = self.read_holder_state(tip, |selected, _| {
-            Ok(selected.gc2_consensus_fault_receipt(profile.id())?.is_some())
-        })?;
-        let (Some(secure), Some(confirmed)) = gc2_reportable_heads(Some(stopped), row.secure_head, row.confirmed_head()) else {
-            return Err(Error::new(ErrorKind::WouldBlock, "GC2 confirmation missing or suspended by selected Court"));
-        };
-        // The header commits the accepted past. The virtual sidecar's order
-        // belongs to the next template and may differ between peers.
-        let view = serde_json::json!({
-            "version": 1, "readOnly": true, "genesis": row.genesis, "profile": profile.id(),
-            "tip": tip, "daa": header.daa_score, "effectiveOrderRoot": header.gc2_extension.ordered_acceptance_root,
-            "certifiedIndexRoot": row.certified_index, "secureHead": secure,
-            "confirmedHead": confirmed, "publication": row.generation.to_string(),
-        });
-        self.virtual_processor.gc2_clean_generation_v1(profile, generation)?;
-        Ok((header.daa_score, view.to_string()))
+        // This RPC exposes secure and confirmed heads, so a clean credit
+        // index alone is insufficient during a local protection hold.
+        self.read_external_publication(generation, || {
+            row.check_view(profile, &state).map_err(reader_store_io_error)?;
+            let header = self.get_header(tip).map_err(Error::other)?;
+            let accepted = self.virtual_processor.gc2_accepted_link_checked_v1(tip)?;
+            if header.gc2_extension.contract_id != profile.id() || accepted.profile() != profile.id()
+                || accepted.block() != tip || accepted.effective_order() != header.gc2_extension.ordered_acceptance_root
+            {
+                return Err(Error::new(ErrorKind::InvalidData, "tip has no matching GC2 history"));
+            }
+            let stopped = self.read_holder_state(tip, |selected, _| {
+                Ok(selected.gc2_consensus_fault_receipt(profile.id())?.is_some())
+            })?;
+            let (Some(secure), Some(confirmed)) = gc2_reportable_heads(Some(stopped), row.secure_head, row.confirmed_head()) else {
+                return Err(Error::new(ErrorKind::WouldBlock, "GC2 confirmation missing or suspended by selected Court"));
+            };
+            // The header commits the accepted past. The virtual sidecar's order
+            // belongs to the next template and may differ between peers.
+            let view = serde_json::json!({
+                "version": 1, "readOnly": true, "genesis": row.genesis, "profile": profile.id(),
+                "tip": tip, "daa": header.daa_score, "effectiveOrderRoot": header.gc2_extension.ordered_acceptance_root,
+                "certifiedIndexRoot": row.certified_index, "secureHead": secure,
+                "confirmedHead": confirmed, "publication": row.generation.to_string(),
+            });
+            Ok((header.daa_score, view.to_string()))
+        })
     }
 
     fn palw_gc2_conditional_status(&self, tip: BlockHash, reservation: BlockHash, blue: u64, daa: u64)
@@ -4284,13 +4304,13 @@ impl ConsensusApi for Consensus {
         input: kaspa_consensus_core::tx::TransactionOutpoint)
         -> std::io::Result<Option<kaspa_consensus_core::palw_state_v2::gc2_dealer_publication::Gc2StageFunding>>
     {
-        self.gc2_selected_action_v1(tip, || self.gc2_stage_funding_at_v1(tip, slot, payload, input))
+        self.gc2_selected_action_v1(tip, |_, _| self.gc2_stage_funding_at_v1(tip, slot, payload, input))
     }
 
     fn palw_gc2_publication_payload_v1(&self, tip: BlockHash, slot: BlockHash,
         action: kaspa_consensus_core::palw_state_v2::gc2_dealer_publication::Gc2PublicationAction)
         -> std::io::Result<Option<Vec<u8>>> {
-        self.gc2_selected_action_v1(tip, || self.gc2_publication_payload_at_v1(tip, slot, action))
+        self.gc2_selected_action_v1(tip, |_, _| self.gc2_publication_payload_at_v1(tip, slot, action))
     }
 
     fn palw_gc2_visit_shared_vss_payments(&self, tip: Hash64, slot: Hash64,
@@ -4309,34 +4329,45 @@ impl ConsensusApi for Consensus {
         result
     }
     fn palw_gc2_freeze_statement_v1(&self,tip:Hash64,slot:Hash64)->std::io::Result<Option<kaspa_consensus_core::palw_tb1::publication::gc2::freeze_consent::FreezeConsentStatement>>{
-        self.virtual_processor.gc2_checked_history_read_v1(||self.read_holder_state(tip,|state,_|
-            kaspa_consensus_core::palw_state_v2::gc2_dealer_publication::freeze_statement(&self.config.params,self,state,tip,slot)))
+        self.gc2_selected_action_v1(tip, |_, _| self.read_holder_state(tip, |state, _|
+            kaspa_consensus_core::palw_state_v2::gc2_dealer_publication::freeze_statement(&self.config.params, self, state, tip, slot)))
     }
     fn palw_gc2_with_publication_v1(&self,tip:Hash64,slot:Hash64,
         visit:&mut dyn FnMut(&kaspa_consensus_core::palw_tb1::publication::gc2::GateCPublication<'_>)->std::io::Result<()>)->std::io::Result<bool>{
-        self.virtual_processor.gc2_checked_history_read_v1(||self.read_holder_state(tip,|state,_|
-            kaspa_consensus_core::palw_state_v2::gc2_dealer_publication::with_publication(&self.config.params,self,state,tip,slot,visit)
-                .map(|value|value.is_some())))
+        self.gc2_selected_action_v1(tip, |_, confirm| {
+            let scope = self.virtual_processor.checked_history_scope_v1()?;
+            self.read_holder_state(tip, |state, _| {
+                kaspa_consensus_core::palw_state_v2::gc2_dealer_publication::with_publication(
+                    &self.config.params, self, state, tip, slot, |publication| {
+                        if self.virtual_processor.checked_history_scope_v1()? != scope {
+                            return Err(crate::model::stores::gc2_bootstrap::recovery::availability::generation_changed(
+                                "GC2 release history changed before writer callback",
+                            ));
+                        }
+                        confirm()?;
+                        visit(publication)
+                    },
+                ).map(|value| value.is_some())
+            })
+        })
     }
     fn palw_gc2_with_gate_c_assignment_v1(&self,tip:BlockHash,slot:BlockHash,
         visit:&mut dyn FnMut(&kaspa_consensus_core::palw_state_v2::gc2_panel_v2::Gc2PanelFreeze,
             &kaspa_consensus_core::palw_gc2::attestation::GateCAssignment<'_>)->std::io::Result<()>)->std::io::Result<bool>{
-        self.virtual_processor.gc2_checked_history_read_v1(||{
-            let (generation,state,sidecar)=self.lkg_virtual_state.load_gc2_versioned();
-            let Some(profile)=self.config.params.isolated_gc2_profile_at(state.daa_score) else{return Ok(false);};
-            self.virtual_processor.gc2_clean_generation_v1(profile, generation)?;
-            let row=sidecar.ok_or_else(||std::io::Error::new(std::io::ErrorKind::WouldBlock,"GC2 assignment virtual unavailable"))?;
-            if row.confirmed_head().is_none() {return Err(std::io::ErrorKind::WouldBlock.into());}
-            row.check_view(profile,&state).map_err(reader_store_io_error)?;
-            if row.ledger_tip!=tip{return Err(std::io::ErrorKind::WouldBlock.into());}
+        self.gc2_selected_action_v1(tip, |selected, confirm| {
+            let Some((profile, root)) = selected else { return Ok(false) };
             self.virtual_processor.gc2_verified_bootstrap_v1(profile)?;
-            let parent=self.virtual_processor.palw_historical_state_checked_v1(tip)?;
-            if parent.committed_root()!=row.parent_palw_commitment{return Err(std::io::ErrorKind::InvalidData.into());}
-            let result=kaspa_consensus_core::palw_state_v2::gc2_dealer_publication::with_paid_gate_c_assignment(
-                &self.config.params,self,parent.state(),tip,slot,visit);
+            let parent = self.virtual_processor.palw_historical_state_checked_v1(tip)?;
+            if parent.committed_root() != root { return Err(std::io::ErrorKind::InvalidData.into()); }
+            let result = kaspa_consensus_core::palw_state_v2::gc2_dealer_publication::with_paid_gate_c_assignment(
+                &self.config.params, self, parent.state(), tip, slot, |freeze, assignment| {
+                    self.virtual_processor.check_palw_historical_state_v1(&parent)?;
+                    confirm()?;
+                    visit(freeze, assignment)
+                },
+            );
             self.virtual_processor.check_palw_historical_state_v1(&parent)?;
-            self.virtual_processor.gc2_clean_generation_v1(profile, generation)?;
-            result.map(|opening|opening.is_some())
+            result.map(|opening| opening.is_some())
         })
     }
     fn palw_gc2_panel_replay_work_v2(&self,tip:BlockHash,slot:BlockHash)

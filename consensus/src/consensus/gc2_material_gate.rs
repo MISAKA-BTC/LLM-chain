@@ -213,6 +213,19 @@ fn read_publication<T>(
     Ok(result)
 }
 
+// Reconstructing a live assignment can take longer than the lifetime of
+// a writer. Recheck before entering its callback and again before returning
+// anything to the caller. Never replay a partially completed callback.
+pub(super) fn selected_worker<T>(
+    check: impl Fn() -> io::Result<()>,
+    prepare: impl FnOnce(&dyn Fn() -> io::Result<()>) -> io::Result<T>,
+) -> io::Result<T> {
+    check()?;
+    let result = prepare(&check);
+    check()?;
+    result
+}
+
 fn issue_receipt(
     progress: Progress,
     epoch: u64,
@@ -410,6 +423,68 @@ mod tests {
             assert!(read_publication(2, || checks.next().unwrap(), || Ok(7)).is_err());
         }
         assert!(read_publication::<()>(2, || Ok(3), || panic!("old view")).is_err());
+    }
+
+    #[test]
+    fn selected_worker_never_enters_a_callback_after_a_stop_or_returns_work_from_a_retired_writer() {
+        use std::cell::Cell;
+        for at in 0..=3 {
+            let check = Cell::new(0);
+            let mut prepared = false;
+            let mut actions = 0;
+            let result = selected_worker(
+                || {
+                    let observed = check.get();
+                    check.set(observed + 1);
+                    if observed == at { Err(io::ErrorKind::WouldBlock.into()) } else { Ok(()) }
+                },
+                |confirm| {
+                    prepared = true;
+                    confirm()?;
+                    actions += 1;
+                    Ok(37)
+                },
+            );
+            assert_eq!(prepared, at > 0);
+            assert_eq!(actions, if at >= 2 { 1 } else { 0 });
+            assert_eq!(result.ok(), (at == 3).then_some(37));
+        }
+    }
+
+    #[test]
+    fn selected_worker_rechecks_the_writer_even_after_an_ambiguous_callback_error_without_reentry() {
+        use std::cell::Cell;
+        let checks = Cell::new(0);
+        let mut actions = 0;
+        let error = selected_worker::<()>(
+            || {
+                checks.set(checks.get() + 1);
+                Ok(())
+            },
+            |confirm| {
+                confirm()?;
+                actions += 1;
+                Err(io::Error::other("journal result unknown"))
+            },
+        ).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Other);
+        assert_eq!((checks.get(), actions), (3, 1));
+    }
+
+    #[test]
+    fn a_local_hold_suppresses_both_dag_heads_even_when_the_published_tip_is_unchanged() {
+        use std::cell::Cell;
+        let held = Cell::new(false);
+        let ready = || if held.get() { Err(io::ErrorKind::WouldBlock.into()) } else { Ok(7) };
+        let read = || super::super::gc2_reportable_heads(Some(false), h(1), Some(h(2)));
+        assert_eq!(read_publication(7, ready, || Ok(read())).unwrap(), (Some(h(1)), Some(h(2))));
+        let result = read_publication(7, ready, || {
+            let heads = read();
+            held.set(true);
+            Ok(heads)
+        });
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert!(read_publication::<()>(7, ready, || panic!("held before reading heads")).is_err());
     }
 
     #[test]
