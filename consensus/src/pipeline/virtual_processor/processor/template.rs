@@ -18,6 +18,7 @@ mod work_packet;
 pub(super) struct TemplateAdmission {
     fee: u64,
     funded_buy: bool,
+    supplier: Option<Box<minimal_supplier::Leg>>,
 }
 
 /// Applies only to local selection. The accepted-order fold authenticates
@@ -30,7 +31,7 @@ fn defer_book_order(tx: &Transaction, annex: bool, exec_tx: bool) -> bool {
 
 /// Selection has ended. A local deferral must leave the mempool alone and
 /// preserve the exact fee order of every remaining transaction.
-fn defer_packet_rows(txs: &mut Vec<Transaction>, fees: &mut Vec<u64>, defer: impl Fn(&Transaction) -> bool) {
+pub(super) fn defer_packet_rows(txs: &mut Vec<Transaction>, fees: &mut Vec<u64>, defer: impl Fn(&Transaction) -> bool) {
     assert_eq!(fees.len(), txs.len(), "template fee follows selected transaction");
     let mut index = 0;
     let mut retained = 0;
@@ -279,7 +280,8 @@ impl VirtualStateProcessor {
         if let Some(refusal) = self.palw_mempool_kernel_route_refusal(tx, virtual_state.daa_score) {
             return Err(kaspa_consensus_core::errors::tx::TxRuleError::PalwKernelRouteRefused(refusal));
         }
-        Ok(TemplateAdmission { fee: calculated_fee, funded_buy })
+        let supplier = self.checked_supplier_leg(tx, daa, source, entries.first(), utxo_view)?.map(Box::new);
+        Ok(TemplateAdmission { fee: calculated_fee, funded_buy, supplier })
     }
 
     pub(super) fn latest_ready_epoch_for_template_snapshot(&self, virtual_state: &VirtualState) -> Option<u64> {
@@ -980,7 +982,7 @@ impl VirtualStateProcessor {
                               meter: &mut Option<kaspa_consensus_core::pq_accounts::auth_limits::Block>| {
             if let Some(meter) = meter {
                 rows.retain(|tx| {
-                    if self.reserve_template_source_auth(meter, role_parent, tx, virtual_state.daa_score) { return true; }
+                    if self.reserve_template_and_supplier_auth(meter, role_parent, tx, virtual_state.daa_score) { return true; }
                     selector.reject_selection_for_refill(tx.id());
                     false
                 });
@@ -1076,7 +1078,7 @@ impl VirtualStateProcessor {
                     .map(|tx| tx.as_ref().clone())
                     .collect();
                 if let Some(mut meter) = new_meter() {
-                    candidates.retain(|tx| self.reserve_template_source_auth(&mut meter, role_parent, tx, virtual_state.daa_score));
+                    candidates.retain(|tx| self.reserve_template_and_supplier_auth(&mut meter, role_parent, tx, virtual_state.daa_score));
                 }
                 let checked = self.validate_block_template_transactions_in_parallel(&candidates, &virtual_state, &virtual_utxo_view);
                 let valid: Vec<_> = candidates.iter().zip(&checked).filter_map(|(tx, result)| result.is_ok().then_some(tx)).collect();
@@ -1159,7 +1161,7 @@ impl VirtualStateProcessor {
                     candidates.push(close.clone());
                 }
                 if let Some(mut meter) = new_meter() {
-                    candidates.retain(|tx| self.reserve_template_source_auth(&mut meter, role_parent, tx, virtual_state.daa_score));
+                    candidates.retain(|tx| self.reserve_template_and_supplier_auth(&mut meter, role_parent, tx, virtual_state.daa_score));
                 }
                 let checked = self.validate_block_template_transactions_in_parallel(&candidates, &virtual_state, &virtual_utxo_view);
                 let valid: Vec<_> = candidates.iter().zip(&checked).filter_map(|(tx, result)| result.is_ok().then_some(tx)).collect();
@@ -1206,7 +1208,7 @@ impl VirtualStateProcessor {
             for key in &elected_keys {
                 check_budget(&[])?;
                 let tx = key.tx.as_ref();
-                if probes.as_mut().is_some_and(|meter| !self.reserve_template_source_auth(meter, role_parent, tx, virtual_state.daa_score))
+                if probes.as_mut().is_some_and(|meter| !self.reserve_template_and_supplier_auth(meter, role_parent, tx, virtual_state.daa_score))
                     || defer_role_payment(tx) || role_selection.deferred_at(tx, role_parent, unpaid_joint)
                     || !state.tb1_mining_duty_backed(key.assignment, usize::from(key.seat), marker_daa,
                         |point| virtual_utxo_view.get(point).map(|entry| entry.amount)).unwrap_or(false)
@@ -1269,13 +1271,14 @@ impl VirtualStateProcessor {
         check_budget(&dropped_attestation_shards)?;
         let initial_holds = deferred_limits(&txs);
         check_budget(&dropped_attestation_shards)?;
+        let mut supplier_legs = minimal_supplier::Checked::new();
         for (tx, res) in txs.iter().zip(results) {
             match res {
                 Err(e) => {
                     invalid_transactions.insert(tx.id(), e);
                     tx_selector.reject_selection(tx.id());
                 }
-                Ok(TemplateAdmission { fee, funded_buy }) => {
+                Ok(TemplateAdmission { fee, funded_buy, supplier }) => {
                     let primary = primary_tx(tx);
                     if !original_packet_permits(tx) || !exec_packet_permits(tx) || exec_waiting(tx) || (booked_reply.is_none() && hold_court(tx, defer_court_now))
                         || elected_bond.is_some_and(|bond| elected_key::spends(tx, bond))
@@ -1310,6 +1313,7 @@ impl VirtualStateProcessor {
                         if tokenizer_room_for(tx) {
                             if primary { primary_kept = true; paid_primary_kept = paid_primary(tx); }
                             role_selection.kept(tx);
+                            if let Some(leg) = supplier { supplier_legs.insert(tx.id(), *leg); }
                             calculated_fees.push(fee);
                         } else {
                             tokenizer_deferred_ids.insert(tx.id());
@@ -1373,7 +1377,7 @@ impl VirtualStateProcessor {
                         tx_selector.reject_selection(tx.id());
                         has_rejections = true;
                     }
-                    Ok(TemplateAdmission { fee, funded_buy }) => {
+                    Ok(TemplateAdmission { fee, funded_buy, supplier }) => {
                         let primary = primary_tx(&tx);
                         if !original_packet_permits(&tx) || !exec_packet_permits(&tx) || exec_waiting(&tx) || (booked_reply.is_none() && hold_court(&tx, defer_court_refill))
                             || elected_bond.is_some_and(|bond| elected_key::spends(&tx, bond))
@@ -1409,6 +1413,7 @@ impl VirtualStateProcessor {
                             if tokenizer_room_for(&tx) {
                                 if primary { primary_kept = true; paid_primary_kept = paid_primary(&tx); }
                                 role_selection.kept(&tx);
+                                if let Some(leg) = supplier { supplier_legs.insert(tx.id(), *leg); }
                                 if let Some(factory) = selector_factory { factory.note_exec_refill_kept(&tx); }
                                 txs.push(tx);
                                 calculated_fees.push(fee);
@@ -1428,6 +1433,20 @@ impl VirtualStateProcessor {
         }
 
         check_budget(&dropped_attestation_shards)?;
+        // A reference may arrive in an earlier refill than its reply.
+        // Do not let other work or G14 packages borrow a dedicated leg.
+        let retain_supplier_pair = |body: &mut Vec<Transaction>, fees: &mut Vec<u64>| {
+            if let Some(competing) = minimal_supplier::competing_references(body, &supplier_legs) {
+                defer_packet_rows(body, fees, competing);
+            }
+            if !minimal_supplier::complete(body, &supplier_legs, |leg, answer, reference| {
+                role_parent.is_some_and(|state| minimal_supplier::eligible(
+                    paid_params, state, marker_daa, leg, answer, reference))
+            }) {
+                defer_packet_rows(body, fees, |tx| supplier_legs.contains_key(&tx.id()));
+            }
+        };
+        retain_supplier_pair(&mut txs, &mut calculated_fees);
         // Any later producer constraint that removed one member must
         // remove the entire package, keeping fees aligned and the remaining
         // transactions in the pool for a future template. Refill has ended and
@@ -1740,6 +1759,8 @@ impl VirtualStateProcessor {
             defer_packet_rows(&mut txs, &mut calculated_fees, |tx| external_deferred.contains(&tx.id()));
         }
 
+        // Later service and market deferrals can remove one member.
+        retain_supplier_pair(&mut txs, &mut calculated_fees);
         check_budget(&dropped_attestation_shards)?;
         // Build the template
         self.build_block_template_from_prepared_virtual_state_v1(
@@ -1765,9 +1786,29 @@ impl VirtualStateProcessor {
     ) -> Result<(), RuleError> {
         // Search for invalid transactions
         let mut invalid_transactions = HashMap::new();
+        let mut supplier_legs = minimal_supplier::Checked::new();
         for tx in txs.iter() {
-            if let Err(e) = self.validate_block_template_transaction(tx, virtual_state, utxo_view) {
-                invalid_transactions.insert(tx.id(), e);
+            match self.validate_block_template_transaction(tx, virtual_state, utxo_view) {
+                Ok(TemplateAdmission { supplier: Some(leg), .. }) => { supplier_legs.insert(tx.id(), *leg); }
+                Ok(_) => {}
+                Err(e) => { invalid_transactions.insert(tx.id(), e); }
+            }
+        }
+        if !supplier_legs.is_empty() {
+            let daa = virtual_state.daa_score;
+            let parent = self.gc2_virtual_ledger_tip_v1(virtual_state).map_err(RuleError::LocalNativeCapacityUnavailable)?;
+            let gate = self.palw_mempool_bond_gate(daa).map_err(|_| template_parent_fault_v1(PalwWeighFaultV2::NoOpinion))?;
+            let (_, state) = gate.as_ref().and_then(|g| g.case_source_parent.as_ref())
+                .filter(|(tip, _)| *tip == parent).ok_or_else(|| template_parent_fault_v1(PalwWeighFaultV2::NoOpinion))?;
+            if !minimal_supplier::complete(txs, &supplier_legs, |leg, answer, reference| {
+                minimal_supplier::eligible(&self.native_redemption_params_v33, state, daa, leg, answer, reference)
+            }) {
+                for tx in txs.iter().filter(|tx| supplier_legs.contains_key(&tx.id())) {
+                    if let Some(input) = tx.inputs.first() {
+                        invalid_transactions.insert(tx.id(), kaspa_consensus_core::errors::tx::TxRuleError::SpendsNonReleasableBond(
+                            input.previous_outpoint));
+                    }
+                }
             }
         }
         if !invalid_transactions.is_empty() { Err(RuleError::InvalidTransactionsInNewBlock(invalid_transactions)) } else { Ok(()) }

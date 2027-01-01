@@ -1602,6 +1602,7 @@ mod gc2_reopen;
 mod gc2_history_notifications;
 mod gc2_maturity_rewind_v1;
 mod minimal_reward_source_v1;
+mod minimal_supplier;
 pub(super) use minimal_reward_source_v1::MinimalSourceBlocksV1;
 mod gc2_history_checked_v1;
 mod gc2_pruned_bootstrap_v1;
@@ -6577,6 +6578,11 @@ impl VirtualStateProcessor {
             bond_gate.as_ref().map(|gate| &gate.burns),
             bond_gate.as_ref().map(|gate| &gate.escrow),
             case_source.map(|(parent, state)| (*parent, &***state)),
+        )?;
+        let _ = self.checked_supplier_leg(
+            &mutable_tx.tx, virtual_daa_score,
+            case_source.map(|(parent, state)| (*parent, &***state)),
+            mutable_tx.entries.first().and_then(Option::as_ref), virtual_utxo_view,
         )?;
         // Only after the payer scripts and fees have passed. Reuse the
         // guarded parent and populated input; do not load history here.
