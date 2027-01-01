@@ -676,9 +676,23 @@ fn review_attempt<T>(
             old.confirm_archives()?;
             confirm()?;
         }
-        let result = inspect()?;
-        confirm()?;
-        Ok(result)
+        use crate::model::stores::gc2_bootstrap::recovery::availability::Wait;
+        let result = inspect();
+        // A temporary failure during replay belongs to the pinned writer.
+        // Do not arm a resource retry after losing that publication. If
+        // both reads wait, preserve the original resource diagnosis.
+        match &result {
+            Ok(_) => confirm()?,
+            Err(error) if Wait::classify(error).is_some() => {
+                if let Err(changed) = confirm()
+                    && Wait::classify(&changed).is_none()
+                {
+                    return Err(changed);
+                }
+            }
+            Err(_) => {}
+        }
+        result
     })
 }
 
@@ -1299,7 +1313,10 @@ mod tests {
             let failed = review_attempt(
                 &guard,
                 false,
-                || panic!("an incomplete header cannot finish the selected review"),
+                || {
+                    assert!(expected.is_some(), "a permanent failure must retain its own diagnosis");
+                    confirm_publication(pin, pin)
+                },
                 || {
                     Point::anchor(guard.manifest, None)
                         .inspect(&guard, &Pending(reason), &MAINNET_PARAMS, pin.tip, |_| Ok(()))
@@ -1332,6 +1349,30 @@ mod tests {
         assert!(guard.permit().is_err());
         guard.stop("new-stop", b"retained").unwrap();
         assert!(review_attempt::<()>(&guard, true, || panic!("stopped reader"), || panic!("stopped replay")).is_err());
+    }
+
+    #[test]
+    fn payment_review_does_not_schedule_a_wait_for_a_displaced_writer() {
+        use crate::model::stores::gc2_bootstrap::recovery::availability::Wait;
+        let dir = kaspa_database::utils::get_kaspa_tempdir();
+        let guard = local(dir.path());
+        guard.seal(true).unwrap();
+        guard.prepare_initial_issuer().unwrap();
+        let pin = Publication { tip: guard.manifest.block, generation: 7, import_epoch: 8 };
+        let pending = || Err::<(), _>(Wait::Memory.error("payment replay"));
+        for changed in [
+            Publication { generation: 9, ..pin },
+            Publication { import_epoch: 10, ..pin },
+            Publication { tip: Hash64::from_u64_word(11), ..pin },
+        ] {
+            let failed = review_attempt(&guard, false, || confirm_publication(pin, changed), pending);
+            assert_eq!(Wait::classify(&failed.unwrap_err()), None);
+        }
+        let both = review_attempt(&guard, false, || Err(Wait::Storage.error("publication")), pending);
+        assert_eq!(Wait::classify(&both.unwrap_err()), Some(Wait::Memory));
+        let interrupted = review_attempt::<()>(&guard, false, || panic!("interrupted"), || Err(io::ErrorKind::Interrupted.into()));
+        assert_eq!(interrupted.unwrap_err().kind(), io::ErrorKind::Interrupted);
+        assert!(guard.permit().is_err());
     }
 
     #[test]
