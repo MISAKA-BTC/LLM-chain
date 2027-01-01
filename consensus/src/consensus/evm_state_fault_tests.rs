@@ -107,6 +107,20 @@ fn native_evm_state_cold_flat_pointer_fault_is_not_missing_or_stale() {
 }
 
 #[test]
+fn pq_flat_absence_requires_both_the_selected_tip_and_the_execution_root() {
+    use kaspa_consensus_core::evm::{EvmAddress, FlatHeadAccount};
+    let n = Native::new();
+    let address = EvmAddress::from_bytes([7; 20]);
+    let pin = EvmLatestStatePtr { canonical_head: n.node.get_sink(), state_root: EVM_GENESIS_STATE_ROOT };
+    n.pointer(&bincode::serialize(&pin).unwrap());
+    let read = |expected| n.node.flat_account_at_head(address, Some(expected)).unwrap();
+    assert_eq!(read(pin), FlatHeadAccount::AtHead(None));
+    assert_eq!(read(EvmLatestStatePtr { canonical_head: hash(0xc8), ..pin }), FlatHeadAccount::Stale);
+    assert_eq!(read(EvmLatestStatePtr { state_root: Default::default(), ..pin }), FlatHeadAccount::Stale);
+    assert_eq!(n.node.get_evm_flat_account_at_head(address).unwrap(), FlatHeadAccount::AtHead(None));
+}
+
+#[test]
 fn native_evm_state_target_header_fault_absence_and_positive_remain_distinct() {
     let n = Native::new();
     assert_eq!(n.node.reconstruct_evm_state_at(hash(0xc4)).unwrap(), None);
