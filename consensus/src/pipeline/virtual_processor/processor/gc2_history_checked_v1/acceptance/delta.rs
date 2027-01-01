@@ -59,6 +59,7 @@ fn read_group(
     vp: &VirtualStateProcessor,
     group: &Group,
     n: usize,
+    remaining_bytes: &mut u64,
     mut visit: impl FnMut(u32, &kaspa_consensus_core::tx::Transaction),
 ) -> io::Result<()> {
     if vp.is_consensus_exiting.load(std::sync::atomic::Ordering::Acquire) {
@@ -69,7 +70,7 @@ fn read_group(
     check_history_header_v1(&header, hash)?;
     let count = group.accepted_transactions.len() as u64 + u64::from(n != 0);
     vp.block_transactions_store
-        .with_acceptance_body_v1(hash, count, |body| {
+        .with_acceptance_body_v1(hash, count, remaining_bytes, |body| {
             verify_stored_body(&Block::from_arcs(header, body.clone()), hash)?;
             if body.len() as u64 != count {
                 return Err(invalid("GC2 projection body length changed"));
@@ -87,7 +88,12 @@ fn read_group(
         .ok_or_else(|| invalid("GC2 projection body grew"))?
 }
 
-pub(super) fn project(vp: &VirtualStateProcessor, groups: &mut AcceptanceData, header: &Header) -> io::Result<()> {
+pub(super) fn project(
+    vp: &VirtualStateProcessor,
+    groups: &mut AcceptanceData,
+    header: &Header,
+    remaining_bytes: &mut u64,
+) -> io::Result<()> {
     // The caller has already verified and bounded every source body,
     // including every omitted transaction, against the installed profile.
     let parent = groups.first().ok_or_else(|| invalid("GC2 lacks a parent group"))?.block_hash;
@@ -109,7 +115,7 @@ pub(super) fn project(vp: &VirtualStateProcessor, groups: &mut AcceptanceData, h
     rows.try_reserve_exact(count).map_err(|_| ErrorKind::OutOfMemory)?;
     debits.try_reserve_exact(count).map_err(|_| ErrorKind::OutOfMemory)?;
     for (group, g) in groups.iter().enumerate() {
-        read_group(vp, g, group, |index, tx| {
+        read_group(vp, g, group, remaining_bytes, |index, tx| {
             rows.push(Source { id: tx.id(), group, index, selected: group == 0 && index == 0 });
             if let Some(input) = tx.inputs.first() {
                 let at = input.previous_outpoint;
@@ -124,7 +130,9 @@ pub(super) fn project(vp: &VirtualStateProcessor, groups: &mut AcceptanceData, h
     debits.sort_unstable();
     debits.dedup();
     vp.utxo_diffs_store
-        .with_debit_archive_v3(header.hash, None, |view| {
+        .with_debit_archive_v3(header.hash, Some(*remaining_bytes), |view| {
+            // Admitted against this same pinned row before parsing.
+            *remaining_bytes -= view.byte_len_v2();
             view.replay_debits_v3(sum, true, header.utxo_commitment, |removed, point, _| {
                 mark(&mut rows, &debits, removed, point);
                 Ok(())
@@ -136,7 +144,7 @@ pub(super) fn project(vp: &VirtualStateProcessor, groups: &mut AcceptanceData, h
     // the earlier sources once, without recursive reads or subset search.
     for (group, g) in groups.iter_mut().enumerate().rev() {
         if group > 0 && g.accepted_transactions.iter().any(|e| chosen(&mut rows, group, e.index_within_block, e.transaction_id)) {
-            read_group(vp, g, group, |index, tx| {
+            read_group(vp, g, group, remaining_bytes, |index, tx| {
                 if chosen(&mut rows, group, index, tx.id()) {
                     for input in &tx.inputs {
                         follow(&mut rows, group, input.previous_outpoint.transaction_id);

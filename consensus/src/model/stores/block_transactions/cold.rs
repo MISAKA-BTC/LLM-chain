@@ -52,6 +52,24 @@ pub(super) fn decode(block: BlockHash, raw: &[u8]) -> StoreResult<BodyBytes<'_>>
 fn decode_with(
     block: BlockHash, raw: &[u8], reserve: impl FnOnce(u64) -> StoreResult<Option<NativeDemandLeaseV1>>,
 ) -> StoreResult<BodyBytes<'_>> {
+    decode_capped(block, raw, u64::MAX, reserve)
+}
+
+pub(super) fn decode_charged<'a>(block: BlockHash, raw: &'a [u8], remaining: &mut u64) -> StoreResult<BodyBytes<'a>> {
+    let body = decode_capped(block, raw, *remaining, reserve_body)?;
+    // Valid packed rows are strictly smaller than the original. Account
+    // for the entire original before decoding its transaction vectors.
+    *remaining -= body.len() as u64;
+    Ok(body)
+}
+
+fn decode_capped(
+    block: BlockHash, raw: &[u8], maximum: u64, reserve: impl FnOnce(u64) -> StoreResult<Option<NativeDemandLeaseV1>>,
+) -> StoreResult<BodyBytes<'_>> {
+    let oversized = || StoreError::LocalResourceUnavailable("GC2 acceptance source exceeds remaining read budget".into());
+    if raw.len() as u64 > maximum {
+        return Err(oversized());
+    }
     if !raw.starts_with(TAG) {
         return Ok(BodyBytes::Raw(raw));
     }
@@ -61,6 +79,9 @@ fn decode_with(
     let len = u32::from_le_bytes(raw[8..12].try_into().unwrap()) as usize;
     if !(MIN..=MAX).contains(&len) || raw.len() + GAIN > len {
         return Err(bad());
+    }
+    if len as u64 > maximum {
+        return Err(oversized());
     }
     let lease = reserve((len + 1 + (256 << 10)) as u64)?;
     let mut bytes = Vec::new();
@@ -263,4 +284,23 @@ fn deferred_index_behind_body_cursor_reopens_after_idle_without_resetting_live_p
     sweep.finished = Some(start + idle * 2);
     sweep.revisit(11, start + idle * 4, idle);
     assert!(sweep.complete);
+}
+
+#[test]
+fn acceptance_reopen_charges_every_original_before_decompression_even_on_a_repeat_read() {
+    let block = BlockHash::from_u64_word(17);
+    let original = vec![7; 4096];
+    let packed = pack(block, &original).unwrap();
+    for row in [original.as_slice(), packed.as_slice()] {
+        let mut left = 2 * original.len() as u64 - 1;
+        assert_eq!(&*decode_charged(block, row, &mut left).unwrap(), original.as_slice());
+        assert_eq!(left, original.len() as u64 - 1);
+        assert!(matches!(decode_capped(block, row, left, |_| panic!("reserved an over-budget body")),
+            Err(StoreError::LocalResourceUnavailable(_))));
+        assert!(decode_charged(block, row, &mut left).is_err());
+        assert_eq!(left, original.len() as u64 - 1);
+        left += 1;
+        assert!(decode_charged(block, row, &mut left).is_ok());
+        assert_eq!(left, 0);
+    }
 }

@@ -148,6 +148,11 @@ impl<'a> UtxoArchiveViewV2<'a> {
         Ok(Self { added, removed })
     }
 
+    pub(crate) fn byte_len_v2(&self) -> u64 {
+        // new() retains the complete validated row starting at the added map.
+        self.added.len() as u64
+    }
+
     /// Replay in the original mapping. The caller caps the entire serialized
     /// delta before parsing, so even the largest individual script is bounded.
     pub(super) fn replay_multiset(&self, sum: &mut kaspa_muhash::MuHash) -> Result<(), StoreError> {

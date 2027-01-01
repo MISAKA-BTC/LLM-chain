@@ -286,6 +286,12 @@ impl VirtualStateProcessor {
     pub(super) fn with_accepted_link_inner_v1<T>(
         &self, block: BlockHash, visit: impl FnOnce(Gc2AcceptedLink, &AcceptanceData) -> io::Result<T>,
     ) -> io::Result<T> {
+        self.with_accepted_link_capped_v1(block, u64::MAX, visit)
+    }
+
+    pub(super) fn with_accepted_link_capped_v1<T>(
+        &self, block: BlockHash, max_bytes: u64, visit: impl FnOnce(Gc2AcceptedLink, &AcceptanceData) -> io::Result<T>,
+    ) -> io::Result<T> {
         let header = self.headers_store.get_header(block).map_err(reader_store_io_error)?;
         let profile = self.native_redemption_params_v33.isolated_gc2_profile_at(header.daa_score)
             .ok_or_else(|| invalid("accepted v3 link has no active local isolated profile"))?;
@@ -319,11 +325,11 @@ impl VirtualStateProcessor {
             order: &order, parent_palw_commitment: parent_root, utxo_commitment: utxo, acceptance: accepted,
         });
         let limits = profile.manifest().history;
-        self.acceptance_data_store.with_gc2_acceptance_row_v1(block, limits, |row| match row {
+        self.acceptance_data_store.with_gc2_acceptance_row_v1(block, limits, max_bytes, |row| match row {
             Ok(accepted) => visit(bind(accepted).map_err(binding_error)?, accepted),
             Err(missing) => self.with_reopened_acceptance(
                 order.blocks(), profile, parent_header.accepted_id_merkle_root, &header,
-                reader_store_io_error(missing), bind, visit,
+                reader_store_io_error(missing), max_bytes, bind, visit,
             ),
         }).map_err(reader_store_io_error)?
     }

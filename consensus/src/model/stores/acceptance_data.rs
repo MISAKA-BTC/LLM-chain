@@ -106,7 +106,7 @@ impl DbAcceptanceDataStore {
         limits: kaspa_consensus_core::palw_gc2::profile::HistoryLimits,
         visit: impl FnOnce(&AcceptanceData) -> T,
     ) -> Result<T, StoreError> {
-        self.with_gc2_acceptance_row_v1(block, limits, |row| row.map(visit))?
+        self.with_gc2_acceptance_row_v1(block, limits, u64::MAX, |row| row.map(visit))?
     }
 
     // Only a negative read of this exact physical key can enter the
@@ -115,10 +115,14 @@ impl DbAcceptanceDataStore {
         &self,
         block: BlockHash,
         limits: kaspa_consensus_core::palw_gc2::profile::HistoryLimits,
+        max_bytes: u64,
         visit: impl FnOnce(Result<&AcceptanceData, StoreError>) -> T,
     ) -> Result<T, StoreError> {
         let key = kaspa_database::prelude::DbKey::new(&[u8::from(DatabaseStorePrefixes::AcceptanceData)], block);
         let Some(raw) = self.db.get_pinned(&key)? else { return Ok(visit(Err(StoreError::KeyNotFound(key)))) };
+        if raw.len() as u64 > max_bytes {
+            return Err(StoreError::LocalResourceUnavailable("acceptance archive exceeds replay byte limit".into()));
+        }
         let (groups, transactions) = check_gc2_acceptance_extent_v1(&raw, limits)?;
         let heap = groups
             .checked_mul(size_of::<MergesetBlockAcceptanceData>())
@@ -394,7 +398,7 @@ mod tests {
             .with_create_if_missing(true).build().unwrap();
         let store = DbAcceptanceDataStore::new(db.clone(), CachePolicy::Empty);
         let key = DbKey::new(&[DatabaseStorePrefixes::AcceptanceData as u8], block);
-        let absent = store.with_gc2_acceptance_row_v1(block, limits, |row| {
+        let absent = store.with_gc2_acceptance_row_v1(block, limits, u64::MAX, |row| {
             matches!(row, Err(StoreError::KeyNotFound(k)) if k.as_ref() == key.as_ref())
         }).unwrap();
         assert!(absent);
@@ -405,11 +409,13 @@ mod tests {
         }];
         let raw = bincode::serialize(&data).unwrap();
         db.put(&key, &raw[..raw.len()-1]).unwrap();
-        assert!(matches!(store.with_gc2_acceptance_row_v1(block, limits, |_| panic!("damaged row reached visitor")),
+        assert!(matches!(store.with_gc2_acceptance_row_v1(block, limits, u64::MAX, |_| panic!("damaged row reached visitor")),
             Err(StoreError::DataInconsistency(_))));
         db.put(&key, &raw).unwrap();
+        assert!(matches!(store.with_gc2_acceptance_row_v1(block, limits, raw.len() as u64 - 1, |_| panic!("over budget")),
+            Err(StoreError::LocalResourceUnavailable(_))));
         let mut visits = 0;
-        let failure = store.with_gc2_acceptance_row_v1(block, limits, |row| {
+        let failure = store.with_gc2_acceptance_row_v1(block, limits, raw.len() as u64, |row| {
             assert_eq!(row.unwrap().len(), 1);
             visits += 1;
             Err::<(), _>(StoreError::KeyNotFound(DbKey::new(&[DatabaseStorePrefixes::UtxoDiffs as u8], block)))

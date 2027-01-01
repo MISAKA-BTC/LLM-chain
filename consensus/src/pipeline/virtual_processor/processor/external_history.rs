@@ -139,15 +139,15 @@ impl Debits {
     }
 }
 
-fn matching_origin(
-    accepted: &kaspa_consensus_core::acceptance_data::AcceptanceData,
-    id: BlockHash, source: BlockHash, index: u32,
-) -> io::Result<()> {
+fn external_origin(
+    accepted: &kaspa_consensus_core::acceptance_data::AcceptanceData, id: BlockHash,
+) -> io::Result<(BlockHash, u32)> {
     let mut matches = accepted.iter().flat_map(|group| {
         group.accepted_transactions.iter().map(move |entry| (entry.transaction_id, group.block_hash, entry.index_within_block))
     }).filter(|row| row.0 == id);
-    required(index != 0 && matches.next() == Some((id,source,index)) && matches.next().is_none(),
-        "external transaction differs from authenticated acceptance")
+    let (_, source, index) = matches.next().ok_or_else(|| invalid("external carrier missing from its acceptance"))?;
+    required(index != 0 && matches.next().is_none(), "external transaction differs from authenticated acceptance")?;
+    Ok((source, index))
 }
 
 fn carrier(
@@ -156,18 +156,12 @@ fn carrier(
 ) -> io::Result<()> {
     let rules = vp.native_redemption_params_v33.palw_tx_profile_at(daa).ok_or_else(|| invalid("external policy inactive"))?;
     let maximum = rules.market.max_io_bytes;
-    let (source, index) = vp.acceptance_data_store.with_accepted_archive_v2(at, maximum, |view| {
-        let mut origin = None;
-        let mut duplicate = false;
-        view.visit_origins_v2(|_, (hash, entry)| {
-            if entry.transaction_id == id {
-                duplicate = origin.replace((hash, entry.index_within_block)).is_some();
-            }
-            duplicate
-        }).map_err(reader_store_io_error)?;
-        required(!duplicate, "duplicate external carrier acceptance")?;
-        origin.ok_or_else(|| invalid("external carrier missing from its acceptance"))
-    }).map_err(reader_store_io_error)??;
+    // Obtain the origin from the same capped, authenticated acceptance
+    // that supplies the debit link. A missing physical receipt may now
+    // reopen; a malformed or over-budget original must still fail.
+    let (link, (source, index)) = vp.with_accepted_link_capped_v1(at, maximum, |link, accepted| {
+        Ok((link, external_origin(accepted, id)?))
+    })?;
     let block = vp.restored_body_v1(source)?;
     let tx = block.transactions.get(index as usize).ok_or_else(|| invalid("external carrier index out of range"))?;
     required(tx.id() == id, "external carrier differs from the accepted transaction id")?;
@@ -175,10 +169,6 @@ fn carrier(
     let _lease = reserve_native_requests_v1(2 * (size_of::<UtxoEntry>() + owner_len * 2) as u64).map_err(pending)?;
     let [principal, fee] = tx.inputs.as_slice() else { return Err(invalid("external input count changed")) };
     let debits = Debits::new([principal.previous_outpoint, fee.previous_outpoint], daa)?;
-    let link = vp.with_accepted_link_inner_v1(at, |link, accepted| {
-        matching_origin(accepted, id, source, index)?;
-        Ok(link)
-    })?;
     let signed = vp.reopen_debits_v3(link, daa, Some(maximum), debits,
         |d, removed, point, entry| {
             use kaspa_database::prelude::StoreError;
@@ -243,9 +233,11 @@ fn external_replay_binds_the_ordinal_to_one_accepted_contributor() {
         accepted_transactions: vec![AcceptedTxEntry { transaction_id: h(9), index_within_block: 4 }],
     };
     let mut entries = vec![group(1)];
-    matching_origin(&entries, h(9), h(1), 4).unwrap();
-    assert!(matching_origin(&entries, h(9), h(2), 4).is_err());
-    assert!(matching_origin(&entries, h(9), h(1), 5).is_err());
+    assert_eq!(external_origin(&entries, h(9)).unwrap(), (h(1), 4));
+    assert!(external_origin(&entries,h(8)).is_err());
     entries.push(group(2));
-    assert!(matching_origin(&entries, h(9), h(1), 4).is_err());
+    assert!(external_origin(&entries, h(9)).is_err());
+    entries.pop();
+    entries[0].accepted_transactions[0].index_within_block = 0;
+    assert!(external_origin(&entries, h(9)).is_err());
 }

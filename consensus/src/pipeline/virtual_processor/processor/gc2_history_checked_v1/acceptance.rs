@@ -127,6 +127,17 @@ fn bind_order<T>(
     })
 }
 
+// Include every empty group and original index in the same bincode
+// representation used by the physical archive. Never build a wire copy.
+fn check_reopened_extent(groups: &AcceptanceData, remaining: u64) -> io::Result<()> {
+    if remaining != u64::MAX && bincode::serialized_size(groups).map_err(super::invalid)? > remaining {
+        return Err(super::pending(kaspa_database::prelude::StoreError::LocalResourceUnavailable(
+            "reopened GC2 acceptance exceeds remaining replay byte limit".into(),
+        )));
+    }
+    Ok(())
+}
+
 impl VirtualStateProcessor {
     pub(super) fn with_reopened_acceptance<T, R>(
         &self,
@@ -135,6 +146,7 @@ impl VirtualStateProcessor {
         previous: BlockHash,
         header: &Header,
         missing: io::Error,
+        mut remaining_bytes: u64,
         bind: impl FnOnce(&AcceptanceData) -> Result<T, HeaderBindingError>,
         visit: impl FnOnce(T, &AcceptanceData) -> io::Result<R>,
     ) -> io::Result<R> {
@@ -158,7 +170,7 @@ impl VirtualStateProcessor {
             check_history_header_v1(&header, hash)?;
             let group = self
                 .block_transactions_store
-                .with_acceptance_body_v1(hash, remaining + u64::from(i != 0), |body| {
+                .with_acceptance_body_v1(hash, remaining + u64::from(i != 0), &mut remaining_bytes, |body| {
                     entries(&Block::from_arcs(header, body.clone()), hash, i == 0, &mut lease)
                 })
                 .map_err(reader_store_io_error)?;
@@ -190,9 +202,18 @@ impl VirtualStateProcessor {
             }
             result
         } else {
-            historical(&mut groups, previous, header.accepted_id_merkle_root, missing, |rows| delta::project(self, rows, header), bind)
+            historical(
+                &mut groups,
+                previous,
+                header.accepted_id_merkle_root,
+                missing,
+                |rows| delta::project(self, rows, header, &mut remaining_bytes),
+                bind,
+            )
         };
-        visit(authenticated?, &groups)
+        let link = authenticated?;
+        check_reopened_extent(&groups, remaining_bytes)?;
+        visit(link, &groups)
     }
 
     // Ordinary RPC and funding readers keep their existing physical reads
@@ -205,7 +226,7 @@ impl VirtualStateProcessor {
         visit: impl FnOnce(&AcceptanceData) -> io::Result<T>,
     ) -> io::Result<T> {
         self.acceptance_data_store
-            .with_gc2_acceptance_row_v1(block, limits, |row| match row {
+            .with_gc2_acceptance_row_v1(block, limits, u64::MAX, |row| match row {
                 Ok(data) => visit(data),
                 Err(missing) => {
                     let header = self.headers_store.get_header(block).map_err(reader_store_io_error)?;
@@ -241,6 +262,18 @@ mod tests {
         header.hash_merkle_root = kaspa_consensus_core::merkle::calc_hash_merkle_root(txs.iter());
         header.finalize();
         Block::new(header, txs)
+    }
+
+    #[test]
+    fn recovered_acceptance_charges_original_indices_and_empty_groups_before_delivery() {
+        let b = body(true);
+        let mut groups = vec![entries(&b, b.hash(), true, &mut None).unwrap()];
+        let first = bincode::serialize(&groups).unwrap().len() as u64;
+        groups.push(Group { block_hash: BlockHash::from_u64_word(42), accepted_transactions: vec![] });
+        let complete = bincode::serialize(&groups).unwrap().len() as u64;
+        assert_eq!(check_reopened_extent(&groups, first).unwrap_err().kind(), ErrorKind::WouldBlock);
+        assert!(check_reopened_extent(&groups, complete - 1).is_err());
+        assert!(check_reopened_extent(&groups, complete).is_ok());
     }
 
     #[test]

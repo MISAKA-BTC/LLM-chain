@@ -277,11 +277,12 @@ impl DbBlockTransactionsStore {
         &self,
         block: BlockHash,
         maximum: u64,
+        remaining_bytes: &mut u64,
         visit: impl FnOnce(&kaspa_consensus_core::block::BlockTransactionsV3) -> T,
     ) -> Result<Option<T>, StoreError> {
         let key = kaspa_database::prelude::DbKey::new(&[DatabaseStorePrefixes::BlockTransactions as u8], block);
         let raw = self.db.get_pinned(&key)?.ok_or_else(|| StoreError::KeyNotFound(key))?;
-        let raw = cold::decode(block, &raw)?;
+        let raw = cold::decode_charged(block, &raw, remaining_bytes)?;
         with_acceptance_body(&raw, maximum, visit)
     }
 
