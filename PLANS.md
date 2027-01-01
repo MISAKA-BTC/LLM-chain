@@ -328,6 +328,8 @@ Rust固定版 `43ff14d38a` の対象回帰197件成功、2件未実施。通常w
 
 [第289回の実装と回帰](docs/maintenance/t13-implementation-finish92-handoff.md#handoff289)。供給者の候補入力と実支払を突合し、役務費と報酬予約の再生途中で不完全な状態を拒否。独立停止の原因を再起動後にも保全。R30・R05継続。[①の試験条件](docs/maintenance/t13-recovery-closure-drill.md#funds289)。
 
+[第290回の実装と回帰](docs/maintenance/t13-implementation-finish92-handoff.md#handoff290)。原本再取得時の世代と取引ID、最小GC2の個別回収・満期支払、独立復旧の確定行を照合。R30・R05継続。[①の試験条件](docs/maintenance/t13-recovery-closure-drill.md#funds290)。
+
 ## 2026-12-28　T13 通常経路と復元の要件照合　Codex②
 
 `codex/t13-recovery-closure` の分岐元は `8b22eee2546959ab57eea52c2268e6e17d299a8d`。実装基準48bcc796cf・共有資料基準89cde7c3ab・②a9b2e96a7f・④54be88967cを含む。[担当仕様](docs/maintenance/t13-codex2-closure-goal.md)、[共通の20行と判定条件](docs/maintenance/t13-rfc-closure.md)、[共有資料の受入条件](docs/maintenance/t13-codex2-material-retention-goal.md)を適用。T13新規Genesis。T12移行、隔離V2の公開利用、実マージ、ビルド、型検査、試験実行、公開操作は対象外。

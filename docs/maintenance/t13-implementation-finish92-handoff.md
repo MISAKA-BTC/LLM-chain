@@ -3652,3 +3652,22 @@ R05の `trust/review.rs` の APPROVED、`review/payments.rs` の INDEPENDENT は
 T13の供給者拘束は新規Genesisで明示採択された契約に限定。APPROVEDは未設定。既存隔離Devnetで自動発効しない。R30は原本不足時のネットワーク再取得から再開までの接続、反証・回収・返金から再編・再起動・両IBDまでの全経路が未確認。今回の再読は保管済み原本がある場合に限る。R05の独立承認原本と対応する読取器・再計算器、停止原因ごとの承認後復帰と全writerの切替も継続。独立の承認・配布権限を追加していない。R19監査・R63資源測定・R66性能比較は別判定。
 
 第288回からRust 24ファイル +1205/−201、追加回帰15件。[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、外部2。条件付き集計は85行中80行の静的確認。LLMarket `dd1427441d`、Studio `4ea180a` からの現存差分でRust 1189・30（式断片1件は関数内）、Python 118、TOML 8、lock 1、JSON 3、proto 1、TS 19、TSX 11の構文・差分検査成功。仮マージ先LLMarket `348a9547dc`、Studio `44faee8ea8` に競合なし。既存のAGENTS.md差分は保全。[合成入力10件](t13-recovery-closure-api.md)は予算不足でプレビュー照合まで。①が型検査、ビルド、対象回帰、[全46項目とTB1追加6群](t13-recovery-closure-drill.md#funds289)を実施。実マージ、署名、資金操作、配備、公開発効、pushなし。
+
+<a id="handoff290"></a>
+## 第290回　原本の再取得、個別の担保回収と独立復旧の確定行
+
+第289回 `e0dbb910cb` から `codex/t13-implementation-finish92` で継続。LLMarket実装末尾 `f98137d646`、Studio `867deaeae5` は変更なし。[初回構成](#handoff284)で限定Assignment 8行・従来型GC2CRT03 6行を条件付き保留。発効予定・適用済み契約・継承債務があれば対象へ戻す。EVM占有原本、D07、QF1のREVIEW_HOLD、公開条件を維持。T12移行は対象外。
+
+### ①の対象回帰と期待結果
+
+- R30 `8c3262041e`。`court_refill_keeps_terminal_hold_and_interruption_local`、`court_refill_never_carries_a_cursor_across_reimport_detach_or_prefix_revocation`、`court_refill_rechecks_the_same_incomplete_page_before_finishing`。`sync_qf1_original_material` は `MaterialScan` に取込回と選択枝の撤回世代を固定。ページ、要求、保存の前後で確認済みの読取位置を再照合する。再取込・同じ先端への再編・前のページの撤回では旧位置から進めない。未取得のOriginal・EXEC・付随EVM本文は既存要求で補い、同一ページを再読する。最終ページの保留を無視せず、ローカル中断と履歴の変化を区別する。
+- R30 `d9649dcf09`・`e2883d3c87`。`maturity_import_keeps_missing_payment_rows_distinct_from_local_resource_waits`、`maturity_import_preserves_pinned_read_reasons_and_does_not_retry_corruption_or_shutdown`、`pruning_custody_source_loss_discards_prepared_sidecars_without_retrying_the_same_utxo_write`、`supplier_source_holds_only_apply_to_the_same_import_generation`。供給者の支払前原資と先端の読取失敗時も選択世代を再確認。`import_fault` は保留の種別・要求点・元診断を維持する。原本欠落または世代変更で準備済み印を外し、次の通常取込で付随資料を再取得する。メモリ・保管容量による待機だけ同じUTXO段階を再試行する。破損や終了は別扱い。差分を本文から推定しない。
+- R30 `a0c327df0d`。`restored_payments_reject_stale_outpoints_even_when_the_header_commits_to_the_transaction_bytes`。`restored_body_v1` と保管原本の供給・取込で `verify_stored_body` を共用。ヘッダーと本文の整合だけでは検出できない古い取引IDを拒否する。保管済みの別原本で不整合を上書きしない。
+- R30 `a30a8c0e3a`・`f98137d646`。`individual_court_award_reopens_only_the_swept_winner_and_exact_cash`、`individual_review_debit_keeps_other_lots_and_the_correct_role_balance` と拡張した `individual_court_reserve_forfeits_only_after_reveal_and_counts_only_the_reserve`・`restore_preserves_legacy_multi_bond_verdict_and_exact_reveal_deadline`。`check_recovery_entries` で最小GC2の個別裁定を通常生成・差分の順再生後・逆再生前・部分再生時に照合。元のEXEC・モデル・責任者・担保区分・限度と実際の回収額を確認する。担保、原資、拘束単位、用途別残高の4行と、立証者予約、支払先、失権焼却、総額を照合する。従来型の契約と共用したのは物理的な引落しと支払履歴の検査。発効と契約選択は変更なし。
+- R05 `9dc3c3944a`。`stopped_handoff_requires_the_installed_commitments_of_the_final_payment_export_before_staging`。独立承認・既払再計算・全停止原因の解消を確認した最終原本を、引継ぎ開始時の確定行と `check_handoff_export` で比較。Genesis、対象profile、選択先、PALW・UTXO・EVMの各root、認証索引、順序、両head、世代、取込回の差を切替書込み前に拒否する。
+
+### 残件と統合
+
+R30のネットワーク再取得は既存のOriginal・EXEC・付随資料の範囲。任意の過去の受理差分やUTXO差分を直接取得する経路は未接続。該当原本がない場合は保留し、認証済み履歴の再供給または採択起点からの再生が必要。反証から回収・返金、再編、再起動、両IBDでの実資産一致は未実証。供給者の新規拘束条件はAPPROVED未設定。R05は独立承認原本、対応する読取器と再計算器、承認後の全writer復帰が残る。R19独立監査、R63資源測定、R66性能比較も別判定。
+
+第289回からRust 20ファイル +930/−101、追加回帰11件。[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、外部2。条件付き集計は85行中80行の静的確認。LLMarket `dd1427441d`、Studio `4ea180a` からの現存差分でRust 1193・30（式断片1件は関数内）、Python 118、TOML 8、lock 1、JSON 3、proto 1、TS 19、TSX 11の構文・差分検査成功。仮マージ先LLMarket `348a9547dc`、Studio `44faee8ea8` に競合なし。既存のAGENTS.md差分は保全。[合成入力8件](t13-recovery-closure-api.md)は予算不足でプレビュー照合まで。①が型検査、ビルド、対象回帰、[全46項目とTB1追加6群](t13-recovery-closure-drill.md#funds290)を実施。実マージ、署名、資金操作、配備、公開発効、pushなし。
