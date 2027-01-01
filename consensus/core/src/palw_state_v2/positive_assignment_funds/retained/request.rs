@@ -18,7 +18,7 @@ use misaka_palw_positive_contract::{
 pub(super) struct Authority<'a> {
     pub lookup: &'a dyn Fn(&PalwBondKeyV2) -> Option<&'a PalwBondStateV2>,
     pub initial: NativeOutpoint,
-    pub before: u64,
+    pub limits: ProverLimits,
     pub seats: seats::Seats<'a>,
     pub draw: Option<PositiveCertificationDrawMetaV2>,
     pub decided: Option<u64>,
@@ -48,7 +48,7 @@ impl RetainedCaseFundingV2<'_> {
         &mut self,
         at: AcceptedOrigin,
         signatures: u64,
-    ) -> io::Result<(NativeOutpoint, [u8; PUBKEY_BYTES], AcceptedMaterial, u64)> {
+    ) -> io::Result<(NativeOutpoint, [u8; PUBKEY_BYTES], AcceptedMaterial, ProverLimits)> {
         let auth = &self.authority;
         let assignment = self.binding.assignment;
         let max = self.original.assignment_policy.max_role_candidates;
@@ -73,21 +73,21 @@ impl RetainedCaseFundingV2<'_> {
             }
             if replaces(at, previous, role.origin)? {
                 previous = Some(role.origin);
-                let end = match &role.authorization {
-                    AssignmentRoleAuthorizationV2::Initial if role.bond == auth.initial => auth.before,
-                    AssignmentRoleAuthorizationV2::Joined(j) if role.bond == j.prover => j.service_before_daa,
+                let limits = match &role.authorization {
+                    AssignmentRoleAuthorizationV2::Initial if role.bond == auth.initial => auth.limits,
+                    AssignmentRoleAuthorizationV2::Joined(j) if role.bond == j.prover => ProverLimits::joined(j),
                     _ => return Err(different()),
                 };
-                active = Some((role.bond, role.key, role.admission, end));
+                active = Some((role.bond, role.key, role.admission, limits));
             }
         }
         active.ok_or_else(different)
     }
 
     pub(super) fn request_key(&mut self, at: AcceptedOrigin, requester: PrincipalId) -> io::Result<[u8; PUBKEY_BYTES]> {
-        let (bond, key, _, end) = self.incumbent(at, 1)?;
+        let (bond, key, _, limits) = self.incumbent(at, 1)?;
         let auth = &self.authority;
-        if at.accepted_daa < end && principal(&key) == requester {
+        if at.accepted_daa < limits.before_daa && principal(&key) == requester {
             let registered = (auth.lookup)(&PalwBondKeyV2(native_assignment_outpoint_v2(bond))).ok_or_else(unavailable)?;
             if registered.pubkey.as_slice() != key.as_slice() {
                 return Err(different());

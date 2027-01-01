@@ -1,9 +1,63 @@
 //! Reconcile the two persisted byte counters against selected native events.
 //! A BindResult starts both at zero and Case payments leave them unchanged.
-use super::different;
+use super::{AcceptedMaterial, AcceptedOrigin, ProverLimits, different};
 use crate::palw_positive_court_v2::coordinator::native_body::NativeBodySummaryV2;
+use crate::palw_state_v2::positive_assignment_case::ProverUsage;
 use misaka_palw_positive_contract::{identity::SIGNATURE_BYTES, rows::AggregateUsage};
 use std::io;
+
+// Independent of the global transport countdown. A new Join receives
+// its own signed allowance only on its first opening. The original Case
+// total still includes rejected packets, retired work and every retry.
+pub(super) struct Submissions {
+    active: Option<ProverUsage>,
+    attempts: u32,
+    record_size: u64,
+    expected: u64,
+}
+
+fn signed(bytes: u64) -> io::Result<u64> {
+    bytes.checked_add(SIGNATURE_BYTES as u64).ok_or_else(different)
+}
+
+impl Submissions {
+    pub(super) fn new(usage: &AggregateUsage, decode: u32) -> io::Result<Self> {
+        let attempts = usage.witness_attempts;
+        let record_size = misaka_palw_positive_contract::record::wire_size(decode).map_err(|_| different())?;
+        let frames = usage.transmitted_bytes.checked_sub(usage.retained_bytes).ok_or_else(different)?;
+        let expected = record_size.checked_mul(u64::from(attempts)).and_then(|n| n.checked_add(frames)).ok_or_else(different)?;
+        Ok(Self { active: None, attempts, record_size, expected })
+    }
+
+    pub(super) fn open(
+        &mut self,
+        terms: ProverLimits,
+        admission: AcceptedMaterial,
+        origin: AcceptedOrigin,
+        bytes: u64,
+        max_frame: u64,
+    ) -> io::Result<()> {
+        if bytes != self.record_size || terms.packet_limit(max_frame).is_none() {
+            return Err(different());
+        }
+        self.active = Some(ProverUsage::open(self.active, terms, admission, origin, bytes).ok_or_else(different)?);
+        Ok(())
+    }
+
+    pub(super) fn frame(&mut self, origin: AcceptedOrigin, bytes: u64) -> io::Result<()> {
+        let previous = self.active.ok_or_else(different)?;
+        self.active = Some(previous.submit(origin, signed(bytes)?).ok_or_else(different)?);
+        Ok(())
+    }
+
+    pub(super) fn finish(&self) -> io::Result<()> {
+        let actual = self.active.map_or(Some((0, 0)), ProverUsage::case_totals);
+        if actual != Some((self.attempts, self.expected)) {
+            return Err(different());
+        }
+        Ok(())
+    }
+}
 
 pub(super) struct Usage {
     transmitted: u64,
@@ -34,7 +88,7 @@ impl Usage {
             }
             // exact_frame_rows_v2 charges the signed frame even when a
             // rejected attempt did not create a PacketReceipt.
-            2 => (body.opaque_bytes.checked_add(SIGNATURE_BYTES as u64).ok_or_else(different)?, 0),
+            2 => (signed(body.opaque_bytes)?, 0),
             // SourceEventCostV2 has zero outer carrier bytes for assignments.
             3 | 4 => (body.canonical_bytes, body.canonical_bytes),
             5..=7 => return Ok(()),
@@ -65,6 +119,62 @@ mod tests {
         messages::{SourceKind, SourceRequest},
         wire::{EvidenceFrame, EvidenceHeader},
     };
+
+    use super::super::tests::event;
+
+    #[test]
+    fn retained_join_charges_late_rejections_and_retries_to_the_original_personal_budget() {
+        let record = misaka_palw_positive_contract::record::wire_size(3).unwrap();
+        let packet = signed(400).unwrap();
+        let saved =
+            AggregateUsage { witness_attempts: 3, transmitted_bytes: 2 * packet + 700, retained_bytes: 700, ..Default::default() };
+        let old = ProverLimits { before_daa: 61, max_attempts: 1, max_submitted_bytes: record + packet };
+        let new = ProverLimits { max_attempts: 2, max_submitted_bytes: 2 * record + packet, ..old };
+        let replay = |first, successor| -> io::Result<()> {
+            let mut meter = Submissions::new(&saved, 3)?;
+            meter.open(first, event(1), event(2).origin, record, 400)?;
+            // Join at 3 cannot change who pays for the rejected packet at 4.
+            meter.frame(event(4).origin, 400)?;
+            meter.open(successor, event(3), event(5).origin, record, 400)?;
+            meter.frame(event(6).origin, 400)?;
+            meter.open(successor, event(3), event(7).origin, record, 400)?;
+            meter.finish()
+        };
+        replay(old, new).unwrap();
+        // The aggregate never changes. Neither participant can borrow a
+        // single byte or an additional opening from the other's allowance.
+        assert!(replay(ProverLimits { max_submitted_bytes: old.max_submitted_bytes - 1, ..old }, new).is_err());
+        assert!(replay(old, ProverLimits { max_submitted_bytes: new.max_submitted_bytes - 1, ..new }).is_err());
+        assert!(replay(old, ProverLimits { max_attempts: 1, ..new }).is_err());
+        assert!(replay(ProverLimits { before_daa: 60, ..old }, new).is_err());
+    }
+
+    #[test]
+    fn retained_personal_cursor_requires_exact_original_bytes_and_drops_detached_attempts() {
+        let record = misaka_palw_positive_contract::record::wire_size(5).unwrap();
+        let packet = signed(300).unwrap();
+        let terms = ProverLimits { before_daa: 61, max_attempts: 3, max_submitted_bytes: 3 * record + packet };
+        let saved = AggregateUsage { witness_attempts: 1, transmitted_bytes: packet, ..Default::default() };
+        let mut meter = Submissions::new(&saved, 5).unwrap();
+        assert!(meter.frame(event(3).origin, 300).is_err());
+        assert!(meter.open(terms, event(1), event(2).origin, record - 1, 300).is_err());
+        assert!(meter.open(terms, event(1), event(2).origin, record, u64::MAX).is_err());
+        meter.open(terms, event(1), event(2).origin, record, 300).unwrap();
+        assert!(meter.finish().is_err());
+        assert!(meter.frame(event(3).origin, u64::MAX).is_err());
+        meter.frame(event(3).origin, 300).unwrap();
+        meter.finish().unwrap();
+        let changed = ProverLimits { max_attempts: 4, ..terms };
+        assert!(meter.open(changed, event(1), event(4).origin, record, 300).is_err());
+        meter.open(terms, event(1), event(4).origin, record, 300).unwrap();
+        assert!(meter.finish().is_err());
+
+        let mut detached = Submissions::new(&saved, 5).unwrap();
+        detached.open(terms, event(1), event(2).origin, record, 300).unwrap();
+        detached.frame(event(3).origin, 300).unwrap();
+        detached.finish().unwrap();
+        Submissions::new(&AggregateUsage::default(), 5).unwrap().finish().unwrap();
+    }
 
     #[test]
     fn retained_usage_reconciles_signed_frames_and_complete_source_bodies() {

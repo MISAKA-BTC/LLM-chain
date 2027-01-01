@@ -28,7 +28,7 @@ use crate::{
         restore::{PositiveAuxRowsV2, assigned_receipt_count_v2, visit_assigned_sources_v2},
     },
     palw_state_v2::positive_assignment_case::{
-        case_replay_body_limits_v2,
+        ProverLimits, case_replay_body_limits_v2,
         source::{retained_fee_reserve, source_material},
     },
     tx::TransactionOutpoint,
@@ -114,6 +114,7 @@ pub struct RetainedCaseFundingV2<'a> {
     authority: request::Authority<'a>,
     openings: witness::Openings,
     usage: usage::Usage,
+    submissions: usage::Submissions,
     packets: packets::Packets,
     selected: (ClaimStatus, WitnessStatus, Option<WitnessId>),
     result: misaka_palw_positive_contract::messages::MinerResultCommit,
@@ -210,9 +211,21 @@ impl<'a> RetainedCaseFundingV2<'a> {
         )
         .map_err(|_| different())?;
         let attempts = c.usage.witness_attempts;
+        if let Some(last) = attempts.checked_sub(1) {
+            crate::palw_positive_assignment_funds_v2::remaining_assignment_attempts_v2(
+                a.prover_consent.max_attempts,
+                a.source_consent.budget.witness_attempts,
+                c.service.budget.witness_attempts.min(original.positive_policy.max_attempts),
+                last,
+            )
+            .map_err(|_| different())?;
+        }
         // BindResult installs P even before the first witness or source.
-        let result_room =
-            (2 * size_of::<NativeRowValue>() + size_of::<packets::Packets>() + size_of::<request::Authority<'_>>() + 65) as u64;
+        let result_room = (2 * size_of::<NativeRowValue>()
+            + size_of::<packets::Packets>()
+            + size_of::<request::Authority<'_>>()
+            + size_of::<usage::Submissions>()
+            + 65) as u64;
         let bytes = (n as u64)
             .checked_mul(size_of::<Response>() as u64)
             .and_then(|x| x.checked_add(result_room))
@@ -303,7 +316,7 @@ impl<'a> RetainedCaseFundingV2<'a> {
             authority: request::Authority {
                 lookup,
                 initial: a.bundle.terms.prover,
-                before: a.prover_consent.build_before_daa,
+                limits: ProverLimits::initial(&a.prover_consent),
                 seats,
                 draw: projection.draw,
                 decided: projection.fixed.outcome.map(|(_, at)| at),
@@ -314,6 +327,7 @@ impl<'a> RetainedCaseFundingV2<'a> {
                 c.service.budget.transmitted_bytes.min(a.source_consent.budget.transmitted_bytes),
                 a.prover_consent.max_submitted_bytes,
             )?,
+            submissions: usage::Submissions::new(&c.usage, r.result.decode)?,
             packets: packets::Packets::new(deadline),
             selected: (
                 crate::palw_state_v2::positive_assignment_case::assignment_claim_status_v2(&c),
@@ -368,15 +382,25 @@ impl<'a> RetainedCaseFundingV2<'a> {
                 )?;
                 // The selected Witness signature was verified by the
                 // typed row pass. Recover its personal limit only once.
-                let (_, registered, original, end) = self.incumbent(h.origin, 0)?;
+                let (_, registered, original, terms) = self.incumbent(h.origin, 0)?;
                 if registered != key || original != admission {
                     return Err(different());
                 }
-                self.packets.open(self.aux, (witness, key, end), h.origin, &mut self.work)?;
+                self.submissions.open(
+                    terms,
+                    admission,
+                    h.origin,
+                    shape.opaque_bytes,
+                    self.original.positive_policy.max_frame_bytes,
+                )?;
+                self.packets.open(self.aux, (witness, key, terms.before_daa), h.origin, &mut self.work)?;
             } else if shape.kind == 2 {
                 let schedule = &self.original.native_preimages.source_policy.work;
                 let signature = schedule.court_operation_work(1, 1, 0, 0).map_err(|_| unavailable())?;
                 self.work = self.work.checked_sub(signature).ok_or_else(unavailable)?;
+                // The selected opening, not the new incumbent at op2,
+                // owns the packet even when rejection ends the attempt.
+                self.submissions.frame(h.origin, shape.opaque_bytes)?;
                 self.packets.frame(
                     self.aux,
                     h.origin,
@@ -468,6 +492,7 @@ impl<'a> RetainedCaseFundingV2<'a> {
 
     pub fn finish(mut self) -> io::Result<()> {
         self.usage.finish()?;
+        self.submissions.finish()?;
         self.openings.finish()?;
         self.packets.finish()?;
         self.check_unions()?;

@@ -433,17 +433,42 @@ struct NativeAssignedPanelStepV2 {
     author: PrincipalId,
     key: [u8; PUBKEY_BYTES],
     max_signed_bytes: u64,
-    max_attempts: u32,
-    max_submitted_bytes: u64,
-    before_daa: u64,
+    limits: ProverLimits,
     admission: AcceptedMaterial,
     origin: AcceptedOrigin,
 }
+
+/// Personal terms follow the signed admission, including after retirement.
+/// Live execution and retained-journal replay must price the same bytes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct ProverLimits {
+    pub(super) before_daa: u64,
+    pub(super) max_attempts: u32,
+    pub(super) max_submitted_bytes: u64,
+}
+
+impl ProverLimits {
+    pub(super) fn initial(c: &misaka_palw_positive_contract::assignment::consents::AssignmentProverConsentV2) -> Self {
+        Self { before_daa: c.build_before_daa, max_attempts: c.max_attempts, max_submitted_bytes: c.max_submitted_bytes }
+    }
+
+    pub(super) fn joined(j: &misaka_palw_positive_contract::assignment::role_actions::AssignmentProverJoinV2) -> Self {
+        Self { before_daa: j.service_before_daa, max_attempts: j.max_attempts, max_submitted_bytes: j.max_submitted_bytes }
+    }
+
+    pub(super) fn packet_limit(self, max_frame_bytes: u64) -> Option<u64> {
+        max_frame_bytes
+            .checked_add(misaka_palw_positive_contract::identity::SIGNATURE_BYTES as u64)
+            .filter(|n| *n <= self.max_submitted_bytes)
+    }
+}
+
 /// Rebuilt in native order. Only one candidate can be live and a retired
 /// admission cannot start another one. A handover does not reset an
 /// unfinished candidate's counters or move its frames to the successor.
 #[derive(Clone, Copy)]
-struct ProverUsage {
+pub(super) struct ProverUsage {
+    limits: ProverLimits,
     admission: AcceptedMaterial,
     opened: AcceptedOrigin,
     attempts: u32,
@@ -455,21 +480,26 @@ struct ProverUsage {
 }
 
 impl ProverUsage {
-    fn case_totals(self) -> Option<(u32, u64)> {
+    pub(super) fn case_totals(self) -> Option<(u32, u64)> {
         Some((self.prior_attempts.checked_add(self.attempts)?, self.prior_submitted.checked_add(self.submitted)?))
     }
-}
 
-impl NativeAssignedPanelStepV2 {
-    fn opening(&self, previous: Option<ProverUsage>, record_bytes: u64) -> Option<ProverUsage> {
+    pub(super) fn open(
+        previous: Option<Self>,
+        limits: ProverLimits,
+        admission: AcceptedMaterial,
+        origin: AcceptedOrigin,
+        record_bytes: u64,
+    ) -> Option<Self> {
         use crate::palw_positive_assignment_funds_v2::assignment_tx_precedes_v2 as before;
-        if record_bytes == 0 || !before(self.admission.origin, self.origin) {
+        if origin.accepted_daa >= limits.before_daa || record_bytes == 0 || !before(admission.origin, origin) {
             return None;
         }
         let (attempts, submitted, prior_attempts, prior_submitted) = match previous {
-            Some(p) if !before(p.opened, self.origin) => return None,
-            Some(p) if p.admission == self.admission => (p.attempts, p.submitted, p.prior_attempts, p.prior_submitted),
-            Some(p) if !before(p.opened, self.admission.origin) => return None,
+            Some(p) if !before(p.opened, origin) => return None,
+            Some(p) if p.admission == admission && p.limits != limits => return None,
+            Some(p) if p.admission == admission => (p.attempts, p.submitted, p.prior_attempts, p.prior_submitted),
+            Some(p) if !before(p.opened, admission.origin) => return None,
             Some(p) => {
                 let (prior_attempts, prior_submitted) = p.case_totals()?;
                 (0, 0, prior_attempts, prior_submitted)
@@ -479,26 +509,44 @@ impl NativeAssignedPanelStepV2 {
         Some(ProverUsage {
             prior_attempts,
             prior_submitted,
-            admission: self.admission,
-            opened: self.origin,
-            attempts: attempts.checked_add(1).filter(|n| *n <= self.max_attempts)?,
-            submitted: submitted.checked_add(record_bytes).filter(|n| *n <= self.max_submitted_bytes)?,
+            limits,
+            admission,
+            opened: origin,
+            attempts: attempts.checked_add(1).filter(|n| *n <= limits.max_attempts)?,
+            submitted: submitted.checked_add(record_bytes).filter(|n| *n <= limits.max_submitted_bytes)?,
         })
+    }
+
+    // The caller checks the signature and individual packet cap against
+    // the opening witness. Account even a charged, rejected final frame.
+    pub(super) fn submit(self, origin: AcceptedOrigin, signed_bytes: u64) -> Option<Self> {
+        if !assignment_tx_precedes_v2(self.opened, origin)
+            || origin.accepted_daa >= self.limits.before_daa
+            || self.attempts > self.limits.max_attempts
+            || signed_bytes == 0
+        {
+            return None;
+        }
+        let submitted = self.submitted.checked_add(signed_bytes).filter(|n| *n <= self.limits.max_submitted_bytes)?;
+        Some(Self { submitted, ..self })
+    }
+}
+
+impl NativeAssignedPanelStepV2 {
+    fn opening(&self, previous: Option<ProverUsage>, record_bytes: u64) -> Option<ProverUsage> {
+        ProverUsage::open(previous, self.limits, self.admission, self.origin, record_bytes)
     }
 
     fn frame(&self, usage: ProverUsage, original: AcceptedMaterial, opened: AcceptedOrigin, signed_bytes: u64) -> Option<ProverUsage> {
         if original != usage.admission
             || original != self.admission
             || opened != usage.opened
-            || !assignment_tx_precedes_v2(opened, self.origin)
-            || usage.attempts > self.max_attempts
-            || signed_bytes == 0
+            || self.limits != usage.limits
             || signed_bytes > self.max_signed_bytes
         {
             return None;
         }
-        let submitted = usage.submitted.checked_add(signed_bytes).filter(|n| *n <= self.max_submitted_bytes)?;
-        Some(ProverUsage { submitted, ..usage })
+        usage.submit(self.origin, signed_bytes)
     }
 }
 
@@ -518,7 +566,7 @@ impl PanelFrameAuthorityV2 for NativeAssignedPanelAuthorityV2 {
         let step = step.as_ref().ok_or_else(missing)?;
         if step.result != result.id()
             || step.author != witness.author
-            || step.origin.accepted_daa >= step.before_daa
+            || step.origin.accepted_daa >= step.limits.before_daa
             || misaka_palw_positive_contract::identity::principal(&step.key) != witness.author
         {
             return Err(refuse("actual historical/current prover role"));
@@ -994,10 +1042,8 @@ fn find_prover_step(
         if registered.pubkey.as_slice() != role.key.as_slice() {
             return Err(refuse("actual registered work key differs"));
         }
-        let (before_daa, max_submitted_bytes, max_attempts) = match &role.authorization {
-            AssignmentRoleAuthorizationV2::Initial => {
-                (a.prover_consent.build_before_daa, a.prover_consent.max_submitted_bytes, a.prover_consent.max_attempts)
-            }
+        let limits = match &role.authorization {
+            AssignmentRoleAuthorizationV2::Initial => ProverLimits::initial(&a.prover_consent),
             AssignmentRoleAuthorizationV2::Joined(join) => {
                 let NativeRowBody::AssignmentProverFunding(funding) =
                     required(state, NativeRowKey::AssignmentProverFunding { assignment: a.id(), prover: role.bond })?
@@ -1024,14 +1070,12 @@ fn find_prover_step(
                 if !matches!(purpose, AssignedProverUseV2::Frame(_)) && funding.current_outpoint.is_none() {
                     return Err(refuse("drained prover account cannot accept new work"));
                 }
-                (join.service_before_daa, join.max_submitted_bytes, join.max_attempts)
+                ProverLimits::joined(join)
             }
         };
-        let max_signed_bytes = material
-            .positive_policy
-            .max_frame_bytes
-            .checked_add(misaka_palw_positive_contract::identity::SIGNATURE_BYTES as u64)
-            .filter(|n| *n <= max_submitted_bytes)
+        let before_daa = limits.before_daa;
+        let max_signed_bytes = limits
+            .packet_limit(material.positive_policy.max_frame_bytes)
             .ok_or_else(|| refuse("original signed prover packet cap"))?;
         if origin.accepted_daa >= before_daa && purpose == AssignedProverUseV2::SourceRequest {
             continue;
@@ -1047,9 +1091,7 @@ fn find_prover_step(
             author,
             key: role.key,
             max_signed_bytes,
-            max_attempts,
-            max_submitted_bytes,
-            before_daa,
+            limits,
             admission: role.admission,
             origin,
         });

@@ -1036,10 +1036,8 @@ mod tests {
             author: principal(&[3; PUBKEY_BYTES]),
             admission,
             origin: position(ordinal),
-            max_attempts: 2,
-            max_submitted_bytes: 30_000,
             max_signed_bytes: 10_000,
-            before_daa: 9,
+            limits: ProverLimits { max_attempts: 2, max_submitted_bytes: 30_000, before_daa: 9 },
         };
         let mut duplicate = step(old, 2);
         duplicate.origin.carrier_transaction = old.origin.carrier_transaction;
@@ -1194,9 +1192,7 @@ mod tests {
                 author,
                 key,
                 max_signed_bytes: 10000,
-                max_attempts: 2,
-                max_submitted_bytes: 12000,
-                before_daa: 9,
+                limits: ProverLimits { max_attempts: 2, max_submitted_bytes: 12000, before_daa: 9 },
                 admission: material(1),
                 origin: material(2).origin,
             }))),
@@ -1262,9 +1258,7 @@ mod tests {
             author,
             key,
             max_signed_bytes: 10_000,
-            max_attempts: 3,
-            max_submitted_bytes: 40_000,
-            before_daa: 10,
+            limits: ProverLimits { max_attempts: 3, max_submitted_bytes: 40_000, before_daa: 10 },
             admission: material(1),
             origin: material(3).origin,
         };
