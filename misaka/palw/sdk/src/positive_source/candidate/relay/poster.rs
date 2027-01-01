@@ -386,7 +386,7 @@ fn poster_draft_keeps_one_close_receipt_and_rebinds_the_successor_to_fee_change(
     let debit = q.debit;
     let coin = |amount| UtxoEntry::new(amount, p2pkh_mldsa87_spk(&sender.as_bytes()), 10, false);
     let h = Hash64::from_u64_word;
-    let build = |now, coins, fees| draft(&SIMNET_PARAMS, now, &q, coins, fees, None);
+    let build = |now, coins: &[UtxoEntry; 2], fees| draft(&SIMNET_PARAMS, now, &q, coins, fees, None);
     let spend = build(30, &coins, fees).unwrap();
     assert_eq!(spend.outputs.iter().map(|o| o.value).collect::<Vec<_>>(), [20_000_000, 70_000_000, 9_000_000]);
     assert!(spend.inputs.iter().all(|input| input.signature_script.is_empty()));

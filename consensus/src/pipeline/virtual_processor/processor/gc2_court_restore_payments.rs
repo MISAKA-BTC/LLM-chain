@@ -537,8 +537,8 @@ mod tests {
         assert!(check(&diff, Ok(Some(coin.clone()))).is_err());
         diff.add.insert(fee, coin.clone());
         assert!(check(&diff, Ok(Some(coin))).is_err());
-        assert!(check(&diff.to_reversed(), Ok(None)).is_err());
         assert_eq!(check(&diff, Err(io::ErrorKind::WouldBlock.into())).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert!(check(&diff.to_reversed(), Ok(None)).is_err());
     }
 
     #[test]

@@ -484,7 +484,7 @@ fn expired_poster_refund_replays_both_legs_and_the_same_selected_cursor() {
         b.check_archived_assignment_debit_v2((prefix, &confirmed), d, (frame, None), &tx, &populated, None)
     };
     let before = crate::palw_positive_rows_v2::PositiveRowsV2::new(&parent).assignment(quoted.assignment).unwrap();
-    let posted = |state, tx: &crate::tx::Transaction, fee| quoted.posted_return(state, &before, tx, &populated, fee);
+    let posted = |state: &PalwChainStateV2, tx: &crate::tx::Transaction, fee| quoted.posted_return(state, &before, tx, &populated, fee);
     assert_eq!(posted(&confirmed, &tx, 10).unwrap(), event);
     assert_eq!(posted(&replayed, &tx, 10).unwrap(), event);
     assert!(posted(&reverted, &tx, 10).is_err());

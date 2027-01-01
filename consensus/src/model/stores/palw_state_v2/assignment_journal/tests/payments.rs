@@ -137,7 +137,7 @@ fn retained_refund_has_one_literal_decision_and_cannot_hide_a_second_input_or_or
     let first = refund(&a, &close, origin(9));
     let second = AssignmentSettlementRow { ordinal: 1, once: AcceptedMaterial { origin: first.origin, digest: d(64) }, ..first };
     let proof = first.receipt;
-    let read = |rows, heap, work| {
+    let read = |rows: &Aux, heap, work| {
         let mut p = Payments::open(rows, &a, heap, work, PaymentOrder::Reopen)?;
         let cost = (p.heap, p.work);
         assert!(check(&mut p, first.origin, a.id(), None, &[]).is_err());

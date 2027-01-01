@@ -217,7 +217,7 @@ pub(super) fn check_return(state: &State, reservation: Hash64, amount: u64, tail
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::{
+    use crate::palw_state_v2::qf1_terminal_court::{
         self as terminal,
         g14_final_tests::{first_slot, fixture},
     };

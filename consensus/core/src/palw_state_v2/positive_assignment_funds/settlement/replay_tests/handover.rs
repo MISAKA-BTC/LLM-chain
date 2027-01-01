@@ -730,7 +730,7 @@ fn join_archive_preserves_the_original_lease_after_retirement_and_rejects_repric
     use crate::palw_state_v2::positive_assignment::prover_history::installed_join;
     let Body::AssignmentRole(retired) = read(1) else { panic!() };
     let selected = AssignmentRoleRow { retired: true, ..prover.clone() };
-    let installed = |s| installed_join(s, &retired, &selected, &head, &frame);
+    let installed = |s: &PalwChainStateV2| installed_join(s, &retired, &selected, &head, &frame);
     assert_eq!(installed(&next).unwrap(), original);
     assert!(installed(&state).is_err());
     assert!(installed(&later).is_err());
@@ -1461,7 +1461,7 @@ fn personal_case_replay_reopens_both_signed_images_at_the_original_rotation_budg
     let rest =
         check_recovered_join_rotation_v2((&second, &tip, &tip), &a, &last, funding, 500, (16 << 20, used * 2), &schedule).unwrap();
     assert_eq!(rest, used);
-    let chain = |installed, later| {
+    let chain = |installed: &PalwChainStateV2, later: &PalwChainStateV2| {
         check_recovered_join_rotation_v2((&prefix, installed, later), &a, &current, old, 500, (16 << 20, rest), &schedule)
     };
     assert_eq!(chain(&post, &second).unwrap(), 0);
@@ -1965,10 +1965,10 @@ fn personal_service_replay(wrong_recipient: bool) {
     let later =
         AcceptedOrigin { accepted_tx_ordinal: spend.accepted_tx_ordinal + 1, carrier_transaction: NativeHash64([87; 64]), ..spend };
     following.last_settlement = Some(AcceptedMaterial { origin: later, digest: Digest([92; 64]) });
-    rotation::previous_cursor(aux, &now.assignment, &now.funding, &following).unwrap();
+    super::super::rotation::previous_cursor(aux, &now.assignment, &now.funding, &following).unwrap();
     let mut missing_binding = aux.clone();
     missing_binding.remove(&(KERNEL_AUX_TABLE, key.encode())).unwrap();
-    assert!(rotation::previous_cursor(&missing_binding, &now.assignment, &now.funding, &following).is_err());
+    assert!(super::super::rotation::previous_cursor(&missing_binding, &now.assignment, &now.funding, &following).is_err());
     let open = AssignmentRelayOpenV2 { material: a.admission_material, refund_before: 500 };
     let archived = |delta: &PalwStateDeltaV2, tx: &Transaction| {
         boundary.check_archived_assignment_debit_v2((&prefix, &tip), delta, (frame, Some(open)), tx, &populated, None)

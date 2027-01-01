@@ -241,7 +241,7 @@ fn pending_case_rotation_requires_the_selected_case_reservation_and_a_positive_d
     };
     let mut rows = PositiveAuxRowsV2::new();
     insert(&mut rows, Body::Assignment(a.clone()));
-    insert(&mut rows, Body::Funding(f));
+    insert(&mut rows, Body::Funding(f.clone()));
     insert(&mut rows, Body::Case(c));
     let open = AssignmentRelayOpenV2 { material: a.admission_material, refund_before: 500 };
     assert!(open.retained_case(&rows, &a, &mut 4).is_err());
@@ -326,7 +326,7 @@ fn pending_poster_rotation_reopens_the_unspent_account_and_bound_pair_on_both_ed
         funding_outpoint: next.funding_outpoint,
         ..first
     };
-    let replay = |rows, terms| replay_registration(rows, terms, r2);
+    let replay = |rows: &PositiveAuxRowsV2, terms| replay_registration(rows, terms, r2);
     assert!(replay(&rows, terms).is_err());
     insert(&mut rows, Body::FundingRelayCustody(hold.clone()));
     assert_eq!(open.retained_cursors(&rows, &a, 0, 3).unwrap(), 0);

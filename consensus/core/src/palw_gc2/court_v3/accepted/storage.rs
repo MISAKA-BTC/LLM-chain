@@ -327,8 +327,8 @@ mod tests {
         assert!(StorageOriginals::visit(&restored, &records[2..], None, |_| Ok(())).is_err());
         assert!(StorageOriginals::visit(&restored, &records[..2], None, |_| Ok(())).is_err());
         let mut wrong = records.clone();
-        let Record::Publish(_, approvals) = &mut wrong[1].record else { unreachable!() };
-        approvals[0].actor = h(99);
+        let Record::Publish(_, wrong_approvals) = &mut wrong[1].record else { unreachable!() };
+        wrong_approvals[0].actor = h(99);
         assert!(StorageOriginals::visit(&restored, &wrong, None, |_| Ok(())).is_err());
         let mut repriced = records.clone();
         let Record::Publish(a, _) = &mut repriced[1].record else { unreachable!() };
