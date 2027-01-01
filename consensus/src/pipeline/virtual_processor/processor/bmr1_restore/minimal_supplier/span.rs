@@ -2,6 +2,8 @@
 //! first to avoid gathering a forward path. Keep even a create-then-spend
 //! pair with empty endpoints: both physical anchors must show absence.
 use super::*;
+#[path = "replay.rs"]
+mod replay;
 use kaspa_consensus_core::header::Header;
 
 pub(in super::super::super) type Coins<const N: usize> = [Option<UtxoEntry>; N];
@@ -80,12 +82,13 @@ impl<const N: usize> Span<N> {
     }
 }
 
-// Reopen the complete ordinary acceptance and full UTXO delta for every
-// intervening child. A second missing row is returned directly. The walk
-// cannot recursively acquire another copy of the two boundary tables.
+// Reopen the authenticated delta first. If that exact row is absent,
+// replay the existing accepted bodies without recursively opening tables.
+// An incomplete reconstruction keeps the original missing-row hold.
 pub(super) fn walk<const N: usize>(
     vp: &VirtualStateProcessor,
     keys: &Keys<'_, N>,
+    served: &DbUtxoSetStore,
     profile: kaspa_consensus_core::palw_gc2::profile::Gc2Profile,
     low: &Header,
     high: Arc<Header>,
@@ -108,14 +111,21 @@ pub(super) fn walk<const N: usize>(
         if vp.utxo_commitment_scheme_at(parent.daa_score) != vp.utxo_commitment_scheme_at(high.daa_score) {
             return Ok(None);
         }
-        let change = vp.reopen_debits_v3(
-            link,
-            high.daa_score,
-            None,
-            Change::empty(),
-            |delta, removed, point, coin| keys.record(if removed { &mut delta.before } else { &mut delta.after }, point, || coin),
-            Ok,
-        )?;
+        let change = vp
+            .reopen_debits_v3(
+                link,
+                high.daa_score,
+                None,
+                Change::empty(),
+                |delta, removed, point, coin| keys.record(if removed { &mut delta.before } else { &mut delta.after }, point, || coin),
+                Ok,
+            )
+            .or_else(|error| {
+                if !missing_delta(&error, high.hash) {
+                    return Err(error);
+                }
+                replay::project(vp, keys, served, &parent, high, link, limit, &guard)?.ok_or(error)
+            })?;
         Ok(Some((parent, change)))
     })
 }

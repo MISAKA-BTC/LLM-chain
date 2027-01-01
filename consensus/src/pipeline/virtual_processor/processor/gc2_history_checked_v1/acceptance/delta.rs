@@ -70,10 +70,13 @@ fn follow(rows: &mut [Source], group: usize, id: BlockHash) {
     }
 }
 
-fn read_group(
+// A full candidate list must still name every entry in the original
+// body. A committed subset keeps the original indices but may omit
+// unaccepted transactions. Both paths charge and verify the whole body.
+pub(in super::super::super) fn read_group(
     vp: &VirtualStateProcessor,
     group: &Group,
-    n: usize,
+    full_group: Option<usize>,
     remaining_bytes: &mut u64,
     mut visit: impl FnMut(u32, &kaspa_consensus_core::tx::Transaction) -> io::Result<()>,
 ) -> io::Result<()> {
@@ -83,11 +86,11 @@ fn read_group(
     let hash = group.block_hash;
     let header = vp.headers_store.get_header(hash).map_err(reader_store_io_error)?;
     check_history_header_v1(&header, hash)?;
-    let count = group.accepted_transactions.len() as u64 + u64::from(n != 0);
+    let count = full_group.map(|n| group.accepted_transactions.len() as u64 + u64::from(n != 0));
     vp.block_transactions_store
-        .with_acceptance_body_v1(hash, count, remaining_bytes, |body| {
+        .with_acceptance_body_v1(hash, count.unwrap_or(u64::MAX), remaining_bytes, |body| {
             verify_stored_body(&Block::from_arcs(header, body.clone()), hash)?;
-            if body.len() as u64 != count {
+            if count.is_some_and(|n| body.len() as u64 != n) {
                 return Err(invalid("GC2 projection body length changed"));
             }
             for entry in &group.accepted_transactions {
@@ -134,7 +137,7 @@ pub(super) fn project(
     rows.try_reserve_exact(count).map_err(|_| ErrorKind::OutOfMemory)?;
     debits.try_reserve_exact(input_count).map_err(|_| ErrorKind::OutOfMemory)?;
     for (group, g) in groups.iter().enumerate() {
-        read_group(vp, g, group, remaining_bytes, |index, tx| {
+        read_group(vp, g, Some(group), remaining_bytes, |index, tx| {
             rows.push(Source { id: tx.id(), group, index, selected: group == 0 && index == 0 });
             index_inputs(&mut debits, input_count, tx.id(), &tx.inputs)
         })?;
@@ -163,7 +166,7 @@ pub(super) fn project(
     // the earlier sources once, without recursive reads or subset search.
     for (group, g) in groups.iter_mut().enumerate().rev() {
         if group > 0 && g.accepted_transactions.iter().any(|e| chosen(&mut rows, group, e.index_within_block, e.transaction_id)) {
-            read_group(vp, g, group, remaining_bytes, |index, tx| {
+            read_group(vp, g, Some(group), remaining_bytes, |index, tx| {
                 if chosen(&mut rows, group, index, tx.id()) {
                     for input in &tx.inputs {
                         follow(&mut rows, group, input.previous_outpoint.transaction_id);

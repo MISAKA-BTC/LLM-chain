@@ -4,6 +4,7 @@
 //! For historical folds, the original UTXO delta may identify the sources.
 //! No subset search, status change, DB write or repair of malformed rows.
 mod delta;
+pub(in super::super) use delta::read_group;
 use super::{VirtualStateProcessor, binding_error, check_history_header_v1, invalid, reader_store_io_error};
 use crate::model::stores::{headers::HeaderStoreReader, qf1_legacy::verify_stored_body};
 use kaspa_consensus_core::{
@@ -77,7 +78,7 @@ fn project(groups: &mut AcceptanceData, ids: &[BlockHash]) -> bool {
     rest.is_empty()
 }
 
-fn matches_ids(groups: &AcceptanceData, previous: BlockHash, expected: BlockHash) -> io::Result<bool> {
+pub(in super::super) fn matches_ids(groups: &AcceptanceData, previous: BlockHash, expected: BlockHash) -> io::Result<bool> {
     let count = groups.iter().try_fold(0usize, |n, g| n.checked_add(g.accepted_transactions.len())).ok_or(ErrorKind::OutOfMemory)?;
     {
         // One ID vector, stable sort scratch, and fewer than 4N tree nodes.

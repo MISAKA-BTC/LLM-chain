@@ -4,6 +4,7 @@ mod rpc;
 mod carrier;
 mod debits;
 mod acceptance;
+pub(super) use acceptance::{matches_ids as matches_accepted_ids, read_group as read_accepted_group};
 pub(super) use carrier::CarrierFloorV1;
 pub(super) use rpc::ReaderPaths;
 use super::*;

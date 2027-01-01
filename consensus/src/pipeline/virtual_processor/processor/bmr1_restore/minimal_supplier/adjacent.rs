@@ -214,11 +214,11 @@ pub(in super::super) fn snapshots<const N: usize, R>(
             .ok_or_else(|| invalid("supplier snapshot workspace overflow"))?;
         let _lease = reserve_native_pending_requests_v1(bytes as u64).map_err(availability::native)?;
         let limit = profile.manifest().history.max_parent_reads;
-        let Some(prefix) = span::walk(vp, keys, profile, &served_header, parent, limit, guard)? else {
+        let served = vp.pruning_meta_stores.try_read().ok_or_else(changed)?.utxo_set.clone_with_new_cache(CachePolicy::Empty);
+        let Some(prefix) = span::walk(vp, keys, &served, profile, &served_header, parent, limit, guard)? else {
             return Ok(None);
         };
         guard()?;
-        let served = vp.pruning_meta_stores.try_read().ok_or_else(changed)?.utxo_set.clone_with_new_cache(CachePolicy::Empty);
         let rows = scan_table(
             keys,
             (vp.utxo_commitment_scheme_at(served_header.daa_score), served_header.utxo_commitment),
@@ -229,7 +229,7 @@ pub(in super::super) fn snapshots<const N: usize, R>(
         )?;
         let before = prefix.open(rows, false)?;
         guard()?;
-        let Some(suffix) = span::walk(vp, keys, profile, &child, tip_header.clone(), limit, guard)? else {
+        let Some(suffix) = span::walk(vp, keys, &served, profile, &child, tip_header.clone(), limit, guard)? else {
             return Ok(None);
         };
         guard()?;
