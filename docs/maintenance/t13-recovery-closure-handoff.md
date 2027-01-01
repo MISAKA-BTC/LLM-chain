@@ -457,3 +457,5 @@
 第282回 LLMarket実装末尾 `5cd07d6493`、Studio `867deae`。[Court交代時の実提出量、共通通し番号と一回消費、GC2の保存点、復旧審査の停止原因](t13-implementation-finish92-handoff.md#handoff282)。RFC-0001・0009・0010・0012・0018・0019。[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、外部待ち2。全口閉鎖、個別保管の全期間履行・失権と独立承認後の復帰は未完。
 
 第283回 LLMarket実装末尾 `49ddc0012f`、Studio `867deaeae5`。[個人別予算の再読、A口の支払、資料解放、復旧時の支払順](t13-implementation-finish92-handoff.md#handoff283)。RFC-0001・0009・0010・0012・0018・0019。[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。全口精算、保管者別の全期間履行・失権、独立承認後の復帰は未完。
+
+第284回 LLMarket実装末尾 `88b8dcb5ad`、Studio `867deaeae5`。[初回構成と共通R30・R05の回帰](t13-implementation-finish92-handoff.md#handoff284)。RFC-0001・0009・0010・0012・0018・0019。[99行](t13-implementation-finish92.md)の実装確認80、要修正16、検証のみ1、承認・外部入力待ち2を保持。最小GC2で両追加契約の発効予定と継承債務がなければ14行を条件付きで分離し、85行中80行が静的確認済み。

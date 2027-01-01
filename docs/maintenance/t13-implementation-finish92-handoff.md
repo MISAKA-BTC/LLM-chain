@@ -3516,3 +3516,41 @@ Rust 15ファイル +834/−62、回帰10件追加。Pythonは台帳点検と回
 ### 静的確認と引継ぎ
 
 Rust 23ファイル +1162/−140、回帰10件追加。LLMarket `dd1427441d`・Studio `4ea180a` からの現存差分のRust 1156・30（式断片1件は関数内）、Python 118、TOML 8、lock 1、JSON 3、proto 1、TS 19、TSX 11を構文確認。差分検査成功。仮マージ先はLLMarket `348a9547dc`・Studio `44faee8ea8`、競合なし。既存のAGENTS.mdの変更を保全。[合成入力8件](t13-recovery-closure-api.md)は共通予約不足でプレビュー照合まで。 `python3 -B scripts/drills/t13_closure_coverage.py` で[99行](t13-implementation-finish92.md)と[5表・全20行](t13-recovery-closure-matrix.md#coverage282)を再集計。実装確認80、要修正16、検証のみ1、承認・外部入力待ち2。型検査・ビルド・回帰実行・[実動判定](t13-recovery-closure-drill.md#funds283)、R19独立監査・R63資源実測・R66性能は①に引継ぎ。署名・実資金操作、配備、公開発効、push、実マージなし。
+
+<a id="handoff284"></a>
+## 第284回　初回構成と共通R30・R05
+
+第283回 `0321a23908` から復元専用枝の統合先 `codex/t13-implementation-finish92` で継続。実装末尾 `88b8dcb5ad`、Studio `867deaeae5` は変更なし。T13新規Genesis。T12移行は対象外。
+
+### 初回構成の前提と適用範囲
+
+初回の実装対象は最小検証GC2、条件付きUTXOによる共通精算、Native市場とWallet。EVM非搭載ノードの有償PQ起動は別工程とし、`paid_native_pq.rs` の占有原本照合・D07の独立認可を維持。市場7件は静的確認まで。QF1のREVIEW_HOLD・公開発効・公開Genesisの値は変更していない。
+
+統合側の調査 `evidence/finish92-scope-283.md` と起動処理 `ba0326b262` の `direct_launch.py` を確認。隔離側は最小GC2採用時に親4台、Genesis、起点、基底profile、以前の設定・予定・識別ID、発効DAAを照合する。①は固定候補の実値と未決債務を別途確認する。実際の初回Mainnetの契約や署名をここで決定していない。
+
+| 条件 | 取扱い |
+|---|---|
+| RFC-0010 §11.1 の新規Openを採用しない | R01・R02・R20〜R25の8行を保留。`config/params/validation.rs → validate_palw_positive_assignment_v2` は発効設定を拒否。 |
+| RFC-0009 §15 の従来型GC2CRT03を採用しない | R09・R10・R13・R14・R17・R26の6行を保留。`court_v3/registration.rs` のRELEASESは空、check_profileは最小GC2発効中の登録を拒否し、admitは許可のない版指定を拒否。最小GC2自身のCourt・反証・回収・返金は対象に残す。 |
+| 発効済み・予定あり・受付済みの履歴や債務あり・原本不明 | 契約ごとに除外を取り消し、元の版・時計で再照合。未確認なら保留して再取得。旧債務や保全停止を消去しない。 |
+
+`9317fcb3e0` の `scripts/drills/t13_closure_coverage.py` で[99行](t13-implementation-finish92.md)の実装確認80、要修正16、検証のみ1、承認・外部入力待ち2を維持。両契約が対象外との条件を満たした場合の別集計は80/85（94.1%）、要修正R30・R05、検証R66、外部R19・R63。`test_minimal_projection_requires_explicit_absence_and_preserves_shared_work` は未知・片方・両方の母数99・91/93・85を確認する。集計は発効判定も実動合格も付与しない。
+
+### ①の優先回帰と期待値
+
+- 起動境界 `fe8db8b920`。`minimal_launch_cannot_arm_an_assignment_by_scheduling_its_probe`、`minimal_activation_never_supplies_a_conventional_court_release`、既存 `historical_registration_cannot_supply_a_missing_or_nested_court_signature`。予定だけで受付を許可せず、発効前後で誤登録と告知を拒否する。
+- R30 `21488530b7`・`88b8dcb5ad`。`minimal_review_fee::validation::validate_state` は支払ごとに取引を一度だけ取り出し、入力の組をOriginalの実払と照合。`check_delta` と `review_change` で解放点・直前の釣銭と順序を再照合。`one_review_input_cannot_fund_two_payments_or_an_original_fee`、`review_release_can_share_the_last_acceptance_but_never_precede_it`、拡張 `same_acceptance_review_change_replays_both_fees_after_account_release` で同一DAA、最終支払と同じ選択点での解放、別出力の使用を許し、二重使用・時計逆行・解放後の変更を拒否。
+- R30 `ba2f9ca94b`・`88b8dcb5ad`。`minimal_supply_accepts_open → record_probe → authenticated_supply_from_route`。供給開始の2入力に未決Job・役務料の釣銭・担保・予約を流用できない。競合時は通常要求への移行を拒否。`startup_postage_preserves_pending_original_and_review_change_on_either_input`、`startup_coordinates_never_reuse_a_prior_debit_even_across_payment_roles` で各座標の実支払と参照料を再読し、同一人の別出力を許容する。
+- R30 `fdd8599ff3`。`bmr1/qf1/accounting/restore/payments`。`restored_reporter_tranche_cannot_reserve_model_quota_or_another_liability`、`restored_reporter_window_advances_only_after_drain_and_never_beyond_the_tip` で実回収由来の分割待機に別予算・モデル枠・新しい担保責任がないことを確認。待機時は発生DAA＋W、支払後は発生から先端までの実払可能時点＋Wに限定。実際のcoinbase出力と全原資・未発行予約、撤回後の実残高の一致は引き続き要確認。
+- R05 `dabedc5949`・`82fba3d492`。`Approved::check → inherited_external → Assessment::conclude` と `stopped_attempt → adopt`。`historical_payment_replay_keeps_the_anchor_clock_separate_from_a_later_export`、`stopped_handoff_reopens_the_owner_after_review_before_any_staging`、既存 `stopped_handoff_retries_only_reads_and_never_reenters_staging`。原時点の署名根と選択位置を保持し、履歴再生後・書込み前に所有者を再確認。世代が変われば停止し、読取不足のみ原期限内に再審査。独立配布の承認原本、最終既払照合、全原因の解除と全writerの復帰は未完。
+
+### 方針変更前の成果の保全
+
+追加契約の個別実装は保留。既存差分の回帰は互換確認用。初回構成の受入件数に加えない。
+
+- `c0ef03ad51`・`5dba04cd86` はJoin後に未使用で閉じたA口の返金、固定役務の原期限、成功・失敗時の元本と留保。`joined_unused_return_keeps_original_fee_and_capital_until_full`、`joined_unused_close_requires_each_nonempty_source_once_in_payer_order`、`joined_poster_window_distinguishes_retention_from_decisions_and_open`、`r1_refund_preview_must_not_spend_the_same_principal_after_an_earlier_decision`、`restored_worker_decision_is_a_separate_spend_with_its_own_reserves`。作業途中だった履歴再読5ファイルは `codex/t13-deferred-assignment-284` の `c42f0a3ef6` に退避し、初回候補に含めない。
+- `ccb34a1f4e` は従来型の資料解放と交代前の原資照合。`a_generic_provider_failure_cannot_create_a_native_payment_or_checkpoint_refund`、`retired_storage_is_checked_before_the_first_payment_of_a_successor`、`checkpoint_queue_reopens_the_whole_service_prefix_without_spending_provider_reserves`。一般の停止事実から特定の不履行や返金を導かない。
+
+### 静的確認と担当境界
+
+第283回からRust 30ファイル +1227/−140、Python 2ファイル +41、追加回帰Rust 18件・Python 1件。LLMarket `dd1427441d`・Studio `4ea180a` からの現存差分Rust 1164・30（式断片1件は関数内）、Python 118、TOML 8、lock 1、JSON 3、proto 1、TS 19、TSX 11を構文確認。差分検査と仮マージ先LLMarket `348a9547dc`・Studio `44faee8ea8` に競合なし。作業中のAGENTS.mdは保全。[合成入力10件](t13-recovery-closure-api.md)は共通予約不足でプレビュー照合まで。型検査・ビルド・回帰実行・[実動](t13-recovery-closure-drill.md#funds284)は①の担当。独立監査R19・実機測定R63・並列比較R66を保持。会期、実マージ、署名・資金操作、配備、公開発効、pushなし。

@@ -316,6 +316,8 @@ Rust固定版 `43ff14d38a` の対象回帰197件成功、2件未実施。通常w
 
 [第283回の実装と回帰](docs/maintenance/t13-implementation-finish92-handoff.md#handoff283)で旧試行の本人別上限、A口役務費と成功・不成功の実支払履歴、GC2解放、復旧支払の原時点を照合。①は[全46行とTB1追加6群](docs/maintenance/t13-recovery-closure-drill.md#funds283)で原本欠落、撤回・再開、両IBDを確認する。
 
+[第284回の実装と回帰](docs/maintenance/t13-implementation-finish92-handoff.md#handoff284)。新規Genesisは最小GC2、限定Assignment・GC2CRT03の個別実装を保留。共通R30の実原資・支払とR05の独立復帰を優先する。①は[全46行とTB1追加6群](docs/maintenance/t13-recovery-closure-drill.md#funds284)で適用条件、実UTXO、停止と再開を照合する。
+
 ## 2026-12-28　T13 通常経路と復元の要件照合　Codex②
 
 `codex/t13-recovery-closure` の分岐元は `8b22eee2546959ab57eea52c2268e6e17d299a8d`。実装基準48bcc796cf・共有資料基準89cde7c3ab・②a9b2e96a7f・④54be88967cを含む。[担当仕様](docs/maintenance/t13-codex2-closure-goal.md)、[共通の20行と判定条件](docs/maintenance/t13-rfc-closure.md)、[共有資料の受入条件](docs/maintenance/t13-codex2-material-retention-goal.md)を適用。T13新規Genesis。T12移行、隔離V2の公開利用、実マージ、ビルド、型検査、試験実行、公開操作は対象外。
