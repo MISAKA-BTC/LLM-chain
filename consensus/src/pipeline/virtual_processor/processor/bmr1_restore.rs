@@ -20,6 +20,8 @@ use std::{io, sync::atomic::Ordering};
 
 #[path = "gc2_material_inputs.rs"]
 pub(super) mod material;
+#[path = "bmr1_restore/minimal_supplier.rs"]
+mod minimal_supplier;
 
 fn invalid(why: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, why)
@@ -122,6 +124,7 @@ impl VirtualStateProcessor {
             }
             selected(point)
         })?;
+        minimal_supplier::check(self, state, virtual_state, selected)?;
         self.check_gc2_retired_court_coins_v3(state, virtual_state.map(|v| &v.utxo_diff), selected)?;
         // Restore the selected point, not a later virtual spend. The same
         // check runs before pruning import, cold reopen and recovery install.
