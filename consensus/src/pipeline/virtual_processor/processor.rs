@@ -2924,8 +2924,21 @@ impl VirtualStateProcessor {
                         bond_view.apply(&self.dns_bond_mutations_for_chain_block(current, bond_view));
                     }
                 }
-                Err(StoreError::KeyNotFound(_)) => {
-                    if self.statuses_store.read().get(current).map_err(|error| self.gc2_wake.read_fault(error))? == StatusDisqualifiedFromChain {
+                Err(missing @ StoreError::KeyNotFound(_)) => {
+                    let status = self.statuses_store.read().get(current).map_err(|error| self.gc2_wake.read_fault(error))?;
+                    let header = self.headers_store.get_header(current).map_err(|error| self.gc2_wake.read_fault(error))?;
+                    let pov_daa_score = header.daa_score;
+                    let profile = self.native_redemption_params_v33.isolated_gc2_profile_at(pov_daa_score);
+                    // A missing delta on an accepted branch is a history gap.
+                    // Never enter first execution and repeat the PALW, payment
+                    // and notification writers against an existing commitment.
+                    if (profile.is_some() || header.version == kaspa_consensus_core::header::GC2_HEADER_VERSION)
+                        && !gc2_history_v1::may_execute_without_delta(status)
+                    {
+                        warn!("Holding GC2 forward walk at {diff_point}: UTXO history for {current} ({status:?}) is missing");
+                        return Err(self.gc2_wake.read_fault(missing));
+                    }
+                    if status == StatusDisqualifiedFromChain {
                         // A persisted disqualified status is only a cache of a past validation result. Re-run the
                         // deterministic checks when the block becomes a selected-chain candidate again so nodes can
                         // recover after liveness-first rule changes without wiping their local DAG state. Blocks that
@@ -2933,10 +2946,7 @@ impl VirtualStateProcessor {
                         debug!("Revalidating previously disqualified selected-chain block {}", current);
                     }
 
-                    let header = self.headers_store.get_header(current).map_err(|error| self.gc2_wake.read_fault(error))?;
                     let mergeset_data = self.ghostdag_store.get_data(current).map_err(|error| self.gc2_wake.read_fault(error))?;
-                    let pov_daa_score = header.daa_score;
-                    let profile = self.native_redemption_params_v33.isolated_gc2_profile_at(pov_daa_score);
                     let (gc2_order, mergeset_data, exec_resolved) = if let Some(profile) = profile {
                         let raw = self.gc2_effective_order(profile, selected_parent, header.direct_parents())?;
                         let body = self.block_transactions_store.get(current).map_err(gc2_virtual_v1::local)?;
