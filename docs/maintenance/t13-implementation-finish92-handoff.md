@@ -3591,3 +3591,24 @@ R30は直接反証から個別回収・原資別返金までの終端、未発�
 R30は実署名付き反証から個別回収・返金・未発行予約・後続支出の整合、全応答履歴からの連続した釣銭と残枠の復元、履歴欠落からの再取得と再編・再起動・両IBDを継続確認。選択先で照合できる時点と時計には限界があり、Pruned境界に保持差分がなければ過去の個別支払の実証に使わない。R05は `trust/review.rs` の APPROVED と `review/payments.rs` の INDEPENDENT が空。承認済み独立配布、読取器・再計算器、配布競合以外の原因ごとの復帰と全writer切替は未確認。隔離範囲を維持し、公開権限を追加しない。R19独立監査、R63資源測定、R66性能比較も別判定。
 
 第285回からRust 20ファイル +1154/−114、追加回帰14件。[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、外部2。初回の条件付き集計は85行中80行の静的確認。LLMarket `dd1427441d` とStudio `4ea180a` からの現存差分でRust 1175・30（式断片1件は関数内）、Python 118、TOML 8、lock 1、JSON 3、proto 1、TS 19、TSX 11の構文・差分確認済み。仮マージ先LLMarket `348a9547dc`・Studio `44faee8ea8` に競合なし。 既存のAGENTS.md差分は保全。[合成入力8件](t13-recovery-closure-api.md)は予算不足でプレビュー照合まで。①が型検査・ビルド・対象回帰と[全46行・TB1追加6群](t13-recovery-closure-drill.md#funds286)を実施。実マージ、署名、資金操作、配備、公開発効、pushなし。
+
+<a id="handoff287"></a>
+## 第287回　最小GC2の供給者原資、未発行枠と独立復帰の書込み元
+
+第286回 `e335cba0d1` から `codex/t13-implementation-finish92` で継続。LLMarket実装末尾 `edd047f276`。Studioは `867deaeae5` のまま。T13新規Genesis向けの[初回構成](#handoff284)で限定Assignment 8行・従来型GC2CRT03 6行を条件付き保留。`validate_palw_positive_assignment_v2` は発効設定を拒否し、`court_v3/registration.rs` の RELEASES は空で最小GC2との併用も拒否する。予定・発効・既存債務がある場合は該当契約を対象へ戻す。原本不明なら保留し再取得する。EVM占有原本、D07の独立認可、QF1のREVIEW_HOLD、公開条件を維持。
+
+### ①の対象回帰と期待結果
+
+- R30 `ad6fce6f34`。`minimal_change_follows_spent_pairs_across_tied_clocks_and_mixed_payers`、`minimal_change_rejects_split_pairs_reused_debits_and_reversed_clocks`、`minimal_pair_journal_cannot_leave_an_intermediate_owner_on_either_replay_direction`、`minimal_response_edge_charges_only_the_original_supplier_and_preserves_zero_allowance`。選択状態を復元する `visit_minimal_supplier_funds` はClaim単位で作業領域を予約。要求の一括支払、開始時の直接供給、第三者負担と担当者本人の実費を分離し、元の2入力から実際の支出順に両方の釣銭と残枠を復元する。同じ時刻でも順序を失わず、片側変更、重複、逆行を拒否。再適用と撤回で元の担当者、両方の予約と残枠が一致すること。
+- R30 `4008b162a9`。`supplier_child_reconciles_real_spends_and_change_at_acceptance_not_publication`、`supplier_debits_belong_to_the_security_parent_and_original_positions`、`supplier_original_is_required_until_release_and_cannot_reappear_after_payment`、`supplier_tip_allows_pending_or_both_exact_virtual_debits_and_change`。`check_restored_custody_v1 → minimal_supplier::check` で元の署名付き応答と参照、受付位置、UTXOの名義・額・生成DAA、後続支出を照合。先端に残る応答は仮想受理なし又は両方受理済み。片側だけの仮想支払を拒否。Prunedの提供・取込、履歴再取得とArchivalで同じ選択子を確認する。
+- R30 `edd047f276`。`supplier_selection_tracks_both_live_outputs_even_when_no_quote_remains`。`palw_locked_bond_outpoints_with_point_v1_impl` からWalletと通常のJob原資選択へ現行2入力を渡す。支払残枠ゼロでも責任終了まで除外し、片方だけの消失や余分な予約は読取失敗。正規供給者は `palw_qf1_supplier_reply_funding` で元の入力と当該Claimの現行ペアを確認する。
+- R30 `cda4b5064a` と `ad6fce6f34`。`expired_exec_returns_reward_room_once_for_a_distinct_follow_on_job`、`expiry_checks_every_exec_owner_and_issuance_before_releasing_the_first_job`、`expiry_replay_pairs_each_receipt_with_its_actual_reward_debit_and_due_delete`。最小GC2で未発行枠を返す前に元Job、EXEC、発行履歴と原期限を照合。`finish_minimal_expiry` は再生前後の両側、`check_minimal_expiry_prefix` は読取済みの範囲について、モデル、担保、短期枠の減額と一つの期限切れ記録・索引削除を照合。既返却時のゼロと後続Jobによる再利用を許し、新規通貨を作らない。
+- R05 `8ad93fd667`。`missing_writer_during_signing_withdraws_both_leases_without_creating_a_stop_cause`、`only_the_published_factory_processor_can_announce_an_external_writer_cut`、`receipt_rejects_a_retired_writer_after_freshness_before_the_journal_callback`。同期読取先と現に公開中の書込み元を分離する。`gc2_publication_ready_v1` と受領書の記録直前に現writerと支払検証を確認。現writer消失時は署名用の両権限を撤回し、停止原因を捏造しない。独立原本と同じ選択点を再確認できるまで保留する。
+
+### 保留と次の確認
+
+R30の資金選択除外は通常送金の全入口での合意拘束を保証しない。`palw_v2_locks_and_tb1_inputs → populate_selected_funding` には供給者ペアの支出条件が未接続。応答記録時には予約は釣銭へ移り、実際の支出受理は選択子になる。正規の応答と参照を一体で検査し、同じ候補内の後続消費・別用途・手数料への流用を拒否する必要がある。リレーとテンプレートの事前確認も照合する。RFC-0012 §13.5に従い全入口で強制できない契約は発効対象外。旧契約に遡及せず、発効値を追加していない。履歴差分のない時点では既返却の正確な額を推定しない。実署名付き反証から回収・返金、選択子の支払原本とPruned境界での再取得も実証待ち。
+
+R05は `trust/review.rs` の APPROVED と `review/payments.rs` の INDEPENDENT が空。承認済み独立配布、読取器・再計算器、配布競合以外の原因ごとの復帰と全writer切替は未確認。隔離範囲を維持。R19独立監査、R63資源測定、R66性能比較も別判定。
+
+第286回からRust 19ファイル +1620/−33、追加回帰15件。[99行](t13-implementation-finish92.md)は実装確認80、要修正16、検証のみ1、外部2。初回の条件付き集計は85行中80行の静的確認。LLMarket `dd1427441d` とStudio `4ea180a` からの現存差分でRust 1180・30（式断片1件は関数内）、Python 118、TOML 8、lock 1、JSON 3、proto 1、TS 19、TSX 11の構文・差分確認済み。仮マージ先LLMarket `348a9547dc`・Studio `44faee8ea8` に競合なし。既存のAGENTS.md差分は保全。[合成入力8件](t13-recovery-closure-api.md)は予算不足でプレビュー照合まで。①が型検査・ビルド・対象回帰と[全46行・TB1追加6群](t13-recovery-closure-drill.md#funds287)を実施。実マージ、署名、資金操作、配備、公開発効、pushなし。
