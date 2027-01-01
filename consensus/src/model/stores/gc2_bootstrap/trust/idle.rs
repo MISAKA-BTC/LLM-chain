@@ -207,11 +207,16 @@ impl Guard {
             let mut found = false;
             let mut lost = false;
             for entry in fs::read_dir(&self.evidence)? {
-                let name = entry?.file_name();
+                let entry = entry?;
+                let name = entry.file_name();
                 if name != super::companion::OWNER && name != "stopped-v1" {
-                    found = true;
                     let Some(label) = name.to_str() else { continue };
-                    lost |= self.conflict_without_intent(label)?;
+                    // A failed lookup cannot vouch for a copy or supply
+                    // the first stop. Still queue other complete saves.
+                    lost |= self.unbacked_copy(label).unwrap_or(true);
+                    if !found {
+                        found = super::persistence::retained_entry(&self.evidence, &entry, label, self.manifest).unwrap_or(false);
+                    }
                     if self.corrected.is_none()
                         && let Some(id) =
                             label.strip_prefix(super::persistence::INTENT).and_then(|s| s.strip_prefix(super::persistence::FAULT))
@@ -227,6 +232,7 @@ impl Guard {
                     }
                 }
             }
+            self.check_directory()?;
             Ok(found && !lost)
         };
         let inventory = has_original_or_intent();
@@ -341,7 +347,7 @@ mod tests {
                 guard.seal(true).unwrap();
                 guard.publish_companion().unwrap();
                 guard.published.store(true, Ordering::Release);
-                guard.stop("first", b"one").unwrap();
+                guard.stop_conflict(guard.manifest, super::super::ManifestV1 { expires_ms: 19, ..guard.manifest }).unwrap();
                 if restart {
                     drop(guard);
                     guard = local(dir.path());
@@ -385,6 +391,38 @@ mod tests {
         assert_eq!(fs::read(reader.evidence.join("lost-custody-v1")).unwrap(), borsh::to_vec(&reader.manifest).unwrap());
         assert_eq!(fs::read(reader.evidence.join("next")).unwrap(), b"later");
         assert!(reader.permit().is_err());
+    }
+
+    #[test]
+    fn a_foreign_file_torn_intent_or_wrong_original_cannot_fill_a_marker_only_restart() {
+        use super::super::{ManifestV1, persistence};
+        let block = Hash64::from_u64_word(75);
+        for name in [
+            "unrelated".to_owned(),
+            format!("{}notice-{block}", persistence::INTENT),
+            format!("{}{block}", persistence::FAULT),
+            format!("notice-{block}"),
+        ] {
+            let dir = get_kaspa_tempdir();
+            let guard = local(dir.path());
+            guard.seal(true).unwrap();
+            guard.publish_companion().unwrap();
+            guard.mark_stopped().unwrap();
+            let path = guard.evidence.join(name);
+            fs::write(&path, b"incomplete").unwrap();
+            drop(guard);
+
+            let reader = local(dir.path());
+            reader.held.store(true, Ordering::Release);
+            reader.prepare_stopped_reader();
+            assert_eq!(fs::read(&path).unwrap(), b"incomplete");
+            fs::remove_file(path).unwrap();
+            reader.published.store(true, Ordering::Release);
+            let pin = reader.manifest;
+            reader.stop_conflict(pin, ManifestV1 { expires_ms: pin.expires_ms + 1, ..pin }).unwrap();
+            assert_eq!(fs::read(reader.evidence.join("lost-custody-v1")).unwrap(), borsh::to_vec(&pin).unwrap());
+            assert!(reader.is_held() && reader.permit().is_err());
+        }
     }
 
     #[test]

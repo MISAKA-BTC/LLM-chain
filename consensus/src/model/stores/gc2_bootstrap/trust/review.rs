@@ -399,6 +399,10 @@ fn check_local_cause(pin: ManifestV1, name: &str, bytes: &[u8]) -> io::Result<Lo
     Err(invalid("local stop cause is not bound to the protected origin"))
 }
 
+pub(super) fn retained_local_cause(pin: ManifestV1, name: &str, bytes: &[u8]) -> bool {
+    check_local_cause(pin, name, bytes).is_ok()
+}
+
 pub(super) fn conflict_pair(pin: ManifestV1, name: &str, bytes: &[u8]) -> io::Result<()> {
     if check_local_cause(pin, name, bytes)? != LocalCause::ConflictPair {
         return Err(invalid("pending source is not a complete distribution conflict"));

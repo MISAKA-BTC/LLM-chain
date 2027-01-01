@@ -6,7 +6,7 @@ use kaspa_consensus_core::config::gc2_input::sha256_reader;
 use std::sync::atomic::Ordering;
 
 pub(super) const RETRY: &str = "retry-v1-";
-const PAIR: &str = "conflicting-manifest-";
+pub(super) const PAIR: &str = "conflicting-manifest-";
 
 // Last completed custody scan. Before the first scan this is unknown.
 // Counts describe retained files, separately from the in-memory queue.
@@ -174,14 +174,6 @@ impl Guard {
         }
         mounted::same(&owner, &path)?;
         self.check_directory()
-    }
-
-    // The live writer latches custody loss when even its intent could not
-    // be reserved. A copy must not erase that fact across a restart, even
-    // when another incident has already been made durable.
-    pub(in super::super) fn conflict_without_intent(&self, label: &str) -> io::Result<bool> {
-        let Some(name) = label.strip_prefix(RETRY).or_else(|| label.strip_prefix(DATA)) else { return Ok(false) };
-        Ok(name.starts_with(PAIR) && !regular(&self.evidence.join(format!("{INTENT}{name}")))? && !regular(&self.evidence.join(name))?)
     }
 
     // During cold adoption the factory additionally requires the approved
