@@ -107,21 +107,48 @@ fn scan_table<const N: usize>(
     Ok(found)
 }
 
-pub(super) fn reopen(
+fn workspace(vp: &VirtualStateProcessor) -> io::Result<Option<NativeDemandLeaseV1>> {
+    // One resolved side + a net pair + one in-flight pair. Ordinary
+    // replay also reserves its own archive. No list of blocks is kept.
+    let slots = 4 * 5 + 3;
+    let bytes = vp
+        .native_redemption_params_v33
+        .max_script_public_key_len
+        .checked_add(size_of::<TransactionOutpoint>() + size_of::<Option<UtxoEntry>>())
+        .and_then(|n| n.checked_mul(slots))
+        .and_then(|n| n.checked_add(3 * size_of::<MuHash>()))
+        .ok_or_else(|| invalid("supplier snapshot workspace overflow"))?;
+    reserve_native_pending_requests_v1(bytes as u64).map_err(availability::native)
+}
+
+// A pruning import has no published virtual table yet. The enclosing
+// History walk pins ancestry and the retention floor. Here pin the exact
+// import again around all body reads, including unsuccessful projections.
+pub(super) fn unpublished(
     vp: &VirtualStateProcessor,
     link: Gc2AcceptedLink,
     daa: u64,
     edge: Edge,
     tip: Hash64,
-    publication: &VirtualState,
-    store: &DbUtxoSetStore,
 ) -> io::Result<Option<[Option<u64>; 2]>> {
-    let keys = Keys { points: watch(edge), unique_outputs: &edge.legs.map(|leg| leg.id) };
-    snapshots(vp, link, daa, &keys, tip, publication, store, |before, after| {
-        let seen = bind(edge, daa, true, before)?;
-        finish_snapshot(bind(seen, daa, false, after)?, daa)
-    })
-    .map(Option::flatten)
+    let Some(profile) = vp.native_redemption_params_v33.isolated_gc2_profile_at(daa) else { return Ok(None) };
+    if profile.id() != link.profile() {
+        return Err(invalid("supplier import crosses recovery profiles"));
+    }
+    let view = vp.palw_historical_view_capture_v1()?;
+    view.check_minimal_activation_import_point_v1(tip)?;
+    if view.chain_history_scope_v1().pruning_point != tip {
+        return Err(changed());
+    }
+    let guard = || {
+        if vp.is_consensus_exiting.load(Ordering::Acquire) {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        vp.check_palw_historical_capture_v1(&view)
+    };
+    let _lease = workspace(vp)?;
+    let result = span::replay_pair(vp, edge, link, daa, profile.manifest().history.max_parent_reads, &guard);
+    finish_supplier_read(result, vp.is_consensus_exiting.load(Ordering::Acquire), guard)
 }
 
 // Ordinary replay has the complete delta. With only authenticated
@@ -136,17 +163,17 @@ fn finish_snapshot(edge: Edge, daa: u64) -> io::Result<Option<[Option<u64>; 2]>>
 
 // Return only observations joined to the same authenticated gap. No
 // derived delta is persisted or used as a substitute acceptance record.
-pub(in super::super) fn snapshots<const N: usize, R>(
+pub(super) fn reopen(
     vp: &VirtualStateProcessor,
     link: Gc2AcceptedLink,
     daa: u64,
-    keys: &Keys<'_, N>,
+    edge: Edge,
     tip: Hash64,
     publication: &VirtualState,
     store: &DbUtxoSetStore,
-    finish: impl FnOnce(Coins<N>, Coins<N>) -> io::Result<R>,
-) -> io::Result<Option<R>> {
-    if N == 0 || keys.points.iter().enumerate().any(|(i, key)| keys.points[..i].contains(key)) {
+) -> io::Result<Option<[Option<u64>; 2]>> {
+    let keys = &Keys { points: watch(edge), unique_outputs: &edge.legs.map(|leg| leg.id) };
+    if keys.points.iter().enumerate().any(|(i, key)| keys.points[..i].contains(key)) {
         return Err(invalid("supplier snapshot keys must be nonempty and distinct"));
     }
     let Some(profile) = vp.native_redemption_params_v33.isolated_gc2_profile_at(daa) else { return Ok(None) };
@@ -174,9 +201,6 @@ pub(in super::super) fn snapshots<const N: usize, R>(
         let tip_header = vp.headers_store.get_header(tip).map_err(reader_store_io_error)?;
         check_history_header_v1(&served_header, point)?;
         check_history_header_v1(&tip_header, tip)?;
-        if served_header.blue_score > parent.blue_score {
-            return Ok(None);
-        }
         // The audited bootstrap is a valid physical starting table even
         // though its own header predates the first accepted GC2 link.
         if !profile.active_at(served_header.daa_score) {
@@ -202,18 +226,14 @@ pub(in super::super) fn snapshots<const N: usize, R>(
         {
             return Err(invalid("supplier snapshot pair differs from the selected edge"));
         }
-        // One resolved side + a net pair + one in-flight pair. Ordinary
-        // replay also reserves its own archive. No list of blocks is kept.
-        let slots = N.checked_mul(5).and_then(|n| n.checked_add(3)).ok_or_else(|| invalid("supplier snapshot slots overflow"))?;
-        let bytes = vp
-            .native_redemption_params_v33
-            .max_script_public_key_len
-            .checked_add(size_of::<TransactionOutpoint>() + size_of::<Option<UtxoEntry>>())
-            .and_then(|n| n.checked_mul(slots))
-            .and_then(|n| n.checked_add(3 * size_of::<MuHash>()))
-            .ok_or_else(|| invalid("supplier snapshot workspace overflow"))?;
-        let _lease = reserve_native_pending_requests_v1(bytes as u64).map_err(availability::native)?;
+        let _lease = workspace(vp)?;
         let limit = profile.manifest().history.max_parent_reads;
+        // After an import, the served point can already be newer than
+        // this debit. Reopen the same accepted step as before publication.
+        // The newer table cannot supply any of its historical inputs.
+        if served_header.blue_score > parent.blue_score {
+            return span::replay_pair(vp, edge, link, daa, limit, &guard);
+        }
         let served = vp.pruning_meta_stores.try_read().ok_or_else(changed)?.utxo_set.clone_with_new_cache(CachePolicy::Empty);
         let Some(prefix) = span::walk(vp, keys, &served, profile, &served_header, parent, limit, guard)? else {
             return Ok(None);
@@ -242,7 +262,8 @@ pub(in super::super) fn snapshots<const N: usize, R>(
             limit,
             guard,
         )?;
-        finish(before, suffix.open(rows, true)?).map(Some)
+        let seen = bind(edge, daa, true, before)?;
+        finish_snapshot(bind(seen, daa, false, suffix.open(rows, true)?)?, daa)
     })();
     guard()?;
     result

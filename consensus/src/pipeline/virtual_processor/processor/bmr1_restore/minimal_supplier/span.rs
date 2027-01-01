@@ -82,6 +82,42 @@ impl<const N: usize> Span<N> {
     }
 }
 
+// No incumbent or staged table may stand in for an earlier coin on
+// import. Consume only a complete projection of the selected child.
+pub(super) fn replay_pair(
+    vp: &VirtualStateProcessor,
+    edge: Edge,
+    link: Gc2AcceptedLink,
+    daa: u64,
+    limit: u32,
+    guard: &impl Fn() -> io::Result<()>,
+) -> io::Result<Option<[Option<u64>; 2]>> {
+    let parent = vp.headers_store.get_header(link.parent()).map_err(reader_store_io_error)?;
+    let child = vp.headers_store.get_header(link.block()).map_err(reader_store_io_error)?;
+    check_history_header_v1(&parent, link.parent())?;
+    check_history_header_v1(&child, link.block())?;
+    if child.daa_score != daa || parent.daa_score > daa || parent.blue_score >= child.blue_score {
+        return Err(invalid("supplier import differs from its accepting edge"));
+    }
+    if vp.native_redemption_params_v33.isolated_gc2_profile_at(parent.daa_score).is_none_or(|p| p.id() != link.profile())
+        || vp.utxo_commitment_scheme_at(parent.daa_score) != vp.utxo_commitment_scheme_at(daa)
+    {
+        return Ok(None);
+    }
+    let keys = Keys { points: watch(edge), unique_outputs: &edge.legs.map(|leg| leg.id) };
+    if keys.points.iter().enumerate().any(|(i, key)| keys.points[..i].contains(key)) {
+        return Err(invalid("duplicate supplier outpoint on an imported edge"));
+    }
+    let change = replay::project(vp, &keys, None, &parent, &child, link, limit, guard)?;
+    finish_import(edge, daa, change)
+}
+
+fn finish_import(edge: Edge, daa: u64, change: Option<Change<4>>) -> io::Result<Option<[Option<u64>; 2]>> {
+    let Some(change) = change else { return Ok(None) };
+    let seen = bind(edge, daa, true, change.before)?;
+    finish_snapshot(bind(seen, daa, false, change.after)?, daa)
+}
+
 // Reopen the authenticated delta first. If that exact row is absent,
 // replay the existing accepted bodies without recursively opening tables.
 // An incomplete reconstruction keeps the original missing-row hold.
@@ -124,7 +160,7 @@ pub(super) fn walk<const N: usize>(
                 if !missing_delta(&error, high.hash) {
                     return Err(error);
                 }
-                replay::project(vp, keys, served, &parent, high, link, limit, &guard)?.ok_or(error)
+                replay::project(vp, keys, Some(served), &parent, high, link, limit, &guard)?.ok_or(error)
             })?;
         Ok(Some((parent, change)))
     })

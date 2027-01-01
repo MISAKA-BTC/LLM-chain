@@ -1,4 +1,4 @@
-//! A second gap on the way to a supplier payment. Only project the
+//! A missing accepted step, including an unpublished import. Project the
 //! requested coins, but check every input and output against both headers.
 //! No call to the executing fold, payment writers or cache repair.
 use super::*;
@@ -16,13 +16,15 @@ fn output(tx: &Transaction, index: u32, daa: u64) -> Option<UtxoEntry> {
 // share one bounded lookback across ALL inputs of this missing edge.
 fn source(
     vp: &VirtualStateProcessor,
-    served: &DbUtxoSetStore,
+    served: Option<&DbUtxoSetStore>,
     edge: Gc2AcceptedLink,
     point: TransactionOutpoint,
     left: &mut u32,
     guard: &impl Fn() -> io::Result<()>,
 ) -> io::Result<Option<UtxoEntry>> {
-    if let Some(coin) = UtxoSetStoreReader::get(served, &point).optional().map_err(reader_store_io_error)? {
+    if let Some(served) = served
+        && let Some(coin) = UtxoSetStoreReader::get(served, &point).optional().map_err(reader_store_io_error)?
+    {
         return Ok(Some((*coin).clone()));
     }
     let mut block = edge.parent();
@@ -125,7 +127,7 @@ impl<const N: usize> Projection<N> {
 pub(super) fn project<const N: usize>(
     vp: &VirtualStateProcessor,
     keys: &Keys<'_, N>,
-    served: &DbUtxoSetStore,
+    served: Option<&DbUtxoSetStore>,
     parent: &Header,
     child: &Header,
     edge: Gc2AcceptedLink,
@@ -205,6 +207,63 @@ mod tests {
             0,
             vec![],
         )
+    }
+
+    #[test]
+    fn supplier_import_replays_the_exact_pair_before_a_virtual_table_exists() {
+        let txs = [1, 2].map(|n| spend(TransactionOutpoint::new(h(10), n), 11));
+        let legs = [0, 1].map(|i| {
+            let tx = &txs[i];
+            let payment = MaterialPayment { transaction: tx.id(), input: tx.inputs[0].previous_outpoint, payer: h(2), fee: 3 };
+            Leg::read(i + 1, tx, payment).unwrap()
+        });
+        let edge =
+            Edge { legs, prior: None, latest_input: 8, spent: [None; 2], created: [false; 2], custody: true, required: [None; 2] };
+        let keys = Keys { points: watch(edge), unique_outputs: &legs.map(|leg| leg.id) };
+        for scheme in [MuHashScheme::LegacyV1, MuHashScheme::Shake256V2] {
+            let mut parent = MuHash::new_with_scheme(scheme);
+            let mut child = MuHash::new_with_scheme(scheme);
+            for leg in legs {
+                parent.add_utxo(&leg.input, &coin(14, 8));
+                child.add_utxo(&change(leg), &coin(11, 15));
+            }
+            let expected = child.finalize();
+            let run = |second: Option<UtxoEntry>, root| {
+                let mut attempt = Projection::new(parent.clone());
+                attempt.apply(&keys, &txs[0], 15, |_| Ok(Some(coin(14, 8))))?;
+                attempt.apply(&keys, &txs[1], 15, |_| Ok(second.clone()))?;
+                finish_import(edge, 15, attempt.finish(root))
+            };
+            assert_eq!(run(None, expected).unwrap(), None);
+            assert_eq!(run(Some(coin(14, 7)), expected).unwrap(), None);
+            assert_eq!(run(Some(coin(14, 8)), h(99)).unwrap(), None);
+            assert_eq!(run(Some(coin(14, 8)), expected).unwrap(), Some([Some(8); 2]));
+        }
+    }
+
+    #[test]
+    fn supplier_import_rechecks_the_payer_fee_and_required_clock_after_projection() {
+        let edge = super::super::super::super::tests::paid_edge();
+        let mut rows = Change::<4>::empty();
+        assert_eq!(finish_import(edge, 15, None).unwrap(), None);
+        assert!(finish_import(edge, 15, Some(Change::empty())).is_err());
+        rows.before[0] = Some(coin(14, 8));
+        rows.before[1] = Some(coin(14, 8));
+        rows.after[2] = Some(coin(11, 15));
+        rows.after[3] = Some(coin(11, 15));
+        let run = |input, change, required| {
+            let mut wrong = Change { before: rows.before.clone(), after: rows.after.clone() };
+            wrong.before[0] = Some(input);
+            wrong.after[3] = change;
+            finish_import(Edge { required: [None, required], ..edge }, 15, Some(wrong))
+        };
+        let mut other = coin(14, 8);
+        other.script_public_key = p2pkh_mldsa87_spk(&h(3).as_bytes());
+        assert!(run(other, Some(coin(11, 15)), None).is_err());
+        assert!(run(coin(14, 8), Some(coin(10, 15)), None).is_err());
+        assert!(run(coin(14, 8), Some(coin(11, 15)), Some(14)).is_err());
+        assert!(run(coin(14, 8), None, None).is_err());
+        assert_eq!(run(coin(14, 8), Some(coin(11, 15)), Some(15)).unwrap(), Some([Some(8); 2]));
     }
 
     #[test]

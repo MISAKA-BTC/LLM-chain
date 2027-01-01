@@ -129,7 +129,8 @@ fn rewind(
     pending: &mut Pending,
     child: Hash64,
     parent: Hash64,
-    published: Option<(Hash64, &VirtualState, &DbUtxoSetStore)>,
+    tip: Hash64,
+    published: Option<(&VirtualState, &DbUtxoSetStore)>,
 ) -> io::Result<()> {
     consume(pending, parent, |edge| {
         let link = vp.with_accepted_link_inner_v1(child, |link, groups| {
@@ -141,11 +142,14 @@ fn rewind(
         })?;
         let daa = vp.headers_store.get_daa_score(child).map_err(reader_store_io_error)?;
         vp.reopen_debits_v3(link, daa, None, edge, |e, r, p, c| e.observe(daa, r, p, c), |e| e.finish(daa)).or_else(|error| {
-            let Some((tip, publication, store)) = published else { return Err(error) };
             if !adjacent::missing_delta(&error, child) {
                 return Err(error);
             }
-            adjacent::reopen(vp, link, daa, edge, tip, publication, store)?.ok_or(error)
+            match published {
+                Some((publication, store)) => adjacent::reopen(vp, link, daa, edge, tip, publication, store)?,
+                None => adjacent::unpublished(vp, link, daa, edge, tip)?,
+            }
+            .ok_or(error)
         })
     })
 }
@@ -422,8 +426,7 @@ pub(super) fn check(
         let elapsed = state.selected_rate_clock_ms()?.ok_or_else(|| invalid("supplier history has no selected clock"))?;
         history.finish_with_edges(tip.block, elapsed, |child, parent| {
             if let Some(parent) = parent {
-                let published = v.map(|publication| (tip.block, publication, store));
-                rewind(vp, &mut pending, child, parent, published)?;
+                rewind(vp, &mut pending, child, parent, tip.block, v.map(|publication| (publication, store)))?;
             }
             Ok(())
         })?;
