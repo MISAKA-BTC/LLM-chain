@@ -2,15 +2,15 @@
 
 2026-11-26のユーザー指示により、RFCを20本の実装設計、ADRを対応する20本の判断理由へ統合し、モデル追加をBFT承認だけに統一する。本書は設計上の優先規則であり、公開activationや実装の完成を宣言しない。
 
-<a id="gc2-72h"></a>
+<a id="gc2-cache"></a>
 
 ## T13新規Genesisの公開反証と合意Work（2027-01-01 正式採択・未発効）
 
-Testnet12.1候補・初回Mainnetとその隔離検証に[最小検証GC2の72時間版](rfc/0011-gate-c-and-consensus-credit.md#gc2-72h)を採用する。下記の旧決定と各RFC・ADRの「初回」「新規」を含む記述に対し、この版に限って本節を優先する。既存Testnet12、既受理の6時間版と署名済み義務、別用途の拘束時計に遡及しない。
+Testnet12.1候補・初回Mainnetとその隔離検証では[既存の最小検証GC2](rfc/0011-gate-c-and-consensus-credit.md#trace-replay)を使用する。本節は初回構成の保管・供給範囲を定め、従来の専用分散保管を必須とする記述に優先する。既存Testnet12と既受理契約の原期限・署名済み義務は変更しない。
 
-- G14一席と独立Gate C一席の完全再実行、通常Final、第三者の直接局所反証を維持する。[公開反証は実供給開始から72合意時間](rfc/0009-court-and-claim-final.md#gc2-72h)。通常Finalだけで合意Workを確定しない。[可逆な先行集計と各仕事の独立した確定](rfc/0015-dag-blocks-and-settlement.md#gc2-72h)により後続採掘を並行する。
-- [HFの登録版と期限付き共有キャッシュ](rfc/0010-materials-and-funded-delivery.md#gc2-72h)を使う。[HFから登録版が削除された場合はBFTで新規受付を停止](rfc/0007-bft-model-admission.md#gc2-72h)する。全TRACEの永続化、専用Hot複製、Cold分割保管、Reed–Solomon、自動再配置・修復の新規導入を初回要件から外す。実資料の供給義務は残す。
-- [裁定後に不要になったCourt資料は解放できる](rfc/0018-storage-pruning-and-ibd.md#gc2-72h)。第三者の反証機会、再編・同期・未決責任に必要な証拠は保護する。[有界な反証搬送](rfc/0014-exec-schedule-and-capacity.md#gc2-72h)と継続運転の資金条件を維持する。採択は実装完了・公開発効を意味しない。
+- G14一席と独立Gate C一席の完全再実行、通常Final、第三者による局所反証を維持する。[公開反証は認証済み実供給開始から6合意時間](rfc/0009-court-and-claim-final.md#最小検証gc2の6時間公開反証)。適時未決・未履行義務の解消と正規の終端を確認して合意Workへ算入する。後続Jobは[既存の並行受付](rfc/0015-dag-blocks-and-settlement.md#job-pipeline)を使う。
+- [HFの登録版と期限付き共有キャッシュ](rfc/0010-materials-and-funded-delivery.md#gc2-cache)を使う。[HFから登録版が削除された場合はBFTで新規受付を停止](rfc/0007-bft-model-admission.md#gc2-cache)する。全TRACEの永続化、専用Hot複製、Cold分割保管、Reed–Solomon、自動再配置・修復の新規導入を初回要件から外す。実資料の供給義務は残す。
+- [裁定後に不要になったCourt資料は解放できる](rfc/0018-storage-pruning-and-ibd.md#gc2-cache)。第三者の反証機会、再編・同期・未決責任に必要な証拠は保護する。[有界な反証搬送](rfc/0014-exec-schedule-and-capacity.md#gc2-cache)と継続運転の資金条件を維持する。採択は実装完了・公開発効を意味しない。
 
 ## 現行署名とローンチ時の耐量子認可
 

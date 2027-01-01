@@ -8,12 +8,6 @@
 
 T13のwallet/SDK/CLIは[RFC-0001 §10・§11](0001-principles-and-governance.md)の通常登録・鍵交換・暗号投票・停止・復旧fee・後継支出を同じpolicyで扱う。照会は現在/予定suite、crypto/account/roster世代、発効DAA、親state、凍結理由、事前復旧資格の有無、正規費用の不足、未移行資産を区別する。未知方式・廃止CLIを古い認可へfallbackさせない。[RFC-0020 §11](0020-devnet-release-and-migration.md)で削除する旧対話・EC session等の生成導線をUI/RPC schema/SDKから除く。
 
-<a id="gc2-72h"></a>
-
-## 72時間版を表示する条件（2027-01-01 正式採択・未発効）
-
-worker・RPC・SDK・CLI・Wallet・Studioは通常Final、実供給起点と満了時刻、暫定Work、保留の原因、確定Workと深度、成熟、支払を同じ契約版・選択位置で区別する。暫定額を確定残高に含めない。時刻未取得と期間満了、HF取得失敗とBFT停止、事件ごとの裁定済みとClaim全体の終端、論理解放と実回収を区別する。選択枝が変われば旧応答を破棄し、[元の認証履歴](0011-gate-c-and-consensus-credit.md#gc2-72h)を再取得する。
-
 ## 1. clientとNodeの分担
 
 Studio/Minerは認証済み実行profileで推論・claim署名・資料供給を行う。Gateway/RPCは見積もり・提出・状態照会を提供するが、合意上の受理・認証・決済の代わりにならない。
