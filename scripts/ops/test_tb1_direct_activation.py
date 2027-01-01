@@ -86,8 +86,7 @@ class Activation(unittest.TestCase):
                      minimum_liability_per_position=100, max_replay_window_daa=10, max_certificate_bytes=10000,
                      max_certificates_per_block=2, max_observed_certificates=4),
                 confirmation_depth=1, exec_annex=dict(version=1, activation_daa=10, tx_profile=h(51), schedule_id=h(52)),
-                bootstrap={k:h(i+60) for i,k in enumerate(('palw_state','utxo_state','evm_state','effective_order',
-                                                          'certified_index','pending_liabilities','retained_material'))})
+                maturity=dict(from_daa=7))
         self.policy = dict(version=8, market=dict(activation_daa=10),
                 release=dict(tx=dict(provisional=True, activation_daa=10, t13_market_1=h(44)),
                     minimal=dict(version=8, activation_daa=10,
@@ -131,6 +130,39 @@ class Activation(unittest.TestCase):
         trial = a.launch._json(self.root, result['policy'], 65536)
         self.assertEqual(trial['release']['minimal']['adoption_anchor'], self.prefix['parents'][0]['anchor'])
 
+    def market_read(self, change):
+        profile = dict(origin_ms=123, activation_daa=10, review=dict(response_timeout_ms=4000))
+        market = dict(contract='W13-MARKET-1-wallet-v8', market=self.policy['market'], schedule=dict(activation_daa=10), profile=profile)
+
+        def execute(argv, *args, **options):
+            self.assertEqual(argv[1], '--print-paid-devnet-genesis')
+            self.assertEqual(argv[-3], '--derive-w13-market')
+            policy = json.loads(a.canonical(self.policy))
+            policy['release']['version'] = 2
+            minimal = policy['release']['minimal']
+            minimal['profile'].update(origin_ms=123, job_class=h(81), review=dict(clock_policy=h(52), response_timeout_ms=4000),
+                                      retarget=dict(clock_policy=h(52)))
+            result = dict(inputSha256=argv[-1], activationAuthorized=False, genesis=h(2), genesisTimestampMs=123,
+                          sourceCommit=self.cfg['sourceCommit'], manifestSha256=self.cfg['manifestSha256'],
+                          policy=policy, execAnnex=self.proposal['exec_annex'], listingLanes=1)
+            change(result)
+            return a.canonical(result)
+
+        with patch.object(a, '_preflight_output', execute):
+            return a.bind_market(self.root, self.cfg, market, 12345)
+
+    def test_market_before_funding(self):
+        policy, annex = self.market_read(lambda _: None)
+        self.assertEqual(policy['release']['minimal']['profile']['job_class'], h(81))
+        self.assertEqual(annex, self.proposal['exec_annex'])
+
+    def test_derivation_cannot_change_limits_or_grant_activation(self):
+        for change in (lambda r: r.update(activationAuthorized=True), lambda r: r.update(genesis=h(8)),
+                       lambda r: r.update(genesisTimestampMs=122), lambda r:r.update(listingLanes=0),
+                       lambda r: r['policy']['release']['minimal']['profile']['review'].update(response_timeout_ms=9999)):
+            with self.assertRaises(ValueError):
+                self.market_read(change)
+
     def test_generation_cannot_rewrite_market(self):
         self.change = lambda r: r['minimalGc2Activation'].update(extra=1)
         with self.assertRaisesRegex(ValueError, 'changed Minimal'):
@@ -159,12 +191,15 @@ class Activation(unittest.TestCase):
                               (self.proposal['certification'], dict(max_positions=3)),
                               (self.proposal, dict(confirmation_work_le=[0]*64)),
                               (self.policy['release']['minimal']['profile'], dict(network=h(12))),
-                              (self.proposal['bootstrap'], dict(block=h(20)))):
+                              (self.proposal, dict(bootstrap={})), (self.proposal['maturity'], dict(from_daa=11))):
             with patch.dict(row, patching), self.assertRaises(ValueError):
                 a._check(self.cfg, fixed, self.proposal, self.policy, relative())
 
     def run_owner(self, fail=False):
-        activation = put(self.root/'input.json', dict(role=relative(), policy=self.policy, proposal=self.proposal))
+        proposal = dict(self.proposal)
+        annex = proposal.pop('exec_annex')
+        activation = put(self.root/'input.json', dict(role=relative(), market={}, proposal=proposal))
+        self.enterContext(patch.object(a, 'bind_market', return_value=(self.policy, annex)))
         put(self.root/'direct-predecessor-launch.json', dict(launch=self.cfg))
         report = dict(checkpoint=self.point, preparationSha256=a.f.pin(self.clock.prep))
         put(self.root/'direct-predecessor-checkpoint.json', report)

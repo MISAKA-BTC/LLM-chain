@@ -175,13 +175,24 @@ Genesis作成後、前身の起動計画と46行・TB1追加6群を固定する�
 同一の会期内のJSONへ固定し、そのパスとSHA256を `direct_activation.prepare_paid` に渡す。
 
 - role はGenesis作成前に使用した世代予定。期限、再開窓、3役務の契約と保護条件を固定する。
-- proposal はP2の提案。7項目の原本照合用の値を含む。genesis、network、bootstrap内の
-  block、daa_score、blue_score、legacy_identity、legacy_schedule は含めない。
-- policy は当該Genesisに対する市場・TX・Minimalの予定。Minimal内のネットワーク、Genesis、
-  基礎profile、前身の3識別子、採択親は未記入にする。市場ID、供給、時刻・発効点は後で変更できない。
+- proposal はP2の提案。genesis、network、bootstrap、exec_annex は含めない。
+  承認した履歴・認証・dealer・成熟・確認量などの制限はすべて事前に固定する。
+- market は contract が `W13-MARKET-1-wallet-v8` で、market、schedule、profile を含む。
+  市場条件、基本マスク、原時計、容量、計量、再実行・経済・Courtの制限を固定する。
+  資金準備前に `--derive-w13-market FILE SHA256` で新規Genesisの市場ID、TX、予定表、計量、
+  検査、Jobごとの資源の識別子を導出する。予定表の purpose_domain・allocation_policy、
+  profileの network・carrier_policy・job_class、reviewとretargetの clock_policy、
+  reviewの candidate_rules・operator_boundary_policy・supply.probe_rule、economicsの
+  meter・reference_job・target_rule・reward_rule は導出専用。原入力の書換えを拒否する。
+  旧契約の読み取り・復元にはこの新規作成処理を使わない。
 
 関数は同一のROLE識別子と原資計画を照合し、前身の停止記録からP2の選択点を埋める。
-7項目を確定するのは4原本の監査と再監査。8台の後続ブロック照合と停止後、Minimalだけを先に検査し、
+停止後、`--observe-w13-funding FILE SHA256 --gc2-bootstrap-sources FILE SHA256` が選択ブロック、
+発効DAA、履歴上限を受け、4原本の同じ読取り経路から7項目を取得する。照合対象はPALW、UTXO、
+EVM、受理順、認証索引、未決債務、保全資料。選択点とUTXOは8台で観測した値と一致させる。
+発効・復元・書出しの指定を受け取らない。結果は direct-funding-inventory.json に保存する。
+この入力から direct-observed-p2-terms.json を作成し、JSONとBorshで再監査する。3回の値が一致しなければ停止する。
+8台の後続ブロック照合と停止後、Minimalだけを先に検査し、
 その市場のparamsとscheduleを世代予定に結び、再検査する。両検査で同一のMinimal、Pythonで再計算した
 世代ID、登録時のROLE識別子を要求する。期限やSTOPの検査に失敗すれば後続工程へ進まない。
 成功時は元の時計と `direct_launch.seal_paid` 用の検査結果を返す。呼出元は封印までロックを保持する。

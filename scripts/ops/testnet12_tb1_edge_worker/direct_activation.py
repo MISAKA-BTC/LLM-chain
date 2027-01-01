@@ -86,12 +86,9 @@ def _check(cfg, fixed, proposal, policy, role):
     require(not {'genesis', 'network'}.intersection(proposal)
             and not {'genesis', 'network', 'base_profile_id', 'adoption_anchor', 'prior_params_id',
                      'prior_schedule_id', 'prior_identity_id'}.intersection(minimal)
-            and set(proposal['bootstrap']) == {'palw_state', 'utxo_state', 'evm_state', 'effective_order',
-                                               'certified_index', 'pending_liabilities', 'retained_material'},
-            'unexpected fixed observations or missing proposed inventory')
-    for k, value in proposal['bootstrap'].items():
-        if k != 'evm_state' or value != '0'*128:
-            hash64(value)
+            and 'bootstrap' not in proposal, 'unexpected fixed observations')
+    require(0 < unsigned(proposal['maturity']['from_daa']) <= cut,
+            'missing original confirmation at the Minimal cut')
     bounds, cert, dealer = proposal['history'], proposal['certification'], proposal['dealer']
     require(unsigned(bounds['max_accepted_transactions'], 32) > 0
             and 2 <= unsigned(bounds['max_merge_groups'], 32) <= 1 + unsigned(bounds['max_parent_reads'], 32)
@@ -114,10 +111,10 @@ def _check(cfg, fixed, proposal, policy, role):
 def _terms(cfg, proposal, point):
     require(point['genesis'] == cfg['genesis'] and point['params'] == cfg['consensusParamsId']
             and point['schedule'] == cfg['consensusScheduleId']
-            and unsigned(point['daa']) < proposal['activation_daa'], 'missed or foreign predecessor')
+            and unsigned(point['daa']) < min(proposal['activation_daa'], proposal['maturity']['from_daa']), 'missed or foreign predecessor')
     spec = json.loads(canonical(proposal))
     _extend(spec, genesis=cfg['genesis'], network=network_domain('devnet-1', cfg['genesis']).hex())
-    _extend(spec['bootstrap'], block=hash64(point['block']), daa_score=point['daa'], blue_score=unsigned(point['blue']),
+    spec['bootstrap'] = dict(block=hash64(point['block']), daa_score=point['daa'], blue_score=unsigned(point['blue']),
             legacy_identity=cfg['consensusIdentityId'], legacy_schedule=point['schedule'])
     return spec
 
@@ -176,6 +173,42 @@ def inspect_paid(root, clock, cfg, prefix, *, policy, role, guard):
     return dict(inputs, installed=installed)
 
 
+def bind_market(root, cfg, market, deadline):
+    """Only an unbound wallet schedule may be used for a new W13 run."""
+    require(set(market) == {'contract', 'market', 'schedule', 'profile'}
+            and market['contract'] == 'W13-MARKET-1-wallet-v8' and deadline is not None,
+            'expected W13 market and wallet contract')
+    entry = bootstrap._save(root/'direct-market-input.json', canonical(market))
+    argv = launch.inspection(root, cfg['nodeBinary'], cfg['sourceCommit'])
+    require(argv[4] == cfg['manifestSha256'], 'different market Genesis')
+    raw = _preflight_output(argv + launch._flags('--derive-w13-market', entry), 3000, deadline,
+                            env=launch.local.environment(root), cwd=root)
+    require(0 < len(raw) <= 131072, 'invalid market readback length')
+    view = json.loads(raw, object_pairs_hook=unique)
+    policy, annex = view['policy'], view['execAnnex']
+    minimal = policy['release']['minimal']
+    profile = minimal['profile']
+    require(view['activationAuthorized'] is False and view['sourceCommit'] == cfg['sourceCommit']
+            and view['genesis'] == cfg['genesis'] and view['manifestSha256'] == cfg['manifestSha256']
+            and view['inputSha256'] == entry['sha256'] and unsigned(policy['version']) == 8
+            and policy['release']['version'] == 2 and minimal['version'] == 8
+            and unsigned(view['listingLanes']) > 0 and unsigned(profile['origin_ms']) <= unsigned(view['genesisTimestampMs'])
+            and pay._same(policy['market'], market['market'])
+            and all(hash64(profile[k]) for k in ('job_class', 'carrier_policy', 'network'))
+            and profile['carrier_policy'] == profile['review']['clock_policy'] == profile['retarget']['clock_policy']
+            and profile['carrier_policy'] == annex['schedule_id'] and hash64(annex['tx_profile']) == minimal['schedule']['purpose_domain']
+            and annex['activation_daa'] == market['market']['activation_daa'], 'different W13 market derivation')
+    # Byte-level check all caller-supplied limits, including nested amounts, costs and clocks.
+    def unchanged(origin, bound):
+        if type(origin) is dict:
+            return type(bound) is dict and all(k in bound and unchanged(v, bound[k]) for k, v in origin.items())
+        return pay._same(origin, bound)
+
+    require(all(unchanged(market[k], minimal[k]) for k in ('schedule', 'profile')), 'changed market limits')
+    bootstrap._save(root/'direct-market-readback.json', raw)
+    return policy, annex
+
+
 def prepare_paid(root, native, *, activation, started, guard, approved_sha256, **owner):
     """Advance an installed, unsigned predecessor under its original bounds.
 
@@ -192,15 +225,19 @@ def prepare_paid(root, native, *, activation, started, guard, approved_sha256, *
             and cfg['network'] == 'devnet-1' and cfg['clock'] == {'mode': 'wall'}
             and cfg['genesis'] == native['genesis'], 'wrong W13 predecessor')
     content = launch._json(root, activation, 131072)
-    require(set(content) == {'role', 'policy', 'proposal'}, 'unknown activation input')
+    require(set(content) == {'role', 'market', 'proposal'}, 'unknown activation input')
     fixed = launch.readback(native, launch.profile(root)[1])
-    _check(cfg, fixed, **content)
     role = content['role']
     node = launch.executable(cfg['nodeBinary'], cfg['sourceCommit'])
     duration, _ = durations(dict(cfg, firstPaidFinal=owner['first_paid_final'],
                                  **({'longRunLimits': owner['long_run_limits']} if owner.get('long_run_limits') is not None else {})))
     descriptor = _descriptor(root, node, cfg['sourceCommit'], role, started + duration)
     require(descriptor == fixed['generationDescriptor'], 'different ROLE descriptor before funding')
+    guard()
+    policy, annex = bind_market(root, cfg, content['market'], started + duration)
+    proposal = dict(content['proposal'])
+    _extend(proposal, exec_annex=annex)
+    _check(cfg, fixed, proposal, policy, role)
     predecessor = f.pin(prepared)
     bootstrap._save(root/'direct-activation-pin.json', canonical(dict(activation=activation,
             predecessorSha256=predecessor, allocationSha256=approved_sha256, descriptor=descriptor)))
@@ -224,10 +261,10 @@ def prepare_paid(root, native, *, activation, started, guard, approved_sha256, *
         require(report['preparationSha256'] == f.pin(clock.prep)
                 and pay._same(report, pay._read(root/'direct-predecessor-checkpoint.json')),
                 'different owner checkpoint')
-        terms = _terms(cfg, content['proposal'], report['checkpoint'])
+        terms = _terms(cfg, proposal, report['checkpoint'])
         entry = bootstrap._save(root/'direct-initial-p2-terms.json', canonical(terms))
         prefix = bootstrap.run_prefix(root, clock, terms=entry, guard=active)
-        result = inspect_paid(root, clock, cfg, prefix, policy=content['policy'], role=role, guard=active)
+        result = inspect_paid(root, clock, cfg, prefix, policy=policy, role=role, guard=active)
         active()
         return clock, result
     except BaseException:

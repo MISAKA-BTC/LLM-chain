@@ -160,6 +160,42 @@ class NativeAudit(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'stopped predecessor'):
             b.inspect_twice(self.root,self.clock,terms={},guard=Mock())
 
+    def discover(self, change):
+        sources = self.sources()
+        row = dict(point=h(20),daa=5,blue=7,palw=h(21),utxo=h(22),evm=h(0),effectiveOrder=h(23),
+                   certifiedIndex=h(24),pendingLiabilities=h(25),retainedMaterial=h(26))
+        spec = dict(activation_daa=6, history=dict(max_merge_groups=2), bootstrap=dict(block=h(20), legacy_identity='3'*64,
+                    legacy_schedule='2'*64, daa_score=5, blue_score=7))
+        argv = ['node','--print-paid-devnet-genesis','devnet-1','wire','5'*64,'econ']
+
+        def execute(cmd, *args, **kwargs):
+            self.assertEqual(cmd[6::3], ['--observe-w13-funding','--gc2-bootstrap-sources'])
+            result = dict(activationAuthorized=False, sourceCommit=self.cfg['sourceCommit'], genesis=h(2),
+                          manifestSha256='5'*64, selectionSha256=cmd[8], sourcesSha256=cmd[11],
+                          fourDbBootstrapInventory=[row.copy() for _ in range(4)])
+            change(result)
+            return b.canonical(result)
+
+        with patch.object(b.launch,'profile',return_value=(argv[2:],b'')), \
+                patch.object(b.launch,'inspection',return_value=argv), patch('paid_autonomous_four._preflight_output', execute):
+            return b._observed_terms(self.root,self.cfg,self.point,sources,spec,self.clock,Mock())
+
+    def test_all_seven_commitments_come_from_stopped_originals(self):
+        pin, _ = self.discover(lambda result: None)
+        terms = b.launch._json(self.root,pin,32768)
+        self.assertEqual(terms['bootstrap'], dict(block=h(20), legacy_identity='3'*64, legacy_schedule='2'*64,
+                daa_score=5, blue_score=7, palw_state=h(21), utxo_state=h(22), evm_state=h(0),
+                effective_order=h(23), certified_index=h(24), pending_liabilities=h(25), retained_material=h(26)))
+
+    def test_discovery_rejects_rebound_pin_mismatched_root_or_foreign_utxo(self):
+        for change in (lambda r:r.update(activationAuthorized=True),lambda r:r.update(sourcesSha256='a'*64),
+                       lambda r:r['fourDbBootstrapInventory'].pop(),
+                       lambda r:r['fourDbBootstrapInventory'][3].update(palw=h(9)),
+                       lambda r:[row.update(utxo=h(99)) for row in r['fourDbBootstrapInventory']]):
+            with self.assertRaises(ValueError):
+                self.discover(change)
+        self.assertFalse((self.root/'direct-observed-p2-terms.json').exists())
+
     def inspect(self, change=None):
         self.sources()
         binary = b'MSKGC203'+bytes(512)

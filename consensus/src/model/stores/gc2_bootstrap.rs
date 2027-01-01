@@ -6,7 +6,7 @@ use super::{acceptance_data::DbAcceptanceDataStore,block_transactions::{BlockTra
     statuses::{DbStatusesStore,StatusesStoreReader},utxo_multisets::{DbUtxoMultisetsStore,UtxoMultisetsStoreReader},
     virtual_state::VirtualState};
 use kaspa_consensus_core::{Hash64,block::Block,blockstatus::BlockStatus,config::params::Params,
-    palw_gc2::{credit::CertifiedCreditIndex,profile::{BootstrapCommitments,Gc2Profile}},palw_mode_v2::PalwConsensusMode,
+    palw_gc2::{credit::CertifiedCreditIndex,profile::{BootstrapCommitments,Gc2Profile,HistoryLimits}},palw_mode_v2::PalwConsensusMode,
     palw_state_v2::PalwChainStateV2,palw_tb1::qf1_terminal_carrier::HistoryWork,
     palw_model_market_v1::moe2::award_reference::Moe2AwardSource};
 use kaspa_consensus_core::{muhash::MuHashExtensions,utxo::utxo_view::{UtxoView,UtxoViewComposition}};
@@ -517,8 +517,53 @@ fn legacy_capture_inventory(
     for (_,v) in &state.exec_v2_state_v1().slices{needs_capture("execSlice",v.evidence_root)?;}
     Ok(count)
 }
+// Discovery never has a profile or an activation path. Both reads must use
+// the same physical DB, archive, selected state and original journal checks.
+#[derive(Clone, Copy)]
+struct ReadScope<'a> {
+    block: Hash64,
+    activation_daa: u64,
+    history: HistoryLimits,
+    profile: Option<&'a Gc2Profile>,
+}
+
+#[cfg(feature = "private-integration-config")]
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FundingPoint {
+    pub block: Hash64,
+    pub activation_daa: u64,
+    pub history: HistoryLimits,
+}
+
+#[cfg(feature = "private-integration-config")]
+pub fn observe_funding(
+    legacy: &Params, point: FundingPoint, sources: &[Source; 4],
+    verify_journal: impl FnMut(usize, &Path, Hash64) -> io::Result<()>,
+    verify_archive: impl FnMut(usize, &Path, Hash64, Hash64, u64, Hash64, &HistoryWork) -> io::Result<Hash64>,
+    capture_reader: &mut impl CaptureReader,
+    mut emit: impl FnMut(InventoryEvent) -> io::Result<()>,
+) -> io::Result<Vec<AuditReport>> {
+    let history = point.history;
+    if !legacy.is_paid_devnet() || legacy.isolated_gc2_profile().is_some()
+        || !legacy.palw_tb1_carriage.is_some_and(|r| r.reserved_control())
+        || legacy.genesis.hash == point.block || point.block == Hash64::default()
+        || point.activation_daa == 0 || point.activation_daa == u64::MAX
+        || history.max_merge_groups < 2 || history.max_accepted_transactions == 0
+        || history.max_parent_reads < history.max_merge_groups - 1 || history.max_parent_edges < history.max_parent_reads
+    {
+        return Err(invalid("invalid original W13 funding observation"));
+    }
+    let scope = ReadScope { block: point.block, activation_daa: point.activation_daa, history, profile: None };
+    let (reports, common, failures) = read_originals(legacy, scope, sources, verify_journal, verify_archive, capture_reader, &mut emit)?;
+    if common.is_none() || !complete_inventory(failures, reports.len(), false, false) {
+        return Err(unavailable("incomplete or conflicting original W13 funding inventory"));
+    }
+    Ok(reports)
+}
+
 fn audit_one(
-    legacy:&Params,profile:Gc2Profile,source:&Source,db:&Arc<DB>,
+    legacy:&Params,scope:ReadScope<'_>,source:&Source,db:&Arc<DB>,
     verify_archive:&mut impl FnMut(&Path,Hash64,Hash64,u64,Hash64,&HistoryWork)->io::Result<Hash64>,
     capture_reader:&mut impl CaptureReader,inventory:&mut Inventory,
 )->io::Result<(BootstrapCommitments,Hash64,AuditReport)> {
@@ -528,7 +573,7 @@ fn audit_one(
         return Err(unavailable("bootstrap source import is incomplete"));
     }
     let virt=CachedDbItem::<Arc<VirtualState>>::new(db.clone(),DatabaseStorePrefixes::VirtualState.into()).read().map_err(unavailable)?;
-    let point=profile.manifest().bootstrap.block;
+    let point=scope.block;
     if point!=virt.ghostdag_data.selected_parent || DbSelectedChainStore::new(db.clone(),Empty).get_tip().map_err(unavailable)?.1!=point
         || DbStatusesStore::new(db.clone(),Empty).get(point).map_err(unavailable)?!=BlockStatus::StatusUTXOValid {
         return Err(invalid("predecessor DB is not at the ordinarily accepted pinned sink"));
@@ -545,10 +590,10 @@ fn audit_one(
     let inner_root=state.state_root();
     if at!=point || state.last_point().map(|p|(p.block,p.daa_score,p.blue_score))!=Some((point,header.daa_score,header.blue_score))
         || kaspa_consensus_core::hashing::header::hash(&header)!=point || state.gc2_protocol_manifest()?.is_some()
-        || header.daa_score>=profile.manifest().activation_daa || store.state_root_of(point).map_err(unavailable)?!=inner_root {
+        || header.daa_score>=scope.activation_daa || store.state_root_of(point).map_err(unavailable)?!=inner_root {
         return Err(invalid("bootstrap header, type, retained native root and original state differ"));
     }
-    if let Some(activation) = profile.public_activation() {
+    if let Some(activation) = scope.profile.and_then(|p|p.public_activation()) {
         state.check_public_court(legacy.palw_public_court)?;
         activation.check_bootstrap_state(&state)?;
         super::gc2_predecessor_court::audit(db, legacy, &state)?;
@@ -629,7 +674,7 @@ fn audit_one(
         DbEvmHeaderStore::new(db.clone(),Empty).get(point).map_err(unavailable)?.commitment_root()
     }else{Hash64::default()};
     if evm!=header.evm_commitment_root{return Err(invalid("bootstrap executed EVM commitment differs"))}
-    let order=DbAcceptanceDataStore::new(db.clone(),Empty).with_gc2_acceptance_v1(point,profile.manifest().history,|groups|->io::Result<Hash64>{
+    let order=DbAcceptanceDataStore::new(db.clone(),Empty).with_gc2_acceptance_v1(point,scope.history,|groups|->io::Result<Hash64>{
         let mut digest=Sha3_512::new().chain_update(b"MISAKA/PALW/GC2/predecessor-acceptance/v1")
             .chain_update(point.as_byte_slice()).chain_update((groups.len() as u64).to_le_bytes());
         let mut ids=Vec::new();let mut seen=BTreeSet::new();let mut sources=BTreeSet::new();
@@ -667,12 +712,68 @@ fn audit_one(
         retained_originals:retained,retained_claim_captures:capture_count,state_collections:collections,state_rows:rows};
     Ok((commitments,inner_root,report))
 }
+
+fn read_originals(
+    legacy: &Params, scope: ReadScope<'_>, sources: &[Source; 4],
+    mut verify_journal: impl FnMut(usize, &Path, Hash64) -> io::Result<()>,
+    mut verify_archive: impl FnMut(usize, &Path, Hash64, Hash64, u64, Hash64, &HistoryWork) -> io::Result<Hash64>,
+    capture_reader: &mut impl CaptureReader,
+    emit: &mut impl FnMut(InventoryEvent) -> io::Result<()>,
+) -> io::Result<(Vec<AuditReport>, Option<(BootstrapCommitments, Hash64)>, u64)> {
+    let point=scope.block;
+    let mut physical=BTreeSet::new();
+    let mut journals=BTreeSet::new();
+    let mut common=None;
+    let mut reports=Vec::with_capacity(4);
+    let mut failures=0u64;
+    for (index,source) in sources.iter().enumerate(){
+        let mut log=Inventory{database:index+1,failures:0,emit:&mut *emit};
+        let journal=verify_journal(index,&source.journal,point);
+        let journal=(||->io::Result<()>{
+            if source.journal.canonicalize()?!=source.journal || !journals.insert(source.journal.clone()){
+                return Err(invalid("duplicate or noncanonical original journal"));
+            }
+            journal
+        })();
+        log.inspect("signingJournal",Some(point),serde_json::json!({"path":source.journal}),journal,|_|serde_json::Value::Null)?;
+        let database=(||->io::Result<Arc<DB>>{
+            let path=source.consensus_db.canonicalize()?;
+            if path!=source.consensus_db{return Err(invalid("predecessor DB path is not canonical"));}
+            let mut identity=Vec::new();fs::File::open(path.join("IDENTITY"))?.take(257).read_to_end(&mut identity)?;
+            if identity.is_empty()||identity.len()>256||!physical.insert(identity){return Err(invalid("duplicate or absent native RocksDB identity"));}
+            let guard=kaspa_utils::fd_budget::acquire_guard(32).map_err(unavailable)?;
+            let mut options=rocksdb::Options::default();options.set_max_open_files(32);
+            let inner=rocksdb::DBWithThreadMode::<rocksdb::MultiThreaded>::open_for_read_only(&options,&path,false).map_err(unavailable)?;
+            Ok(Arc::new(DB::new(inner,guard)))
+        })();
+        if let Some(db)=log.inspect("predecessorDatabase",Some(point),serde_json::json!({"path":source.consensus_db}),database,|_|serde_json::Value::Null)?{
+            let result=audit_one(legacy,scope,source,&db,
+                &mut |dir,genesis,close,slot,claim,work|verify_archive(index,dir,genesis,close,slot,claim,work),capture_reader,&mut log);
+            let result=log.inspect("executedCheckpoint",Some(point),serde_json::json!({"path":source.consensus_db}),result,
+                |(_,_,r)|serde_json::json!({"palwRoot":r.palw,"utxoRoot":r.utxo,"evmRoot":r.evm,"effectiveOrder":r.effective_order,
+                    "certifiedIndex":r.certified_index,"pendingLiabilities":r.pending_liabilities}))?;
+            if let Some((actual,inner,report))=result && log.failures==0{
+                let matched=checkpoint_matches(common, actual, inner);
+                let equality=if matched{Ok(())}else{Err(invalid("complete predecessor inventories or execution roots disagree"))};
+                log.inspect("fourDatabaseComparison",Some(point),serde_json::json!({"retainedMaterial":report.retained_material,
+                    "materialOriginals":report.retained_originals,"claimCaptures":report.retained_claim_captures}),
+                    equality,|_|serde_json::json!({"matchesPinnedBootstrap":scope.profile.is_some_and(|p|actual==p.manifest().bootstrap)}))?;
+                if matched{common=Some((actual,inner));reports.push(report);}
+            }
+        }
+        log.event("databaseComplete",Some(point),if log.failures==0{"complete"}else{"incomplete"},serde_json::Value::Null,
+            serde_json::json!({"failures":log.failures}))?;
+        failures=failures.checked_add(log.failures).ok_or_else(||invalid("inventory failure count overflow"))?;
+    }
+    Ok((reports, common, failures))
+}
+
 /// The private node supplies its existing signed-journal and provider archive
 /// readers. A supplied digest or deserialized report cannot install a proof.
 pub fn audit_four(
     legacy:&Params,profile:Gc2Profile,sources:&[Source;4],activate:bool,
-    mut verify_journal:impl FnMut(usize,&Path,Hash64)->io::Result<()>,
-    mut verify_archive:impl FnMut(&Path,Hash64,Hash64,u64,Hash64,&HistoryWork)->io::Result<Hash64>,
+    verify_journal:impl FnMut(usize,&Path,Hash64)->io::Result<()>,
+    verify_archive:impl FnMut(&Path,Hash64,Hash64,u64,Hash64,&HistoryWork)->io::Result<Hash64>,
     mut capture_reader:impl CaptureReader,
 )->io::Result<Vec<AuditReport>> {
     audit_four_with_inventory(legacy,profile,sources,activate,&mut verify_journal,
@@ -718,8 +819,8 @@ pub fn audit_with_installed_profile(
 pub fn audit_with_pinned_export(
     legacy:&Params,installed_params:Option<&Params>,profile:Gc2Profile,sources:&[Source;4],activate:bool,adoption:Option<&Adoption>,
     export: Option<&recovery::Export>,
-    mut verify_journal:impl FnMut(usize,&Path,Hash64)->io::Result<()>,
-    mut verify_archive:impl FnMut(usize,&Path,Hash64,Hash64,u64,Hash64,&HistoryWork)->io::Result<Hash64>,
+    verify_journal:impl FnMut(usize,&Path,Hash64)->io::Result<()>,
+    verify_archive:impl FnMut(usize,&Path,Hash64,Hash64,u64,Hash64,&HistoryWork)->io::Result<Hash64>,
     capture_reader:&mut impl CaptureReader,
     mut emit:impl FnMut(InventoryEvent)->io::Result<()>,
 )->io::Result<Vec<AuditReport>> {
@@ -774,50 +875,9 @@ pub fn audit_with_pinned_export(
         legacy
     };
     let point=profile.manifest().bootstrap.block;
-    let mut physical=BTreeSet::new();
-    let mut journals=BTreeSet::new();
-    let mut common=None;
-    let mut reports=Vec::with_capacity(4);
-    let mut failures=0u64;
-    for (index,source) in sources.iter().enumerate(){
-        let mut log=Inventory{database:index+1,failures:0,emit:&mut emit};
-        let journal=verify_journal(index,&source.journal,point);
-        let journal=(||->io::Result<()>{
-            if source.journal.canonicalize()?!=source.journal || !journals.insert(source.journal.clone()){
-                return Err(invalid("duplicate or noncanonical original journal"));
-            }
-            journal
-        })();
-        log.inspect("signingJournal",Some(point),serde_json::json!({"path":source.journal}),journal,|_|serde_json::Value::Null)?;
-        let database=(||->io::Result<Arc<DB>>{
-            let path=source.consensus_db.canonicalize()?;
-            if path!=source.consensus_db{return Err(invalid("predecessor DB path is not canonical"));}
-            let mut identity=Vec::new();fs::File::open(path.join("IDENTITY"))?.take(257).read_to_end(&mut identity)?;
-            if identity.is_empty()||identity.len()>256||!physical.insert(identity){return Err(invalid("duplicate or absent native RocksDB identity"));}
-            let guard=kaspa_utils::fd_budget::acquire_guard(32).map_err(unavailable)?;
-            let mut options=rocksdb::Options::default();options.set_max_open_files(32);
-            let inner=rocksdb::DBWithThreadMode::<rocksdb::MultiThreaded>::open_for_read_only(&options,&path,false).map_err(unavailable)?;
-            Ok(Arc::new(DB::new(inner,guard)))
-        })();
-        if let Some(db)=log.inspect("predecessorDatabase",Some(point),serde_json::json!({"path":source.consensus_db}),database,|_|serde_json::Value::Null)?{
-            let result=audit_one(legacy,profile,source,&db,
-                &mut |dir,genesis,close,slot,claim,work|verify_archive(index,dir,genesis,close,slot,claim,work),capture_reader,&mut log);
-            let result=log.inspect("executedCheckpoint",Some(point),serde_json::json!({"path":source.consensus_db}),result,
-                |(_,_,r)|serde_json::json!({"palwRoot":r.palw,"utxoRoot":r.utxo,"evmRoot":r.evm,"effectiveOrder":r.effective_order,
-                    "certifiedIndex":r.certified_index,"pendingLiabilities":r.pending_liabilities}))?;
-            if let Some((actual,inner,report))=result && log.failures==0{
-                let matched=checkpoint_matches(common, actual, inner);
-                let equality=if matched{Ok(())}else{Err(invalid("complete predecessor inventories or execution roots disagree"))};
-                log.inspect("fourDatabaseComparison",Some(point),serde_json::json!({"retainedMaterial":report.retained_material,
-                    "materialOriginals":report.retained_originals,"claimCaptures":report.retained_claim_captures}),
-                    equality,|_|serde_json::json!({"matchesPinnedBootstrap":actual==profile.manifest().bootstrap}))?;
-                if matched{common=Some((actual,inner));reports.push(report);}
-            }
-        }
-        log.event("databaseComplete",Some(point),if log.failures==0{"complete"}else{"incomplete"},serde_json::Value::Null,
-            serde_json::json!({"failures":log.failures}))?;
-        failures=failures.checked_add(log.failures).ok_or_else(||invalid("inventory failure count overflow"))?;
-    }
+    let scope = ReadScope { block: point, activation_daa: profile.manifest().activation_daa,
+        history: profile.manifest().history, profile: Some(&profile) };
+    let (reports, common, failures) = read_originals(legacy, scope, sources, verify_journal, verify_archive, capture_reader, &mut emit)?;
     let pinned=common.is_some_and(|(observed,_)|observed==profile.manifest().bootstrap);
     // A public descriptor already commits exact roots. Even its audit-only
     // command must fail on a different checkpoint; isolated inventory discovery
@@ -880,6 +940,20 @@ fn complete_inventory(failures:u64,matching_databases:usize,activate:bool,pinned
 #[cfg(test)]
 mod inventory_tests{
     use super::*;
+    #[cfg(feature = "private-integration-config")]
+    #[test]
+    fn funding_selector_never_accepts_an_observed_root_or_activation_argument() {
+        let mut request = serde_json::json!({"block":Hash64::from_u64_word(10), "activation_daa":50,
+            "history":{"max_merge_groups":2,"max_accepted_transactions":20,"max_parent_reads":6,"max_parent_edges":7}});
+        let point: FundingPoint = serde_json::from_value(request.clone()).unwrap();
+        assert_eq!(point.activation_daa, 50);
+        for key in ["bootstrap","palw_state","utxo_state","sources","activate","export","adoption"] {
+            request[key] = serde_json::json!(true);
+            assert!(serde_json::from_value::<FundingPoint>(request.clone()).is_err());
+            request.as_object_mut().unwrap().remove(key);
+        }
+    }
+
     #[test]
     fn independent_missing_resources_and_dbs_survive_the_first_failure(){
         let mut events=Vec::new();

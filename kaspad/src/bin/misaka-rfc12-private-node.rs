@@ -266,6 +266,36 @@ fn run(raw: Vec<String>) -> Result<(), String> {
         let mut summary = manifest.summary().map_err(|e| e.to_string())?;
         let mut params = manifest.assemble(Path::new(economics))?;
         let mut options = options.to_vec();
+        if let [flag, input, sha] = options.as_slice() && flag == "--derive-w13-market" {
+            if mode != "--print-paid-devnet-genesis" || network != "devnet-1" {
+                return Err("W13 market derivation is inspection only".into());
+            }
+            let bytes = kaspa_consensus_core::config::gc2_input::read_pinned_bytes(Path::new(input), sha, 65536)?;
+            let mut preview = params.preview_w13_market(&bytes)?;
+            preview["sourceCommit"] = kaspad_lib::revision::hash_str().into();
+            preview["inputSha256"] = sha.as_str().into();
+            preview["manifestSha256"] = digest.as_str().into();
+            println!("{preview}");
+            return Ok(());
+        }
+        if let [flag, point, sha, source_flag, sources, source_sha] = options.as_slice()
+            && flag == "--observe-w13-funding" && source_flag == "--gc2-bootstrap-sources"
+        {
+            if mode != "--print-paid-devnet-genesis" || network != "devnet-1"
+                || kaspa_consensus_core::pq_accounts::trust_anchor::checked_release(params.net, params.genesis.hash)
+                    .map_err(|e| e.to_string())?.is_some()
+            {
+                return Err("funding observation requires an isolated paid Genesis inspection".into());
+            }
+            let inventory = kaspad_lib::gc2_bootstrap::observe_funding(
+                &params, Path::new(point), sha, Path::new(sources), source_sha)?;
+            println!("{}", serde_json::json!({
+                "activationAuthorized": false, "sourceCommit": kaspad_lib::revision::hash_str(),
+                "genesis": params.genesis.hash, "manifestSha256": digest, "selectionSha256": sha,
+                "sourcesSha256": source_sha, "fourDbBootstrapInventory": inventory,
+            }));
+            return Ok(());
+        }
         let mut isolated = None;
         let mut preparing_p2 = false;
         let mut prefix_history = None;

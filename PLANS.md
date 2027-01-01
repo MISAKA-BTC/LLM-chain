@@ -1,4 +1,19 @@
 # 実装計画と進捗
+## T13 46a　新規Genesisの市場と原資準備後の4原本
+
+前候補 `4a7686cd4b` の準備時に7つのRootを先に指定する依存を解消する。
+[準備手順](docs/maintenance/t13-recovery-calendar.md)の新規W13に限り、資金準備前の市場条件は
+`direct_activation.bind_market` → `preview_w13_market`、資金準備と停止後のRootは
+`direct_bootstrap._observed_terms` → `observe_funding` → `read_originals` で検査する。
+署名journal・4 DBの実体・保管原本の読取りは通常の監査と共用し、未発効の読取りから認可を発行しない。
+初回JSONとBorshで再度照合して既存のprefix再生に渡す。既受理の発効・復元は引き続き既存のprofileと原期限を要求する。
+
+対象のPython35件成功。事前確認の証跡は direct-market-readback.json、direct-funding-inventory.json、
+direct-observed-p2-terms.json と前候補からの再監査2件。統合ルートの evidence/t12-devnet-succession で
+candidate46.sh が check46a、node46a、build46a を直列実行し、実行ファイル6本を照合する。
+完了後はログ・個別終了・入力と埋込commit・SHA256を照合し、Genesis別の検査と各回帰を実施する。
+初回・後続Final、8台での実原本、6モデル、46行・追加6群は未実証。GPT APIは共通予算不足につき未送信。
+
 ## T13 45b　初代設定の照合と45aの実測記録（2027-01-02 JST）
 
 固定ソース `5370ddd5e3d3741c6fca7f16f85d72f7041f1d92`。証跡は統合ルートの

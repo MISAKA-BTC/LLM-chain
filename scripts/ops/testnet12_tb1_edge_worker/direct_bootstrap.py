@@ -112,6 +112,43 @@ def owner_sources(root, prepared, report, book, confirmation, guard):
     return pin
 
 
+def _observed_terms(root, cfg, point, sources, spec, clock, check):
+    """Discover the seven commitments before constructing any profile. Never install this read."""
+    from paid_autonomous_four import _preflight_output
+    target = spec['bootstrap']
+    require(set(target) == {'block', 'daa_score', 'blue_score', 'legacy_identity', 'legacy_schedule'}
+            and cfg['manifestSha256'] == launch.profile(root)[0][2]
+            and pay._same(point, launch._sources(root, cfg, sources))
+            and target['block'] == point['block'] and target['daa_score'] == point['daa']
+            and target['blue_score'] == point['blue'] and point['daa'] < spec['activation_daa'],
+            'different funding selection or proposed commitments')
+    selection = dict(block=point['block'], activation_daa=spec['activation_daa'], history=spec['history'])
+    pin = _save(root/'direct-funding-point.json', canonical(selection))
+    argv = launch.inspection(root, cfg['nodeBinary'], cfg['sourceCommit'])
+    argv += launch._flags('--observe-w13-funding', pin) + launch._flags('--gc2-bootstrap-sources', sources)
+    check()
+    raw = _preflight_output(argv, clock.prep['preparationSeconds'], clock.until,
+                            env=launch.local.environment(root), cwd=root)
+    check()
+    require(0 < len(raw) <= 8 << 20, 'invalid funding observation length')
+    result = json.loads(raw, object_pairs_hook=unique)
+    rows = result.pop('fourDbBootstrapInventory')
+    require(pay._same(result, dict(activationAuthorized=False, sourceCommit=cfg['sourceCommit'],
+            genesis=cfg['genesis'], manifestSha256=cfg['manifestSha256'], selectionSha256=pin['sha256'],
+            sourcesSha256=sources['sha256'])) and type(rows) is list and len(rows) == 4
+            and all(pay._same(row, rows[0]) for row in rows), 'incomplete or conflicting funding observation')
+    row = rows[0]
+    require(row['point'] == point['block'] and unsigned(row['daa']) == point['daa']
+            and unsigned(row['blue']) == point['blue'] and row['utxo'] == point['utxoCommitment'],
+            'funding inventory differs from the eight-node checkpoint')
+    roots = dict(palw_state=hash64(row['palw']), utxo_state=hash64(row['utxo']),
+                 evm_state=row['evm'] if row['evm'] == '0'*128 else hash64(row['evm']),
+                 effective_order=hash64(row['effectiveOrder']), certified_index=hash64(row['certifiedIndex']),
+                 pending_liabilities=hash64(row['pendingLiabilities']), retained_material=hash64(row['retainedMaterial']))
+    _save(root/'direct-funding-inventory.json', raw)
+    return _save(root/'direct-observed-p2-terms.json', canonical(dict(spec, bootstrap=dict(target, **roots)))), rows
+
+
 def inspect_twice(root, clock, *, terms, guard):
     """Require the same four native DB observations for JSON proposal and exact Borsh reinspection."""
     from paid_autonomous_four import _preflight_output
@@ -150,7 +187,15 @@ def inspect_twice(root, clock, *, terms, guard):
     launch._sources(root,cfg,original['sources'])
     sources = owner_sources(root,prepared,report,book,confirmation,check)
     require(pay._same(original['sources'],sources), 'changed original source pin')
+    spec = launch._json(root, terms, 32768)
+    observations = None
+    if 'history' in spec and 'palw_state' not in spec['bootstrap']:
+        terms, observations = _observed_terms(root, cfg, point, sources, spec, clock, check)
     first,wire = read('direct-p2-proposal.json',terms=terms)
+    if observations is not None:
+        candidate = first['initialP2Candidate']
+        require(candidate['matchesPinnedBootstrap'] is True and candidate['inputProfileId'] == candidate['profileId']
+                and pay._same(observations, first['fourDbBootstrapInventory']), 'changed observed P2 inventory')
     p2 = _save(root/'direct-p2.borsh',wire)
     second,checked = read('direct-p2-reinspection.json',p2=p2)
     require(wire==checked and first['initialP2Candidate']['profileId']==second['initialP2Candidate']['profileId']

@@ -153,13 +153,45 @@ pub fn audit(
 pub fn audit_with_installed_profile(
     configured: &Params, installed: Option<&Params>, profile: Gc2Profile, path: &Path, pin: &str, activate: bool,
 ) -> Result<Vec<AuditReport>, String> {
-    let legacy = if let Some(activation) = profile.public_activation() {
-        activation.validate_current(configured).map_err(|why| format!("invalid public bootstrap configuration: {why:?}"))?;
-        configured.public_gc2_predecessor().ok_or("missing exact public predecessor")?
-    } else { configured };
+    read_sources(configured, Target::Profile { installed, profile: &profile, activate }, path, pin)
+}
+
+enum Target<'a> {
+    Profile { installed: Option<&'a Params>, profile: &'a Gc2Profile, activate: bool },
+    #[cfg(feature = "private-integration-config")]
+    Funding(gc2_bootstrap::FundingPoint),
+}
+
+/// A fresh W13 predecessor has no signed P2 inventory to compare yet. Never
+/// allow activation, adoption, or export through this original-only read.
+#[cfg(feature = "private-integration-config")]
+pub fn observe_funding(configured: &Params, selection: &Path, digest: &str, sources: &Path, pin: &str)
+    -> Result<Vec<AuditReport>, String>
+{
+    let raw = read_pinned_bytes(selection, digest, 4096)?;
+    let target = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
+    read_sources(configured, Target::Funding(target), sources, pin)
+}
+
+fn read_sources(configured: &Params, target: Target<'_>, path: &Path, pin: &str) -> Result<Vec<AuditReport>, String> {
+    let (legacy, point, activate) = match &target {
+        Target::Profile { profile, activate, .. } => {
+            let legacy = if let Some(activation) = profile.public_activation() {
+                activation.validate_current(configured).map_err(|why| format!("invalid public bootstrap configuration: {why:?}"))?;
+                configured.public_gc2_predecessor().ok_or("missing exact public predecessor")?
+            } else { configured };
+            (legacy, profile.manifest().bootstrap.block, *activate)
+        }
+        #[cfg(feature = "private-integration-config")]
+        Target::Funding(request) => (configured, request.block, false),
+    };
     let raw=read_pinned_bytes(path,pin,128<<10)?;
     let input:Inputs=serde_json::from_slice(&raw).map_err(|e|e.to_string())?;
     check_inventory_version(input.version,input.adoption.as_ref().map(|a|a.post_activation()),input.export.is_some(),activate)?;
+    #[cfg(feature = "private-integration-config")]
+    if matches!(&target, Target::Funding(_)) && (input.version != 1 || input.export.is_some() || input.inventory_report.is_some()) {
+        return Err("funding inspection requires original v1 sources without export or report destinations".into());
+    }
     let output=RefCell::new(match &input.inventory_report{
         Some(path)=>Output::File(fs::OpenOptions::new().write(true).create_new(true).open(path).map_err(|e|format!("create inventory report {}: {e}",path.display()))?),
         None=>Output::Stderr(io::stderr()),
@@ -167,43 +199,51 @@ pub fn audit_with_installed_profile(
     let prior=(||->Result<Baseline,String>{
         let raw=read_pinned_bytes(&input.journal_baseline,&input.journal_baseline_sha256,64<<20)?;
         let prior:Baseline=serde_json::from_slice(&raw).map_err(|e|e.to_string())?;
-        if prior.verified_peers!=4 || prior.journals.len()!=4 || !prior.checkpoint.matches_predecessor(profile.manifest().bootstrap.block, legacy){
+        if prior.verified_peers!=4 || prior.journals.len()!=4 || !prior.checkpoint.matches_predecessor(point, legacy){
             return Err("signing journal baseline differs from original four-DB checkpoint/schedule".into());
         }
         Ok(prior)
     })();
     let chain=kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(legacy.net.to_string().as_bytes(),Some(legacy.genesis.hash));
     let pinned_export = input.export.as_ref().filter(|export| export.pinned_origin());
-    let reports = gc2_bootstrap::audit_with_pinned_export(configured,installed,profile,&input.sources,activate,input.adoption.as_ref(),
-        pinned_export,
-        |index,dir,checkpoint|{
-            let prior=prior.as_ref().map_err(bad)?;
-            let entries=prior.journals.get(&(index+1).to_string()).ok_or_else(||bad("original journal inventory missing"))?;
-            journal_files(dir,entries,|path,status,observed|output.borrow_mut().emit(&InventoryEvent{
-                version:1,database:index+1,class:"journalMember",subject:Some(checkpoint),status,
-                source:serde_json::json!({"directory":dir,"member":path}),observed}))
-        },
-        |index,dir,genesis,close,slot,claim,work|{
-            let mut record=|class,status,source,observed|output.borrow_mut().emit(&InventoryEvent{version:1,database:index+1,class,subject:Some(claim),status,source,observed});
-            for (class,name) in [("qf1OpeningJournal",Some(format!("original-{claim}.jsonl"))),
-                ("qf1OpeningTiles",work.local_cache_until.map(|_|format!("original-{claim}.tiles")))]{
-                let Some(name)=name else{continue;};
-                let path=dir.join(name);
-                let (status,found)=match fs::symlink_metadata(&path){
-                    Ok(m)=>("located",serde_json::json!({"bytes":m.len(),"regularFile":m.is_file()})),
-                    Err(e)=>(if e.kind()==io::ErrorKind::NotFound{"missing"}else{"unavailable"},serde_json::json!({"error":e.to_string()}))
-                };
-                record(class,status,serde_json::json!({"path":path,"sourceClose":close,"slot":slot,"counts":work.counts,"roots":work.roots,
-                    "originalBlock":work.original_block,"localCacheUntil":work.local_cache_until}),found)?;
-            }
-            if dir.canonicalize()?!=dir{return Err(bad("provider archive is not at the specified canonical location"))}
-            let archive=ProviderArchiveV1::from_local(dir,genesis,close,slot,claim,work)?;
-            archive.validate(dir,chain,work)?;
-            record("qf1VerifiedArchiveFiles","verified",serde_json::json!({"directory":dir,"close":close,"slot":slot}),serde_json::json!({
-                "journalBytes":archive.journal.bytes,"journalDigest":archive.journal.digest,
-                "tileBytes":archive.tiles.as_ref().map(|r|r.bytes),"tileDigest":archive.tiles.as_ref().map(|r|r.digest)}))?;
-            Ok(archive.commitment())
-        }, &mut crate::palw_panel::gc2_predecessor_capture::OriginalCaptureReader,|event|output.borrow_mut().emit(&event)).map_err(|e|e.to_string())?;
+    let journal = |index: usize, dir: &Path, checkpoint: Hash64| {
+        let prior=prior.as_ref().map_err(bad)?;
+        let entries=prior.journals.get(&(index+1).to_string()).ok_or_else(||bad("original journal inventory missing"))?;
+        journal_files(dir,entries,|path,status,observed|output.borrow_mut().emit(&InventoryEvent{
+            version:1,database:index+1,class:"journalMember",subject:Some(checkpoint),status,
+            source:serde_json::json!({"directory":dir,"member":path}),observed}))
+    };
+    let archive = |index: usize, dir: &Path, genesis: Hash64, close: Hash64, slot: u64, claim: Hash64,
+                   work: &kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::HistoryWork| {
+        let mut record=|class,status,source,observed|output.borrow_mut().emit(&InventoryEvent{version:1,database:index+1,class,subject:Some(claim),status,source,observed});
+        for (class,name) in [("qf1OpeningJournal",Some(format!("original-{claim}.jsonl"))),
+            ("qf1OpeningTiles",work.local_cache_until.map(|_|format!("original-{claim}.tiles")))]{
+            let Some(name)=name else{continue;};
+            let path=dir.join(name);
+            let (status,found)=match fs::symlink_metadata(&path){
+                Ok(m)=>("located",serde_json::json!({"bytes":m.len(),"regularFile":m.is_file()})),
+                Err(e)=>(if e.kind()==io::ErrorKind::NotFound{"missing"}else{"unavailable"},serde_json::json!({"error":e.to_string()}))
+            };
+            record(class,status,serde_json::json!({"path":path,"sourceClose":close,"slot":slot,"counts":work.counts,"roots":work.roots,
+                "originalBlock":work.original_block,"localCacheUntil":work.local_cache_until}),found)?;
+        }
+        if dir.canonicalize()?!=dir{return Err(bad("provider archive is not at the specified canonical location"))}
+        let archive=ProviderArchiveV1::from_local(dir,genesis,close,slot,claim,work)?;
+        archive.validate(dir,chain,work)?;
+        record("qf1VerifiedArchiveFiles","verified",serde_json::json!({"directory":dir,"close":close,"slot":slot}),serde_json::json!({
+            "journalBytes":archive.journal.bytes,"journalDigest":archive.journal.digest,
+            "tileBytes":archive.tiles.as_ref().map(|r|r.bytes),"tileDigest":archive.tiles.as_ref().map(|r|r.digest)}))?;
+        Ok(archive.commitment())
+    };
+    let reader = &mut crate::palw_panel::gc2_predecessor_capture::OriginalCaptureReader;
+    let emit = |event: InventoryEvent| output.borrow_mut().emit(&event);
+    let reports = match target {
+        Target::Profile { installed, profile, .. } => gc2_bootstrap::audit_with_pinned_export(
+            configured, installed, *profile, &input.sources, activate, input.adoption.as_ref(),
+            pinned_export, journal, archive, reader, emit),
+        #[cfg(feature = "private-integration-config")]
+        Target::Funding(request) => gc2_bootstrap::observe_funding(configured, request, &input.sources, journal, archive, reader, emit),
+    }.map_err(|e|e.to_string())?;
     if activate {
         let mut protected = gc2_bootstrap::recovery::audit_paths(&input.sources);
         protected.extend([path.to_owned(), input.journal_baseline]);

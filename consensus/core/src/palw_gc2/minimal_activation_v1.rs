@@ -16,6 +16,9 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use serde::{Deserialize, Serialize};
 use std::{io, path::Path};
 
+#[cfg(feature = "private-integration-config")]
+mod w13;
+
 pub const VERSION: u16 = 1;
 /// Persist the market rules in the selected Minimal descriptor. Replay
 /// must not depend on a local TxProfile lookup or infer rules from values.
