@@ -319,3 +319,15 @@ fn initial_lease_preview_binds_p2_and_reports_class_and_review_without_installin
     value.base_profile_id = Hash64::from_u64_word(999);
     assert!(value.initial_lease_preview(base.manifest()).is_err());
 }
+
+#[test]
+fn minimal_activation_never_supplies_a_conventional_court_release() {
+    use crate::palw_gc2::court_v3::registration;
+    let (base, value) = fixture();
+    let configured = base.with_minimal_activation(value).unwrap();
+    assert!(configured.minimal_activation_at(value.activation_daa).is_some());
+    for daa in [value.activation_daa - 1, value.activation_daa, u64::MAX] {
+        assert!(registration::release(configured, daa).unwrap().is_none());
+    }
+    assert!(registration::notice_frame_contract(configured).is_none());
+}

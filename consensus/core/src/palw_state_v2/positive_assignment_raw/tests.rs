@@ -614,3 +614,17 @@ fn joint_fee_projection_keeps_observed_debits_and_discards_refused_relay_trials(
         .is_err()
     );
 }
+
+#[test]
+fn minimal_launch_cannot_arm_an_assignment_by_scheduling_its_probe() {
+    let mut p = selected(42);
+    assert!(p.validate_palw_positive_assignment_v2().is_err());
+    p.palw_positive_assignment_v2.as_mut().unwrap().activation = ForkActivation::never();
+    for fence in [p.palw_positive_assignment_v2.clone(), None] {
+        p.palw_positive_assignment_v2 = fence;
+        p.validate_palw_positive_assignment_v2().unwrap();
+        for daa in [0, 41, 42, u64::MAX] {
+            assert!(NativeAssignmentRulesV2::resolve(&p, daa, Hash64::from_bytes([1; 64]), PalwPromptIdsFormV1::Flat).is_none());
+        }
+    }
+}
