@@ -3619,12 +3619,13 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
                         if !kaspa_utils::storage_budget::global_writable() {
                             return Err(ProtocolError::LocalNativeResourceUnavailable("QF1 Original storage unavailable".into()));
                         }
-                        c.palw_qf1_import_original(tip, claim, block).map_err(|error| match error.kind() {
+                        let result = c.palw_qf1_import_original(tip, claim, block);
+                        if let Some(scan) = scan { scan.after_import(c, after, &result)?; }
+                        result.map_err(|error| match error.kind() {
                             std::io::ErrorKind::InvalidData => ProtocolError::OtherOwned(format!("invalid QF1 Original: {error}")),
                             _ if scan.is_some() => ConsensusError::History(c.history_read_kind_v1(&error), format!("QF1 Original import: {error}")).into(),
                             _ => ProtocolError::LocalNativeResourceUnavailable(format!("QF1 Original import: {error}")),
                         })?;
-                        if let Some(scan) = scan { scan.check(c, after)?; }
                         Ok::<(), ProtocolError>(())
                     }).await?;
                     if let Some(a) = attempt.take() { a.confirm(); }

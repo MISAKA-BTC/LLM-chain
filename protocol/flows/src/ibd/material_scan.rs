@@ -49,6 +49,24 @@ impl MaterialScan {
         self.check_scope(api)
     }
 
+    // A local import can fail on a Claim that just left the selected
+    // history. Recheck before attributing a rejected body to the peer,
+    // just as we do before confirming a successful write. Do not retry
+    // the write or hide an explicit shutdown.
+    pub(super) fn after_import(
+        self,
+        api: &dyn ConsensusApi,
+        after: Option<BlockHash>,
+        result: &io::Result<()>,
+    ) -> Result<(), ConsensusError> {
+        if let Err(error) = result
+            && api.history_read_kind_v1(error) == HistoryReadV1::Interrupted
+        {
+            return Err(ConsensusError::History(HistoryReadV1::Interrupted, error.to_string()));
+        }
+        self.check(api, after)
+    }
+
     pub(super) fn page(
         self,
         api: &dyn ConsensusApi,
@@ -56,8 +74,11 @@ impl MaterialScan {
     ) -> Result<(Vec<(BlockHash, BlockHash)>, Option<BlockHash>), ConsensusError> {
         self.check(api, after)?;
         let (missing, next) = api.palw_qf1_missing_original_page(self.tip, after).map_err(|e| local(api, e))?;
+        // The terminal hold is scoped to the import epoch. A new epoch
+        // may already look complete, even if the sink hash did not move.
+        let held = missing.is_empty() && next.is_none() && api.gc2_material_refill_needed_v1(self.epoch());
         self.check(api, if missing.is_empty() { next } else { after })?;
-        if missing.is_empty() && next.is_none() && api.gc2_material_refill_needed_v1(self.epoch()) {
+        if held {
             return Err(ConsensusError::History(HistoryReadV1::Continue, "Court source scan requires recheck".into()));
         }
         Ok((missing, next))
@@ -73,6 +94,7 @@ mod tests {
         scope: Mutex<(u64, u64)>,
         cursor: Mutex<Option<BlockHash>>,
         terminal_hold: bool,
+        reimport_at_end: bool,
         missing: Mutex<bool>,
         fail_read: bool,
     }
@@ -88,6 +110,9 @@ mod tests {
             Ok(*self.cursor.lock().unwrap())
         }
         fn gc2_material_refill_needed_v1(&self, _: u64) -> bool {
+            if self.reimport_at_end {
+                self.scope.lock().unwrap().0 += 1;
+            }
             self.terminal_hold
         }
         fn palw_qf1_missing_original_page(
@@ -105,6 +130,35 @@ mod tests {
             *self.cursor.lock().unwrap() = next;
             Ok((vec![], next))
         }
+    }
+
+    #[test]
+    fn court_refill_terminal_observation_cannot_complete_an_earlier_import() {
+        let tip = BlockHash::from_u64_word(15);
+        for terminal_hold in [false, true] {
+            let view = View { reimport_at_end: true, terminal_hold, ..Default::default() };
+            let (scan, start) = MaterialScan::resume(&view, tip).unwrap();
+            let (_, after) = scan.page(&view, start).unwrap();
+            assert!(matches!(scan.page(&view, after), Err(ConsensusError::History(HistoryReadV1::GenerationChanged, _))));
+        }
+    }
+
+    #[test]
+    fn court_refill_rechecks_the_selected_claim_before_classifying_a_failed_import() {
+        let tip = BlockHash::from_u64_word(16);
+        let view = View::default();
+        let (scan, start) = MaterialScan::resume(&view, tip).unwrap();
+        let result = Err(io::ErrorKind::InvalidData.into());
+        scan.after_import(&view, start, &result).unwrap();
+        view.scope.lock().unwrap().1 += 1;
+        for result in [result, Ok(())] {
+            assert!(matches!(
+                scan.after_import(&view, start, &result),
+                Err(ConsensusError::History(HistoryReadV1::GenerationChanged, _))
+            ));
+        }
+        let stop = Err(io::ErrorKind::Interrupted.into());
+        assert!(matches!(scan.after_import(&view, start, &stop), Err(ConsensusError::History(HistoryReadV1::Interrupted, _))));
     }
 
     #[test]
