@@ -52,6 +52,14 @@ genesisの初期manifestはチェーンの初期状態として固定する。�
 
 未知kernel、壊れたcodec、非決定的実行、認証root不一致、実行上界不明をYESで通さない。一方、未知の高速算法の有無、実用性score、G-COLLの定理の有無は採否判断の資料であり、数学的証明や一律の測定合格を必須にしない。
 
+<a id="trace-replay"></a>
+
+### 大規模モデルの採掘適格性（2027-01-01 正式採択・未発効）
+
+Kimi K3・GLM級の大規模モデルを設計対象に含める。モデル名や総パラメータ数だけで採否を決めない。対象revisionごとにBaseCompatible、[決定論的な全演算](0002-tensor-ir-kernels-and-runtime.md#trace-replay)、[独立した完全再実行](0008-g14-panel-and-verification.md#trace-replay)、分岐・停止を含む全関係の[有界な反証](0009-court-and-claim-final.md#trace-replay)、[実行・再生成・供給の有限上界](0014-exec-schedule-and-capacity.md#trace-replay)を既存の登録契約に照合する。対応外の演算や局所検査の欠落、上界不明を通常推論の成功で補わない。
+
+提案時の測定資料は従来どおり任意とする。モデル追加には既存のBFT_DECISIONと発効が必要で、実際の有償受付には役務と容量の確保を要する。条件不足のモデルだけを保留し、既存の適格モデルは継続できる。本決定で個別モデルの登録、係数変更、QF1のREVIEW_HOLD解除は行わない。
+
 ## 4. 提案と測定資料
 
 提案は対象model/descriptorと実行契約を確定する。利用可能な測定・推定をその対象へ結び付け、測っていない値はUNKNOWNとする。BFTは必要に応じて品質、処理量、資源、再利用・予測のリスクを検討する。資料の欠落を合格と表記しないが、測定証拠の添付は票の有効条件にしない。

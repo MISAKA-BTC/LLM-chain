@@ -739,6 +739,22 @@ T12のPQ化には§12.4の同一履歴継続を採用する。T13自体の移行
 
 <a id="capacity-optimization-acceptance"></a>
 
+<a id="trace-replay"></a>
+
+## 全TRACEを常時保存しない契約の受入条件（2027-01-01 正式採択・未発効）
+
+[再生成契約](0010-materials-and-funded-delivery.md#trace-replay)を同一固定候補・通常時計の全46項目とTB1追加6群に組み込む。既存の[一時spool](../../misaka/palw/tir/exec/src/node/qf1/trace/spool.rs)と[全量保存時の開示処理](../../misaka/palw/tir/exec/src/node/qf1/trace/archive.rs)を比較の出発点とする。QF1固有の実装を他モデルの適合根拠にせず、REVIEW_HOLDを維持する。
+
+| 試験 | 合格条件 |
+|---|---|
+| 同一入力の比較 | 全量保存と再生成で全位置の規範葉、四Root、出力、実長、Stop、ReadoutEnd、Ticketが一致する。小さな既知例は全座標を列挙し、実モデルは全葉の逐次照合と先頭・末尾・区間外の兄弟・複数同時要求のopening照合を行う。 |
+| 完全再実行と単独反証 | 全量archiveを持たない状態で本人の全工程を追う。途中交代、誤った境界、MoE同点・経路違い、誤った元Rootを含める。第三者が空のキャッシュから元資料を取得し、局所不一致を裁定できる。元開示が得られない場合は正しい実行値を代入せず、供給問題として保留・再取得・原期限終端を確認する。 |
+| Finalと精算 | 最小検証GC2の二承認と一回消費、通常Final、実供給開始、6時間境界、適時未決、合意weight、経済成熟を別々に記録する。供給未成立時や未決中の早期確定、再編後の二重計上を拒否する。 |
+| 供給と復元 | 配布元停止・同名別版・担当喪失・Cold修復・最遅並行要求を含め、代替経路で認証済みの元版を期限内に供給する。上界超過時の新規引受け拒否、未決資料のGC防止、再起動・再編・両IBD後の復元、旧全量契約の保全を確認する。 |
+| 大規模モデル | 対象revisionごとに共有重み、Claim増分の常時保持量、一時I/Oとピーク、未決時の追加量、局所反証の最大bytes、全再実行・再生成・配送・裁定の各時間を分けて記録する。未測定のモデルを他モデルの比例換算で適合扱いにしない。 |
+
+モデル単体の適合、契約の実装、無人実証、公開発効を別々に判定する。
+
 ## 搬送・共有容量・保持の最適化を判定する条件
 
 本節は2026-12-10の利用者指示による、既存機能を維持した実装最適化の規範とする。対象は[RFC-0009のCourt搬送](0009-court-and-claim-final.md#court-transport-optimization)、[RFC-0010の資料配送](0010-materials-and-funded-delivery.md#material-delivery-optimization)、[RFC-0014の共有資源処理](0014-exec-schedule-and-capacity.md#shared-capacity-optimization)、[RFC-0018の保存会計](0018-storage-pruning-and-ibd.md#storage-capacity-optimization)である。以下の表・試験IDは追跡用であり、新しいwire tag、署名domain、RPC又は合意authorityではない。

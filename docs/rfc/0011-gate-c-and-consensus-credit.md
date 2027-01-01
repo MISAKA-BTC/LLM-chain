@@ -430,6 +430,14 @@ GC2PLAN6のCloseは有償の準備、同じ登録slotのOriginal・G14の受理�
 
 この確認の保存枠は、元の署名済みGC2成熟profileの最大progress/custodyから有界に導出し、Job受付時に全幅を確保する。実発行では選択親と状態root、元Final identity、自己certificate、確認Work列、正の合計と深度を同じ幅へ保存する。旧monetary Award起点と新Final起点は明示的に区別する。履歴探索のcursorは候補の手掛かりであり、別の親状態へ持ち越した場合も全Workとanchorを再検証する。元資料bulkを回収した後の復元でも、保存したnative元情報と一回性を照合する。
 
+<a id="trace-replay"></a>
+
+### 最小検証GC2の通常Finalと公開反証（2027-01-01 正式採択・未発効）
+
+[再生成契約](0010-materials-and-funded-delivery.md#trace-replay)でも、正規G14と独立Gate Cがそれぞれ完全再実行し、同一の元仕事に対する二承認receiptと既存の一回性等を確認すれば、通常Finalの記録に公開窓の満了や全Nodeの資料取得完了を要求しない。通常Nodeが一致させるのは同じ選択履歴に対する合意判定である。
+
+通常Finalだけでは公開窓は開始しない。両承認と元契約の実供給開始が選択枝で揃った起点から21,600秒が経過し、適時未決事件・未履行供給義務がなく、有効な反証等による失格がないことを確認して初めて合意weight・後続確認Workに算入できる。自然当選、経済成熟、ExecCredit、支払は各々の条件を維持する。再編で起点を失えば元の選択履歴に従い判定を戻す。
+
 ### 最小検証GC2のoperator本人登録と同一支配の履歴
 
 新規共通Panel登録の `MNROPR02` は、`version:u16=2`、network、profile、review policy、元selected parent、前世代登録ID、generation、effective-from DAA、operator公開鍵とoperator ID、既存Bond、worker公開鍵、申告control group、昇順の `(model, numerical execution rule, ability commitment)`、両役務を表す `role_mask=3`、G14/Gate Cの各責任額とfee上限、active状態をBorsh順で含む。公開鍵はML-DSA-87の2592 bytes、末尾はoperator本人と既存native Bond鍵による各4627-byte署名とする。双方とも `tag || body` 全体を署名し、domainはそれぞれ `MISAKA/PALW/MinimalGC2/operator-consent/v2` と `MISAKA/PALW/MinimalGC2/operator-bond-consent/v2` に分ける。operator IDを既存BondのIDおよび開示operator公開鍵の規範IDに照合する。Bond owner署名だけではoperator本人の申告に代えない。
