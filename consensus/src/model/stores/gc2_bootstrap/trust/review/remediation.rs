@@ -68,33 +68,47 @@ impl Remaining {
         }
     }
 
+    fn include(&mut self, result: &Self) {
+        self.credited |= result.credited;
+        self.admissible |= result.admissible;
+        self.expired |= result.expired;
+        self.custody |= result.custody;
+        self.consensus_fault |= result.consensus_fault;
+        self.missing_conflict |= result.missing_conflict;
+        // One successfully superseded pair cannot clear two originals.
+        if result.resolved(1) {
+            self.conflict_pairs += 1;
+        }
+    }
+
+    fn blocker(&self) -> Option<Progress> {
+        if self.consensus_fault {
+            Some(Progress::ConsensusFault)
+        } else if self.credited {
+            Some(Progress::StillCredited)
+        } else if self.admissible {
+            Some(Progress::StillAdmissible)
+        } else if self.expired {
+            Some(Progress::ExpiredOnly)
+        } else if self.custody {
+            Some(Progress::RetainedCustody)
+        } else if self.missing_conflict {
+            Some(Progress::MissingConflict)
+        } else {
+            None
+        }
+    }
+
     // Only an independently superseded, fully retained conflict pair has
     // a positive resolution in this verifier. Expiry and non-admission are
     // never a resolution of a notice. Keep this independent of RPC labels.
     pub(super) fn resolved(&self, count: usize) -> bool {
-        count != 0
-            && self.conflict_pairs == count
-            && !self.credited
-            && !self.admissible
-            && !self.expired
-            && !self.custody
-            && !self.consensus_fault
-            && !self.missing_conflict
+        count != 0 && self.conflict_pairs == count && self.blocker().is_none()
     }
 
     pub(super) fn reason(self, count: usize) -> Progress {
-        if self.consensus_fault {
-            Progress::ConsensusFault
-        } else if self.credited {
-            Progress::StillCredited
-        } else if self.admissible {
-            Progress::StillAdmissible
-        } else if self.expired {
-            Progress::ExpiredOnly
-        } else if self.custody {
-            Progress::RetainedCustody
-        } else if self.missing_conflict {
-            Progress::MissingConflict
+        if let Some(reason) = self.blocker() {
+            reason
         } else if self.resolved(count) {
             // Only reached on the corrected reader after final custody,
             // independent payment and selected frontier rechecks. Neither
@@ -121,15 +135,53 @@ impl<'a> Assessment<'a> {
     ) -> io::Result<Self> {
         let mut rows = std::collections::BTreeMap::new();
         each(causes, |item| {
-            if !valid_cause(item.name) || rows.contains_key(item.name) {
-                return Err(invalid("invalid or repeated recovery cause"));
+            let std::collections::btree_map::Entry::Vacant(slot) = rows.entry(item.name) else {
+                return Err(invalid("repeated recovery cause"));
+            };
+            if !valid_cause(item.name) {
+                return Err(invalid("invalid recovery cause"));
             }
-            let mut result = Remaining::default();
-            visit(item, &mut result)?;
-            rows.insert(item.name, (item.original, result));
-            Ok(())
+            // Reserve the name before reading. A temporary wait cannot
+            // allow another entry to replace the same approved cause.
+            let (_, result) = slot.insert((item.original, Remaining::default()));
+            visit(item, result)
         })?;
         Ok(Self { cut, rows })
+    }
+
+    // A successful read can itself establish that the writer must stay
+    // stopped. Never retry the whole cold adoption until its deadline
+    // just because a different cause or a later payment read would wait.
+    // Partial observations can only veto. The final gate still consumes
+    // every exact original and the independently recomputed payment cut.
+    fn for_writer(
+        cut: Publication,
+        causes: &'a [Cause<'a>],
+        mut visit: impl FnMut(&Cause<'_>, &mut Remaining) -> io::Result<()>,
+        current: impl FnOnce() -> io::Result<Publication>,
+        report: impl FnOnce(Progress),
+    ) -> io::Result<Self> {
+        let mut observed = Remaining::default();
+        let assessment = Self::examine(cut, causes, |item, row| {
+            let result = visit(item, row);
+            observed.include(row);
+            result
+        });
+        // Keep invalid originals and untyped reader failures intact. A
+        // missing observation alone must not convert a resource wait into
+        // a permanent hold. Never report a stale selected observation.
+        if let Err(error) = &assessment
+            && (Wait::classify(error).is_none() || observed.blocker().is_none())
+        {
+            return assessment;
+        }
+        confirm_publication(cut, current()?)?;
+        if !observed.resolved(causes.len()) {
+            let reason = observed.blocker().unwrap_or(Progress::Remediation);
+            report(reason);
+            return Err(super::super::unavailable(format!("corrected writer remains stopped pending {reason:?}")));
+        }
+        assessment
     }
 
     #[cfg(test)]
@@ -168,16 +220,7 @@ impl<'a> Assessment<'a> {
             if original != item.original || (result.conflict_pairs != 0 && !item.name.starts_with("conflicting-manifest-")) {
                 return Err(invalid("reviewed cause differs from the approved original"));
             }
-            remaining.credited |= result.credited;
-            remaining.admissible |= result.admissible;
-            remaining.expired |= result.expired;
-            remaining.custody |= result.custody;
-            remaining.consensus_fault |= result.consensus_fault;
-            remaining.missing_conflict |= result.missing_conflict;
-            // One successfully superseded pair cannot clear two originals.
-            if result.resolved(1) {
-                remaining.conflict_pairs += 1;
-            }
+            remaining.include(&result);
         }
         if !self.rows.is_empty() {
             return Err(invalid("reviewed cause omitted from the recovery record"));
@@ -337,7 +380,7 @@ pub(super) fn recheck<'a>(
     if approved.causes.is_empty() || cut.tip != export {
         return Err(super::super::unavailable("missing causes or another installed export"));
     }
-    let assessment = Assessment::examine(cut, approved.causes, |item, remaining| {
+    let visit = |item: &Cause<'_>, remaining: &mut Remaining| {
         if let Some(id) = item.name.strip_prefix("notice-") {
             let id = id.parse::<Hash64>().map_err(|_| invalid("invalid approved notice ID"))?;
             guard.retained.review(guard, params, reader, id, Inspection::Pinned(item.original.sha256), |branch, bytes| {
@@ -371,7 +414,12 @@ pub(super) fn recheck<'a>(
             remaining.local(cause);
         }
         Ok(())
-    })?;
+    };
+    if matches!(reader, Reader::Opening(_)) {
+        return Assessment::for_writer(cut, approved.causes, visit, || publication(reader), |step| guard.reviewing(step));
+    }
+    // The online reader only reconstructs evidence and payment history.
+    let assessment = Assessment::examine(cut, approved.causes, visit)?;
     confirm_publication(cut, publication(reader)?)?;
     Ok(assessment)
 }
@@ -557,6 +605,90 @@ mod tests {
         remaining.notice(h(9), h(10), |_| Ok(Recheck::OutsideReplayWindow)).unwrap();
         remaining.notice(h(9), h(10), |at| Ok(if at == h(9) { Recheck::Admissible } else { Recheck::Credited(changed) })).unwrap();
         assert_eq!(remaining.reason(1), Progress::StillCredited);
+    }
+
+    #[test]
+    fn cold_writer_stays_stopped_on_an_observed_notice_even_when_another_read_waits() {
+        let h = Hash64::from_u64_word;
+        let cut = Publication { tip: h(9), generation: 2, import_epoch: 3 };
+        let names = [format!("notice-{}", h(1)), format!("notice-{}", h(2))];
+        let original = Original { sha256: "a", bytes: 1 };
+        let causes = names.each_ref().map(|name| Cause { name: name.as_str(), original });
+        for (observed, expected) in [
+            (Recheck::Credited(credit()), Progress::StillCredited),
+            (Recheck::Admissible, Progress::StillAdmissible),
+            (Recheck::OutsideReplayWindow, Progress::ExpiredOnly),
+        ] {
+            for at in 0..4 {
+                let mut reads = 0;
+                let mut reason = None;
+                let result = Assessment::for_writer(
+                    cut,
+                    &causes,
+                    |_, row| {
+                        row.notice(h(8), cut.tip, |_| {
+                            reads += 1;
+                            if reads == at + 1 { Ok(observed) } else { Err(Wait::Memory.error("waiting for history")) }
+                        })
+                    },
+                    || Ok(cut),
+                    |step| reason = Some(step),
+                );
+                assert_eq!(reads, 4);
+                assert_eq!(reason, Some(expected));
+                assert_eq!(Wait::classify(&result.err().unwrap()), None);
+            }
+        }
+    }
+
+    #[test]
+    fn cold_writer_defers_payments_until_every_local_cause_is_superseded_on_the_same_cut() {
+        let h = Hash64::from_u64_word;
+        let cut = Publication { tip: h(9), generation: 2, import_epoch: 3 };
+        let pair = format!("conflicting-manifest-{}", h(1));
+        let fault = format!("{}{}", super::super::super::persistence::FAULT, h(2));
+        let original = Original { sha256: "a", bytes: 1 };
+        for (name, local, expected) in [
+            ("lost-custody-v1", LocalCause::LostCustody, Progress::RetainedCustody),
+            ("conflicting-generation", LocalCause::LegacyConflict, Progress::MissingConflict),
+            (fault.as_str(), LocalCause::ConsensusFault, Progress::ConsensusFault),
+        ] {
+            let causes = [Cause { name, original }, Cause { name: &pair, original }];
+            let visit = |item: &Cause<'_>, row: &mut Remaining| {
+                row.local(if item.name == name { local } else { LocalCause::ConflictPair });
+                Ok(())
+            };
+            let mut reason = None;
+            let result = Assessment::for_writer(cut, &causes, visit, || Ok(cut), |step| reason = Some(step));
+            assert_eq!(reason, Some(expected));
+            assert_eq!(Wait::classify(&result.err().unwrap()), None);
+            let stale = Publication { import_epoch: 4, ..cut };
+            assert!(Assessment::for_writer(cut, &causes, visit, || Ok(stale), |_| panic!("stale observation")).is_err());
+            let reviewed = Assessment::for_writer(cut, &causes[1..], visit, || Ok(cut), |_| panic!()).unwrap();
+            assert!(reviewed.causes(&causes, cut).is_err());
+        }
+    }
+
+    #[test]
+    fn cold_writer_retries_only_missing_observations_and_rejects_a_repeated_waiting_cause() {
+        let h = Hash64::from_u64_word;
+        let cut = Publication { tip: h(9), generation: 2, import_epoch: 3 };
+        let pair = format!("conflicting-manifest-{}", h(1));
+        let original = Original { sha256: "a", bytes: 1 };
+        let causes = [Cause { name: &pair, original }, Cause { name: &pair, original }];
+        let read = |items| {
+            Assessment::for_writer(
+                cut,
+                items,
+                |_, _| Err(Wait::Storage.error("awaiting original")),
+                || panic!("no observation"),
+                |_| panic!("no cause verdict"),
+            )
+            .err()
+            .unwrap()
+        };
+        assert_eq!(Wait::classify(&read(&causes[..1])), Some(Wait::Storage));
+        assert_eq!(read(&causes).kind(), io::ErrorKind::InvalidData);
     }
 
     #[test]
