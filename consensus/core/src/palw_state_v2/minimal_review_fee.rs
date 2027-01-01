@@ -15,6 +15,7 @@ use std::{collections::BTreeMap,io};
 mod payment;
 mod scan;
 pub use scan::{FeeScanCandidate, FeeScanPage, FeeScanPosition, SelectedFeeHold};
+mod history;
 mod validation;
 mod intake;
 pub(super) mod ownership;

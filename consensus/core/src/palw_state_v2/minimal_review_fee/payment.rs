@@ -216,7 +216,7 @@ fn review_change(
 ) -> io::Result<TransactionOutpoint> {
     let mut input = account.original_input;
     let mut amount = account.initial_amount;
-    let mut blue = account.accepted.blue_score;
+    let mut last = account.accepted;
     let mut service = 0u64;
     let mut fees = 0u64;
     for (i, payment) in previous.into_iter().chain([current]).enumerate() {
@@ -226,7 +226,9 @@ fn review_change(
             || account.claim.value != Some(o.instruction.claim)
             || o.payer != account.payer
             || o.instruction.sequence as usize != i
-            || payment.accepted.blue_score <= blue
+            || !history::later(last, payment.accepted)
+            || payment.accepted.block == o.source.block
+            || payment.accepted.blue_score <= o.source.blue_score
             || account.paid.get(&o.instruction.allocation) != Some(&o.transaction)
             || o.input != input
             || o.input_amount != amount
@@ -242,9 +244,10 @@ fn review_change(
         fees = fees.checked_add(o.transaction_fee_sompi).ok_or_else(|| invalid("review fee overflow"))?;
         input = o.change;
         amount = o.change_amount;
-        blue = payment.accepted.blue_score;
+        last = payment.accepted;
     }
-    if account.head != input
+    if account.released.value.is_some_and(|(at, _)| !history::release_after(last, at))
+        || account.head != input
         || account.remaining != amount
         || account.sequence != 1 + u32::from(previous.is_some())
         || account.service_paid != service
@@ -322,6 +325,15 @@ fn same_acceptance_review_change_replays_both_fees_after_account_release() {
     assert_eq!(review_change(&opening, None, &first).unwrap(), first.opening.change);
     assert_eq!(review_change(&account, Some(&first), &second).unwrap(), TransactionOutpoint::new(h(20), 1));
     assert!(review_change(&account, None, &second).is_err());
+    let mut early = account.clone();
+    early.released.value = Some((at(19), 5));
+    assert!(review_change(&early, Some(&first), &second).is_err());
+    assert!(!history::release_delta(&opening, &early, at(20)));
+    assert!(history::release_delta(&opening, &account, at(20)));
+    assert!(!history::release_delta(&early, &account, at(20)));
+    let mut moved = second.clone();
+    moved.accepted.daa_score = first.accepted.daa_score - 1;
+    assert!(review_change(&account, Some(&first), &moved).is_err());
     let mut moved = second.clone();
     moved.opening.input = original;
     assert!(review_change(&account, Some(&first), &moved).is_err());

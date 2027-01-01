@@ -1,7 +1,6 @@
 //! The same finite source chain is checked after live debit, undo/redo and IBD.
 use super::*;
 use super::finalization::{FINAL,MinimalReviewFeeFinalizationV1};
-use std::collections::BTreeSet;
 use super::super::moe3_award::minimal_review as award;
 fn exact(k:&[u8],prefix:&[u8],n:usize)->bool{k.strip_prefix(prefix).is_some_and(|s|s.len()==n)}
 fn owner(state:&PalwChainStateV2,k:&[u8],raw:&[u8])->io::Result<Hash64>{
@@ -51,7 +50,7 @@ pub(in crate::palw_state_v2) fn validate_state(state:&PalwChainStateV2)->Result<
             let id:Hash64=borsh::from_slice(raw).map_err(|_|INVALID)?;if locks.insert((input.transaction_id,input.index),id).is_some(){return Err(INVALID)}
         }else{return Err(INVALID)}
     }
-    let mut seen_payments=BTreeSet::new();
+    let mut spent = history::ReviewInputs::default();
     for a in accounts.values(){
         let row=state.fast_cycle_offer(a.offer).map_err(|_|INVALID)?.ok_or(INVALID)?;
         let terms=row.offer.review.as_ref().ok_or(INVALID)?;
@@ -65,13 +64,16 @@ pub(in crate::palw_state_v2) fn validate_state(state:&PalwChainStateV2)->Result<
         }
         let mut receipts=Vec::new();
         for (allocation,tx) in &a.paid {
-            let p=payments.get(tx).ok_or(INVALID)?;
-            if p.opening.instruction.allocation!=*allocation||!seen_payments.insert(*tx){return Err(INVALID)}
+            // Consume each transaction once, and separately reconcile its
+            // input even after the live lock was moved or released.
+            let p=payments.remove(tx).ok_or(INVALID)?;
+            spent.spend(p.opening.input)?;
+            if p.opening.instruction.allocation!=*allocation||state.fast_job_original_payment(*tx).map_err(|_|INVALID)?.is_some(){return Err(INVALID)}
             receipts.push(p);
         }
         receipts.sort_by_key(|r|r.opening.instruction.sequence);
         let mut input=a.original_input;let mut amount=a.initial_amount;let mut service=0u64;let mut txfees=0u64;
-        let mut previous_blue=a.accepted.blue_score;
+        let mut previous=a.accepted;
         for (n,p) in receipts.into_iter().enumerate(){let o=&p.opening;
             let Some((earned,recipient,price))=super::earned(state,a.offer,o.instruction.allocation).map_err(|_|INVALID)? else{return Err(INVALID)};
             if o.instruction.version!=2||o.instruction.offer!=a.offer||o.instruction.claim!=earned.claim
@@ -81,16 +83,17 @@ pub(in crate::palw_state_v2) fn validate_state(state:&PalwChainStateV2)->Result<
                 ||o.change!=TransactionOutpoint::new(o.transaction,1)||o.change_amount==0
                 ||o.service_sompi.checked_add(o.transaction_fee_sompi).and_then(|x|x.checked_add(o.change_amount))!=Some(amount)
                 ||o.source_index==0||o.source.subsidy!=0||p.accepted.blue_score<=o.source.blue_score
-                ||p.accepted.blue_score<=previous_blue||p.accepted.daa_score<a.accepted.daa_score
+                ||!history::later(previous, p.accepted)||o.source.block==p.accepted.block
                 ||[o.transaction,o.transaction_hash,o.entry_hash,o.source.block,p.accepted.block].contains(&Hash64::default())
             {return Err(INVALID)}
             ownership::check_spent(state, &row, input).map_err(|_| INVALID)?;
-            previous_blue=p.accepted.blue_score;input=o.change;amount=o.change_amount;service=service.checked_add(o.service_sompi).ok_or(INVALID)?;
+            previous=p.accepted;input=o.change;amount=o.change_amount;service=service.checked_add(o.service_sompi).ok_or(INVALID)?;
             txfees=txfees.checked_add(o.transaction_fee_sompi).ok_or(INVALID)?;
         }
         if input!=a.head||amount!=a.remaining||service!=a.service_paid||txfees!=a.transaction_fees{return Err(INVALID)}
         let reassigned = ownership::check_review(state, &row, a).map_err(|_| INVALID)?;
         if let Some((release,clock))=a.released.value {
+            if !history::release_after(previous, release) {return Err(INVALID)}
             if (!reassigned && locks.contains_key(&(a.head.transaction_id, a.head.index))) || active.remove(&a.offer).is_some() {
                 return Err(INVALID);
             }
@@ -107,10 +110,13 @@ pub(in crate::palw_state_v2) fn validate_state(state:&PalwChainStateV2)->Result<
                 &&clock<terms.original_deadline_ms&&release.daa_score<=terms.original_deadline_daa{return Err(INVALID)}
         }else if locks.remove(&(a.head.transaction_id,a.head.index))!=Some(a.offer)||active.remove(&a.offer)!=Some(a.lease){return Err(INVALID)}
     }
-    if !locks.is_empty()||!active.is_empty()||!slots.is_empty()||!finals.is_empty()||seen_payments.len()!=payments.len(){return Err(INVALID)}
+    if !locks.is_empty()||!active.is_empty()||!slots.is_empty()||!finals.is_empty()||!payments.is_empty(){return Err(INVALID)}
     for ((t,k),raw) in route.aux.range((TABLE,super::super::fast_jobs::OFFER.to_vec())..){
         if *t!=TABLE||!k.starts_with(super::super::fast_jobs::OFFER){break}
         let row:super::super::fast_jobs::AcceptedJobOfferV1=borsh::from_slice(raw).map_err(|_|INVALID)?;
+        // Reusing a released, unspent source is legal. A paid Original
+        // cannot consume an already spent review outpoint.
+        if row.original_fee_paid.is_some() { spent.check_original(row.offer.original_fee.input)?; }
         if row.offer.review.is_some()!=accounts.contains_key(&row.id()){return Err(INVALID)}
     }
     check_review_slots(state, None).map_err(|_|INVALID)?;
@@ -132,7 +138,7 @@ pub(in crate::palw_state_v2) fn check_delta(delta:&PalwStateDeltaV2)->Result<(),
                     ||a.original_input!=prior.original_input||a.initial_amount!=prior.initial_amount||a.remaining>prior.remaining
                     ||a.service_paid<prior.service_paid||a.transaction_fees<prior.transaction_fees
                     ||a.sequence<prior.sequence||a.sequence>prior.sequence.checked_add(1).ok_or(INVALID)?
-                    ||prior.claim.value.is_some()&&a.claim.value!=prior.claim.value||prior.released.value.is_some()&&a.released!=prior.released
+                    ||prior.claim.value.is_some()&&a.claim.value!=prior.claim.value||!history::release_delta(&prior, &a, delta.point)
                     ||prior.paid.iter().any(|(id,tx)|a.paid.get(id)!=Some(tx))
                 {return Err(INVALID)}
             }else if a.accepted!=delta.point||a.sequence!=0||a.claim.value.is_some()||a.released.value.is_some(){return Err(INVALID)}
