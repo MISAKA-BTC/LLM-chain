@@ -448,6 +448,16 @@ struct ProverUsage {
     opened: AcceptedOrigin,
     attempts: u32,
     submitted: u64,
+    // Freeze the prefix at the next actual opening. Late signed frames
+    // still belong to the original attempt even after a Join.
+    prior_attempts: u32,
+    prior_submitted: u64,
+}
+
+impl ProverUsage {
+    fn case_totals(self) -> Option<(u32, u64)> {
+        Some((self.prior_attempts.checked_add(self.attempts)?, self.prior_submitted.checked_add(self.submitted)?))
+    }
 }
 
 impl NativeAssignedPanelStepV2 {
@@ -456,13 +466,19 @@ impl NativeAssignedPanelStepV2 {
         if record_bytes == 0 || !before(self.admission.origin, self.origin) {
             return None;
         }
-        let (attempts, submitted) = match previous {
+        let (attempts, submitted, prior_attempts, prior_submitted) = match previous {
             Some(p) if !before(p.opened, self.origin) => return None,
-            Some(p) if p.admission == self.admission => (p.attempts, p.submitted),
+            Some(p) if p.admission == self.admission => (p.attempts, p.submitted, p.prior_attempts, p.prior_submitted),
             Some(p) if !before(p.opened, self.admission.origin) => return None,
-            _ => (0, 0),
+            Some(p) => {
+                let (prior_attempts, prior_submitted) = p.case_totals()?;
+                (0, 0, prior_attempts, prior_submitted)
+            }
+            None => (0, 0, 0, 0),
         };
         Some(ProverUsage {
+            prior_attempts,
+            prior_submitted,
             admission: self.admission,
             opened: self.origin,
             attempts: attempts.checked_add(1).filter(|n| *n <= self.max_attempts)?,

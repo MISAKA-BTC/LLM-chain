@@ -125,12 +125,7 @@ impl ServiceReplayV2 {
         let total = add(self.record_bytes, signed_frames)?;
         let consistent = match current {
             None => self.attempts == 0 && total == 0,
-            Some(p) => {
-                p.attempts > 0
-                    && p.attempts <= self.attempts
-                    && p.submitted > 0
-                    && if p.attempts == self.attempts { p.submitted == total } else { p.submitted < total }
-            }
+            Some(p) => p.attempts > 0 && p.submitted > 0 && p.case_totals() == Some((self.attempts, total)),
         };
         if !consistent || total > limit {
             return Err(refuse("assigned submissions differ from the personal cursor or exceed the original cap"));
@@ -992,6 +987,38 @@ mod tests {
         replay.attempts = 1;
         replay.record_bytes = 6_000;
         replay.check_submissions(Some(opened), 0, 6_000).unwrap();
+    }
+
+    #[test]
+    fn case_submissions_reconcile_every_retired_prefix_after_two_handovers_and_a_retry() {
+        let step = |admission, origin| NativeAssignedPanelStepV2 {
+            admission: material(admission),
+            origin: material(origin).origin,
+            ..checked_attempt().1.panel.unwrap()
+        };
+        let first = step(1, 2).opening(None, 6000).unwrap();
+        let late = step(1, 4).frame(first, first.admission, first.opened, 9000).unwrap();
+        let second = step(3, 5).opening(Some(late), 6000).unwrap();
+        let retry = step(3, 6).opening(Some(second), 6000).unwrap();
+        let last = step(7, 8).opening(Some(retry), 6000).unwrap();
+        assert_eq!(retry.case_totals(), Some((3, 27000)));
+        assert_eq!((last.prior_attempts, last.prior_submitted), (3, 27000));
+        let replay = ServiceReplayV2 { attempts: 4, record_bytes: 24000, ..Default::default() };
+        replay.check_submissions(Some(last), 9000, 33000).unwrap();
+        for changed in [
+            ProverUsage { prior_submitted: 18000, ..last },
+            ProverUsage { prior_attempts: 2, ..last },
+            ProverUsage { attempts: 2, ..last },
+            ProverUsage { submitted: 5999, ..last },
+            ProverUsage { prior_attempts: u32::MAX, ..last },
+            ProverUsage { prior_submitted: u64::MAX, ..last },
+        ] {
+            assert!(replay.check_submissions(Some(changed), 9000, 33000).is_err());
+        }
+        // Replaying the fork before the last Join must drop its opening.
+        let earlier = ServiceReplayV2 { attempts: 3, record_bytes: 18000, ..Default::default() };
+        earlier.check_submissions(Some(retry), 9000, 33000).unwrap();
+        assert!(earlier.check_submissions(Some(last), 9000, 33000).is_err());
     }
 
     #[test]
