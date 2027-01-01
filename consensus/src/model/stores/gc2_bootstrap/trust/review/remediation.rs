@@ -3,18 +3,26 @@
 //! are never sufficient to authorize a local or consensus restart.
 use super::super::mounted::Inspection;
 use super::*;
+use crate::model::stores::gc2_bootstrap::recovery::availability::Wait;
 use kaspa_consensus_core::palw_gc2::court_v3::notice::Recheck;
 
-/// Report the first failure only after visiting the other independent
-/// causes. Evidence and their individual names remain on disk on every path.
+/// Visit every independent cause, including both points of each notice.
+/// The cold reader retries a typed resource wait. Never let one mask a
+/// different cause that requires a new approval, original or selection.
+/// Within each class retain the first failure and its typed source.
 fn each<T>(items: impl IntoIterator<Item = T>, mut check: impl FnMut(T) -> io::Result<()>) -> io::Result<()> {
     let mut failure = None;
+    let mut wait = None;
     for item in items {
         if let Err(error) = check(item) {
-            failure.get_or_insert(error);
+            if Wait::classify(&error).is_some() {
+                wait.get_or_insert(error);
+            } else {
+                failure.get_or_insert(error);
+            }
         }
     }
-    failure.map_or(Ok(()), Err)
+    failure.or(wait).map_or(Ok(()), Err)
 }
 
 #[derive(Default)]
@@ -545,6 +553,64 @@ mod tests {
         remaining.notice(h(9), h(10), |_| Ok(Recheck::OutsideReplayWindow)).unwrap();
         remaining.notice(h(9), h(10), |at| Ok(if at == h(9) { Recheck::Admissible } else { Recheck::Credited(changed) })).unwrap();
         assert_eq!(remaining.reason(1), Progress::StillCredited);
+    }
+
+    #[test]
+    fn stopped_review_never_retries_a_mixed_rejection_as_a_temporary_read() {
+        let h = Hash64::from_u64_word;
+        let cut = Publication { tip: h(9), generation: 2, import_epoch: 3 };
+        let names = [format!("notice-{}", h(1)), format!("notice-{}", h(2))];
+        let original = Original { sha256: "a", bytes: 1 };
+        let causes = names.each_ref().map(|name| Cause { name: name.as_str(), original });
+        // All four positions can report the permanent condition. A typed
+        // wait on another position can also have kind WouldBlock.
+        for reason in [io::ErrorKind::InvalidData, io::ErrorKind::WouldBlock, io::ErrorKind::Unsupported] {
+            for stop in 0..4 {
+                let mut visits = Vec::new();
+                let result = Assessment::examine(cut, &causes, |cause, row| {
+                    row.notice(h(8), cut.tip, |point| {
+                        let at = visits.len();
+                        visits.push((cause.name.to_owned(), point));
+                        if at == stop {
+                            return Err(io::Error::new(reason, "requires new review"));
+                        }
+                        Err(Wait::Source.error("temporary read"))
+                    })
+                });
+                let error = result.err().unwrap();
+                assert_eq!(error.kind(), reason);
+                assert_eq!(Wait::classify(&error), None);
+                assert_eq!(visits.len(), 4);
+                for (i, (name, point)) in visits.iter().enumerate() {
+                    assert_eq!(name, &names[i / 2]);
+                    assert_eq!(*point, [h(8), cut.tip][i % 2]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn temporary_cause_reads_keep_the_first_wait_and_recheck_both_points_on_resume() {
+        let h = Hash64::from_u64_word;
+        let cut = Publication { tip: h(9), generation: 2, import_epoch: 3 };
+        let name = format!("notice-{}", h(1));
+        let causes = [Cause { name: &name, original: Original { sha256: "a", bytes: 1 } }];
+        let mut visits = Vec::new();
+        let mut review = |unavailable: bool| {
+            Assessment::examine(cut, &causes, |_, row| {
+                row.notice(h(8), cut.tip, |point| {
+                    visits.push(point);
+                    if unavailable {
+                        let wait = if point == h(8) { Wait::Memory } else { Wait::Storage };
+                        return Err(wait.error("temporary admission"));
+                    }
+                    Ok(Recheck::OutsideReplayWindow)
+                })
+            })
+        };
+        assert_eq!(Wait::classify(&review(true).err().unwrap()), Some(Wait::Memory));
+        assert_eq!(review(false).unwrap().causes(&causes, cut).unwrap(), (false, Progress::ExpiredOnly));
+        assert_eq!(visits, [h(8), cut.tip, h(8), cut.tip]);
     }
 
     #[test]
