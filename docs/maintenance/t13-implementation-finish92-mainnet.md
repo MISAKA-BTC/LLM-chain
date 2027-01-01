@@ -1,0 +1,55 @@
+# T13 新規Genesisと初回Mainnetの実装対象
+
+第293回。判定日は固定候補の実測日とは独立。[原台帳99行](t13-implementation-finish92.md)と[復元表](t13-recovery-closure-matrix.md)のIDを維持する。[適用範囲の整理](t13-implementation-finish92-handoff.md#handoff284)と第283回の調査を引き継ぐ。初回構成は最小検証GC2。T12移行、EVM非搭載ノードでの有償PQ起動は別工程。網ID、鍵、発効値、承認履歴を共有しない。
+
+| 集計条件 | 対象 | 実装確認 | 要修正 | 検証のみ | 承認・外部入力待ち | 条件付き延期 |
+|---|---:|---:|---:|---:|---:|---:|
+| 原台帳 | 99 | 80 | 16 | 1 | 2 | 0 |
+| 追加2契約の不採用、発効予定・既受理・継承債務なし | 85 | 80 | 2 | 1 | 2 | 14 |
+
+集計は [minimal_projection](../../scripts/drills/t13_closure_coverage.py) に従う。候補の実値が未確定の間は下段を試算に限る。実装確認率80/85は静的な行数比。残る要修正はR30とR05。R19は独立二者の経済監査、R63は認証処理の時間と資源ピーク、R66は同一条件での逐次・並列比較を①が判定する。
+
+## 延期の条件
+
+| 原ID | 受付を止める根拠 | 既受理・復元と再開条件 |
+|---|---|---|
+| R01、R02、R20、R21、R22、R23、R24、R25 | RFC-0010 §11.1。起動時の [validation](../../consensus/core/src/config/params/validation.rs#L513) から [validate_palw_positive_assignment_v2](../../consensus/core/src/config/params/positive_assignment_v2.rs#L169) へ進む。将来発効を含む有効設定は拒否。未設定時は [通常の搬送](../../consensus/src/pipeline/virtual_processor/positive_native_context_v2.rs#L890) で新規の役務・支払を構成しない。 | 元のAssignment、交代前の役務・同意、各口の資金と責任を消さない。発効予定、原登録、未払・返金・予約、実UTXOに依存があれば対応行を戻す。設定検査は `assigned_policy_is_some_only_future_aware_and_never_is_wholly_dormant`。 |
+| R09、R10、R13、R14、R17、R26 | RFC-0009 §15。[registration](../../consensus/core/src/palw_gc2/court_v3/registration.rs) の RELEASES は空。check_profile は隔離・公開とも最小版の発効中に従来型を拒否。 | 開始済みの契約、提供義務、失権、通知、停止、未決残高は元の採択履歴で [再照合](../../consensus/core/src/palw_state_v2/qf1_terminal_court/selected_v3/replay.rs)。登録・配布予定または債務があれば該当行を戻す。R17を外しても共通の停止と復旧はR05で継続。 |
+
+①は固定候補の配布設定、Genesisと選択履歴・スナップショットの登録、未決債務と原資を突合する。空の許可表だけでは過去の債務ゼロを認定しない。不明な契約は保留し、認証済み履歴を再取得した時点で再判定する。共通処理への依存は常時対象。[T13](../../consensus/core/src/config/params/t13.rs) はTestnet 13専用の起動条件を持つ。初回Mainnetの別の網IDにこの許可を転用しない。実際の公開構成は未承認。
+
+## 通常経路の照合
+
+- **R30**　[直接反証](../../consensus/core/src/palw_state_v2/minimal_review/fault.rs) の帰責と初回申告から個別の回収、原資別残高、立証者の予約、期限後支出・失権を追う。無回答だけでは違反にしない。[供給者の実支出](../../consensus/src/pipeline/virtual_processor/processor/bmr1_restore/minimal_supplier.rs) は搬送と受理を区別し、返金・残額・釣銭を再編時に同じ枝で戻す。未発行報酬・計算容量を実原資に加えない。
+- **履歴欠落**　[IBD](../../protocol/flows/src/ibd/gc2_bootstrap.rs) は共有地点または保持済みの採択起点から再生する。[資料取得](../../protocol/flows/src/ibd/cold_original.rs) は同じ取込世代の選択先端を検査。受理履歴は元の両rootと原資が再現できる場合のみ再読する。実行済みの差分欠落を新規支払として処理しない。現用所有者を別のcheckpointで置き換えない。原本の再取得と現用DBの消失差分の補修は分ける。後者の全ケースの復帰を未確認のためR30は継続。任意の過去差分取得方式は追加していない。
+- **R05**　[起動処理](../../consensus/src/consensus/factory/gc2_recovery.rs) の finish_recovery_handoff → check_recovered_cut → [adopt](../../consensus/src/model/stores/gc2_bootstrap/trust/review/handoff.rs) → 管理情報の一括更新 → 物理原本切替 → 同じ固定値で再オープン → publish_verified_writer。旧writerは再開不可。全停止原因、支払履歴、未決義務、原本と所有者の照合を要求する。切替後は同じ操作を再実行しない。
+- **承認境界**　[原本の読取](../../consensus/src/model/stores/gc2_bootstrap/trust/review/record.rs) と [支払の再計算](../../consensus/src/model/stores/gc2_bootstrap/trust/review/payments.rs) には独立した承認版の読取器・再計算器が要る。RELEASES、APPROVED、INDEPENDENT は未設定。欠落時は review_status の lastRequiredCheck を観測し、署名・支払を止める。§11.8.1の起点形式から独立証拠の形式を推定しない。隔離専用の切替を公開復旧へ広げない。実際の入力と全writer・クライアントの復帰確認は残る。
+
+## RFC・ADR別の適用範囲
+
+[原則](../PRINCIPLES.md) と現行20対。各番号から実装入口、消費先、復元、回帰、既存コミットの対応行に戻れる。歴史的な全契約の判定はそのまま残す。以下は今回の影響範囲であり、各RFC全体の合格宣言を含まない。
+
+| 復元表 | 根拠 | 初回適用と確認点 |
+|---|---|---|
+| [0001](t13-recovery-closure-matrix.md#L76) | [RFC](../rfc/0001-principles-and-governance.md)・[ADR](../adr/0001-principles-and-authority.md) | Falcon、Account、EVMの認可と資産。占有原本とD07を保持。R05の信頼起点と全writerを照合。 |
+| [0002](t13-recovery-closure-matrix.md#L77) | [RFC](../rfc/0002-tensor-ir-kernels-and-runtime.md)・[ADR](../adr/0002-deterministic-kernels-and-runtime.md) | 規範実行と再起動後の入力・カーネル一致。別モデルの中間状態を転用しない。 |
+| [0003](t13-recovery-closure-matrix.md#L78) | [RFC](../rfc/0003-jobs-tokenizers-and-generation.md)・[ADR](../adr/0003-jobs-and-tokenizer-contract.md) | 受理時のJob、tokenizer、停止条件、元入力、釣銭と未成熟原資を保持。 |
+| [0004](t13-recovery-closure-matrix.md#L79) | [RFC](../rfc/0004-fow1-execution-and-ticket.md)・[ADR](../adr/0004-execution-bound-ticket-and-work-identity.md) | 一意Ticket、同じClaimの受賞・消費履歴と再編時の撤回。 |
+| [0005](t13-recovery-closure-matrix.md#L80) | [RFC](../rfc/0005-qf1-qwen3-execution-profile.md)・[ADR](../adr/0005-qwen3-execution-and-readout.md) | QF1の受付時契約と資格。REVIEW_HOLDを維持。 |
+| [0006](t13-recovery-closure-matrix.md#L81) | [RFC](../rfc/0006-tb1-randomness-and-release.md)・[ADR](../adr/0006-threshold-randomness-and-custody.md) | TB1常駐役務、独立乱数、交代、旧役務の責任と復旧予約。専用搬送の統合は①。 |
+| [0007](t13-recovery-closure-matrix.md#L82) | [RFC](../rfc/0007-bft-model-admission.md)・[ADR](../adr/0007-bft-only-model-admission.md) | BFT決議、全7モデルの認可、6有償モデル、復旧専用BASE。次Jobは発効済みの規則。 |
+| [0008](t13-recovery-closure-matrix.md#L83) | [RFC](../rfc/0008-g14-panel-and-verification.md)・[ADR](../adr/0008-one-panel-independent-reexecution.md) | G14正規1席の完全再実行、承認と公開反証の原期限。 |
+| [0009](t13-recovery-closure-matrix.md#L84) | [RFC](../rfc/0009-court-and-claim-final.md)・[ADR](../adr/0009-bounded-court-and-verification-gated-final.md) | 最小GC2のCourt、初回申告、帰責とFinal。R30の回収と返金。追加契約は上表。 |
+| [0010](t13-recovery-closure-matrix.md#L85) | [RFC](../rfc/0010-materials-and-funded-delivery.md)・[ADR](../adr/0010-public-materials-and-funded-service.md) | 資料の公開、提供費、保管と共有資料の実支出。限定Assignmentを分離しても共通精算は維持。 |
+| [0011](t13-recovery-closure-matrix.md#L86) | [RFC](../rfc/0011-gate-c-and-consensus-credit.md)・[ADR](../adr/0011-independent-gate-c-certification.md) | 元契約の認証と成熟。新規Claimに旧契約専用の独立Gate Cを課さない。 |
+| [0012](t13-recovery-closure-matrix.md#L87) | [RFC](../rfc/0012-bonds-budgets-and-slashing.md)・[ADR](../adr/0012-role-bonds-budgets-and-slashing.md) | 拘束、失権、消却、返金、役務報酬。R30で条件付きUTXOと確定債務を照合。 |
+| [0013](t13-recovery-closure-matrix.md#L88) | [RFC](../rfc/0013-model-work-accounting.md)・[ADR](../adr/0013-model-work-accounting.md) | 現行の仕事量・役務履歴を復元。MWA1は提案のまま。 |
+| [0014](t13-recovery-closure-matrix.md#L89) | [RFC](../rfc/0014-exec-schedule-and-capacity.md)・[ADR](../adr/0014-exec-capacity-and-consensus-clock.md) | EXECの親別予定、保護枠、撤回。1秒刻みの予定と実受理を別に測る。 |
+| [0015](t13-recovery-closure-matrix.md#L90) | [RFC](../rfc/0015-dag-blocks-and-settlement.md)・[ADR](../adr/0015-dag-awards-and-settlement.md) | 自然受賞・成熟・実支払・再投資と後続Job。R30の既払を重複させない。 |
+| [0016](t13-recovery-closure-matrix.md#L91) | [RFC](../rfc/0016-position-market-and-rewards.md)・[ADR](../adr/0016-position-economics-and-permanent-liquidity.md) | Native UTXO、Native Account、POSITION、永久LP、MOE3、MDC-24、注文・部分約定・取消・返金。 |
+| [0017](t13-recovery-closure-matrix.md#L92) | [RFC](../rfc/0017-model-stop-and-retirement.md)・[ADR](../adr/0017-model-control-and-retirement.md) | 停止・廃止と原契約の未決責任。個別Court回収と廃止処分を区別。 |
+| [0018](t13-recovery-closure-matrix.md#L93) | [RFC](../rfc/0018-storage-pruning-and-ibd.md)・[ADR](../adr/0018-bounded-storage-pruning-and-ibd.md) | DB v11、GC・物理容量、再起動、再編、Pruned／Archival IBD。R30・R05の選択枝を共有。 |
+| [0019](t13-recovery-closure-matrix.md#L94) | [RFC](../rfc/0019-clients-rpc-and-diagnostics.md)・[ADR](../adr/0019-clients-and-cause-preserving-diagnostics.md) | API、SDK、CLI、Native Wallet、WASM、Studio。保留・未取得・撤回・世代変更後の旧応答を区別。 |
+| [0020](t13-recovery-closure-matrix.md#L95) | [RFC](../rfc/0020-devnet-release-and-migration.md)・[ADR](../adr/0020-devnet-activation-and-document-governance.md) | 新規Genesis、発効点、承認境界。①が同一候補と会期で全46項目・TB1追加6群を判定。 |
+
+[第293回の差分と対象回帰](t13-implementation-finish92-handoff.md#handoff293) ／ [①の観測条件](t13-recovery-closure-drill.md#funds293)
