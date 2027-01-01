@@ -376,7 +376,10 @@ pub(super) fn check_selected_payment_tail(
     let id = row.assignment;
     let NativeRowBody::Assignment(a) = read(NativeRowKey::Assignment(id))? else { return Err(mismatch()) };
     let NativeRowBody::AssignmentFunding(f) = read(NativeRowKey::AssignmentFunding(id))? else { return Err(mismatch()) };
-    if Some(row.debit) != f.current_outpoint || f.assignment != id {
+    if Some(row.debit) != f.current_outpoint
+        || f.assignment != id
+        || !crate::palw_positive_assignment_funds_v2::WorkerFundingStageV2::Pending.matches(&f)
+    {
         return Err(mismatch());
     }
     if let AssignmentStatusV2::Consumed { case, result } = a.status {
@@ -656,7 +659,7 @@ fn check_worker_reserves(
     before: &AssignmentFundingRow,
     after: &AssignmentFundingRow,
 ) -> Result<(), PalwStateV2Error> {
-    use crate::palw_positive_assignment_funds_v2::{r1_worker_reserves_v2, unused_return_complete_v2};
+    use crate::palw_positive_assignment_funds_v2::{WorkerFundingStageV2, r1_worker_reserves_v2, unused_return_complete_v2};
     use misaka_palw_positive_contract::assignment::rows::AssignmentStatusV2 as Status;
     let success = after.worker.paid != before.worker.paid;
     let returned = before.worker.refunded != after.worker.refunded || before.surplus.refunded != after.surplus.refunded;
@@ -670,11 +673,14 @@ fn check_worker_reserves(
         Status::Consumed { .. } => {}
         Status::Open => return Err(mismatch()),
     }
+    let stage = if success { WorkerFundingStageV2::Paid } else { WorkerFundingStageV2::Returned };
     if success == returned
+        || !WorkerFundingStageV2::Pending.matches(before)
+        || !stage.matches(after)
         || before.fee != after.fee
         || before.capital != after.capital
-        || (success && (after.worker.paid != before.worker.initial || before.surplus != after.surplus))
-        || (returned && (after.worker.refunded != before.worker.initial || after.surplus.refunded != before.surplus.initial))
+        || before.worker.initial != after.worker.initial
+        || before.surplus.initial != after.surplus.initial
         || [after.worker_reserve, after.earned_service_due, after.liability_floor, 0] != r1_worker_reserves_v2(before, success)
     {
         return Err(mismatch());

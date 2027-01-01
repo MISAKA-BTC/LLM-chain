@@ -361,6 +361,46 @@ fn unconsumed_assignment_refund_preserves_service_and_liability_on_the_continuat
 }
 
 #[test]
+fn r1_refund_preview_must_not_spend_the_same_principal_after_an_earlier_decision() {
+    let (mut row, mut tx, _, auth) = fixture(&[17; PUBKEY_BYTES]);
+    let prior = Hash64::from_u64_word(79);
+    let input = TransactionOutpoint::new(prior, 1);
+    let receipt = auth.dues[0].receipt;
+    row.current_outpoint = Some(point(input));
+    row.last_settlement = Some(AcceptedMaterial { origin: origin(prior, 15), digest: Digest([11; 64]) });
+    tx.inputs[0].previous_outpoint = input;
+    let spk = crate::mldsa87_primitives::p2pkh_mldsa87_spk(&row.authorization.refund_payload.0);
+    let preview = |f: &AssignmentFundingRow, amount, retained| {
+        let mut tx = tx.clone();
+        tx.outputs = vec![TransactionOutput::new(amount, spk.clone()), TransactionOutput::new(retained, spk.clone())];
+        tx.finalize();
+        f.validate_shape().unwrap();
+        qualify_unconsumed_assignment_refund_v2(f.clone(), receipt, &tx, &[amount + retained, 10], 20, 16000, 100)
+    };
+    row.fee.paid = 5;
+    row.fee.remaining -= 5;
+    row.earned_service_due = 0;
+    let allowed = preview(&row, 125, 45).unwrap();
+    assert_eq!(allowed.new.fee, row.fee);
+    let mut spent = row.clone();
+    spent.worker.paid = 100;
+    spent.worker.remaining = 0;
+    spent.worker_reserve = 0;
+    spent.earned_service_due = spent.fee.remaining;
+    assert!(matches!(preview(&spent, 25, 45), Err(AssignmentFundsErrorV2::Due)));
+    spent = row.clone();
+    spent.surplus.refunded = 1;
+    spent.surplus.remaining -= 1;
+    assert!(matches!(preview(&spent, 124, 45), Err(AssignmentFundsErrorV2::Due)));
+    spent = row.clone();
+    spent.capital.refunded = 1;
+    spent.capital.remaining -= 1;
+    spent.liability_floor -= 1;
+    assert!(matches!(preview(&spent, 125, 44), Err(AssignmentFundsErrorV2::Due)));
+    assert!(preview(&row, 125, 45).is_ok());
+}
+
+#[test]
 fn unused_refund_reopens_the_exact_populated_coin_and_external_fee_before_posting() {
     let (row, mut tx, entries, auth) = fixture(&[17; PUBKEY_BYTES]);
     let script = entries[0].script_public_key.clone();

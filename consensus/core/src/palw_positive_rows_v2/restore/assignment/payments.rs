@@ -154,6 +154,7 @@ impl Ledger {
                         poster.authorization.payer,
                         [poster.worker, poster.fee, poster.capital, poster.surplus].map(|leg| leg.refunded),
                     )?;
+                    check_poster_decision(poster, lines)?;
                     check_fixed_units(account.original, lines, false)?;
                     poster_totals = account.check(lines, |output, previous, event, left| {
                         retained_rotation(
@@ -306,6 +307,34 @@ impl Account {
     }
 }
 
+// A snapshot has no adjacent before/after balances. Reconstruct the
+// one worker decision from its physical carrier. Neither a fee in that
+// carrier nor a later fee can hide a second decision or a released floor.
+// J, C and the terminal Full slots use their own replay rules.
+fn check_poster_decision(f: &AssignmentFundingRow, lines: &[Line]) -> Result<(), PositiveRowErrorV2> {
+    use crate::palw_positive_assignment_funds_v2::WorkerFundingStageV2;
+    let mut decision = None;
+    for group in lines.chunk_by(|a, b| a.at == b.at) {
+        let Some(row) = group.iter().find(|line| matches!(line.leg, Leg::WorkerPayment | Leg::Refund)) else {
+            continue;
+        };
+        let stage = match row.leg {
+            Leg::WorkerPayment if group.len() == 1 => WorkerFundingStageV2::Paid,
+            Leg::Refund if group.len() <= 2 && group.iter().all(|line| line.leg == Leg::Refund) => WorkerFundingStageV2::Returned,
+            _ => return inconsistent(),
+        };
+        if decision.replace(stage).is_some() {
+            return inconsistent();
+        }
+    }
+    // The generic ledger also reads historical splits with no r1 worker
+    // decision. Their original return and burn rules stay with that reader.
+    if decision.is_some_and(|stage| !stage.matches(f)) {
+        return inconsistent();
+    }
+    Ok(())
+}
+
 // The original Open/Join and one later presentation are distinct units.
 // Check per original across every debit, even after the last coin drains.
 // A live R2-backed Join additionally permits only service payments.
@@ -395,6 +424,49 @@ mod tests {
         let mut ledger = Ledger(rows);
         ledger.order(frames)?;
         account.check(&ledger.0, |_, _, _, _| Ok(false))
+    }
+
+    #[test]
+    fn restored_worker_decision_is_a_separate_spend_with_its_own_reserves() {
+        use crate::palw_positive_assignment_funds_v2::tentative_tests::journal_fixture;
+        let (_, mut f, _, _) = journal_fixture();
+        let event = |n| AcceptedOrigin { accepted_daa: 20, accepted_blue_score: 20, ..at(n) };
+        let last = AcceptedMaterial { origin: event(6), digest: Digest([42; 64]) };
+        f.current_outpoint = Some(coin(6, 1));
+        f.last_settlement = Some(last);
+        f.worker.remaining = 0;
+        f.worker.paid = f.worker.initial;
+        f.worker_reserve = 0;
+        f.fee.paid = 5;
+        f.fee.remaining -= 5;
+        f.earned_service_due = f.fee.remaining;
+        let reward = Line { at: event(5), ..line(5, f.original_outpoint, Leg::WorkerPayment, f.worker.initial) };
+        let fee = Line { at: event(6), ..line(6, coin(5, 1), Leg::ServiceFee, 5) };
+        check_poster_decision(&f, &[reward, fee]).unwrap();
+        // Same gross movement, one carrier instead of two.
+        let mut combined = f.clone();
+        combined.current_outpoint = Some(coin(6, 2));
+        combined.validate_shape().unwrap();
+        let only = Line { at: event(6), ..reward };
+        let together = [only, Line { input: only.input, ..fee }];
+        assert!(check_poster_decision(&combined, &together).is_err());
+        let mut lost = f.clone();
+        lost.earned_service_due -= 1;
+        lost.validate_shape().unwrap();
+        assert!(check_poster_decision(&lost, &[reward, fee]).is_err());
+        // Detach the successful spend. The other branch returns both
+        // nonempty sources to the payer and preserves the unspent fee.
+        f.worker.paid = 0;
+        f.worker.refunded = f.worker.initial;
+        f.surplus.refunded = f.surplus.initial;
+        f.surplus.remaining = 0;
+        f.earned_service_due = 0;
+        let returned = Line { leg: Leg::Refund, ..reward };
+        let surplus = Line { amount: f.surplus.initial, ..returned };
+        check_poster_decision(&f, &[returned, surplus, fee]).unwrap();
+        assert!(check_poster_decision(&f, &[returned, Line { at: event(6), ..surplus }]).is_err());
+        assert!(check_poster_decision(&f, &[reward, fee]).is_err());
+        assert!(check_poster_decision(&f, &[returned, surplus, Line { at: event(5), ..fee }]).is_err());
     }
 
     #[test]

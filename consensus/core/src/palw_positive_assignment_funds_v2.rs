@@ -2580,6 +2580,46 @@ impl AssignmentSpendPlanV2 {
     }
 }
 
+/// Partial A receipts and the dedicated closing slots have separate
+/// owners. Before the single r1 decision only a fixed fee can have moved.
+/// Later fixed fees decrease their own balance without releasing capital
+/// or rewriting the decision. This checks money only, never entitlement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WorkerFundingStageV2 {
+    Pending,
+    Paid,
+    Returned,
+}
+
+impl WorkerFundingStageV2 {
+    pub(crate) fn matches(self, f: &AssignmentFundingRow) -> bool {
+        // FundingRow::validate_shape checks each leg's conservation.
+        // In particular, remaining == initial excludes any earlier debit.
+        if f.validate_shape().is_err()
+            || !poster_floors_match_v2(f)
+            || f.capital.remaining != f.capital.initial
+            || f.fee.refunded != 0
+            || f.fee.burned != 0
+        {
+            return false;
+        }
+        match self {
+            Self::Pending => f.worker.remaining == f.worker.initial && f.surplus.remaining == f.surplus.initial,
+            Self::Paid => {
+                f.worker.paid != 0
+                    && f.worker.paid == f.worker.initial
+                    && f.surplus.remaining == f.surplus.initial
+                    && f.earned_service_due == f.fee.remaining
+            }
+            Self::Returned => {
+                (f.worker.initial != 0 || f.surplus.initial != 0)
+                    && f.worker.refunded == f.worker.initial
+                    && f.surplus.refunded == f.surplus.initial
+            }
+        }
+    }
+}
+
 /// The cooperative r1 worker payment leaves the entire fee and
 /// capital locked. The unsuccessful or unused return keeps the existing
 /// reserves. Neither operation proves a service or discharges a liability.
@@ -2623,6 +2663,9 @@ pub(crate) fn qualify_unconsumed_assignment_refund_v2(
     max_frame_bytes: u64,
     max_history_frames: u32,
 ) -> Result<AssignmentSpendPlanV2, AssignmentFundsErrorV2> {
+    if !WorkerFundingStageV2::Pending.matches(&funding) {
+        return Err(AssignmentFundsErrorV2::Due);
+    }
     let dues = poster_return_dues_v2(&funding, receipt).collect();
     let authorization = AssignmentSpendAuthorizationV2 {
         protected_after: r1_worker_reserves_v2(&funding, false),
