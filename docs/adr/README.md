@@ -1,5 +1,7 @@
 # ADR — 設計を選んだ理由
 
+**T13の開発者配分（2027-01-02 正式採択・未発効）**　[開発者確認](0007-bft-only-model-admission.md#developer-fee)・[売買手数料の内訳](0016-position-economics-and-permanent-liquidity.md#developer-fee)・[署名・表示](0019-clients-and-cause-preserving-diagnostics.md#developer-fee)・[受入条件](0020-devnet-activation-and-document-governance.md#developer-fee)
+
 **T13新規Genesisのモデル登録担保廃止（2027-01-02 正式採択・未発効）**　[初期収録・BFT追加](0007-bft-only-model-admission.md#model-registration)・[Job原資・予約](0012-role-bonds-budgets-and-slashing.md#model-registration)・[初回Finalの判定](0020-devnet-activation-and-document-governance.md#model-registration)
 
 **T13新規GenesisのCourt通信（2027-01-01 正式採択・未発効）**　[P2P取得と公開要求](0010-public-materials-and-funded-service.md#court-p2p)・[局所反証](0009-bounded-court-and-verification-gated-final.md#court-p2p)・[一括署名・一括精算](0012-role-bonds-budgets-and-slashing.md#court-p2p)・[帯域計上](0014-exec-capacity-and-consensus-clock.md#court-p2p)・[受入条件](0020-devnet-activation-and-document-governance.md#court-p2p)

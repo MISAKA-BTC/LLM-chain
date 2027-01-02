@@ -8,6 +8,8 @@
 
 [モデル登録担保の廃止と初回Final](../rfc/0020-devnet-release-and-migration.md#model-registration)では、B03の無担保による除外は採掘などの実役務に必要な担保を指す。登録担保は不要。A05の初回成立を即時記録し、後続FinalとB01の全モデル実走は個別に判定する。
 
+[開発者配分の検査](../rfc/0020-devnet-release-and-migration.md#developer-fee)をB01・B08・B13・D01〜D06に含める。初期市場と後発市場を別々に記録し、各側の約定手数料、開発者への実支払、消却、MDC-24算入額を照合する。
+
 ## 最小検証GC2の6時間公開反証（設計採択・未発効）
 
 [初回構成の検査](../rfc/0020-devnet-release-and-migration.md#gc2-cache)を同じ46行に結び付ける。B10は第三者のHF取得・有償要求・局所裁定・資料回収と[正常取得の非配信・係争時の公開要求・一括精算](../rfc/0020-devnet-release-and-migration.md#court-p2p)、B11は認証済み供給開始から6時間の境界と未決保留、B13は未決pinと再編・復元を扱う。C03〜C07の実満了、成熟、決済、再投資は同じ12時間会期の実績で個別に判定する。時間切れを合格にしない。
