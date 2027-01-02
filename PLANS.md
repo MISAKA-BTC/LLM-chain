@@ -10565,3 +10565,9 @@ ROLEの排他と市場の実支払・移管は同じ候補で別に検査。初�
 W13の規則（2904bec087）とJob・Original（89ba0f658f）の型検査は check40a で終了0。次は初代登録後に通常のPanel候補登録を最大3件まで選択親と原Bondから再検査する。direct_fleet → direct_operators の既存署名台帳をStart前後で共有する。DAA差1は通常経路で別に必要。初代の予約済み原資に含まれない場合は送信しない。
 
 有償経路はHolderの候補抽出、carriage_payload と prepare_tb1_carrier、通常の支払・承認、GC2受理子、tb1-control-acceptance-v1 の順に照合する。署名済みMiner資料がOriginal直後の場合は同一親の実引落しと受理後の領収が必須。Minimal GC2版2に限る二つの再実行承認、資料原本、Finalと開示を同じClaim・期限・Leaseで検査する。標準G14、自然受賞、再編・再起動・IBDの実証は別判定。W13の一括予約、通常のDAA進行、ROLE分割と市場原本の容量が未判定の間は起動しない。check40b はこの差分の型検査で、回帰実行や配布版作成を含まない。
+
+### W16 隔離候補（2027-01-02）
+
+- 統合元 e59db093ab。W15までの再生条件を保存し、MSKPDW16でEVMのない市場を検証。公開契約の承認・公開操作なし。SDKの一括領収試験は本体のスキャナが確保する型付き領域を正確に見積もり、1 byte不足の拒否も確認する。
+- GenesisManifest → Params → daemon / validator / P2P / RPC / mining → native POSITION CLI。W15とW16の組立、ブリッジ出力拒否、ML-DSA-87送金と所有者解決を確認する。資産は既存の選択枝、UTXO、注文台帳、journalを使用。D群は取消・返金・移転・委任・再編・IBD後の残高を同じアドレスで突合する。
+- 前提は5原本の固定、旧Llamaと別の隔離用クラスの再現照合、全工程予約。通常時計の初回Final、後続Final、報酬循環、全46行とTB1追加6群は実機で別判定。試験用ビルド・回帰の記録は作業ツリー外 evidence/t12-devnet-succession/integrated59a。

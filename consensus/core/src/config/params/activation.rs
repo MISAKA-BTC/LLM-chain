@@ -114,7 +114,7 @@ impl Params {
 
     /// Is ADR-0089's EVM face in force at `daa_score`? `false` on every shipped preset.
     pub fn palw_model_evm_active_at(&self, daa_score: u64) -> bool {
-        matches!(self.palw_model_evm_fence(), Some(fence) if fence.is_active(daa_score))
+        matches!(self.palw_model_evm_fence(), Some(fence) if fence.is_active(daa_score)) && !self.native_market_only()
     }
 
     /// Whether a claim ACCEPTED at `accepted_daa` is accounted under the weight cap. The fold reads
@@ -290,7 +290,7 @@ impl Params {
     #[inline]
     #[must_use]
     pub fn is_evm_active(&self, daa_score: u64) -> bool {
-        daa_score >= self.evm_activation_daa_score
+        daa_score >= self.evm_activation_daa_score && !self.native_market_only()
     }
 
     /// kaspa-pq EVM Lane: `true` when the gas-pool v2 executor (the liveness fix) is
@@ -299,6 +299,6 @@ impl Params {
     #[inline]
     #[must_use]
     pub fn is_evm_gas_pool_v2_active(&self, daa_score: u64) -> bool {
-        daa_score >= self.evm_gas_pool_v2_activation_daa_score
+        daa_score >= self.evm_gas_pool_v2_activation_daa_score && !self.native_market_only()
     }
 }

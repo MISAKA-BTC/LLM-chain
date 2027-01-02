@@ -186,7 +186,7 @@ pub struct HeaderProcessor {
     /// (see `check_header_version`) — v2 (`EVM_HEADER_VERSION`) required at and
     /// after activation, v1 (`BLOCK_VERSION`) before. `u64::MAX` (inert) on
     /// every current network.
-    pub(super) evm_activation_daa_score: u64,
+    pub(super) evm_activation_daa_score: Option<u64>,
     pub(super) isolated_gc2_profile: Option<kaspa_consensus_core::palw_gc2::profile::Gc2Profile>,
 
     // DB
@@ -315,7 +315,7 @@ impl HeaderProcessor {
             palw_receipt_spend_v4: params.palw_receipt_spend_v4_fence(),
             palw_header_forms: params.palw_header_form_fences_v1(),
             pow_palw_ollama_activation: params.pow_palw_ollama_activation,
-            evm_activation_daa_score: params.evm_activation_daa_score,
+            evm_activation_daa_score: (!params.native_market_only()).then_some(params.evm_activation_daa_score),
             isolated_gc2_profile: params.isolated_gc2_profile(),
             tb1_control: Default::default(),
         }

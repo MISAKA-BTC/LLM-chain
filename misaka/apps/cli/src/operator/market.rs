@@ -970,7 +970,7 @@ pub(crate) async fn position_list(ctx: &crate::node::Ctx, profile: Profile, hold
         println!(
             "  {}",
             paint::dim(
-                "none held by this key (positions bought over the EVM are held by the EVM address: misaka palw model-evm-position)"
+                "no positions held by this native key"
             )
         );
         return Ok(());
@@ -988,7 +988,7 @@ pub(crate) async fn position_list(ctx: &crate::node::Ctx, profile: Profile, hold
         );
     }
     println!("  {:<36}{:>12}  {}", "", "", paint::bold(&msk(total)));
-    println!("  {}", paint::dim("PQ-held only: positions bought over the EVM are the EVM address's (misaka palw model-evm-position)"));
+    println!("  {}", paint::dim("Balances for this native wallet address."));
     Ok(())
 }
 

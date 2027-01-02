@@ -27,11 +27,11 @@ fn validate(config: &Config, rules: &Rules) -> io::Result<()> {
 pub fn decode(magic: &[u8; 8], raw: &[u8]) -> io::Result<(Config, Option<Rules>)> {
     let (config, rules) = match magic {
         b"MSKPDW10" => (borsh::from_slice::<Config>(raw)?, None),
-        b"MSKPDW11" | b"MSKPDW12" | b"MSKPDW13" | b"MSKPDW14" | b"MSKPDW15" => {
+        b"MSKPDW11" | b"MSKPDW12" | b"MSKPDW13" | b"MSKPDW14" | b"MSKPDW15" | b"MSKPDW16" => {
             let (config, rules): (Config, Rules) = borsh::from_slice(raw)?;
             validate(&config, &rules)?;
             let expected = if rules.paid_transport() { b"MSKPDW13" } else if rules.per_edge() { b"MSKPDW12" } else { b"MSKPDW11" };
-            if magic != expected && !(matches!(magic, b"MSKPDW14" | b"MSKPDW15") && rules.reserved_control()) {
+            if magic != expected && !(matches!(magic, b"MSKPDW14" | b"MSKPDW15" | b"MSKPDW16") && rules.reserved_control()) {
                 return Err(invalid());
             }
             (config, Some(rules))

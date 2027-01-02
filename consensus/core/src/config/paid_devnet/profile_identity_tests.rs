@@ -306,7 +306,8 @@ fn assemble_split_genesis_from_pinned_manifest() {
     let digest = std::env::var("W14_PUBLIC_SHA256").unwrap();
     let manifest = GenesisManifest::load_pinned("devnet-1", Path::new(&path), &digest).unwrap();
     assert!(manifest.split_genesis());
-    let initial = manifest.magic == INITIAL_MODELS;
+    let initial = manifest.initial_catalog();
+    let native = manifest.native_market_only();
     assert_eq!(manifest.utxos().len(), 21 + manifest.initial.iter().map(|item| item.funds.len()).sum::<usize>());
     assert_eq!(manifest.deferred_listing().is_none(), initial);
     let first = manifest.initial.first().map(|item| item.model);
@@ -318,6 +319,19 @@ fn assemble_split_genesis_from_pinned_manifest() {
     assert_eq!(params.palw_full_protocol_v1.unwrap().daa_score(), 9);
     assert_eq!(DirectConfig::selected(&params).unwrap().open_daa, 10);
     assert_eq!(params.uses_initial_paid_models(), initial);
+    assert_eq!(params.native_market_only(), native);
+    assert_eq!(params.is_evm_active(0), !native);
+    if native {
+        for at in [0, 9, 10, u64::MAX] {
+            assert!(!params.is_evm_active(at));
+            assert!(!params.palw_model_evm_active_at(at));
+            assert!(!params.is_evm_gas_pool_v2_active(at));
+        }
+        let mut changed = params.clone();
+        changed.evm_bridge_ledger_activation_daa_score = 100;
+        assert!(changed.validate_palw_v2().is_err());
+        assert_ne!(changed.consensus_params_id(), params.consensus_params_id());
+    }
     if let Some(id) = first {
         let terms = params.isolated_genesis_model(id).unwrap();
         assert_eq!(params.isolated_model_by_reference(terms.accepted).unwrap().model, id);

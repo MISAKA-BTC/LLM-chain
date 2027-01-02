@@ -229,7 +229,7 @@ pub fn register(ctx: FlowContext, router: Arc<Router>, protocol_version: u32) ->
     // negotiated protocol knows the EVM message types (an unroutable payload
     // type disconnects the peer, so older peers must not get these routes
     // registered either: they can never legally send them).
-    if protocol_version >= PROTOCOL_VERSION_EVM_RELAY {
+    if !ctx.config.params.native_market_only() && protocol_version >= PROTOCOL_VERSION_EVM_RELAY {
         flows.push(Box::new(RelayEvmTransactionsFlow::new(
             ctx.clone(),
             router.clone(),
@@ -255,7 +255,7 @@ pub fn register(ctx: FlowContext, router: Arc<Router>, protocol_version: u32) ->
     // must NOT register claim routes for it nor send it a claim inv (the spread
     // also filters claim gossip to ≥102) — otherwise an unroutable payload type
     // would disconnect it.
-    if protocol_version >= PROTOCOL_VERSION_CLAIM_RELAY {
+    if !ctx.config.params.native_market_only() && protocol_version >= PROTOCOL_VERSION_CLAIM_RELAY {
         flows.push(Box::new(RelayEvmDepositClaimsFlow::new(
             ctx.clone(),
             router.clone(),

@@ -195,6 +195,8 @@ pub enum TxRuleError {
     /// "bridge deposit".
     #[error("transaction output #{0} is an unclaimable EVM deposit lock (claim_tip {1} > value {2})")]
     EvmDepositLockTipExceedsValue(usize, u64, u64),
+    #[error("output {0} is an EVM deposit on a native-only network")]
+    EvmDepositDisabled(usize),
 
     /// **ADR-0087 Decision 6 (mainnet audit 2026-09-06, M-9): a model-market sink output before
     /// the market's own activation.**

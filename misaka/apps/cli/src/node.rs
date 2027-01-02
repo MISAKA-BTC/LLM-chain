@@ -53,6 +53,13 @@ pub struct Ctx {
 }
 
 impl Ctx {
+    pub fn native_market_only(&self) -> bool {
+        self.network == "testnet-13"
+            || self.paid_devnet.as_ref().is_some_and(|p| p.native_market_only())
+            || (self.network == "mainnet"
+                && kaspa_consensus_core::config::params::try_mainnet_shipped_params().is_ok_and(|p| p.native_market_only()))
+    }
+
     pub fn paid_network_selected(&self) -> bool {
         self.palw_drill_genesis_salt.is_none()
             && (matches!(self.network.as_str(), "testnet-12" | "mainnet")
@@ -223,17 +230,19 @@ pub async fn doctor(ctx: &Ctx) -> CliResult {
     }
 
     // --- EVM JSON-RPC ---
-    match crate::eth::chain_id(ctx) {
-        Ok(cid) => rows.push(Row {
-            label: format!("EVM RPC {}", ctx.evm_rpc),
-            value: format!("listening (chainId 0x{cid:x})"),
-            health: Health::Ok,
-        }),
-        Err(_) => rows.push(Row {
-            label: format!("EVM RPC {}", ctx.evm_rpc),
-            value: "not reachable (EVM lane / --evm-rpc-listen off?)".into(),
-            health: Health::Info,
-        }),
+    if !ctx.native_market_only() {
+        match crate::eth::chain_id(ctx) {
+            Ok(cid) => rows.push(Row {
+                label: format!("EVM RPC {}", ctx.evm_rpc),
+                value: format!("listening (chainId 0x{cid:x})"),
+                health: Health::Ok,
+            }),
+            Err(_) => rows.push(Row {
+                label: format!("EVM RPC {}", ctx.evm_rpc),
+                value: "not reachable (EVM lane / --evm-rpc-listen off?)".into(),
+                health: Health::Info,
+            }),
+        }
     }
 
     if let Some(daa) = virtual_daa {

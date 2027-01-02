@@ -191,7 +191,7 @@ def carriage_id(raw):
 def direct_wire(raw):
     if len(raw)==WIRE_SIZE:
         return raw[:8]==b"MSKPDW10"
-    if raw[:8] == initial.MAGIC:
+    if raw[:8] in (initial.LEGACY_MAGIC, initial.MAGIC):
         if not CONTROL_END < len(raw) <= MAX_WIRE:
             return False
         try:
@@ -202,7 +202,7 @@ def direct_wire(raw):
     elif len(raw)!=CONTROL_END:
         return False
     version, = struct.unpack_from("<H",raw,WIRE_SIZE)
-    if raw[:8] in (SPLIT_MAGIC, initial.MAGIC):
+    if raw[:8] in (SPLIT_MAGIC, initial.LEGACY_MAGIC, initial.MAGIC):
         return version == RESERVED_VERSION and struct.unpack_from("<IQQ", raw, 8) == (1,9,10)
     return raw[:8] == CARRIAGE_MAGIC.get(version)
 

@@ -279,3 +279,7 @@ PALW、EXEC_TX、EXEC_SLICE、Heartbeat、BASE、controlの分類別block数、�
 ## T13の一つのnativeアドレスによる受取表示（2026-12-29 設計採択・未発効）
 
 [直接付与](0016-position-market-and-rewards.md#t13-wallet-award)の登録画面は既存の報酬受取先を網とともに表示し、第三者を指定した場合も実際の受取先を確認できるようにする。市場用アドレスの再入力やFalcon登録は求めない。既存のWallet委任が将来の残高にも及ぶ場合はその範囲を示す。採掘元Bond、未成熟、成熟後の購入待ち、Wallet付与済み、注文拘束、売却可能量と旧Bond別残高を区別する。受賞履歴の数量を現在残高に足し直さない。別の受取人の残高を採掘者の資産に合算しない。
+
+### Testnet12.1以降のクライアント（2027-01-02）
+
+[新Genesis](0016-position-market-and-rewards.md#native-only-genesis)ではWallet・CLI・Studio・外部RPCが共通のnativeアドレスを使用する。利用者にEVMアドレス・接続・入金を提示しない。アドレスの網prefix・方式・長さを署名前に検査する。既存APIの64バイトpayloadは読取互換を保ち、20バイトの埋め合わせを禁止する。

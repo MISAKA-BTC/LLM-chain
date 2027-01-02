@@ -86,6 +86,7 @@ mod parent_admission_tests;
 pub(crate) use pool_view::PoolView;
 
 pub struct MiningManager {
+    native_market_only: bool,
     pending: std::sync::OnceLock<Arc<parking_lot::Mutex<pending::Queue>>>,
     // The daemon keeps one pool across staging swaps. A publication counter
     // identifies a view only within its own consensus instance.
@@ -384,6 +385,11 @@ impl MiningManager {
         Self::with_config(config, cache_lifetime, counters, evm_fee_recipient)
     }
 
+    pub fn with_market_contract(mut self, params: &kaspa_consensus_core::config::params::Params) -> Self {
+        self.native_market_only = params.native_market_only();
+        self
+    }
+
     pub(crate) fn with_config(
         config: Config,
         cache_lifetime: Option<u64>,
@@ -398,7 +404,7 @@ impl MiningManager {
         // by `evm_tx_admission_receiver()`. Dropping the initial receiver is fine —
         // `send` with no receivers is a harmless `Err` we ignore at the fire site.
         let (evm_tx_admission_tx, _) = broadcast::channel(EVM_TX_ADMISSION_CHANNEL_CAP);
-        Self { pending: Default::default(), consensus_owner: None, template_revision: Default::default(), selected_acceptance: Default::default(), selected_profile: Default::default(), original_turn: Default::default(), config, block_template_cache, mempool, evm_mempool,
+        Self { native_market_only: false, pending: Default::default(), consensus_owner: None, template_revision: Default::default(), selected_acceptance: Default::default(), selected_profile: Default::default(), original_turn: Default::default(), config, block_template_cache, mempool, evm_mempool,
             #[cfg(feature = "evm")]
             pq_work: Default::default(),
             evm_fee_recipient, counters, evm_tx_admission_tx }
@@ -461,6 +467,9 @@ impl MiningManager {
         &self, raw: Vec<u8>, info: kaspa_evm::tx::AdmittedEvmTx, sender_state: Option<(u64, u128)>,
         selected: Option<PoolView<'_>>, authority: Option<(kaspa_consensus_core::pq_accounts::pool::Permit, u64)>,
     ) -> Result<kaspa_hashes::EvmH256, crate::evm_mempool::EvmMempoolError> {
+        if self.native_market_only {
+            return Err(crate::evm_mempool::EvmMempoolError::Inadmissible("native-only market".into()));
+        }
         // Local policy only: payload consensus keeps its existing fixed-floor
         // rule, while new RPC and peer-relayed txs cannot enter the pool only
         // to hit CallGasCostMoreThanGasLimit and retry forever as class-2 skips.
@@ -620,7 +629,7 @@ impl MiningManager {
     /// the claim queue is full. Always available (DepositClaim is a plain
     /// consensus type — no revm needed to QUEUE a claim).
     pub fn submit_evm_deposit_claim(&self, claim: kaspa_consensus_core::evm::DepositClaim) -> bool {
-        self.evm_mempool.write().insert_claim(claim)
+        !self.native_market_only && self.evm_mempool.write().insert_claim(claim)
     }
 
     /// Whether a deposit claim for this lock outpoint is already queued.
@@ -652,7 +661,7 @@ impl MiningManager {
     /// admit them nor fairly judge the sending peer), so the relay flow checks
     /// this before acting on an inv.
     pub fn supports_evm_admission(&self) -> bool {
-        cfg!(feature = "evm")
+        !self.native_market_only && cfg!(feature = "evm")
     }
 
     /// §14.2 relay: of `tx_hashes`, the ones NOT already pending in the EVM

@@ -120,9 +120,10 @@ impl HeaderProcessor {
     /// (`evm_activation_daa_score = u64::MAX` ⇒ the rule stays `== v1`).
     fn check_header_version(&self, header: &Header) -> BlockProcessResult<()> {
         let gc2 = self.isolated_gc2_profile.filter(|profile| profile.active_at(header.daa_score));
+        let evm_active = self.evm_activation_daa_score.is_some_and(|at| header.daa_score >= at);
         let expected = if gc2.is_some() {
             kaspa_consensus_core::header::GC2_HEADER_VERSION
-        } else if header.daa_score >= self.evm_activation_daa_score {
+        } else if evm_active {
             kaspa_consensus_core::constants::EVM_HEADER_VERSION
         } else {
             constants::BLOCK_VERSION
@@ -142,7 +143,7 @@ impl HeaderProcessor {
         // header store / relay / IBD / orphan paths, before the body ever
         // arrives). Enforce zero in HEADER-ONLY validation (body validation keeps
         // the same check as defense-in-depth).
-        if header.daa_score < self.evm_activation_daa_score {
+        if !evm_active {
             let zero = kaspa_hashes::Hash64::default();
             if header.evm_payload_hash != zero || header.evm_commitment_root != zero {
                 return Err(RuleError::NonZeroEvmHeaderFieldsBeforeActivation);

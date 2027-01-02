@@ -6416,6 +6416,9 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         _connection: Option<&DynRpcConnection>,
         request: SubmitEvmTransactionRequest,
     ) -> RpcResult<SubmitEvmTransactionResponse> {
+        if self.config.params.native_market_only() {
+            return Err(RpcError::RpcSubsystem("EVM is disabled for this native market Genesis".into()));
+        }
         // kaspa-pq EVM Lane v0.4 (§16): hex → raw EIP-2718 bytes → EVM mempool.
         // Admission is the body-validation class-1 rule (non-evm builds refuse).
         // On success the tx is also queued for P2P relay to EVM-relay-capable
@@ -6440,6 +6443,9 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         _connection: Option<&DynRpcConnection>,
         request: GetEvmTransactionReceiptRequest,
     ) -> RpcResult<GetEvmTransactionReceiptResponse> {
+        if self.config.params.native_market_only() {
+            return Err(RpcError::RpcSubsystem("EVM is disabled for this native market Genesis".into()));
+        }
         let tx_hash = parse_evm_tx_hash(&request.transaction_hash)?;
         let session = self.consensus_manager.consensus().unguarded_session();
         let view = session.async_get_evm_tx_receipt(tx_hash).await?;
@@ -6477,6 +6483,9 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         _connection: Option<&DynRpcConnection>,
         request: GetEvmTxInclusionStatusRequest,
     ) -> RpcResult<GetEvmTxInclusionStatusResponse> {
+        if self.config.params.native_market_only() {
+            return Err(RpcError::RpcSubsystem("EVM is disabled for this native market Genesis".into()));
+        }
         let tx_hash = parse_evm_tx_hash(&request.transaction_hash)?;
         let session = self.consensus_manager.consensus().unguarded_session();
         let row = session.async_get_evm_tx_locations(tx_hash).await?;
@@ -6500,6 +6509,9 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         _connection: Option<&DynRpcConnection>,
         request: SubmitEvmDepositClaimRequest,
     ) -> RpcResult<SubmitEvmDepositClaimResponse> {
+        if self.config.params.native_market_only() {
+            return Err(RpcError::RpcSubsystem("EVM is disabled for this native market Genesis".into()));
+        }
         // kaspa-pq EVM Lane v0.4 (§9.2): resolve the submitted EVM_DEPOSIT_LOCK
         // outpoint in the virtual UTXO set, read the locked fields, build +
         // validate a DepositClaim, and queue it for this node's own template.

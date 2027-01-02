@@ -21,6 +21,8 @@ Testnet12.1候補・初回Mainnetとその隔離検証では[既存の最小検�
 
 鍵・署名の符号化、wire上限、Mass、料金・保存予約、容量の採択資料は87の実サイズ（生の検証鍵2,592 B、署名4,627 B）で検証する。旧方式で作られた鍵・署名は元の方式と用途に結び付け、既存台帳・未決契約に必要な互換検証に限定する。発効時の経路と履歴互換を明示し、新しい鍵・署名を要する経路で既存IDや入金済み資産の意味を遡及変更しない。
 
+**2027-01-02 改定**　Testnet12.1以降の新規GenesisではEVMとbridgeを閉鎖する。[単一のnativeアドレス](rfc/0016-position-market-and-rewards.md#native-only-genesis)で市場取引を完結させる。以下のEVM認可と外部連携の記述は旧網・旧契約の範囲に限る。
+
 2026-12-04のローンチ用設計では、nativeとEVMの資産認可を耐量子方式に統一し、旧Ethereum EOAによる認可を廃止する。通常署名はML-DSA-87、独立復旧および明示された二重認証にはSLH-DSA-SHAKE-256sを用いる。既存nativeアドレス導出を固定する。発効には版付き合意規則とnetwork別DAAを要する。[RFC-0001 §10](rfc/0001-principles-and-governance.md)
 
 2026-12-14改訂。Testnet12の既存Genesis・履歴を維持し、専用のPQ Activation Fenceで新規資産・役務・管理権限のPQ-only認可を発効することをT12公開条件に加える。現用profileは境界前の履歴と元契約に維持する。通常のML-DSA-87、重要決議の両署名、事前登録済みの独立SLH復旧と限定したBFT暗号更新を用途別に適用する。発効DAAは未定。認可経路の適合だけでシステム全体の量子安全性を主張しない。[RFC-0001 §10・§11](rfc/0001-principles-and-governance.md)・[RFC-0020 §12.7](rfc/0020-devnet-release-and-migration.md)

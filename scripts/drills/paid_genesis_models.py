@@ -7,7 +7,8 @@ import struct
 from devnet_verification import unique
 from protected_claim_observation import require, hash64
 
-MAGIC = b"MSKPDW15"
+LEGACY_MAGIC = b"MSKPDW15"
+MAGIC = b"MSKPDW16"
 # Distinct manifest pin and Genesis for a five-model catalog with no paid binding.
 BOUND_FLEET = 0x85
 LIMIT = 1 << 20

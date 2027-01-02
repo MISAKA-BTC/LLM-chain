@@ -196,12 +196,21 @@ impl std::fmt::Debug for GenesisManifest {
 }
 
 mod initial_models;
+const NATIVE_MODELS: [u8; 8] = *b"MSKPDW16";
 const INITIAL_MODELS: [u8; 8] = *b"MSKPDW15";
 const SPLIT_GENESIS: [u8; 8] = *b"MSKPDW14";
 
 impl GenesisManifest {
+    pub(super) fn native_market_only(&self) -> bool {
+        self.magic == NATIVE_MODELS
+    }
+
+    fn initial_catalog(&self) -> bool {
+        matches!(self.magic, INITIAL_MODELS | NATIVE_MODELS)
+    }
+
     pub(super) fn split_genesis(&self) -> bool {
-        self.magic == SPLIT_GENESIS || self.magic == INITIAL_MODELS
+        self.magic == SPLIT_GENESIS || self.initial_catalog()
     }
 
     fn valid_opening(&self) -> bool {
@@ -256,7 +265,7 @@ impl GenesisManifest {
                 Some((class_id, artifact_root, admission)),
             _ => None,
         });
-        if self.magic == INITIAL_MODELS {
+        if self.initial_catalog() {
             let mut bindings = bundle.genesis_objects.iter().filter_map(|object| match object {
                 PalwConsensusObjectV2::TirClassContainerBoundV1 { binding, signature } => Some((binding, signature)),
                 _ => None,
@@ -285,7 +294,7 @@ impl GenesisManifest {
     }
 
     pub(super) fn deferred_listing(&self) -> Option<(Hash64, Hash64)> {
-        if self.magic == INITIAL_MODELS || self.direct.is_none() && self.calendar_magic() != FIRST_LISTING_MAGIC {
+        if self.initial_catalog() || self.direct.is_none() && self.calendar_magic() != FIRST_LISTING_MAGIC {
             return None;
         }
         let (inventory, class) = self.model.as_ref()?;
@@ -313,6 +322,17 @@ impl GenesisManifest {
     /// Use the same setters as the release so each rule updates its consensus-state mirror.
     pub(super) fn set_activation_heights(&self, params: &mut super::params::Params) {
         use super::params::*;
+        if self.native_market_only() {
+            // W16 is independently pinned before predecessor and schedule IDs
+            // are computed. Never reinterpret an earlier W15 signed manifest.
+            params.palw_model_evm = None;
+            params.evm_activation_daa_score = u64::MAX;
+            params.evm_gas_pool_v2_activation_daa_score = u64::MAX;
+            params.evm_f002_withdraw_cap_activation_daa_score = u64::MAX;
+            params.evm_bridge_ledger_activation_daa_score = u64::MAX;
+            params.evm_f003_mldsa_verify_activation_daa_score = u64::MAX;
+            params.evm_typed_receipt_root_activation_daa_score = u64::MAX;
+        }
         let before_full = |distance| Some(self.full_daa - distance);
         for (i, fences) in [
             PALW_T12_POST_LAUNCH_FENCES_V1,
@@ -344,7 +364,7 @@ impl GenesisManifest {
         if self.model.is_some() {
             (crate::palw_tir_v1::PALW_T12_TIR_V1_ENTRY.set)(params, Some(ForkActivation::always()));
         }
-        if self.magic == INITIAL_MODELS && self.initial.len() == initial_models::FLEET_SIZE {
+        if self.initial_catalog() && self.initial.len() == initial_models::FLEET_SIZE {
             // The pre-bound models use the normal identity fold at DAA 0.
             params.palw_tir_container_identity_v1 = Some(ForkActivation::always());
         }
@@ -463,10 +483,10 @@ impl GenesisManifest {
             b"MSKPDV01" if opening.is_empty() => {}
             // W10 retains the fixed MAD2 roster slot. All former predecessor
             // key and calendar bytes are reserved zero, not a fallback plan.
-            b"MSKPDV10" | b"MSKPDV11" | b"MSKPDV12" | b"MSKPDV13" | b"MSKPDV14" | b"MSKPDV15"
-                if matches!(&manifest.magic, b"MSKPDW10" | b"MSKPDW11" | b"MSKPDW12" | b"MSKPDW13" | b"MSKPDW14" | b"MSKPDW15") && opening.len() > MODEL_OPENING_SIZE => {
+            b"MSKPDV10" | b"MSKPDV11" | b"MSKPDV12" | b"MSKPDV13" | b"MSKPDV14" | b"MSKPDV15" | b"MSKPDV16"
+                if matches!(&manifest.magic, b"MSKPDW10" | b"MSKPDW11" | b"MSKPDW12" | b"MSKPDW13" | b"MSKPDW14" | b"MSKPDW15" | b"MSKPDW16") && opening.len() > MODEL_OPENING_SIZE => {
                 let (model, config) = opening.split_at(MODEL_OPENING_SIZE);
-                let config = if manifest.magic == INITIAL_MODELS {
+                let config = if manifest.initial_catalog() {
                     let (base, tail) = config.split_at_checked(2432 + 64).ok_or_else(|| io::Error::other("short W15 configuration"))?;
                     manifest.initial = initial_models::parse(tail, model)?;
                     base
@@ -678,13 +698,16 @@ impl GenesisManifest {
                 "configuration": config.id(), "rulesId": config.registration_rules(), "openDaa": config.open_daa
             });
         }
+        if self.native_market_only() {
+            summary["nativeMarketOnly"] = true.into();
+        }
         if self.split_genesis() {
             summary["splitGenesis"] = serde_json::json!(true);
         }
         if self.equal_allocation() {
             summary["modelAllocationVersion"] = serde_json::json!(4);
         }
-        if self.magic == INITIAL_MODELS {
+        if self.initial_catalog() {
             let mut rows: Vec<_> = self.initial.iter().map(|m| m.summary(self.genesis_hash)).collect();
             if self.prebound_fleet() {
                 rows[0]["boundAtGenesis"] = true.into();

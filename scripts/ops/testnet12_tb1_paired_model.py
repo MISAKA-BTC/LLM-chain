@@ -29,8 +29,9 @@ def committee(wire, native):
 def direct_committee(wire, native):
     """Open the MAD2 assignment of a W13 Genesis without any predecessor service."""
     from paid_direct_genesis import RESERVED_VERSION, WIRE_SIZE, direct_wire
-    check(type(wire) is bytes and wire.startswith((b'MSKPDW13', b'MSKPDW14', b'MSKPDW15')) and direct_wire(wire)
-          and native.get('splitGenesis', False) is (wire[:8] in (b'MSKPDW14', b'MSKPDW15'))
+    check(type(wire) is bytes and wire.startswith((b'MSKPDW13', b'MSKPDW14', b'MSKPDW15', b'MSKPDW16')) and direct_wire(wire)
+          and native.get('nativeMarketOnly', False) is (wire[:8] == b'MSKPDW16')
+          and native.get('splitGenesis', False) is (wire[:8] in (b'MSKPDW14', b'MSKPDW15', b'MSKPDW16'))
           and native['tb1CarriageVersion'] == RESERVED_VERSION == struct.unpack_from('<H', wire, WIRE_SIZE)[0]
           and m.hash_bytes(wire) == native['manifestSha256'] and native['network'] == NET
           and wire[8:28] == struct.pack('<IQQ', 1, native['fullDaa'], native['tb1DirectService']['openDaa'])

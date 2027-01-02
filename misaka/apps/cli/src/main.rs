@@ -3274,7 +3274,7 @@ enum PalwCmd {
         #[arg(long)]
         model: String,
         #[arg(long)]
-        recipient: kaspa_consensus_core::Hash64,
+        recipient: palw_position::WalletOwner,
         #[arg(long, value_parser = misaka_palw_sdk::moe3_position::atoms)]
         atoms: u128,
         #[arg(long)]
@@ -3293,7 +3293,7 @@ enum PalwCmd {
         #[arg(long)]
         model: String,
         #[arg(long)]
-        spender: kaspa_consensus_core::Hash64,
+        spender: palw_position::WalletOwner,
         #[arg(long, value_parser = misaka_palw_sdk::moe3_position::atoms)]
         atoms: u128,
         #[arg(long)]
@@ -3312,9 +3312,9 @@ enum PalwCmd {
         #[arg(long)]
         model: String,
         #[arg(long)]
-        owner: kaspa_consensus_core::Hash64,
+        owner: palw_position::WalletOwner,
         #[arg(long)]
-        recipient: kaspa_consensus_core::Hash64,
+        recipient: palw_position::WalletOwner,
         #[arg(long, value_parser = misaka_palw_sdk::moe3_position::atoms)]
         atoms: u128,
         #[arg(long)]
@@ -3330,9 +3330,9 @@ enum PalwCmd {
     PositionAccount {
         #[arg(long)]
         model: kaspa_consensus_core::Hash64,
-        /// Native payout address payload.
+        /// Native UTXO payout address or its 64-byte payload.
         #[arg(long)]
-        owner: kaspa_consensus_core::Hash64,
+        owner: palw_position::WalletOwner,
         /// Optional miner bond in TXID:INDEX form.
         #[arg(long)]
         bond: Option<String>,
@@ -3341,9 +3341,9 @@ enum PalwCmd {
     PositionHoldings {
         #[arg(long)]
         model: kaspa_consensus_core::Hash64,
-        /// Native payout address payload, not the miner's operator key id.
+        /// Native UTXO payout address or its 64-byte payload, not the miner's operator key id.
         #[arg(long)]
-        owner: kaspa_consensus_core::Hash64,
+        owner: palw_position::WalletOwner,
         /// Optional legacy bond balance (txid:index). Only legacy Claims infer this from --claim.
         #[arg(long)]
         bond: Option<String>,
@@ -4537,6 +4537,19 @@ async fn run_cli() -> std::process::ExitCode {
         override_params_file: cli.override_params_file.clone(),
         palw_drill_genesis_salt: cli.palw_drill_genesis_salt.clone(),
     };
+
+    if ctx.native_market_only() {
+        let evm = match &cli.command {
+            Command::Evm(_) | Command::Palw(PalwCmd::ModelEvmPosition { .. }) => true,
+            #[cfg(unix)]
+            Command::Wallet(WalletCmd::Falcon(_)) => true,
+            _ => false,
+        };
+        if evm {
+            eprintln!("This Genesis has no EVM or bridge. Use a native UTXO address for POSITION.");
+            return std::process::ExitCode::FAILURE;
+        }
+    }
 
     // ADR-0122: a mining command takes the network the operator NAMED (the flag, the env, the
     // config file) and otherwise reads it from mining.toml or the running node, falling back to the
@@ -5775,21 +5788,31 @@ async fn run_cli() -> std::process::ExitCode {
         }
         Command::Palw(PalwCmd::ModelPool { class }) => Box::pin(async move { palw_activation_pool::pool(ctx, &class).await }),
         Command::Palw(PalwCmd::PositionTransfer { key, model, recipient, atoms, nonce, deadline, bond, yes }) => {
-            let side = kaspa_consensus_core::palw_state_v2::moe3_order::Side::Transfer { recipient, atoms, nonce };
-            Box::pin(async move { palw_position::trade(ctx, &key.source(), &model, bond.as_deref(), side, deadline, yes).await })
+            Box::pin(async move {
+                let recipient = recipient.resolve(&ctx.network)?;
+                let side = kaspa_consensus_core::palw_state_v2::moe3_order::Side::Transfer { recipient, atoms, nonce };
+                palw_position::trade(ctx, &key.source(), &model, bond.as_deref(), side, deadline, yes).await
+            })
         }
         Command::Palw(PalwCmd::PositionApprove { key, model, spender, atoms, nonce, deadline, bond, yes }) => {
-            let side = kaspa_consensus_core::palw_state_v2::moe3_order::Side::Approve { spender, atoms, nonce };
-            Box::pin(async move { palw_position::trade(ctx, &key.source(), &model, bond.as_deref(), side, deadline, yes).await })
+            Box::pin(async move {
+                let spender = spender.resolve(&ctx.network)?;
+                let side = kaspa_consensus_core::palw_state_v2::moe3_order::Side::Approve { spender, atoms, nonce };
+                palw_position::trade(ctx, &key.source(), &model, bond.as_deref(), side, deadline, yes).await
+            })
         }
         Command::Palw(PalwCmd::PositionTransferFrom { key, model, owner, recipient, atoms, nonce, deadline, bond, yes }) => {
-            let side = kaspa_consensus_core::palw_state_v2::moe3_order::Side::TransferFrom { owner, recipient, atoms, nonce };
-            Box::pin(async move { palw_position::trade(ctx, &key.source(), &model, bond.as_deref(), side, deadline, yes).await })
+            Box::pin(async move {
+                let owner = owner.resolve(&ctx.network)?;
+                let recipient = recipient.resolve(&ctx.network)?;
+                let side = kaspa_consensus_core::palw_state_v2::moe3_order::Side::TransferFrom { owner, recipient, atoms, nonce };
+                palw_position::trade(ctx, &key.source(), &model, bond.as_deref(), side, deadline, yes).await
+            })
         }
         Command::Palw(PalwCmd::PositionAccount { model, owner, bond }) =>
-            Box::pin(async move { palw_position::account(ctx, model, owner, bond.as_deref()).await }),
+            Box::pin(async move { palw_position::account(ctx, model, owner.resolve(&ctx.network)?, bond.as_deref()).await }),
         Command::Palw(PalwCmd::PositionHoldings { model, owner, bond, claim }) =>
-            Box::pin(async move { palw_position::holdings(ctx, model, owner, bond.as_deref(), claim).await }),
+            Box::pin(async move { palw_position::holdings(ctx, model, owner.resolve(&ctx.network)?, bond.as_deref(), claim).await }),
         Command::Palw(PalwCmd::PositiveSourcePayment {
             request, result, unit, next_unpaid, json, amounts_only, service_costs, payment_candidate, relay,
         }) => {
@@ -6339,7 +6362,7 @@ mod cli_surface_tests {
         let args = ["misaka", "palw", "position-account", "--model", &m, "--owner", &o];
         let parsed = Cli::try_parse_from(args).expect("keyless POSITION account");
         assert!(matches!(parsed.command, Command::Palw(PalwCmd::PositionAccount { model: a, owner: b, bond: None })
-            if a == model && b == owner));
+            if a == model && b.resolve("mainnet").unwrap() == owner));
         for extra in [["--key-file", "secret"], ["--daa", "0"], ["--claim", &m]] {
             assert!(Cli::try_parse_from(args.into_iter().chain(extra)).is_err());
         }

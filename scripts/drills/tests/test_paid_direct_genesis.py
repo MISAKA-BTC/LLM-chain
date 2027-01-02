@@ -250,7 +250,9 @@ class DirectGenesis(unittest.TestCase):
         self.input.write_text(json.dumps(dict(terms,genesisModels=[])))
         self.generate()
         raw = (self.root/direct.MANIFEST).read_bytes()
-        self.assertEqual(raw[:8], b"MSKPDW15")
+        self.assertEqual(raw[:8], b"MSKPDW16")
+        self.assertTrue(direct.direct_wire(b"MSKPDW15" + raw[8:]))
+        self.assertFalse(direct.direct_wire(b"MSKPDW17" + raw[8:]))
         self.assertTrue(direct.direct_wire(raw))
         tail = raw[direct.CONTROL_END:]
         first = raw[85812:99814]

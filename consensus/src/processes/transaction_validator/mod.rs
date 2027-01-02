@@ -64,6 +64,7 @@ pub struct TransactionValidator {
     /// activation. The pair is what makes a build that SCHEDULES the fence have the same
     /// transaction validity as one that does not carry it, everywhere before the activation.
     model_sink_outputs_allowed: bool,
+    native_market_only: bool,
     moe3_custody_fence: Option<kaspa_consensus_core::config::params::ForkActivation>,
 
     /// **ADR-0087 Decision 6's fence, resolved** (`Params::palw_model_market_fence()` — the mode
@@ -234,6 +235,7 @@ impl TransactionValidator {
             palw_panel_da_admissible,
             palw_prompt_ids_form,
             model_sink_outputs_allowed: palw_model_market_fence.is_some(),
+            native_market_only: false,
             moe3_custody_fence: None,
             palw_model_market_fence,
             palw_validator_payout_bounds_declared,
@@ -278,6 +280,11 @@ impl TransactionValidator {
         retirement: Option<kaspa_consensus_core::palw_native_settlement_v1::PalwDnsRetirementV1>,
     ) -> Self {
         self.palw_dns_retirement = retirement;
+        self
+    }
+
+    pub(crate) fn with_market_contract(mut self, params: &kaspa_consensus_core::config::params::Params) -> Self {
+        self.native_market_only = params.native_market_only();
         self
     }
 
@@ -515,6 +522,7 @@ impl TransactionValidator {
             palw_prompt_ids_form: kaspa_consensus_core::palw_prompt_ids_v1::PalwPromptIdsFormV1::Flat,
             // Every shipped preset's door: the market is dormant, so both halves are shut.
             model_sink_outputs_allowed: false,
+            native_market_only: false,
             moe3_custody_fence: None,
             palw_model_market_fence: None,
             // Every shipped preset's door: ADR-0018 §E's payout bounds are dormant, so the

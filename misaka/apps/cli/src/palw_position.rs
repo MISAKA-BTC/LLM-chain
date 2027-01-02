@@ -1167,3 +1167,50 @@ pub(crate) async fn position_resume(ctx: &Ctx, operation: Hash64, yes: bool) -> 
         Err(CliError::generic("POSITION dispatch requires protected native signing storage"))
     }
 }
+
+/// Carry the prefix through CLI parsing until the selected network is known.
+/// Legacy SDK callers may also supply the existing exact 64-byte payload.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct WalletOwner {
+    prefix: Option<kaspa_addresses::Prefix>,
+    payload: Hash64,
+}
+
+impl std::str::FromStr for WalletOwner {
+    type Err = &'static str;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        if value.len() == 128 && value.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Ok(Self { prefix: None, payload: value.parse().map_err(|_| "invalid native payload")? });
+        }
+        let a = kaspa_addresses::Address::try_from(value).map_err(|_| "expected a native UTXO address")?;
+        if a.version != kaspa_addresses::Version::PubKeyHashMlDsa87 {
+            return Err("expected an ML-DSA-87 payout address");
+        }
+        let bytes = a.payload.as_slice().try_into().map_err(|_| "invalid native address length")?;
+        Ok(Self { prefix: Some(a.prefix), payload: Hash64::from_bytes(bytes) })
+    }
+}
+
+impl WalletOwner {
+    pub(crate) fn resolve(self, network: &str) -> Result<Hash64, CliError> {
+        let net: kaspa_consensus_core::network::NetworkId = network.parse().map_err(|_| CliError::generic("invalid market network"))?;
+        if self.prefix.is_some_and(|p| p != kaspa_addresses::Prefix::from(net)) {
+            return Err(CliError::generic("native wallet address belongs to another network"));
+        }
+        Ok(self.payload)
+    }
+}
+
+#[test]
+fn native_market_owner_preserves_the_utxo_payload_and_rejects_other_networks() {
+    use kaspa_addresses::{Address, Prefix, Version};
+    let payload = Hash64::from_u64_word(23);
+    let address = Address::new(Prefix::Testnet, Version::PubKeyHashMlDsa87, &payload.as_bytes()).to_string();
+    let owner: WalletOwner = address.parse().unwrap();
+    assert_eq!(owner.resolve("testnet-13").unwrap(), payload);
+    assert!(owner.resolve("mainnet").is_err());
+    assert!(format!("0x{}", "11".repeat(20)).parse::<WalletOwner>().is_err());
+    assert!("11".repeat(20).parse::<WalletOwner>().is_err());
+    assert!(Address::new(Prefix::Testnet, Version::PubKey, &[2; 32]).to_string().parse::<WalletOwner>().is_err());
+}

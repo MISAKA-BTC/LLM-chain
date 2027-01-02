@@ -98,7 +98,7 @@ def last_proposal(wire):
 def predecessor_rule(wire):
     """Only time bounds from the manifest authenticated by direct_launch.readback."""
     from paid_direct_genesis import CONTROL_END, CARRIAGE, RESERVED_VERSION, WIRE_SIZE, carriage_wire, direct_wire
-    require(direct_wire(wire) and wire[:8] in (b'MSKPDW13', b'MSKPDW14', b'MSKPDW15'), 'different W13 manifest')
+    require(direct_wire(wire) and wire[:8] in (b'MSKPDW13', b'MSKPDW14', b'MSKPDW15', b'MSKPDW16'), 'different W13 manifest')
     version,origin,interval,count,*tail = CARRIAGE.unpack(wire[WIRE_SIZE:CONTROL_END])
     rule = dict(version=version,originMs=origin,intervalMs=interval,
                 slotLimit=count,order=tail[:4],faults=tail[4],quorum=tail[5],skewMs=tail[6],

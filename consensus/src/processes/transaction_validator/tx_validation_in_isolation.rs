@@ -363,7 +363,17 @@ impl TransactionValidator {
 
     fn check_transaction_outputs_in_isolation(&self, tx: &Transaction) -> TxResult<()> {
         self.check_transaction_outputs_count(tx)?;
-        self.check_transaction_script_public_keys(tx)
+        self.check_transaction_script_public_keys(tx)?;
+        // A disabled lane alone still accepts a legacy refundable lock.
+        // New Genesis has no bridge, independent of relay standardness.
+        if self.native_market_only {
+            for (i, output) in tx.outputs.iter().enumerate() {
+                if parse_evm_deposit_lock(&output.script_public_key).is_some() {
+                    return Err(TxRuleError::EvmDepositDisabled(i));
+                }
+            }
+        }
+        Ok(())
     }
 
     fn check_coinbase_in_isolation(&self, tx: &Transaction) -> TxResult<()> {
@@ -2198,6 +2208,22 @@ mod pq_output_class_enforcement_tests {
         );
         // A canonical ML-DSA P2PKH coinbase output is accepted.
         assert!(tv.check_transaction_pq_output_classes(&tx_with_output(pq_p2pkh_spk(), SUBNETWORK_ID_COINBASE)).is_ok());
+    }
+
+    #[test]
+    fn native_market_rejects_bridge_locks_even_before_pq_enforcement() {
+        let mut p = MAINNET_PARAMS;
+        p.net = kaspa_consensus_core::config::params::t13::NETWORK;
+        let lock = kaspa_txscript::script_class::evm_deposit_lock_script([3; 20], 77, 0, pq_p2pkh_spk().script());
+        for network in [SUBNETWORK_ID_NATIVE, SUBNETWORK_ID_COINBASE] {
+            let tx = tx_with_output(lock.clone(), network);
+            let old = validator(PqEnforcementMode::Consensus);
+            old.check_transaction_outputs_in_isolation(&tx).unwrap();
+            old.check_transaction_pq_output_classes(&tx).unwrap();
+            let native = validator(PqEnforcementMode::Disabled).with_market_contract(&p);
+            assert_eq!(native.check_transaction_outputs_in_isolation(&tx), Err(TxRuleError::EvmDepositDisabled(0)));
+            native.check_transaction_outputs_in_isolation(&tx_with_output(pq_p2pkh_spk(), network)).unwrap();
+        }
     }
 
     #[test]

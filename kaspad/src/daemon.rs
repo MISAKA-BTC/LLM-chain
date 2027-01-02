@@ -139,6 +139,21 @@ pub(crate) fn validate_resolved_args(args: &Args, params: &Params) -> ConfigResu
         }
     }
 
+    params.check_native_market().map_err(|e| ConfigError::ConsensusStartup(e.into()))?;
+    if params.native_market_only()
+        && (args.evm_rpc_listen.is_some()
+            || args.evm_fee_recipient.is_some()
+            || args.evm_bridge_devnet_unpaused
+            || args.evm_shadow_state_backend
+            || args.evm_flat_authoritative
+            || args.evm_retire_206
+            || args.evm_prune_legacy_206
+            || args.evm_materialize_pp_anchor
+            || args.palw_model_devnet_daa.is_some())
+    {
+        return Err(ConfigError::ConsensusStartup("native market Genesis cannot run EVM services, bridge or EVM payout".into()));
+    }
+
     // **A network with an active EVM lane needs an evm build, and this is where it finds out.**
     //
     // `build_block_template` cannot construct a valid template without the feature, and it says so
@@ -1322,6 +1337,7 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
                 .map(|f| f.policy.queue_policy.clone()),
         )
         .expect("native Final queue30 startup contract must be provisionable")
+        .with_market_contract(&config.params)
         .with_consensus_owner(&consensus_manager),
     ));
     let mining_monitor =
@@ -2959,6 +2975,25 @@ mod tests {
         }
         params.evm_activation_daa_score = 0;
         assert!(matches!(validate_resolved_args(&args, &params), Err(ConfigError::EvmLaneRequiresEvmBuild(_))));
+    }
+
+    #[test]
+    fn native_market_rejects_operator_evm_overrides() {
+        let mut p = kaspa_consensus_core::config::params::MAINNET_PARAMS;
+        p.net = kaspa_consensus_core::config::params::t13::NETWORK;
+        for option in 0..4 {
+            let mut args = parse(&[]);
+            match option {
+                0 => args.evm_fee_recipient = Some("11".repeat(20)),
+                1 => args.evm_rpc_listen = Some("127.0.0.1:8545".parse().unwrap()),
+                2 => args.evm_bridge_devnet_unpaused = true,
+                _ => args.palw_model_devnet_daa = Some(1),
+            }
+            assert!(matches!(
+                validate_resolved_args(&args, &p),
+                Err(ConfigError::ConsensusStartup(msg)) if msg.contains("native market")
+            ));
+        }
     }
 
     /// **ADR-0152 T80: kaspad refuses testnet-11's parameters at startup** with a message naming both

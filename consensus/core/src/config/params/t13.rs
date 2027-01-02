@@ -57,6 +57,38 @@ pub(crate) fn approved_supplier_genesis() -> Option<Hash64> {
 }
 
 impl Params {
+    /// Testnet12.1 uses the reserved T13 network slot. Authorization of a
+    /// release and its Genesis remains a separate check in validate_palw_v2.
+    pub fn native_market_only(&self) -> bool {
+        #[cfg(feature = "private-integration-config")]
+        if self.paid_devnet_manifest().is_some_and(|m| m.native_market_only()) {
+            return true;
+        }
+        self.net == NETWORK
+            || (self.net == NetworkId::new(NetworkType::Mainnet) && self.palw_mainnet_paid_tb1.is_some())
+    }
+
+    fn evm_closed(&self) -> bool {
+        self.palw_model_evm.is_none()
+            && self.evm_pq_launch.is_none()
+            && self.t12_pq_rules.is_none()
+            && [
+                self.evm_activation_daa_score,
+                self.evm_gas_pool_v2_activation_daa_score,
+                self.evm_f002_withdraw_cap_activation_daa_score,
+                self.evm_bridge_ledger_activation_daa_score,
+                self.evm_f003_mldsa_verify_activation_daa_score,
+                self.evm_typed_receipt_root_activation_daa_score,
+            ].iter().all(|&cut| cut == u64::MAX)
+    }
+
+    pub fn check_native_market(&self) -> Result<(), &'static str> {
+        if self.native_market_only() && !self.evm_closed() {
+            return Err("native market Genesis forbids EVM, bridge and EVM account activation");
+        }
+        Ok(())
+    }
+
     pub(crate) fn permits_minimal_supplier_custody(&self) -> bool {
         supplier_scope(self.net, self.genesis.hash, APPROVED.map(|r| (r.genesis, r.minimal_supplier_custody)))
     }
@@ -140,8 +172,7 @@ impl Release {
             || p.palw_first_lead_t12.is_some()
             || p.palw_t12_initial_recovery_v1.is_some()
             || p.t12_pq_rules.is_some()
-            || p.evm_pq_launch.is_some()
-            || p.evm_activation_daa_score != u64::MAX
+            || !p.evm_closed()
             || self.bonds.is_empty()
             || self.collateral.is_none()
         {
@@ -195,6 +226,23 @@ pub fn shipped() -> Result<Params, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_market_rejects_partial_bridge_and_future_evm_schedules() {
+        let mut p = super::super::MAINNET_PARAMS;
+        assert!(!p.native_market_only());
+        p.net = NETWORK;
+        assert!(p.native_market_only());
+        p.check_native_market().unwrap();
+        assert!(!p.is_evm_active(u64::MAX));
+        assert!(!p.is_evm_gas_pool_v2_active(u64::MAX));
+        p.evm_bridge_ledger_activation_daa_score = 0;
+        assert!(p.check_native_market().is_err());
+        p.evm_bridge_ledger_activation_daa_score = u64::MAX;
+        p.evm_activation_daa_score = 999;
+        assert!(p.check_native_market().is_err());
+        assert!(!p.is_evm_active(999));
+    }
 
     #[test]
     fn supplier_lock_scope_requires_explicit_independent_genesis_and_installed_minimal() {

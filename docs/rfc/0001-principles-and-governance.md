@@ -204,6 +204,8 @@ EVMの既存code hashは内部互換用として保持できるが、T12 PQの�
 
 旧SELFDESTRUCTの強制移転、未登録宛の残高付きCREATE、旧ECDSAセッションの実行を閉じる。ABIやSolidityのうち維持する範囲と、PQ wallet/SDKを必要とする署名・送信・認証の範囲を公開する。標準Ethereum walletで変更なしに署名できるとは案内しない。
 
+**2027-01-02 適用境界**　Testnet12.1以降の新規Genesisでは[市場のnative限定規則](0016-position-market-and-rewards.md#native-only-genesis)が優先する。以下のEVM口座・EVMアドレス占有検査・EVM署名は旧契約専用とする。native側の認可・担保・独立復旧条件は維持する。
+
 <a id="evm-falcon-512"></a>
 #### 10.5.1 用途別の固定署名（採択済み・未実装・未発効）
 
