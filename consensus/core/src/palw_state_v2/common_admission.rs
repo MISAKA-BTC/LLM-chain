@@ -15,6 +15,26 @@ mod market_origin;
 const HF_PENDING: &[u8] = b"\xFE/MAD2/hf-pending/v1/";
 type PendingHf = (Hash64, Option<u64>, Vec<u8>);
 type HfOrigin = (Hash64, Hash64, Vec<u8>, mad2_admission::identity::Source, Hash64);
+const HF_FEE: &[u8] = b"\xFE/MAD2/market-fee/v1/";
+type Grant = mad2_admission::identity::Grant;
+/// Outer None means no HF contract. Some(None) is an explicit decision to
+/// burn the entire fee. A lost or orphaned contract never changes the rate.
+pub(super) fn hf_fee(
+    route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1, model: Hash64,
+) -> Result<Option<Option<Grant>>, PalwStateV2Error> {
+    let origin = route.aux.contains_key(&(TABLE, retirement_key(REGISTRANT_ID, model)));
+    match (origin, route.aux.get(&(TABLE, retirement_key(HF_FEE, model)))) {
+        (false, None) => Ok(None),
+        (true, Some(bytes)) => {
+            let grant: Option<Grant> = borsh::from_slice(bytes).map_err(|_| PalwStateV2Error::DeltaMismatch("invalid developer pin"))?;
+            if grant.is_some_and(|g| !g.valid()) || route.aux.contains_key(&(TABLE, key(b'z', model.as_byte_slice()))) {
+                return Err(PalwStateV2Error::DeltaMismatch("invalid HF market origin"));
+            }
+            Ok(Some(grant))
+        }
+        _ => Err(PalwStateV2Error::DeltaMismatch("missing or orphaned HF market terms")),
+    }
+}
 const REGISTRANT_ID: &[u8] = b"\xFE/MAD2/registrant/v1/";
 impl PalwChainStateV2 {
     pub fn model_registration_key(&self, model: Hash64) -> Option<Vec<u8>> {
@@ -28,10 +48,33 @@ impl PalwChainStateV2 {
         if !mad2_admission::identity::valid_source(&source) { return None; }
         let class = self.class(&model)?;
         let vote = self.common_admission_decision(block)?;
+        let grant = hf_fee(self.kernel_route.as_ref()?, model).ok()??;
+        let base = mad2_admission::identity::commitment(&vote.proposal, &source);
         (class.registrant_bond.is_none() && class.registered_daa > 0 && vote.yes && vote.proposal.model == model
             && vote.proposal.artifact_root == class.artifact_root && vote.proposal.registration_ref == reference
-            && mad2_admission::identity::commitment(&vote.proposal, &source) == terms
+            && grant.map_or(base, |g| g.bind(base)) == terms
             && key.len() == 2592 && key.iter().any(|b| *b != 0)).then_some((key, source))
+    }
+
+    pub(super) fn check_hf_market_history(&self, enabled: bool) -> std::io::Result<()> {
+        let Some(r) = self.kernel_route.as_ref() else { return Ok(()) };
+        for prefix in [REGISTRANT_ID, HF_FEE] {
+            for ((_, key), _) in r.aux.range((TABLE, prefix.to_vec())..)
+                .take_while(|((table, k), _)| *table == TABLE && k.starts_with(prefix))
+            {
+                if !enabled || key.len() != prefix.len() + 64
+                    || self.hf_market_fee(Hash64::from_slice(&key[prefix.len()..])).is_none()
+                {
+                    return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "missing or conflicting HF opening decision"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn hf_market_fee(&self, model: Hash64) -> Option<Option<Grant>> {
+        self.hf_proposal_origin(model)?;
+        hf_fee(self.kernel_route.as_ref()?, model).ok()?
     }
 
     // Missing or corrupt decision history must not turn a signed
@@ -1202,8 +1245,8 @@ pub(super) fn apply_registration(
         {
             return Err(refused("changed W15 proposal, identity or existing market"));
         }
-        let (terms, pk, _, source) = mad2_admission::identity::decode(object).ok_or_else(|| refused("missing identity"))?;
-        Some((block, vote.proposal.registration_ref, pk.to_vec(), source, terms))
+        let (terms, pk, _, source, proof) = mad2_admission::identity::disclosure(object).ok_or_else(|| refused("missing identity"))?;
+        Some(((block, vote.proposal.registration_ref, pk.to_vec(), source, terms), proof.map(|p| p.grant)))
     } else { None };
     if builder.state.read_moe3_market(model)?.is_none() {
         builder.state.require_unopened_market(model)?;
@@ -1224,7 +1267,8 @@ pub(super) fn apply_registration(
     if builder.extras.current_protocol_cut.is_some_and(|cut| point.daa_score >= cut) {
         link_live_approval(builder, model, block)?;
     }
-    if let Some(identity) = identity {
+    if let Some((identity, grant)) = identity {
+        builder.write_kernel_row_encoded_v1(TABLE, &retirement_key(HF_FEE, model), Some(&grant))?;
         builder.write_kernel_row_encoded_v1(TABLE, &[REGISTRANT_ID, model.as_byte_slice()].concat(), Some(&identity))?;
     }
     builder.write_kernel_row(TABLE, key(b'v', &model.as_bytes()), Some(borsh::to_vec(&block).expect("decision pointer")))?;

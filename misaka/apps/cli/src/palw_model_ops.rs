@@ -293,6 +293,56 @@ fn inspect_tir(
     Ok(())
 }
 
+fn hf_template(path: &Path) -> Result<kaspa_consensus_core::palw_tb1::mad2_admission::AdmissionProposal, CliError> {
+    use kaspa_consensus_core::palw_tb1::mad2_admission::AdmissionProposal;
+    let invalid = |reason: &str| CliError::new(exit::CONFIG, reason.to_owned());
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path).and_then(|file| file.take(4097).read_to_end(&mut bytes))
+        .map_err(|_| invalid("cannot read the W15 proposal"))?;
+    if bytes.len() > 4096 { return Err(invalid("oversize W15 proposal")); }
+    let proposal: AdmissionProposal = borsh::from_slice(&bytes).map_err(|_| invalid("malformed W15 proposal"))?;
+    Ok(proposal)
+}
+
+pub(crate) async fn hf_consent(
+    ctx: &Ctx, key: &crate::keys::KeySource, path: &Path,
+    source: kaspa_consensus_core::palw_tb1::mad2_admission::identity::Source,
+    evidence: &str, out: &Path,
+) -> CliResult {
+    use kaspa_consensus_core::palw_tb1::mad2_admission::identity;
+    use std::io::Write;
+    let invalid = |reason: &str| CliError::new(exit::CONFIG, reason.to_owned());
+    let proposal = hf_template(path)?;
+    let nv = connect(ctx).await?;
+    let params = &nv.params;
+    if !params.bondless_model_registration() || !identity::valid_source(&source)
+        || params.isolated_genesis_model(proposal.model).is_some()
+        || proposal.registration_ref != Default::default() || proposal.generation == 0
+        || proposal.proposal_id == Default::default() || proposal.deadline_exclusive == 0 {
+        return Err(invalid("expected a fresh pinned HF proposal on the selected network"));
+    }
+    let domain = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
+        params.net.to_string().as_bytes(), Some(params.genesis.hash),
+    );
+    let key = key.load_key()?;
+    let grant = identity::Grant {
+        recipient: kaspa_hashes::blake2b_512_address_payload(key.public_key()),
+        evidence: evidence.parse().map_err(|_| invalid("expected SHA3-512 evidence digest"))?,
+    };
+    if !grant.valid() { return Err(invalid("invalid developer statement or recipient")); }
+    let terms = grant.bind(identity::commitment(&proposal, &source));
+    let msg = grant.message(domain, terms);
+    eprintln!("HF developer consent {}@{} model {} recipient {} terms {}", source.uri, source.revision, proposal.model, grant.recipient, terms);
+    let _writer = nv.writer()?;
+    let sig = key.sign_with_context(msg.as_byte_slice(), identity::DEVELOPER_CONTEXT);
+    let proof = [grant.evidence.as_byte_slice(), key.public_key(), sig.as_ref()].concat();
+    identity::Consent::parse(&proof).ok_or_else(|| invalid("invalid developer proof"))?;
+    std::fs::File::create_new(out).and_then(|mut file| file.write_all(&proof))
+        .map_err(|e| CliError::new(exit::HOST, e.to_string()))?;
+    Ok(())
+}
+
 /// **`misaka palw tir-registration`**: a signed `ClassRegisteredTirV1` for `artifact`'s IR class at
 /// the connected chain's live pricing, weightless, signed by `key` for the registrant `bond` over
 /// `palw_tir_class_registration_message_v1` under the chain's domain (`NodeView::params`, a drill's
@@ -307,7 +357,7 @@ pub(crate) async fn tir_registration_object_gated(
     artifact: &Path,
     parent: Option<&Path>,
     bond: Option<&str>,
-    identity_proposal: Option<(&Path, kaspa_consensus_core::palw_tb1::mad2_admission::identity::Source)>,
+    identity_proposal: Option<(&Path, kaspa_consensus_core::palw_tb1::mad2_admission::identity::Source, Option<&Path>)>,
     out: &Path,
     model_id: Option<&str>,
     pack_gate: &crate::pack_gate::PackGateFlags,
@@ -355,7 +405,7 @@ pub(crate) async fn tir_registration_object(
     artifact: &Path,
     parent: Option<&Path>,
     bond: Option<&str>,
-    identity_proposal: Option<(&Path, kaspa_consensus_core::palw_tb1::mad2_admission::identity::Source)>,
+    identity_proposal: Option<(&Path, kaspa_consensus_core::palw_tb1::mad2_admission::identity::Source, Option<&Path>)>,
     out: &Path,
     model_id: Option<&str>,
     pack_gate: &crate::pack_gate::PackGateFlags,
@@ -390,23 +440,18 @@ pub(crate) async fn tir_registration_object(
             format!("{} declares {}, not the --model-id given", artifact.display(), entry.model_id),
         ));
     }
-    use kaspa_consensus_core::palw_tb1::mad2_admission::{identity, registration, AdmissionProposal};
+    use kaspa_consensus_core::palw_tb1::mad2_admission::{identity, registration};
     let invalid = |reason: &str| CliError::new(exit::CONFIG, reason.to_owned());
     let proposal = match (params.bondless_model_registration(), identity_proposal, bond) {
-        (true, Some((path, source)), None) => {
+        (true, Some((path, source, consent)), None) => {
             if !identity::valid_source(&source) { return Err(invalid("expected canonical HF repository and pinned commit")); }
-            use std::io::Read;
-            let mut bytes = Vec::new();
-            std::fs::File::open(path).and_then(|file| file.take(4097).read_to_end(&mut bytes))
-                .map_err(|_| invalid("cannot read the W15 proposal"))?;
-            if bytes.len() > 4096 { return Err(invalid("oversize W15 proposal")); }
-            let proposal: AdmissionProposal = borsh::from_slice(&bytes).map_err(|_| invalid("malformed W15 proposal"))?;
+            let proposal = hf_template(path)?;
             if proposal.registration_ref != Default::default() || proposal.generation == 0
                 || proposal.proposal_id == Default::default() || proposal.deadline_exclusive == 0
                 || proposal.model != entry.class_id() || proposal.artifact_root != entry.artifact_root
                 || params.isolated_genesis_model(proposal.model).is_some()
             { return Err(invalid("different or already initial model, proposal or generation")); }
-            Some((proposal, source))
+            Some((proposal, source, consent))
         }
         (false, None, Some(_)) => None,
         _ => return Err(invalid("use hf-proposal on HF networks, tir-registration only on legacy networks")),
@@ -447,17 +492,34 @@ pub(crate) async fn tir_registration_object(
     );
     let key = key.load_key()?;
     let _writer = nv.writer()?;
-    let object = if let Some((mut proposal, source)) = proposal {
+    let object = if let Some((mut proposal, source, consent)) = proposal {
         proposal.registration_ref = registration::registration_ref(&unsigned).ok_or_else(|| invalid("missing TIR reference"))?;
         if !proposal.matches_registration(&unsigned, proposal.kernel_contract) {
             return Err(invalid("proposal readout does not match the selected artifact"));
         }
-        let terms = identity::commitment(&proposal, &source);
+        use std::io::Read;
+        let base = identity::commitment(&proposal, &source);
+        let mut bytes = Vec::new();
+        let proof = if let Some(path) = consent {
+            std::fs::File::open(path).and_then(|file| file.take(8192).read_to_end(&mut bytes))
+                .map_err(|_| invalid("cannot read HF developer proof"))?;
+            let proof = identity::Consent::parse(&bytes).ok_or_else(|| invalid("invalid HF developer proof"))?;
+            let message = proof.grant.message(domain, proof.grant.bind(base));
+            if !kaspa_txscript::verify_mldsa87_with_context(proof.key, message.as_byte_slice(), proof.signature,
+                identity::DEVELOPER_CONTEXT).unwrap_or(false) {
+                return Err(invalid("developer has not signed these proposal terms"));
+            }
+            Some(proof)
+        } else { None };
+        let terms = proof.as_ref().map_or(base, |p| p.grant.bind(base));
         let message = identity::message(domain, terms, key.public_key(), &unsigned)
             .ok_or_else(|| invalid("invalid W15 identity"))?;
         let signature = key.sign_with_context(message.as_byte_slice(), identity::CONTEXT);
-        let signed = build(identity::encode(&source, terms, key.public_key(), signature.as_ref())
-            .ok_or_else(|| invalid("invalid HF proposal signature length"))?)?;
+        let disclosure = match &proof {
+            Some(p) => p.encode(&source, terms, key.public_key(), signature.as_ref()),
+            None => identity::encode(&source, terms, key.public_key(), signature.as_ref()),
+        };
+        let signed = build(disclosure.ok_or_else(|| invalid("invalid HF proposal signature length"))?)?;
         let wire = registration::candidate_payload(&signed).map_err(|_| invalid("cannot encode MAD2 disclosure"))?;
         let candidate = serde_json::json!({
             "network": params.net.to_string(), "classId": proposal.model,

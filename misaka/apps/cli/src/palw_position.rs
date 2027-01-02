@@ -79,7 +79,23 @@ fn read_creator(doc: &Value) -> Result<Creator, CliError> {
     if doc["tradingAuthorized"].as_bool() != Some(true) {
         return Err(CliError::generic("selected state has no authorized MOE3 market"));
     }
-    match (doc["creator"].as_str(), doc["tradeBurnPermille"].as_u64(), doc["tradeCreatorPermille"].as_u64()) {
+    let developer = doc["tradeDeveloperPermille"].as_u64();
+    if !doc["tradeDeveloperPermille"].is_null() && !matches!(developer, Some(0 | 10))
+        || developer != Some(10) && (!doc["developerRecipient"].is_null() || !doc["developerEvidence"].is_null())
+    {
+        return Err(CliError::generic("contradictory developer fee terms"));
+    }
+    let terms = (doc["creator"].as_str(), doc["tradeBurnPermille"].as_u64(), doc["tradeCreatorPermille"].as_u64());
+    if developer == Some(10) {
+        if terms == (Some("registered"), Some(40), Some(0)) && doc["tradeFeePayeesAdmitted"] == true
+            && ["developerRecipient", "developerEvidence"].iter().all(|field|
+                doc[*field].as_str().and_then(|s| s.parse::<Hash64>().ok()).is_some_and(|id| id != Hash64::default()))
+        {
+            return Ok(Creator::Developer);
+        }
+        return Err(CliError::generic("missing or conflicting approved developer terms"));
+    }
+    match terms {
         (Some("genesis"), Some(50), Some(0)) => Ok(Creator::Genesis),
         (Some("registered"), Some(50), Some(0)) => Ok(Creator::Registered),
         (Some("registered"), Some(50), Some(10)) => Ok(Creator::LegacyRegistered),
@@ -113,6 +129,9 @@ async fn selected_market(node: &NodeView, model: Hash64) -> Result<(Hash64, Crea
 }
 
 fn check_trade_fee_schedule(params: &kaspa_consensus_core::config::params::Params, terms: Creator, daa: u64) -> Result<(), CliError> {
+    if terms == Creator::Developer {
+        return if params.bondless_model_registration() { Ok(()) } else { Err(CliError::generic("unexpected HF fee contract")) };
+    }
     if terms != Creator::Genesis && (terms == Creator::Registered) != params.moe3_burn_only_at(daa) {
         return Err(CliError::generic("selected market fee schedule differs from network parameters"));
     }
@@ -769,6 +788,21 @@ mod tests {
         view["tradeCreatorPermille"] = 0.into();
         view["tradeBurnPermille"] = 60.into();
         assert!(read_creator(&view).is_err());
+    }
+
+    #[test]
+    fn developer_share_requires_a_selected_recipient_and_no_legacy_surcharge() {
+        let mut view = serde_json::json!({"market":{}, "tradingAuthorized":true, "tradeFeePayeesAdmitted":true,
+            "creator":"registered", "tradeBurnPermille":40, "tradeCreatorPermille":0, "tradeDeveloperPermille":10,
+            "developerRecipient":Hash64::from_u64_word(1), "developerEvidence":Hash64::from_u64_word(2)});
+        assert_eq!(read_creator(&view).unwrap(), Creator::Developer);
+        for (k, v) in [("creator", serde_json::json!("genesis")), ("developerEvidence", Value::Null),
+            ("developerRecipient", Value::Null), ("tradeCreatorPermille", 10.into()), ("tradeBurnPermille", 50.into())] {
+            let prev = view[k].clone();
+            view[k] = v;
+            assert!(read_creator(&view).is_err());
+            view[k] = prev;
+        }
     }
 
     #[test]

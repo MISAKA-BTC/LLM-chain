@@ -8,7 +8,7 @@ fn resting_history(r: &Route, key: Hash64, row: Pending) -> ResultV<(Resting, Hi
     let order = Limit { lots, ..limit(row) };
     let h: History = read(r, HISTORY, key)?.ok_or_else(bad)?;
     fee::pending(r, row)?;
-    let assessed = creator(row).fees(gross);
+    let assessed = creator(r, row)?.fees(gross);
     if (h.2.0, h.2.1) != (assessed.burn, assessed.registrant)
         || h.0 != (row.0.0, order.owner, row.0.3, order.tick)
         || h.1.0 != lots
@@ -59,7 +59,7 @@ pub(super) fn load(r: &Route, p: Profile, model: Hash64, last: u64, who: Creator
     let mut orders = Vec::new();
     for entry in expiry::market_orders(r, p, model)? {
         let (key, row) = entry?;
-        if creator(row) != who {
+        if creator(r, row)? != who {
             return Err(bad());
         }
         orders.push((key, resting(r, key, row)?));
@@ -222,7 +222,9 @@ pub(in crate::palw_state_v2::moe3_order::batch) fn execute(
             residual
         }),
     )?;
-    if leg > 0 {
+    if leg > 0 && who == Creator::Developer {
+        pay_developer(b, ctx, model, digest, b"moe3-developer-clob", leg)?;
+    } else if leg > 0 {
         let Some(line) = b.state.model_line_or_founding(&model) else { return Ok(false) };
         match b.distribute_model_leg(ctx, &model, &digest, b"moe3-clob", &line, leg) {
             Err(PalwStateV2Error::BondBudgetRefused(_)) => return Ok(false),

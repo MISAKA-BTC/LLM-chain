@@ -52,7 +52,7 @@ fn aggregate(
     let mut visible = [BTreeSet::new(), BTreeSet::new()];
     for entry in expiry::market_orders(r, p, model)? {
         let (_, row) = entry?;
-        let who = creator(row);
+        let who = creator(r, row)?;
         if row.0.2 != slot(clock)
             || row.1.3 < start
             || fee_contract.replace(who).is_some_and(|old| old != who)
@@ -77,7 +77,7 @@ fn aggregate(
         return Ok(None);
     }
     prices.retain(|_, v| *v != (0, 0));
-    let who = fee_contract.unwrap_or(Creator::Genesis);
+    let who = fee_contract.unwrap_or(fee::rate(r, model)?);
     let (tick, lots) = Book::indication_from_levels(p.rules(), policy, market, who, &prices).map_err(|_| bad())?;
     Ok(Some((who, tick, lots)))
 }

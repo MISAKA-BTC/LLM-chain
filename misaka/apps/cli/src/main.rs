@@ -2709,6 +2709,22 @@ enum PalwCmd {
         #[arg(long, requires = "material_out")]
         dsl_payload: Option<std::path::PathBuf>,
     },
+    /// Sign consent to receive a share of user trading fees on one pinned proposal.
+    HfConsent {
+        #[command(flatten)]
+        key: KeyArgs,
+        #[arg(long)]
+        repo: String,
+        #[arg(long)]
+        revision: String,
+        #[arg(long)]
+        proposal: std::path::PathBuf,
+        /// SHA3-512 of the original publisher's .llmarket/developer.json.
+        #[arg(long)]
+        evidence: String,
+        #[arg(long)]
+        out: std::path::PathBuf,
+    },
     /// Sign a pinned HF candidate for MAD2. BFT YES installs it without a second submission.
     HfProposal {
         #[command(flatten)]
@@ -2726,6 +2742,9 @@ enum PalwCmd {
         /// Borsh AdmissionProposal with registration_ref zeroed.
         #[arg(long)]
         proposal: std::path::PathBuf,
+        /// Optional binary proof from hf-consent. Omit for an explicit no-share application.
+        #[arg(long)]
+        developer_consent: Option<std::path::PathBuf>,
         /// Native MAD2 candidate JSON.
         #[arg(long)]
         out: std::path::PathBuf,
@@ -4445,7 +4464,7 @@ async fn run_cli() -> std::process::ExitCode {
                     | BondCmd::Status { .. } | BondCmd::Capability { .. } | BondCmd::Retire { .. })
                 | Command::Wallet(WalletCmd::Utxo(UtxoCmd::List { .. }) | WalletCmd::Send { .. } | WalletCmd::QuoteSend { .. } | WalletCmd::PaymentReceipt { .. })
                 | Command::Evm(EvmCmd::DepositLock { .. } | EvmCmd::Claim { .. } | EvmCmd::Refund { .. })
-                | Command::Palw(PalwCmd::HfProposal { .. } | PalwCmd::TirRegistration { .. } | PalwCmd::SubmitObject { .. }
+                | Command::Palw(PalwCmd::HfConsent { .. } | PalwCmd::HfProposal { .. } | PalwCmd::TirRegistration { .. } | PalwCmd::SubmitObject { .. }
                     | PalwCmd::Gc2Panel(_) | PalwCmd::Gc2Deal(_) | PalwCmd::Gc2Plan(_) | PalwCmd::Gc2Capacity(_)
                     | PalwCmd::NaturalTarget { .. } | PalwCmd::QuoteJobEconomics { .. } | PalwCmd::PrepareReviewJob { .. } | PalwCmd::ReviewJobStatus { .. } | PalwCmd::ReviewJobDelivery(_)
                     | PalwCmd::MinimalOperator(_) | PalwCmd::ResidentAuthority(_) | PalwCmd::SignReviewJob(_) | PalwCmd::ServiceReceipt{..} | PalwCmd::RestoreServicePacket{..}
@@ -5592,12 +5611,16 @@ async fn run_cli() -> std::process::ExitCode {
                 palw_batch::stop(ctx, &key.source(), &bond, &claim, source, submit, maximum_fee_sompi).await
             })
         }
+        Command::Palw(PalwCmd::HfConsent { key, repo, revision, proposal, evidence, out }) => Box::pin(async move {
+            let source = kaspa_consensus_core::palw_tb1::mad2_admission::identity::Source { uri: repo, revision };
+            palw_model_ops::hf_consent(ctx, &key.source(), &proposal, source, &evidence, &out).await
+        }),
         Command::Palw(PalwCmd::HfProposal {
-            key, artifact, parent, repo, revision, proposal, out, model_id, pack_gate, accept_unverified_state,
+            key, artifact, parent, repo, revision, proposal, developer_consent, out, model_id, pack_gate, accept_unverified_state,
         }) => Box::pin(async move {
             let source = kaspa_consensus_core::palw_tb1::mad2_admission::identity::Source { uri: repo, revision };
             palw_model_ops::tir_registration_object_gated(
-                ctx, &key.source(), &artifact, parent.as_deref(), None, Some((&proposal, source)),
+                ctx, &key.source(), &artifact, parent.as_deref(), None, Some((&proposal, source, developer_consent.as_deref())),
                 &out, model_id.as_deref(), &pack_gate, accept_unverified_state.as_deref(), false,
             ).await
         }),

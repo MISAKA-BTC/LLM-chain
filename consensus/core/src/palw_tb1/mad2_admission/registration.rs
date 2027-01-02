@@ -285,7 +285,7 @@ pub fn verify_candidate_signature(
     state: &crate::palw_state_v2::PalwChainStateV2,
     object: &PalwConsensusObjectV2,
     network: Hash64,
-    verify: impl FnOnce(&[u8], &[u8], &[u8], &[u8]) -> bool,
+    mut verify: impl FnMut(&[u8], &[u8], &[u8], &[u8]) -> bool,
 ) -> Result<(), String> {
     if let crate::palw_state_v2::PalwConsensusObjectV2::ClassRegisteredTirV1 {
         class_id,
@@ -300,10 +300,16 @@ pub fn verify_candidate_signature(
     {
         if params.bondless_model_registration() {
             use super::identity;
-            let (terms, key, signature, _) = identity::decode(object).ok_or("missing W15 registrant identity")?;
+            let (terms, key, signature, _, consent) = identity::disclosure(object).ok_or("missing W15 registrant identity")?;
             let msg = identity::message(network, terms, key, object).ok_or("invalid W15 registration")?;
             if !verify(key, msg.as_byte_slice(), signature, identity::CONTEXT) {
                 return Err("different W15 registrant signature".into());
+            }
+            if let Some(proof) = consent {
+                let message = proof.grant.message(network, terms);
+                if !verify(proof.key, message.as_byte_slice(), proof.signature, identity::DEVELOPER_CONTEXT) {
+                    return Err("invalid HF developer consent".into());
+                }
             }
             return Ok(());
         }

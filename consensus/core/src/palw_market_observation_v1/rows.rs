@@ -118,7 +118,7 @@ pub(super) fn validate(v: &Value, b: Book) -> Check {
     }
     // Old books retain their original fee split. Without a model-origin
     // witness only reject an inconsistent split, never select a new rate.
-    for rate in [Creator::Genesis, Creator::LegacyRegistered] {
+    for rate in [Creator::Genesis, Creator::Developer, Creator::LegacyRegistered] {
         if b.burn_only && rate == Creator::LegacyRegistered {
             continue;
         }
@@ -181,7 +181,7 @@ fn clearing(v: &Value, b: Book, rate: Creator, buy: bool, lots: u64, filled: u64
                 && gross.checked_add(n(&v["priceImprovementSompi"])?) == Some(filled * limit * 100),
         )?;
     }
-    Ok(buy || volume == filled || (gross % 20 == 0 && (rate != Creator::LegacyRegistered || gross % 100 == 0)))
+    Ok(buy || volume == filled || (gross % 20 == 0 && (!matches!(rate, Creator::LegacyRegistered | Creator::Developer) || gross % 100 == 0)))
 }
 
 fn trades(v: &Value, b: Book, rate: Creator, buy: bool, tick: u64, filled: u64, gross: u64) -> Check<bool> {
@@ -237,12 +237,7 @@ fn trades(v: &Value, b: Book, rate: Creator, buy: bool, tick: u64, filled: u64, 
             n(&f["buyerBurnSompi"])? == buyer.burn
                 && n(&f["buyerCreatorSompi"])? == buyer.registrant
                 && n(&f["sellerGrossSompi"])? == buyer.net
-                && (buyer.net / 20..=buyer.net.div_ceil(20)).contains(&burn)
-                && (if rate == Creator::LegacyRegistered {
-                    (buyer.net / 100..=buyer.net.div_ceil(100)).contains(&leg)
-                } else {
-                    leg == 0
-                })
+                && rate.valid_increment(buyer.net, burn, leg)
                 && n(&f["burnSompi"])? == buyer.burn + burn
                 && n(&f["creatorSompi"])? == buyer.registrant + leg
                 && net.checked_add(burn).and_then(|n| n.checked_add(leg)) == Some(buyer.net),

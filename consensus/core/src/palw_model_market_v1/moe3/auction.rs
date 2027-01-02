@@ -512,8 +512,8 @@ mod tests {
         }
     }
     #[test]
-    fn both_origins_clear_at_95_and_only_burn_the_two_sides() {
-        for origin in [Creator::Genesis, Creator::Registered] {
+    fn fee_split_keeps_both_user_sides_at_the_same_net_price() {
+        for origin in [Creator::Genesis, Creator::Registered, Creator::Developer] {
             let mut b = book();
             let mut pool = market();
             pool.virtual_cash = 940_000;
@@ -524,7 +524,8 @@ mod tests {
             }
             let out = b.clear(360000, pool, origin, |_| true).unwrap();
             assert_eq!((out.price, out.matched, out.pool_lots), (9500, 1, 0));
-            assert_eq!((out.burn, out.creator, out.proceeds[&h(2)].sompi), (975, 0, 9025));
+            let paid = if origin == Creator::Developer { 195 } else { 0 };
+            assert_eq!((out.burn, out.creator, out.proceeds[&h(2)].sompi), (975 - paid, paid, 9025));
             assert_eq!(out.after, pool);
         }
     }

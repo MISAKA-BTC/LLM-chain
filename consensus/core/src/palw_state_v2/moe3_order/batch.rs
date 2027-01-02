@@ -190,11 +190,7 @@ pub(super) fn check_snapshot(
             period * PERIOD_MS,
             id,
             limit(row),
-            if registered {
-                Creator::LegacyRegistered
-            } else {
-                Creator::Genesis
-            },
+            fee::rate(route, model).map_err(|_| bad())?,
         )
         .map_err(|_| bad())?;
     }
@@ -475,12 +471,8 @@ fn group(
             return Err(DeltaMismatch("auction order bound"));
         }
         let row = decode(v)?;
-        let ((model, _, period, _), _, (_, registered)) = row;
-        let creator = if registered {
-            Creator::LegacyRegistered
-        } else {
-            Creator::Genesis
-        };
+        let ((model, _, period, _), _, _) = row;
+        let creator = fee::rate(state.kernel_route.as_ref().ok_or(DeltaMismatch("missing book fee ledger"))?, model)?;
         fee::pending(state.kernel_route.as_ref().ok_or(DeltaMismatch("missing book fee ledger"))?, row)?;
         let (book, old) = books.entry(model).or_insert((
             Book::open(model, now, profile.rules()).map_err(|_| DeltaMismatch("batch rules"))?,
@@ -845,7 +837,9 @@ fn close(
         return Err(DeltaMismatch("retirement may only release escrow"));
     }
     if result.creator != 0 {
-        if let Some(line) = builder.state.model_line_or_founding(&model) {
+        if creator == Creator::Developer {
+            pay_developer(builder, ctx, model, digest, b"moe3-developer-batch", result.creator)?;
+        } else if let Some(line) = builder.state.model_line_or_founding(&model) {
             match builder.distribute_model_leg(
                 ctx,
                 &model,

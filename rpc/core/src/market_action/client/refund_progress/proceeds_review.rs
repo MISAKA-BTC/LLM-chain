@@ -162,7 +162,7 @@ async fn verify_items(
         // The seller fee is rounded on aggregate gross. Never add rounded
         // per-order estimates. A legacy rate must agree with the price.
         let price = n(&doc["latest"]["row"]["clearing"]["priceSompi"])?;
-        if ![Creator::Genesis, Creator::LegacyRegistered].into_iter().any(|rate| {
+        if ![Creator::Genesis, Creator::Developer, Creator::LegacyRegistered].into_iter().any(|rate| {
             (!burn_only || rate == Creator::Genesis) && price % rate.fees(100).net == 0 && rate.fees(total).net == p.row.amount
         }) {
             return Err(corrupt());

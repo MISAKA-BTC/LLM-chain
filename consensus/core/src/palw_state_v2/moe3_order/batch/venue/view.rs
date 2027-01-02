@@ -443,10 +443,7 @@ fn fill_details(rate: Creator, row: IndexedFill, text: bool) -> ResultV<Value> {
     let buyer = rate.fees(trade.paid);
     let seller_burn = trade.burn.checked_sub(buyer.burn).ok_or_else(bad)?;
     let seller_creator = trade.creator.checked_sub(buyer.registrant).ok_or_else(bad)?;
-    let registered = matches!(rate, Creator::LegacyRegistered);
-    if !(buyer.net / 20..=buyer.net.div_ceil(20)).contains(&seller_burn)
-        || (registered && !(buyer.net / 100..=buyer.net.div_ceil(100)).contains(&seller_creator))
-        || (!registered && seller_creator != 0)
+    if !rate.valid_increment(buyer.net, seller_burn, seller_creator)
     {
         return Err(bad());
     }

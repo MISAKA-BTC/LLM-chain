@@ -1036,6 +1036,7 @@ fn palw_status_view_unchecked_with_cut_v1(
         PalwStatusViewV1::Moe3Market(model) => {
             let market = state.moe3_market(model);
             let creator = state.moe3_trade_terms(model, now, cut, burn_only);
+            let grant = state.hf_market_fee(model).flatten();
             let payees_admitted = creator.map(|kind| state.moe3_trade_payees_admitted(model, kind, now, cut));
             Some(json!({
                 "version": PALW_USER_STATUS_VERSION_V1,
@@ -1046,11 +1047,15 @@ fn palw_status_view_unchecked_with_cut_v1(
                 "authorized": state.model_authorized_at_cut(model, now, cut),
                 "tradingAuthorized": market.is_some() && payees_admitted == Some(true) && state.model_mining_authorized_at_cut(model, now, cut),
                 "tradeFeePayeesAdmitted": payees_admitted,
-                "tradeBurnPermille": 50,
-                "tradeCreatorPermille": creator.map(|terms| terms.fees(1_000).registrant),
+                "tradeBurnPermille": creator.map(|terms| terms.fees(1_000).burn),
+                "developerRecipient": grant.map(|g| g.recipient),
+                "developerEvidence": grant.map(|g| g.evidence),
+                "tradeDeveloperPermille": grant.map_or(0, |_| 10),
+                "tradeCreatorPermille": creator.map(|terms| if grant.is_some() { 0 } else { terms.fees(1_000).registrant }),
                 "creator": creator.map(|creator| match creator {
                     crate::palw_model_market_v1::moe3::trade::Creator::Genesis => "genesis",
                     crate::palw_model_market_v1::moe3::trade::Creator::Registered
+                    | crate::palw_model_market_v1::moe3::trade::Creator::Developer
                     | crate::palw_model_market_v1::moe3::trade::Creator::LegacyRegistered => "registered",
                 }),
                 "stopped": state.common_model_stopped(model),

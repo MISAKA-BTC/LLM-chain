@@ -207,6 +207,19 @@ pub(super) fn prepare(
     let native = transactions.iter().cloned().map(Transaction::try_from).collect::<Result<Vec<_>, _>>()?;
     validate(&native)?;
     let commitment = Hash64::from_bytes(marker);
+    // Show the signed destination to reviewers. A valid signature alone is
+    // not evidence that the original publisher authorized this recipient.
+    if params.bondless_model_registration() {
+        use kaspa_consensus_core::palw_tb1::mad2_admission::identity;
+        let (_, _, _, source, proof) = identity::disclosure(&object).ok_or("missing HF terms")?;
+        eprintln!("BFT review {}@{} proposal {}", source.uri, source.revision, proposal.proposal_id);
+        if let Some(proof) = proof {
+            eprintln!("Check original publisher {} digest {} and authorization for {} before YES (1% of user fills)",
+                identity::STATEMENT_PATH, proof.grant.evidence, proof.grant.recipient);
+        } else {
+            eprintln!("No developer distribution. User trading fees are burned in full.");
+        }
+    }
     Ok(serde_json::json!({"point":point.block,"selectedParent":point.block,"reviewDaa":daa,"proposalId":proposal.proposal_id,
         "descriptor":proposal.descriptor,"transactionIds":native.iter().map(Transaction::id).collect::<Vec<_>>(),
         "generation":proposal.generation,"deadlineExclusive":proposal.deadline_exclusive,"commitment":commitment,
@@ -258,6 +271,34 @@ mod tests {
         };
         assert!(verify(&object,h(8)));
         assert!(!verify(&object,h(9)));
+        assert!(identity::disclosure(&object).unwrap().4.is_none());
+        let dev = ValidatorKey::from_seed([42;32]);
+        let grant = identity::Grant {
+            recipient: kaspa_hashes::blake2b_512_address_payload(dev.public_key()), evidence: h(11),
+        };
+        let bound = grant.bind(terms);
+        let consent = dev.sign_with_context(grant.message(h(8), bound).as_byte_slice(), identity::DEVELOPER_CONTEXT);
+        let proof = [grant.evidence.as_byte_slice(), dev.public_key(), consent.as_ref()].concat();
+        let proof = identity::Consent::parse(&proof).unwrap();
+        let applicant = identity::message(h(8), bound, signer.public_key(), &object).unwrap();
+        let signature = signer.sign_with_context(applicant.as_byte_slice(), identity::CONTEXT);
+        let mut paid = object.clone();
+        let PalwConsensusObjectV2::ClassRegisteredTirV1 { admission, .. } = &mut paid else { unreachable!() };
+        admission.signature = proof.encode(&pin, bound, signer.public_key(), &signature).unwrap();
+        let paid_proposal = AdmissionProposal { registration_ref:registration::registration_ref(&paid).unwrap(), ..proposal };
+        assert!(identity::matches(&paid_proposal, &paid));
+        assert!(verify(&paid,h(8)));
+        let (_, _, _, _, proof) = identity::disclosure(&paid).unwrap();
+        let proof = proof.unwrap();
+        assert_eq!(grant, proof.grant);
+        for (network, expected) in [(h(8), true), (h(9), false)] {
+            assert_eq!(kaspa_txscript::verify_mldsa87_with_context(proof.key, grant.message(network, bound).as_byte_slice(),
+                proof.signature, identity::DEVELOPER_CONTEXT).unwrap_or(false), expected);
+        }
+        let PalwConsensusObjectV2::ClassRegisteredTirV1 { admission, .. } = &mut paid else { unreachable!() };
+        let n = admission.signature.len();
+        admission.signature[n - 4627 - 2592 - 1] ^= 1;
+        assert!(!identity::matches(&paid_proposal, &paid));
         let mut other = object.clone();
         let PalwConsensusObjectV2::ClassRegisteredTirV1 { admission, .. } = &mut other else { unreachable!() };
         admission.signature[72] ^= 1;

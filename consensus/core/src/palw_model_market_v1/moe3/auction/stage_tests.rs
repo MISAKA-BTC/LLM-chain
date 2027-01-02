@@ -66,6 +66,23 @@ fn every_boundary_jump_restart_and_missing_draw() {
 }
 
 #[test]
+fn developer_split_uses_one_seller_carry_across_restore() {
+    let mut book = Clob::default();
+    let submit = |b: &mut Clob, id: u64, side, lots| {
+        b.submit(RULES, Creator::Developer, 4, h(id), limit(id, side, 1, lots), 20, 0, 1, |_| true).unwrap()
+    };
+    assert!(submit(&mut book, 1, Side::Sell, 2).fills.is_empty());
+    for (id, share, proceeds) in [(2, 1, 91), (3, 2, 90)] {
+        let result = submit(&mut book, id, Side::Buy, 1);
+        assert_eq!(result.fills.len(), 1);
+        let f = &result.fills[0];
+        assert_eq!((f.paid, f.burn, f.creator, f.proceeds), (100, 8, share, proceeds));
+        book = Clob::restore(RULES, Creator::Developer, book.last(), book.orders().iter().map(|(&id, &r)| (id, r))).unwrap();
+    }
+    assert!(book.orders().is_empty());
+}
+
+#[test]
 fn capped_fifo_prevents_self_trade_and_keeps_partial_priority() {
     let mut b = Clob::default();
     let apply =

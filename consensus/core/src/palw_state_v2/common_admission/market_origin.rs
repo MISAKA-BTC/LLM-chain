@@ -13,7 +13,7 @@ impl PalwChainStateV2 {
         let refused = PalwStateV2Error::TirRegistrationRefused("model already has a market or retained opening history");
         let Some(route) = &self.kernel_route else { return Ok(()) };
         // Test raw presence: an undecodable row is not an empty market.
-        for prefix in [b"n".as_slice(), b"v", b"z", ACTIVE, PENDING, HISTORICAL, OPENING_PREFIX, retired_index::MODEL, REGISTRANT_ID] {
+        for prefix in [b"n".as_slice(), b"v", b"z", ACTIVE, PENDING, HISTORICAL, OPENING_PREFIX, retired_index::MODEL, REGISTRANT_ID, HF_FEE] {
             if route.aux.contains_key(&(TABLE, [prefix, model.as_byte_slice()].concat())) {
                 return Err(refused);
             }

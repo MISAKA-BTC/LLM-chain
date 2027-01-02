@@ -25,6 +25,7 @@ impl PalwChainStateV2 {
     /// Cold restore and state carriage also know the release. This catches a
     /// missing pin even with no OPEN orders or only fee-free Genesis origins.
     pub fn check_market_fee_history(&self, params: &Params) -> io::Result<()> {
+        self.check_hf_market_history(params.bondless_model_registration())?;
         let expected =
             self.last_point().filter(|tip| tip.block != params.genesis.hash).and_then(|tip| params.palw_market_book_at(tip.daa_score));
         let route = self.kernel_route.as_ref();
@@ -44,12 +45,23 @@ impl PalwChainStateV2 {
     }
 }
 
+// The legacy pending bit only records a surcharge. HF markets pin their
+// split independently and retain the same net tick as Genesis.
+pub(super) fn rate(r: &Route, model: Hash64) -> Result<Creator, PalwStateV2Error> {
+    Ok(match crate::palw_state_v2::common_admission::hf_fee(r, model)? {
+        Some(Some(_)) => Creator::Developer,
+        Some(None) => Creator::Genesis,
+        None if burn_only_book(r) || r.aux.contains_key(&(TABLE, key(b'z', model.as_byte_slice()))) => Creator::Genesis,
+        None => Creator::LegacyRegistered,
+    })
+}
+
 /// Authority can stop or change after admission. The original model origin
 /// and the book fee bit still determine the old 1% leg on outstanding rows.
 pub(super) fn pending(route: &Route, row: Pending) -> Result<(), PalwStateV2Error> {
     let model = row.0.0;
     let genesis = route.aux.get(&(TABLE, key(b'z', model.as_byte_slice())));
-    if genesis.is_some_and(|bytes| bytes.len() != 64) || row.2.1 != (!burn_only_book(route) && genesis.is_none()) {
+    if genesis.is_some_and(|bytes| bytes.len() != 64) || row.2.1 != (rate(route, model)? == Creator::LegacyRegistered) {
         return Err(MISMATCH);
     }
     Ok(())
@@ -119,6 +131,28 @@ mod tests {
         order.2.1 = true;
         assert!(pending(&r, order).is_err());
         assert!(pinned(&r, 11).is_err());
+    }
+
+    #[test]
+    fn hf_share_is_pinned_separately_from_the_old_surcharge_bit() {
+        use crate::palw_tb1::mad2_admission::identity::Grant;
+        let mut r = route();
+        let m = h(3);
+        let key = |prefix: &[u8]| (TABLE, [prefix, m.as_byte_slice()].concat());
+        let origin = key(b"\xFE/MAD2/registrant/v1/");
+        let pin = key(b"\xFE/MAD2/market-fee/v1/");
+        r.aux.insert(origin.clone(), vec![]);
+        assert!(rate(&r, m).is_err());
+        r.aux.insert(pin.clone(), borsh::to_vec(&None::<Grant>).unwrap());
+        assert_eq!(rate(&r, m).unwrap(), Creator::Genesis);
+        r.aux.insert(pin.clone(), borsh::to_vec(&Some(Grant { recipient: h(4), evidence: h(5) })).unwrap());
+        assert_eq!(rate(&r, m).unwrap(), Creator::Developer);
+        let mut row: Pending = ((m, h(4), 0, false), (100, 1, 1000, 10), (20, false));
+        pending(&r, row).unwrap();
+        row.2.1 = true;
+        assert!(pending(&r, row).is_err());
+        r.aux.remove(&origin);
+        assert!(rate(&r, m).is_err());
     }
 
     #[test]

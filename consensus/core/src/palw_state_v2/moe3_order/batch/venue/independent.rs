@@ -91,7 +91,7 @@ pub(super) fn load_markets(r: &Route, p: Profile, targets: &BTreeMap<Hash64, (u6
         let mut orders = Vec::new();
         for entry in expiry::market_orders(r, p, model)? {
             let (id, row) = entry?;
-            if creator(row) != who || count >= p.max_orders as usize {
+            if creator(r, row)? != who || count >= p.max_orders as usize {
                 return Err(bad());
             }
             orders.push((id, continuous::resting(r, id, row)?));

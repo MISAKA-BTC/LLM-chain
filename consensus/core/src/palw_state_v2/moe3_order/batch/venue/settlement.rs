@@ -319,13 +319,13 @@ mod tests {
     fn seller_fee_carry_survives_reopen_and_cannot_be_rebased_before_undo() {
         let h = Hash64::from_u64_word;
         let fill = TradeRow { maker: h(1), buyer: h(2), seller: h(3), tick: 1, lots: 1, paid: 100, proceeds: 90, burn: 10, creator: 0 };
-        for (rate, gross, extra) in [(Creator::Genesis, 190, 0), (Creator::LegacyRegistered, 188, 1)] {
+        for (rate, gross, extra, burn) in [(Creator::Genesis, 190, 0, 9), (Creator::LegacyRegistered, 188, 1, 9), (Creator::Developer, 190, 1, 8)] {
             let mut row: History = ((h(4), h(3), false, 1), (2, 0, 0, 0, 0), (0, 0, 1, 0));
             assert_eq!(apply_fill(&mut row, fill, rate).unwrap(), (4, 0));
             let persisted = borsh::to_vec(&row).unwrap();
             let mut restored: History = borsh::from_slice(&persisted).unwrap();
-            assert_eq!(apply_fill(&mut restored, fill, rate).unwrap(), (5, extra));
-            assert_eq!((restored.1.2, restored.2.0, restored.2.1), (gross, 9, extra));
+            assert_eq!(apply_fill(&mut restored, fill, rate).unwrap(), (burn - 4, extra));
+            assert_eq!((restored.1.2, restored.2.0, restored.2.1), (gross, burn, extra));
             assert!(apply_fill(&mut restored, fill, rate).is_err());
             row.2.0 = 0;
             assert!(apply_fill(&mut row, fill, rate).is_err());

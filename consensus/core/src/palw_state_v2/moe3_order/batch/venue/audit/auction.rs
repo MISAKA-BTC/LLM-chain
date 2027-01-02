@@ -42,7 +42,7 @@ pub(super) fn reconcile(r: &Route, p: Profile, continuous: &mut Settlements) -> 
         pending = rest;
         pricing::check_fills(r, model, period, id(key)?, batch.iter().map(|(_, raw)| raw.as_slice()))?;
         let band = pricing::policy(r, p, model, ROUND_BASE + period)?;
-        check(r, p, band, batch, legs, root)?;
+        check(r, p, band, batch, legs, root, fee::rate(r, model)?)?;
     }
     rounds.sort_unstable();
     if !pending.is_empty() || rounds.windows(2).any(|pair| pair[0] == pair[1]) {
@@ -51,12 +51,12 @@ pub(super) fn reconcile(r: &Route, p: Profile, continuous: &mut Settlements) -> 
     Ok(())
 }
 
-fn check(r: &Route, p: Profile, policy: Policy, rows: &[Row<'_>], legs: (u64, u64, u64, u64, u64), root: Hash64) -> ResultV<()> {
+fn check(r: &Route, p: Profile, policy: Policy, rows: &[Row<'_>], legs: (u64, u64, u64, u64, u64), root: Hash64, rate: Creator) -> ResultV<()> {
     let (price, matched, pool, burn, creator) = legs;
-    let rate = Creator::Genesis; // pinned burn-only book
+    let mut paid = 0u64;
     let unit = rate.fees(100).net;
     let tick = price / unit;
-    if price % unit != 0 || (price != 0 && !(u64::from(policy.low)..=u64::from(policy.high)).contains(&tick)) || creator != 0 {
+    if price % unit != 0 || (price != 0 && !(u64::from(policy.low)..=u64::from(policy.high)).contains(&tick)) {
         return Err(bad());
     }
     let mut fills = BTreeMap::new();
@@ -92,6 +92,7 @@ fn check(r: &Route, p: Profile, policy: Policy, rows: &[Row<'_>], legs: (u64, u6
             buys += filled;
             if filled != 0 {
                 burned += rate.fees(gross).burn;
+                paid += rate.fees(gross).registrant;
                 proceeds.entry(owner).or_default().atoms += u128::from(filled) * p.lot_atoms;
             }
         } else {
@@ -109,8 +110,9 @@ fn check(r: &Route, p: Profile, policy: Policy, rows: &[Row<'_>], legs: (u64, u6
         let fee = rate.fees(assets.sompi);
         assets.sompi = fee.net;
         burned += fee.burn;
+        paid += fee.registrant;
     }
-    if matched != buys.min(sells) || pool != buys.abs_diff(sells) || (buys == 0 && sells == 0) != (price == 0) || burned != burn {
+    if matched != buys.min(sells) || pool != buys.abs_diff(sells) || (buys == 0 && sells == 0) != (price == 0) || burned != burn || paid != creator {
         return Err(bad());
     }
     let bytes = borsh::to_vec(&(fills, proceeds)).map_err(|_| bad())?;

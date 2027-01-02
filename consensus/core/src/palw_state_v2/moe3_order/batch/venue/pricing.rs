@@ -149,7 +149,7 @@ impl Deal {
         if model != m
             || period != u64::from(n)
             || receipt_id(block, m, period, root) != self.receipt
-            || leg != 0
+            || (leg != 0 && fee::rate(r, model)? != Creator::Developer)
             || price % 95 != 0
             || (price != 0 && !(u64::from(p.low)..=u64::from(p.high)).contains(&(price / 95)))
             || self.qualified && (matched < 4 || price == 0)

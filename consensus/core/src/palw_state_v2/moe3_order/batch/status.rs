@@ -148,7 +148,7 @@ impl PalwChainStateV2 {
                 if receipt_id(block, model, period, root) != receipt || filled > lots || (buy && atoms != 0) || (!buy && sompi != 0) {
                     return Err(corrupt());
                 }
-                let rate = auction_rate(route, model);
+                let rate = fee::rate(route, model)?;
                 let unit = rate.fees(100).net;
                 let tick = price / unit;
                 let max_side = matched.checked_add(pool).ok_or_else(corrupt)?;
@@ -188,7 +188,7 @@ impl PalwChainStateV2 {
                 let fees = rate.fees(gross);
                 // Sellers settle once per owner/round. A per-order floor
                 // can differ from the actual marginal fee by one sompi.
-                let exact = buy || max_side == filled || (gross % 20 == 0 && (rate != Creator::LegacyRegistered || gross % 100 == 0));
+                let exact = buy || max_side == filled || (gross % 20 == 0 && (!matches!(rate, Creator::LegacyRegistered | Creator::Developer) || gross % 100 == 0));
                 let mut result = json!({"status":"closed","owner":owner,"buy":buy,"lots":lots,"filledLots":filled,
                     "model":model,"orderId":id,"remainingLots":0,"unfilledLots":lots-filled,"heldSompi":0,"heldAtoms":"0",
                     "lotAtoms":p.lot_atoms.to_string(),"settlement":"provisional","expiresMs":null,"deadlineDaa":null,
@@ -253,19 +253,11 @@ impl PalwChainStateV2 {
                 continue;
             }
             let gross = sales[&(receipt, owner)];
-            let fees = auction_rate(route, model).fees(gross);
+            let fees = fee::rate(route, model)?.fees(gross);
             let row = rows.get_mut(&id.to_string()).ok_or_else(bad)?;
             row["ownerRoundSale"] = json!({"grossSompi":gross,"burnSompi":fees.burn,"creatorSompi":fees.registrant,
                 "feeSompi":gross-fees.net,"sellerNetSompi":fees.net});
         }
         Ok(())
-    }
-}
-
-fn auction_rate(route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1, model: Hash64) -> Creator {
-    if burn_only_book(route) || route.aux.contains_key(&(TABLE, key(b'z', model.as_byte_slice()))) {
-        Creator::Genesis
-    } else {
-        Creator::LegacyRegistered
     }
 }

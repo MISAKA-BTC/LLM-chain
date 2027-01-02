@@ -422,7 +422,11 @@ impl PalwChainStateV2 {
     }
 
     pub(crate) fn moe3_trade_terms(&self, model: Hash64, daa: u64, cut: Option<u64>, burn_only: bool) -> Option<Creator> {
-        self.moe3_creator(model, daa, cut).map(|origin| origin.for_contract(burn_only))
+        let origin = self.moe3_creator(model, daa, cut)?;
+        if self.has_registration_identity_row(model) {
+            return Some(if self.hf_market_fee(model)?.is_some() { Creator::Developer } else { Creator::Registered });
+        }
+        Some(origin.for_contract(burn_only))
     }
 
     /// Only historical contracts require registered fee recipients before a trade.
@@ -440,6 +444,7 @@ impl PalwChainStateV2 {
     }
 
     pub(crate) fn moe3_trade_payees_admitted(&self, model: Hash64, creator: Creator, daa: u64, cut: Option<u64>) -> bool {
+        if creator == Creator::Developer { return self.hf_market_fee(model).flatten().is_some(); }
         creator != Creator::LegacyRegistered || !cut.is_some_and(|activation| daa >= activation) || self.moe3_registered_payees_known(model)
     }
 
@@ -498,12 +503,16 @@ pub(super) fn fold(builder: &mut TransitionBuilder<'_>, point: &PalwBlockContext
     if builder.extras.batch_auction.is_some(){return refund(builder)}
     let Some((trade, held, out_key)) = builder.state.order_quote(order, payer, point.daa_score, builder.extras.current_protocol_cut, builder.extras.moe3_burn_only)? else { return refund(builder) };
     let selling = matches!(order.side, Side::Sell { .. });
-    let rows = if builder.extras.moe3_burn_only { usize::from(selling) }
+    let developer = builder.state.has_registration_identity_row(order.model);
+    let rows = if developer { usize::from(selling) + usize::from(trade.cash.registrant > 0) }
+        else if builder.extras.moe3_burn_only { usize::from(selling) }
         else { TransitionBuilder::model_payout_rows_would_add(selling, false) };
     if builder.check_model_payout_room(rows).is_err() {
         return refund(builder);
     }
-    if trade.cash.registrant > 0 {
+    if developer && trade.cash.registrant > 0 {
+        pay_developer(builder, point, order.model, txid, b"moe3-developer-trade", trade.cash.registrant)?;
+    } else if trade.cash.registrant > 0 {
         let Some(line) = builder.state.model_line_or_founding(&order.model) else { return refund(builder) };
         let fee = builder.distribute_model_leg(point, &order.model, &txid, b"moe3-trade", &line, trade.cash.registrant);
         match fee {
@@ -520,6 +529,20 @@ pub(super) fn fold(builder: &mut TransitionBuilder<'_>, point: &PalwBlockContext
         builder.write_kernel_row_encoded_v1(TABLE, &out_key, Some(&held))?;
     }
     builder.model_moves += 1;
+    Ok(())
+}
+
+fn pay_developer(
+    b: &mut TransitionBuilder<'_>, point: &PalwBlockContextV2, model: Hash64,
+    event: Hash64, leg: &[u8], amount: u64,
+) -> Result<(), PalwStateV2Error> {
+    let grant = b.state.hf_market_fee(model).flatten()
+        .ok_or(PalwStateV2Error::DeltaMismatch("missing approved developer"))?;
+    let key = b.model_fee_key_v1(point, &model, &event, leg);
+    if b.state.pending_payout(&key).is_some() {
+        return Err(PalwStateV2Error::DeltaMismatch("duplicate developer payment"));
+    }
+    b.write_model_fee(point, &model, &event, leg, Some(grant.recipient), amount)?;
     Ok(())
 }
 

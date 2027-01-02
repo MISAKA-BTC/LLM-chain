@@ -107,7 +107,8 @@ pub(super) fn sale(child: &PalwChainStateV2, profile: Profile, delta: &PalwState
             return Err(MISMATCH);
         };
         let row = decode(bytes)?;
-        let creator = if row.2.1 { Creator::LegacyRegistered } else { Creator::Genesis };
+        fee::pending(r, row)?;
+        let creator = fee::rate(r, model)?;
         if previous.replace(id).is_some_and(|prior| prior >= id)
             || r.aux.get(&(TABLE, key.clone())) != Some(raw)
             || *removed != index(OPEN, id)

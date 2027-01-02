@@ -104,7 +104,7 @@ pub(super) fn public_position(
     market.effective_reserve().map_err(|_| "inconsistent market reserves or supply")?;
     let creator = match state.moe3_creator(award.model, point.daa_score, params.palw_current_protocol_cut()) {
         Some(Creator::Genesis) => Some("genesis"),
-        Some(Creator::Registered | Creator::LegacyRegistered) => Some("registered"),
+        Some(Creator::Registered | Creator::LegacyRegistered | Creator::Developer) => Some("registered"),
         None => None,
     };
     if let [award_file] = evidence {

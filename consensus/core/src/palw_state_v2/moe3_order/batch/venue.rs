@@ -237,11 +237,12 @@ fn restore_order(r: &Route, book: &mut Book, mut start: Listing, p: Profile, key
     start.observed = start.opened + u64::from(start.settled) * ROUND_MS;
     start.tested = 0;
     start.cutoff = None;
-    book.submit_listing(start, pricing::policy(r, p, start.model, slot(start))?, key, limit(row), creator(row)).map_err(|_| bad())?;
+    book.submit_listing(start, pricing::policy(r, p, start.model, slot(start))?, key, limit(row), creator(r, row)?).map_err(|_| bad())?;
     Ok(())
 }
-fn creator(row: Pending) -> Creator {
-    if row.2.1 { Creator::LegacyRegistered } else { Creator::Genesis }
+fn creator(r: &Route, row: Pending) -> ResultV<Creator> {
+    fee::pending(r, row)?;
+    fee::rate(r, row.0.0)
 }
 
 // Due IDs are ordered as in OPEN, so orders on one market need not be adjacent.
@@ -322,8 +323,8 @@ pub(super) fn advance(b: &mut TransitionBuilder<'_>, ctx: &PalwBlockContextV2, p
         let model = row.0.0;
         if let Some(&(old, next)) = updates.get(&model) {
             if old.settled != next.settled {
-                let (rows, _, who) = groups.entry(model).or_insert_with(|| (Vec::new(), old, creator(row)));
-                if *who != creator(row) {
+                let (rows, _, who) = groups.entry(model).or_insert((Vec::new(), old, creator(r, row)?));
+                if *who != creator(r, row)? {
                     return Err(bad());
                 }
                 rows.push((key, row));
@@ -434,7 +435,7 @@ pub(super) fn snapshot(
             if row.1.3 < c.elapsed() {
                 return Err(bad());
             }
-            let (orders, _, _) = continuous.entry(model).or_insert((Vec::new(), last, creator(row)));
+            let (orders, _, _) = continuous.entry(model).or_insert((Vec::new(), last, creator(r, row)?));
             orders.push((key, continuous::resting(r, key, row)?));
             ranks += 1;
         } else {

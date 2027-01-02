@@ -10,19 +10,20 @@ pub struct Trade {
     pub after: MarketAmounts,
 }
 
-/// Origin comes from the admission ledger. Only the pre-cut registered contract
-/// carries a creator fee. Never take that choice from an order or a caller flag.
+/// Origin comes from the admission ledger. Only the legacy contract adds a surcharge.
+/// The approved HF recipient shares the ordinary fee. Never take that choice from an order or a caller flag.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Creator {
     Genesis,
     Registered,
     LegacyRegistered,
+    Developer,
 }
 
 impl Creator {
     pub(crate) fn for_contract(self, burn_only: bool) -> Self {
         match self {
-            Self::Genesis => Self::Genesis,
+            Self::Genesis | Self::Developer => self,
             _ if burn_only => Self::Registered,
             _ => Self::LegacyRegistered,
         }
@@ -30,7 +31,7 @@ impl Creator {
 
     /// The existing book encodes the fee leg, not the model's identity.
     pub(crate) fn book_rate(self) -> Self {
-        if self == Self::LegacyRegistered { self } else { Self::Genesis }
+        if matches!(self, Self::LegacyRegistered | Self::Developer) { self } else { Self::Genesis }
     }
 
     pub fn fees(self, gross: u64) -> PalwModelFeeSplitV1 {
@@ -38,7 +39,23 @@ impl Creator {
             leg_permille: match self { Self::LegacyRegistered => PalwModelFeesV1::V1.leg_permille, _ => 0 },
             ..PalwModelFeesV1::V1
         };
-        palw_model_fee_split_with(gross, fees)
+        let mut split = palw_model_fee_split_with(gross, fees);
+        if self == Self::Developer {
+            split.registrant = gross / 100;
+            split.burn -= split.registrant;
+        }
+        split
+    }
+
+    /// Bounds when a mirror receipt lacks the other order's prior gross.
+    /// The original order is always checked against the exact cumulative split.
+    pub fn valid_increment(self, gross: u64, burn: u64, leg: u64) -> bool {
+        let total = if self == Self::Developer { burn.checked_add(leg) } else { Some(burn) };
+        total.is_some_and(|v| (gross / 20..=gross.div_ceil(20)).contains(&v))
+            && match self {
+                Self::LegacyRegistered | Self::Developer => (gross / 100..=gross.div_ceil(100)).contains(&leg),
+                _ => leg == 0,
+            }
     }
 }
 
@@ -76,6 +93,22 @@ impl MarketAmounts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn approved_developer_shares_only_the_existing_user_fee() {
+        for gross in [0, 1, 19, 20, 95, 99, 100, 101, 190, u64::MAX] {
+            let s = Creator::Developer.fees(gross);
+            assert_eq!(s.net, Creator::Genesis.fees(gross).net);
+            assert_eq!(s.registrant, gross / 100);
+            assert_eq!(s.burn + s.registrant, gross / 20);
+            assert_eq!(s.burn + s.registrant + s.net, gross);
+            assert!(Creator::Developer.valid_increment(gross, s.burn, s.registrant));
+        }
+        let (a, b) = (Creator::Developer.fees(95), Creator::Developer.fees(190));
+        assert_eq!((b.burn - a.burn, b.registrant - a.registrant), (4, 1));
+        assert!(!Creator::Developer.valid_increment(100, 5, 1));
+        assert_eq!(Creator::LegacyRegistered.fees(100).net, 94);
+    }
 
     #[test]
     fn registered_fee_follows_acceptance_and_reorg_without_changing_origin() {

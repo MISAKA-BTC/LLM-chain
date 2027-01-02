@@ -104,11 +104,7 @@ pub(in crate::palw_state_v2::moe3_order::batch) fn verify(r: &Route, clock: Opti
         let ((receipt, _, buy), (lots, filled, cash, atoms)): Outcome = borsh::from_slice(bytes)?;
         let ((_, model, period, _), (price, matched, pooled, _, _), _): Receipt =
             r.aux_row(TABLE, &index(CLOSE, receipt)).ok_or_else(invalid)?;
-        let rate = if burn_only_book(r) || r.aux.contains_key(&(TABLE, key(b'z', model.as_byte_slice()))) {
-            Creator::Genesis
-        } else {
-            Creator::LegacyRegistered
-        };
+        let rate = fee::rate(r, model).map_err(|_| invalid())?;
         let unit = rate.fees(100).net;
         let tick = price / unit;
         if r.aux.contains_key(&(TABLE, index(OPEN, order)))
