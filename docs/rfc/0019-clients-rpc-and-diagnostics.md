@@ -12,7 +12,7 @@ T13のwallet/SDK/CLIは[RFC-0001 §10・§11](0001-principles-and-governance.md)
 
 ## 開発者配分の表示と署名（2027-01-02 正式採択・未発効）
 
-[提案](0007-bft-model-admission.md#developer-fee)の署名前に、HF原配布元・固定revision、対象モデル、申請者、配分の有無、開発者受取先と根拠を分けて表示する。受取先同意と申請者署名を混同しない。RPC、SDK、CLI、Wallet、Studioは同じ選択位置の市場契約から、[約定ごとの手数料総額・消却額・開発者分・純額](0016-position-market-and-rewards.md#developer-fee)を返す。見積りと確定額、未払と支払済み、配分なしと情報未取得を区別する。枝変更時に旧見積りと失効した受取表示を破棄する。
+[提案](0007-bft-model-admission.md#developer-fee)の署名前に、HF原配布元・固定revision、対象モデル、申請者、配分の有無、開発者受取先と根拠を分けて表示する。受取先同意と申請者署名を混同しない。RPC、SDK、CLI、Wallet、Studioは同じ選択位置の市場契約から、[約定ごとの手数料総額・消却額・開発者分・純額](0016-position-market-and-rewards.md#developer-fee)を返す。利用者注文の約定高と報酬の内部購入額を分け、内部購入を開発者配分の対象高に含めない。見積りと確定額、未払と支払済み、配分なしと情報未取得を区別する。枝変更時に旧見積りと失効した受取表示を破棄する。
 
 ## 1. clientとNodeの分担
 

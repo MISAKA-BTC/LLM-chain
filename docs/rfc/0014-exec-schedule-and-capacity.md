@@ -535,7 +535,7 @@ V2設定の受理時に、元Courtの `notice/filing/inclusion` がそれぞれ4
 
 ## PALW主導のEXEC_TX搬送拡張とHeartbeat/BASEの復旧限定（2026-12-12 採択・未発効）
 
-新規profileの設計を採択。新ブロック種別・独立合意・別BFT finalityは追加しない。旧profile、既受理契約、署名済みslot、I17の現行発行条件は新profile発効後も元契約に従い維持する。
+新規profileの設計を採択。新ブロック種別・独立合意・別BFT finalityは追加しない。EXEC_TXへの収録だけでは開発者配分は発生しない。同じ選択位置に採掘報酬の処理と利用者注文があっても、[RFC-0016 §6](0016-position-market-and-rewards.md#developer-fee)に従い、利用者の約定だけを集計する。旧profile、既受理契約、署名済みslot、I17の現行発行条件は新profile発効後も元契約に従い維持する。
 
 | 経路 | 方針 |
 | --- | --- |
