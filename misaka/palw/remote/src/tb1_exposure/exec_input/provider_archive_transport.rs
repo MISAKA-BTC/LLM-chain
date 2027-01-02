@@ -230,13 +230,17 @@ impl SignedArchiveMessage {
         Ok(Self { body, signature })
     }
 
-    fn verify<T: BorshDeserialize>(&self, domain: &[u8], selected_key: &[u8]) -> io::Result<T> {
-        if !verify_ready_signature_v3(
+    fn authenticates(&self, domain: &[u8], selected_key: &[u8]) -> bool {
+        verify_ready_signature_v3(
             selected_key,
             digest(&self.body).as_byte_slice(),
             &self.signature,
             domain,
-        ) {
+        )
+    }
+
+    fn verify<T: BorshDeserialize>(&self, domain: &[u8], selected_key: &[u8]) -> io::Result<T> {
+        if !self.authenticates(domain, selected_key) {
             return Err(invalid(
                 "archive message signature differs from its selected authority",
             ));

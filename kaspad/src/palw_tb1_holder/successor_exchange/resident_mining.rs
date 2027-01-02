@@ -721,7 +721,13 @@ impl Worker{
                     && row.lease == work.lease && row.payloads.len() == 2)
                     .map(|row| minimal_facts::requested_coordinate(&row.payloads[0], claim)).transpose()?
             } else { None };
-            let direct=self.direct_reads.as_ref().map(|options|(params,options));
+            let report = |traffic: &court_direct::Traffic| {
+                if let Ok(counts) = serde_json::to_string(traffic) {
+                    kaspa_core::info!("[palw-tb1-holder] court-direct claim={claim} tip={tip} counts={counts}");
+                }
+            };
+            let direct: Option<minimal_facts::DirectRead<'_>> = self.direct_reads.as_ref()
+                .map(|options|(params,options,&report as &dyn Fn(&court_direct::Traffic)));
             let result=poll_probe(&mut self.fault_checks,claim,
                 |cursor|minimal_facts::poll_with_direct(native,tip,&work,cursor,&self.root,previous,direct),
                 current)?;

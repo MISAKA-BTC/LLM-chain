@@ -1,4 +1,15 @@
 # 実装計画と進捗
+## T13 50a　Courtの応答時間と不足時の処理（2027-01-02 JST）
+
+[初回市場](docs/maintenance/t13-recovery-calendar.md)の発効位置、資本の8台受理、ROLE開始を照合。
+初代4登録前の新しい権限は未採択。既存の準備期限で最初の送金前に停止する。
+[通常Court](docs/maintenance/t13-court-direct.md)はCLI・WorkFaultから選択履歴の予約を読み、
+時刻不足時は元の公開受付へ戻す。起動前、追完、誤署名、直接転送量、未解決再試行を回帰する。
+既存の予約を読むだけで永続形式は不変。8台での停止・再編・IBD、支払と実受信量は未実証。
+統合ルートの evidence/t12-devnet-succession/resume50a.txt に固定版と再開点を記録。
+regression49.pyで共有キャッシュを直列使用。check50aとnode50aの設定、終了コード、
+資源監視、対象回帰、SHA256を確認する。配布物の再作成はしない。GPT APIは共通予算不足で未送信。
+
 
 ## T13 49a・49b　常駐監査の回帰結果（2027-01-02 JST）
 

@@ -102,10 +102,10 @@ impl Batch {
         SignedArchiveMessage::new(&Answer { request: self.id, items }, ANSWER, sign)
     }
     pub fn verify(&self, message: &SignedArchiveMessage, provider: &[u8]) -> io::Result<Vec<Option<Vec<u8>>>> {
-        if Scope::provider_id(provider) != self.provider {
-            return Err(invalid("wrong selected provider key"));
+        if Scope::provider_id(provider) != self.provider || !message.authenticates(ANSWER, provider) {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "wrong Court response authority or signature"));
         }
-        let reply: Answer = message.verify(ANSWER, provider)?;
+        let reply: Answer = borsh::from_slice(&message.body)?;
         if reply.request != self.id {
             return Err(invalid("Court response names a different request"));
         }

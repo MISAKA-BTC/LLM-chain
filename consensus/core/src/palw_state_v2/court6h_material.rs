@@ -45,6 +45,13 @@ fn bounded_response_end(window: FastCourtWindowV1, now: u64, reserved: u64, coun
     reservation::batch_end(now, reserved, window.service_interval_ms, count)
         .filter(|end| window.data_end_ms.is_some_and(|limit| *end <= limit))
 }
+fn unreserved_ms(window: FastCourtWindowV1, reserved: u64) -> u64 {
+    let now = window.selected_ms;
+    // Existing responses consume data time, not the notice period a second time.
+    let notice = window.notice_end_ms.unwrap_or(0).saturating_sub(now);
+    let data = window.data_end_ms.unwrap_or(0).saturating_sub(now.max(reserved));
+    notice.min(data)
+}
 fn response_end(state: &PalwChainStateV2, c: &Contract, now: u64, count: usize) -> io::Result<Option<u64>> {
     let mut window = state.fast_court_window(c.claim)?.ok_or_else(invalid)?;
     window.selected_ms = now;
@@ -109,6 +116,18 @@ pub(in crate::palw_state_v2) fn accept_material_reply(
     Ok(true)
 }
 impl PalwChainStateV2 {
+    /// Read-only time still free after earlier accepted batches. This is a
+    /// local scheduling bound, not a promise of inclusion or a new reservation.
+    pub fn fast_material_unreserved_ms(&self, claim: Hash64) -> io::Result<Option<u64>> {
+        let Some(window) = self.fast_court_window(claim)? else { return Ok(None) };
+        if !window.public_open() {
+            return Ok(None);
+        }
+        let route = self.kernel_route.as_ref().ok_or_else(invalid)?;
+        let reserved = read::<u64>(route, RESERVED, claim)?.unwrap_or(window.selected_ms);
+        Ok(Some(unreserved_ms(window, reserved)))
+    }
+
     pub(crate) fn fast_material_service_fits(&self, claim: Hash64, count: usize) -> io::Result<Option<bool>> {
         let Some(route) = self.kernel_route.as_ref() else { return Ok(None) };
         let Some(c) = checked_contract(route, claim)? else { return Ok(None) };
@@ -313,6 +332,10 @@ mod tests {
             noticed: false,
             unresolved: false,
         };
+        assert_eq!(unreserved_ms(window, now - 1), (22_100_000 - now).min(stages.data_end_ms - now));
+        assert_eq!(unreserved_ms(window, stages.data_end_ms - 3), 3);
+        assert_eq!(unreserved_ms(window, u64::MAX), 0);
+        assert_eq!(unreserved_ms(FastCourtWindowV1 { notice_end_ms: Some(now + 2), ..window }, now), 2);
         assert_eq!(bounded_response_end(window, now, now, 2), Some(now + full * 2 + 1));
         assert_eq!(bounded_response_end(window, now, stages.data_end_ms - full, 1), None);
         assert_eq!(bounded_response_end(window, now, u64::MAX, 1), None);
@@ -322,6 +345,7 @@ mod tests {
         let (mut state, c) = super::super::tests::fixture(1_000_000);
         super::super::tests::window_fixture(&mut state, &c, 500_000);
         assert!(state.fast_material_service_fits(c.claim, 1).is_err());
+        assert!(state.fast_material_unreserved_ms(c.claim).is_err());
         let actor = Hash64::from_u64_word(811);
         let native = PanelMaterialCase {
             request: Hash64::from_u64_word(812),

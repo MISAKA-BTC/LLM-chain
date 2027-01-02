@@ -50,6 +50,7 @@ pub struct Source<W = HistoryWork> {
     pub provider: Vec<u8>,
     work: W,
     remaining: u64,
+    sampled: Instant,
     interval: u64,
 }
 
@@ -72,6 +73,7 @@ impl<W: Borrow<HistoryWork>> Source<W> {
         close: Hash64,
         history: impl FnOnce(Hash64) -> io::Result<W>,
     ) -> io::Result<Self> {
+        let sampled = Instant::now();
         let receipt = state.fast_public_window(claim)?.ok_or_else(|| invalid("no authenticated paid supply"))?;
         let clock = state.fast_court_window(claim)?.ok_or_else(|| invalid("no selected Court clock"))?;
         if !clock.public_open()
@@ -110,8 +112,8 @@ impl<W: Borrow<HistoryWork>> Source<W> {
             deadline_ms: receipt.closed_ms,
             provider: Scope::provider_id(&provider),
         };
-        let remaining = clock.data_end_ms.unwrap_or(receipt.closed_ms).min(receipt.closed_ms).saturating_sub(clock.selected_ms);
-        Ok(Self { scope, provider, work, remaining, interval: clock.service_interval_ms })
+        let remaining = state.fast_material_unreserved_ms(claim)?.ok_or_else(|| invalid("missing active service window"))?;
+        Ok(Self { scope, provider, work, remaining, sampled, interval: clock.service_interval_ms })
     }
 }
 
@@ -233,6 +235,12 @@ impl Options {
     }
 }
 
+enum Route<'a> {
+    Direct(Source<&'a HistoryWork>),
+    FilingOnly,
+    Deferred,
+}
+
 // Resident reads do not hold a consensus snapshot across network I/O.
 // The native FactsWork has already recovered the retained source on this tip;
 // no second copy of a pruned block, model, or journal is required here.
@@ -241,9 +249,10 @@ pub(super) fn probe(
     params: &Params,
     work: &kaspa_consensus_core::palw_fast_worker_v1::minimal_review::FactsWorkV1,
     options: &Options,
+    report: &dyn Fn(&Traffic),
     queries: &[PublicOpening],
     parent: Option<(PublicOpening, &[u8])>,
-) -> io::Result<HashMap<PublicOpening, Vec<u8>>> {
+) -> io::Result<Option<HashMap<PublicOpening, Vec<u8>>>> {
     use kaspa_consensus_core::palw_fast_worker_v1::minimal_review::original_locator;
     let rules = params
         .palw_tb1_carriage
@@ -264,30 +273,82 @@ pub(super) fn probe(
         {
             return Err(io::ErrorKind::WouldBlock.into());
         }
+        // Before actual supply, absence is neither a failure nor permission to
+        // request publicly. After timely notice the native filing tail survives
+        // the end of direct service. Neither case needs a network connection.
+        let window = state.fast_court_window(work.claim)?.ok_or_else(|| invalid("missing Court clock"))?;
+        if !window.public_open() {
+            selected = Some(if window.filing_open() { Route::FilingOnly } else { Route::Deferred });
+            return Ok(());
+        }
         // FactsWorkV1::read authenticated the exact Original, four roots,
         // ticket and job on this selected parent, including pruned sources.
-        selected = Some(Source::bound(params, state, work.claim, original, close, |_| Ok(&work.history))?);
+        selected = Some(Route::Direct(Source::bound(params, state, work.claim, original, close, |_| Ok(&work.history))?));
         Ok(())
     })?;
     super::check_audit_view(native, work.parent, epoch)?;
     let mut options = options.clone();
     // One local poll must not allocate a second carriage slot to peer I/O.
     options.timeout_ms = options.timeout_ms.min(rules.interval_ms);
-    let src = selected.ok_or(io::ErrorKind::WouldBlock)?;
+    let src = match selected.ok_or(io::ErrorKind::WouldBlock)? {
+        Route::Direct(src) => src,
+        Route::FilingOnly => return Ok(Some(HashMap::new())),
+        Route::Deferred => return Ok(None),
+    };
     let read = read_ranges(src, &options, queries, params.net.to_string().starts_with("devnet"), parent)?;
+    // A stale import still consumed bytes. Its data cannot enter the checker.
+    report(&read.traffic);
     super::check_audit_view(native, work.parent, epoch)?;
-    Ok(read.cache.into_iter().map(|(q, (_, raw))| (q, raw)).collect())
+    Ok(Some(read.cache.into_iter().map(|(q, (_, raw))| (q, raw)).collect()))
 }
 
 struct Readings {
     // The decoded record authenticates dependent tiles. Keep the original path
     // only for the duration of this one private read.
     cache: HashMap<PublicOpening, (Vec<u8>, Vec<u8>)>,
+    traffic: Traffic,
+}
+
+/// Local physical frame counts only. No coordinates, addresses, signatures,
+/// model data or payment authority are exported to the observer.
+#[derive(Default, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Traffic {
+    window: Hash64,
     attempts: u64,
-    sent: u64,
-    received: u64,
-    reserve: u64,
-    allowance: u64,
+    contacted_routes: u64,
+    sent_bytes: u64,
+    received_bytes: u64,
+    reserved_ms: u64,
+    direct_budget_ms: u64,
+    verified_items: u64,
+    missing_items: u64,
+    bad_openings: u64,
+    bad_signatures: u64,
+    malformed_replies: u64,
+    transport_errors: u64,
+    timeouts: u64,
+    byte_limit: bool,
+}
+
+impl Traffic {
+    fn failed(&mut self, error: io::ErrorKind, exhausted: bool) {
+        match error {
+            io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => self.timeouts += 1,
+            io::ErrorKind::InvalidData => self.malformed_replies += 1,
+            _ if exhausted => self.byte_limit = true,
+            _ => self.transport_errors += 1,
+        }
+    }
+}
+
+fn budget(options: &Options, remaining: u64, elapsed: Duration, interval: u64, count: u64) -> (u64, u64) {
+    // Each coordinate may require its own public batch (+1ms exclusive
+    // deadline). Preserve the existing two additional turns for handoff.
+    let service = interval.saturating_mul(count.saturating_add(2)).saturating_add(count);
+    let reserve = options.public_reserve_ms.max(service);
+    let spent = u64::try_from(elapsed.as_nanos().div_ceil(1_000_000)).unwrap_or(u64::MAX);
+    (reserve, options.timeout_ms.min(remaining.saturating_sub(spent).saturating_sub(reserve)))
 }
 
 fn read_ranges<W: Borrow<HistoryWork>>(
@@ -305,8 +366,7 @@ fn read_ranges<W: Borrow<HistoryWork>>(
     if let Some((parent, _)) = parent_record {
         all.retain(|&q| q != parent);
     }
-    let reserve = options.public_reserve_ms.max(src.interval.saturating_mul(all.len() as u64 + 2));
-    let allowance = options.timeout_ms.min(src.remaining.saturating_sub(reserve));
+    let (reserve, allowance) = budget(options, src.remaining, src.sampled.elapsed(), src.interval, all.len() as u64);
     exchange(&src.scope, &src.provider, options, all, reserve, allowance, parent_record, |q, parent, raw| {
         authenticate_direct_opening(src.work.borrow(), q, parent, raw).map(|(record, _)| record)
     })
@@ -323,14 +383,12 @@ fn exchange(
     authenticate: impl Fn(PublicOpening, Option<&[u8]>, &[u8]) -> Option<Vec<u8>>,
 ) -> io::Result<Readings> {
     use kaspa_consensus_core::palw_carriage::PALW_CARRIAGE_MAX_OPENINGS_PER_CALL as MAX;
+    let mut traffic = Traffic { window: scope.window, reserved_ms: reserve, direct_budget_ms: allowance, ..Default::default() };
     if allowance == 0 {
-        return Ok(Readings { cache: HashMap::new(), attempts: 0, sent: 0, received: 0, reserve, allowance });
+        return Ok(Readings { cache: HashMap::new(), traffic });
     }
     let end = Instant::now().checked_add(Duration::from_millis(allowance)).ok_or_else(|| invalid("Court time overflow"))?;
     let mut left = options.max_bytes;
-    let mut received = 0;
-    let mut sent = 0;
-    let mut attempts = 0;
     let mut cache = HashMap::<PublicOpening, (Vec<u8>, Vec<u8>)>::new();
     let reader = ml_dsa_87::generate_key_pair(randomness()?);
     let sign = |bytes: &[u8], domain: &[u8]| {
@@ -345,40 +403,76 @@ fn exchange(
         }
         let now = Instant::now();
         let until = now + end.saturating_duration_since(now) / (options.providers.len() - i) as u32;
-        for part in missing.chunks(MAX) {
+        for (batch_index, part) in missing.chunks(MAX).enumerate() {
+            if left == 0 {
+                break;
+            }
             let Ok(wait) = timeout(until) else {
+                traffic.timeouts += 1;
                 break;
             };
-            attempts += 1;
-            let Ok(stream) = TcpStream::connect_timeout(addr, wait) else {
-                break;
+            traffic.attempts += 1;
+            if batch_index == 0 {
+                traffic.contacted_routes += 1;
+            }
+            let stream = match TcpStream::connect_timeout(addr, wait) {
+                Ok(stream) => stream,
+                Err(e) => {
+                    traffic.failed(e.kind(), false);
+                    break;
+                }
             };
             let mut meter = Meter { stream, until: until.min(end), left: &mut left, sent: 0, received: 0 };
             let (batch, request) = Batch::request(scope, part, randomness()?, reader.verification_key.as_slice(), &sign)?;
             let result = (|| {
                 meter.write_all(TAG)?;
                 request.write_frame(&mut meter)?;
-                batch.verify(&SignedArchiveMessage::read_frame(&mut meter)?, provider)
+                SignedArchiveMessage::read_frame(&mut meter)
             })();
-            received += meter.received;
-            sent += meter.sent;
-            let Ok(items) = result else {
-                break;
+            traffic.received_bytes += meter.received;
+            traffic.sent_bytes += meter.sent;
+            let reply = match result {
+                Ok(reply) => reply,
+                Err(e) => {
+                    traffic.failed(e.kind(), left == 0);
+                    break;
+                }
+            };
+            let items = match batch.verify(&reply, provider) {
+                Ok(items) => items,
+                Err(e) => {
+                    if e.kind() == io::ErrorKind::PermissionDenied {
+                        traffic.bad_signatures += 1;
+                    } else {
+                        traffic.malformed_replies += 1;
+                    }
+                    break;
+                }
             };
             for (&q, item) in part.iter().zip(items) {
                 let Some(raw) = item else {
+                    traffic.missing_items += 1;
                     continue;
                 };
                 let key = PublicOpening { tile: None, ..q };
                 let parent =
                     cache.get(&key).map(|p| p.0.as_slice()).or_else(|| parent_record.filter(|(p, _)| *p == key).map(|(_, data)| data));
+                if q.tile.is_some() && parent.is_none() {
+                    // The missing parent might still arrive on the next route.
+                    // Do not label this tile a false opening.
+                    continue;
+                }
                 if let Some(record) = authenticate(q, parent, &raw) {
                     cache.insert(q, (record, raw));
+                } else {
+                    traffic.bad_openings += 1;
                 }
             }
         }
     }
-    Ok(Readings { cache, attempts, sent, received, reserve, allowance })
+    traffic.verified_items = cache.len() as u64;
+    traffic.byte_limit |= left == 0 && cache.len() < all.len();
+    Ok(Readings { cache, traffic })
 }
 
 pub fn fetch(
@@ -387,9 +481,8 @@ pub fn fetch(
     positions: Vec<PublicOpening>,
     isolated: bool,
 ) -> io::Result<(Vec<PublicOpening>, serde_json::Value)> {
-    let window = src.scope.window;
     let all = wanted(&positions);
-    let Readings { cache, attempts, sent, received, reserve, allowance } = read_ranges(src, &options, &positions, isolated, None)?;
+    let Readings { cache, traffic } = read_ranges(src, &options, &positions, isolated, None)?;
     let unresolved = positions.iter().copied().filter(|q| !cache.contains_key(q)).collect();
     let local: Vec<_> = all
         .iter()
@@ -401,11 +494,9 @@ pub fn fetch(
             })
         })
         .collect();
-    Ok((
-        unresolved,
-        serde_json::json!({"window":window,"attempts":attempts,"sentBytes":sent,
-        "receivedBytes":received,"reservedMs":reserve,"directBudgetMs":allowance,"verified":local}),
-    ))
+    let mut result = serde_json::to_value(traffic)?;
+    result["verified"] = serde_json::Value::Array(local);
+    Ok((unresolved, result))
 }
 
 #[cfg(test)]
@@ -469,7 +560,7 @@ mod tests {
         let reply = accepted.answer(items.clone(), &answer).unwrap();
         assert_eq!(batch.verify(&reply, pk).unwrap(), items);
         assert!(batch.verify(&reply, rk).is_err());
-        assert!(batch.verify(&accepted.answer(items, &ask).unwrap(), pk).is_err());
+        assert_eq!(batch.verify(&accepted.answer(items, &ask).unwrap(), pk).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
         assert!(Batch::request(&scope, &positions, [8; 32], rk, &ask).unwrap().0.verify(&reply, pk).is_err());
         assert!(batch.verify(&msg, pk).is_err());
         *encoded.last_mut().unwrap() ^= 1;
@@ -503,7 +594,7 @@ mod tests {
             public_reserve_ms: 30000,
         };
         let expired = exchange(&scope, pk, &options, vec![first], 30000, 0, None, |_, _, _| panic!()).unwrap();
-        assert_eq!((expired.attempts, expired.sent, expired.received), (0, 0, 0));
+        assert_eq!((expired.traffic.attempts, expired.traffic.sent_bytes, expired.traffic.received_bytes), (0, 0, 0));
         let replies = std::thread::scope(|threads| {
             let sign = |d: &[u8], c: &[u8]| Ok(ml_dsa_87::sign(&key.signing_key, d, c, [28; 32]).unwrap().as_slice().to_vec());
             let server_scope = scope.clone();
@@ -544,9 +635,42 @@ mod tests {
             server.join().unwrap();
             result
         });
-        assert_eq!((replies.attempts, replies.cache.len()), (2, 2));
-        assert!(replies.sent > 0 && replies.received > 0 && replies.sent + replies.received < options.max_bytes);
-        println!("synthetic direct frames sent={} received={}", replies.sent, replies.received);
+        assert_eq!((replies.traffic.attempts, replies.cache.len()), (2, 2));
+        assert_eq!(replies.traffic.contacted_routes, 2);
+        assert_eq!((replies.traffic.missing_items, replies.traffic.verified_items), (1, 2));
+        assert_eq!((replies.traffic.bad_signatures, replies.traffic.bad_openings), (0, 0));
+        let local = serde_json::to_value(&replies.traffic).unwrap();
+        assert_eq!(local["window"], serde_json::json!(scope.window));
+        assert_eq!(local["sentBytes"], replies.traffic.sent_bytes);
+        assert!(local.get("providers").is_none() && local.get("openingHex").is_none());
+        assert!(
+            replies.traffic.sent_bytes > 0
+                && replies.traffic.received_bytes > 0
+                && replies.traffic.sent_bytes + replies.traffic.received_bytes < options.max_bytes
+        );
+        println!("synthetic direct frames sent={} received={}", replies.traffic.sent_bytes, replies.traffic.received_bytes);
+    }
+
+    #[test]
+    fn direct_budget_protects_split_response_deadlines_and_elapsed_review() {
+        let options = Options { providers: vec![], timeout_ms: 5000, public_reserve_ms: 300 };
+        assert_eq!(budget(&options, 500, Duration::ZERO, 100, 2), (402, 98));
+        assert_eq!(budget(&options, 500, Duration::from_micros(97_001), 100, 2), (402, 0));
+        assert_eq!(budget(&options, 300, Duration::ZERO, 1, 1), (300, 0));
+        assert_eq!(budget(&options, u64::MAX, Duration::ZERO, u64::MAX, 1), (u64::MAX, 0));
+        assert_eq!(budget(&options, 10000, Duration::ZERO, 1, 1), (300, 5000));
+    }
+
+    #[test]
+    fn private_failures_are_local_and_distinct() {
+        let mut counts = Traffic::default();
+        counts.failed(io::ErrorKind::ConnectionRefused, false);
+        counts.failed(io::ErrorKind::WouldBlock, false);
+        counts.failed(io::ErrorKind::InvalidData, false);
+        counts.failed(io::ErrorKind::Other, true);
+        assert_eq!((counts.transport_errors, counts.timeouts, counts.malformed_replies), (1, 1, 1));
+        assert!(counts.byte_limit);
+        assert_eq!((counts.bad_signatures, counts.bad_openings, counts.verified_items), (0, 0, 0));
     }
 
     #[test]

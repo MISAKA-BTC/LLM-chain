@@ -178,6 +178,8 @@ pub fn poll_after_request(
     poll_with_direct(native, tip, w, cursor, directory, previous, None)
 }
 
+pub type DirectRead<'a> = (&'a Params, &'a court_direct::Options, &'a dyn Fn(&court_direct::Traffic));
+
 pub fn poll_with_direct(
     native: &dyn ConsensusApi,
     tip: Hash64,
@@ -185,7 +187,7 @@ pub fn poll_with_direct(
     cursor: &mut Cursor,
     directory: &Path,
     previous: Option<PublicOpening>,
-    direct: Option<(&Params, &court_direct::Options)>,
+    direct: Option<DirectRead<'_>>,
 ) -> io::Result<Probe> {
     if w.parent != tip {
         return Err(io::ErrorKind::WouldBlock.into());
@@ -194,7 +196,18 @@ pub fn poll_with_direct(
     if cursor.complete() {
         return Ok(Probe::Complete);
     }
-    cursor.step(|probe| poll_one(native, tip, w, probe, directory, direct))
+    // Keep the gap scheduled, but never turn a pre-opening poll into a
+    // public request. Authenticated local discrepancies still return Proof.
+    scheduled_read(cursor, |probe, deferred| poll_one(native, tip, w, probe, directory, direct, deferred))
+}
+
+fn scheduled_read(
+    cursor: &mut Cursor,
+    read: impl FnOnce(&mut Cursor, &std::cell::Cell<bool>) -> io::Result<Probe>,
+) -> io::Result<Probe> {
+    let deferred = std::cell::Cell::new(false);
+    let action = cursor.step(|probe| read(probe, &deferred))?;
+    Ok(if deferred.get() && matches!(action, Probe::Request(_)) { Probe::Waiting } else { action })
 }
 
 // A probe uses at most a terminal pair, one answer, or one Trace row and
@@ -249,7 +262,8 @@ fn poll_one(
     w: &FactsWorkV1,
     cursor: &mut Cursor,
     directory: &Path,
-    direct: Option<(&Params, &court_direct::Options)>,
+    direct: Option<DirectRead<'_>>,
+    deferred: &std::cell::Cell<bool>,
 ) -> io::Result<Probe> {
     let h = &w.history;
     let read = |queries: &[PublicOpening]| {
@@ -257,7 +271,11 @@ fn poll_one(
             queries,
             |q, parent| acquire_with_parent(native, tip, w.claim, h, Some(directory), q, parent),
             |missing, parent| match direct {
-                Some((params, options)) => court_direct::probe(native, params, w, options, missing, parent),
+                Some((params, options, report)) => {
+                    let found = court_direct::probe(native, params, w, options, report, missing, parent)?;
+                    deferred.set(found.is_none());
+                    Ok(found.unwrap_or_default())
+                }
                 None => Ok(Default::default()),
             },
             |q, parent, raw| kaspa_consensus_core::palw_tb1::panel_material::authenticate_direct_opening(h, q, parent, raw),
@@ -520,6 +538,25 @@ mod tests{
         assert!(matches!(c.step(proof).unwrap(), Probe::Proof(_)));
         assert_eq!(c.first, 192);
         assert!(!c.complete());
+    }
+
+    #[test]
+    fn preopening_gap_is_not_public_and_does_not_suppress_a_local_proof() {
+        let mut c = Cursor { stage: 1, done: [true, false, true], ..Default::default() };
+        let q = PublicOpening { tree: TreeKind::Answer, index: 0, tile: None };
+        let action = scheduled_read(&mut c, |_, deferred| {
+            deferred.set(true);
+            Ok(Probe::Request(q))
+        }).unwrap();
+        assert!(matches!(action, Probe::Waiting));
+        assert_eq!(c.answer_gap, Some(0));
+        assert!(!c.complete());
+        let proof = scheduled_read(&mut c, |probe, _| {
+            assert_eq!(probe.index, 0);
+            Ok(Probe::Proof(vec![1]))
+        }).unwrap();
+        assert!(matches!(proof, Probe::Proof(_)));
+        assert!(matches!(scheduled_read(&mut c, |_, _| Ok(Probe::Request(q))).unwrap(), Probe::Request(found) if found == q));
     }
 
     #[test]
