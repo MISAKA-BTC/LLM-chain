@@ -387,8 +387,11 @@ fn poster_draft_keeps_one_close_receipt_and_rebinds_the_successor_to_fee_change(
     let coin = |amount| UtxoEntry::new(amount, p2pkh_mldsa87_spk(&sender.as_bytes()), 10, false);
     let h = Hash64::from_u64_word;
     let build = |now, coins: &[UtxoEntry; 2], fees| draft(&SIMNET_PARAMS, now, &q, coins, fees, None);
+    // Two storage units per native output. The old 9M change exceeds the
+    // mirrored limit even though it clears the dust threshold.
+    assert!(build(30, &[coins[0].clone(), coin(10_000_000)], fees).is_err());
     let spend = build(30, &coins, fees).unwrap();
-    assert_eq!(spend.outputs.iter().map(|o| o.value).collect::<Vec<_>>(), [20_000_000, 70_000_000, 9_000_000]);
+    assert_eq!(spend.outputs.iter().map(|o| o.value).collect::<Vec<_>>(), [20_000_000, 70_000_000, 19_000_000]);
     assert!(spend.inputs.iter().all(|input| input.signature_script.is_empty()));
     assert!(assignment_full_request_v2(&spend).is_none());
     assert_eq!(&spend.payload[72..77], &[0, 1, 0, 0, 0]);
@@ -478,7 +481,7 @@ fn poster_inputs() -> (UnusedAssignmentRefundQuoteV2, [UtxoEntry; 2], Assignment
         receipt: AcceptedMaterial { origin: close, digest: Digest(h(17).as_bytes()) },
     };
     let coin = |amount| UtxoEntry::new(amount, p2pkh_mldsa87_spk(&sender.as_bytes()), 10, false);
-    let coins = [coin(90_000_000), coin(10_000_000)];
+    let coins = [coin(90_000_000), coin(20_000_000)];
     let fees = AssignmentRefundFees { point: TransactionOutpoint::new(h(18), 0), spend_fee: 1_000_000, metadata_cap: 10_000 };
     (q, coins, fees)
 }

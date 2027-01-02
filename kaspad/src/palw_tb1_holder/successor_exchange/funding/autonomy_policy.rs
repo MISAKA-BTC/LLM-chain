@@ -1265,6 +1265,9 @@ mod tests {
             fn get_virtual_utxo_entry(&self, point: TransactionOutpoint) -> Option<UtxoEntry> {
                 self.coins.contains(&point).then(|| self.entry.clone())
             }
+            fn get_checked_selected_utxo_entry_v1(&self, point: TransactionOutpoint) -> io::Result<Option<UtxoEntry>> {
+                Ok(self.get_virtual_utxo_entry(point))
+            }
             fn palw_locked_bond_outpoints_checked_v3(&self) -> Result<Vec<TransactionOutpoint>, kaspa_consensus_core::palw_state_v2::PalwStateV2Error> {
                 Ok(self.locked.clone())
             }

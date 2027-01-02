@@ -201,10 +201,10 @@ impl Policy {
         let actions: Vec<_> = self.reservations.keys().copied().filter(|id| !recorded.contains(id)).collect();
         for action in actions {
             let record = self.reservations.get(&action).ok_or_else(|| invalid("missing restored change action"))?;
-            use super::super::action_journal::{original_state,OriginalState::*};
-            match original_state(root, action, recovery::signed_binding(root,record)?)? {
-                Unsigned | IntentOnly => continue,
-                Signed(tx) | DispatchUnknown(tx) => self.note_signed_change(root, action, &tx)?,
+            // An intent without signed bytes is unresolved, never a fresh source.
+            let binding = recovery::signed_binding(root, record)?;
+            if let Some(tx) = super::super::action_journal::read_original(root, action, binding)? {
+                self.note_signed_change(root, action, &tx)?;
             }
         }
         Ok(())

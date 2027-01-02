@@ -65,6 +65,31 @@ pub(in crate::palw_state_v2) fn wallet_award_source(payout: Hash64) -> (PalwChai
     (f.parent, f.claims[0], f.offers[0], public_key(PUBLIC_ORIGINAL, f.claims[0]))
 }
 
+fn install_supplier(route: &mut PalwKernelRouteStateV1, id: Hash64, i: usize, active: bool) {
+    let out = |index| crate::tx::TransactionOutpoint::new(h(9_500 + 3 * i as u64 + index), 0);
+    let terms = SupplierTerms {
+        bond: PalwBondKeyV2(out(0)), lot: 1, principal: 20, maximum_total_fee: 33, max_until_exclusive: 500,
+    };
+    let grant = SupplierFunding {
+        attribution: crate::palw_tb1::material_supplier::AttributionPolicy {
+            from_daa: 1, inclusion_delay_daa: 2, protected_pair_mass: 400, relay_sompi_per_kg: 2,
+        },
+        inputs: [out(1), out(2)], fees: [7, 4], reuse_response_change: true,
+    };
+    put(route, public_key(MATERIAL_PENDING, id), &0u64);
+    put(route, public_key(SUPPLIER_TERMS, id), &terms);
+    put(route, public_key(SUPPLIER_FUNDING, id), &grant);
+    put(route, public_key(SUPPLIER_FEE_REMAINING, id), &terms.maximum_total_fee);
+    if active {
+        let duty = crate::palw_state_v2::bmr1::Duty::Qf1Supplier.key(id, terms.bond);
+        put(route, duty, &(terms.bond, terms.lot));
+        for input in grant.inputs {
+            put(route, crate::palw_state_v2::qf1_terminal_court::supplier_input_key(input), &id);
+        }
+    }
+    supplier_inputs::pair(route, id, active).unwrap();
+}
+
 fn fixture_for(payout: Option<Hash64>) -> Fixture {
     let params=PalwStateParamsV2::new(100,10,10,20,500,1000,h(1),4,1000,100,1000,0).unwrap();
     let (base,mut activation)=crate::palw_gc2::minimal_activation_v1::fixture();
@@ -233,6 +258,7 @@ fn fixture_for(payout: Option<Hash64>) -> Fixture {
             activation.profile.origin_ms,h(8_003),9*crate::palw_fast_final600::EXECUTION_CYCLE_MS));
         if payout.is_some() {
             put(&mut route,public_key(PUBLIC_ORIGINAL,claim),&source.original_block);
+            install_supplier(&mut route, claim, i, true);
             // These Originals have no failure, Court terminal or payload
             // release. Both selected Court reservations are still active.
             put(&mut route,k(b"fast600/court-service-active/v1/",claim),&true);
@@ -491,21 +517,7 @@ fn new_due_namespace_covers_creation_shortening_positive_consumption_and_snapsho
     // both original fee inputs and the remaining allowance, without a live
     // supplier duty. A missing counter is distinct from a zero balance.
     for (i, id) in f.claims.iter().copied().enumerate() {
-        let out = |index| crate::tx::TransactionOutpoint::new(h(9_500 + 3 * i as u64 + index), 0);
-        let terms = SupplierTerms {
-            bond: PalwBondKeyV2(out(0)), lot: 1, principal: 20, maximum_total_fee: 33, max_until_exclusive: 500,
-        };
-        let grant = SupplierFunding {
-            attribution: crate::palw_tb1::material_supplier::AttributionPolicy {
-                from_daa: 1, inclusion_delay_daa: 2, protected_pair_mass: 400, relay_sompi_per_kg: 2,
-            },
-            inputs: [out(1), out(2)], fees: [7, 4], reuse_response_change: true,
-        };
-        put(route, public_key(MATERIAL_PENDING, id), &0u64);
-        put(route, public_key(SUPPLIER_TERMS, id), &terms);
-        put(route, public_key(SUPPLIER_FUNDING, id), &grant);
-        put(route, public_key(SUPPLIER_FEE_REMAINING, id), &terms.maximum_total_fee);
-        supplier_inputs::pair(route, id, false).unwrap();
+        install_supplier(route, id, i, false);
     }
     route.aux.remove(&(TABLE,public_key(DEFERRED_AWARD_WINDOW,claim)));
     route.aux.remove(&(TABLE,scoped_deferred_award_due_key(MINIMAL_DEFERRED_AWARD_DUE,f.due[0],claim)));

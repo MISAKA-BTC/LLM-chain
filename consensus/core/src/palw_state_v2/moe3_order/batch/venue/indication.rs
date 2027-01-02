@@ -110,6 +110,7 @@ fn selected_indication_uses_both_inclusive_deadlines_and_keeps_holds() {
     r.aux.insert((TABLE, CLOCK.to_vec()), borsh::to_vec(&(0u64, 0u64, p)).unwrap());
     r.aux.insert((TABLE, index(ACTIVE, model)), borsh::to_vec(&(clock, 0u64)).unwrap());
     r.aux.insert((TABLE, key(b'n', model.as_byte_slice())), borsh::to_vec(&market).unwrap());
+    r.aux.insert((TABLE, key(b'z', model.as_byte_slice())), h(1).as_byte_slice().to_vec());
     let rows = [
         (h(31), h(21), true, ROUND_MS, 20u64),
         (h(32), h(21), true, ROUND_MS, 21),

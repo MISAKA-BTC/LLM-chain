@@ -357,7 +357,7 @@ mod tests {
             payload: vec![1, 0, 176],
         };
         let owner = blake2b_512_address_payload(&[7; PUBKEY_BYTES]);
-        let coin = UtxoEntry::new(10_000_000, p2pkh_mldsa87_spk(&owner.as_bytes()), 30, false);
+        let coin = UtxoEntry::new(20_000_000, p2pkh_mldsa87_spk(&owner.as_bytes()), 30, false);
         (current, candidate, TransactionOutpoint::new(h(5), 1), coin)
     }
 

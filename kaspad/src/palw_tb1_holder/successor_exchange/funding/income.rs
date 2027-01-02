@@ -623,14 +623,24 @@ impl Policy {
         let mut next=image[0].0;
         if next>count{return Err(bad());}
         let mut earned=records.iter().filter(|r|r.source_class==SourceClass::EarnedServiceIncome);
+        // Stage only the bounded missing suffix. A late error must not advance
+        // the receipt cursor or consume the payer's remaining authority.
+        let mut staged = Vec::new();
+        let mut total = self.income.total;
+        let mut seen = HashSet::new();
         for (i,raw) in image {
             if *i!=next || *i>=authority.maximum_outputs || raw.len()>MAX_INCOME_BYTES{return Err(bad());}
             let proof:NativeServiceIncomeV1=borsh::from_slice(raw)?;
             let row=earned.find(|r|r.sources.as_slice()==[proof.outpoint]).ok_or_else(bad)?;
             if row.input_sompi!=proof.sompi {return Err(bad());}
             if *i>=count {
-                if *i as usize!=self.income.receipts.len() || !self.income_fits(&proof)? {return Err(bad());}
-                self.add_income(proof)?;
+                total = total.checked_add(proof.sompi).ok_or_else(bad)?;
+                if *i as usize != self.income.receipts.len() + staged.len()
+                    || total > authority.maximum_sompi || !seen.insert(proof.outpoint) || !self.income_fits(&proof)?
+                {
+                    return Err(bad());
+                }
+                staged.push(proof);
             }
             if *i<count && bounded_packet(&root.join(format!("{prefix}{i}")),MAX_INCOME_BYTES)?.as_ref()!=Some(raw){
                 return Err(bad());
@@ -638,6 +648,9 @@ impl Policy {
             next=next.checked_add(1).ok_or_else(bad)?;
         }
         if count>next{return Err(bad());}
+        for proof in staged {
+            self.add_income(proof)?;
+        }
         Ok(())
     }
 
@@ -1076,6 +1089,10 @@ mod tests {
         assert_eq!(restored.income.total,1000);
         let mut wrong=image.clone();
         wrong.swap(0,1);
+        assert!(restored.validate_income_image(root,&records,&wrong).is_err());
+        assert_eq!((restored.income.receipts.len(), restored.income.total), (1, 1000));
+        let mut wrong = image.clone();
+        wrong.push(image[1].clone());
         assert!(restored.validate_income_image(root,&records,&wrong).is_err());
         let mut wrong=image.clone();
         wrong[0].1[0]^=1;

@@ -834,7 +834,11 @@ mod tests {
             ) -> io::Result<()> {
                 assert_eq!((tip, block), (h(99), h(99)));
                 self.0.fetch_add(1, Ordering::SeqCst);
-                read(&PalwChainStateV2::genesis())
+                use kaspa_consensus_core::palw_state_v2::{PalwBlockContextV2, PalwStateParamsV2, apply_palw_transition_v2};
+                let params = PalwStateParamsV2::new(100, 10, 10, 20, 500, 1000, h(1), 4, 1000, 100, 1000, 0).unwrap();
+                let ctx = PalwBlockContextV2 { block, daa_score: 100, blue_score: 1, subsidy: 0 };
+                let (state, _) = apply_palw_transition_v2(&PalwChainStateV2::genesis(), &params, &ctx, &[], None).unwrap();
+                read(&state)
             }
         }
         let api = Idle(AtomicUsize::new(0));

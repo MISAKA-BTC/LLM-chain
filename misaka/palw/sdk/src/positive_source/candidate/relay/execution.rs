@@ -645,7 +645,7 @@ mod tests {
         let sponsor = ml_dsa_87::generate_key_pair([48; 32]);
         let owner = |key: &[u8; PUBKEY_BYTES]| p2pkh_mldsa87_spk(&kaspa_hashes::blake2b_512_address_payload(key).as_bytes());
         let locked = UtxoEntry::new(90_000_000, owner(payer.verification_key.as_ref()), 6, false);
-        let entry = UtxoEntry::new(10_000_000, owner(sponsor.verification_key.as_ref()), 8, false);
+        let entry = UtxoEntry::new(20_000_000, owner(sponsor.verification_key.as_ref()), 8, false);
         let point = |n| TransactionOutpoint::new(Hash64::from_u64_word(n), 0);
         for fee in [entry.amount, 1_000_000] {
             let mut tx = unsigned_partial(

@@ -113,6 +113,7 @@ fn valid_two_sided_orders_allow_a_published_zero_and_expiry_suppresses_it() {
         let market =
             MarketAmounts { virtual_cash: 950000, real_cash: 0, seed_floor: 0, inventory: 100, holders: 100, issued: 200, retired: 0 };
         r.aux.insert((TABLE, key(b'n', c.model.as_byte_slice())), borsh::to_vec(&market).unwrap());
+        r.aux.insert((TABLE, key(b'z', c.model.as_byte_slice())), h(1).as_byte_slice().to_vec());
         let mut changes = reservations::Changes::new();
         for i in 0..4 {
             let buy = i < 2;

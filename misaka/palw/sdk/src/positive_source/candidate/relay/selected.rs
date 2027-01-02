@@ -713,7 +713,8 @@ mod tests {
             max_layout_entries: 1,
             max_settlement_receipts: 2,
             max_outer_signatures: 3,
-            max_decode_heap: 8192,
+            // Include the scanner's eight typed body slots and both material copies.
+            max_decode_heap: 65536,
         };
         let schedule = AssignmentWorkScheduleV2 {
             version: 2,

@@ -3673,12 +3673,14 @@ mod tests {
     #[test]
     fn payment_anchor_reopens_only_its_signed_rows_and_exact_journal_head() {
         use misaka_palw_positive_contract::{assignment::rows::AssignmentUseRow, native::KERNEL_AUX_TABLE, rows::NativeRowValue};
-        let (index, mut result, case, funding, ..) = crate::palw_positive_rows_v2::tests::signed_bundle();
-        let (mut a, ..) = crate::palw_positive_assignment_funds_v2::tentative_tests::journal_fixture();
+        use libcrux_ml_dsa::ml_dsa_87::generate_key_pair;
+        let (mut a, ..) = crate::palw_positive_assignment_funds_v2::tentative_tests::journal_fixture_for(
+            *generate_key_pair([2; 32]).verification_key.as_ref(),
+        );
+        a.worker_key = *generate_key_pair([1; 32]).verification_key.as_ref();
+        let (index, result, case, funding, ..) = crate::palw_positive_rows_v2::tests::signed_bundle_for_assignment(1, true, Some(&a), 2);
         let id = a.id();
         a.status = AssignmentStatusV2::Consumed { case: case.case, result: case.result };
-        result.role_assignment = AcceptedMaterial { origin: a.origin, digest: id.0 };
-        result.dependencies = a.dependencies;
         let used = AssignmentUseRow {
             assignment: id,
             case: case.case,
