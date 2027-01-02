@@ -397,6 +397,9 @@ impl VirtualStateProcessor {
             // judged in the legacy arm's order and then by admission v10 — at most one a block
             // reaches here (`PALW_TIR_REGISTRATION_MAX_PER_BLOCK_V1`, the walk's by-name drop).
             Obj::ClassRegisteredTirV1 { class_id, share_permille, admission, .. } => {
+                if self.native_redemption_params_v33.bondless_model_registration() && point.block != self.genesis.hash {
+                    return Err("standalone TIR registration disabled, submit a pinned HF proposal for BFT approval".into());
+                }
                 if !self.palw_tir_at(point.daa_score) {
                     return Err(format!(
                         "IR class {class_id} is refused: palw_tir_v1 is not in force at this block (RFC-0002 Phase F)"
@@ -528,7 +531,7 @@ impl VirtualStateProcessor {
                 // Active) the binding is open and carries an empty signature — the fold's identity check is what makes it true.
                 let independent = state.model_registration_key(binding.class_id);
                 let legacy = container::palw_tir_container_binding_signer_v1(state, binding)?;
-                if self.native_redemption_params_v33.bondless_model_registration() && independent.is_none()
+                if self.native_redemption_params_v33.uses_initial_paid_models() && independent.is_none()
                     && self.native_redemption_params_v33.isolated_genesis_model(binding.class_id)
                         .is_none_or(|row| row.container != binding.container_root)
                 {

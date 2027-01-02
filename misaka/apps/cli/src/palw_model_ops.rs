@@ -307,7 +307,7 @@ pub(crate) async fn tir_registration_object_gated(
     artifact: &Path,
     parent: Option<&Path>,
     bond: Option<&str>,
-    identity_proposal: Option<&Path>,
+    identity_proposal: Option<(&Path, kaspa_consensus_core::palw_tb1::mad2_admission::identity::Source)>,
     out: &Path,
     model_id: Option<&str>,
     pack_gate: &crate::pack_gate::PackGateFlags,
@@ -355,7 +355,7 @@ pub(crate) async fn tir_registration_object(
     artifact: &Path,
     parent: Option<&Path>,
     bond: Option<&str>,
-    identity_proposal: Option<&Path>,
+    identity_proposal: Option<(&Path, kaspa_consensus_core::palw_tb1::mad2_admission::identity::Source)>,
     out: &Path,
     model_id: Option<&str>,
     pack_gate: &crate::pack_gate::PackGateFlags,
@@ -393,7 +393,8 @@ pub(crate) async fn tir_registration_object(
     use kaspa_consensus_core::palw_tb1::mad2_admission::{identity, registration, AdmissionProposal};
     let invalid = |reason: &str| CliError::new(exit::CONFIG, reason.to_owned());
     let proposal = match (params.bondless_model_registration(), identity_proposal, bond) {
-        (true, Some(path), None) => {
+        (true, Some((path, source)), None) => {
+            if !identity::valid_source(&source) { return Err(invalid("expected canonical HF repository and pinned commit")); }
             use std::io::Read;
             let mut bytes = Vec::new();
             std::fs::File::open(path).and_then(|file| file.take(4097).read_to_end(&mut bytes))
@@ -405,10 +406,10 @@ pub(crate) async fn tir_registration_object(
                 || proposal.model != entry.class_id() || proposal.artifact_root != entry.artifact_root
                 || params.isolated_genesis_model(proposal.model).is_some()
             { return Err(invalid("different or already initial model, proposal or generation")); }
-            Some(proposal)
+            Some((proposal, source))
         }
         (false, None, Some(_)) => None,
-        _ => return Err(invalid("expected identity proposal for W15, bond for legacy registration")),
+        _ => return Err(invalid("use hf-proposal on HF networks, tir-registration only on legacy networks")),
     };
     let registrant = if let Some(bond) = bond {
         let (txid, index) =
@@ -446,17 +447,34 @@ pub(crate) async fn tir_registration_object(
     );
     let key = key.load_key()?;
     let _writer = nv.writer()?;
-    let object = if let Some(mut proposal) = proposal {
+    let object = if let Some((mut proposal, source)) = proposal {
         proposal.registration_ref = registration::registration_ref(&unsigned).ok_or_else(|| invalid("missing TIR reference"))?;
         if !proposal.matches_registration(&unsigned, proposal.kernel_contract) {
             return Err(invalid("proposal readout does not match the selected artifact"));
         }
-        let terms = identity::commitment(&proposal);
+        let terms = identity::commitment(&proposal, &source);
         let message = identity::message(domain, terms, key.public_key(), &unsigned)
             .ok_or_else(|| invalid("invalid W15 identity"))?;
         let signature = key.sign_with_context(message.as_byte_slice(), identity::CONTEXT);
-        build(identity::encode(terms, key.public_key(), signature.as_ref())
-            .ok_or_else(|| invalid("invalid W15 signature length"))?)?
+        let signed = build(identity::encode(&source, terms, key.public_key(), signature.as_ref())
+            .ok_or_else(|| invalid("invalid HF proposal signature length"))?)?;
+        let wire = registration::candidate_payload(&signed).map_err(|_| invalid("cannot encode MAD2 disclosure"))?;
+        let candidate = serde_json::json!({
+            "network": params.net.to_string(), "classId": proposal.model,
+            "inventoryRoot": proposal.artifact_root, "tokenizerId": entry.class.tokenizer_id,
+            "descriptor": proposal.descriptor, "registrationDisclosureHex": faster_hex::hex_string(&wire),
+            "readout": { "manifest": proposal.readout.manifest, "finalNorm": proposal.readout.final_norm,
+                "scales": proposal.readout.scales.as_slice() },
+        });
+        let bytes = serde_json::to_vec(&candidate).map_err(|_| invalid("cannot encode HF candidate"))?;
+        std::fs::write(out, bytes).map_err(|e| CliError::new(exit::HOST, e.to_string()))?;
+        if ctx.output == OutputFormat::Json {
+            println!("{}", serde_json::json!({"schema": "misaka.palw.hf-proposal.v1", "out": out,
+                "repo": source.uri, "revision": source.revision, "registration_ref": registration::registration_ref(&signed)}));
+        } else {
+            println!("Wrote {} for BFT review. Only an accepted YES adds the model.", out.display());
+        }
+        return Ok(());
     } else {
         let message = misaka_palw_sdk::tir_registration::tir_registration_message_v1(domain, &unsigned)
             .ok_or_else(|| invalid("missing TIR message"))?;

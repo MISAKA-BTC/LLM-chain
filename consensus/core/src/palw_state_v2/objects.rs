@@ -2048,81 +2048,25 @@ fn apply_object_batch_04_v1(
         // court's terminal move — a root claim at a dissected leaf, an acquitting close at any other
         // — exactly as a legacy fused class does (`fused_attention`, ADR-0082 C-5; RFC-0002 F7). It
         // records no held ladder (v10 admits no held program).
-        PalwConsensusObjectV2::ClassRegisteredTirV1 {
-            class_id,
-            artifact_root,
-            slash_value_per_pwu,
-            pwu_rule,
-            initial_target,
-            share_permille,
-            activation_daa,
-            admission,
-        } => {
-            // A fixed initial catalog is part of Genesis, never a paid block.
-            let limit = if let Some(rows) = &builder.extras.initial_paid_catalog {
-                if ctx.daa_score != 0 || ctx.blue_score != 0 || rows.len() != 5
-                    || rows.get(builder.tir_registrations) != Some(&(*class_id, *artifact_root))
+        PalwConsensusObjectV2::ClassRegisteredTirV1 { class_id, artifact_root, admission, .. } => {
+            if let Some(rows) = &builder.extras.initial_paid_catalog {
+                if ctx.daa_score != 0 || ctx.blue_score != 0
+                    || rows.get(builder.genesis_catalog_cursor) != Some(&(*class_id, *artifact_root))
                     || admission.registrant_bond != palw_genesis_registrant_bond_v1() || !admission.signature.is_empty()
                 {
-                    return Err(PalwStateV2Error::TirRegistrationRefused("different Genesis TIR catalog"));
+                    return Err(PalwStateV2Error::TirRegistrationRefused("different Genesis execution descriptor"));
                 }
-                rows.len()
-            } else { PALW_TIR_REGISTRATION_MAX_PER_BLOCK_V1 };
-            if builder.tir_registrations >= limit {
-                return Err(PalwStateV2Error::TirRegistrationsPerBlockExceeded { class: *class_id, max: limit });
+                builder.genesis_catalog_cursor += 1;
+            } else if builder.extras.bondless_model_registration {
+                return Err(PalwStateV2Error::TirRegistrationRefused("model additions require an HF proposal and BFT YES"));
+            } else {
+                let max = PALW_TIR_REGISTRATION_MAX_PER_BLOCK_V1;
+                if builder.tir_registrations >= max {
+                    return Err(PalwStateV2Error::TirRegistrationsPerBlockExceeded { class: *class_id, max });
+                }
+                builder.tir_registrations += 1;
             }
-            builder.tir_registrations += 1;
-            let (record, program) = match builder.params.tir_wide_registration_fence_at(ctx.daa_score) {
-                Some(selected) => crate::palw_tir_registration_dispatch_v1::palw_tir_class_record_selected_v1(
-                    &admission.class,
-                    artifact_root,
-                    &selected,
-                    ctx.daa_score,
-                )
-                .map_err(|_| PalwStateV2Error::TirRegistrationRefused("the carried IR program does not decode"))?,
-                // The old height-only/manual and court1 paths remain exactly
-                // the legacy factory. In particular, neither can admit wide.
-                None => crate::palw_tir_admission_v1::palw_tir_class_record_v1(&admission.class, artifact_root)
-                    .map_err(|_| PalwStateV2Error::TirRegistrationRefused("the carried IR program does not decode"))?,
-            };
-            if record.facts.class_id != *class_id {
-                return Err(PalwStateV2Error::TirRegistrationRefused("the declared class id is not the carried class's"));
-            }
-            // RFC-0002 Phase F's second IR fence: past it the registry records the `Select`-arm credit
-            // (each arm-only region at the smaller arm's work); below it, the release's vector.
-            let min_select_arms = builder.params.tir_fence2_active_at(ctx.daa_score);
-            let work = || crate::palw_tir_work_v1::palw_tir_model_work_v2(&program, &admission.canonical, min_select_arms).ok();
-            apply_class_registration_v1(
-                builder,
-                ctx,
-                object,
-                PalwClassRegistrationFoldV1 {
-                    class_id,
-                    artifact_root,
-                    slash_value_per_pwu,
-                    pwu_rule,
-                    initial_target,
-                    share_permille,
-                    activation_daa,
-                    registrant: Some(admission.registrant_bond),
-                    fused_attention: !record.dissected.is_empty(),
-                    held: false,
-                    work: Some(&work),
-                },
-            )?;
-            if builder.extras.model_court_window_active && !record.dissected.is_empty() {
-                let window = builder
-                    .extras
-                    .class_court_windows
-                    .get(class_id)
-                    .copied()
-                    .filter(|window| *window >= builder.params.window_court())
-                    .ok_or(PalwStateV2Error::ClassCourtWindowMissing(*class_id))?;
-                builder.write_class_court_window(*class_id, Some(window))?;
-            }
-            builder.write_tir_class(*class_id, Some(record))?;
-            // **RFC-0007 Part II**: past `palw_witness_manifest_v1` the class pins its witness profile (infallible).
-            palw_mesh_fold_v1::record_witness_profile_v1(builder, ctx, class_id, &program, admission.class.layout.max_context)?;
+            install_execution_model(builder, ctx, object, None)?;
         }
         PalwConsensusObjectV2::ClassSemanticsDeclaredV1 { declaration, .. } => {
             if !builder.extras.class_semantics_active {
@@ -4692,5 +4636,82 @@ pub(super) fn apply_tir_designated_event_v1(
         None => builder.state.tir_designated.records.remove(&key),
     };
     builder.entries.push(PalwDeltaEntryV2::TirDesignated { key, old, new });
+    Ok(())
+}
+
+/// Common execution metadata fold. HF approval invokes it directly, without
+/// dispatching a registration transaction or spending a legacy registration slot.
+pub(super) fn install_execution_model(
+    builder: &mut TransitionBuilder<'_>,
+    ctx: &PalwBlockContextV2,
+    object: &PalwConsensusObjectV2,
+    approved_window: Option<u64>,
+) -> Result<(), PalwStateV2Error> {
+    let PalwConsensusObjectV2::ClassRegisteredTirV1 {
+        class_id,
+        artifact_root,
+        slash_value_per_pwu,
+        pwu_rule,
+        initial_target,
+        share_permille,
+        activation_daa,
+        admission,
+    } = object else {
+        return Err(PalwStateV2Error::TirRegistrationRefused("missing execution descriptor"));
+    };
+    if builder.extras.bondless_model_registration && builder.extras.initial_paid_catalog.is_none() {
+        object_preconditions_v1(&builder.state, builder.params, builder.extras, ctx, object, |_| false)?;
+    }
+    let (record, program) = match builder.params.tir_wide_registration_fence_at(ctx.daa_score) {
+        Some(selected) => crate::palw_tir_registration_dispatch_v1::palw_tir_class_record_selected_v1(
+            &admission.class,
+            artifact_root,
+            &selected,
+            ctx.daa_score,
+        )
+        .map_err(|_| PalwStateV2Error::TirRegistrationRefused("the carried IR program does not decode"))?,
+        // The old height-only/manual and court1 paths remain exactly
+        // the legacy factory. In particular, neither can admit wide.
+        None => crate::palw_tir_admission_v1::palw_tir_class_record_v1(&admission.class, artifact_root)
+            .map_err(|_| PalwStateV2Error::TirRegistrationRefused("the carried IR program does not decode"))?,
+    };
+    if record.facts.class_id != *class_id {
+        return Err(PalwStateV2Error::TirRegistrationRefused("the declared class id is not the carried class's"));
+    }
+    // RFC-0002 Phase F's second IR fence: past it the registry records the `Select`-arm credit
+    // (each arm-only region at the smaller arm's work); below it, the release's vector.
+    let min_select_arms = builder.params.tir_fence2_active_at(ctx.daa_score);
+    let work = || crate::palw_tir_work_v1::palw_tir_model_work_v2(&program, &admission.canonical, min_select_arms).ok();
+    apply_class_registration_v1(
+        builder,
+        ctx,
+        object,
+        PalwClassRegistrationFoldV1 {
+            class_id,
+            artifact_root,
+            slash_value_per_pwu,
+            pwu_rule,
+            initial_target,
+            share_permille,
+            activation_daa,
+            registrant: Some(admission.registrant_bond),
+            fused_attention: !record.dissected.is_empty(),
+            held: false,
+            work: Some(&work),
+        },
+    )?;
+    if builder.extras.model_court_window_active && !record.dissected.is_empty() {
+        let window = approved_window.or_else(|| builder
+            .extras
+            .class_court_windows
+            .get(class_id)
+            .copied())
+            .filter(|window| *window >= builder.params.window_court())
+            .ok_or(PalwStateV2Error::ClassCourtWindowMissing(*class_id))?;
+        builder.write_class_court_window(*class_id, Some(window))?;
+    }
+    builder.write_tir_class(*class_id, Some(record))?;
+    // **RFC-0007 Part II**: past `palw_witness_manifest_v1` the class pins its witness profile (infallible).
+    palw_mesh_fold_v1::record_witness_profile_v1(builder, ctx, class_id, &program, admission.class.layout.max_context)?;
     Ok(())
 }

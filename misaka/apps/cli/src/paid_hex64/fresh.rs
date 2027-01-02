@@ -1,5 +1,4 @@
-//! MAD2CD01 carries an already signed registration. It is not an HX01
-//! definition and publishing it never registers a class or creates a market.
+//! MAD2CD01 is disclosure only. On HF networks the selected YES installs the model.
 use super::{
     Config, DecoderSpec, Hash64, PalwChainStateV2, Params, ProposalRequest, canonical_work, check_fee_inputs, fund,
     palw_network_domain_v2_for,
@@ -186,7 +185,7 @@ pub(super) fn prepare(
             .common_admission_update(txs, network.as_bytes(), daa, params, |s, obj| signed(params, s, obj, network).is_ok())
             .ok_or("selected parent refused fresh proposal")?;
         if found != marker
-            || !matches!(opening, Qf1TerminalUpdate::CommonOpening(p, registration::RegistrationOpening::NewRegistration) if *p == proposal)
+            || !matches!(opening, Qf1TerminalUpdate::CommonOpening(p, registration::RegistrationOpening::NewRegistration | registration::RegistrationOpening::HfProposal { .. }) if *p == proposal)
         {
             return Err("unexpected native MAD2 opening".into());
         }
@@ -237,17 +236,23 @@ mod tests {
         ).unwrap();
         assert!(identity::decode(&object).is_none());
         let signer = ValidatorKey::from_seed([41;32]);
-        let terms = identity::commitment(&proposal);
+        let pin = identity::Source { uri: "https://huggingface.co/owner/model".into(), revision: "a".repeat(40) };
+        let terms = identity::commitment(&proposal, &pin);
         let msg = identity::message(h(8), terms, signer.public_key(), &object).unwrap();
         let sig = signer.sign_with_context(msg.as_byte_slice(), identity::CONTEXT);
         let PalwConsensusObjectV2::ClassRegisteredTirV1 { admission, .. } = &mut object else { unreachable!() };
-        admission.signature = identity::encode(terms, signer.public_key(), &sig).unwrap();
+        admission.signature = identity::encode(&pin, terms, signer.public_key(), &sig).unwrap();
         proposal.registration_ref = registration::registration_ref(&object).unwrap();
         assert!(identity::matches(&proposal, &object));
+        let mut changed = object.clone();
+        let PalwConsensusObjectV2::ClassRegisteredTirV1 { admission, .. } = &mut changed else { unreachable!() };
+        *admission.signature.last_mut().unwrap() = b'b';
+        assert!(!identity::matches(&proposal, &changed));
+        assert_ne!(registration::registration_ref(&changed), Some(proposal.registration_ref));
         assert!(!identity::matches(&AdmissionProposal { generation:2, ..proposal }, &object));
         assert!(!identity::matches(&AdmissionProposal { deadline_exclusive:100, ..proposal }, &object));
         let verify = |object:&PalwConsensusObjectV2, network| {
-            let (scope, key, signature) = identity::decode(object).unwrap();
+            let (scope, key, signature, _) = identity::decode(object).unwrap();
             let msg = identity::message(network, scope, key, object).unwrap();
             kaspa_txscript::verify_mldsa87_with_context(key, msg.as_byte_slice(), signature, identity::CONTEXT).unwrap_or(false)
         };

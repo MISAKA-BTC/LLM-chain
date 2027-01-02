@@ -79,7 +79,7 @@ Devnet・Testnet・Mainnetは同じ配布バイナリを起動設定で切り替
 
 ## 3. モデル追加はBFTのみ
 
-**T13新規Genesisのモデル登録（2027-01-02 正式採択・未発効）。** 初期モデルは固定したGenesisから一度だけ認可する。起動後のBFT追加を含め、モデルを登録するための担保は不要とする。採掘・検証・資料供給など実際に引き受ける役務には元の担保・原資・予約条件を適用する。[登録と引受けの境界](rfc/0007-bft-model-admission.md#model-registration)
+**T13新規Genesisのモデル登録（2027-01-02 正式採択・未発効）。** 初期モデルは固定したGenesisから一度だけ認可する。起動後の追加は[HFの固定版へのBFT承認](rfc/0007-bft-model-admission.md#hf-bft-only)に一本化する。独立したTIR登録取引は受理しない。起動後のBFT追加を含め、モデルを登録するための担保は不要とする。採掘・検証・資料供給など実際に引き受ける役務には元の担保・原資・予約条件を適用する。[登録と引受けの境界](rfc/0007-bft-model-admission.md#model-registration)
 
 新規モデルの正式追加は、共通技術互換と有効なBFT YES定足数に基づく。kernel自動解析のPASS、timeout、別経路のfallbackでは追加しない。BFT採否に数学的証明・品質証明・費用測定の提出を必須としない。未評価はUNKNOWNとして保持する。
 
@@ -91,7 +91,7 @@ Devnet・Testnet・Mainnetは同じ配布バイナリを起動設定で切り替
 
 MOE3では全モデルが係数1.0、一意なPOSITION市場、同じBFT管理を持つ。genesisの差はcreator不在であり、停止免除や市場免除を設けない。稼働後にgenesis originを付ける追加経路、特別なfork経済分類を設けない。
 
-coinbase CはMiner用POSITION購入50%、LP用POSITION購入20%、MISAKA永久LP20%、PanelMISAKA5%、BFT MISAKA5%。整数残差は規定式に従う。T13系新規Genesisの[継続運転・復旧予算](rfc/0016-position-market-and-rewards.md#low-participation)（2027-01-01 正式採択・未発効）では、このBFT枠の内数として通常coinbase総額の最大2%を充てる。追加発行やBFT権限の拡大は行わない。通常売買の市場手数料は全モデルで5%のburnのみ。BFTによる追加モデルも登録者手数料は0%。旧契約は受付時の規則で精算する。[RFC-0016](rfc/0016-position-market-and-rewards.md)。
+coinbase CはMiner用POSITION購入50%、LP用POSITION購入20%、MISAKA永久LP20%、PanelMISAKA5%、BFT MISAKA5%。整数残差は規定式に従う。T13系新規Genesisの[継続運転・復旧予算](rfc/0016-position-market-and-rewards.md#low-participation)（2027-01-01 正式採択・未発効）では、このBFT枠の内数として通常coinbase総額の最大2%を充てる。追加発行やBFT権限の拡大は行わない。T13新規Genesisの[通常売買手数料](rfc/0016-position-market-and-rewards.md#developer-fee)は利用者が発注した買い・売りの各約定総額の5%。採掘報酬による内部購入、永久LP追加、報酬配布、プロトコルによる自動再投資からは登録者・開発者へ配分しない。BFT追加時に開発者と受取先を確認したモデルでは4%を消却し、1%を開発者へ配分する。初期モデルと配分指定のないモデルは5%を消却する。登録だけでは受給権を生じない。旧契約は受付時の規則で精算する。[RFC-0016](rfc/0016-position-market-and-rewards.md)。
 
 ## 5. 停止・廃止・個人責任
 

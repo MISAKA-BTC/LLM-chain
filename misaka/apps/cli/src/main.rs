@@ -2709,8 +2709,34 @@ enum PalwCmd {
         #[arg(long, requires = "material_out")]
         dsl_payload: Option<std::path::PathBuf>,
     },
-    /// Write an IR registration. W15 uses --identity-proposal and a personal signing key.
-    /// Older contracts retain --bond. Submission and BFT approval are separate.
+    /// Sign a pinned HF candidate for MAD2. BFT YES installs it without a second submission.
+    HfProposal {
+        #[command(flatten)]
+        key: KeyArgs,
+        #[arg(long)]
+        artifact: std::path::PathBuf,
+        #[arg(long)]
+        parent: Option<std::path::PathBuf>,
+        /// https://huggingface.co/owner/repository
+        #[arg(long)]
+        repo: String,
+        /// Full lowercase commit ID, never a branch or tag.
+        #[arg(long)]
+        revision: String,
+        /// Borsh AdmissionProposal with registration_ref zeroed.
+        #[arg(long)]
+        proposal: std::path::PathBuf,
+        /// Native MAD2 candidate JSON.
+        #[arg(long)]
+        out: std::path::PathBuf,
+        #[arg(long)]
+        model_id: Option<String>,
+        #[command(flatten)]
+        pack_gate: pack_gate::PackGateFlags,
+        #[arg(long, value_name = "LABEL")]
+        accept_unverified_state: Option<String>,
+    },
+    /// Legacy bonded registration. Disabled on HF-only networks.
     TirRegistration {
         #[command(flatten)]
         key: KeyArgs,
@@ -2724,11 +2750,8 @@ enum PalwCmd {
         #[arg(long)]
         parent: Option<std::path::PathBuf>,
         /// Legacy registrant bond, <txid>:<index>.
-        #[arg(long, required_unless_present = "identity_proposal", conflicts_with = "identity_proposal")]
-        bond: Option<String>,
-        /// W15 Borsh AdmissionProposal with registration_ref zeroed. All other terms are signed.
         #[arg(long)]
-        identity_proposal: Option<std::path::PathBuf>,
+        bond: String,
         /// Where to write the borsh `PalwConsensusObjectV2`.
         #[arg(long)]
         out: std::path::PathBuf,
@@ -4422,7 +4445,7 @@ async fn run_cli() -> std::process::ExitCode {
                     | BondCmd::Status { .. } | BondCmd::Capability { .. } | BondCmd::Retire { .. })
                 | Command::Wallet(WalletCmd::Utxo(UtxoCmd::List { .. }) | WalletCmd::Send { .. } | WalletCmd::QuoteSend { .. } | WalletCmd::PaymentReceipt { .. })
                 | Command::Evm(EvmCmd::DepositLock { .. } | EvmCmd::Claim { .. } | EvmCmd::Refund { .. })
-                | Command::Palw(PalwCmd::TirRegistration { .. } | PalwCmd::SubmitObject { .. }
+                | Command::Palw(PalwCmd::HfProposal { .. } | PalwCmd::TirRegistration { .. } | PalwCmd::SubmitObject { .. }
                     | PalwCmd::Gc2Panel(_) | PalwCmd::Gc2Deal(_) | PalwCmd::Gc2Plan(_) | PalwCmd::Gc2Capacity(_)
                     | PalwCmd::NaturalTarget { .. } | PalwCmd::QuoteJobEconomics { .. } | PalwCmd::PrepareReviewJob { .. } | PalwCmd::ReviewJobStatus { .. } | PalwCmd::ReviewJobDelivery(_)
                     | PalwCmd::MinimalOperator(_) | PalwCmd::ResidentAuthority(_) | PalwCmd::SignReviewJob(_) | PalwCmd::ServiceReceipt{..} | PalwCmd::RestoreServicePacket{..}
@@ -5569,12 +5592,20 @@ async fn run_cli() -> std::process::ExitCode {
                 palw_batch::stop(ctx, &key.source(), &bond, &claim, source, submit, maximum_fee_sompi).await
             })
         }
+        Command::Palw(PalwCmd::HfProposal {
+            key, artifact, parent, repo, revision, proposal, out, model_id, pack_gate, accept_unverified_state,
+        }) => Box::pin(async move {
+            let source = kaspa_consensus_core::palw_tb1::mad2_admission::identity::Source { uri: repo, revision };
+            palw_model_ops::tir_registration_object_gated(
+                ctx, &key.source(), &artifact, parent.as_deref(), None, Some((&proposal, source)),
+                &out, model_id.as_deref(), &pack_gate, accept_unverified_state.as_deref(), false,
+            ).await
+        }),
         Command::Palw(PalwCmd::TirRegistration {
             key,
             artifact,
             parent,
             bond,
-            identity_proposal,
             out,
             model_id,
             pack_gate,
@@ -5587,8 +5618,8 @@ async fn run_cli() -> std::process::ExitCode {
                     &key.source(),
                     &artifact,
                     parent.as_deref(),
-                    bond.as_deref(),
-                    identity_proposal.as_deref(),
+                    Some(&bond),
+                    None,
                     &out,
                     model_id.as_deref(),
                     &pack_gate,

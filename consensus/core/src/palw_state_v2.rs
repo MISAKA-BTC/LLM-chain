@@ -14234,6 +14234,7 @@ struct TransitionBuilder<'a> {
     class_registrations: usize,
     /// **IR class registrations (tag 61) this builder has folded** (RFC-0002 Phase F), against
     /// [`PALW_TIR_REGISTRATION_MAX_PER_BLOCK_V1`]. Not state: one builder is one block's fold.
+    genesis_catalog_cursor: usize,
     tir_registrations: usize,
     /// **Prompt ids this builder has recomputed whole for `PromptNotAnchored { Whole }`** (ADR-0152
     /// v3.1 addendum §4-bis.3), charged BEFORE the adjudicator runs, against
@@ -16379,7 +16380,7 @@ fn apply_palw_transition_v7_inner(
     ordered_prefix::apply_ordered_prefix_v1(&mut builder, parent, ctx, accepted_objects)?;
     if let Some(models) = &extras.initial_paid_catalog {
         if parent.last_point().is_some() || ctx.daa_score != 0 || ctx.blue_score != 0 || models.len() != 5
-            || builder.tir_registrations != models.len() || extras.autonomous_genesis_models.is_some()
+            || builder.genesis_catalog_cursor != models.len() || builder.tir_registrations != 0 || extras.autonomous_genesis_models.is_some()
         {
             return Err(PalwStateV2Error::DeltaMismatch("incomplete or repeated initial paid catalog"));
         }

@@ -4758,7 +4758,19 @@ pub(super) fn fold_terminal_court(
                 builder.write_kernel_row_encoded_v1(TABLE, &[super::common_admission::REGISTERED_HEX64_OPENING, p.model.as_byte_slice()].concat(), Some(&point.block))?;
             }
             super::common_admission::record_opening(builder, point, &p)?;
-            if let crate::palw_tb1::mad2_admission::registration::RegistrationOpening::CanonicalWork(verified) = opening {
+            use crate::palw_tb1::mad2_admission::registration::RegistrationOpening;
+            let work = match opening {
+                RegistrationOpening::HfProposal { disclosure, window, work } => {
+                    super::common_admission::stage_hf(builder, point, &p, window, disclosure)?;
+                    work
+                }
+                RegistrationOpening::CanonicalWork(verified) => Some(verified),
+                RegistrationOpening::NewRegistration if builder.extras.bondless_model_registration => {
+                    return Err(mismatch("expected pinned HF disclosure"));
+                }
+                _ => None,
+            };
+            if let Some(verified) = work {
                 super::canonical_ccu::record_opening(builder, point, &p, &verified)?;
             }
             return Ok(());

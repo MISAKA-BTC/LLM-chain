@@ -570,6 +570,9 @@ pub async fn submit_objects_with_funding_and_journal(
     }
 
     let nv = connect(ctx).await?;
+    if nv.params.bondless_model_registration() && objects.iter().any(|(_, obj, _)| registration_identity_v1(obj).is_some()) {
+        return Err(CliError::generic("model additions require hf-proposal and BFT approval"));
+    }
     let sender = &nv.client;
     let check_tip = || async {
         if let Some(expected) = reviewed_tip {

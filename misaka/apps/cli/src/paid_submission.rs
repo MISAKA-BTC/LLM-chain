@@ -142,11 +142,14 @@ fn check_fresh_group(
         return Err(error("inactive fresh TIR policy or invalid proposal deadline"));
     }
     let kernel = registration::active_kernel(params, daa).ok_or_else(|| error("inactive TIR kernel"))?;
-    if !matches!(&object, kaspa_consensus_core::palw_state_v2::PalwConsensusObjectV2::ClassRegisteredTirV1 { admission, .. }
-        if admission.signature.len() == kaspa_consensus_core::mldsa87_primitives::MLDSA87_SIGNATURE_LEN)
-        || !proposal.matches_registration(&object, kernel)
-    {
-        return Err(error("fresh TIR proposal differs from its exact signed registration"));
+    let identity_matches = if params.bondless_model_registration() {
+        kaspa_consensus_core::palw_tb1::mad2_admission::identity::matches(&proposal, &object)
+    } else {
+        matches!(&object, kaspa_consensus_core::palw_state_v2::PalwConsensusObjectV2::ClassRegisteredTirV1 { admission, .. }
+            if admission.signature.len() == kaspa_consensus_core::mldsa87_primitives::MLDSA87_SIGNATURE_LEN)
+    };
+    if !identity_matches || !proposal.matches_registration(&object, kernel) {
+        return Err(error("model proposal differs from the signed disclosure"));
     }
     Ok(())
 }
@@ -4266,7 +4269,8 @@ async fn submit_connected(
         }).ok_or_else(|| error("MAD2 packet no longer admissible"))?;
         if let Some(expected) = stage.fresh_commitment {
             if expected.as_bytes() != marker || !matches!(&update,
-                Qf1TerminalUpdate::CommonOpening(_, mad2_admission::registration::RegistrationOpening::NewRegistration))
+                Qf1TerminalUpdate::CommonOpening(_, mad2_admission::registration::RegistrationOpening::NewRegistration
+                    | mad2_admission::registration::RegistrationOpening::HfProposal { .. }))
             {
                 return Err(error("fresh TIR marker or registration changed at the actual native intake parent"));
             }

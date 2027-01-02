@@ -1204,3 +1204,30 @@ fn autonomous_restore_binds_live_registration_to_selected_yes_and_conflict() {
     b.write_kernel_row_encoded_v1(TABLE, &live, Some(&Some(first.block))).unwrap();
     assert!(b.state.check_genesis_market_history(&[], true).is_err());
 }
+
+#[test]
+fn hf_only_vote_requires_the_selected_disclosure_and_no_never_installs_a_class() {
+    let params = params();
+    let mut parent = PalwChainStateV2::genesis();
+    install_admission_route(&mut parent);
+    let opening = ctx(10, 10, 10);
+    let point = ctx(11, 11, 11);
+    let proposal = admission_proposal();
+    let extras = PalwTransitionExtrasV1 {
+        current_protocol_cut: Some(11), bondless_model_registration: true, private_common_admission: true,
+        ..Default::default()
+    };
+    for (anchor, yes, accepted) in [(None, true, false), (Some(point), true, false), (Some(opening), true, false), (Some(opening), false, true)] {
+        let mut builder = TransitionBuilder::new(&parent, &params, false, false, false, false, &extras);
+        common_admission::record_opening(&mut builder, &opening, &proposal).unwrap();
+        if let Some(anchor) = anchor {
+            // Simulate missing or damaged retained data. A NO never interprets the program.
+            common_admission::stage_hf(&mut builder, &anchor, &proposal, None, vec![61]).unwrap();
+        }
+        let vote = AdmissionDecision { anchor: opening.block, proposal, yes, marker: [31; 64] };
+        assert_eq!(common_admission::record_decision(&mut builder, &point, &vote).is_ok(), accepted);
+        assert!(builder.state.class(&proposal.model).is_none());
+        assert!(builder.state.moe3_market(proposal.model).is_none());
+        assert_eq!(builder.tir_registrations, 0);
+    }
+}

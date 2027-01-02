@@ -4710,11 +4710,10 @@ impl Params {
         None
     }
 
+    /// RFC-0007. Pin to the authenticated Genesis contract, never a
+    /// runtime setting or the number of paid models currently online.
     pub fn bondless_model_registration(&self) -> bool {
-        #[cfg(feature = "private-integration-config")]
-        { self.paid_devnet_manifest().is_some_and(|m| m.initial.len() == 5) }
-        #[cfg(not(feature = "private-integration-config"))]
-        { false }
+        self.uses_initial_paid_models() || self.autonomous_model_governance_at(u64::MAX)
     }
 
     pub fn uses_initial_paid_models(&self) -> bool {

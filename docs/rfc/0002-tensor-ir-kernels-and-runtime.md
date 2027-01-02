@@ -6,6 +6,8 @@
 - 規範入口：[設計原則](../PRINCIPLES.md)／[RFC一覧](README.md)
 - 本文は実装の設計を定める。実装・実測・公開有効化の完了を示すものではない。
 
+**T13系の適用範囲。** [HF申請とBFT承認](0007-bft-model-admission.md#hf-bft-only)に従い、独立したTIR登録を廃止する。実行記述の復号、対応演算・形状・資源の検査、G14とCourtでの再計算は維持する。
+
 ## 1. 実行契約
 
 PALW-TIRは型・shape・位置・状態遷移・数値演算を固定する有界tensor programである。Model IDは重みだけでなく、program、tokenizer、数値profile、入力adapter、Readout、trace/checker契約と結び付く。モデル名やURLを実行契約にしない。

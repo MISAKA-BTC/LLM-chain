@@ -12,15 +12,26 @@ mod market_origin;
 
 // Separate selected-state attribution from the legacy collateral owner.
 // The immutable original decision is retained even across reapprovals.
+const HF_PENDING: &[u8] = b"\xFE/MAD2/hf-pending/v1/";
+type PendingHf = (Hash64, Option<u64>, Vec<u8>);
+type HfOrigin = (Hash64, Hash64, Vec<u8>, mad2_admission::identity::Source, Hash64);
 const REGISTRANT_ID: &[u8] = b"\xFE/MAD2/registrant/v1/";
 impl PalwChainStateV2 {
     pub fn model_registration_key(&self, model: Hash64) -> Option<Vec<u8>> {
-        let (block, reference, key): (Hash64, Hash64, Vec<u8>) = self.admission_index(REGISTRANT_ID, model)?;
+        self.hf_proposal_origin(model).map(|(key, _)| key)
+    }
+
+    /// Selected original proposer and pinned source, including after a reapproval.
+    /// Neither the proposer key nor the URL alone authorizes a fee payment.
+    pub fn hf_proposal_origin(&self, model: Hash64) -> Option<(Vec<u8>, mad2_admission::identity::Source)> {
+        let (block, reference, key, source, terms): HfOrigin = self.admission_index(REGISTRANT_ID, model)?;
+        if !mad2_admission::identity::valid_source(&source) { return None; }
         let class = self.class(&model)?;
         let vote = self.common_admission_decision(block)?;
         (class.registrant_bond.is_none() && class.registered_daa > 0 && vote.yes && vote.proposal.model == model
             && vote.proposal.artifact_root == class.artifact_root && vote.proposal.registration_ref == reference
-            && key.len() == 2592 && key.iter().any(|b| *b != 0)).then_some(key)
+            && mad2_admission::identity::commitment(&vote.proposal, &source) == terms
+            && key.len() == 2592 && key.iter().any(|b| *b != 0)).then_some((key, source))
     }
 
     // Missing or corrupt decision history must not turn a signed
@@ -859,6 +870,19 @@ impl PalwChainStateV2 {
         // effective YES. Only a new affirmative decision confers authority.
         if vote.yes {
             self.preflight_model_addition(params, vote.proposal.model, daa).ok()?;
+            if params.bondless_model_registration() && self.class(&vote.proposal.model).is_none() {
+                let (anchor, window, raw): PendingHf = self.admission_index(HF_PENDING, vote.proposal.model)?;
+                let object = mad2_admission::registration::decode_candidate(&raw, params)?;
+                if anchor != vote.anchor || !mad2_admission::identity::matches(&vote.proposal, &object)
+                    || mad2_admission::registration::hf_window(params, self, &object, daa)? != window
+                    || !self.canonical_registration_matches(anchor, &vote.proposal, &object, vote.proposal.kernel_contract).ok()?
+                { return None; }
+                let crate::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else { return None };
+                let families = self.chain_certified_families(PalwCertifiedLaneV1::Attempt);
+                crate::palw_tir_registration_dispatch_v1::palw_tir_registration_preflight_selected_at_v1(
+                    params, bundle, &object, daa, &families,
+                ).ok()?;
+            }
         }
         if mad2_admission::registration::active_kernel(params, daa) != Some(vote.proposal.kernel_contract) {
             return None;
@@ -1178,8 +1202,8 @@ pub(super) fn apply_registration(
         {
             return Err(refused("changed W15 proposal, identity or existing market"));
         }
-        let (_, pk, _) = mad2_admission::identity::decode(object).ok_or_else(|| refused("missing identity"))?;
-        Some((block, vote.proposal.registration_ref, pk.to_vec()))
+        let (terms, pk, _, source) = mad2_admission::identity::decode(object).ok_or_else(|| refused("missing identity"))?;
+        Some((block, vote.proposal.registration_ref, pk.to_vec(), source, terms))
     } else { None };
     if builder.state.read_moe3_market(model)?.is_none() {
         builder.state.require_unopened_market(model)?;
@@ -1261,6 +1285,18 @@ pub(super) fn record_opening(
     Ok(())
 }
 
+// Only one pending disclosure per model. Superseding an expired generation
+// replaces this row. It cannot be reused by a different anchor or branch.
+pub(super) fn stage_hf(
+    builder: &mut TransitionBuilder<'_>, point: &PalwBlockContextV2, p: &AdmissionProposal,
+    window: Option<u64>, raw: Vec<u8>,
+) -> Result<(), PalwStateV2Error> {
+    if !builder.extras.bondless_model_registration || builder.state.class(&p.model).is_some() {
+        return Err(PalwStateV2Error::DeltaMismatch("unexpected HF proposal"));
+    }
+    builder.write_kernel_row_encoded_v1(TABLE, &retirement_key(HF_PENDING, p.model), Some(&(point.block, window, raw)))
+}
+
 pub(super) fn record_decision(
     builder: &mut TransitionBuilder<'_>,
     point: &PalwBlockContextV2,
@@ -1319,7 +1355,19 @@ pub(super) fn record_decision(
             Some(borsh::to_vec(&point.block).expect("decision pointer")),
         )?;
     }
-    builder.write_kernel_row(TABLE, key(b'k', &point.block.as_bytes()), Some(borsh::to_vec(&vote).expect("bounded ballot")))
+    builder.write_kernel_row(TABLE, key(b'k', &point.block.as_bytes()), Some(borsh::to_vec(&vote).expect("bounded ballot")))?;
+    if builder.extras.bondless_model_registration && builder.state.class(&model).is_none() {
+        let (anchor, window, bytes): PendingHf = builder.state.admission_index(HF_PENDING, model)
+            .ok_or(PalwStateV2Error::DeltaMismatch("missing selected HF proposal"))?;
+        if anchor != vote.anchor { return Err(PalwStateV2Error::DeltaMismatch("wrong HF generation")); }
+        builder.write_kernel_row(TABLE, retirement_key(HF_PENDING, model), None)?;
+        if vote.yes {
+            // The opening already passed the bounded native scanner and signature checks.
+            let object = borsh::from_slice(&bytes).map_err(|_| PalwStateV2Error::DeltaMismatch("invalid HF execution descriptor"))?;
+            super::objects::install_execution_model(builder, point, &object, window)?;
+        }
+    }
+    Ok(())
 }
 
 /// Keep the current eligible approval separate from the historical registration

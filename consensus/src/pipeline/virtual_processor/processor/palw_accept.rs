@@ -3325,6 +3325,16 @@ impl VirtualStateProcessor {
             );
             return Ok(None);
         }
+        // HF profiles install classes from the selected decision, never from
+        // an independent registration. Refuse before legacy rent and slot accounting.
+        if self.native_redemption_params_v33.bondless_model_registration() && point.block != self.genesis.hash
+            && matches!(&object,
+                kaspa_consensus_core::palw_state_v2::PalwConsensusObjectV2::ClassRegisteredTirV1 { .. }
+                | kaspa_consensus_core::palw_state_v2::PalwConsensusObjectV2::ClassRegisteredGenV1 { .. }
+                | kaspa_consensus_core::palw_state_v2::PalwConsensusObjectV2::ClassRegistered { .. })
+        {
+            return Ok(None);
+        }
         // **RFC-0002 Phase F: one IR class registration a block reaches admission v10**
         // (`PALW_TIR_REGISTRATION_MAX_PER_BLOCK_V1`). Sizing an IR program costs every node up to
         // seconds, so a further `ClassRegisteredTirV1` is dropped by name HERE — before any rent,
@@ -4518,8 +4528,10 @@ impl VirtualStateProcessor {
             bmr1_finder: None,
             common_admission_from_daa: self.common_admission_from_daa_v1(),
             t12_model_authority_cut: self.native_redemption_params_v33.palw_t12_model_authority.map(|f| f.activation_daa),
-            bondless_model_registration: self.native_redemption_params_v33.bondless_model_registration(),
-            initial_market_route: if point.block == self.genesis.hash && self.native_redemption_params_v33.bondless_model_registration() {
+            bondless_model_registration: if point.block == self.genesis.hash {
+                self.native_redemption_params_v33.uses_initial_paid_models()
+            } else { self.native_redemption_params_v33.bondless_model_registration() },
+            initial_market_route: if point.block == self.genesis.hash && self.native_redemption_params_v33.uses_initial_paid_models() {
                 self.native_redemption_params_v33.palw_current_protocol_cut()
                     .and_then(|cut| self.palw_kernel_route_extras_at(cut)).map(Box::new)
             } else { None },

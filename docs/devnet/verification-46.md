@@ -13,9 +13,13 @@ W15 では SmolLM2 1.7B・135M、Qwen2.5 1.5B A16 8K・2M、Llama 3.2 3B Instruc
 `resume9/public-final55/devnet-verification-gaps.md`（SHA256 `a743c593b24d1c58bc8215cb87b55fefae6eab1b4ae13590b60aac166925a1fd`）。
 下表は原資料のIDと測定条件を保存した。過去の合否は新しい会期に転記しない。
 
+B01・B02で[単独TIR登録の拒否](../rfc/0007-bft-model-admission.md#hf-bft-only)、初期一覧の一括反映、固定版の差替え拒否、YES時の一回開設を確認する。B08で再編、再起動、両IBD後の由来・市場・在庫を照合する。
+
 [初代の直接起動と連続Final](../rfc/0020-devnet-release-and-migration.md#genesis-service)を採用する新版では、A01に直接起動の開始原本と旧復旧の互換検査、A02〜A05に同一任期の2件、A09に通常6交代、C05・D05に共通の開始観測と各時計の終端を紐付ける。旧会期の判定文と記録は保持する。
 
 [モデル登録担保の廃止と初回Final](../rfc/0020-devnet-release-and-migration.md#model-registration)では、B03の無担保による除外は採掘などの実役務に必要な担保を指す。登録担保は不要。A05の初回成立を即時記録し、後続FinalとB01の全モデル実走は個別に判定する。
+
+[開発者配分の検査](../rfc/0020-devnet-release-and-migration.md#developer-fee)をB01・B08・B13・C04〜C06・D01〜D06に含める。報酬処理だけの開発者配分は0、同一EXECでの混在時は利用者の約定分のみとする。初期市場と後発市場を別々に記録し、各側の約定手数料、開発者への実支払、消却、MDC-24算入額を照合する。
 
 ## 最小検証GC2の6時間公開反証（設計採択・未発効）
 

@@ -158,6 +158,11 @@ pub(crate) fn open_bound_hex64(
 #[derive(Clone, PartialEq, Eq)]
 pub enum RegistrationOpening {
     NewRegistration,
+    HfProposal {
+        disclosure: Vec<u8>,
+        window: Option<u64>,
+        work: Option<Box<crate::palw_canonical_ccu_v1::admission::VerifiedModelWorkOpeningV1>>,
+    },
     RegisteredHex64,
     CanonicalWork(Box<crate::palw_canonical_ccu_v1::admission::VerifiedModelWorkOpeningV1>),
 }
@@ -166,7 +171,7 @@ impl RegistrationOpening {
         match self {
             Self::RegisteredHex64 => true,
             Self::CanonicalWork(v) => v.registered_hex64(),
-            Self::NewRegistration => false,
+            Self::NewRegistration | Self::HfProposal { .. } => false,
         }
     }
 }
@@ -184,6 +189,9 @@ pub(crate) fn compatible(
     base.registration_ref = body.base_registration;
     let opening = compatible_base(&base, transactions, params, state, daa, signed)?;
     let verified = verify_opening(body, proposal, &base, transactions, params, state, daa, opening.registered_hex64()).ok()?;
+    if let RegistrationOpening::HfProposal { disclosure, window, .. } = opening {
+        return Some(RegistrationOpening::HfProposal { disclosure, window, work: Some(Box::new(verified)) });
+    }
     Some(RegistrationOpening::CanonicalWork(Box::new(verified)))
 }
 
@@ -209,6 +217,8 @@ fn compatible_base(
             return None;
         }
         let wire = super::carrier(transactions, HEX64_TAG)?;
+        // Existing-model review must never create a new model on the HF profile.
+        if params.bondless_model_registration() && state.moe3_market(proposal.model).is_none() { return None; }
         if !registered_hex64_active(params, daa) { return None; }
         return open_registered_hex64(proposal, state, wire, params, daa).map(|_| RegistrationOpening::RegisteredHex64);
     }
@@ -220,7 +230,32 @@ fn compatible_base(
     let families = state.chain_certified_families(PalwCertifiedLaneV1::Attempt);
     crate::palw_tir_registration_dispatch_v1::palw_tir_registration_preflight_selected_at_v1(params, bundle, &object, daa, &families)
         .ok()?;
-    proposal.matches_registration(&object, kernel).then_some(RegistrationOpening::NewRegistration)
+    if !proposal.matches_registration(&object, kernel) { return None; }
+    if params.bondless_model_registration() {
+        if state.class(&proposal.model).is_some() || state.moe3_market(proposal.model).is_some()
+            || proposal.artifact_root == Hash64::default() { return None; }
+        let window = hf_window(params, state, &object, daa)?;
+        return Some(RegistrationOpening::HfProposal { disclosure: bytes.to_vec(), window, work: None });
+    }
+    Some(RegistrationOpening::NewRegistration)
+}
+
+/// Use the same selected target and history-dependent Court window at opening and YES.
+pub(crate) fn hf_window(
+    params: &Params, state: &crate::palw_state_v2::PalwChainStateV2,
+    object: &PalwConsensusObjectV2, daa: u64,
+) -> Option<Option<u64>> {
+    let crate::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else { return None };
+    let PalwConsensusObjectV2::ClassRegisteredTirV1 { admission, initial_target, .. } = object else { return None };
+    if state.class_target(&bundle.base_class_id).is_some_and(|t| *initial_target != t.target) { return None; }
+    let rules = crate::palw_tir_admission_v1::PalwTirAdmissionRulesV1::at(params, daa)?;
+    let Some(k) = rules.court.filter(|_| rules.model_court_window_active) else { return Some(None) };
+    let court = crate::palw_court_v2::palw_court_params_held_at_v2(bundle, true, rules.held.armed).ok()?;
+    let layout = &admission.class.layout;
+    let window = crate::palw_class_admission_v2::palw_court_window_for_history_v1(
+        k.window_court_daa, true, rules.held.armed, &court, layout.max_context as u64, layout.h_tile.max(1),
+    ).ok()?;
+    Some(Some(window))
 }
 
 /// The bytes following MAD2CD01, with the same native budget as block acceptance.
@@ -265,7 +300,7 @@ pub fn verify_candidate_signature(
     {
         if params.bondless_model_registration() {
             use super::identity;
-            let (terms, key, signature) = identity::decode(object).ok_or("missing W15 registrant identity")?;
+            let (terms, key, signature, _) = identity::decode(object).ok_or("missing W15 registrant identity")?;
             let msg = identity::message(network, terms, key, object).ok_or("invalid W15 registration")?;
             if !verify(key, msg.as_byte_slice(), signature, identity::CONTEXT) {
                 return Err("different W15 registrant signature".into());

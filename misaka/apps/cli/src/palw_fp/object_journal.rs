@@ -186,6 +186,9 @@ pub(super) async fn submit(
     expected: Option<Hash64>, reviewed_tip: Option<Hash64>, reviewed_tip_file: Option<&Path>, directory: &Path,
 ) -> Result<Vec<String>, CliError> {
     let nv = connect(ctx).await?;
+    if nv.params.bondless_model_registration() && registration_identity_v1(object).is_some() {
+        return Err(CliError::generic("model additions require hf-proposal and BFT approval"));
+    }
     let key = ks.load_key()?;
     let payer = key.funding_address(nv.params.prefix());
     // Reuse the ordinary reviewed-pin reader after every expensive startup step.
