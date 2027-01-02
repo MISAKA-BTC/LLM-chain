@@ -1,6 +1,13 @@
 # 実装計画と進捗
 
-## 第56候補の作業中（T13 初期認可とJob引受けの分離）
+## 第57候補　HF固定版の申請とBFT承認への統合
+
+- 統合前のW15を `8dcd63b73e` に保存。`d8b8ab9660` で `b51f2e0fc1` の仕様・共通検査と `5b60cd10c7` の実装を統合。引継ぎどおり複製の土台を除外し、`cb94474998` と比較した。第56候補の本人鍵による単独登録は本候補の受付手順から外す。
+- [RFC-0007](docs/rfc/0007-bft-model-admission.md#hf-bft-only) に従い、初期5種は一覧から一度だけ認可し、最初のJobは準備済みの1種で先行する。後発は `palw hf-proposal` から本人署名、固定版、技術検査を経てMAD2に提出する。選択されたYESと同時にモデルと市場を確定する。開発者の受取権は別審査。旧契約の履歴を保全する。
+- 合意の入口は `registration::compatible`、保存は `common_admission::stage_hf` と `record_decision`、復元は `check_initial_paid_history`。B01・B02・B08とA05を分離し、同一会期で全46項目とTB1追加6群を記録する。試験用ビルドの記録先は親の `evidence/t12-devnet-succession/integrated57a/`。実台帳の確認は未実施。GPT APIは共通予算不足により未送信。
+- 56cの抽出回帰ではGenesis5市場と巻戻しを確認。履歴復元時の観測先端がYESの子へ進むため、原本の受理位置と観測先端を分けて比較する。HFの由来の検査は元決議、登録参照、本人鍵、固定版、署名対象を含む形式に更新。
+
+## 第56候補の記録（T13 初期認可とJob引受けの分離）
 
 基点は `76870203d4dfc48c2647c0ef8c6cdd82ad5d387d`。統合版 `f20b293fcf5a8db802587ec174f83b6fd0e52363` の14文書を差分で取り込んだ。初期モデルと後発登録の規則は [RFC-0007](docs/rfc/0007-bft-model-admission.md#model-registration)・[RFC-0012](docs/rfc/0012-bonds-budgets-and-slashing.md#model-registration)を優先する。旧契約の担保責任は維持する。
 

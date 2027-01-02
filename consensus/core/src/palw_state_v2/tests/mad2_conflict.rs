@@ -1,3 +1,4 @@
+mod hf;
 use super::*;
 use crate::palw_tb1::mad2_admission::{AdmissionDecision, AdmissionProposal};
 
@@ -1032,7 +1033,18 @@ fn exercise_first_exec_opening(fresh: bool) {
     let recovered = crate::palw_user_status_v1::palw_model_allocation_with_history_v1(
         &later, &params, None, end - 1, None, |id| (id == last(7).block).then_some((end - 1, 5)), |_, _, _| None,
     ).unwrap();
-    assert_eq!(recovered["firstExecPool"], assigned);
+    // The assessment identifies the selected tip. Recovering A must not
+    // substitute the YES block's tip for that of its child.
+    let at_tip = |mut expected: serde_json::Value, point: PalwBlockContextV2| {
+        if fresh {
+            let view = &mut expected["models"][0]["measurement"]["assessment"];
+            view["selectedTip"] = serde_json::json!(point.block.to_string());
+            view["selectedBlueScore"] = serde_json::json!(point.blue_score);
+            view["selectedDaa"] = serde_json::json!(point.daa_score);
+        }
+        expected
+    };
+    assert_eq!(recovered["firstExecPool"], at_tip(assigned.clone(), ctx(12, end - 1, 6)));
     let read = |reader: &crate::palw_user_status_v1::FirstExecHistoryV1<'_>| {
         let doc = crate::palw_user_status_v1::palw_model_allocation_with_anchors_v1(
             &later, &params, Some(&model), end - 1, None, |id| (id == last(7).block).then_some((end - 1, 5)),
@@ -1069,7 +1081,8 @@ fn exercise_first_exec_opening(fresh: bool) {
     } else {
         assert_eq!(read(&|_, _, _| panic!("migration must not use the Genesis reader")), *measurement);
     }
-    assert_eq!(pool(&fold(&later, ctx(17, end, 7), None)), pruned);
+    let next = ctx(17, end, 7);
+    assert_eq!(pool(&fold(&later, next, None)), at_tip(pruned, next));
 
     // A YES for a new registration has no listing to consume the plan.
     // It survives the decision block but cannot reset the original deadline.

@@ -299,13 +299,22 @@ mod tests {
         identity.classes.get_mut(&model).unwrap().registrant_bond = None;
         let id_row = (TABLE, retirement_key(REGISTRANT_ID, model));
         let signer = vec![17u8; 2592];
-        identity.kernel_route.as_mut().unwrap().aux.insert(id_row.clone(),
-            borsh::to_vec(&(h(6), proposal.registration_ref, signer.clone())).unwrap());
+        let source = mad2_admission::identity::Source {
+            uri: "https://huggingface.co/owner/model".into(), revision: "a".repeat(40),
+        };
+        let terms = mad2_admission::identity::commitment(&proposal, &source);
+        let original = (h(6), proposal.registration_ref, signer.clone(), source.clone(), terms);
+        identity.kernel_route.as_mut().unwrap().aux.insert(id_row.clone(), borsh::to_vec(&original).unwrap());
+        assert_eq!(identity.hf_proposal_origin(model), Some((signer.clone(), source.clone())));
         assert_eq!(identity.model_registration_key(model), Some(signer.clone()));
         identity.check_genesis_market_history(&[], true).unwrap();
         assert!(!identity.genesis_market_matches(model, proposal.artifact_root));
+        let mut changed = original.clone();
+        changed.3.revision = "b".repeat(40);
+        identity.kernel_route.as_mut().unwrap().aux.insert(id_row.clone(), borsh::to_vec(&changed).unwrap());
+        assert!(identity.check_genesis_market_history(&[], true).is_err());
         identity.kernel_route.as_mut().unwrap().aux.insert(id_row,
-            borsh::to_vec(&(h(6), h(99), signer)).unwrap());
+            borsh::to_vec(&(h(6), h(99), signer, source, terms)).unwrap());
         assert!(identity.model_registration_key(model).is_none());
         assert!(identity.check_genesis_market_history(&[], true).is_err());
         for (k, _) in rows {
