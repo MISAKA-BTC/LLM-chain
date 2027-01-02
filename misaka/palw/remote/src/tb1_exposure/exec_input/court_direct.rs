@@ -653,7 +653,13 @@ mod tests {
 
     #[test]
     fn direct_budget_protects_split_response_deadlines_and_elapsed_review() {
-        let options = Options { providers: vec![], timeout_ms: 5000, public_reserve_ms: 300 };
+        let options = Options {
+            providers: vec!["127.0.0.1:10001".parse().unwrap()],
+            timeout_ms: 5000,
+            max_bytes: 65536,
+            public_reserve_ms: 300,
+        };
+        options.validate(true).unwrap();
         assert_eq!(budget(&options, 500, Duration::ZERO, 100, 2), (402, 98));
         assert_eq!(budget(&options, 500, Duration::from_micros(97_001), 100, 2), (402, 0));
         assert_eq!(budget(&options, 300, Duration::ZERO, 1, 1), (300, 0));
