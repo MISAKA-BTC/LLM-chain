@@ -4730,6 +4730,14 @@ impl Params {
         { let _ = accepted; None }
     }
 
+    /// All five container identities are part of the pinned Genesis, including the first Job's.
+    pub fn prebound_paid_fleet(&self) -> bool {
+        #[cfg(feature = "private-integration-config")]
+        { self.paid_devnet_manifest().is_some_and(|m| m.prebound_fleet()) }
+        #[cfg(not(feature = "private-integration-config"))]
+        { false }
+    }
+
     pub fn isolated_genesis_model(&self, model: crate::Hash64) -> Option<IsolatedModel<'_>> {
         #[cfg(feature = "private-integration-config")]
         { self.paid_devnet_manifest()?.initial_terms(model) }

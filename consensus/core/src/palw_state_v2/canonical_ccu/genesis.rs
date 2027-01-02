@@ -249,6 +249,16 @@ impl PalwChainStateV2 {
         self.check_market_fee_history(params)?;
         if let Some(catalog) = params.initial_paid_catalog() {
             self.check_initial_paid_history(&catalog)?;
+            if params.prebound_paid_fleet() {
+                for (model, root) in catalog {
+                    let expected = params.isolated_genesis_model(model).ok_or_else(|| invalid("missing initial model"))?;
+                    if expected.artifact != root || palw_tir_bound_container_v1(self, model).is_none_or(|row| {
+                        row.bound_daa != 0 || row.container_root != expected.container || row.inner_leaf_count != expected.leaves
+                    }) {
+                        return Err(invalid("missing or changed initial model binding"));
+                    }
+                }
+            }
         }
         if let Some(models) = params.autonomous_genesis_models() {
             let point = self.last_point().ok_or_else(|| invalid("missing Genesis registry checkpoint"))?;

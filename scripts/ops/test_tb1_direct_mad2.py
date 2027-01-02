@@ -194,6 +194,44 @@ class DirectAdmission(TestCase):
         with self.assertRaises(ValueError):
             a._paired_rows(book)
 
+    def test_prebound_catalog_has_no_registration_payment_or_signature_stage(self):
+        from testnet12_tb1_edge_worker.direct_admission import _stages, preparation
+        from w15_fixture import catalog
+        book = self.book()
+        rows = catalog()
+        rows[0].update(boundAtGenesis=True, container=model.g.CONTAINER)
+        native = dict(self.native, splitGenesis=True, genesisModels=rows)
+        book.update(genesisModels=rows)
+        meta = book["admission"]
+        meta.update(boundAtGenesis=True, bindingFromDaa=0, genesisReference=rows[0]["acceptedModel"], bindingCapSompi=0)
+        pair = book["paidPair"]
+        lanes = a._pair_routes(pair,self.addresses,self.wire)
+        with patch.object(model, "direct_committee", return_value=model.direct_committee(self.wire,self.native)):
+            plan = a._admission_routes(self.root,native,self.wire,self.addresses,lanes,self.duty,15)
+        self.assertEqual(plan["bindingCapSompi"],0)
+        self.assertEqual(plan["voteSlots"],[])
+        spec = dict(join=purpose(12),registration=purpose(14),ready=[purpose(15)])
+        book["lanes"] = [a._lane(i,native,dict(feeCapSompi=4000000),spec,self.addresses[i],20,route)
+                         for i,route in enumerate(lanes)]
+        self.assertEqual(len(a._paired_rows(book)),9)
+        self.assertEqual(_stages(meta),("enroll","capital"))
+        flat = [r for lane in book["lanes"] for r in lane["rows"]]
+        self.assertEqual([r["transactions"] for r in a.funding_rounds(book["lanes"])],[8,8,8])
+        self.assertNotIn("modelBinding",[r["stage"] for r in flat])
+        held = a._budget(a.CEILINGS,dict.fromkeys(a.CEILINGS,0),dict(cumulativeCapSompi=3600000,exposureSompi=100),
+                         flat,admission=meta)["heldSompi"]
+        self.assertEqual(held["dedicatedGenesisFees"],0)
+        self.assertGreater(min(held["committee"],held["capital"],held["roles"]),0)
+        prefix = preparation(book,dict(activation_daa=16,exec_annex=dict(activation_daa=24),maturity=dict(from_daa=16)),3000)
+        self.assertIsNone(prefix["bindingParentDaa"])
+        self.assertEqual((prefix["enrollmentParentDaa"],prefix["capitalChildDaa"]),(16,20))
+        meta["bindingFromDaa"] = 14
+        with self.assertRaisesRegex(ValueError, "prebound"):
+            preparation(book,dict(activation_daa=16,exec_annex=dict(activation_daa=24)),3000)
+        del rows[0]["boundAtGenesis"]
+        with self.assertRaises(ValueError):
+            a._paired_rows(book)
+
     def test_initial_genesis_drops_only_model_proposal_and_vote(self):
         from testnet12_tb1_edge_worker.direct_admission import initial_calendar
         book = self.book()

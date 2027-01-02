@@ -7,6 +7,10 @@ use crate::palw_tir_container_v1::{PalwTirContainerBindingV1, check_tir_containe
 
 pub(super) const LIMIT: usize = 1 << 20;
 pub(super) const FLEET_SIZE: usize = 5;
+// New manifests commit to the first binding in their wire discriminator.
+// Counts 1 and 5 keep the original W15 genesis and selected history.
+const BOUND_FLEET: u8 = 0x85;
+const FIRST_CONTAINER: &[u8] = include_bytes!("../../../../../docs/evidence/palw/testnet12-smollm2-initial-binding.borsh");
 
 #[derive(serde::Deserialize)]
 struct Source {
@@ -82,7 +86,8 @@ pub(super) fn parse(mut raw: &[u8], first: &[u8]) -> io::Result<Vec<Initial>> {
     if raw.len() > LIMIT || faster_hex::hex_string(&Sha256::digest(first)) != MODEL_OPENING_SHA256 {
         return Err(invalid());
     }
-    let count = u8::deserialize_reader(&mut raw)?;
+    let tag = u8::deserialize_reader(&mut raw)?;
+    let count = if tag == BOUND_FLEET { FLEET_SIZE as u8 } else { tag };
     if !matches!(usize::from(count), 1 | FLEET_SIZE) { return Err(invalid()); }
     let sources: [Source; FLEET_SIZE] = serde_json::from_str(include_str!("w15-sources.json")).map_err(io::Error::other)?;
     let mut origins = HashSet::new();
@@ -124,10 +129,13 @@ pub(super) fn parse(mut raw: &[u8], first: &[u8]) -> io::Result<Vec<Initial>> {
             || (!prior.convert && (source != model || prior.artifact != root || digest != root))
             || (prior.convert && sources.iter().any(|s| s.model == model))
         { return Err(invalid()); }
-        // The first class retains its ordinary paid binding stage. All other
-        // Genesis-only sentinel classes carry their complete tag-175 opening.
         let leaves = u64::from(decoded.spec.inventory_leaves);
-        let binding = if i == 0 { None } else {
+        let binding = if i == 0 && tag == BOUND_FLEET {
+            if faster_hex::hex_string(&Sha256::digest(FIRST_CONTAINER)) != "7c340b64da102b5bf72c6068d093049b1aa519fe41bea83a0f8e086e3770961d" {
+                return Err(invalid());
+            }
+            Some(bound_container(FIRST_CONTAINER, model, container, root, &class, leaves)?)
+        } else if i == 0 { None } else {
             Some(bound_container(field(&mut raw, LIMIT)?, model, container, root, &class, leaves)?)
         };
         let tir_sha256 = if prior.convert {
@@ -174,6 +182,40 @@ impl GenesisManifest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_paid_container_opens_at_genesis_without_a_registration_transaction() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../../docs/evidence/palw/testnet12-smollm2-1.7b-hex64-candidate.json"
+        )).unwrap();
+        let raw = fixture["programDisclosureHex"].as_str().unwrap().as_bytes();
+        let mut program = vec![0; raw.len() / 2];
+        faster_hex::hex_decode(raw, &mut program).unwrap();
+        let (layout, base, frame) = split_hex64_program(&program).unwrap();
+        let binding: PalwTirContainerBindingV1 = borsh::from_slice(FIRST_CONTAINER).unwrap();
+        let root: Hash64 = serde_json::from_value(fixture["inventoryRoot"].clone()).unwrap();
+        let descriptor: Hash64 = serde_json::from_value(fixture["descriptor"].clone()).unwrap();
+        let class = crate::palw_tir_class_v1::PalwTirClassV1 {
+            version: 1, program: binding.opening.program.clone(), layout: borsh::from_slice(layout).unwrap(),
+            tokenizer_id: binding.opening.tokenizer_id,
+        };
+        let opening = borsh::to_vec(&(root, &class)).unwrap();
+        assert_eq!(faster_hex::hex_string(&Sha256::digest(&opening)), MODEL_OPENING_SHA256);
+        let model = class.class_id(&root);
+        let decoded = crate::palw_qf1::decoder_spec::DecoderSpec::open_registered(
+            &descriptor.as_bytes(), base, frame, model, root, &class,
+        ).unwrap();
+        let leaves = u64::from(decoded.spec.inventory_leaves);
+        assert_eq!(*bound_container(FIRST_CONTAINER, model, binding.container_root, root, &class, leaves).unwrap(), binding);
+        assert!(bound_container(FIRST_CONTAINER, model, binding.container_root, root, &class, leaves+1).is_err());
+        // A single opening cannot claim all five authorizations.
+        let mut wire = vec![1];
+        for id in [model, descriptor, binding.container_root] { wire.extend(id.as_bytes()); }
+        wire.extend(borsh::to_vec(&program).unwrap());
+        assert!(parse(&wire, &opening).unwrap()[0].binding.is_none());
+        wire[0] = BOUND_FLEET;
+        assert!(parse(&wire, &opening).is_err());
+    }
 
     #[test]
     fn initial_binding_reopens_the_exact_container_and_leaf_count() {

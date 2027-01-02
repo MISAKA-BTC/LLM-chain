@@ -12,6 +12,7 @@ from types import SimpleNamespace
 
 from protected_claim_observation import hash64, require, unsigned
 from tb1_paid_limits import CEILINGS
+from testnet12_tb1_edge_model_gate import prebound_fleet
 from testnet12_mad2_room import LIMIT as BLOCK_MASS_LIMIT
 from testnet12_mad2_payments import canonical, private_directory, retained, sync_directory
 from testnet12_selected_carrier import receipt
@@ -41,7 +42,8 @@ def _budget(budget, reserved, fixed, rows, *, admission=None):
         held["committee"] = 4 * unsigned(admission["serviceBondSompi"])
         held["capital"] = unsigned(admission["assignmentSompi"])
         held["dedicatedGenesisFees"] = unsigned(admission["bindingCapSompi"])
-        require(min(held[k] for k in ("capital","committee","dedicatedGenesisFees")) > 0,
+        require(min(held[k] for k in ("capital","committee")) > 0
+                and (held["dedicatedGenesisFees"] == 0) == (admission.get("boundAtGenesis") is True),
                 "missing initial MAD2 obligations")
     remaining = {k:budget[k]-reserved[k]-held[k] for k in budget}
     require(min(remaining.values()) >= 0, "insufficient uncommitted session budget")
@@ -106,7 +108,9 @@ def chains(lane):
     payer = lane['payer']
     rows = lane['rows']
     cut = 4 if len(rows)>3 and rows[3]["stage"] in {kind+"2" for kind in PAIR_FEES} else 3
-    width = (4 if i == 1 else 3) if lane.get("initialModels") is True else 4
+    width = 4
+    if lane.get("initialModels") is True:
+        width = 4 if i == 1 and not lane.get("boundAtGenesis") else 3
     require(i<4 and len(rows) == cut+width
             and (cut==3 or rows[3]["stage"] in {kind+"2" for kind in PAIR_FEES})
             and [r['stage'] for r in rows[:3]]==['join','registration','ready']
@@ -155,7 +159,11 @@ def _lane(i, native, seat, spec, addresses, until, extra=(), *, follow=None):
     if split:
         if "genesisModels" in native:
             roots["initialModels"] = True
-        require(len(spec['ready'])==1 and len(extra)==(3 if "genesisModels" in native and i != 1 else 4), "W14 requires a complete two-Job funding inventory")
+        if prebound_fleet(native):
+            roots["boundAtGenesis"] = True
+            require(all(role != "modelBinding" for role, _, _ in extra), "unexpected Genesis binding fee")
+        short = "genesisModels" in native and (i != 1 or prebound_fleet(native))
+        require(len(spec['ready'])==1 and len(extra)==(3 if short else 4), "W14 requires a complete two-Job funding inventory")
         roots['secondRoot'] = f.coin(native['premineTxid'],49+i,OWNER_FLOAT//2,owner,0)
         # Place the small binding output in the last round, away from Ready.
         extra = sorted(extra, key=lambda item:item[0]=='modelBinding')
@@ -249,7 +257,7 @@ def _first_listing(root, native, admission):
     width = unsigned(window["epochDaa"])
     require(start+4 == native["fullDaa"] and width > 0 and end == min(start+width, admission["serviceUntilExclusive"])
             and pay._same(window, dict(fromDaa=admission["serviceFromDaa"], untilExclusive=end,
-            bindingFromDaa=admission["serviceFromDaa"]-2, heartbeatIntervalMs=120_000,
+            bindingFromDaa=0 if prebound_fleet(native) else admission["serviceFromDaa"]-2, heartbeatIntervalMs=120_000,
             allocationFromDaa=start, epochDaa=width, seasoningEpochs=1,
             serviceUntilExclusive=admission["serviceUntilExclusive"], serviceBondSompi=admission["serviceBondSompi"],
             planId=admission["planId"], policy=admission["authority"]["policy"]))
@@ -269,13 +277,15 @@ def _first_listing(root, native, admission):
                 and first["container"] == model.g.CONTAINER and first["descriptor"] == opening["descriptor"]
                 and first["registrationRef"] == opening["registrationRef"], "unmatched W15 registration")
         initial["genesisReference"] = hash64(first["acceptedModel"])
+        if prebound_fleet(native):
+            initial["boundAtGenesis"] = True
         proposal = None
     return dict(**initial,opening=opening, proposalId=proposal, deadlineExclusive=end, allocationFromDaa=start, epochDaa=width,
                 bindingFromDaa=unsigned(window["bindingFromDaa"]), heartbeatIntervalMs=unsigned(window["heartbeatIntervalMs"]))
 
 
 def _admission_routes(root, native, wire, addresses, routes, duty, mature):
-    """Route the seven ordinary lifecycle fees without sharing Job/ROLE inputs."""
+    """Route only applicable lifecycle fees without sharing Job/ROLE inputs."""
     import testnet12_tb1_paired_model as model
     from testnet12_tb1_edge_treasury import BINDING_FLOAT
     manifest, terms, owner, treasury = model.direct_committee(wire, native)
@@ -294,8 +304,9 @@ def _admission_routes(root, native, wire, addresses, routes, duty, mature):
     if "genesisModels" in native:
         for role in ("proposalCarrier1","proposalCarrier2","quorumCarrier"):
             del targets[role]
-        # Keep the small binding output alone on turn four. Moving it
-        # into turn three exceeds the storage mass of that selected block.
+        if prebound_fleet(native):
+            del targets["modelBinding"]
+        # Use the freed quorum lane for the actual capital assignment.
         targets["capitalAssignmentCarrier"] = (1,payer)
     for name,(index,address) in targets.items():
         amount = BINDING_FLOAT if name == "modelBinding" else 416_625_000
@@ -308,7 +319,7 @@ def _admission_routes(root, native, wire, addresses, routes, duty, mature):
     return dict(planId=manifest["planId"], committeeSha256=f.pin(manifest), authority=terms,
                 serviceBondSompi=unsigned(gov["service_bond_sompi"]), serviceFromDaa=opened,
                 serviceUntilExclusive=unsigned(opened + term), voteSlots=[] if "genesisModels" in native else model.m.private_vote_slots(),
-                bindingCapSompi=model.m.CAPS["modelBinding"], payerAddress=payer,
+                bindingCapSompi=0 if prebound_fleet(native) else model.m.CAPS["modelBinding"], payerAddress=payer,
                 assignmentSompi=unsigned(duty["bond_policy"]["registrant_principal"]))
 
 
@@ -677,16 +688,23 @@ def _paired_rows(book):
             if r["stage"] not in ("join", "registration", "ready")]
     wanted = {f"{name}{i}" for name in PAIR_FEES for i in range(2)} | {"producer"}
     if "continuation" in book["paidPair"]:
-        require(all(len(lane["rows"])==8 and "secondRoot" in lane for lane in book["lanes"]),
+        require(len(book["lanes"]) == 4 and all("secondRoot" in lane and len(chains(lane)[0]["rows"]) == 4
+                                               for lane in book["lanes"]),
                 "incomplete W14 continuation split")
         wanted.update(name+"2" for name in PAIR_FEES)
     if "admission" in book:
         from testnet12_tb1_edge_model_packets import CAPS
+        carriers = set(CAPS)
         if "genesisReference" in book["admission"]:
-            CAPS = {k:v for k,v in CAPS.items() if k not in ("proposalCarrier1","proposalCarrier2","quorumCarrier")}
-        require(len(rows) == len(wanted) + len(CAPS) and {r["stage"] for r in rows} == wanted | CAPS.keys(),
+            carriers -= {"proposalCarrier1","proposalCarrier2","quorumCarrier"}
+        require((book["admission"].get("boundAtGenesis") is True) == prebound_fleet(book),
+                "different Genesis opening in allocation")
+        if prebound_fleet(book):
+            require("genesisReference" in book["admission"], "missing Genesis authority")
+            carriers.remove("modelBinding")
+        require(len(rows) == len(wanted) + len(carriers) and {r["stage"] for r in rows} == wanted | carriers,
                 "missing or duplicate MAD2 output")
-        rows = [r for r in rows if r["stage"] not in CAPS]
+        rows = [r for r in rows if r["stage"] not in carriers]
     require(len(rows) == len(wanted) and {r["stage"] for r in rows} == wanted,
             "incomplete or duplicate paid funding")
     return {r["stage"]: r for r in rows}
@@ -713,7 +731,7 @@ def selected_producer(book, confirmation, checkpoint):
 
 
 def selected_admission(root, native, book, confirmation, checkpoint):
-    """Re-open the selected seven fee outputs, never a quote or a change output."""
+    """Re-open the selected fee outputs, never a quote or a change output."""
     import testnet12_tb1_paired_model as model
     selected_producer(book, confirmation, checkpoint)
     meta = book["admission"]
@@ -742,8 +760,10 @@ def selected_admission(root, native, book, confirmation, checkpoint):
     expected = set(model.m.CAPS)
     if "genesisModels" in native:
         expected -= {"proposalCarrier1","proposalCarrier2","quorumCarrier"}
+    if prebound_fleet(native):
+        expected.remove("modelBinding")
     require(coins.keys() == expected and len({c["transactionId"] for c in coins.values()}) == len(coins)
-            and coins["modelBinding"]["amountSompi"] == model.f.treasury.BINDING_FLOAT,
+            and (prebound_fleet(native) or coins["modelBinding"]["amountSompi"] == model.f.treasury.BINDING_FLOAT),
             "incomplete or shared MAD2 payments")
     grants = {k:model.grant(coins,k,plan,root) for k in coins if k != "modelBinding"}
     return dict(manifest=manifest, coins=coins, grants=grants, **plan)

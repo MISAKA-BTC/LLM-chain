@@ -404,7 +404,17 @@ class FleetTests(unittest.TestCase):
         self.assertFalse(report["allSixPaidAdmissions"])
         model = ids[0]
         self.assertEqual(report["models"][model]["admission"]["model"]["genesisReference"], initial[0]["acceptedModel"])
-        peers[-1].responses[model]["model"]["containerBinding"]["containerRoot"] = h(121)
+        initial[0]["boundAtGenesis"] = True
+        for peer in peers:
+            for doc in peer.responses.values():
+                doc.update(authorityEnrolled=False, authority=None)
+        report = inspect_fleet(peers, h(2), ids, manifest)
+        self.assertEqual(report["paidAdmissionCount"], 5)
+        binding = peers[-1].responses[model]["model"]["containerBinding"]
+        binding["boundDaa"] = 1
+        with self.assertRaisesRegex(ValueError, "wrong selected genesis model"):
+            inspect_fleet(peers, h(2), ids, manifest)
+        binding.update(boundDaa=0, containerRoot=h(121))
         with self.assertRaisesRegex(ValueError, "wrong selected genesis model"):
             inspect_fleet(peers, h(2), ids, manifest)
 

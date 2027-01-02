@@ -306,7 +306,8 @@ impl PalwChainStateV2 {
                 && mad2_admission::registration::active_kernel(params, daa)
                     .is_some_and(|kernel| self.paid_kernel_matches(params, model, daa, kernel))
                 && crate::palw_tir_container_v1::palw_tir_bound_container_v1(self, model)
-                    .is_some_and(|c| c.bound_daa <= daa && c.container_root == row.container && c.inner_leaf_count == row.leaves);
+                    .is_some_and(|c| c.bound_daa <= daa && (!params.prebound_paid_fleet() || c.bound_daa == 0)
+                        && c.container_root == row.container && c.inner_leaf_count == row.leaves);
             return Ok(valid.then_some((row.accepted, row.descriptor)));
         }
         if let Some(row) = self.genesis_work(model)? {

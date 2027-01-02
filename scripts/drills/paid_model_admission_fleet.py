@@ -256,6 +256,8 @@ def bind_initial(manifest, model, row):
     require(len(items) == 1 and row.get("genesisMarket") is True and row["model"] == model
             and row["registeredTirInventoryRoot"] == items[0]["artifact"]
             and row["containerBinding"] is not None and row["containerBinding"]["containerRoot"] == items[0]["container"]
+            and (manifest["genesisModels"][0].get("boundAtGenesis") is not True
+                 or score(row["containerBinding"]["boundDaa"]) == 0)
             and row["effectiveAdmissionYes"] is None, "wrong selected genesis model")
     row["genesisReference"] = hash64(items[0]["acceptedModel"])
     row["genesisOpening"] = dict(artifactRoot=items[0]["artifact"], descriptor=hash64(items[0]["descriptor"]),
@@ -280,11 +282,11 @@ def verdict(reg, admission, committee):
         return "committee_mismatch"
     if reg["isBaseClass"]:
         return "recovery_only"
-    if not committee["authorityEnrolled"] or not committee["commonAdmissionActive"]:
-        return "committee_inactive"
     if "genesisReference" in model:
-        if reg.get("registeredDaa") != 0 or not selected_reference(model):
+        if reg.get("registeredDaa") != 0 or model.get("genesisMarket") is not True or not selected_reference(model):
             return "registration_mismatch"
+    elif not committee["authorityEnrolled"] or not committee["commonAdmissionActive"]:
+        return "committee_inactive"
     elif model["effectiveAdmissionYes"] is not True:
         return "no_effective_vote" if model["effectiveAdmissionYes"] is None else "effective_no"
     if not model["miningAuthorized"] or not model["authorized"] or model["stopped"]:

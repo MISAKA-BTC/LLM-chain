@@ -28,6 +28,11 @@ def check(ok, why):
         raise ValueError(why)
 
 
+def prebound_fleet(native):
+    rows = native.get("genesisModels", [])
+    return len(rows) == 5 and rows[0].get("boundAtGenesis") is True
+
+
 def first_listing(native):
     if "genesisModels" not in native:
         return native.get("deferredListing")
@@ -236,7 +241,13 @@ class EarlyModel:
               and c['fence']['status'] == 'active' and c['fence']['allocationFromDaa'] == allocation_from
               and number(c['fence']['allocationEpoch']) == (now-allocation_from)//width, 'wrong clock, model or bond')
         binding = row['containerBinding']
-        if count == 0:
+        if prebound_fleet(self.native):
+            check(isinstance(binding, dict) and binding.get("containerRoot") == CONTAINER
+                  and number(binding.get("boundDaa")) == 0, "missing selected Genesis container")
+            # The legacy counters start after a paid binding. No receipt is
+            # generated or counted for the manifest itself.
+            count += 1
+        elif count == 0:
             check(binding is None, 'already bound')
         else:
             check(binding['containerRoot'] == CONTAINER and number(binding['boundDaa']) <= point['daa'], 'wrong binding')

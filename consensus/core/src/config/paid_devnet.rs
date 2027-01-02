@@ -244,6 +244,10 @@ impl GenesisManifest {
         self.genesis_hash == G14_ANCHOR_REHEARSAL_GENESIS && daa >= G14_ANCHOR_REHEARSAL_DAA
     }
 
+    pub(in crate::config) fn prebound_fleet(&self) -> bool {
+        self.initial.len() == initial_models::FLEET_SIZE && self.initial[0].binding.is_some()
+    }
+
     pub(super) fn matches_model_row(&self, bundle: &crate::palw_mode_v2::PalwConsensusParamsV2) -> bool {
         use crate::palw_state_v2::{PalwConsensusObjectV2, palw_genesis_registrant_bond_v1};
         let Some((inventory, class)) = self.model.as_ref() else { return false };
@@ -258,7 +262,7 @@ impl GenesisManifest {
                 _ => None,
             });
             return matches!(self.initial.len(), 1 | initial_models::FLEET_SIZE) && self.initial.iter().enumerate().all(|(index, m)| {
-                if index > 0 && bindings.next().is_none_or(|(b, sig)| !sig.is_empty() || Some(b) != m.binding.as_ref()) {
+                if (index > 0 || self.prebound_fleet()) && bindings.next().is_none_or(|(b, sig)| !sig.is_empty() || Some(b) != m.binding.as_ref()) {
                     return false;
                 }
                 rows.next().is_some_and(|(id, root, admission)| {
@@ -681,7 +685,11 @@ impl GenesisManifest {
             summary["modelAllocationVersion"] = serde_json::json!(4);
         }
         if self.magic == INITIAL_MODELS {
-            summary["genesisModels"] = serde_json::Value::Array(self.initial.iter().map(|m| m.summary(self.genesis_hash)).collect());
+            let mut rows: Vec<_> = self.initial.iter().map(|m| m.summary(self.genesis_hash)).collect();
+            if self.prebound_fleet() {
+                rows[0]["boundAtGenesis"] = true.into();
+            }
+            summary["genesisModels"] = serde_json::Value::Array(rows);
         }
         if let Some((model, artifact)) = self.deferred_listing() {
             summary["deferredListing"] = serde_json::json!({"model": model, "artifact": artifact});

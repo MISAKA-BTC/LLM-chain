@@ -7,6 +7,8 @@ import struct
 from protected_claim_observation import require, hash64
 
 MAGIC = b"MSKPDW15"
+# Distinct manifest pin and Genesis for a five-model catalog with no paid binding.
+BOUND_FLEET = 0x85
 LIMIT = 1 << 20
 
 
@@ -64,7 +66,7 @@ def _pinned(pin):
 def encode(extras, opening):
     sources = _sources()
     require(type(extras) is list and len(extras) in (0, len(sources)-1), "expected one short model or the entire W15 catalog")
-    data = bytearray([1+len(extras)])
+    data = bytearray([BOUND_FLEET if extras else 1])
     data.extend(_first())
     for pin in extras:
         require(type(pin) is dict and pin.get("sourceModel") in sources, "unknown original model")
@@ -94,7 +96,7 @@ def encode(extras, opening):
 
 def decode(data, first, genesis=None):
     sources = _sources()
-    require(0 < len(data) <= LIMIT and data[0] in (1, len(sources)), "invalid genesis model count")
+    require(0 < len(data) <= LIMIT and data[0] in (1, len(sources), BOUND_FLEET), "invalid genesis model count")
     pos = 1
     def take(n):
         nonlocal pos
@@ -106,7 +108,7 @@ def decode(data, first, genesis=None):
     rows = []
     index, total = 53, 0
     used = set()
-    for i in range(data[0]):
+    for i in range(5 if data[0] == BOUND_FLEET else data[0]):
         model, descriptor, container = (hash64(take(64).hex()) for _ in range(3))
         program = field()
         opening = field() if i else first
@@ -135,6 +137,8 @@ def decode(data, first, genesis=None):
         if prior["convert"]:
             require(opening[-64:].hex() == prior["tokenizer"], "different TIR tokenizer")
         row.update(sourceModel=source_id, sourceDigest=digest, maxContext=context)
+        if i == 0 and data[0] == BOUND_FLEET:
+            row["boundAtGenesis"] = True
         row["funding"] = []
         if i:
             binding = field()

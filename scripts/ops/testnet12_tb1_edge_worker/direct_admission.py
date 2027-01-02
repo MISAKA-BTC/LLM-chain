@@ -14,14 +14,26 @@ from . import direct_allocation as funds, direct_launch as launch
 m, g, f = model.m, model.g, model.f
 
 
+def _stages(meta):
+    if "genesisReference" not in meta:
+        return tuple(g.GROUPS)
+    if meta.get("boundAtGenesis") is True:
+        return ("enroll", "capital")
+    return ("binding", "enroll", "capital")
+
+
 def window(meta, activation, annex):
-    """Check the five ordinary source/child pairs before funding and again after replay."""
-    # The CLI reads the existing Genesis class before the service opens.
-    # Only enrollment, proposal, ballot and capital require the funded service.
-    start = max(unsigned(activation), unsigned(meta['serviceFromDaa'])) - 2
-    require(start >= unsigned(meta['bindingFromDaa']) >= unsigned(meta['allocationFromDaa'])
-            and meta['bindingFromDaa']+2 == meta['serviceFromDaa'], 'inactive Genesis binding')
-    last = start + 2*(3 if "genesisReference" in meta else len(g.GROUPS))
+    """Only paid stages consume source/child pairs. Preserve the original enrollment cut."""
+    stages = _stages(meta)
+    start = max(unsigned(activation), unsigned(meta['serviceFromDaa']))
+    binding = unsigned(meta['bindingFromDaa'])
+    allocation = unsigned(meta['allocationFromDaa'])
+    if "binding" in stages:
+        start -= 2
+        require(start >= binding >= allocation and binding+2 == meta['serviceFromDaa'], 'inactive Genesis binding')
+    else:
+        require(binding == 0 and allocation <= meta['serviceFromDaa'], 'expected a prebound Genesis model')
+    last = start + 2*len(stages)
     require(last + 1 < min(unsigned(annex), unsigned(meta['deadlineExclusive']),
                           unsigned(meta['serviceUntilExclusive'])), 'insufficient pre-annex MAD2 positions')
     return start, last
@@ -42,11 +54,13 @@ def _preparation(book, proposal, remaining):
     rounds = funds.funding_rounds(lanes)
     funding = rounds[-1]["childDaa"]
     require(0 < funding <= start
-            and funding < min(activation,unsigned(proposal['maturity']['from_daa'])), 'owner funding cannot precede Genesis binding')
+            and funding < min(activation,unsigned(proposal['maturity']['from_daa'])), 'owner funding cannot precede Genesis binding or enrollment')
     interval = unsigned(meta['heartbeatIntervalMs'])
     require(interval == 120_000 and last*interval < remaining*1000,
             'insufficient preparation time for ordinary Heartbeats')
-    return dict(earliestFundingDaa=funding,bindingParentDaa=start,enrollmentParentDaa=start+2,
+    binding = "binding" in _stages(meta)
+    return dict(earliestFundingDaa=funding,bindingParentDaa=start if binding else None,
+                enrollmentParentDaa=start+2 if binding else start,
                 capitalChildDaa=last,heartbeatIntervalMs=interval,minimumElapsedMs=last*interval), rounds
 
 
@@ -211,6 +225,7 @@ class _Admission:
         model.save(self.model_dir/'plan.json',f.encoded(self.plan))
         if "genesisModels" in native:
             require(meta.get("genesisReference") == native["genesisModels"][0]["acceptedModel"]
+                    and (meta.get("boundAtGenesis") is True) == g.prebound_fleet(native)
                     and not meta["voteSlots"] and meta["proposalId"] is None, "unexpected W15 ballot authority")
         else:
             require("genesisReference" not in meta, "legacy model needs a decision")
@@ -229,7 +244,7 @@ class _Admission:
     def observe(self, point):
         s = self.session
         self.check()
-        earliest = self.meta['serviceFromDaa'] if s.records else self.meta['bindingFromDaa']
+        earliest = self.meta['serviceFromDaa'] if s.records or g.prebound_fleet(self.native) else self.meta['bindingFromDaa']
         require(earliest <= point['daa'] <= point['virtual'] and g.candidate(point)<self.stop,
                 'no current MAD2 service before the annex')
         for record in s.records.values():
@@ -283,7 +298,7 @@ class _Admission:
     def follow(self, block):
         point = _point(self.peers,self.native,self.ids,block,self.epochs)
         require(point['daa'] == self.start, 'missed first MAD2 position')
-        stages = ("binding", "enroll", "capital") if "genesisModels" in self.native else g.GROUPS
+        stages = _stages(self.meta)
         for stage in stages:
             require(point['virtual'] == point['daa']+1 and point['daa']+2 <= self.last,
                     'no consecutive MAD2 positions')
@@ -318,7 +333,7 @@ class _Admission:
         if "genesisModels" in self.native:
             from paid_model_admission_fleet import selected_reference
             require(admission["point"]["block"] == s.records["capital"]["child"]
-                    and set(s.records) == {"binding","enroll","capital"}
+                    and tuple(s.records) == _stages(self.meta)
                     and selected_reference(row) == self.meta["genesisReference"], "different selected W15 model")
             return
         require(admission['point']['block'] == s.records['capital']['child']

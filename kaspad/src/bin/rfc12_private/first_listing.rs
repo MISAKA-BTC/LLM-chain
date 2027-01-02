@@ -41,15 +41,23 @@ pub(super) fn preview(params: &Params, listing: &Value, input: &str) -> Result<(
         if from != profile.activation_daa || from < start || from >= until || params.palw_mad2_plan_at(from) != Some(profile.admission_plan) {
             return Err("direct MAD2 service cannot open in the first allocation epoch".into());
         }
-        // The Genesis class already exists. Binding uses the container fence,
-        // whereas funded committee enrollment needs the later governance cut.
-        let binding = from.checked_sub(2).ok_or("missing predecessor for Genesis binding")?;
-        if !params.palw_tir_container_identity_v1_fence().is_some_and(|f| f.is_active(binding))
-            || !params.palw_common_admission_active_at(binding + 1)
-            || binding < start
-        {
-            return Err("Genesis binding cannot precede the funded roster at the original fences".into());
-        }
+        let binding = if params.prebound_paid_fleet() {
+            if !params.palw_tir_container_identity_v1_fence().is_some_and(|f| f.is_active(0))
+                || !params.palw_common_admission_active_at(from)
+            {
+                return Err("missing W15 Genesis identity or inactive enrollment".into());
+            }
+            0
+        } else {
+            let binding = from.checked_sub(2).ok_or("missing predecessor for Genesis binding")?;
+            if !params.palw_tir_container_identity_v1_fence().is_some_and(|f| f.is_active(binding))
+                || !params.palw_common_admission_active_at(binding + 1)
+                || binding < start
+            {
+                return Err("Genesis binding cannot precede the funded roster at the original fences".into());
+            }
+            binding
+        };
         window = Some(json!({
             "bindingFromDaa": binding,
             "heartbeatIntervalMs": kaspa_consensus_core::palw_heartbeat_v1::HEARTBEAT_RECOVERY_INTERVAL_MS,
