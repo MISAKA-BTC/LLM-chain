@@ -110,10 +110,10 @@ impl<'a> Group<'a> {
                     .and_then(|m| packet.strip_prefix(m.as_slice()))
                     .filter(|s| s.len() == WIDTH)
                     .ok_or_else(|| invalid("different retained common VSS packet"))?;
-                if let Some(all) = &signatures {
-                    if &all[i * WIDTH..(i + 1) * WIDTH] != bytes {
-                        return Err(invalid("different staged and published VSS signatures"));
-                    }
+                if let Some(all) = &signatures
+                    && &all[i * WIDTH..(i + 1) * WIDTH] != bytes
+                {
+                    return Err(invalid("different staged and published VSS signatures"));
                 }
                 saved.extend_from_slice(bytes);
             }
@@ -188,27 +188,27 @@ impl<'a> Group<'a> {
     }
 
     /// Reopen the entire signed set before offering any member for funding.
-    pub(super) fn published(&self, dir: &Path, key: &MLDSA87VerificationKey) -> io::Result<Vec<(String,Vec<u8>)>> {
+    pub(super) fn published(&self, dir: &Path, key: &MLDSA87VerificationKey) -> io::Result<Vec<(String, Vec<u8>)>> {
         let _guard = lock(dir, &self.name)?;
-        let recorded = optional_file(&dir.join(format!("reserved-{}",self.name)),self.reservation.len())?;
+        let recorded = optional_file(&dir.join(format!("reserved-{}", self.name)), self.reservation.len())?;
         if recorded.as_deref() != Some(self.reservation.as_slice()) {
             return Err(invalid("selected VSS reservation missing or changed"));
         }
         let mut packets = Vec::new();
         let mut signatures = Vec::new();
-        for (i,file) in self.files.iter().enumerate() {
+        for (i, file) in self.files.iter().enumerate() {
             let message = self.messages.get(i);
-            let raw = optional_file(&dir.join(file),message.map_or(0,Vec::len)+WIDTH)?;
-            match (message,raw) {
-                (Some(body),Some(bytes)) if bytes.len()==body.len()+WIDTH && bytes.starts_with(body) => {
+            let raw = optional_file(&dir.join(file), message.map_or(0, Vec::len) + WIDTH)?;
+            match (message, raw) {
+                (Some(body), Some(bytes)) if bytes.len() == body.len() + WIDTH && bytes.starts_with(body) => {
                     signatures.extend_from_slice(&bytes[body.len()..]);
-                    packets.push((file.clone(),bytes));
+                    packets.push((file.clone(), bytes));
                 }
-                (None,None) => (),
+                (None, None) => (),
                 _ => return Err(invalid("incomplete selected VSS publication")),
             }
         }
-        self.verify(&signatures,key)?;
+        self.verify(&signatures, key)?;
         Ok(packets)
     }
 

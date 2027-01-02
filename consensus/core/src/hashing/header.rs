@@ -300,9 +300,21 @@ mod tests {
     fn gc2_exec_annex_hashes_parent_in_every_pow_preimage_only_at_v3() {
         let id = Hash64::from_u64_word;
         for version in [1, 2, crate::header::GC2_HEADER_VERSION] {
-            let mut h = Header::new_finalized(version, vec![vec![id(1)]].try_into().unwrap(),
-                id(2), id(3), id(4), 123, 42, 7, crate::pow_layer0::POW_ALGO_ID_PALW_ROUND_V1,
-                12, 0.into(), 3, Default::default());
+            let mut h = Header::new_finalized(
+                version,
+                vec![vec![id(1)]].try_into().unwrap(),
+                id(2),
+                id(3),
+                id(4),
+                123,
+                42,
+                7,
+                crate::pow_layer0::POW_ALGO_ID_PALW_ROUND_V1,
+                12,
+                0.into(),
+                3,
+                Default::default(),
+            );
             let legacy = h.clone();
             h.palw_state_root = id(5);
             let active = version == crate::header::GC2_HEADER_VERSION;

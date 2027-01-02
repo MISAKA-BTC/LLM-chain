@@ -38,7 +38,10 @@ pub(super) fn publish<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{sync::atomic::{AtomicUsize, Ordering}, time::{Duration, Instant}};
+    use std::{
+        sync::atomic::{AtomicUsize, Ordering},
+        time::{Duration, Instant},
+    };
 
     #[test]
     fn retries_read_only_pending_dealers_and_preserve_each_error() {
@@ -56,7 +59,9 @@ mod tests {
     #[test]
     fn later_read_finishing_first_cannot_change_dealer_order() {
         let pair = prepare([true; 2], |i| {
-            if i == 0 { thread::sleep(Duration::from_millis(5)); }
+            if i == 0 {
+                thread::sleep(Duration::from_millis(5));
+            }
             i
         });
         assert_eq!(pair, [Some(0), Some(1)]);
@@ -90,11 +95,7 @@ mod tests {
         for round in 0..=100 {
             for lane in [round % 2, 1 - round % 2] {
                 let start = Instant::now();
-                let result = if lane == 0 {
-                    [Some(read(0)), Some(read(1))]
-                } else {
-                    prepare([true; 2], read)
-                };
+                let result = if lane == 0 { [Some(read(0)), Some(read(1))] } else { prepare([true; 2], read) };
                 let elapsed = start.elapsed();
                 assert_eq!(result, [Some(0), Some(1)]);
                 if round != 0 {

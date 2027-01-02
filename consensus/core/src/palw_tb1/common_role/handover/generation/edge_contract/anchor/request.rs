@@ -1,8 +1,8 @@
 //! Initial booking inputs. Templates are preimages, never authority. The
 //! selected opening supplies absolute dates and the signed plan owns the
 //! Original, G14 and Final windows. Restart replays the saved rows verbatim.
-use super::{AcceptedHandover, Params, RecoveryPurpose, handover, invalid, submission};
 use super::super::{Funding, Lane, Paid, Service};
+use super::{AcceptedHandover, Params, RecoveryPurpose, handover, invalid, submission};
 use crate::palw_tb1::{rebootstrap::RecoveryRound, stage_capacity::Policy};
 use std::io;
 
@@ -20,9 +20,7 @@ pub struct ServiceTemplate {
 impl ServiceTemplate {
     /// Also usable before signing to compute the purpose-specific digest.
     /// Admission independently compares that digest with the installed rule.
-    pub fn resolve(
-        self, params: &Params, policy: &Policy, purpose: RecoveryPurpose, round: &RecoveryRound,
-    ) -> io::Result<Service> {
+    pub fn resolve(self, params: &Params, policy: &Policy, purpose: RecoveryPurpose, round: &RecoveryRound) -> io::Result<Service> {
         let lane = Lane {
             start_edges: self.start_edges,
             phase_edges: self.phase_edges,
@@ -56,13 +54,19 @@ pub struct BookingRequest<'a> {
 // The booking candidate follows the pinned parent. It must precede
 // public VSS traffic, and no newly charged duty may lie in the past.
 fn available(base: u64, elapsed: u64, service: &Service, funding: &Funding<'_>, daa: u64) -> bool {
-    elapsed < service.lane.start_edges && daa < service.lane.release_daa
+    elapsed < service.lane.start_edges
+        && daa < service.lane.release_daa
         && base.checked_add(elapsed).is_some_and(|parent| funding.duties.iter().all(|s| s.start > parent))
 }
 
 impl<'a> BookingRequest<'a> {
     pub(super) fn resolve(
-        self, params: &Params, receipt: &AcceptedHandover, opening: &handover::ScheduleOpening, base: u64, elapsed: u64,
+        self,
+        params: &Params,
+        receipt: &AcceptedHandover,
+        opening: &handover::ScheduleOpening,
+        base: u64,
+        elapsed: u64,
     ) -> io::Result<(Service, Funding<'a>, Option<Paid<'a>>, bool)> {
         let policy = params.palw_tb1_stage_capacity_policy().ok_or_else(invalid)?;
         let resolve = |template: ServiceTemplate, purpose: RecoveryPurpose| {
@@ -70,18 +74,23 @@ impl<'a> BookingRequest<'a> {
         };
         let role = resolve(self.role, RecoveryPurpose::Role)?;
         let daa = receipt.selected.state_daa;
-        if !available(base, elapsed, &role, &self.funding, daa) { return Err(invalid()); }
-        let paid = self.paid.map(|request| -> io::Result<_> {
-            let plan = params.palw_tb1_generation.and_then(|r| r.follow_plan).ok_or_else(invalid)?;
-            let exec = resolve(request.exec, RecoveryPurpose::Exec)?;
-            let panel = resolve(request.panel, RecoveryPurpose::Panel)?;
-            if !available(base, elapsed, &exec, &request.funding, daa)
-                || !available(base, elapsed, &panel, &request.funding, daa) {
-                return Err(invalid());
-            }
-            let follow_on = submission::derive_plan(plan, receipt, base, &exec, &panel)?;
-            Ok(Paid { exec, panel, follow_on, funding: request.funding })
-        }).transpose();
+        if !available(base, elapsed, &role, &self.funding, daa) {
+            return Err(invalid());
+        }
+        let paid = self
+            .paid
+            .map(|request| -> io::Result<_> {
+                let plan = params.palw_tb1_generation.and_then(|r| r.follow_plan).ok_or_else(invalid)?;
+                let exec = resolve(request.exec, RecoveryPurpose::Exec)?;
+                let panel = resolve(request.panel, RecoveryPurpose::Panel)?;
+                if !available(base, elapsed, &exec, &request.funding, daa) || !available(base, elapsed, &panel, &request.funding, daa)
+                {
+                    return Err(invalid());
+                }
+                let follow_on = submission::derive_plan(plan, receipt, base, &exec, &panel)?;
+                Ok(Paid { exec, panel, follow_on, funding: request.funding })
+            })
+            .transpose();
         // Refusal of the paid opening must not suppress independent ROLE.
         let rejected = paid.is_err();
         Ok((role, self.funding, paid.ok().flatten(), rejected))
@@ -96,16 +105,21 @@ mod tests {
     #[test]
     fn template_uses_the_signed_dates_and_real_transport_budget() {
         let template = ServiceTemplate {
-            start_edges: 22, phase_edges: [49, 17, 17, 17], rates: [1; 4],
-            first_freeze: 275, max_edges: 277, freeze_lead_daa: 3,
+            start_edges: 22,
+            phase_edges: [49, 17, 17, 17],
+            rates: [1; 4],
+            first_freeze: 275,
+            max_edges: 277,
+            freeze_lead_daa: 3,
         };
         let mut round = RecoveryRound {
             vss_and_freeze_blue: [2820, 2869, 2886, 2903, 2920, 3076],
-            release_from_daa: 1547, deadline_exclusive_daa: 1555, freeze_policy: Hash64::default(),
+            release_from_daa: 1547,
+            deadline_exclusive_daa: 1555,
+            freeze_policy: Hash64::default(),
         };
-        let resolve = |t: ServiceTemplate, r: &RecoveryRound| {
-            t.resolve(&TESTNET_PARAMS, &TESTNET12_INITIAL_POLICY, RecoveryPurpose::Panel, r)
-        };
+        let resolve =
+            |t: ServiceTemplate, r: &RecoveryRound| t.resolve(&TESTNET_PARAMS, &TESTNET12_INITIAL_POLICY, RecoveryPurpose::Panel, r);
         let first = resolve(template, &round).unwrap();
         assert_eq!(first.lane.freeze_from_daa, 1544);
         assert_eq!(first.lane.min_blue, round.vss_and_freeze_blue);

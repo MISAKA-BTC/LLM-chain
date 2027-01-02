@@ -1143,19 +1143,19 @@ impl Swc1LedgerStateV1 {
     ) -> Result<(), Swc1ErrorV1> {
         let next_revocation_gen = self.global_revocation_generation.saturating_add(1);
         let rec = self.original_state.get_mut(&original_id).ok_or(Swc1ErrorV1::OriginalNotFound(original_id))?;
-        let valid = match (rec.stage, next_stage) {
+        let valid = matches!(
+            (rec.stage, next_stage),
             (Swc1VerificationStageV1::TicketEligible, Swc1VerificationStageV1::VerificationPending)
-            | (Swc1VerificationStageV1::TicketEligible, Swc1VerificationStageV1::AbortedUnverified)
-            | (Swc1VerificationStageV1::VerificationPending, Swc1VerificationStageV1::VerifiedPendingMaturity)
-            | (Swc1VerificationStageV1::VerificationPending, Swc1VerificationStageV1::Refuted)
-            | (Swc1VerificationStageV1::VerificationPending, Swc1VerificationStageV1::AbortedUnverified)
-            | (Swc1VerificationStageV1::VerifiedPendingMaturity, Swc1VerificationStageV1::MatureEligible)
-            | (Swc1VerificationStageV1::VerifiedPendingMaturity, Swc1VerificationStageV1::Refuted)
-            | (Swc1VerificationStageV1::VerifiedPendingMaturity, Swc1VerificationStageV1::AbortedUnverified)
-            | (Swc1VerificationStageV1::MatureEligible, Swc1VerificationStageV1::Refuted)
-            | (Swc1VerificationStageV1::MatureEligible, Swc1VerificationStageV1::LateEvidenceStopsNewUses) => true,
-            _ => false,
-        };
+                | (Swc1VerificationStageV1::TicketEligible, Swc1VerificationStageV1::AbortedUnverified)
+                | (Swc1VerificationStageV1::VerificationPending, Swc1VerificationStageV1::VerifiedPendingMaturity)
+                | (Swc1VerificationStageV1::VerificationPending, Swc1VerificationStageV1::Refuted)
+                | (Swc1VerificationStageV1::VerificationPending, Swc1VerificationStageV1::AbortedUnverified)
+                | (Swc1VerificationStageV1::VerifiedPendingMaturity, Swc1VerificationStageV1::MatureEligible)
+                | (Swc1VerificationStageV1::VerifiedPendingMaturity, Swc1VerificationStageV1::Refuted)
+                | (Swc1VerificationStageV1::VerifiedPendingMaturity, Swc1VerificationStageV1::AbortedUnverified)
+                | (Swc1VerificationStageV1::MatureEligible, Swc1VerificationStageV1::Refuted)
+                | (Swc1VerificationStageV1::MatureEligible, Swc1VerificationStageV1::LateEvidenceStopsNewUses)
+        );
         if !valid {
             return Err(Swc1ErrorV1::InvalidOriginalStateTransition { original_id, from: rec.stage, to: next_stage });
         }
@@ -1163,12 +1163,11 @@ impl Swc1LedgerStateV1 {
             rec.verified_at_daa = Some(current_daa);
             rec.maturity_cut_daa = Some(current_daa.saturating_add(maturity_window_daa));
         }
-        if next_stage == Swc1VerificationStageV1::MatureEligible {
-            if let Some(cut) = rec.maturity_cut_daa
-                && current_daa < cut
-            {
-                return Err(Swc1ErrorV1::InvalidOriginalStateTransition { original_id, from: rec.stage, to: next_stage });
-            }
+        if next_stage == Swc1VerificationStageV1::MatureEligible
+            && let Some(cut) = rec.maturity_cut_daa
+            && current_daa < cut
+        {
+            return Err(Swc1ErrorV1::InvalidOriginalStateTransition { original_id, from: rec.stage, to: next_stage });
         }
         if matches!(
             next_stage,

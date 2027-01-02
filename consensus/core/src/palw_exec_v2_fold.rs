@@ -376,8 +376,9 @@ impl PalwChainStateV2 {
         }
         if slice.executor_bond != root.root_bond
             && !self.exec_v2_participants_v1(&slice.root_claim_id, root).contains(&slice.executor_bond)
-            && (self.retirement_review(root.class_id).is_some_and(|r| r.active(daa_score)) || palw_rcore_gate_room_v1(self, params, &slice.executor_bond, daa_score, raw_depth, PalwRcoreGateV1::Work)
-                < root.executor_exposure)
+            && (self.retirement_review(root.class_id).is_some_and(|r| r.active(daa_score))
+                || palw_rcore_gate_room_v1(self, params, &slice.executor_bond, daa_score, raw_depth, PalwRcoreGateV1::Work)
+                    < root.executor_exposure)
         {
             return Err(R::ExecutorUnfunded);
         }
@@ -1149,8 +1150,15 @@ fn accept_slice_v2(
     {
         let held = builder.state.reserved_exposure.get(&slice.executor_bond).copied().unwrap_or(0);
         let next = held.checked_add(root.executor_exposure).ok_or(PalwStateV2Error::Overflow("exec v2 executor exposure"))?;
-        super::bmr1::duty_exposure(builder, super::bmr1::Duty::Executor, slice.root_claim_id, root.class_id,
-            slice.executor_bond, root.executor_exposure, true)?;
+        super::bmr1::duty_exposure(
+            builder,
+            super::bmr1::Duty::Executor,
+            slice.root_claim_id,
+            root.class_id,
+            slice.executor_bond,
+            root.executor_exposure,
+            true,
+        )?;
         builder.write_exposure(slice.executor_bond, Some(next))?;
     }
     builder.write_exec_slice(

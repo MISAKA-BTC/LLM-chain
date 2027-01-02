@@ -330,7 +330,9 @@ fn custody_process() {
                 journal.sign_release(&A, freeze(context), &QUALIFIED, &row, LIMIT, &KEYS[slot], [53; 32]).err().unwrap(),
             ] {
                 assert_eq!(custody_cause(&error).action(), Tb1CustodyAction::KeepHalted);
-                assert!(matches!(custody_cause(&error), Tb1CustodyError::HaltPersistenceFailed(source) if source.raw_os_error() == Some(libc::EFBIG)));
+                assert!(
+                    matches!(custody_cause(&error), Tb1CustodyError::HaltPersistenceFailed(source) if source.raw_os_error() == Some(libc::EFBIG))
+                );
             }
             assert_eq!(journal.file.metadata().unwrap().len(), size + 1);
         }
@@ -558,9 +560,16 @@ fn observed_finality_loss_halts_across_branch_return_and_restart() {
     );
     // B has no selected-close reader. Detect the previously exposed anchor
     // before trying to resolve a new request against that branch.
-    let err = journal.sign_selected_release_packet(
-        &B, block(1), kaspa_consensus_core::palw_tb1::freeze::Tb1MiningPurpose::Exec, &shares, &KEYS[0], [19; 32],
-    ).unwrap_err();
+    let err = journal
+        .sign_selected_release_packet(
+            &B,
+            block(1),
+            kaspa_consensus_core::palw_tb1::freeze::Tb1MiningPurpose::Exec,
+            &shares,
+            &KEYS[0],
+            [19; 32],
+        )
+        .unwrap_err();
     assert!(matches!(custody_cause(&err), Tb1CustodyError::Halted));
     assert!(journal.reserve_signing_message(&A, freeze(original()), &q, &row, LIMIT).unwrap_err().to_string().contains("halted"));
     drop(journal);

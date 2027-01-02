@@ -89,7 +89,18 @@ mod ffi {
             job: usize,
             key: u64,
         ) -> i32;
-        pub fn tir_metal_gemv(weights: *const i8, x: *const i16, out: *mut i64, rows: u32, k: u32, owner: usize, mapped_bytes: usize, job: usize, base: *const u8, extent: usize) -> i32;
+        pub fn tir_metal_gemv(
+            weights: *const i8,
+            x: *const i16,
+            out: *mut i64,
+            rows: u32,
+            k: u32,
+            owner: usize,
+            mapped_bytes: usize,
+            job: usize,
+            base: *const u8,
+            extent: usize,
+        ) -> i32;
         pub fn tir_metal_finish_registration(job: usize, mapping: *const u8);
         pub fn tir_metal_finish_gemv(owner: usize);
         pub fn tir_metal_set_budget(bytes: u64) -> i32;
@@ -99,7 +110,11 @@ mod ffi {
         pub fn tir_host_thermal_state() -> i32;
         pub fn tir_metal_available() -> i32;
         pub fn tir_metal_environment(
-            name: *mut u8, os_build: *mut u8, registry_id: *mut u64, flags: *mut u8, source_sha256: *mut u8,
+            name: *mut u8,
+            os_build: *mut u8,
+            registry_id: *mut u64,
+            flags: *mut u8,
+            source_sha256: *mut u8,
         ) -> i32;
         pub fn tir_metal_gdn(
             s_now: *const i32,
@@ -206,7 +221,10 @@ pub fn metal_buffer_stats() -> MetalBufferStats {
             gemv_aliased_weight_bytes,
             weight_registration_hits,
             retained_weight_registration_bytes,
-            history_copy_bytes, history_reused_bytes, retained_history_bytes, max_command_readback_bytes,
+            history_copy_bytes,
+            history_reused_bytes,
+            retained_history_bytes,
+            max_command_readback_bytes,
         ] = words;
         MetalBufferStats {
             budget_bytes,
@@ -227,7 +245,10 @@ pub fn metal_buffer_stats() -> MetalBufferStats {
             gemv_aliased_weight_bytes,
             weight_registration_hits,
             retained_weight_registration_bytes,
-            history_copy_bytes, history_reused_bytes, retained_history_bytes, max_command_readback_bytes,
+            history_copy_bytes,
+            history_reused_bytes,
+            retained_history_bytes,
+            max_command_readback_bytes,
         }
     }
     #[cfg(not(all(feature = "metal", target_os = "macos")))]
@@ -346,13 +367,21 @@ pub(crate) struct AttemptDevice {
 }
 impl AttemptDevice {
     pub(crate) fn enter(projection: bool) -> Self {
-        let mode = if projection { AttemptMode::Projection } else if metal_enabled() { AttemptMode::Armed } else { AttemptMode::Cpu };
+        let mode = if projection {
+            AttemptMode::Projection
+        } else if metal_enabled() {
+            AttemptMode::Armed
+        } else {
+            AttemptMode::Cpu
+        };
         Self { previous: ATTEMPT.replace(mode), completed: std::cell::Cell::new(0), thread_bound: std::marker::PhantomData }
     }
     /// Only successful numerical steps and batches contribute. Probes, work on
     /// other threads, and discarded GPU work before a CPU retry are excluded.
     pub(crate) fn measure<T>(&self, run: impl FnOnce() -> TirResult<T>) -> TirResult<T> {
-        if !self.can_retry() { return run(); }
+        if !self.can_retry() {
+            return run();
+        }
         let before = KERNELS.get();
         let result = run()?;
         self.completed.set(self.completed.get().saturating_add(KERNELS.get().saturating_sub(before)));
@@ -370,13 +399,17 @@ impl AttemptDevice {
         };
         #[cfg(all(feature = "metal", target_os = "macos"))]
         // SAFETY: the bridge releases only this thread's active job registration.
-        unsafe { ffi::tir_metal_finish_registration(activation::registration_job(), std::ptr::null()) };
+        unsafe {
+            ffi::tir_metal_finish_registration(activation::registration_job(), std::ptr::null())
+        };
         ATTEMPT.set(AttemptMode::Cpu);
         Some(reason)
     }
 }
 /// Only this thread's selected provider contributes to the current QF1 attempt.
-pub(crate) fn projection_active() -> bool { ATTEMPT.get() == AttemptMode::Projection }
+pub(crate) fn projection_active() -> bool {
+    ATTEMPT.get() == AttemptMode::Projection
+}
 
 pub(crate) fn projection_completed(count: u64) {
     KERNELS.set(KERNELS.get().saturating_add(count));
@@ -561,9 +594,9 @@ fn projection_available() -> TirResult<bool> {
             2 => return Ok(false),
             _ => return Err(device_error(rc)),
         }
-        w.chunks_exact(K).zip(sums).all(|(row, gpu)| {
-            row.iter().zip(&x).map(|(&weight, &value)| i64::from(weight) * i64::from(value)).sum::<i64>() == gpu
-        })
+        w.chunks_exact(K)
+            .zip(sums)
+            .all(|(row, gpu)| row.iter().zip(&x).map(|(&weight, &value)| i64::from(weight) * i64::from(value)).sum::<i64>() == gpu)
     };
     Ok(*PASSED.get_or_init(|| passed))
 }
@@ -598,10 +631,10 @@ pub(crate) mod command_fault {
 
 #[cfg(all(feature = "metal", target_os = "macos"))]
 mod activation;
-#[cfg(all(feature = "metal", target_os = "macos"))]
-pub(crate) use activation::{HistoryScope, with_streamed_activation};
 #[cfg(all(feature = "node", feature = "metal", target_os = "macos"))]
 pub use activation::RegistrationJob;
+#[cfg(all(feature = "metal", target_os = "macos"))]
+pub(crate) use activation::{HistoryScope, with_streamed_activation};
 #[cfg(all(feature = "node", feature = "metal", target_os = "macos"))]
 pub(crate) use activation::{forget_mapping, with_mapped_weights};
 
@@ -634,12 +667,16 @@ pub(crate) fn gemv(weights: &[i8], x: &[i16], out: &mut [i64], check: &dyn Fn() 
     let mapped = activation::mapped_pages(weights);
     let mut rows = rows;
     if let Some((page, _, _)) = mapped
-        && rows < out.len() && page.is_power_of_two() && (weights.as_ptr() as usize).is_multiple_of(page)
+        && rows < out.len()
+        && page.is_power_of_two()
+        && (weights.as_ptr() as usize).is_multiple_of(page)
     {
         // Align successive slices at both row and page boundaries. For a
         // power-of-two page, gcd(page, k) is their shared power-of-two factor.
         let quantum = page >> page.trailing_zeros().min(k.trailing_zeros());
-        if rows >= quantum { rows -= rows % quantum; }
+        if rows >= quantum {
+            rows -= rows % quantum;
+        }
     }
     let shared = activation::owner(x);
     let mut marker = 0;
@@ -659,8 +696,18 @@ pub(crate) fn gemv(weights: &[i8], x: &[i16], out: &mut [i64], check: &dyn Fn() 
         // Any additional bytes registered with the device belong to the same borrowed mapping.
         let (base, extent) = mapped.map_or((std::ptr::null(), 0), |(_, start, end)| (start as *const u8, end - start));
         let status = unsafe {
-            ffi::tir_metal_gemv(w.as_ptr(), x.as_ptr(), result.as_mut_ptr(), result.len() as u32, k as u32,
-                                owner, mapped_bytes, activation::registration_job(), base, extent)
+            ffi::tir_metal_gemv(
+                w.as_ptr(),
+                x.as_ptr(),
+                result.as_mut_ptr(),
+                result.len() as u32,
+                k as u32,
+                owner,
+                mapped_bytes,
+                activation::registration_job(),
+                base,
+                extent,
+            )
         };
         #[cfg(test)]
         if status == 0 && command_fault::fired() {
@@ -762,7 +809,8 @@ pub(crate) fn gqa_scores(
                 g.m as u32,
                 n as u32,
                 g.n,
-                job, key,
+                job,
+                key,
             )
         }
     })
@@ -793,7 +841,8 @@ fn values_available() -> TirResult<bool> {
                 n,
                 5,
                 i32::from(first != 0),
-                0, 0,
+                0,
+                0,
             )
         };
         match rc {
@@ -865,7 +914,8 @@ pub(crate) fn gqa_values(
                 n as u32,
                 g.k,
                 i32::from(first != 0),
-                job, key,
+                job,
+                key,
             )
         }
     })

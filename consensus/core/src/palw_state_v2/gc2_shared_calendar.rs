@@ -134,7 +134,7 @@ impl PalwChainStateV2 {
         let prepared = super::gc2_dealer_lifecycle::plan2::read_pending(route, terms.reservation)?
             .ok_or_else(|| invalid("selected GC2 fee and capacity authorization unavailable"))?;
         let plan = super::gc2_dealer_lifecycle::plan2::opening(route, &prepared)?;
-        if plan.is_none_or(|p|!super::gc2_dealer_lifecycle::plan2::uses_conditional_funding(p.version)) && terms.parent != parent {
+        if plan.is_none_or(|p| !super::gc2_dealer_lifecycle::plan2::uses_conditional_funding(p.version)) && terms.parent != parent {
             return Err(invalid("GC2 funding terms name a different selected parent"));
         }
         if prepared.grant.round.authorization != terms.grant
@@ -150,8 +150,7 @@ impl PalwChainStateV2 {
         let fees = prepared.fee_inputs.iter().try_fold(0u64, |amount, outpoint| {
             let entry = unspent(outpoint).ok_or_else(|| invalid("GC2 reserved service outpoint unavailable"))?;
             verify_fee_lock(route, outpoint, prepared.payment_budget)?;
-            if !seen.insert(super::PalwBondKeyV2(*outpoint)) || terms.bonds.iter().any(|bond| bond.0 == *outpoint)
-            {
+            if !seen.insert(super::PalwBondKeyV2(*outpoint)) || terms.bonds.iter().any(|bond| bond.0 == *outpoint) {
                 return Err(invalid("GC2 service budget repeats or changes a selected funding input"));
             }
             amount.checked_add(entry.amount).ok_or_else(|| invalid("GC2 funded service budget overflow"))
@@ -161,9 +160,15 @@ impl PalwChainStateV2 {
     }
 
     pub(super) fn project_gc2_native_calendar(
-        &self, params: &Params, parent: Hash64, prepared: NativeRetainedV1<PendingFunding>, fees: u64,
+        &self,
+        params: &Params,
+        parent: Hash64,
+        prepared: NativeRetainedV1<PendingFunding>,
+        fees: u64,
     ) -> io::Result<NativeCalendar> {
-        let point = self.last_point().filter(|point| point.block == parent)
+        let point = self
+            .last_point()
+            .filter(|point| point.block == parent)
             .ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, "GC2 shared calendar parent unavailable"))?;
         let policy = prepared.policy.shared;
         let maximum_daa_step = params.mergeset_size_limit_history().upper_bound();
@@ -171,12 +176,21 @@ impl PalwChainStateV2 {
             return Err(invalid("invalid GC2 adopted shared calendar bounds"));
         }
         if crate::palw_gc2::shared_court_schedule::is_shared_id_for_state(self, prepared.policy.id()?)? {
-            if !crate::palw_gc2::shared_court_schedule::selected(params, point.daa_score) || policy != crate::palw_gc2::shared_court_schedule::supply_for_state(self)? {
+            if !crate::palw_gc2::shared_court_schedule::selected(params, point.daa_score)
+                || policy != crate::palw_gc2::shared_court_schedule::supply_for_state(self)?
+            {
                 return Err(invalid("shared dealer policy outside isolated calendar"));
             }
             // This authorized conditional PLAN3 books exact marker windows, with no speculative future ordinals.
             // Its DEAL2 check reopens and charges those original windows and all actual retained stock.
-            return Ok(NativeCalendar {prepared,parent,maximum_daa_step,stock:policy.retained_bytes,fees,positions:Vec::new()});
+            return Ok(NativeCalendar {
+                prepared,
+                parent,
+                maximum_daa_step,
+                stock: policy.retained_bytes,
+                fees,
+                positions: Vec::new(),
+            });
         }
         let tb1 = stage_capacity::future_mass_peak(self, point.blue_score, point.daa_score, None)?;
         let (court, court_markers) = self.gc2_legacy_court_load(point.daa_score).map_err(invalid)?;
@@ -184,9 +198,7 @@ impl PalwChainStateV2 {
             .checked_mul(maximum_daa_step)
             .and_then(|delta| point.daa_score.checked_add(delta))
             .ok_or_else(|| invalid("GC2 selected DAA projection overflow"))?;
-        let gc2 = self.gc2_capacity_with_pending_exclusion(
-            point.daa_score, horizon, Some(prepared.grant.reserved_capacity),
-        )?;
+        let gc2 = self.gc2_capacity_with_pending_exclusion(point.daa_score, horizon, Some(prepared.grant.reserved_capacity))?;
         let stock = policy.retained_bytes.checked_sub(gc2.retained_bytes).ok_or_else(|| invalid("GC2 retained stock exhausted"))?;
 
         let mut positions = Vec::with_capacity(usize::from(policy.positions));
@@ -243,7 +255,10 @@ impl PalwChainStateV2 {
     }
 
     pub(super) fn gc2_capacity_with_pending_exclusion(
-        &self, from: u64, until_inclusive: u64, exclude_pending: Option<Hash64>,
+        &self,
+        from: u64,
+        until_inclusive: u64,
+        exclude_pending: Option<Hash64>,
     ) -> io::Result<ExistingGc2Capacity> {
         if from > until_inclusive {
             return Err(invalid("invalid GC2 shared-capacity interval"));

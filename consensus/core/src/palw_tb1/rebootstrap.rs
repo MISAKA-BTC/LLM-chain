@@ -7,8 +7,8 @@ use crate::{
     config::{genesis::PALW_T12_GENESIS, params::Params},
 };
 use borsh::{BorshDeserialize, BorshSerialize};
-use sha3::{Digest, Sha3_512};
 use libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey;
+use sha3::{Digest, Sha3_512};
 
 const CARRIER: &[u8; 8] = b"TB1RCV01";
 pub const DOMAIN: &[u8] = b"MISAKA/TB1/testnet12/rebootstrap/v1";
@@ -113,13 +113,19 @@ pub struct HolderLease {
 
 impl HolderLease {
     pub fn matches_channel_key(&self, purpose: RecoveryPurpose, key: &libcrux_ml_dsa::ml_dsa_65::MLDSA65VerificationKey) -> bool {
-        let digest = Sha3_512::new().chain_update(b"MISAKA/TB1/testnet12/holder-channel-key/v1").chain_update(key.as_slice()).finalize();
+        let digest =
+            Sha3_512::new().chain_update(b"MISAKA/TB1/testnet12/holder-channel-key/v1").chain_update(key.as_slice()).finalize();
         self.communication_keys[purpose.ordinal() as usize].as_byte_slice() == digest.as_slice()
     }
 
     pub fn id(&self) -> Hash64 {
-        Hash64::from_bytes(Sha3_512::new().chain_update(b"MISAKA/TB1/testnet12/holder-lease/v1")
-            .chain_update(borsh::to_vec(self).expect("fixed holder lease")).finalize().into())
+        Hash64::from_bytes(
+            Sha3_512::new()
+                .chain_update(b"MISAKA/TB1/testnet12/holder-lease/v1")
+                .chain_update(borsh::to_vec(self).expect("fixed holder lease"))
+                .finalize()
+                .into(),
+        )
     }
 }
 
@@ -131,20 +137,30 @@ pub fn opens_dedicated_holder_obligation(payload: &[u8]) -> bool {
 
 /// Lease authorizations use the bond owner's registered key. The holder proves
 /// possession separately when consenting to a particular successor statement.
-pub fn registration_from_payload(payload: &[u8], ruleset: Hash, state: &crate::palw_state_v2::PalwChainStateV2, daa: u64)
-    -> Option<HolderLease>
-{
+pub fn registration_from_payload(
+    payload: &[u8],
+    ruleset: Hash,
+    state: &crate::palw_state_v2::PalwChainStateV2,
+    daa: u64,
+) -> Option<HolderLease> {
     let (body, signature) = payload.strip_prefix(b"TB1LSE01")?.split_first_chunk::<2500>()?;
-    if signature.len() != 4627 { return None; }
+    if signature.len() != 4627 {
+        return None;
+    }
     let lease: HolderLease = borsh::from_slice(body).ok()?;
     let bond = state.bond(&lease.funding)?;
-    if bond.operator_id != lease.owner || lease.lot_index == 0 || lease.amount_sompi == 0
-        || lease.from_daa >= lease.until_exclusive_daa || daa >= lease.until_exclusive_daa
+    if bond.operator_id != lease.owner
+        || lease.lot_index == 0
+        || lease.amount_sompi == 0
+        || lease.from_daa >= lease.until_exclusive_daa
+        || daa >= lease.until_exclusive_daa
         || lease.holder_key == [0; 1952]
-        || [lease.communication_keys, lease.control_reservations].iter().any(|ids| {
-            ids.contains(&Hash64::default()) || ids[0] == ids[1] || ids[0] == ids[2] || ids[1] == ids[2]
-        })
-    { return None; }
+        || [lease.communication_keys, lease.control_reservations]
+            .iter()
+            .any(|ids| ids.contains(&Hash64::default()) || ids[0] == ids[1] || ids[0] == ids[2] || ids[1] == ids[2])
+    {
+        return None;
+    }
     let key = MLDSA87VerificationKey::new(bond.pubkey.as_slice().try_into().ok()?);
     let message = [PALW_T12_GENESIS.hash.as_byte_slice(), ruleset.as_bytes().as_slice(), body.as_slice()].concat();
     signatures::verify(&key, signature, &message, b"MISAKA/TB1/testnet12/holder-lease-owner/v1").then_some(lease)
@@ -153,16 +169,15 @@ pub fn registration_from_payload(payload: &[u8], ruleset: Hash, state: &crate::p
 pub const HOLDER_CONTEXT: &[u8] = b"MISAKA/TB1/testnet12/successor-holder/v1";
 const ROSTER_DOMAIN: &[u8] = b"MISAKA/TB1/testnet12/successor-roster/v1";
 
-pub fn open_holder_roster(
-    encoded: &[u8; 8064], expected: Hash64,
-) -> Result<[RecoveryHolder; 4], &'static str> {
+pub fn open_holder_roster(encoded: &[u8; 8064], expected: Hash64) -> Result<[RecoveryHolder; 4], &'static str> {
     let root = Hash64::from_bytes(Sha3_512::new().chain_update(ROSTER_DOMAIN).chain_update(encoded).finalize().into());
     if root != expected {
         return Err("successor roster differs from authorized plan");
     }
     let holders: [RecoveryHolder; 4] = borsh::from_slice(encoded).map_err(|_| "invalid successor roster opening")?;
     for (slot, holder) in holders.iter().enumerate() {
-        if holder.lease == Hash64::default() || holder.key == [0; 1952]
+        if holder.lease == Hash64::default()
+            || holder.key == [0; 1952]
             || holders[..slot].iter().any(|prior| prior.key == holder.key || prior.lease == holder.lease)
         {
             return Err("invalid or duplicate successor seat");
@@ -229,18 +244,21 @@ impl RecoveryReceipt {
     /// or re-inclusion of the same statement cannot create a second VSS session.
     pub fn round_ref(&self, purpose: RecoveryPurpose) -> Hash64 {
         let name = purpose.name().as_bytes();
-        Hash64::from_bytes(Sha3_512::new()
-            .chain_update(b"MISAKA/TB1/testnet12/successor-round/v1")
-            .chain_update(self.statement.genesis.as_bytes())
-            .chain_update(self.statement.ruleset.as_bytes())
-            .chain_update(self.plan.suite.as_bytes())
-            .chain_update(self.statement.generation.to_le_bytes())
-            .chain_update([name.len() as u8])
-            .chain_update(name)
-            .chain_update(purpose.ordinal().to_le_bytes())
-            .chain_update(self.plan.roster.as_bytes())
-            .chain_update(self.statement.successor.as_bytes())
-            .finalize().into())
+        Hash64::from_bytes(
+            Sha3_512::new()
+                .chain_update(b"MISAKA/TB1/testnet12/successor-round/v1")
+                .chain_update(self.statement.genesis.as_bytes())
+                .chain_update(self.statement.ruleset.as_bytes())
+                .chain_update(self.plan.suite.as_bytes())
+                .chain_update(self.statement.generation.to_le_bytes())
+                .chain_update([name.len() as u8])
+                .chain_update(name)
+                .chain_update(purpose.ordinal().to_le_bytes())
+                .chain_update(self.plan.roster.as_bytes())
+                .chain_update(self.statement.successor.as_bytes())
+                .finalize()
+                .into(),
+        )
     }
 
     /// The preparation must use both authorized purpose schedules on this branch.
@@ -251,13 +269,16 @@ impl RecoveryReceipt {
         {
             return false;
         }
-        [rounds.exec(), rounds.panel()].into_iter()
+        [rounds.exec(), rounds.panel()]
+            .into_iter()
             .zip([Tb1MiningPurpose::Exec, Tb1MiningPurpose::Panel])
             .zip(&self.plan.rounds)
             .enumerate()
             .all(|(ordinal, ((round, purpose), schedule))| {
-                round.purpose == purpose && round.role_epoch == self.statement.generation
-                    && round.logical_round == ordinal as u64 && round.roster_root == self.plan.roster.as_bytes()
+                round.purpose == purpose
+                    && round.role_epoch == self.statement.generation
+                    && round.logical_round == ordinal as u64
+                    && round.roster_root == self.plan.roster.as_bytes()
                     && round.schedule_id == self.statement.successor.as_bytes()
                     && round.close_blue_score == schedule.vss_and_freeze_blue[5]
                     && round.release_from_daa == schedule.release_from_daa
@@ -301,7 +322,13 @@ impl RecoveryStatement {
         Ok(())
     }
 
-    pub fn verify_certificate(&self, plan: &Tb1BootstrapPlan, successor_plan: &RecoveryPlan, ruleset: Hash, signatures: &[(u8, &[u8])]) -> Result<(), &'static str> {
+    pub fn verify_certificate(
+        &self,
+        plan: &Tb1BootstrapPlan,
+        successor_plan: &RecoveryPlan,
+        ruleset: Hash,
+        signatures: &[(u8, &[u8])],
+    ) -> Result<(), &'static str> {
         self.validate_request(plan, successor_plan, ruleset)?;
         let message = borsh::to_vec(self).map_err(|_| "invalid recovery statement encoding")?;
         verify_roster(&plan.holder_keys, &message, signatures)
@@ -314,9 +341,10 @@ pub fn certificate_from_block(
     block: &crate::block::Block,
     ruleset: Hash,
 ) -> Result<Option<(RecoveryStatement, RecoveryPlan, [RecoveryHolder; 4])>, &'static str> {
-    let mut requests = block.transactions.iter().filter(|tx| {
-        tx.subnetwork_id == crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.starts_with(CARRIER)
-    });
+    let mut requests = block
+        .transactions
+        .iter()
+        .filter(|tx| tx.subnetwork_id == crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.starts_with(CARRIER));
     let Some(tx) = requests.next() else { return Ok(None) };
     if requests.next().is_some() {
         return Err("multiple recovery certificates in block");

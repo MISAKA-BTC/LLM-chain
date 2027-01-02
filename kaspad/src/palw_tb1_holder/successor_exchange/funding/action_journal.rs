@@ -156,7 +156,10 @@ pub(in crate::palw_tb1_holder) fn reserve_batch(root: &Path, transactions: &[&Tr
 }
 
 pub(in crate::palw_tb1_holder) fn reserve_group(
-    root: &Path, transactions: &[&Transaction], now_ms: u64, maximum_members: u64,
+    root: &Path,
+    transactions: &[&Transaction],
+    now_ms: u64,
+    maximum_members: u64,
 ) -> io::Result<SendPermit> {
     reserve_group_at(root, transactions, now_ms, maximum_members, Hash64::default(), "holder")
 }
@@ -436,7 +439,9 @@ mod tests {
         let txs = std::slice::from_ref(&tx);
         for attempt in 0..MAX_SENDS {
             let now = 10_000 * (attempt as u64 + 1);
-            for _ in 0..3 { assert!(group_ready(root, txs, now).unwrap()); }
+            for _ in 0..3 {
+                assert!(group_ready(root, txs, now).unwrap());
+            }
             assert_eq!(reserve_group(root, &[&tx], now, 1).unwrap(), SendPermit::Ready);
             assert!(!group_ready(root, txs, now).unwrap());
         }
@@ -473,9 +478,17 @@ mod tests {
         let (key, prepared) = fixture();
         let action = Hash64::from_u64_word(17);
         let submit = |live: bool| {
-            sign_checked(dir.path(), action, b"binding", "role.borsh", false, &prepared, &key,
+            sign_checked(
+                dir.path(),
+                action,
+                b"binding",
+                "role.borsh",
+                false,
+                &prepared,
+                &key,
                 || if live { Ok(()) } else { Err(io::ErrorKind::WouldBlock.into()) },
-                || super::super::super::retain_once(dir.path(), "source", b"lock"))
+                || super::super::super::retain_once(dir.path(), "source", b"lock"),
+            )
         };
         assert_eq!(submit(false).unwrap_err().kind(), io::ErrorKind::WouldBlock);
         assert_eq!(dir.path().read_dir().unwrap().count(), 0);
@@ -600,12 +613,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (key, prepared) = fixture();
         let template = prepared.sign(&key).unwrap();
-        let members: Vec<_> = (0..4).map(|ordinal| {
-            let mut tx = template.clone();
-            tx.payload.push(ordinal);
-            tx.finalize();
-            tx
-        }).collect();
+        let members: Vec<_> = (0..4)
+            .map(|ordinal| {
+                let mut tx = template.clone();
+                tx.payload.push(ordinal);
+                tx.finalize();
+                tx
+            })
+            .collect();
         let refs: Vec<_> = members.iter().collect();
         // A pre-upgrade group can have unequal timestamp prefixes. Charge
         // those historical sends before the first atomic group reservation.

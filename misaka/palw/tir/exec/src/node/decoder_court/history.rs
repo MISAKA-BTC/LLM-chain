@@ -2,8 +2,8 @@
 //! Coordinates come from the scheduled TIR graph.
 use super::{CourtModel, prepare_parameters};
 use crate::node::decoder_work::greedy::DecisionLogits;
-pub use kaspa_consensus_core::palw_qf1::hex64_history::{LoadTile, Request, check};
 use kaspa_consensus_core::palw_qf1::hex64_history::evaluate;
+pub use kaspa_consensus_core::palw_qf1::hex64_history::{LoadTile, Request, check};
 use misaka_palw_tir::validate::validate;
 
 /// Committed fixed vectors whose local dependency graph reads an appended history.

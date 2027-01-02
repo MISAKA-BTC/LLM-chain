@@ -89,17 +89,17 @@ fn scheduled_duty_cannot_reuse_the_key02_grant_or_an_unconfigured_profile() {
 fn isolated_duty_requires_two_signers_and_its_active_generation() {
     use kaspa_consensus_core::{config::paid_devnet::GenesisManifest, mldsa87_primitives::mldsa87_key_id};
     let path = |name| std::path::PathBuf::from(std::env::var_os(name).unwrap());
-    let mut params = GenesisManifest::load_pinned(
-        "devnet-1", &path("TB1_TEST_MANIFEST"), &std::env::var("TB1_TEST_MANIFEST_SHA256").unwrap(),
-    ).unwrap().assemble(&path("TB1_TEST_ECONOMICS")).unwrap();
+    let mut params =
+        GenesisManifest::load_pinned("devnet-1", &path("TB1_TEST_MANIFEST"), &std::env::var("TB1_TEST_MANIFEST_SHA256").unwrap())
+            .unwrap()
+            .assemble(&path("TB1_TEST_ECONOMICS"))
+            .unwrap();
     let mut t = terms();
     t.genesis = params.genesis.hash;
     t.consensus_params = params.consensus_params_id();
     t.consensus_schedule = params.consensus_schedule_id();
     assert!(t.check_isolated_generation(&params, t.not_before_daa).is_err());
-    params.install_isolated_tb1_generation_file(
-        &path("TB1_TEST_RULES"), &std::env::var("TB1_TEST_RULES_SHA256").unwrap(),
-    ).unwrap();
+    params.install_isolated_tb1_generation_file(&path("TB1_TEST_RULES"), &std::env::var("TB1_TEST_RULES_SHA256").unwrap()).unwrap();
     let cut = params.palw_tb1_generation.unwrap().activation_daa;
     t.not_before_daa = cut;
     assert!(t.check_isolated_generation(&params, cut).is_err());

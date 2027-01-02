@@ -94,12 +94,12 @@ impl<'de: 'a, 'a> Deserialize<'de> for RowMeasure<'a> {
                 f.write_str("versioned header and its block level")
             }
             fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                let header: HeaderMeasure<'a> = seq.next_element()?
-                    .ok_or_else(|| de::Error::custom("missing header prefix"))?;
+                let header: HeaderMeasure<'a> = seq.next_element()?.ok_or_else(|| de::Error::custom("missing header prefix"))?;
                 let extension = match header.version {
                     0..=2 => kaspa_consensus_core::header::Gc2HeaderExtension::default(),
-                    kaspa_consensus_core::header::GC2_HEADER_VERSION => seq.next_element()?
-                        .ok_or_else(|| de::Error::custom("missing GC2 header extension"))?,
+                    kaspa_consensus_core::header::GC2_HEADER_VERSION => {
+                        seq.next_element()?.ok_or_else(|| de::Error::custom("missing GC2 header extension"))?
+                    }
                     _ => return Err(de::Error::custom("unsupported stored header version")),
                 };
                 let level = seq.next_element()?.ok_or_else(|| de::Error::custom("missing header block level"))?;
@@ -114,7 +114,8 @@ impl<'de: 'a, 'a> Deserialize<'de> for RowMeasure<'a> {
 fn measure_current(bytes: &[u8]) -> Result<u64, StoreError> {
     // Match bincode::serialize's fixed-width representation; reject trailing
     // fields so schema drift cannot silently produce a false length.
-    let RowMeasure(h, gc2_extension, _level) = bincode::DefaultOptions::new().with_fixint_encoding().reject_trailing_bytes().deserialize(bytes)?;
+    let RowMeasure(h, gc2_extension, _level) =
+        bincode::DefaultOptions::new().with_fixint_encoding().reject_trailing_bytes().deserialize(bytes)?;
     let parents = h.parents_by_level;
     let payload = u32::try_from(h.palw_commitment.len())
         .map_err(|_| StoreError::DataInconsistency("header commitment exceeds Borsh length".into()))? as u64;

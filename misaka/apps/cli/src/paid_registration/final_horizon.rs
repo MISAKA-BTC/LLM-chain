@@ -20,8 +20,11 @@ pub(crate) struct Candidate {
 }
 
 pub(crate) fn check(c: Candidate) -> Result<(), &'static str> {
-    if c.max_daa_step == 0 || c.exec_certificate.is_empty() || c.panel_certificate.is_empty()
-        || c.exec_certificate.start <= c.daa || c.panel_release <= c.daa
+    if c.max_daa_step == 0
+        || c.exec_certificate.is_empty()
+        || c.panel_certificate.is_empty()
+        || c.exec_certificate.start <= c.daa
+        || c.panel_release <= c.daa
         || c.panel_certificate.start < c.panel_release
         || c.panel_certificate.end > c.panel_end
     {
@@ -31,13 +34,11 @@ pub(crate) fn check(c: Candidate) -> Result<(), &'static str> {
     // PANEL. Here bound the *latest* possible Original for its G14 clock.
     // The Original needs an observing child followed by the PANEL close.
     // Each selected edge consumes >= 1 Blue and may consume zero DAA.
-    let edges = c.panel_blue.checked_sub(c.blue).and_then(|n| n.checked_sub(2))
-        .ok_or("no space to observe Original before PANEL close")?;
+    let edges =
+        c.panel_blue.checked_sub(c.blue).and_then(|n| n.checked_sub(2)).ok_or("no space to observe Original before PANEL close")?;
     let reach = u128::from(c.daa) + u128::from(edges) * u128::from(c.max_daa_step);
     let latest_close = c.panel_release - 1;
-    let latest = c.latest_funded_original.min(c.last_final)
-        .min(latest_close)
-        .min(u64::try_from(reach).unwrap_or(u64::MAX));
+    let latest = c.latest_funded_original.min(c.last_final).min(latest_close).min(u64::try_from(reach).unwrap_or(u64::MAX));
     if c.exec_certificate.start > latest {
         return Err("EXEC certificate cannot precede a funded Original and PANEL close");
     }
@@ -76,11 +77,19 @@ mod tests {
 
     fn candidate() -> Candidate {
         Candidate {
-            blue: 3000, daa: 1533, max_daa_step: 2,
-            exec_certificate: 1541..1548, panel_blue: 3016,
-            panel_release: 1549, panel_certificate: 1549..1557, panel_end: 1557,
-            latest_funded_original: 1600, hard: 80, draw_end: 1700,
-            last_final: 1549, funded: 2000,
+            blue: 3000,
+            daa: 1533,
+            max_daa_step: 2,
+            exec_certificate: 1541..1548,
+            panel_blue: 3016,
+            panel_release: 1549,
+            panel_certificate: 1549..1557,
+            panel_end: 1557,
+            latest_funded_original: 1600,
+            hard: 80,
+            draw_end: 1700,
+            last_final: 1549,
+            funded: 2000,
         }
     }
 
@@ -124,8 +133,7 @@ mod tests {
         let edge = || Candidate { blue: limit - 22, panel_blue: limit - 6, ..candidate() };
         assert!(check(edge()).is_ok());
         assert!(check(Candidate { panel_blue: limit - 5, ..edge() }).is_err());
-        assert!(check(Candidate { panel_certificate: 1561..1568, panel_end: 1568,
-            last_final: 1561, ..edge() }).is_err());
+        assert!(check(Candidate { panel_certificate: 1561..1568, panel_end: 1568, last_final: 1561, ..edge() }).is_err());
         assert!(check(Candidate { panel_end: u64::from(u32::MAX) + 1, ..candidate() }).is_err());
     }
 

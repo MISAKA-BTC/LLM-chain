@@ -3135,8 +3135,15 @@ mod tests {
     fn budget_probe_preserves_missing_samples_and_the_existing_margin() {
         let margin = 128_u64 << 20;
         let live = 1_197_762_909;
-        for (host, cgroup) in [(None, None), (None, Some(9)), (Some(0), None), (Some(margin - 1), Some(margin)),
-            (Some(margin + live), None), (Some(u64::MAX), Some(margin + live)), (Some(margin + live), Some(u64::MAX))] {
+        for (host, cgroup) in [
+            (None, None),
+            (None, Some(9)),
+            (Some(0), None),
+            (Some(margin - 1), Some(margin)),
+            (Some(margin + live), None),
+            (Some(u64::MAX), Some(margin + live)),
+            (Some(margin + live), Some(u64::MAX)),
+        ] {
             let original = host.map(|h| cgroup.map_or(h, |c| c.min(h))).map(|h| h.saturating_sub(margin));
             assert_eq!(headroom_after_reserve_v1(host, cgroup, margin), original);
         }

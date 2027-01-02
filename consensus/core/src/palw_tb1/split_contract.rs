@@ -1,6 +1,9 @@
 //! Signed isolated successor contracts with a source-bound deterministic default opening.
 use super::{
-    common_role::{CommonRoleAssignment, CommonRoleFreeze, CommonRoleTerms, handover::{Handover, ScheduleOpening}},
+    common_role::{
+        CommonRoleAssignment, CommonRoleFreeze, CommonRoleTerms,
+        handover::{Handover, ScheduleOpening},
+    },
     rebootstrap::RecoveryRound,
     split_windows::SplitWindows,
 };
@@ -33,7 +36,9 @@ pub fn active(params: &Params, daa: u64) -> bool {
     params.isolated_court_schedule_active_at(daa) && params.isolated_gc2_profile_at(daa).is_some_and(|p| active_profile(p, daa))
 }
 pub fn history_anchor(params: &Params) -> Hash64 {
-    params.isolated_gc2_profile().and_then(Gc2Profile::public_activation)
+    params
+        .isolated_gc2_profile()
+        .and_then(Gc2Profile::public_activation)
         .map_or(*ANCHOR, |activation| activation.manifest.bootstrap.block)
 }
 pub fn on_held_history(params: &Params, native: &dyn ConsensusApi, parent: Hash64) -> io::Result<bool> {
@@ -58,35 +63,50 @@ pub(crate) fn family() -> Hash64 {
 }
 
 fn public_family(activation_id: Hash64) -> Hash64 {
-    Hash64::from_bytes(Sha3_512::new()
-        .chain_update(b"MISAKA/testnet-12/TB1/signed-service-windows/v1")
-        .chain_update(activation_id.as_byte_slice())
-        .chain_update(family().as_byte_slice()).finalize().into())
+    Hash64::from_bytes(
+        Sha3_512::new()
+            .chain_update(b"MISAKA/testnet-12/TB1/signed-service-windows/v1")
+            .chain_update(activation_id.as_byte_slice())
+            .chain_update(family().as_byte_slice())
+            .finalize()
+            .into(),
+    )
 }
 pub(crate) fn family_for_profile(profile: Gc2Profile) -> Hash64 {
     profile.public_activation_id().map_or_else(family, public_family)
 }
 fn family_for_scope(public: Option<PublicActivationV1>) -> io::Result<Hash64> {
-    public.map_or_else(|| Ok(family()), |activation| activation.id().map(public_family)
-        .map_err(|why| io::Error::new(io::ErrorKind::InvalidData, format!("{why:?}"))))
+    public.map_or_else(
+        || Ok(family()),
+        |activation| activation.id().map(public_family).map_err(|why| io::Error::new(io::ErrorKind::InvalidData, format!("{why:?}"))),
+    )
 }
 
 fn family_for_contract(public: Option<PublicActivationV1>, capacity: Option<IsolatedCapacityV1>) -> io::Result<Hash64> {
     let previous = family_for_scope(public)?;
     let Some(capacity) = capacity else { return Ok(previous) };
-    Ok(Hash64::from_bytes(Sha3_512::new()
-        .chain_update(b"MISAKA/TB1/prospective-capacity-consent/v1")
-        .chain_update(previous.as_byte_slice())
-        .chain_update(capacity.id().map_err(|why| io::Error::other(format!("{why:?}")))?.as_byte_slice())
-        .finalize().into()))
+    Ok(Hash64::from_bytes(
+        Sha3_512::new()
+            .chain_update(b"MISAKA/TB1/prospective-capacity-consent/v1")
+            .chain_update(previous.as_byte_slice())
+            .chain_update(capacity.id().map_err(|why| io::Error::other(format!("{why:?}")))?.as_byte_slice())
+            .finalize()
+            .into(),
+    ))
 }
 
-fn capacity_for_history(capacity: Option<IsolatedCapacityV1>, parent: &Handover, assignment: Hash64)
-    -> io::Result<Option<IsolatedCapacityV1>> {
+fn capacity_for_history(
+    capacity: Option<IsolatedCapacityV1>,
+    parent: &Handover,
+    assignment: Hash64,
+) -> io::Result<Option<IsolatedCapacityV1>> {
     let Some(capacity) = capacity else { return Ok(None) };
-    if parent.epoch_number < capacity.rules.predecessor_generation { return Ok(None); }
+    if parent.epoch_number < capacity.rules.predecessor_generation {
+        return Ok(None);
+    }
     if parent.epoch_number == capacity.rules.predecessor_generation
-        && (parent.assignment != capacity.rules.predecessor_assignment || assignment != capacity.rules.first_assignment) {
+        && (parent.assignment != capacity.rules.predecessor_assignment || assignment != capacity.rules.first_assignment)
+    {
         return Err(invalid("capacity successor differs from its adopted first assignment"));
     }
     Ok(Some(capacity))
@@ -95,10 +115,15 @@ fn capacity_for_history(capacity: Option<IsolatedCapacityV1>, parent: &Handover,
 /// A retained public row cannot reinterpret an older signed cohort. Its first
 /// new cohort has one exact predecessor; each later caller must prove the
 /// retained predecessor proposal before using this scope.
-fn scope_for_history(public: Option<PublicActivationV1>, parent: &Handover, assignment: Hash64)
-    -> io::Result<Option<PublicActivationV1>> {
+fn scope_for_history(
+    public: Option<PublicActivationV1>,
+    parent: &Handover,
+    assignment: Hash64,
+) -> io::Result<Option<PublicActivationV1>> {
     let Some(activation) = public else { return Ok(None) };
-    if parent.epoch_number < activation.rules.predecessor_generation { return Ok(None); }
+    if parent.epoch_number < activation.rules.predecessor_generation {
+        return Ok(None);
+    }
     if parent.epoch_number == activation.rules.predecessor_generation
         && (parent.assignment != activation.rules.predecessor_assignment || assignment != activation.rules.first_assignment)
     {
@@ -131,8 +156,13 @@ pub(crate) fn terms_from_history(
 }
 
 pub(crate) fn terms_from_history_with_capacity(
-    parent: &Handover, authority: Hash64, freeze: &CommonRoleFreeze, selected: &CommonRoleAssignment,
-    assignment: Hash64, proposed: Option<&DefaultScheduleProposal>, public: Option<PublicActivationV1>,
+    parent: &Handover,
+    authority: Hash64,
+    freeze: &CommonRoleFreeze,
+    selected: &CommonRoleAssignment,
+    assignment: Hash64,
+    proposed: Option<&DefaultScheduleProposal>,
+    public: Option<PublicActivationV1>,
     capacity: Option<IsolatedCapacityV1>,
 ) -> io::Result<Terms> {
     let public = scope_for_history(public, parent, assignment)?;
@@ -172,15 +202,18 @@ pub(crate) fn terms_from_history_with_capacity(
         default_schedule::validate_shape_for_capacity(&original, proposal, capacity)?;
         proposed_role_terms(&original, proposed, &freeze.terms)?;
         terms.windows = SplitWindows::from_rounds(&proposed.rounds)?;
-        terms.digest = Hash64::from_bytes(Sha3_512::new()
-            .chain_update(b"MISAKA/TB1/new-cohort/selected-schedule-consent/v6")
-            .chain_update(terms.digest.as_byte_slice())
-            .chain_update(borsh::to_vec(&original)?)
-            .chain_update(borsh::to_vec(proposed)?)
-            .chain_update(default_schedule::rules_id_for_contract(public, capacity)?.as_byte_slice())
-            .chain_update(proposal.source_parent.as_byte_slice())
-            .chain_update(proposal.rules_version.to_le_bytes())
-            .finalize().into());
+        terms.digest = Hash64::from_bytes(
+            Sha3_512::new()
+                .chain_update(b"MISAKA/TB1/new-cohort/selected-schedule-consent/v6")
+                .chain_update(terms.digest.as_byte_slice())
+                .chain_update(borsh::to_vec(&original)?)
+                .chain_update(borsh::to_vec(proposed)?)
+                .chain_update(default_schedule::rules_id_for_contract(public, capacity)?.as_byte_slice())
+                .chain_update(proposal.source_parent.as_byte_slice())
+                .chain_update(proposal.rules_version.to_le_bytes())
+                .finalize()
+                .into(),
+        );
         terms.amendment = Some(proposed.commitment());
     }
     Ok(terms)
@@ -190,7 +223,9 @@ pub(crate) fn terms_from_history_with_capacity(
 /// contract. The isolated default rule derives blue cuts and release starts
 /// inside the same interval. Every original upper bound and stride is kept.
 pub(crate) fn proposed_role_terms(
-    original: &ScheduleOpening, proposed: &ScheduleOpening, terms: &CommonRoleTerms,
+    original: &ScheduleOpening,
+    proposed: &ScheduleOpening,
+    terms: &CommonRoleTerms,
 ) -> io::Result<CommonRoleTerms> {
     if original.commitment() != terms.next_schedule
         || original.blue_stride != proposed.blue_stride
@@ -217,7 +252,9 @@ pub(crate) fn selected_terms(state: &PalwChainStateV2, assignment: Hash64) -> io
 }
 
 pub(crate) fn selected_terms_with_proposal(
-    state: &PalwChainStateV2, assignment: Hash64, proposed: Option<&DefaultScheduleProposal>,
+    state: &PalwChainStateV2,
+    assignment: Hash64,
+    proposed: Option<&DefaultScheduleProposal>,
 ) -> io::Result<Terms> {
     let round = state.tb1_current_common_handover()?.ok_or_else(|| invalid("missing predecessor cohort"))?;
     let parent = state.tb1_common_handover(round)?.ok_or_else(|| invalid("missing predecessor opening"))?;
@@ -232,8 +269,10 @@ pub(crate) fn selected_terms_with_proposal(
     }
     let capacity = state.gc2_capacity()?;
     if capacity.is_some_and(|c| parent.epoch_number > c.rules.predecessor_generation)
-        && state.tb1_successor_proposal(parent.assignment)?
-            .is_none_or(|proposal| proposal.rules_version != crate::palw_gc2::capacity_v1::SCHEDULE_RULES_VERSION) {
+        && state
+            .tb1_successor_proposal(parent.assignment)?
+            .is_none_or(|proposal| proposal.rules_version != crate::palw_gc2::capacity_v1::SCHEDULE_RULES_VERSION)
+    {
         return Err(invalid("capacity successor is missing its retained versioned predecessor"));
     }
     terms_from_history_with_capacity(&parent, auth, &freeze, &selected, assignment, proposed, public, capacity)
@@ -289,21 +328,28 @@ pub fn signing_terms_details(
 /// quorum can sign the event-mode plan commitment. Original schedule bytes
 /// and all predecessor duties remain in the signed statement.
 pub(crate) fn event_digest(terms: &Terms) -> io::Result<Hash64> {
-    if terms.public.is_none() && terms.generation < 5 { return Err(invalid("event successor must follow held generation four")); }
-    Ok(Hash64::from_bytes(Sha3_512::new()
-        .chain_update(if terms.public.is_some() {
-            b"MISAKA/testnet-12/TB1/selected-schedule-service-consent/v6".as_slice()
-        } else if terms.amendment.is_some() {
-            b"MISAKA/TB1/isolated/selected-schedule-service-consent/v6".as_slice()
-        } else {
-            b"MISAKA/TB1/isolated/conditional-service-consent/v5".as_slice()
-        })
-        .chain_update(terms.digest.as_byte_slice())
-        .chain_update(b"GC2PLAN6/funded-conditional-service-quotas/v6")
-        .chain_update(b"EXEC+PANEL/original-blue-freeze/3-selected-ancestors/accepted-short-freeze/paid-release/verified-certificate")
-        .chain_update(b"retry-in-free-shared-capacity/original-daa-upper/ROLE-signed-split")
-        .chain_update(b"one-funded-MLDSA87-input/one-change-output/max-contextual-storage=max(compute,transient)-of-phase/v1")
-        .finalize().into()))
+    if terms.public.is_none() && terms.generation < 5 {
+        return Err(invalid("event successor must follow held generation four"));
+    }
+    Ok(Hash64::from_bytes(
+        Sha3_512::new()
+            .chain_update(if terms.public.is_some() {
+                b"MISAKA/testnet-12/TB1/selected-schedule-service-consent/v6".as_slice()
+            } else if terms.amendment.is_some() {
+                b"MISAKA/TB1/isolated/selected-schedule-service-consent/v6".as_slice()
+            } else {
+                b"MISAKA/TB1/isolated/conditional-service-consent/v5".as_slice()
+            })
+            .chain_update(terms.digest.as_byte_slice())
+            .chain_update(b"GC2PLAN6/funded-conditional-service-quotas/v6")
+            .chain_update(
+                b"EXEC+PANEL/original-blue-freeze/3-selected-ancestors/accepted-short-freeze/paid-release/verified-certificate",
+            )
+            .chain_update(b"retry-in-free-shared-capacity/original-daa-upper/ROLE-signed-split")
+            .chain_update(b"one-funded-MLDSA87-input/one-change-output/max-contextual-storage=max(compute,transient)-of-phase/v1")
+            .finalize()
+            .into(),
+    ))
 }
 
 pub fn event_signing_terms(params: &Params, state: &PalwChainStateV2, assignment: Hash64, daa: u64) -> io::Result<Hash64> {
@@ -316,10 +362,14 @@ pub fn event_signing_terms(params: &Params, state: &PalwChainStateV2, assignment
     Ok(digest)
 }
 
-pub fn event_signing_terms_details(params: &Params, state: &PalwChainStateV2, assignment: Hash64, daa: u64)
-    -> io::Result<serde_json::Value> {
-    let t = unsigned(params,state,assignment,daa)?;
-    let digest = event_signing_terms(params,state,assignment,daa)?;
+pub fn event_signing_terms_details(
+    params: &Params,
+    state: &PalwChainStateV2,
+    assignment: Hash64,
+    daa: u64,
+) -> io::Result<serde_json::Value> {
+    let t = unsigned(params, state, assignment, daa)?;
+    let digest = event_signing_terms(params, state, assignment, daa)?;
     Ok(serde_json::json!({
         "termsId":digest,"generation":t.generation,"assignment":assignment,"predecessorAuthority":t.predecessor,
         "originalOpening":t.opening,"binding":"TB1KEY05","gc2PlanVersion":6,"selectedDepthAfterFreeze":3,
@@ -329,8 +379,12 @@ pub fn event_signing_terms_details(params: &Params, state: &PalwChainStateV2, as
 }
 
 fn reviewed_proposal(
-    params: &Params, state: &PalwChainStateV2, assignment: Hash64, daa: u64,
-    proposal: &DefaultScheduleProposal, source: Option<&PalwChainStateV2>,
+    params: &Params,
+    state: &PalwChainStateV2,
+    assignment: Hash64,
+    daa: u64,
+    proposal: &DefaultScheduleProposal,
+    source: Option<&PalwChainStateV2>,
 ) -> io::Result<Terms> {
     unsigned(params, state, assignment, daa)?;
     let terms = selected_terms_with_proposal(state, assignment, Some(proposal))?;
@@ -338,15 +392,14 @@ fn reviewed_proposal(
     state.tb1_check_proposal_enrollment(assignment, proposal, digest)?;
     let enrolled = state.tb1_successor_proposal(assignment)?;
     if enrolled.is_none() {
-        let source = source.or_else(|| state.last_point()
-            .filter(|point| point.block == proposal.source_parent).map(|_| state))
+        let source = source
+            .or_else(|| state.last_point().filter(|point| point.block == proposal.source_parent).map(|_| state))
             .ok_or_else(|| invalid("missing authenticated default schedule source state"))?;
         default_schedule::verify_source(params, source, assignment, proposal)?;
     }
     let round = state.tb1_current_common_handover()?.ok_or_else(|| invalid("missing predecessor cohort"))?;
     let freeze = state.tb1_common_role_freeze(round)?.ok_or_else(|| invalid("missing selected ROLE freeze"))?;
-    if !params.palw_tb1_stage_capacity_policy()
-        .is_some_and(|policy| policy.reserves_schedule_consents(freeze.terms.max_candidates)) {
+    if !params.palw_tb1_stage_capacity_policy().is_some_and(|policy| policy.reserves_schedule_consents(freeze.terms.max_candidates)) {
         return Err(invalid("original ROLE reserve cannot retain the complete default proposal"));
     }
     default_schedule::recheck_capacity(params, state, assignment, daa, proposal)?;
@@ -356,19 +409,29 @@ fn reviewed_proposal(
 /// Reproduce at the authenticated origin, then recheck capacity at the actual
 /// accepting parent. Later seats retain the first enrolled proposal verbatim.
 pub fn proposal_signing_terms(
-    params: &Params, state: &PalwChainStateV2, assignment: Hash64, daa: u64,
-    proposal: &DefaultScheduleProposal, source: Option<&PalwChainStateV2>,
+    params: &Params,
+    state: &PalwChainStateV2,
+    assignment: Hash64,
+    daa: u64,
+    proposal: &DefaultScheduleProposal,
+    source: Option<&PalwChainStateV2>,
 ) -> io::Result<Hash64> {
     event_digest(&reviewed_proposal(params, state, assignment, daa, proposal, source)?)
 }
 
 fn opening_details(opening: &ScheduleOpening) -> serde_json::Value {
-    let rounds: Vec<_> = opening.rounds.iter().map(|round| serde_json::json!({
-        "vssAndFreezeBlue":round.vss_and_freeze_blue,
-        "releaseFromDaa":round.release_from_daa,
-        "deadlineExclusiveDaa":round.deadline_exclusive_daa,
-        "freezePolicy":round.freeze_policy,
-    })).collect();
+    let rounds: Vec<_> = opening
+        .rounds
+        .iter()
+        .map(|round| {
+            serde_json::json!({
+                "vssAndFreezeBlue":round.vss_and_freeze_blue,
+                "releaseFromDaa":round.release_from_daa,
+                "deadlineExclusiveDaa":round.deadline_exclusive_daa,
+                "freezePolicy":round.freeze_policy,
+            })
+        })
+        .collect();
     serde_json::json!({
         "commitment":opening.commitment(), "rounds":rounds,
         "blueStride":opening.blue_stride, "daaStride":opening.daa_stride,
@@ -376,8 +439,12 @@ fn opening_details(opening: &ScheduleOpening) -> serde_json::Value {
 }
 
 pub fn proposal_signing_terms_details(
-    params: &Params, state: &PalwChainStateV2, assignment: Hash64, daa: u64,
-    proposal: &DefaultScheduleProposal, source: Option<&PalwChainStateV2>,
+    params: &Params,
+    state: &PalwChainStateV2,
+    assignment: Hash64,
+    daa: u64,
+    proposal: &DefaultScheduleProposal,
+    source: Option<&PalwChainStateV2>,
 ) -> io::Result<serde_json::Value> {
     let terms = reviewed_proposal(params, state, assignment, daa, proposal, source)?;
     let round = state.tb1_current_common_handover()?.ok_or_else(|| invalid("missing predecessor cohort"))?;
@@ -407,8 +474,14 @@ pub fn proposal_signing_terms_details(
 /// Same fixed-size predecessor statement, distinct signed plan identity.
 /// A vote over the original plan cannot be replayed for this successor.
 pub(crate) fn authorized_event_plan(plan: Hash64, intent: Hash64) -> Hash64 {
-    Hash64::from_bytes(Sha3_512::new().chain_update(b"MISAKA/TB1/conditional-successor-plan/v5")
-        .chain_update(plan.as_byte_slice()).chain_update(intent.as_byte_slice()).finalize().into())
+    Hash64::from_bytes(
+        Sha3_512::new()
+            .chain_update(b"MISAKA/TB1/conditional-successor-plan/v5")
+            .chain_update(plan.as_byte_slice())
+            .chain_update(intent.as_byte_slice())
+            .finalize()
+            .into(),
+    )
 }
 
 pub(crate) fn compare_windows(terms: &Terms, rounds: &[RecoveryRound; 3]) -> io::Result<()> {
@@ -423,17 +496,25 @@ mod event_tests {
     use super::*;
     #[test]
     fn future_generation_terms_change_the_predecessor_vote_and_cannot_reuse_a_held_digest() {
-        let h=Hash64::from_u64_word;
-        let mut terms=Terms{digest:h(15),windows:SplitWindows::from_outer([(10,50),(60,100),(110,150)]).unwrap(),
-            generation:4,predecessor:h(12),opening:h(13),amendment:None,public:None,capacity:None};
+        let h = Hash64::from_u64_word;
+        let mut terms = Terms {
+            digest: h(15),
+            windows: SplitWindows::from_outer([(10, 50), (60, 100), (110, 150)]).unwrap(),
+            generation: 4,
+            predecessor: h(12),
+            opening: h(13),
+            amendment: None,
+            public: None,
+            capacity: None,
+        };
         assert!(event_digest(&terms).is_err());
-        terms.generation=5;
-        let first=event_digest(&terms).unwrap();
-        assert_ne!(first,terms.digest);
-        assert_ne!(authorized_event_plan(h(9),first),h(9));
-        terms.digest=h(16);
-        let other=event_digest(&terms).unwrap();
-        assert_ne!(first,other);
-        assert_ne!(authorized_event_plan(h(9),first),authorized_event_plan(h(9),other));
+        terms.generation = 5;
+        let first = event_digest(&terms).unwrap();
+        assert_ne!(first, terms.digest);
+        assert_ne!(authorized_event_plan(h(9), first), h(9));
+        terms.digest = h(16);
+        let other = event_digest(&terms).unwrap();
+        assert_ne!(first, other);
+        assert_ne!(authorized_event_plan(h(9), first), authorized_event_plan(h(9), other));
     }
 }

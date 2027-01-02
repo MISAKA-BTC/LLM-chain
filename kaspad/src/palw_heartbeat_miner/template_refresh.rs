@@ -70,11 +70,20 @@ pub(super) async fn on_admission<F: Future<Output = bool>>(
 
 /// An operator installs the packet by atomic rename. File metadata is only a
 /// wake-up hint. Never authorize or publish anything based on a change here.
+#[cfg(unix)]
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Install {
     device: u64,
     inode: u64,
     changed: (i64, i64),
+}
+
+#[cfg(not(unix))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Install {
+    created: Option<std::time::SystemTime>,
+    modified: std::time::SystemTime,
+    len: u64,
 }
 
 pub(super) struct Mailboxes<'a> {
@@ -84,13 +93,19 @@ pub(super) struct Mailboxes<'a> {
 
 impl<'a> Mailboxes<'a> {
     fn stamp(path: &std::path::Path) -> Option<Install> {
-        use std::os::unix::fs::MetadataExt;
         let entry = std::fs::symlink_metadata(path).ok()?;
-        entry.is_file().then(|| Install {
-            device: entry.dev(),
-            inode: entry.ino(),
-            changed: (entry.ctime(), entry.ctime_nsec()),
-        })
+        if !entry.is_file() {
+            return None;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            Some(Install { device: entry.dev(), inode: entry.ino(), changed: (entry.ctime(), entry.ctime_nsec()) })
+        }
+        #[cfg(not(unix))]
+        {
+            Some(Install { created: entry.created().ok(), modified: entry.modified().ok()?, len: entry.len() })
+        }
     }
 
     // The miner owns this watch for one bounded nonce search. Packet
@@ -219,8 +234,11 @@ mod tests {
         assert!(!watch.installed());
         let source = dir.path().join("pending");
         std::fs::write(&source, b"new").unwrap();
-        std::os::unix::fs::symlink(&source, &path).unwrap();
-        assert!(!watch.installed());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&source, &path).unwrap();
+            assert!(!watch.installed());
+        }
         std::fs::rename(&source, &path).unwrap();
         assert!(watch.installed());
         assert!(!watch.installed());

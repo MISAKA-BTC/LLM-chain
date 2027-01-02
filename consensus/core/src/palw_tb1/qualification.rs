@@ -100,10 +100,17 @@ pub struct Tb1Qualification<'a> {
 }
 
 impl<'a> Tb1Qualification<'a> {
-    pub(crate) fn from_schedule_checkpoint(roster: Tb1Roster<'a>, round_ref: &'a [u8;64],
-        cut: &crate::palw_unified_carrier_and_eligibility_v1::schedule::checkpoint::Cut) -> std::io::Result<Self> {
+    pub(crate) fn from_schedule_checkpoint(
+        roster: Tb1Roster<'a>,
+        round_ref: &'a [u8; 64],
+        cut: &crate::palw_unified_carrier_and_eligibility_v1::schedule::checkpoint::Cut,
+    ) -> std::io::Result<Self> {
         let dealers: &[usize] = match cut.dealers {
-            7 => &[0, 1, 2], 11 => &[0, 1, 3], 13 => &[0, 2, 3], 14 => &[1, 2, 3], 15 => &[0, 1, 2, 3],
+            7 => &[0, 1, 2],
+            11 => &[0, 1, 3],
+            13 => &[0, 2, 3],
+            14 => &[1, 2, 3],
+            15 => &[0, 1, 2, 3],
             _ => return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid retained qualified dealer set")),
         };
         Ok(Self { round_ref, qual_root: cut.qual, roster, preparation_deadline: cut.deadline, dealers })
@@ -112,7 +119,6 @@ impl<'a> Tb1Qualification<'a> {
     pub(crate) fn roster_root(&self) -> Result<[u8; 64], Tb1PolynomialError> {
         self.roster.root()
     }
-
 
     /// Compare the authenticated proposal with every dealer that reached q
     /// distinct holders for its exact VSS end. Resolve the entire cut or fail.
@@ -131,8 +137,13 @@ impl<'a> Tb1Qualification<'a> {
     /// For a four-seat SCHEDULE cut, derive every qualified dealer in a single
     /// verification pass. Other callers may require an exact proposed set.
     pub(crate) fn resolve_set(
-        roster: Tb1Roster<'a>, round_ref: &'a [u8], resources_ref: [u8; 64], proposed: Option<&'a [usize]>,
-        cut: &Tb1PreparationCut<'_>, max_ready_records: usize, max_message_bytes: usize,
+        roster: Tb1Roster<'a>,
+        round_ref: &'a [u8],
+        resources_ref: [u8; 64],
+        proposed: Option<&'a [usize]>,
+        cut: &Tb1PreparationCut<'_>,
+        max_ready_records: usize,
+        max_message_bytes: usize,
     ) -> Result<Self, Tb1PolynomialError> {
         use Tb1PolynomialError::*;
         if cut.ready.len() > max_ready_records {
@@ -140,8 +151,11 @@ impl<'a> Tb1Qualification<'a> {
         }
         let Tb1Roster { coordinates, holder_keys, f } = roster;
         let roster_root = roster.root()?;
-        if let Some(dealers) = proposed { check_qualified(coordinates, f, dealers)?; }
-        else if f != 1 || coordinates.len() != 4 { return Err(QualifiedSet) }
+        if let Some(dealers) = proposed {
+            check_qualified(coordinates, f, dealers)?;
+        } else if f != 1 || coordinates.len() != 4 {
+            return Err(QualifiedSet);
+        }
         if round_ref.is_empty()
             || cut.round_ref != round_ref
             || cut.observed_through < cut.deadline_position
@@ -170,7 +184,9 @@ impl<'a> Tb1Qualification<'a> {
         let q = coordinates.len() - f;
         let complete = counts.iter().enumerate().filter_map(|(i, &count)| (count >= q).then_some(i));
         let dealers = if let Some(dealers) = proposed {
-            if !complete.eq(dealers.iter().copied()) { return Err(QualifiedSet); }
+            if !complete.eq(dealers.iter().copied()) {
+                return Err(QualifiedSet);
+            }
             dealers
         } else {
             let selected: &[usize] = match complete.fold(0u8, |mask, seat| mask | (1 << seat)) {
@@ -309,8 +325,12 @@ impl<'a> Tb1Qualification<'a> {
 /// A blue-score gap can exclude a schedule, but cannot promise that the
 /// selected chain will visit any particular future score.
 pub fn check_original_window(
-    exec_blue: u64, exec_daa_floor: u64, release_from: u64, release_until: u64,
-    panel_blue: u64, short_freeze: bool,
+    exec_blue: u64,
+    exec_daa_floor: u64,
+    release_from: u64,
+    release_until: u64,
+    panel_blue: u64,
+    short_freeze: bool,
 ) -> io::Result<()> {
     let invalid = |reason| io::Error::new(io::ErrorKind::InvalidData, reason);
     let (freeze_edges, daa_depth) = if short_freeze {
@@ -320,14 +340,15 @@ pub fn check_original_window(
         // No short-freeze carrier. Other native finality checks still apply.
         (0, 0)
     };
-    let release_floor = exec_daa_floor.checked_add(daa_depth)
-        .ok_or_else(|| invalid("EXEC stability DAA overflow"))?.max(release_from);
+    let release_floor = exec_daa_floor.checked_add(daa_depth).ok_or_else(|| invalid("EXEC stability DAA overflow"))?.max(release_from);
     if release_floor >= release_until {
         return Err(invalid("no EXEC release position after native stability"));
     }
     // Shares are exchanged in parallel. The release batch, certificate,
     // header exposing the processed certificate, and Original need ordered positions.
-    let earliest_original = exec_blue.checked_add(freeze_edges).and_then(|b| b.checked_add(4))
+    let earliest_original = exec_blue
+        .checked_add(freeze_edges)
+        .and_then(|b| b.checked_add(4))
         .ok_or_else(|| invalid("EXEC to Original blue score overflow"))?;
     if earliest_original >= panel_blue {
         return Err(invalid("no authenticated Original candidate before PANEL close"));
@@ -341,15 +362,18 @@ pub fn check_original_window(
 /// when admission precedes EXEC close. This lower bound and freeze depth may
 /// overlap, so the caller checks each against the same PANEL deadline.
 pub(super) fn check_short_release_reachable(
-    anchor_blue: u64, anchor_daa: u64, release_from: u64, panel_blue: u64, max_daa_step: u64,
+    anchor_blue: u64,
+    anchor_daa: u64,
+    release_from: u64,
+    panel_blue: u64,
+    max_daa_step: u64,
 ) -> io::Result<()> {
     if max_daa_step == 0 {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "missing DAA progress bound"));
     }
     let edges = release_from.saturating_sub(anchor_daa).div_ceil(max_daa_step);
     // Batch, certificate, observing header and Original follow the freeze carrier.
-    if anchor_blue.checked_add(edges).and_then(|blue| blue.checked_add(4))
-        .is_none_or(|original| original >= panel_blue) {
+    if anchor_blue.checked_add(edges).and_then(|blue| blue.checked_add(4)).is_none_or(|original| original >= panel_blue) {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "EXEC release DAA leaves no Original before PANEL close"));
     }
     Ok(())
@@ -480,7 +504,9 @@ pub struct PreparedTb1Round {
 }
 
 impl PreparedTb1Round {
-    pub(super) fn dealers(&self) -> &[usize] { &self.dealers }
+    pub(super) fn dealers(&self) -> &[usize] {
+        &self.dealers
+    }
 
     pub fn round(&self) -> Tb1MiningRound {
         self.round
@@ -630,7 +656,8 @@ impl QualifiedExecPanel {
         state: &crate::palw_state_v2::PalwChainStateV2,
         epoch: &super::vss_public::successor_ready::CommonVssEpoch,
     ) -> io::Result<Self> {
-        let joint = state.tb1_common_joint_ready(epoch.assignment)?
+        let joint = state
+            .tb1_common_joint_ready(epoch.assignment)?
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing common joint Ready"))?;
         Self::from_common_ready(state, epoch, &joint)
     }
@@ -645,7 +672,8 @@ impl QualifiedExecPanel {
         use super::rebootstrap::RecoveryPurpose;
         use crate::{config::genesis::PALW_T12_GENESIS, palw_attempt_v2::palw_network_domain_v2_for};
         let invalid = |why| io::Error::new(io::ErrorKind::InvalidData, why);
-        let reservation = state.tb1_stage_reservation(epoch.assignment)?
+        let reservation = state
+            .tb1_stage_reservation(epoch.assignment)?
             .filter(|r| r.assignment == epoch.assignment)
             .ok_or_else(|| invalid("missing assignment stage reservation"))?;
         if !joint.matches_common(epoch) {
@@ -658,13 +686,10 @@ impl QualifiedExecPanel {
         let chain = match state.tb1_common_initial_recovery()? {
             Some(initial) if initial.terms.genesis != PALW_T12_GENESIS.hash => {
                 let local = palw_network_domain_v2_for(
-                    crate::config::paid_devnet::NETWORK.to_string().as_bytes(), Some(initial.terms.genesis),
+                    crate::config::paid_devnet::NETWORK.to_string().as_bytes(),
+                    Some(initial.terms.genesis),
                 );
-                if state.tb1_common_duty_keys(epoch.assignment, 0)?.is_some_and(|key| key.network == local) {
-                    local
-                } else {
-                    chain
-                }
+                if state.tb1_common_duty_keys(epoch.assignment, 0)?.is_some_and(|key| key.network == local) { local } else { chain }
             }
             _ => chain,
         };
@@ -672,9 +697,14 @@ impl QualifiedExecPanel {
             let i = purpose.ordinal() as usize;
             let schedule = &epoch.plan.rounds[i];
             let round = Tb1MiningRound {
-                chain_id: chain.as_bytes(), roster_root: epoch.plan.roster.as_bytes(), role_epoch: epoch.epoch_number,
-                logical_round: purpose.ordinal(), purpose: kind, schedule_id: epoch.assignment.as_bytes(),
-                close_blue_score: schedule.vss_and_freeze_blue[5], release_from_daa: schedule.release_from_daa,
+                chain_id: chain.as_bytes(),
+                roster_root: epoch.plan.roster.as_bytes(),
+                role_epoch: epoch.epoch_number,
+                logical_round: purpose.ordinal(),
+                purpose: kind,
+                schedule_id: epoch.assignment.as_bytes(),
+                close_blue_score: schedule.vss_and_freeze_blue[5],
+                release_from_daa: schedule.release_from_daa,
                 deadline_exclusive_daa: schedule.deadline_exclusive_daa,
             };
             let domain = if epoch.paid_round(purpose) != epoch.round_ref(purpose) {
@@ -682,8 +712,10 @@ impl QualifiedExecPanel {
             } else {
                 b"MISAKA/TB1/testnet12/common-mining-qualification/v1"
             };
-            let mut hash = Sha3_512::new().chain_update(domain)
-                .chain_update(round.id()).chain_update(reservation.purpose_commitment(purpose).as_byte_slice())
+            let mut hash = Sha3_512::new()
+                .chain_update(domain)
+                .chain_update(round.id())
+                .chain_update(reservation.purpose_commitment(purpose).as_byte_slice())
                 .chain_update(borsh::to_vec(&joint.rounds[i])?);
             for (key, channels) in epoch.keys.iter().zip(&epoch.channels) {
                 hash.update(key);
@@ -693,8 +725,10 @@ impl QualifiedExecPanel {
         };
         let (exec, exec_root) = pair(RecoveryPurpose::Exec, Tb1MiningPurpose::Exec)?;
         let (panel, panel_root) = pair(RecoveryPurpose::Panel, Tb1MiningPurpose::Panel)?;
-        if exec.close_blue_score >= panel.close_blue_score || exec.release_from_daa >= panel.release_from_daa
-            || exec.release_from_daa >= exec.deadline_exclusive_daa || panel.release_from_daa >= panel.deadline_exclusive_daa
+        if exec.close_blue_score >= panel.close_blue_score
+            || exec.release_from_daa >= panel.release_from_daa
+            || exec.release_from_daa >= exec.deadline_exclusive_daa
+            || panel.release_from_daa >= panel.deadline_exclusive_daa
         {
             return Err(invalid("invalid common EXEC/PANEL close or release order"));
         }

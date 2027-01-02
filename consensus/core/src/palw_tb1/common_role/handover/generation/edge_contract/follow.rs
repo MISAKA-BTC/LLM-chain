@@ -282,8 +282,13 @@ mod tests {
     #[test]
     fn budget_ceiling_does_not_extend_a_registered_final() {
         let l = Limits {
-            exec: (1541, 1548), panel: (1549, 1557), original_end: 14000,
-            draw_end: 14001, hard_end: None, last_final: 1556, final_end: 17000,
+            exec: (1541, 1548),
+            panel: (1549, 1557),
+            original_end: 14000,
+            draw_end: 14001,
+            hard_end: None,
+            last_final: 1556,
+            final_end: 17000,
         };
         assert_eq!(l.registered(1553, 13796, 16797), Err(Error::InvalidLimits));
         let signed = Limits { last_final: 1553, ..l };
@@ -298,11 +303,8 @@ mod tests {
 
     #[test]
     fn only_the_actual_next_edge_can_use_a_half_open_slot() {
-        for (stage, daa, start, end) in [
-            (Stage::Original, 107, 110, 112),
-            (Stage::G14, 109, 121, 123),
-            (Stage::Final, 109, 124, 127),
-        ] {
+        for (stage, daa, start, end) in [(Stage::Original, 107, 110, 112), (Stage::G14, 109, 121, 123), (Stage::Final, 109, 124, 127)]
+        {
             let (seen, limits) = inputs(stage);
             for edge in [start, end - 1] {
                 assert_eq!(check(&SLOTS, stage, point(edge - 1, daa), daa, false, &seen, &limits), Ok(edge));

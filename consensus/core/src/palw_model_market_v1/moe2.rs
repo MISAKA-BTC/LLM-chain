@@ -251,7 +251,9 @@ impl Moe2ModelAllocation {
         if reward > limits.max_reward {
             return Err(Moe2QuoteRefusal::OutsideQuote);
         }
-        if plan == Moe2WorkerPlan::Moe3Atoms { return Err(Moe2QuoteRefusal::OutsideQuote); }
+        if plan == Moe2WorkerPlan::Moe3Atoms {
+            return Err(Moe2QuoteRefusal::OutsideQuote);
+        }
         let Self::Additional(market) = self else {
             return Ok(Moe2RewardAllocation { miner: reward, panel_pool: 0, market: None });
         };
@@ -289,10 +291,9 @@ mod tests {
     #[test]
     fn signed_legacy_plans_recover_their_original_reward_contract() {
         let market = Moe2ModelAllocation::Additional(market());
-        for (tag, plan, miner, panel) in [
-            (0u8, Moe2WorkerPlan::Miner, 51u64, 0u64),
-            (1u8, Moe2WorkerPlan::MinerAndPanel20, 41u64, 10u64),
-        ] {
+        for (tag, plan, miner, panel) in
+            [(0u8, Moe2WorkerPlan::Miner, 51u64, 0u64), (1u8, Moe2WorkerPlan::MinerAndPanel20, 41u64, 10u64)]
+        {
             let restored = borsh::from_slice::<Moe2WorkerPlan>(&[tag]).unwrap();
             assert_eq!(restored, plan);
             assert_eq!(borsh::to_vec(&restored).unwrap(), [tag]);

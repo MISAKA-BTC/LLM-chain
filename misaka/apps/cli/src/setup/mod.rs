@@ -1734,7 +1734,6 @@ fn validator_db_path() -> PathBuf {
     PathBuf::from(DEFAULT_VALIDATOR_DB)
 }
 
-
 fn miner_env_path() -> PathBuf {
     PathBuf::from(DEFAULT_MINER_ENV)
 }

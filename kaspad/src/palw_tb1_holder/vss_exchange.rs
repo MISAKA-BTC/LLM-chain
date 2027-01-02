@@ -262,7 +262,9 @@ pub(super) fn write_frame<const N: usize>(out: &mut impl Write, parts: [&[u8]; N
 // clock edge. Never restart the frame or renew the socket deadline.
 #[cfg(test)]
 pub(super) fn write_checked_frame<const N: usize>(
-    out: &mut impl Write, parts: [&[u8]; N], check: impl Fn() -> io::Result<()>,
+    out: &mut impl Write,
+    parts: [&[u8]; N],
+    check: impl Fn() -> io::Result<()>,
 ) -> io::Result<()> {
     let mut slices = parts.map(IoSlice::new);
     let mut rest = &mut slices[..];
@@ -456,16 +458,21 @@ mod frame_tests {
                 self.0.extend_from_slice(&bytes[..bytes.len().min(2)]);
                 Ok(bytes.len().min(2))
             }
-            fn flush(&mut self) -> io::Result<()> { Ok(()) }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
         }
         for allowed in [0, 1] {
             let writes = std::cell::Cell::new(0);
             let mut out = Short(Vec::new());
             let err = write_checked_frame(&mut out, [b"SRP1".as_slice(), b"body"], || {
-                if writes.get() == allowed { return Err(io::ErrorKind::WouldBlock.into()); }
+                if writes.get() == allowed {
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
                 writes.set(writes.get() + 1);
                 Ok(())
-            }).unwrap_err();
+            })
+            .unwrap_err();
             assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
             assert_eq!(out.0, &b"SRP1"[..allowed * 2]);
         }

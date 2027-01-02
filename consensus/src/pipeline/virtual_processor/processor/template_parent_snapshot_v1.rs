@@ -208,8 +208,7 @@ impl VirtualStateProcessor {
                 {
                     return Err(PalwWeighFaultV2::StoreUnreadable);
                 }
-                state.check_gc2_configured_state(&self.native_redemption_params_v33)
-                    .map_err(|_| PalwWeighFaultV2::StoreUnreadable)?;
+                state.check_gc2_configured_state(&self.native_redemption_params_v33).map_err(|_| PalwWeighFaultV2::StoreUnreadable)?;
                 if let Some(root) = self.template_parent_key_v1(target)?.root
                     && state.state_root() != root
                 {
@@ -269,7 +268,9 @@ impl VirtualStateProcessor {
         let checked = self.palw_template_parent_checked_v1(target);
         let state = match &checked {
             Ok(state) => Some((target, Arc::clone(state))),
-            Err(error) if self.native_redemption_params_v33.isolated_gc2_profile_at(virtual_state.daa_score).is_some() => return Err(*error),
+            Err(error) if self.native_redemption_params_v33.isolated_gc2_profile_at(virtual_state.daa_score).is_some() => {
+                return Err(*error);
+            }
             Err(error) if self.palw_state_params_v2.is_some() => {
                 // A PALW V2 header must commit to its selected parent's state.
                 // If both readers lack it, preserve the strict reader's local retry reason.
@@ -362,7 +363,8 @@ impl VirtualStateProcessor {
         let params = self.palw_state_params_v2.as_ref()?;
         let header = self.headers_store.get_header(at).ok()?;
         if header.version == kaspa_consensus_core::header::GC2_HEADER_VERSION
-            || self.native_redemption_params_v33.isolated_gc2_profile_at(header.daa_score).is_some() {
+            || self.native_redemption_params_v33.isolated_gc2_profile_at(header.daa_score).is_some()
+        {
             return None; // GC2 never substitutes a legacy pruning fallback.
         }
         let before = self.template_parent_key_v1(at).ok()?;

@@ -128,7 +128,11 @@ mod tests {
             times.sort_unstable();
             eprintln!(
                 "compact_ibd variant={variant} headers={} samples={} p50_ns={} p95_ns={} p99_ns={}",
-                hashes.len(), times.len(), times[49], times[94], times[98]
+                hashes.len(),
+                times.len(),
+                times[49],
+                times[94],
+                times[98]
             );
         }
     }

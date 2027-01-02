@@ -96,6 +96,49 @@ const SECOND_PRIOR_PINNED: &[(&str, &str)] = &[
     ),
 ];
 
+// Last tree before the CLI and execution dependency split.
+const RC7_SOURCE_TREE: &str = "f4fff57719e5be81ef4f198a7429f1d78b87d56cdd5c316c0ed0246e2078a950";
+
+/// `(transformer name, transformer_id)` for every transformer this build registers.
+const RC7_PINNED: &[(&str, &str)] = &[
+    (
+        "cad/stl/v1",
+        "817a2d0ae3c5f6c4f037f544f1cbc5332997a4427043e8eb4a63b3a0a1c63b7a91e7d19ab588ecca01bd36ff94acd0c2ceb95e07aeda6c82d0fd17a7072dab3e",
+    ),
+    (
+        "code/evm/v1",
+        "90fb0270f3066fd8c2b8dc44ba0e1a810982344882ea5e52d4082fc0d1a2a97ffbe42194a84d72e60f265b8f984a29c3c07129ef496c9f0933d572eebd3e18ae",
+    ),
+    (
+        "contract/evm/v1",
+        "a17d720ee90f0c7b7716b6c0639520dfdc4c4185b2268d2d453070fe2a6d576bd2b432441ecd2c8be96063265cfe66576ba997df58fa798b741ebecc86c55845",
+    ),
+    (
+        "image/png/v1",
+        "ca87e714454208da53af9fff9ea9bc855df3649fa7f0bcfa74c8d8b13d585c4c1bc9dcc3d8e594f7a40f364208bdb1a205c8632a41eb1622ad96f233ea7edf00",
+    ),
+    (
+        "json/canonical/v1",
+        "c6aeaf81e7b1a6b833688f2af65ebd478156ff83a7ceec3401b83a7c54fa6a80d4b90c392a8ec798c33a0b502aacc2fae0e621a0a222cafa81f0fe88f98cde8b",
+    ),
+    (
+        "map/mmap/v1",
+        "f84a4d287165948826bfb14e8ec4d982f2a5572fb5e75de0d23f9a3cc240ef0603e47abe29c2148ac2256baffb8d655e72738274e417a0173b0de1257d7b0355",
+    ),
+    (
+        "music/smf/v1",
+        "199290f09692c7831e6b2e17a0b97ba355d3dcf96c904b90ede6f23e83232eeab2d46afa6025506aea054584c8d2931091133d1371b563bdd27acdd52d61fb46",
+    ),
+    (
+        "scene/glb/v1",
+        "bab816eb1d1552c8d9c7e50b3d3e42c9f7c92dbb2aae1dbcd023ae85deaa9fbf5bb161cefed48e0eaffd842026dbb865ad26084ce9f5a44675075e2fa2c342e9",
+    ),
+    (
+        "simulation/trace/v1",
+        "cbd711cbe07a7877843a1c6652a24df14c62aad7e0a1c26d7742173d6a2c642751cb6c9f0f480dfc6fecd0bee2303e754c8c7c06df293303f7f554b9d49340c0",
+    ),
+];
+
 /// **The ids a live chain already carries still resolve — to the transformer they always named,
 /// and to a manifest that hashes back to them.** Without this, the tree move in ADR-0096 would have
 /// turned every published derivation into `UnknownTransformer` for anyone on the new build.
@@ -104,7 +147,9 @@ fn the_previous_trees_ids_still_resolve_to_what_they_named() {
     use misaka_palw_derive::registry::{
         PRIOR_SOURCE_TREES_SHA256_HEX, TransformerIdTree, manifest_for_id, transformer_by_id_with_tree,
     };
-    for (tree, pinned) in [(PRIOR_SOURCE_TREE, PRIOR_PINNED), (SECOND_PRIOR_SOURCE_TREE, SECOND_PRIOR_PINNED)] {
+    for (tree, pinned) in
+        [(PRIOR_SOURCE_TREE, PRIOR_PINNED), (SECOND_PRIOR_SOURCE_TREE, SECOND_PRIOR_PINNED), (RC7_SOURCE_TREE, RC7_PINNED)]
+    {
         assert!(PRIOR_SOURCE_TREES_SHA256_HEX.contains(&tree), "{tree}: the tree testnet-11's derivations name must stay listed");
         for (name, hex) in pinned {
             let mut bytes = [0u8; 64];

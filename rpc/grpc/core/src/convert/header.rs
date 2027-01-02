@@ -1,6 +1,6 @@
 use crate::protowire;
 use crate::{from, try_from};
-use kaspa_consensus_core::header::{Header, Gc2HeaderExtension};
+use kaspa_consensus_core::header::{Gc2HeaderExtension, Header};
 use kaspa_rpc_core::{FromRpcHex, RpcError, RpcHash, RpcResult, ToRpcHex};
 use std::str::FromStr;
 
@@ -367,13 +367,12 @@ mod tests {
 
     #[test]
     fn gc2_grpc_full_raw_and_optional_views_preserve_the_same_identity() {
-        use kaspa_consensus_core::header::{Gc2HeaderExtension, GC2_HEADER_VERSION};
-        use kaspa_rpc_core::{RpcRawHeader, RpcOptionalHeader};
+        use kaspa_consensus_core::header::{GC2_HEADER_VERSION, Gc2HeaderExtension};
+        use kaspa_rpc_core::{RpcOptionalHeader, RpcRawHeader};
         let mut header = Header::from_precomputed_hash(new_unique(), vec![new_unique()]);
         header.version = GC2_HEADER_VERSION;
-        header.gc2_extension = Gc2HeaderExtension {
-            contract_id: new_unique(), security_parent: new_unique(), ordered_acceptance_root: new_unique(),
-        };
+        header.gc2_extension =
+            Gc2HeaderExtension { contract_id: new_unique(), security_parent: new_unique(), ordered_acceptance_root: new_unique() };
         header.try_finalize().unwrap();
         let rpc = RpcHeader::from(&header);
         let wire = protowire::RpcBlockHeader::from(&rpc);

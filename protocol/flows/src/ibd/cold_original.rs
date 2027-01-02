@@ -166,7 +166,13 @@ mod tests {
         assert_eq!(runs, 1);
         refill.refill(&session, |_| async { panic!("cache already supplied") }).await.unwrap();
         view.0.lock().unwrap().0.epoch += 1;
-        refill.refill(&session, |_| async { runs += 1; Ok(true) }).await.unwrap();
+        refill
+            .refill(&session, |_| async {
+                runs += 1;
+                Ok(true)
+            })
+            .await
+            .unwrap();
         assert_eq!(runs, 2);
         *view.2.lock().unwrap() = true;
         refill.refill(&session, |_| async {

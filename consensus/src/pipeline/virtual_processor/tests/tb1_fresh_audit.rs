@@ -234,7 +234,8 @@ pub(super) async fn replay_window(
     );
     if let Some(output) = std::env::var_os("MISAKA_PRIVATE_FRESH_RELEASE_WRITE") {
         let gate = gate.as_ref().expect("sign only on an independently finalized close");
-        let signature = journal.sign_release(api, gate.publication_gate().holder_freeze(), q, &row, 2048, key, rand::random()).unwrap();
+        let signature =
+            journal.sign_release(api, gate.publication_gate().holder_freeze(), q, &row, 2048, key, rand::random()).unwrap();
         let record = ReleaseRecord {
             holder: slot,
             shares: shares.iter().map(|(d, v)| (*d, v.to_bytes().to_vec())).collect(),
@@ -581,7 +582,15 @@ pub(super) async fn replay_window(
                         let row = Tb1HolderRelease { context, holder_slot: slot, shares: &shares };
                         let mut journal = Tb1ExposureJournal::resume(&dir, &id, &key.verification_key, slot as u32).unwrap();
                         let signature = journal
-                            .sign_release(node.api().as_ref(), gate.holder_freeze(), panel_qualification, &row, 2048, key, rand::random())
+                            .sign_release(
+                                node.api().as_ref(),
+                                gate.holder_freeze(),
+                                panel_qualification,
+                                &row,
+                                2048,
+                                key,
+                                rand::random(),
+                            )
                             .unwrap();
                         let record = ReleaseRecord {
                             holder: slot,

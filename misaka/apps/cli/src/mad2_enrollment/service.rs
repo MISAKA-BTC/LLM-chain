@@ -2,10 +2,10 @@
 use super::reviewed_enrollment_profile;
 use crate::paid_hex64::{randomness, read, seed};
 use kaspa_consensus_core::{
-    config::params::Params, palw_attempt_v2::palw_network_domain_v2_for, palw_state_v2::{PalwBondKeyV2, PalwChainStateV2},
-    palw_tb1::{
-        mad2_admission::control, mad2_authority, mad2_profile::ModelGovernanceProfile, mad2_quorum::Witness,
-    },
+    config::params::Params,
+    palw_attempt_v2::palw_network_domain_v2_for,
+    palw_state_v2::{PalwBondKeyV2, PalwChainStateV2},
+    palw_tb1::{mad2_admission::control, mad2_authority, mad2_profile::ModelGovernanceProfile, mad2_quorum::Witness},
     tx::TransactionOutpoint,
 };
 use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87Signature, MLDSA87VerificationKey};
@@ -40,7 +40,9 @@ pub struct SignedConsent {
 }
 
 fn hex(encoded: &str) -> Result<Vec<u8>> {
-    if encoded.len() % 2 != 0 { return Err("odd MAD2 field length".into()); }
+    if !encoded.len().is_multiple_of(2) {
+        return Err("odd MAD2 field length".into());
+    }
     let mut bytes = vec![0; encoded.len() / 2];
     faster_hex::hex_decode(encoded.as_bytes(), &mut bytes)?;
     Ok(bytes)
@@ -54,7 +56,10 @@ struct Member {
 }
 
 fn members(
-    params: &Params, state: &PalwChainStateV2, daa: u64, manifest: &Path,
+    params: &Params,
+    state: &PalwChainStateV2,
+    daa: u64,
+    manifest: &Path,
 ) -> Result<(ModelGovernanceProfile, Vec<u8>, Vec<Member>)> {
     let profile = reviewed_enrollment_profile(params, state, daa)?.ok_or("funded MAD2 profile is inactive")?;
     if daa >= profile.service_until_exclusive || state.mad2_admission_authority().is_some() {
@@ -66,8 +71,8 @@ fn members(
         return Err("selected network or committee plan differs from manifest".into());
     }
     let enrollment = hex(&manifest.mad2_enrollment_payload_hex)?;
-    let (marker, policy, _) = mad2_authority::assigned_payload(&enrollment, profile.admission_plan, network)
-        .ok_or("invalid committee enrollment")?;
+    let (marker, policy, _) =
+        mad2_authority::assigned_payload(&enrollment, profile.admission_plan, network).ok_or("invalid committee enrollment")?;
     let terms = mad2_authority::enrolled_terms(&enrollment, profile.admission_plan).ok_or("missing ordered assignment")?;
     let roster = Witness::decode(terms.get(72..).ok_or("short assignment")?).ok_or("invalid roster")?;
     let ballot_keys = roster.keys.chunks_exact(MLDSA87VerificationKey::len());
@@ -90,7 +95,10 @@ fn members(
             return Err("committee roles or bond operators repeat".into());
         }
         if first {
-            use kaspa_consensus_core::{palw_mode_v2::PalwConsensusMode, palw_state_v2::{palw_bond_may_take_work_v2, palw_bond_headroom_v1}};
+            use kaspa_consensus_core::{
+                palw_mode_v2::PalwConsensusMode,
+                palw_state_v2::{palw_bond_headroom_v1, palw_bond_may_take_work_v2},
+            };
             let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else {
                 return Err("missing PALW committee bond policy".into());
             };
@@ -106,7 +114,8 @@ fn members(
     }
     if control::assignment(roster.epoch, roster.f, seats.iter().map(|s| s.stop.as_slice())) != Some(profile.safety_assignment)
         || control::assignment(roster.epoch, roster.f, seats.iter().map(|s| s.resume.as_slice())) != Some(profile.resume_assignment)
-        || seats.iter().any(|s| state.bond(&s.bond).is_none_or(|b| role_keys.contains(b.pubkey.as_slice()))) {
+        || seats.iter().any(|s| state.bond(&s.bond).is_none_or(|b| role_keys.contains(b.pubkey.as_slice())))
+    {
         return Err("service keys differ from dedicated profile assignments".into());
     }
     Ok((profile, enrollment, seats))
@@ -122,8 +131,9 @@ pub struct PreparedConsent {
 
 impl PreparedConsent {
     pub fn sign(&self) -> Result<SignedConsent> {
-        let signature = ml_dsa_87::sign(&self.key.signing_key, &self.message.as_bytes(),
-            mad2_authority::BOND_CONSENT_DOMAIN, randomness()?).map_err(|_| "service consent signature failed")?;
+        let signature =
+            ml_dsa_87::sign(&self.key.signing_key, &self.message.as_bytes(), mad2_authority::BOND_CONSENT_DOMAIN, randomness()?)
+                .map_err(|_| "service consent signature failed")?;
         Ok(SignedConsent { slot: self.slot, message: self.message, signature_hex: faster_hex::hex_string(signature.as_slice()) })
     }
 
@@ -132,17 +142,31 @@ impl PreparedConsent {
             return Err("retained consent differs from reviewed slot or message".into());
         }
         let bytes = hex(&saved.signature_hex)?.try_into().map_err(|_| "invalid consent signature length")?;
-        ml_dsa_87::verify(&self.key.verification_key, &self.message.as_bytes(), mad2_authority::BOND_CONSENT_DOMAIN,
-            &MLDSA87Signature::new(bytes)).map_err(|_| "retained service consent signature is invalid")?;
+        ml_dsa_87::verify(
+            &self.key.verification_key,
+            &self.message.as_bytes(),
+            mad2_authority::BOND_CONSENT_DOMAIN,
+            &MLDSA87Signature::new(bytes),
+        )
+        .map_err(|_| "retained service consent signature is invalid")?;
         Ok(())
     }
 }
 
-pub fn prepare_consent(params: &Params, state: &PalwChainStateV2, daa: u64, manifest: &Path, slot: u32,
-    approved_message: kaspa_consensus_core::Hash64, owner: &Path) -> Result<PreparedConsent> {
+pub fn prepare_consent(
+    params: &Params,
+    state: &PalwChainStateV2,
+    daa: u64,
+    manifest: &Path,
+    slot: u32,
+    approved_message: kaspa_consensus_core::Hash64,
+    owner: &Path,
+) -> Result<PreparedConsent> {
     let (_, _, seats) = members(params, state, daa, manifest)?;
     let row = seats.get(slot as usize).ok_or("seat outside roster")?;
-    if approved_message.as_bytes() != row.message { return Err("reviewed bond consent differs".into()); }
+    if approved_message.as_bytes() != row.message {
+        return Err("reviewed bond consent differs".into());
+    }
     let key = ml_dsa_87::generate_key_pair(seed(owner)?);
     if state.bond(&row.bond).ok_or("missing reviewed bond")?.pubkey.as_slice() != key.verification_key.as_slice() {
         return Err("service bond owner key differs".into());
@@ -150,16 +174,29 @@ pub fn prepare_consent(params: &Params, state: &PalwChainStateV2, daa: u64, mani
     Ok(PreparedConsent { slot, message: approved_message, key })
 }
 
-pub fn sign(params: &Params, state: &PalwChainStateV2, daa: u64, manifest: &Path, slot: u32,
-    approved_message: kaspa_consensus_core::Hash64, owner: &Path) -> Result<SignedConsent> {
+pub fn sign(
+    params: &Params,
+    state: &PalwChainStateV2,
+    daa: u64,
+    manifest: &Path,
+    slot: u32,
+    approved_message: kaspa_consensus_core::Hash64,
+    owner: &Path,
+) -> Result<SignedConsent> {
     prepare_consent(params, state, daa, manifest, slot, approved_message, owner)?.sign()
 }
 
 pub fn review(params: &Params, state: &PalwChainStateV2, daa: u64, manifest: &Path) -> Result<serde_json::Value> {
     let (p, _, seats) = members(params, state, daa, manifest)?;
-    let rows: Vec<_> = seats.iter().enumerate().map(|(slot, seat)| serde_json::json!({
-        "slot":slot, "bond":seat.bond.0, "message":kaspa_consensus_core::Hash64::from_bytes(seat.message)
-    })).collect();
+    let rows: Vec<_> = seats
+        .iter()
+        .enumerate()
+        .map(|(slot, seat)| {
+            serde_json::json!({
+                "slot":slot, "bond":seat.bond.0, "message":kaspa_consensus_core::Hash64::from_bytes(seat.message)
+            })
+        })
+        .collect();
     Ok(serde_json::json!({"serviceBondSompi":p.service_bond_sompi,"serviceUntilExclusive":p.service_until_exclusive,
         "evidenceWindowDaa":p.evidence_window_daa,"admissionPlan":p.admission_plan,"seats":rows}))
 }
@@ -168,7 +205,9 @@ pub fn review(params: &Params, state: &PalwChainStateV2, daa: u64, manifest: &Pa
 pub fn payload(params: &Params, state: &PalwChainStateV2, daa: u64, manifest: &Path, signatures: &Path) -> Result<(Vec<u8>, Vec<u8>)> {
     let (_, enrollment, seats) = members(params, state, daa, manifest)?;
     let mut rows: Vec<SignedConsent> = serde_json::from_slice(&read(signatures, 2 << 20)?)?;
-    if rows.len() != seats.len() { return Err("missing committee bond consent".into()); }
+    if rows.len() != seats.len() {
+        return Err("missing committee bond consent".into());
+    }
     rows.sort_by_key(|s| s.slot);
     let mut payload = mad2_authority::BOND_CONSENT_TAG.to_vec();
     for (slot, (row, member)) in rows.into_iter().zip(seats).enumerate() {
@@ -194,8 +233,11 @@ mod retained_tests {
 
     #[test]
     fn stored_owner_consent_must_authenticate_the_same_seat_message_and_signer() {
-        let make = |n:u8| PreparedConsent { slot:2, message:kaspa_consensus_core::Hash64::from_u64_word(12),
-            key:ml_dsa_87::generate_key_pair([n;32]) };
+        let make = |n: u8| PreparedConsent {
+            slot: 2,
+            message: kaspa_consensus_core::Hash64::from_u64_word(12),
+            key: ml_dsa_87::generate_key_pair([n; 32]),
+        };
         let owner = make(1);
         let saved = serde_json::to_vec(&owner.sign().unwrap()).unwrap();
         let mut restored: SignedConsent = serde_json::from_slice(&saved).unwrap();

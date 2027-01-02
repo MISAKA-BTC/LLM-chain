@@ -27,10 +27,7 @@ pub(crate) fn source_trace_tile_target_v1(
     row: u32,
     tile: u32,
 ) -> Result<
-    (
-        crate::palw_court_shared_material_intake_v1::MaterialTargetV1,
-        crate::palw_tir_public_source_v1::PalwTirPublicUnitBoundV1,
-    ),
+    (crate::palw_court_shared_material_intake_v1::MaterialTargetV1, crate::palw_tir_public_source_v1::PalwTirPublicUnitBoundV1),
     String,
 > {
     let request = Request::TraceTile { row, tile };

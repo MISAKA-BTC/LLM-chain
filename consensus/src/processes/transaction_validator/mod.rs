@@ -1,5 +1,5 @@
-mod relay_policy;
 pub mod errors;
+mod relay_policy;
 pub mod tx_validation_in_header_context;
 pub mod tx_validation_in_isolation;
 pub mod tx_validation_in_utxo_context;
@@ -575,9 +575,7 @@ impl TransactionValidator {
     }
 
     /// Accept the genesis-bound deferred award custody script only after its fence.
-    pub(crate) fn deferred_award_script_active(
-        &self, daa_score: u64, script: &kaspa_consensus_core::tx::ScriptPublicKey,
-    ) -> bool {
+    pub(crate) fn deferred_award_script_active(&self, daa_score: u64, script: &kaspa_consensus_core::tx::ScriptPublicKey) -> bool {
         self.moe3_custody_fence.is_some_and(|fence| fence.is_active(daa_score))
             && kaspa_consensus_core::palw_state_v2::moe3_award::is_deferred_source_script(script)
     }

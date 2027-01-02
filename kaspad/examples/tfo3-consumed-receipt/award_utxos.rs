@@ -183,9 +183,12 @@ pub(crate) fn recover_ancestor(args: &[std::ffi::OsString]) -> Result<(), Box<dy
             if sum.finalize() != headers.get_header(parent)?.utxo_commitment {
                 return Err("older selected tip UTXO commitment differs".into());
             }
-            println!("{}", json!({"scope":"selected-utxo-ancestor", "newerSelectedTip":newer_tip, "olderSelectedTip":older_tip,
+            println!(
+                "{}",
+                json!({"scope":"selected-utxo-ancestor", "newerSelectedTip":newer_tip, "olderSelectedTip":older_tip,
                 "olderVirtualParents":expected_parents, "olderVirtualDaa":old.daa_score, "matchingChild":at,
-                "checkedSelectedEdges":edges, "matchingVirtualRows":expected_rows.len(), "matchingVirtualCommitment":expected_commitment}));
+                "checkedSelectedEdges":edges, "matchingVirtualRows":expected_rows.len(), "matchingVirtualCommitment":expected_commitment})
+            );
             return Ok(());
         }
         apply(&mut rows, &mut sum, &diff.as_reversed())?;

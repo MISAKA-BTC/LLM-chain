@@ -2069,10 +2069,12 @@ impl PalwLifecycleKindFencesV1 {
             && tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE
             && tx.payload.starts_with(crate::palw_batch_court_v1::carriage::BATCH_PLAIN_OUTPUT_CARRIER_MAGIC_V2)
         {
-            return crate::palw_court_shared_material_intake_v1::material_batch_plain_output_carrier_fee_with_schedule_v3(tx, remaining, schedule)
-                .ok()
-                .flatten()
-                .map(|split| split.collectible_fee);
+            return crate::palw_court_shared_material_intake_v1::material_batch_plain_output_carrier_fee_with_schedule_v3(
+                tx, remaining, schedule,
+            )
+            .ok()
+            .flatten()
+            .map(|split| split.collectible_fee);
         }
         self.batch_court_collectible_fee_with_schedule_v3(tx, remaining, accepting_daa, schedule)
     }
@@ -2086,11 +2088,7 @@ impl PalwLifecycleKindFencesV1 {
 
     /// The Open cutoff never closes the transaction shape gate.
     pub fn tokenizer_registration_open_cutoff_daa_v1_at(&self, daa: u64) -> Option<u64> {
-        self.tokenizer_registration_v1
-            .as_ref()
-            .filter(|f| f.active_at(daa))
-            .and_then(|f| f.open_cutoff_v1())
-            .map(|f| f.daa_score())
+        self.tokenizer_registration_v1.as_ref().filter(|f| f.active_at(daa)).and_then(|f| f.open_cutoff_v1()).map(|f| f.daa_score())
     }
 
     fn validate_batch_court_shape_v1(&self, payload: &[u8], daa: u64) -> Result<bool, PalwLifecycleTxError> {
@@ -2888,6 +2886,7 @@ pub const PALW_A2_KIND_FENCE_TABLE_V1: &[PalwA2RowV1] = &[
     a2_row(PalwA2SlotV1::ObjectTags { lo: 247, hi: 247 }, "palw_memory_routing_court_v2", "RFC06 routed material retrieval V2", true),
     a2_row(PalwA2SlotV1::ObjectTags { lo: 248, hi: 248 }, "palw_memory_routing_court_v2", "RFC06 reader/router declaration", true),
     a2_row(PalwA2SlotV1::ObjectTags { lo: 249, hi: 249 }, "palw_memory_routing_court_v2", "RFC06 routing-court accusation", true),
+    a2_row(PalwA2SlotV1::ObjectTags { lo: 250, hi: 250 }, "palw_court_family_supplier_v1", "Court family material supply", true),
     a2_row(
         PalwA2SlotV1::StateEncoding {
             what: "kernel route aux148 fixed epoch/roster, source-work and canonical-input index; selected-slot approvals and historical source settlement",
@@ -3099,6 +3098,8 @@ pub const PALW_A2_KIND_FENCE_TABLE_V1: &[PalwA2RowV1] = &[
         "RFC-0016 V8 verifier capacity attestation (76)",
         true,
     ),
+    a2_row(PalwA2SlotV1::KernelInner { lo: 77, hi: 77 }, "palw_settlement_once_v1", "Verifier fee consent (77)", true),
+    a2_row(PalwA2SlotV1::KernelInner { lo: 78, hi: 78 }, "palw_verifier_pay_v1", "Verifier pool watch (78)", true),
     a2_row(
         PalwA2SlotV1::StateEncoding {
             what: "kernel route aux135 0x05 capacity attestations: (verifier bond, compute/memory/DA/court, window and expiry, \
@@ -3635,6 +3636,7 @@ pub const PALW_A2_TAG_ALLOCATIONS_V1: &[(u8, u8, &str, &[&str])] = &[
     (247, 247, "RFC06 explicit routed material response", &["palw_memory_routing_court_v2"]),
     (248, 248, "RFC06 reader/router declaration", &["palw_memory_routing_court_v2"]),
     (249, 249, "RFC06 routing-court accusation", &["palw_memory_routing_court_v2"]),
+    (250, 250, "Court family material supply", &["palw_court_family_supplier_v1"]),
     // Lead approval 2026-10-27 (coordinator, lane GC-DUTY): two kinds the base landed without an allocation.
     (245, 245, "ADR-0191 designated-custodian event (PALW_TIR_DESIGNATED_EVENT_TAG_V1)", &["palw_tir_designated_answers_v1"]),
     (255, 255, "staged TIR shared material intake (PALW_KERNEL_PARAMETER_STAGE_V4)", &["palw_staged_tir_route_v1"]),
@@ -5996,6 +5998,7 @@ pub(crate) mod tests {
             (232, 0xc982f0b31e567ae7),
             // lane GC-DUTY 2026-10-27: tag 255 landed in the base without a pin (Lead-approved allocation pass).
             (255, 0x2576d779d6c968e8),
+            (250, 0xaf23ffa1151ebd7c),
             // Lane g14-fam-panelda (ADR-0206): the PanelDa disclosure (233), under `palw_panel_da_disclosure_v1`.
             (233, 0x9efb3eb370a1ed2e),
             // RFC-0024 §4/§5 (tags 201-204, lane r5-p2-terminal), owned by `palw_tir_bounded_door_v1`. Derived without a build by
@@ -6264,8 +6267,10 @@ mod batch_lifecycle_gate_tests {
         for tag in [b"TB1LSE01", b"TB1RCV01"] {
             let payload = [tag.as_slice(), &[0; 16]].concat();
             assert!(validate_palw_lifecycle_tx_in_context_v1(&payload, &fences, 20).is_ok());
-            assert!(matches!(validate_palw_lifecycle_tx_in_context_v1(&payload, &fences, 21),
-                Err(PalwLifecycleTxError::ObjectMayNotRide("retired TB1 dedicated holder obligation"))));
+            assert!(matches!(
+                validate_palw_lifecycle_tx_in_context_v1(&payload, &fences, 21),
+                Err(PalwLifecycleTxError::ObjectMayNotRide("retired TB1 dedicated holder obligation"))
+            ));
             assert!(validate_palw_lifecycle_tx_in_context_v1(&payload, &Default::default(), 21).is_ok());
         }
         for tag in [b"TB1LEND1", b"TB1JRD01"] {

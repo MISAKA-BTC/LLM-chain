@@ -26,8 +26,18 @@ struct Input {
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum Kind {
-    ModelCandidate, Proposal, BallotManifest, SignedVote, Quorum, CapitalTerms, Funding,
-    Job { tokenizer: PathBuf, expected_token_ids: Option<Vec<u32>> }, Registration, Miner, Panel, PanelProvider,
+    ModelCandidate,
+    Proposal,
+    BallotManifest,
+    SignedVote,
+    Quorum,
+    CapitalTerms,
+    Funding,
+    Job { tokenizer: PathBuf, expected_token_ids: Option<Vec<u32>> },
+    Registration,
+    Miner,
+    Panel,
+    PanelProvider,
     Source { original: TransactionOutpoint },
 }
 
@@ -43,7 +53,9 @@ fn check(input: &Input, network: &str, genesis: Hash64, rosters: &[&Path]) -> Re
         Kind::BallotManifest => mad2_vote::inspect_manifest(&paid::read(path, 256 << 10)?, network)?,
         Kind::SignedVote => mad2_vote::inspect_vote(&paid::read(path, 64 << 10)?)?,
         Kind::Quorum => {
-            let [roster] = rosters else { return Err("quorum inspection requires exactly one ballot manifest in this input plan".into()); };
+            let [roster] = rosters else {
+                return Err("quorum inspection requires exactly one ballot manifest in this input plan".into());
+            };
             mad2_vote::inspect_quorum(&paid::read(path, 128 << 10)?, network, &paid::read(roster, 256 << 10)?)?;
         }
         Kind::CapitalTerms => capital::inspect_terms(&paid::read(path, 64 << 10)?, network).map_err(|e| e.msg)?,
@@ -53,12 +65,18 @@ fn check(input: &Input, network: &str, genesis: Hash64, rosters: &[&Path]) -> Re
         }
         Kind::Job { tokenizer, expected_token_ids } => {
             let opening = paid::JobOpening::from_files(path, tokenizer)?;
-            if let Some(tokens) = expected_token_ids && !opening.matches_token_ids(tokens)? {
+            if let Some(tokens) = expected_token_ids
+                && !opening.matches_token_ids(tokens)?
+            {
                 return Err("job token root differs from the configured native job".into());
             }
         }
-        Kind::Registration => { RegistrationIntent::from_bytes(&paid::read(path, 64 << 10)?)?.job_opening()?; }
-        Kind::Miner => { paid::MinerAuthorization::load(path)?.job_opening()?; }
+        Kind::Registration => {
+            RegistrationIntent::from_bytes(&paid::read(path, 64 << 10)?)?.job_opening()?;
+        }
+        Kind::Miner => {
+            paid::MinerAuthorization::load(path)?.job_opening()?;
+        }
         Kind::Panel => {
             let role = paid::AssignmentClaimAuthorization::load(path)?;
             role.job_opening()?;
@@ -68,7 +86,9 @@ fn check(input: &Input, network: &str, genesis: Hash64, rosters: &[&Path]) -> Re
         Kind::Source { original } => {
             let policy: Policy = serde_json::from_slice(&paid::read(path, 8192)?)?;
             policy.validate(genesis, *original)?;
-            if !matches!(policy.purpose, Purpose::SourceRequestsOnly) { return Err("source input grants lifecycle spends".into()); }
+            if !matches!(policy.purpose, Purpose::SourceRequestsOnly) {
+                return Err("source input grants lifecycle spends".into());
+            }
         }
     }
     Ok(())
@@ -82,16 +102,26 @@ pub(crate) fn run(ctx: &Ctx, manifest: &Path) -> CliResult {
     let mut valid = true;
     let mut labels = std::collections::HashSet::new();
     let mut rows = Vec::new();
-    let rosters: Vec<_> = plan.inputs.iter().filter(|input| matches!(input.kind, Kind::BallotManifest)).map(|input| input.path.as_path()).collect();
+    let rosters: Vec<_> =
+        plan.inputs.iter().filter(|input| matches!(input.kind, Kind::BallotManifest)).map(|input| input.path.as_path()).collect();
     for input in &plan.inputs {
-        if input.label.is_empty() || !labels.insert(&input.label) { return Err(error("empty or duplicate inspection label")); }
+        if input.label.is_empty() || !labels.insert(&input.label) {
+            return Err(error("empty or duplicate inspection label"));
+        }
         let result = check(input, &plan.network, plan.genesis, &rosters);
         valid &= result.is_ok();
-        rows.push(serde_json::json!({"label":input.label,"path":input.path,"ok":result.is_ok(),"error":result.err().map(|e| e.to_string())}));
+        rows.push(
+            serde_json::json!({"label":input.label,"path":input.path,"ok":result.is_ok(),"error":result.err().map(|e| e.to_string())}),
+        );
     }
-    println!("{}", serde_json::json!({"scope":"offline_paid_inputs","network":plan.network,"genesis":plan.genesis,
-        "inputs":rows,"ok":valid,"signaturesCreated":0,"transactionsSubmitted":0}));
-    if !valid { return Err(error("one or more ordinary paid inputs failed offline inspection")); }
+    println!(
+        "{}",
+        serde_json::json!({"scope":"offline_paid_inputs","network":plan.network,"genesis":plan.genesis,
+        "inputs":rows,"ok":valid,"signaturesCreated":0,"transactionsSubmitted":0})
+    );
+    if !valid {
+        return Err(error("one or more ordinary paid inputs failed offline inspection"));
+    }
     Ok(())
 }
 
@@ -101,7 +131,10 @@ mod tests {
 
     #[test]
     fn both_model_readers_require_the_selected_network_before_signing() {
-        let raw = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../docs/evidence/palw/testnet12-smollm2-1.7b-hex64-candidate.json"));
+        let raw = include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../docs/evidence/palw/testnet12-smollm2-1.7b-hex64-candidate.json"
+        ));
         for reader in [paid::inspect_proposal_candidate, mad2_vote::inspect_candidate] {
             reader(raw, "testnet-12").unwrap();
             assert!(reader(raw, "devnet-1").is_err());

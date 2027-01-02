@@ -35,20 +35,26 @@ pub struct TraceRetentionPolicy {
 
 impl TraceRetentionPolicy {
     fn active(self, profile: Hash64, open: u64) -> bool {
-        profile != Hash64::default() && profile == self.protocol_profile
-            && self.from_daa != 0 && self.from_daa <= open
-            && self.width_daa != 0 && open.checked_add(self.width_daa).is_some()
+        profile != Hash64::default()
+            && profile == self.protocol_profile
+            && self.from_daa != 0
+            && self.from_daa <= open
+            && self.width_daa != 0
+            && open.checked_add(self.width_daa).is_some()
     }
 
     pub(crate) fn expiry_commitment(self, funded_expiry: Hash64) -> Hash64 {
-        Hash64::from_bytes(Sha3_512::new()
-            .chain_update(b"MISAKA/PALW/GC2/certified-trace-retention/v3")
-            .chain_update(funded_expiry.as_byte_slice())
-            .chain_update(self.protocol_profile.as_byte_slice())
-            .chain_update(self.from_daa.to_le_bytes())
-            .chain_update(self.width_daa.to_le_bytes())
-            .chain_update((DATED_CERTIFICATE_BYTES as u64).to_le_bytes())
-            .finalize().into())
+        Hash64::from_bytes(
+            Sha3_512::new()
+                .chain_update(b"MISAKA/PALW/GC2/certified-trace-retention/v3")
+                .chain_update(funded_expiry.as_byte_slice())
+                .chain_update(self.protocol_profile.as_byte_slice())
+                .chain_update(self.from_daa.to_le_bytes())
+                .chain_update(self.width_daa.to_le_bytes())
+                .chain_update((DATED_CERTIFICATE_BYTES as u64).to_le_bytes())
+                .finalize()
+                .into(),
+        )
     }
 
     pub(crate) fn until_exclusive(self, first_certification_daa: u64) -> Option<u64> {
@@ -61,17 +67,20 @@ impl TraceRetentionPolicy {
 const ADOPTED_TRACE_RETENTION: &[TraceRetentionPolicy] = &[];
 
 pub fn trace_retention_policy(profile: Hash64, open: u64) -> Option<TraceRetentionPolicy> {
-    if !cfg!(feature = "private-integration-config") { return None }
+    if !cfg!(feature = "private-integration-config") {
+        return None;
+    }
     // Synthetic fixture identity exists only in the private-feature test binary.
     #[cfg(all(test, feature = "private-integration-config"))]
     {
         static FIXTURE: std::sync::OnceLock<Hash64> = std::sync::OnceLock::new();
         let id = *FIXTURE.get_or_init(|| super::profile::fixture_profile_p2(Hash64::from_u64_word(92307)).id());
         let rule = TraceRetentionPolicy { protocol_profile: id, from_daa: 50, width_daa: 12 };
-        if rule.active(profile, open) { return Some(rule); }
+        if rule.active(profile, open) {
+            return Some(rule);
+        }
     }
-    ADOPTED_TRACE_RETENTION.iter().copied().filter(|rule| rule.active(profile, open))
-        .max_by_key(|rule| rule.from_daa)
+    ADOPTED_TRACE_RETENTION.iter().copied().filter(|rule| rule.active(profile, open)).max_by_key(|rule| rule.from_daa)
 }
 
 pub fn with_fault_stock(base: u64, terms: Option<RegistrationTerms>) -> Result<u64, &'static str> {
@@ -86,15 +95,19 @@ pub fn with_fault_stock(base: u64, terms: Option<RegistrationTerms>) -> Result<u
 // A restored Original carries these immutable values without retaining a
 // second copy of the signed registration. Changing the source version alone
 // cannot create or remove its entitlement.
-pub(crate) fn funded_expiry_commitment(
-    profile: Hash64, contract: Hash64, envelope: Hash64, open: u64, deadline: u64,
-) -> Hash64 {
-    Hash64::from_bytes(Sha3_512::new()
-        .chain_update(b"MISAKA/PALW/GC2/funded-court-expiry/v2")
-        .chain_update(profile.as_byte_slice()).chain_update(contract.as_byte_slice())
-        .chain_update(envelope.as_byte_slice()).chain_update(open.to_le_bytes())
-        .chain_update(deadline.to_le_bytes()).chain_update(FAULT_STOCK_BYTES.to_le_bytes())
-        .finalize().into())
+pub(crate) fn funded_expiry_commitment(profile: Hash64, contract: Hash64, envelope: Hash64, open: u64, deadline: u64) -> Hash64 {
+    Hash64::from_bytes(
+        Sha3_512::new()
+            .chain_update(b"MISAKA/PALW/GC2/funded-court-expiry/v2")
+            .chain_update(profile.as_byte_slice())
+            .chain_update(contract.as_byte_slice())
+            .chain_update(envelope.as_byte_slice())
+            .chain_update(open.to_le_bytes())
+            .chain_update(deadline.to_le_bytes())
+            .chain_update(FAULT_STOCK_BYTES.to_le_bytes())
+            .finalize()
+            .into(),
+    )
 }
 pub const MAX_BASE_CONTEXT_BYTES: usize = 8192;
 pub const WRAPPER_OVERHEAD: usize = CONTEXT_DOMAIN.len() + 4 + RegistrationTerms::WIRE_BYTES;
@@ -188,12 +201,17 @@ impl RegistrationTerms {
     }
     /// Used only when a new native EXEC close first accepts the contract.
     /// Later Original, replay and payout readers use its original signed version.
-    pub fn check_new_registration(&self, profile: Gc2Profile, row: &ExecRegistration<'_>, accepted_daa: u64)
-        -> Result<(), RegistrationError> {
+    pub fn check_new_registration(
+        &self,
+        profile: Gc2Profile,
+        row: &ExecRegistration<'_>,
+        accepted_daa: u64,
+    ) -> Result<(), RegistrationError> {
         self.check_profile(profile, row)?;
         super::court_v3::registration::admit(profile, row, accepted_daa).map_err(|_| RegistrationError::Boundary)?;
         if trace_retention_policy(profile.id(), row.open_daa).is_some_and(|rule| accepted_daa >= rule.from_daa)
-            && !matches!(self.version, TRACE_RETENTION_VERSION | MINIMAL_REVIEW_VERSION) {
+            && !matches!(self.version, TRACE_RETENTION_VERSION | MINIMAL_REVIEW_VERSION)
+        {
             return Err(RegistrationError::Boundary);
         }
         Ok(())

@@ -2,10 +2,10 @@
 use super::*;
 use crate::{
     config::params::{
-        palw_t12_shipped_params, OverrideParams, Params, PALW_T12_GENESIS_BLOCK_SUBSIDY_SOMPI, PALW_T12_GENESIS_CLAIM_ESCROW_SOMPI,
+        OverrideParams, PALW_T12_GENESIS_BLOCK_SUBSIDY_SOMPI, PALW_T12_GENESIS_CLAIM_ESCROW_SOMPI, Params, palw_t12_shipped_params,
     },
     palw_bond_budget_v1::{
-        first_lead, PalwBudgetAskV1, PalwBudgetOriginV1, PalwBudgetWriteV1, PalwHoldModeV1, PALW_BUDGET_BLOCK_UNIT_V1,
+        PALW_BUDGET_BLOCK_UNIT_V1, PalwBudgetAskV1, PalwBudgetOriginV1, PalwBudgetWriteV1, PalwHoldModeV1, first_lead,
     },
     palw_mode_v2::PalwConsensusMode,
     palw_native_resource_v1::NativeRetainedV1,
@@ -379,10 +379,13 @@ fn first_exec_t12_selected_parent_roll_before_fence() {
     let block = h64(33520);
     f.activation_daa = 33620;
     f.exec_history = Some(ExecHistory {
-        through_daa: 33520, selected_block: block, unused_mask: mask,
+        through_daa: 33520,
+        selected_block: block,
+        unused_mask: mask,
         census: first_exec::census_digest(block, 33520, &cohort, mask),
     });
-    let mut config: OverrideParams = serde_json::from_slice(&std::fs::read(std::env::var("T12_PRIOR_PROFILE").unwrap()).unwrap()).unwrap();
+    let mut config: OverrideParams =
+        serde_json::from_slice(&std::fs::read(std::env::var("T12_PRIOR_PROFILE").unwrap()).unwrap()).unwrap();
     config.palw_first_lead_t12 = Some(f);
     let next = palw_t12_shipped_params().override_params(config).unwrap();
     assert_eq!(next.consensus_params_id_at_role_cut(33619), prior.consensus_params_id());
@@ -393,7 +396,8 @@ fn first_exec_t12_selected_parent_roll_before_fence() {
     let price = next.palw_post_final_policy_at(33620).unwrap().max_reward_sompi;
     for daa in [33520, 33620, 33621] {
         let point = PalwBlockContextV2 {
-            block: h64(daa), subsidy: PALW_T12_GENESIS_BLOCK_SUBSIDY_SOMPI,
+            block: h64(daa),
+            subsidy: PALW_T12_GENESIS_BLOCK_SUBSIDY_SOMPI,
             ..ctx(daa, daa, state.last_point().unwrap().blue_score + 1)
         };
         // A DAA jump crosses deadlines on the captured parent. Use the same

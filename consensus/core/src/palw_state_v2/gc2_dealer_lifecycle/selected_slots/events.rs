@@ -345,13 +345,13 @@ pub(super) fn validate(r: &PalwKernelRouteStateV1, id: Hash64, row: &SelectedBoo
     let mut suffix = false;
     let mut last = None::<PalwBlockContextV2>;
     let mut offset = 0u16;
-    for i in 0..7 {
+    for (i, &paid_units) in paid.iter().enumerate() {
         let term = terms.stage(i).ok_or_else(|| invalid("unknown signed conditional stage"))?;
         let seen = u32::from(c.used[i]) + u32::from(c.empty.get(i).copied().unwrap_or(0));
         if c.used[i] > row.counts[i]
             || i != 3 && seen > u32::from(row.counts[i])
             || i == 3 && c.empty[i] > row.counts[i]
-            || paid[i] > c.used[i]
+            || paid_units > c.used[i]
             || suffix && seen != 0
         {
             return Err(invalid("conditional quota or phase order differs"));
@@ -368,7 +368,7 @@ pub(super) fn validate(r: &PalwKernelRouteStateV1, id: Hash64, row: &SelectedBoo
         }
         if let Some(at) = c.closed[i] {
             if suffix
-                || paid[i] != c.used[i]
+                || paid_units != c.used[i]
                 || at.block == Hash64::default()
                 || !(term.earliest..=term.deadline).contains(&at.daa_score)
                 || c.ticks[i] == 0
@@ -376,8 +376,8 @@ pub(super) fn validate(r: &PalwKernelRouteStateV1, id: Hash64, row: &SelectedBoo
                 || last.is_some_and(|p| at.blue_score <= p.blue_score || at.daa_score < p.daa_score)
                 || i < 3 && seen != u32::from(row.counts[i])
                 || i == 3 && (seen < u32::from(row.counts[3]) || !publication::conditional_paid_ready_quorum(r, id)?)
-                || i == 4 && (paid[i] != 3 || c.blocks[1] == Hash64::default())
-                || i >= 5 && paid[i] != 1
+                || i == 4 && (paid_units != 3 || c.blocks[1] == Hash64::default())
+                || i >= 5 && paid_units != 1
             {
                 return Err(invalid("conditional stage terminal lacks its accepted predecessor or payment"));
             }
@@ -524,7 +524,8 @@ mod tests {
         // Native route restoration must continue rejecting that incomplete
         // owner graph; round-trip the cursor row whose replay is tested here.
         let incomplete = borsh::from_slice::<PalwKernelRouteStateV1>(&borsh::to_vec(accepted_route).unwrap())
-            .err().expect("an orphan conditional cursor is not a restorable native route");
+            .err()
+            .expect("an orphan conditional cursor is not a restorable native route");
         assert_eq!(incomplete.kind(), io::ErrorKind::InvalidData);
         assert!(incomplete.to_string().contains("selected GC2 original or progress row missing"));
         let cursor_bytes = accepted_route.aux.get(&(TABLE, key(STATE, id))).unwrap();

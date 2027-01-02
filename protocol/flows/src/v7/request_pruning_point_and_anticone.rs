@@ -24,11 +24,7 @@ use crate::{flow_context::FlowContext, flow_trait::Flow, ibd::IBD_BATCH_SIZE};
 /// the session keeps rows from being pruned. A fresh connection must start
 /// again at the proof so the recipient never combines the two points.
 fn check_response_pruning_point(history_point: Option<BlockHash>, trusted_point: Option<BlockHash>) -> Result<(), ProtocolError> {
-    if history_point.is_some() && history_point == trusted_point {
-        Ok(())
-    } else {
-        Err(ProtocolError::ConnectionClosed)
-    }
+    if history_point.is_some() && history_point == trusted_point { Ok(()) } else { Err(ProtocolError::ConnectionClosed) }
 }
 
 pub struct PruningPointAndItsAnticoneRequestsFlow {
@@ -75,11 +71,19 @@ impl PruningPointAndItsAnticoneRequestsFlow {
                 ))
                 .await?;
 
-            info!("IBD trusted data peer={} point={point:?} stage=history_enqueued elapsed_ms={}", self.router, history_started.elapsed().as_millis());
+            info!(
+                "IBD trusted data peer={} point={point:?} stage=history_enqueued elapsed_ms={}",
+                self.router,
+                history_started.elapsed().as_millis()
+            );
             let build_started = Instant::now();
             let trusted_data = session.async_get_pruning_point_anticone_and_trusted_data().await;
-            info!("IBD trusted data peer={} point={point:?} stage=source_build elapsed_ms={} ok={}",
-                self.router, build_started.elapsed().as_millis(), trusted_data.is_ok());
+            info!(
+                "IBD trusted data peer={} point={point:?} stage=source_build elapsed_ms={} ok={}",
+                self.router,
+                build_started.elapsed().as_millis(),
+                trusted_data.is_ok()
+            );
             let trusted_data = trusted_data?;
             let trusted_point = trusted_data.anticone.first().copied();
             check_response_pruning_point(point, trusted_point).inspect_err(|_| {
@@ -99,18 +103,18 @@ impl PruningPointAndItsAnticoneRequestsFlow {
             };
             let prepare_ms = prepare_started.elapsed().as_millis();
             let enqueue_started = Instant::now();
-            let result = self.router
-                .enqueue(make_response!(
-                    Payload::TrustedData,
-                    message,
-                    request_id
-                ))
-                .await;
+            let result = self.router.enqueue(make_response!(Payload::TrustedData, message, request_id)).await;
             // Enqueue includes local transport admission. It does not report when
             // the codec or socket sent the message, or when the peer received it.
-            info!("IBD trusted data peer={} point={point:?} stage=source_enqueue prepare_ms={prepare_ms} elapsed_ms={} ok={} daa={} ghostdag={} anticone={}",
-                self.router, enqueue_started.elapsed().as_millis(), result.is_ok(),
-                trusted_data.daa_window_blocks.len(), trusted_data.ghostdag_blocks.len(), trusted_data.anticone.len());
+            info!(
+                "IBD trusted data peer={} point={point:?} stage=source_enqueue prepare_ms={prepare_ms} elapsed_ms={} ok={} daa={} ghostdag={} anticone={}",
+                self.router,
+                enqueue_started.elapsed().as_millis(),
+                result.is_ok(),
+                trusted_data.daa_window_blocks.len(),
+                trusted_data.ghostdag_blocks.len(),
+                trusted_data.anticone.len()
+            );
             result?;
 
             for hashes in trusted_data.anticone.chunks(IBD_BATCH_SIZE) {

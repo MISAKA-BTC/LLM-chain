@@ -1220,8 +1220,11 @@ impl TransitionBuilder<'_> {
         // G14 lane r6-d1-release: the sweep keeps causal order along the row's recorded edges (none on a legacy row).
         let edges = self.state.court_service_causal_edges_v1();
         let batch_context = if self.extras.batch_court_active_v1 {
-            let schedule = crate::palw_court_shared_material_intake_v1::material_intake_schedule_selected_v3(true, self.extras.protected_planning_v3)
-                .map_err(|_| PalwStateV2Error::CarriageInconsistent("Batch recovery material schedule is absent".into()))?;
+            let schedule = crate::palw_court_shared_material_intake_v1::material_intake_schedule_selected_v3(
+                true,
+                self.extras.protected_planning_v3,
+            )
+            .map_err(|_| PalwStateV2Error::CarriageInconsistent("Batch recovery material schedule is absent".into()))?;
             Some((&self.state, schedule))
         } else {
             None
@@ -1401,8 +1404,7 @@ impl TransitionBuilder<'_> {
             return Err(bad("protected service publication changes the accepting prefix"));
         }
         let row = prepared.row_v1();
-        let scratch = writer_scratch_requests_v1(prepared.before_v1(), row)
-            .map_err(PalwStateV2Error::NativeResource)?;
+        let scratch = writer_scratch_requests_v1(prepared.before_v1(), row).map_err(PalwStateV2Error::NativeResource)?;
         let _scratch =
             crate::palw_native_resource_v1::reserve_native_pending_requests_v1(scratch).map_err(PalwStateV2Error::NativeResource)?;
         // LastPoint is still the parent here. Authenticate 206 -> 204 -> 198
@@ -1518,8 +1520,9 @@ impl TransitionBuilder<'_> {
         }
         // The fee owner retains the entire pricing/TTL/cover preimage. Do not
         // consume a handoff priced under another schedule, even at the same point.
-        let schedule = crate::palw_court_shared_material_intake_v1::material_intake_schedule_selected_v3(true, self.extras.protected_planning_v3)
-            .map_err(|_| PalwStateV2Error::CarriageInconsistent("Batch material storage schedule missing".into()))?;
+        let schedule =
+            crate::palw_court_shared_material_intake_v1::material_intake_schedule_selected_v3(true, self.extras.protected_planning_v3)
+                .map_err(|_| PalwStateV2Error::CarriageInconsistent("Batch material storage schedule missing".into()))?;
         if let Some((wire, bytes)) = carrier.plain_output_at_v2(at, &schedule).map_err(PalwStateV2Error::CarriageInconsistent)? {
             if self.extras.batch_plain_output_transport_v2.is_none_or(|policy| !policy.active_at(at.daa_score)) {
                 return Err(PalwStateV2Error::CarriageInconsistent("plain Batch Output transport is dormant".into()));

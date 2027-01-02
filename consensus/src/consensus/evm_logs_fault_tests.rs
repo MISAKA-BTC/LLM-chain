@@ -98,10 +98,8 @@ impl Native {
 async fn evm_logs_native_exact_side_hash_never_substitutes_same_number_canonical_logs() {
     let mut n = Native::new();
     let genesis = n.node.params().genesis.hash;
-    let siblings = [
-        n.node.add_finalized_empty_block(genesis, 41).await.unwrap(),
-        n.node.add_finalized_empty_block(genesis, 42).await.unwrap(),
-    ];
+    let siblings =
+        [n.node.add_finalized_empty_block(genesis, 41).await.unwrap(), n.node.add_finalized_empty_block(genesis, 42).await.unwrap()];
     let ancestor = n.node.get_sink();
     let side = siblings.into_iter().find(|b| *b != ancestor).unwrap();
     n.node.add_finalized_empty_block(ancestor, 43).await.unwrap();

@@ -1062,7 +1062,8 @@ mod tests {
                 use super::super::palw_claim_local_native_event_coverage_v21::{NativeHistoricalRoleV21, historical_role_v21};
                 use crate::palw_claim_local_v1::PalwClaimLocalRowOwnerV1;
                 let role = historical_role_v21(PalwClaimLocalRowOwnerV1::ExecV2, *table, key, old.as_deref(), new.as_deref()).unwrap();
-                let covered = covers_native_event_v21(&b.state, point(2), ordinal, *table, key, old.as_deref(), new.as_deref()).unwrap();
+                let covered =
+                    covers_native_event_v21(&b.state, point(2), ordinal, *table, key, old.as_deref(), new.as_deref()).unwrap();
                 if *table == PALW_EXEC_V2_TABLE_JOBS_V1 {
                     // The current Job index consumes ordinal zero but has no session or slice birth.
                     assert_eq!(ordinal, 0);

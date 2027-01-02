@@ -315,7 +315,10 @@ impl PalwChainStateV2 {
 #[cfg(test)]
 mod header_codec_tests {
     use super::*;
-    use crate::{config::params::MAINNET_PARAMS, header::{Gc2HeaderExtension, Header, GC2_HEADER_VERSION}};
+    use crate::{
+        config::params::MAINNET_PARAMS,
+        header::{GC2_HEADER_VERSION, Gc2HeaderExtension, Header},
+    };
 
     #[test]
     fn original_header_reader_keeps_legacy_bytes_and_requires_the_whole_gc2_suffix() {

@@ -67,7 +67,6 @@ evpkdf.workspace = true
 faster-hex.workspace = true
 fixedstr.workspace = true
 futures.workspace = true
-heapless.workspace = true
 hmac.workspace = true
 itertools.workspace = true
 js-sys.workspace = true

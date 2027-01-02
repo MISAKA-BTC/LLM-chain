@@ -19,7 +19,7 @@ pub const OPENING_BYTES: usize = 400;
 pub const VOTE_BYTES: usize = 1 + crate::mldsa87_primitives::MLDSA87_SIGNATURE_LEN;
 pub const CERTIFICATE_BYTES: usize = TAG.len() + OPENING_BYTES + 3 * VOTE_BYTES;
 
-#[derive(BorshSerialize,borsh::BorshDeserialize)]
+#[derive(BorshSerialize, borsh::BorshDeserialize)]
 pub struct Statement {
     pub genesis: Hash64,
     pub policy: Hash64,
@@ -87,7 +87,8 @@ impl Statement {
         if freeze.round != round || selected.round != round || selected.freeze != freeze.id() {
             return Err(fail("ROLE result and freeze differ"));
         }
-        let plan = opening.selected_plan(state, selected.freeze, &freeze.terms, &selected.seats)?
+        let plan = opening
+            .selected_plan(state, selected.freeze, &freeze.terms, &selected.seats)?
             .ok_or_else(|| fail("invalid committed or unanimously selected schedule opening"))?;
         let duty =
             state.tb1_common_service_duty(selected.freeze).map_err(io::Error::other)?.ok_or_else(|| fail("missing successor duty"))?;
@@ -108,9 +109,10 @@ impl Statement {
         }
         let generation = generation.checked_add(1).ok_or_else(|| fail("TB1 generation exhausted"))?;
         let deadline_exclusive_daa = role_deadline.min(predecessor_duty.service_until_exclusive);
-        let base=plan.commitments().map_err(fail)?.0;
-        let authorized=state.tb1_unanimous_event_intent(selected.freeze)?.map_or(base, |intent|
-            crate::palw_tb1::split_contract::authorized_event_plan(base,intent));
+        let base = plan.commitments().map_err(fail)?.0;
+        let authorized = state
+            .tb1_unanimous_event_intent(selected.freeze)?
+            .map_or(base, |intent| crate::palw_tb1::split_contract::authorized_event_plan(base, intent));
         Ok(Self {
             genesis,
             policy,
@@ -134,7 +136,9 @@ impl Statement {
     /// Recover the signed opening before the successor epoch starts. At this point
     /// the certificate and successor edge exist, but the handover receipt does not.
     pub fn certified_opening(
-        params: &Params, state: &PalwChainStateV2, expected_authority: Hash64,
+        params: &Params,
+        state: &PalwChainStateV2,
+        expected_authority: Hash64,
     ) -> io::Result<(Self, ScheduleOpening)> {
         Self::certified_with_voters(params, state, expected_authority).map(|(s, o, _)| (s, o))
     }
@@ -170,15 +174,25 @@ impl Statement {
         let handover = state.tb1_common_handover(successor_round)?.ok_or_else(invalid)?;
         let successor = CommonVssEpoch::for_role_round(state, successor_round)?.ok_or_else(invalid)?;
         let source = CommonVssEpoch::for_role_round(state, handover.source_round)?.ok_or_else(invalid)?;
-        let policy = params.palw_tb1_stage_capacity_policy()
-            .filter(|p| p.authenticated_handover && p.short_freeze).ok_or_else(invalid)?.id();
+        let policy =
+            params.palw_tb1_stage_capacity_policy().filter(|p| p.authenticated_handover && p.short_freeze).ok_or_else(invalid)?.id();
         if source.capacity_policy != Some(policy) || successor.capacity_policy != Some(policy) {
             return Err(invalid());
         }
-        let statement = Self::from_predecessor(params.genesis.hash, policy, state, &handover.opening,
-            source.assignment, source.epoch_number, source.plan.rounds[2].deadline_exclusive_daa)?;
-        if successor.authority_id != Some(statement.id()) || source.authority_id != Some(statement.parent_authority)
-            || statement.freeze != successor.assignment || statement.role_round != handover.source_round {
+        let statement = Self::from_predecessor(
+            params.genesis.hash,
+            policy,
+            state,
+            &handover.opening,
+            source.assignment,
+            source.epoch_number,
+            source.plan.rounds[2].deadline_exclusive_daa,
+        )?;
+        if successor.authority_id != Some(statement.id())
+            || source.authority_id != Some(statement.parent_authority)
+            || statement.freeze != successor.assignment
+            || statement.role_round != handover.source_round
+        {
             return Err(invalid());
         }
         let retained = state.tb1_cohort_certificate(successor.assignment)?.ok_or_else(invalid)?;
@@ -187,13 +201,19 @@ impl Statement {
     }
 
     fn verify_retained(&self, opening: &ScheduleOpening, keys: &[[u8; 2592]; 4], retained: &[u8]) -> io::Result<[usize; 3]> {
-        let packet = retained.strip_prefix(self.message().as_slice())
+        let packet = retained
+            .strip_prefix(self.message().as_slice())
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "retained TB1 statement differs from selected state"))?;
         self.verify_packet(opening, keys, packet)
     }
 
     pub fn successor_ready(
-        &self, params: &Params, state: &PalwChainStateV2, opening: &ScheduleOpening, blue: u64, daa: u64,
+        &self,
+        params: &Params,
+        state: &PalwChainStateV2,
+        opening: &ScheduleOpening,
+        blue: u64,
+        daa: u64,
         unspent: impl FnMut(&TransactionOutpoint) -> Option<u64>,
     ) -> io::Result<bool> {
         Ok(self.successor_hold(params, state, opening, blue, daa, unspent)?.is_none())
@@ -201,7 +221,12 @@ impl Statement {
 
     /// A selected successor can remain valid while its activation conditions are pending.
     pub fn successor_hold(
-        &self, params: &Params, state: &PalwChainStateV2, opening: &ScheduleOpening, blue: u64, daa: u64,
+        &self,
+        params: &Params,
+        state: &PalwChainStateV2,
+        opening: &ScheduleOpening,
+        blue: u64,
+        daa: u64,
         mut unspent: impl FnMut(&TransactionOutpoint) -> Option<u64>,
     ) -> io::Result<Option<&'static str>> {
         for seat in 0..4 {
@@ -210,20 +235,21 @@ impl Statement {
             }
         }
         let freeze = state.tb1_common_role_freeze(self.role_round)?.ok_or_else(|| io::Error::other("missing ROLE freeze"))?;
-        let selected =
-            state.tb1_common_role_assignment(self.role_round)?.ok_or_else(|| io::Error::other("missing ROLE result"))?;
+        let selected = state.tb1_common_role_assignment(self.role_round)?.ok_or_else(|| io::Error::other("missing ROLE result"))?;
         let Some(plan) = opening.selected_plan(state, selected.freeze, &freeze.terms, &selected.seats)? else {
             return Ok(Some("successor schedule differs from the committed ROLE terms"));
         };
         Ok(Allocation::review(params, state, self.freeze, &plan, blue, daa, freeze.terms.evidence_until_exclusive)?
-            .err().map(|reason| reason.reason()))
+            .err()
+            .map(|reason| reason.reason()))
     }
 
     /// Verify a single ballot against its authenticated predecessor seat.
     pub fn verify_vote(&self, keys: &[[u8; 2592]; 4], expected_seat: usize, vote: &[u8]) -> io::Result<()> {
         let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid predecessor vote");
         let key = keys.get(expected_seat).ok_or_else(invalid)?;
-        if vote.len() != VOTE_BYTES || usize::from(vote[0]) != expected_seat
+        if vote.len() != VOTE_BYTES
+            || usize::from(vote[0]) != expected_seat
             || !signatures::verify(&MLDSA87VerificationKey::new(*key), &vote[1..], &self.message(), DOMAIN)
         {
             return Err(invalid());
@@ -248,9 +274,7 @@ impl Statement {
         Ok(seats)
     }
 
-    pub fn verify_packet(
-        &self, opening: &ScheduleOpening, keys: &[[u8; 2592]; 4], packet: &[u8],
-    ) -> io::Result<[usize; 3]> {
+    pub fn verify_packet(&self, opening: &ScheduleOpening, keys: &[[u8; 2592]; 4], packet: &[u8]) -> io::Result<[usize; 3]> {
         if packet.len() != CERTIFICATE_BYTES || !packet.starts_with(TAG) {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid successor certificate framing"));
         }
@@ -276,12 +300,12 @@ impl Statement {
         packet.extend_from_slice(TAG);
         borsh::to_writer(&mut packet, opening)?;
         for (seat, vote) in votes.into_iter().enumerate() {
-            if let Some(vote) = vote {
-                if self.verify_vote(keys, seat, vote).is_ok() {
-                    packet.extend_from_slice(vote);
-                    if packet.len() == CERTIFICATE_BYTES {
-                        return Ok(Some(packet));
-                    }
+            if let Some(vote) = vote
+                && self.verify_vote(keys, seat, vote).is_ok()
+            {
+                packet.extend_from_slice(vote);
+                if packet.len() == CERTIFICATE_BYTES {
+                    return Ok(Some(packet));
                 }
             }
         }
@@ -348,7 +372,12 @@ impl Verified {
         let Ok(opening) = borsh::from_slice::<ScheduleOpening>(opening) else { return Ok(None) };
         let (statement, source) = Statement::selected(params, state, &opening)?;
         if !(source.plan.rounds[2].release_from_daa..statement.deadline_exclusive_daa).contains(&daa)
-            || !state.tb1_split_permits(source.assignment, RecoveryPurpose::Role, crate::palw_tb1::split_windows::Service::Handover, daa)?
+            || !state.tb1_split_permits(
+                source.assignment,
+                RecoveryPurpose::Role,
+                crate::palw_tb1::split_windows::Service::Handover,
+                daa,
+            )?
             || state.tb1_cohort_successor(statement.parent_authority)?.is_some()
             || state.tb1_cohort_authority(statement.freeze)?.is_some()
         {
@@ -360,7 +389,9 @@ impl Verified {
                 return Ok(None);
             }
         }
-        if !statement.successor_ready(params, state, &opening, blue, daa, unspent)? { return Ok(None); }
+        if !statement.successor_ready(params, state, &opening, blue, daa, unspent)? {
+            return Ok(None);
+        }
         Ok(Some(Self {
             block,
             parent,

@@ -530,7 +530,10 @@ impl DbPalwStateV2Store {
     /// Return the earliest remaining retention deadline from the same ordered
     /// iterator, so an operator can tell whether this checkpoint drained.
     pub(crate) fn gc_prefix_history_page_v1(
-        &self, batch: &mut WriteBatch, pruning_daa: u64, limit: usize,
+        &self,
+        batch: &mut WriteBatch,
+        pruning_daa: u64,
+        limit: usize,
     ) -> StoreResult<(usize, Option<u64>)> {
         let first = prefix(b'e');
         let mut iterator = self.db.raw_iterator();
@@ -539,7 +542,9 @@ impl DbPalwStateV2Store {
         let mut next_deadline = None;
         while iterator.valid() {
             let Some(key) = iterator.key() else { break };
-            if !key.starts_with(&first) { break; }
+            if !key.starts_with(&first) {
+                break;
+            }
             if key.len() != first.len() + 8 + 64 {
                 return Err(StoreError::DataInconsistency("public archive expiry index has noncanonical key".into()));
             }

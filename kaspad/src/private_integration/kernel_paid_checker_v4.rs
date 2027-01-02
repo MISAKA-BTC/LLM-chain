@@ -537,9 +537,8 @@ impl PreparedKernelPaidCheckV4 {
                         .as_ref()
                         .ok_or_else(|| ProviderReaderErrorV4::Unknown("explicit checker query client absent".into()))?
                         .fetch_kernel_material_unit_classified_v4(&query, &authority)
-                        .map_err(|error| {
+                        .inspect_err(|_| {
                             *failure.borrow_mut() = Some(query);
-                            error
                         })
                 };
                 let limits = ProviderReaderLimitsV4 {

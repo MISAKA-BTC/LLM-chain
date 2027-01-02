@@ -20,7 +20,8 @@ pub(super) fn open_read_only(path: &Path) -> Result<Arc<DB>, Box<dyn Error>> {
 fn active_database(datadir: &Path) -> Result<std::path::PathBuf, Box<dyn Error>> {
     use kaspa_consensus::consensus::factory::MultiConsensusManagementStore;
     let meta = open_read_only(&datadir.join("meta"))?;
-    let directory = MultiConsensusManagementStore::open_existing(meta).active_consensus_dir_name()?
+    let directory = MultiConsensusManagementStore::open_existing(meta)
+        .active_consensus_dir_name()?
         .ok_or("stopped peer has no active consensus generation")?;
     let root = datadir.join("consensus").canonicalize()?;
     let path = root.join(&directory).canonicalize()?;
@@ -34,7 +35,9 @@ pub(super) fn compare(args: &[OsString]) -> Result<(), Box<dyn Error>> {
     use kaspa_consensus::model::stores::palw_state_v2::DbPalwStateV2Store;
     use kaspa_consensus_core::palw_mode_v2::PalwConsensusMode;
     let (args, fee_split) = match args {
-        [flag, split, rest @ ..] if flag == "--fee-split" => (rest, Some(split.to_str().ok_or("invalid fee split")?.parse::<Hash64>()?)),
+        [flag, split, rest @ ..] if flag == "--fee-split" => {
+            (rest, Some(split.to_str().ok_or("invalid fee split")?.parse::<Hash64>()?))
+        }
         _ => (args, None),
     };
     let archive_only = args.first().is_some_and(|flag| flag == "--paid-archive-handoff");
@@ -63,16 +66,19 @@ pub(super) fn compare(args: &[OsString]) -> Result<(), Box<dyn Error>> {
     let mut expected = None;
     let mut applied_root = None;
     let mut settlement_parent = None;
-    let paths = paths.iter().map(|path| {
-        if datadirs { active_database(Path::new(path)) } else { Ok(fs::canonicalize(path)?) }
-    }).collect::<Result<Vec<_>, Box<dyn Error>>>()?;
+    let paths = paths
+        .iter()
+        .map(|path| if datadirs { active_database(Path::new(path)) } else { Ok(fs::canonicalize(path)?) })
+        .collect::<Result<Vec<_>, Box<dyn Error>>>()?;
     for path in &paths {
         if !seen.insert(path.clone()) {
             return Err("expected three distinct databases".into());
         }
         let db = open_read_only(path)?;
         if let Some((_, _, params, claim, award)) = &paid {
-            let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else { return Err("missing paid state rules".into()) };
+            let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else {
+                return Err("missing paid state rules".into());
+            };
             use kaspa_consensus::model::stores::ghostdag::{DbGhostdagStore, GhostdagStoreReader};
             let store = DbPalwStateV2Store::new(db.clone(), Empty);
             let (_, anchor) = store.load_tip(&bundle.state)?.ok_or("missing applied tip")?;
@@ -84,8 +90,11 @@ pub(super) fn compare(args: &[OsString]) -> Result<(), Box<dyn Error>> {
             }
             let receipt = state.moe3_award_receipt(*claim).ok_or("missing paid award")?;
             receipt.check_conservation()?;
-            if receipt.block != *award || receipt.market_terminal.is_none()
-                || receipt.lp_atoms == 0 || receipt.miner_atoms == 0 || !state.moe3_work_consumed(receipt.work)
+            if receipt.block != *award
+                || receipt.market_terminal.is_none()
+                || receipt.lp_atoms == 0
+                || receipt.miner_atoms == 0
+                || !state.moe3_work_consumed(receipt.work)
             {
                 return Err("peer has another applied tip or paid award".into());
             }

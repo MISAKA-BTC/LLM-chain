@@ -167,9 +167,7 @@ mod tests {
         // cannot be discarded or transferred to another generation.
         use crate::palw_state_v2::qf1_terminal_court::MAD2_AUTHORITY_KEY;
         use crate::palw_tb1::mad2_authority::AdmissionAuthorityReceipt;
-        let auth = AdmissionAuthorityReceipt {
-            block: receipt.bft_authority, policy: id(21), marker: [3; 64], version: 1,
-        };
+        let auth = AdmissionAuthorityReceipt { block: receipt.bft_authority, policy: id(21), marker: [3; 64], version: 1 };
         let mut source = funding;
         if !params.moe3_market_burn_active(at) {
             source.expiry_close_slot = None;

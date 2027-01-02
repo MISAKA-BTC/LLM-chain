@@ -2,7 +2,10 @@
 
 /// Both the marker and its inclusion delay precede the exclusive cutoff.
 pub(super) fn earliest_available(
-    start: u64, end_exclusive: u64, inclusion_delay: u64, mut find_free: impl FnMut(u64, u64) -> Option<u64>,
+    start: u64,
+    end_exclusive: u64,
+    inclusion_delay: u64,
+    mut find_free: impl FnMut(u64, u64) -> Option<u64>,
 ) -> Option<u64> {
     let last = end_exclusive.checked_sub(inclusion_delay)?.checked_sub(1)?;
     find_free(start, last)
@@ -11,24 +14,36 @@ pub(super) fn earliest_available(
 /// Place an unanswered coordinate after the observed candidate, inside both
 /// its original inclusive interval and the case's exclusive deadline.
 pub(super) fn retry_after(
-    observed: u64, through: u64, deadline: u64, delay: u64,
+    observed: u64,
+    through: u64,
+    deadline: u64,
+    delay: u64,
     mut find_free: impl FnMut(u64, u64) -> Option<u64>,
 ) -> Option<u64> {
     let first = observed.checked_add(1)?;
     let last = through.min(deadline.checked_sub(1)?).checked_sub(delay)?;
-    if first > last { return None; }
+    if first > last {
+        return None;
+    }
     find_free(first, last)
 }
 
 /// Search only the claim's eligible phase inside inclusive bounds. The
 /// occupancy predicate still checks concrete supplier, legacy and other bookings.
 pub(super) fn available_in_phase(
-    mut start: u64, last: u64, mut next_phase: impl FnMut(u64) -> Option<u64>, mut occupied: impl FnMut(u64) -> bool,
+    mut start: u64,
+    last: u64,
+    mut next_phase: impl FnMut(u64) -> Option<u64>,
+    mut occupied: impl FnMut(u64) -> bool,
 ) -> Option<u64> {
     while start <= last {
         let daa = next_phase(start)?;
-        if daa < start || daa > last { return None; }
-        if !occupied(daa) { return Some(daa); }
+        if daa < start || daa > last {
+            return None;
+        }
+        if !occupied(daa) {
+            return Some(daa);
+        }
         start = daa.checked_add(1)?;
     }
     None
@@ -81,20 +96,29 @@ pub(super) fn available_batch_end(
 /// Legacy and initial bookings carry only the pair. A retry is tagged so a
 /// restored due row cannot lose its reverse index or acquire default authority.
 pub(super) fn due_booking(raw: &[u8]) -> std::io::Result<((crate::Hash64, crate::Hash64), bool)> {
-    if raw.len() == 128 { return borsh::from_slice(raw).map(|pair| (pair, false)); }
+    if raw.len() == 128 {
+        return borsh::from_slice(raw).map(|pair| (pair, false));
+    }
     let (pair, retry) = borsh::from_slice::<((crate::Hash64, crate::Hash64), bool)>(raw)?;
-    if !retry { return Err(std::io::ErrorKind::InvalidData.into()); }
+    if !retry {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
     Ok((pair, true))
 }
 
 /// Validate both directions of a pending retry. The original turn remains
 /// available for attributing an observation at the originally assigned DAA.
 pub(super) fn validate_retries(route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1) -> std::io::Result<()> {
-    use super::{MATERIAL_TURN_DUE, PanelMaterialCase, REQUEST_RETRY, REQUEST_TURN, SUPPLIER_FUNDING, TABLE, material_key, public_key};
+    use super::{
+        MATERIAL_TURN_DUE, PanelMaterialCase, REQUEST_RETRY, REQUEST_TURN, SUPPLIER_FUNDING, TABLE, material_key, public_key,
+    };
     use crate::{Hash64, palw_tb1::material_supplier::SupplierFunding};
     let invalid = || std::io::Error::new(std::io::ErrorKind::InvalidData, "inconsistent Court response retry");
-    for ((_, key), raw) in route.aux.range((TABLE, REQUEST_RETRY.to_vec())..)
-        .take_while(|((table, key), _)| *table == TABLE && key.starts_with(REQUEST_RETRY)) {
+    for ((_, key), raw) in route
+        .aux
+        .range((TABLE, REQUEST_RETRY.to_vec())..)
+        .take_while(|((table, key), _)| *table == TABLE && key.starts_with(REQUEST_RETRY))
+    {
         let key: &[u8; 136] = key.as_slice().try_into().map_err(|_| invalid())?;
         let claim = Hash64::from_bytes(key[8..72].try_into().map_err(|_| invalid())?);
         let actor = Hash64::from_bytes(key[72..].try_into().map_err(|_| invalid())?);
@@ -104,18 +128,29 @@ pub(super) fn validate_retries(route: &crate::palw_kernel_route_v1::PalwKernelRo
         let case: PanelMaterialCase = route.aux_row(TABLE, &material_key(claim, actor)).ok_or_else(invalid)?;
         let funding: SupplierFunding = route.aux_row(TABLE, &public_key(SUPPLIER_FUNDING, claim)).ok_or_else(invalid)?;
         let due = [MATERIAL_TURN_DUE.as_slice(), &retry.to_be_bytes()].concat();
-        if !case.pending || retry <= first || !super::super::palw_court_capacity_fold_v1::staged_turn_covers(route, claim, retry)
-            || retry.checked_add(funding.attribution.inclusion_delay_daa)
-            .is_none_or(|end| end > through || end >= case.deadline)
-            || route.aux_row(TABLE, &due) != Some(((claim, actor), true)) { return Err(invalid()); }
+        if !case.pending
+            || retry <= first
+            || !super::super::palw_court_capacity_fold_v1::staged_turn_covers(route, claim, retry)
+            || retry.checked_add(funding.attribution.inclusion_delay_daa).is_none_or(|end| end > through || end >= case.deadline)
+            || route.aux_row(TABLE, &due) != Some(((claim, actor), true))
+        {
+            return Err(invalid());
+        }
     }
-    for ((_, key), raw) in route.aux.range((TABLE, MATERIAL_TURN_DUE.to_vec())..)
-        .take_while(|((table, key), _)| *table == TABLE && key.starts_with(MATERIAL_TURN_DUE)) {
+    for ((_, key), raw) in route
+        .aux
+        .range((TABLE, MATERIAL_TURN_DUE.to_vec())..)
+        .take_while(|((table, key), _)| *table == TABLE && key.starts_with(MATERIAL_TURN_DUE))
+    {
         let ((claim, actor), is_retry) = due_booking(raw)?;
-        if !is_retry { continue; }
+        if !is_retry {
+            continue;
+        }
         let daa = u64::from_be_bytes(key[8..].try_into().map_err(|_| invalid())?);
         let retry = [REQUEST_RETRY.as_slice(), claim.as_byte_slice(), actor.as_byte_slice()].concat();
-        if route.aux_row::<u64>(TABLE, &retry) != Some(daa) { return Err(invalid()); }
+        if route.aux_row::<u64>(TABLE, &retry) != Some(daa) {
+            return Err(invalid());
+        }
     }
     Ok(())
 }
@@ -129,10 +164,16 @@ mod tests {
     }
 
     fn unphased_batch_end(
-        nominal: u64, latest: u64, interval: u64, count: usize, delay: u64, mut occupied: impl FnMut(u64) -> bool,
+        nominal: u64,
+        latest: u64,
+        interval: u64,
+        count: usize,
+        delay: u64,
+        mut occupied: impl FnMut(u64) -> bool,
     ) -> Option<u64> {
-        available_batch_end(nominal, latest, interval, count, delay,
-            |start, last| available_in_phase(start, last, Some, &mut occupied))
+        available_batch_end(nominal, latest, interval, count, delay, |start, last| {
+            available_in_phase(start, last, Some, &mut occupied)
+        })
     }
 
     #[test]
@@ -183,12 +224,14 @@ mod tests {
                 for delay in 0..interval {
                     for count in 1usize..=3 {
                         let span = interval * count as u64;
-                        let expected = (0..=5).find(|start| {
-                            (0..count as u64).all(|index| {
-                                let first = start + index * interval;
-                                (first..first + interval - delay).any(|daa| !booked(daa))
+                        let expected = (0..=5)
+                            .find(|start| {
+                                (0..count as u64).all(|index| {
+                                    let first = start + index * interval;
+                                    (first..first + interval - delay).any(|daa| !booked(daa))
+                                })
                             })
-                        }).map(|start| start + span);
+                            .map(|start| start + span);
                         assert_eq!(unphased_batch_end(span, span + 5, interval, count, delay, booked), expected);
                     }
                 }
@@ -240,12 +283,19 @@ mod tests {
         book.reserve(std::slice::from_ref(&packet), hard).unwrap();
         let claim = id(6);
         let binding = ServiceClaimBinding {
-            claim, allocation_id: id(7), source_id: id(8), original_accepted_daa: 1,
-            hard_deadline_daa: hard, packet_ids: [packet.id].into_iter().collect(),
+            claim,
+            allocation_id: id(7),
+            source_id: id(8),
+            original_accepted_daa: 1,
+            hard_deadline_daa: hard,
+            packet_ids: [packet.id].into_iter().collect(),
         };
         let service = CourtServiceStateV2 {
-            version: 2, profile_id: court_service_profile_id_v2(id(9)), source_profile_id: id(9),
-            book, claims: [(claim, binding)].into_iter().collect(),
+            version: 2,
+            profile_id: court_service_profile_id_v2(id(9)),
+            source_profile_id: id(9),
+            book,
+            claims: [(claim, binding)].into_iter().collect(),
         };
         service.check().unwrap();
         state.staged_courts.insert(PalwStagedCourtKeyV1::CourtService, PalwStagedCourtRowV1::CourtService(Box::new(service).into()));

@@ -335,8 +335,7 @@ impl FinalGapMonitorV1 {
             } else if self.last_native_blue.is_some_and(|blue| finality.accepted_blue < blue) {
                 // A prior accepted source replay cannot reset trailing silence.
                 self.report.duplicate_count = self.report.duplicate_count.saturating_add(1);
-            } else if self.last_native_blue == Some(finality.accepted_blue)
-                && self.last_native_block != Some(finality.accepted_block)
+            } else if self.last_native_blue == Some(finality.accepted_blue) && self.last_native_block != Some(finality.accepted_block)
             {
                 self.invalid(FinalGapIssueV1::NativeSelectionMismatch);
             } else if !self.seen_claim(finality.claim) {

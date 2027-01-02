@@ -129,7 +129,7 @@ pub(in crate::palw_state_v2) fn sweep_one(
             refusal()
         }
     })?;
-    evidence::close_union(b,original)?;
+    evidence::close_union(b, original)?;
     if pool.is_some() {
         b.write_kernel_row(TABLE, key(POOL, scope), None)?;
     }

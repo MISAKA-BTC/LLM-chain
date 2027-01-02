@@ -202,11 +202,13 @@ fn main() -> AnyResult<()> {
     let miner_key = libcrux_ml_dsa::ml_dsa_87::generate_key_pair([81; 32]);
     let panel_key = libcrux_ml_dsa::ml_dsa_87::generate_key_pair([82; 32]);
     let miner_signature =
-        libcrux_ml_dsa::ml_dsa_87::sign(&miner_key.signing_key, result.id().as_byte_slice(), RESULT_CONTEXT, [83; 32])?
+        libcrux_ml_dsa::ml_dsa_87::sign(&miner_key.signing_key, result.id().as_byte_slice(), RESULT_CONTEXT, [83; 32])
+            .map_err(|e| format!("sign miner result: {e:?}"))?
             .as_ref()
             .to_vec();
     let panel_signature =
-        libcrux_ml_dsa::ml_dsa_87::sign(&panel_key.signing_key, witness.id().as_byte_slice(), WITNESS_CONTEXT, [84; 32])?
+        libcrux_ml_dsa::ml_dsa_87::sign(&panel_key.signing_key, witness.id().as_byte_slice(), WITNESS_CONTEXT, [84; 32])
+            .map_err(|e| format!("sign panel witness: {e:?}"))?
             .as_ref()
             .to_vec();
     let header = Header {

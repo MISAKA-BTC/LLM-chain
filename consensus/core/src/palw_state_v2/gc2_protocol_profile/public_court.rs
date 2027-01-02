@@ -42,7 +42,8 @@ fn bad() -> PalwStateV2Error {
 
 fn child(stage: &Stage, point: &PalwBlockContextV2) -> Result<(), PalwStateV2Error> {
     stage.check_child_daa(point.daa_score).map_err(|_| bad())?;
-    if point.blue_score <= stage.adoption_anchor.blue_score || point.block == stage.adoption_anchor.block
+    if point.blue_score <= stage.adoption_anchor.blue_score
+        || point.block == stage.adoption_anchor.block
         || point.daa_score >= stage.profile.activation_daa
     {
         return Err(bad());
@@ -51,7 +52,10 @@ fn child(stage: &Stage, point: &PalwBlockContextV2) -> Result<(), PalwStateV2Err
 }
 
 pub(in crate::palw_state_v2) fn fold_stage(
-    builder: &mut TransitionBuilder<'_>, parent: &PalwChainStateV2, point: &PalwBlockContextV2, configured: Option<Stage>,
+    builder: &mut TransitionBuilder<'_>,
+    parent: &PalwChainStateV2,
+    point: &PalwBlockContextV2,
+    configured: Option<Stage>,
 ) -> Result<(), PalwStateV2Error> {
     // The complete authorization is reopened at adoption and cold restore.
     // Ordinary blocks carry the previous immutable row through unchanged.
@@ -82,7 +86,10 @@ pub(super) fn decode_insertion(old: &Option<Vec<u8>>, new: &Option<Vec<u8>>) -> 
 }
 
 pub(super) fn check_boundary(
-    stage: Stage, state: &PalwChainStateV2, delta: &PalwStateDeltaV2, expect_child: bool,
+    stage: Stage,
+    state: &PalwChainStateV2,
+    delta: &PalwStateDeltaV2,
+    expect_child: bool,
 ) -> Result<(), PalwStateV2Error> {
     child(&stage, &delta.point)?;
     let a = stage.adoption_anchor;
@@ -91,7 +98,8 @@ pub(super) fn check_boundary(
         _ => None,
     });
     let Some((Some(prior), Some(next))) = points.next() else { return Err(bad()) };
-    if points.next().is_some() || *next != delta.point
+    if points.next().is_some()
+        || *next != delta.point
         || (prior.block, prior.daa_score, prior.blue_score) != (a.block, a.daa_score, a.blue_score)
     {
         return Err(bad());

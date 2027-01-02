@@ -131,9 +131,15 @@ fn shortest_smol_job_uses_local_court_reservations() {
     // Preserve the v3 calculation above for registrations made under its contract.
     use kaspa_consensus_core::palw_tb1::exec_registration::PostFinalTerms;
     let v4_rate = kaspa_consensus_core::palw_tb1::winner_capacity::winner_service_rate(
-        &funded, 4327 + PostFinalTerms::WIRE_BYTES, 1, decoder.required_trace_capacity(1, true),
-        p, direct, Some(proposal.split),
-    ).unwrap();
+        &funded,
+        4327 + PostFinalTerms::WIRE_BYTES,
+        1,
+        decoder.required_trace_capacity(1, true),
+        p,
+        direct,
+        Some(proposal.split),
+    )
+    .unwrap();
     assert_eq!(
         (v4_rate.compute_mass, v4_rate.transient_mass, v4_rate.verification_units),
         (91_981, 200_460, proposal.service_capacity.verification_units),
@@ -141,13 +147,19 @@ fn shortest_smol_job_uses_local_court_reservations() {
     // Exercise the proposed notice width with a synthetic 16-DAA registration-to-Final
     // allowance. Preserve all downstream service windows and the signed funding horizon.
     use kaspa_consensus_core::palw_tb1::exec_registration::PostFinalPolicy;
-    let post = PostFinalPolicy { deferred_award: None, from_daa: 1, notice_width_daa: 3783, miner_liability_sompi: 4,
-        panel_liability_sompi: 4, max_reward_sompi: 1 };
+    let post = PostFinalPolicy {
+        deferred_award: None,
+        from_daa: 1,
+        notice_width_daa: 3783,
+        miner_liability_sompi: 4,
+        panel_liability_sompi: 4,
+        max_reward_sompi: 1,
+    };
     assert!(post.terms(100_000, p, 1).is_err());
     let notice = post.notice_width_daa + 16;
     let extension = notice - p.notice;
-    let v4_clock = Policy { notice, hard: p.hard + extension, material: p.material + extension,
-        liability: p.liability + extension, ..p };
+    let v4_clock =
+        Policy { notice, hard: p.hard + extension, material: p.material + extension, liability: p.liability + extension, ..p };
     assert!(v4_clock.valid());
     let open = 100_000;
     let terms = post.terms(open, v4_clock, 1).unwrap();

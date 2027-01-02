@@ -438,8 +438,7 @@ mod tests {
         slh_dsa_shake_256s as slh,
         traits::{KeyGen, SerDes, Signer},
     };
-    use pqcrypto_falcon::falconpadded512 as external;
-    use pqcrypto_traits::sign::{DetachedSignature as _, PublicKey as _};
+    use fn_dsa_vrfy::{DOMAIN_NONE, HASH_ID_ORIGINAL_FALCON, VerifyingKey, VerifyingKeyStandard};
     use rand_core::SeedableRng;
 
     #[test]
@@ -559,9 +558,10 @@ mod tests {
         ctx.daa = 10;
         let body = raw.len() - 666;
         let digest = blake2b_512_keyed(SPEND, &raw[..body]);
-        let sig = external::DetachedSignature::from_bytes(&raw[body..]).unwrap();
-        let pk = external::PublicKey::from_bytes(key.public()).unwrap();
-        external::verify_detached_signature(&sig, digest.as_byte_slice(), &pk).unwrap();
+        let vk = VerifyingKeyStandard::decode(key.public()).unwrap();
+        let sig = &raw[body..];
+        assert!(vk.verify(sig, &DOMAIN_NONE, &HASH_ID_ORIGINAL_FALCON, digest.as_byte_slice()));
+        assert!(!vk.verify(&sig[..sig.len() - 1], &DOMAIN_NONE, &HASH_ID_ORIGINAL_FALCON, digest.as_byte_slice()));
         for i in [
             8,
             72,

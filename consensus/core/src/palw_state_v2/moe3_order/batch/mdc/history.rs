@@ -235,10 +235,10 @@ impl Book {
         // The cut is the first new carrier. No predecessor may reserve or
         // issue in the gap between it and the last selected old carrier.
         // Pending deadlines may be later. Equal timestamps are legitimate.
-        if let Some(at) = parent.selected_rate_clock_ms().map_err(|_| BAD)? {
-            if !(self.last_prior_event_ms..=self.opening.cut_ms).contains(&at) {
-                return Err(BAD);
-            }
+        if let Some(at) = parent.selected_rate_clock_ms().map_err(|_| BAD)?
+            && !(self.last_prior_event_ms..=self.opening.cut_ms).contains(&at)
+        {
+            return Err(BAD);
         }
         for (key, raw) in rows(r, b"MOE3r") {
             let claim = Hash64::from_bytes(key.try_into().map_err(|_| BAD)?);

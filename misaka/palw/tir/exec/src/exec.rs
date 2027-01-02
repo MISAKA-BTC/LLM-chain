@@ -373,8 +373,11 @@ pub(crate) fn eval_compute(
         Prim::Cast | Prim::Clamp { .. } | Prim::Log2Floor | Prim::IntExp | Prim::IntRsqrt | Prim::IntLn => {
             let input = o(0)?;
             #[cfg(all(feature = "metal", target_os = "macos"))]
-            if node.prim == Prim::IntExp && node.store == DType::I32 && node.out.dtype == DType::I32
-                && crate::fused::metal::metal_enabled() && crate::fused::metal::metal_scores_enabled()
+            if node.prim == Prim::IntExp
+                && node.store == DType::I32
+                && node.out.dtype == DType::I32
+                && crate::fused::metal::metal_enabled()
+                && crate::fused::metal::metal_scores_enabled()
                 && let Some(lanes) = input.contiguous::<i32>()
                 && crate::fused::metal::int_exp(lanes, out, check)?
             {
@@ -840,8 +843,10 @@ impl<'a> TirExecutor<'a> {
     }
 
     fn restore_tail(plan: &TirPlan, run: &mut RunBufs, j: u16, layer: Option<u16>, rows: &[Vec<i32>]) -> TirResult<()> {
-        let k = plan.instance(j, layer)
-            .ok_or_else(|| TirError::new(TirErrorKind::Missing, format!("no history instance {j} at {layer:?}")))? as usize;
+        let k = plan
+            .instance(j, layer)
+            .ok_or_else(|| TirError::new(TirErrorKind::Missing, format!("no history instance {j} at {layer:?}")))?
+            as usize;
         let inst = &plan.instances[k];
         let h = &run.hist[k];
         let bad = |why| TirError::new(TirErrorKind::Operand, why);
@@ -888,24 +893,31 @@ impl<'a> TirExecutor<'a> {
     pub(crate) fn checkpoint_history_lanes(&self, j: u16, layer: Option<u16>) -> Option<Vec<Vec<i32>>> {
         let k = self.plan.instance(j, layer)? as usize;
         let h = &self.run.hist[k];
-        if h.window == 0 { return None; }
+        if h.window == 0 {
+            return None;
+        }
         let tail = &self.run.tails[k];
         if tail.len() >= h.rows {
             return Some(tail.iter().cloned().collect());
         }
         let data = h.data.slice();
         let end = h.start.checked_add(h.rows)?;
-        if end.checked_mul(h.row)? > data.len() { return None; }
-        Some((h.start..end).map(|index| {
-            with_slice!(data.sub(index * h.row, h.row), lanes => lanes.iter().map(|v| v.to_i64() as i32).collect())
-        }).collect())
+        if end.checked_mul(h.row)? > data.len() {
+            return None;
+        }
+        Some(
+            (h.start..end)
+                .map(|index| with_slice!(data.sub(index * h.row, h.row), lanes => lanes.iter().map(|v| v.to_i64() as i32).collect()))
+                .collect(),
+        )
     }
 
     /// The current value of the `Fixed` instance of state `j` at `layer` (after the last
     /// successful step).
     pub fn fixed_value(&self, j: u16, layer: Option<u16>) -> Option<Slice<'_>> {
         let k = self.plan.instance(j, layer)? as usize;
-        (matches!(self.plan.instances[k].kind, StateKind::Fixed { .. }) && !self.run.fixed[k].is_empty()).then(|| self.run.fixed[k].slice())
+        (matches!(self.plan.instances[k].kind, StateKind::Fixed { .. }) && !self.run.fixed[k].is_empty())
+            .then(|| self.run.fixed[k].slice())
     }
 
     /// Borrow the successful current state without exporting or converting its
@@ -1520,11 +1532,9 @@ mod cell_resource_tests {
         assert!(exec.import_cell_checkpoint(&next, &|_, _| true, [(j, a, good.as_slice()), (j, b, bad.as_slice())]).is_err());
         assert_eq!(exec.export_state(), before);
         assert_eq!(exec.hist_tail(j, a).unwrap(), &snapshot);
-        for tails in [
-            vec![(j, a, good.as_slice()), (j, a, good.as_slice())],
-            vec![(j, None, good.as_slice())],
-            vec![(0, a, good.as_slice())],
-        ] {
+        for tails in
+            [vec![(j, a, good.as_slice()), (j, a, good.as_slice())], vec![(j, None, good.as_slice())], vec![(0, a, good.as_slice())]]
+        {
             assert!(exec.import_cell_checkpoint(&next, &|_, _| true, tails).is_err());
             assert_eq!(exec.export_state(), before);
         }
@@ -1532,5 +1542,4 @@ mod cell_resource_tests {
         assert_eq!(exec.export_state(), next);
         assert_eq!(exec.hist_tail(j, a).unwrap()[0], good[0]);
     }
-
 }

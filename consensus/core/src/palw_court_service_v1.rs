@@ -122,7 +122,8 @@ impl ServiceReservations {
     /// packet keeps its source slot's hard deadline even when later slots in
     /// the same batch have a longer service window.
     pub fn reserve_by_deadline<'a>(
-        &mut self, packets: impl IntoIterator<Item = (&'a ServicePacket, u64)>,
+        &mut self,
+        packets: impl IntoIterator<Item = (&'a ServicePacket, u64)>,
     ) -> Result<(), ServiceRefusal> {
         let mut seen = BTreeSet::new();
         let mut ordered = Vec::new();

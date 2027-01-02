@@ -47,6 +47,7 @@ pub mod cellproc_v2;
 pub mod cellstep;
 pub mod cellstep_v2;
 pub mod cone;
+pub mod control;
 pub mod elem;
 pub mod exec;
 pub mod fused;
@@ -58,13 +59,12 @@ pub mod node;
 pub mod params;
 pub mod plan;
 pub mod projection_process;
-#[cfg(feature = "shared-pool")]
-pub mod shared_pool;
 pub mod ranges;
-pub mod control;
 pub mod readout;
 pub mod rows;
 pub mod scalar;
+#[cfg(feature = "shared-pool")]
+pub mod shared_pool;
 pub mod stage;
 pub mod tiers;
 

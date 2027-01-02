@@ -814,7 +814,7 @@ fn fund(
         service: service.root(),
         lease_root: lease.root(),
         lease: lease.clone(),
-        proof_envelope: q.queue.paged_carriage().unwrap().record().proof_envelope.clone(),
+        proof_envelope: q.queue.paged_carriage().unwrap().record().proof_envelope,
     };
     let token = CheckedNativeTextAdmissionV29::from_current_native(
         ctx.block.as_bytes(),

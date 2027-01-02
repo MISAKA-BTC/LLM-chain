@@ -7,8 +7,8 @@ use super::{
 use kaspa_consensus_core::{
     palw_bond_budget_v1::{
         PALW_ALLOCATION_BLOCKS_MARKER_V1, PALW_ALLOCATION_HISTORY_MARKER_V1, PALW_BUDGET_TABLE_ASSIGNMENTS_V1,
-        PALW_BUDGET_TABLE_MODELS_V1, PalwBondBudgetStateV1, PalwCapitalAssignmentRowV1 as Assignment,
-        PalwModelBudgetRowV1 as Budget, palw_allocation_blocks_key_v1, palw_allocation_history_key_v1,
+        PALW_BUDGET_TABLE_MODELS_V1, PalwBondBudgetStateV1, PalwCapitalAssignmentRowV1 as Assignment, PalwModelBudgetRowV1 as Budget,
+        palw_allocation_blocks_key_v1, palw_allocation_history_key_v1,
     },
     palw_model_market_v1::moe3::MarketAmounts,
     palw_tb1::mad2_admission::{AdmissionDecision, AdmissionProposal},
@@ -148,27 +148,13 @@ fn classify(key: Hash64, row: Budget) -> Result<Kind> {
 impl Evidence {
     pub(super) fn observe(&mut self, point: &Point, index: usize, entry: &Entry) -> Result<()> {
         match entry {
-            Entry::Class {
-                key,
-                old: None,
-                new: Some(row),
-            } => {
+            Entry::Class { key, old: None, new: Some(row) } => {
                 self.register(point, index, *key, row.artifact_root, row.registered_daa);
             }
-            Entry::KernelRouteRow {
-                table: COMMON,
-                key,
-                old,
-                new,
-            } => {
+            Entry::KernelRouteRow { table: COMMON, key, old, new } => {
                 self.common(point, index, key, old.as_deref(), new.as_deref())?;
             }
-            Entry::BondBudgetRow {
-                table: PALW_BUDGET_TABLE_ASSIGNMENTS_V1,
-                key,
-                old,
-                new,
-            } => {
+            Entry::BondBudgetRow { table: PALW_BUDGET_TABLE_ASSIGNMENTS_V1, key, old, new } => {
                 let bond: PalwBondKeyV2 = borsh::from_slice(key)?;
                 let old: Option<Assignment> = old.as_deref().map(borsh::from_slice).transpose()?;
                 let new: Option<Assignment> = new.as_deref().map(borsh::from_slice).transpose()?;
@@ -197,12 +183,7 @@ impl Evidence {
                     );
                 }
             }
-            Entry::BondBudgetRow {
-                table: PALW_BUDGET_TABLE_MODELS_V1,
-                key,
-                old,
-                new,
-            } => {
+            Entry::BondBudgetRow { table: PALW_BUDGET_TABLE_MODELS_V1, key, old, new } => {
                 let key = borsh::from_slice(key)?;
                 let old = old.as_deref().map(borsh::from_slice).transpose()?;
                 let new = new.as_deref().map(borsh::from_slice).transpose()?;
@@ -220,9 +201,7 @@ impl Evidence {
         }
         let model = self.models.entry(id).or_default();
         model.repeated_artifact |= previous.is_some() || model.registration.writes != 0;
-        model
-            .registration
-            .add(point, index, json!({"artifact":artifact, "registeredDaa":daa}));
+        model.registration.add(point, index, json!({"artifact":artifact, "registeredDaa":daa}));
     }
 
     fn common(&mut self, point: &Point, index: usize, key: &[u8], old: Option<&[u8]>, new: Option<&[u8]>) -> Result<()> {
@@ -232,11 +211,7 @@ impl Evidence {
             if old.is_some() {
                 return Err("replaced market opening rank".into());
             }
-            self.models
-                .entry(model)
-                .or_default()
-                .opening_rank
-                .add(point, index, json!({"position":position}));
+            self.models.entry(model).or_default().opening_rank.add(point, index, json!({"position":position}));
             return Ok(());
         }
         if key.len() != 65 || !matches!(key[0], b'j' | b'k' | b'v' | b'n') {
@@ -252,11 +227,7 @@ impl Evidence {
                     if id != point.block || old.is_some() {
                         return Err("inconsistent MAD2 opening key".into());
                     }
-                    self.models
-                        .entry(p.model)
-                        .or_default()
-                        .proposal
-                        .add(point, index, proposal(&p));
+                    self.models.entry(p.model).or_default().proposal.add(point, index, proposal(&p));
                 }
             }
             b'k' => {
@@ -267,20 +238,12 @@ impl Evidence {
                 let model = self.models.entry(vote.proposal.model).or_default();
                 let mut details = proposal(&vote.proposal);
                 details["anchor"] = json!(vote.anchor);
-                let trace = if vote.yes {
-                    &mut model.decision_yes
-                } else {
-                    &mut model.decision_no
-                };
+                let trace = if vote.yes { &mut model.decision_yes } else { &mut model.decision_no };
                 trace.add(point, index, details);
             }
             b'v' => {
                 let block: Hash64 = borsh::from_slice(new.ok_or("removed MAD2 registration pointer")?)?;
-                self.models
-                    .entry(id)
-                    .or_default()
-                    .approval
-                    .add(point, index, json!({"decisionBlock":block}));
+                self.models.entry(id).or_default().approval.add(point, index, json!({"decisionBlock":block}));
             }
             b'n' => {
                 let old: Option<MarketAmounts> = old.map(borsh::from_slice).transpose()?;
@@ -288,9 +251,7 @@ impl Evidence {
                 let model = self.models.entry(id).or_default();
                 match (old, new) {
                     (None, Some(m)) => {
-                        model
-                            .market_opening
-                            .add(point, index, json!({"atRegistration":m == MarketAmounts::at_registration()}))
+                        model.market_opening.add(point, index, json!({"atRegistration":m == MarketAmounts::at_registration()}))
                     }
                     (Some(_), None) => model.market_removal.add(point, index, json!({})),
                     (Some(_), Some(_)) => {}
@@ -324,22 +285,11 @@ impl Evidence {
                 return Ok(());
             }
         };
-        trace.add(
-            point,
-            index,
-            json!({"key":key, "old":old.map(raw_budget), "new":new.map(raw_budget)}),
-        );
+        trace.add(point, index, json!({"key":key, "old":old.map(raw_budget), "new":new.map(raw_budget)}));
         Ok(())
     }
 
-    pub(super) fn activity(
-        &mut self,
-        point: &Point,
-        index: usize,
-        key: &[u8],
-        old: Option<Claim>,
-        new: Option<Claim>,
-    ) -> Result<()> {
+    pub(super) fn activity(&mut self, point: &Point, index: usize, key: &[u8], old: Option<Claim>, new: Option<Claim>) -> Result<()> {
         let row = old.or(new).ok_or("empty claim write")?;
         let origin = match row.origin {
             Origin::Attempt => "attempt",
@@ -413,12 +363,7 @@ mod tests {
     }
 
     fn point(blue: u64) -> Point {
-        Point {
-            block: h(blue),
-            daa_score: 32506,
-            blue_score: blue,
-            subsidy: 0,
-        }
+        Point { block: h(blue), daa_score: 32506, blue_score: blue, subsidy: 0 }
     }
 
     fn kernel<T: borsh::BorshSerialize>(tag: u8, id: Hash64, value: &T) -> Entry {
@@ -454,11 +399,7 @@ mod tests {
             model: h(33),
             artifact_root: h(220),
             registration_ref: h(2),
-            readout: ReadoutMetadata {
-                manifest: h(3),
-                final_norm: 1,
-                scales: [h(4); ROLES],
-            },
+            readout: ReadoutMetadata { manifest: h(3), final_norm: 1, scales: [h(4); ROLES] },
             descriptor: h(5),
             kernel_contract: h(6),
             measurement_ref: None,
@@ -467,21 +408,14 @@ mod tests {
             generation: 1,
             deadline_exclusive: 32550,
         };
-        let vote = AdmissionDecision {
-            anchor: h(80),
-            proposal: p,
-            yes: true,
-            marker: [9; 64],
-        };
+        let vote = AdmissionDecision { anchor: h(80), proposal: p, yes: true, marker: [9; 64] };
         let market = MarketAmounts::at_registration();
         e.observe(&point(82), 2, &kernel(b'v', p.model, &h(81))).unwrap();
         e.observe(&point(82), 1, &kernel(b'n', p.model, &market)).unwrap();
         e.observe(&point(82), 0, &registration(p.model)).unwrap();
         e.observe(&point(81), 1, &kernel(b'k', h(81), &vote)).unwrap();
         let mut removed = kernel(b'j', h(80), &p);
-        let Entry::KernelRouteRow { old, new, .. } = &mut removed else {
-            unreachable!()
-        };
+        let Entry::KernelRouteRow { old, new, .. } = &mut removed else { unreachable!() };
         *old = new.take();
         e.observe(&point(81), 0, &removed).unwrap();
         let partial = e.report(2).unwrap();
@@ -492,10 +426,7 @@ mod tests {
         let m = &report["models"][0];
         assert_eq!(m["proposal"]["earliest"]["block"], json!(vote.anchor));
         assert_eq!(m["decisionYes"]["earliest"]["details"]["anchor"], json!(vote.anchor));
-        assert_eq!(
-            m["decisionYes"]["earliest"]["block"],
-            m["approval"]["earliest"]["details"]["decisionBlock"]
-        );
+        assert_eq!(m["decisionYes"]["earliest"]["block"], m["approval"]["earliest"]["details"]["decisionBlock"]);
         assert_eq!(m["registration"]["earliest"]["details"]["artifact"], json!(p.artifact_root));
         assert_eq!(m["marketOpening"]["earliest"]["blue"], 82);
         assert_eq!(m["marketOpening"]["earliest"]["details"]["atRegistration"], true);
@@ -507,21 +438,13 @@ mod tests {
     fn same_artifact_and_market_removal_survive_reverse_walk() {
         let mut e = Evidence::default();
         let mut removed = kernel(b'n', h(34), &MarketAmounts::at_registration());
-        let Entry::KernelRouteRow { old, new, .. } = &mut removed else {
-            unreachable!()
-        };
+        let Entry::KernelRouteRow { old, new, .. } = &mut removed else { unreachable!() };
         *old = new.take();
         e.observe(&point(84), 0, &removed).unwrap();
         e.observe(&point(83), 0, &registration(h(34))).unwrap();
         e.observe(&point(82), 0, &registration(h(33))).unwrap();
         let report = e.report(3).unwrap();
-        assert!(
-            report["models"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .all(|v| v["repeatedArtifact"] == true && v["unused"].is_null())
-        );
+        assert!(report["models"].as_array().unwrap().iter().all(|v| v["repeatedArtifact"] == true && v["unused"].is_null()));
         assert_eq!(e.models[&h(34)].market_removal.writes, 1);
         assert_eq!(e.models[&h(34)].market_opening.writes, 0);
     }
@@ -530,17 +453,8 @@ mod tests {
     fn pending_promotion_and_removal_are_distinct_even_when_tip_is_empty() {
         let bond = PalwBondKeyV2(TransactionOutpoint::new(h(44), 2));
         let amounts = vec![(h(33), 51)];
-        let pending = Assignment {
-            sequence: 1,
-            effective: vec![],
-            pending: Some(amounts.clone()),
-            pending_since_epoch: 19,
-        };
-        let promoted = Assignment {
-            effective: amounts,
-            pending: None,
-            ..pending.clone()
-        };
+        let pending = Assignment { sequence: 1, effective: vec![], pending: Some(amounts.clone()), pending_since_epoch: 19 };
+        let promoted = Assignment { effective: amounts, pending: None, ..pending.clone() };
         let write = |old: Option<&Assignment>, new: Option<&Assignment>| Entry::BondBudgetRow {
             table: PALW_BUDGET_TABLE_ASSIGNMENTS_V1,
             key: borsh::to_vec(&bond).unwrap(),
@@ -558,10 +472,7 @@ mod tests {
         assert_eq!(trace["earliest"]["details"]["new"]["effectiveSompi"], 0);
         assert_eq!(trace["earliest"]["details"]["new"]["pendingSompi"], 51);
         assert!(report["models"][0]["unused"].is_null());
-        let bad = Assignment {
-            pending: Some(vec![(h(33), 1), (h(33), 1)]),
-            ..pending
-        };
+        let bad = Assignment { pending: Some(vec![(h(33), 1), (h(33), 1)]), ..pending };
         assert!(e.observe(&point(82), 0, &write(None, Some(&bad))).is_err());
     }
 
@@ -580,23 +491,12 @@ mod tests {
         let unknown = e.report(1).unwrap();
         assert_eq!(unknown["unattributedFirstLeadWrites"], 1);
         assert_eq!(unknown["models"], json!([]));
-        e.budget(&point, 6, budget_key(b"MISAKA/first-exec/pool/v1", None), None, Some(aux(3)))
-            .unwrap();
-        e.budget(&point, 5, budget_key(EXEC, Some(id)), Some(aux(4)), Some(aux(3)))
-            .unwrap();
-        e.budget(&point, 4, palw_allocation_blocks_key_v1(&id, 20), Some(aux(1)), None)
-            .unwrap();
-        e.budget(&point, 3, palw_allocation_history_key_v1(&id, 20), None, Some(aux(0)))
-            .unwrap();
-        let allocated = Budget {
-            epoch: 20,
-            capital: 99,
-            ..Budget::default()
-        };
-        let charged = Budget {
-            reserved_sompi: 23,
-            ..allocated
-        };
+        e.budget(&point, 6, budget_key(b"MISAKA/first-exec/pool/v1", None), None, Some(aux(3))).unwrap();
+        e.budget(&point, 5, budget_key(EXEC, Some(id)), Some(aux(4)), Some(aux(3))).unwrap();
+        e.budget(&point, 4, palw_allocation_blocks_key_v1(&id, 20), Some(aux(1)), None).unwrap();
+        e.budget(&point, 3, palw_allocation_history_key_v1(&id, 20), None, Some(aux(0))).unwrap();
+        let allocated = Budget { epoch: 20, capital: 99, ..Budget::default() };
+        let charged = Budget { reserved_sompi: 23, ..allocated };
         e.budget(&point, 2, id, Some(charged), Some(allocated)).unwrap();
         e.budget(&point, 1, id, Some(allocated), Some(charged)).unwrap();
         e.budget(&point, 0, id, None, Some(allocated)).unwrap();
@@ -611,10 +511,7 @@ mod tests {
         for name in ["blockReservation", "allocationSnapshot", "firstLead", "firstExec"] {
             assert_eq!(m[name]["writes"], 1);
         }
-        assert_eq!(
-            m["firstExec"]["earliest"]["details"]["new"]["capital"],
-            json!(u128::MAX.to_string())
-        );
+        assert_eq!(m["firstExec"]["earliest"]["details"]["new"]["capital"], json!(u128::MAX.to_string()));
         assert!(m["unused"].is_null());
         assert!(e.budget(&point, 0, h(12), None, Some(aux(3))).is_err());
         assert!(e.budget(&point, 0, h(12), None, Some(aux(0))).is_err());

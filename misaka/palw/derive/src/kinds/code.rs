@@ -67,11 +67,16 @@ use crate::bytes::{put_u16_le, put_u32_le, put_u64_le};
 use crate::canon_json::{CanonValue, parse_canonical, write_canonical};
 use crate::checksum::crc32;
 use crate::{Artifact, DeriveError, Discipline, Grammar, Transformer, TransformerManifest};
+#[cfg(any(test, feature = "evm-runner"))]
+use alloy_primitives::Address;
+use alloy_primitives::{U256, keccak256};
 use kaspa_consensus_core::palw_derived_v1::kind;
 use misaka_palw::host_security::{
     ConfinementBackend, establish_confinement, harden_worker_command, reachable_signing_secrets, resident_bytes,
 };
-use revm::primitives::{AccountInfo, Address, B256, Bytes, ExecutionResult, KECCAK_EMPTY, Output, TxEnv, TxKind, U256};
+#[cfg(feature = "evm-runner")]
+use revm::primitives::{AccountInfo, B256, Bytes, ExecutionResult, KECCAK_EMPTY, Output, TxEnv, TxKind};
+#[cfg(feature = "evm-runner")]
 use revm::{
     Database, Evm,
     db::{CacheDB, EmptyDB},
@@ -104,6 +109,12 @@ pub const CONTRACT_TRANSFORMER_NAME: &str = "contract/evm/v1";
 pub const WRITER_NAME: &str = "misaka-code-build/2/canonical-v1+evm-run/30000000/aae1b60f1da9ae9b";
 pub const MEDIA_TYPE: &str = "application/vnd.misaka.code-build";
 pub const EXTENSION: &str = "mcod";
+
+// The v1 wire format names Shanghai. The binary that actually runs the VM
+// must compile against that exact spec. Readers do not link the precompiles.
+const EVM_V1_SPEC_BYTE: u8 = 16;
+#[cfg(feature = "evm-runner")]
+const _: () = assert!(kaspa_evm::EVM_SPEC_ID as u8 == EVM_V1_SPEC_BYTE);
 
 pub const MCOD_MAGIC: &[u8; 4] = b"MCOD";
 /// Version 2 carries the run manifest digest in its header (ADR-0078 SA-1).
@@ -644,6 +655,7 @@ fn transformer(msg: String) -> DeriveError {
 }
 
 /// The fixed environment around one transaction.
+#[cfg(feature = "evm-runner")]
 fn evm_v1(db: &mut CacheDB<EmptyDB>, tx: TxEnv) -> Evm<'_, (), &mut CacheDB<EmptyDB>> {
     Evm::builder()
         .with_db(db)
@@ -662,6 +674,7 @@ fn evm_v1(db: &mut CacheDB<EmptyDB>, tx: TxEnv) -> Evm<'_, (), &mut CacheDB<Empt
         .build()
 }
 
+#[cfg(feature = "evm-runner")]
 fn tx_env(caller: Address, to: TxKind, data: Vec<u8>, value: u64, gas_limit: u64, nonce: u64) -> TxEnv {
     TxEnv {
         caller,
@@ -703,7 +716,7 @@ fn keyed_digest(domain: &[u8], data: &[u8]) -> [u8; 64] {
 pub fn evm_v1_state_fixture_bytes() -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(b"evm/v1/state-fixture");
-    out.push(kaspa_evm::EVM_SPEC_ID as u8);
+    out.push(EVM_V1_SPEC_BYTE);
     put_u64_le(&mut out, EVM_V1_CHAIN_ID);
     put_u64_le(&mut out, EVM_V1_BLOCK_GAS_LIMIT);
     // The block environment, every field named and every field zero: a build reads no clock, no
@@ -718,7 +731,7 @@ pub fn evm_v1_state_fixture_bytes() -> Vec<u8> {
     out.extend_from_slice(&EVM_V1_DEPLOYER);
     out.extend_from_slice(&U256::from(EVM_V1_DEPLOYER_BALANCE).to_be_bytes::<32>());
     put_u64_le(&mut out, 0); // its nonce
-    out.extend_from_slice(KECCAK_EMPTY.as_slice()); // it holds no code
+    out.extend_from_slice(keccak256([]).as_slice()); // it holds no code
     put_u32_le(&mut out, 0); // and there is no other account, no storage and no chain state
     out
 }
@@ -976,6 +989,7 @@ fn check_frame<'a>(bytes: &'a [u8], magic: &[u8; 4], tag: &str) -> Result<&'a [u
 /// Pure: the same job yields the same result on every host. It refuses a job whose run manifest is
 /// not this build's — a runner beside a library that names different ceilings is a runner that
 /// would silently execute under someone else's manifest.
+#[cfg(feature = "evm-runner")]
 pub fn execute_evm_job_in_this_process(job: &EvmJob) -> EvmJobResult {
     let malformed =
         |detail: String| EvmJobResult::Refused { code: refusal::JOB_MALFORMED, index: 0, gas_used: 0, detail: detail.into_bytes() };
@@ -1384,7 +1398,7 @@ pub fn write_mcod(code: &CodeDsl, build: &EvmBuild) -> Result<Vec<u8>, DeriveErr
     out.extend_from_slice(MCOD_MAGIC);
     put_u16_le(&mut out, MCOD_VERSION);
     put_bytes(&mut out, code.toolchain.as_bytes())?;
-    out.push(kaspa_evm::EVM_SPEC_ID as u8);
+    out.push(EVM_V1_SPEC_BYTE);
     out.extend_from_slice(&evm_v1_run_manifest_hash());
 
     put_u32_le(&mut out, code.sources.len() as u32);
@@ -2165,7 +2179,7 @@ mod tests {
         assert_eq!(&b[4..6], &2u16.to_le_bytes());
         assert_eq!(&b[6..10], &6u32.to_le_bytes());
         assert_eq!(&b[10..16], b"evm/v1");
-        assert_eq!(b[16], kaspa_evm::EVM_SPEC_ID as u8);
+        assert_eq!(b[16], EVM_V1_SPEC_BYTE);
         assert_eq!(&b[17..81], &evm_v1_run_manifest_hash(), "the artifact names the ceiling and the fixture it ran under");
         assert_eq!(&b[81..85], &2u32.to_le_bytes(), "two sources");
         assert_eq!(&b[85..89], &9u32.to_le_bytes());

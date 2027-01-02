@@ -35,18 +35,27 @@ pub struct FinalPacketTerms {
 }
 
 impl FinalPacketTerms {
-    pub fn from_review(state: &PalwChainStateV2, reference: Moe2AwardReference, daa: u64, marker: [u8; 64]) -> Result<Self, &'static str> {
+    pub fn from_review(
+        state: &PalwChainStateV2,
+        reference: Moe2AwardReference,
+        daa: u64,
+        marker: [u8; 64],
+    ) -> Result<Self, &'static str> {
         let row = reference.parent_reservation(state, daa)?;
         let deadline_exclusive = row.origin.moe2_exec_expiry().ok_or("missing Final reservation expiry")?;
         Ok(Self { claim: reference.claim, marker: Hash64::from_bytes(marker), deadline_exclusive })
     }
 
     pub fn check_group(&self, transactions: &[Transaction]) -> Result<(), &'static str> {
-        let [request, source, disclosure] = transactions else { return Err("expected three Final carriers"); };
+        let [request, source, disclosure] = transactions else {
+            return Err("expected three Final carriers");
+        };
         if transactions.iter().any(|tx| tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE)
             || request.payload.as_slice() != FINAL_TAG
             || Moe2AwardReference::decode(&source.payload).map_err(|err| err.reason())?.claim != self.claim
-            || self.deadline_exclusive == 0 || self.marker == Hash64::default() {
+            || self.deadline_exclusive == 0
+            || self.marker == Hash64::default()
+        {
             return Err("Final packet differs from its claim or reservation terms");
         }
         work_disclosure(std::slice::from_ref(disclosure)).map(|_| ())
@@ -133,14 +142,18 @@ impl CertifiedQf1Work<'_> {
 
     /// Read signed destinations from the accepted EXEC body before deriving monetary outputs.
     pub fn bind_panel_payees(
-        &mut self, parent: &PalwChainStateV2, close: &Block,
+        &mut self,
+        parent: &PalwChainStateV2,
+        close: &Block,
     ) -> Result<bool, NativeDecodeErrorV1<super::panel_payee::PayeeError>> {
         use super::panel_payee::{PayeeError, read_committed_close};
         if parent.last_point().map(|p| p.block) != Some(self.parent) {
             return Err(NativeDecodeErrorV1::Decode(PayeeError::History));
         }
-        if parent.minimal_selected_work(self.source.claim).map_err(|_|NativeDecodeErrorV1::Decode(PayeeError::History))?.is_some(){
-            parent.verified_minimal_approval(self.source.claim).map_err(|_|NativeDecodeErrorV1::Decode(PayeeError::History))?
+        if parent.minimal_selected_work(self.source.claim).map_err(|_| NativeDecodeErrorV1::Decode(PayeeError::History))?.is_some() {
+            parent
+                .verified_minimal_approval(self.source.claim)
+                .map_err(|_| NativeDecodeErrorV1::Decode(PayeeError::History))?
                 .ok_or(NativeDecodeErrorV1::Decode(PayeeError::History))?;
             self.panel_payees.clear();
             return Ok(false);
@@ -152,21 +165,31 @@ impl CertifiedQf1Work<'_> {
 
     /// Resolve entitled seats in the approved draw order using the EXEC close's signed directions.
     pub fn panel_reward_bonds(&self, state: &PalwChainStateV2) -> Result<Vec<crate::palw_state_v2::PalwBondKeyV2>, &'static str> {
-        if state.minimal_selected_work(self.source.claim).map_err(|_|"invalid minimal review reward source")?.is_some(){
-            state.verified_minimal_approval(self.source.claim).map_err(|_|"invalid independent review reward evidence")?
+        if state.minimal_selected_work(self.source.claim).map_err(|_| "invalid minimal review reward source")?.is_some() {
+            state
+                .verified_minimal_approval(self.source.claim)
+                .map_err(|_| "invalid independent review reward evidence")?
                 .ok_or("minimal review reward lacks native dual approval")?;
             return Ok(Vec::new());
         }
-        super::panel_payee::selected_bonds(state, &self.chain, self.source.claim, self.certification_subject.producer(), &self.panel_payees)
+        super::panel_payee::selected_bonds(
+            state,
+            &self.chain,
+            self.source.claim,
+            self.certification_subject.producer(),
+            &self.panel_payees,
+        )
     }
 
     pub fn panel_reward_outputs(
-        &self, state: &PalwChainStateV2, panel_now: u64,
+        &self,
+        state: &PalwChainStateV2,
+        panel_now: u64,
     ) -> Result<Vec<(crate::palw_state_v2::PalwBondKeyV2, u64)>, &'static str> {
         if panel_now == 0 {
             return Ok(Vec::new());
         }
-        if state.minimal_selected_work(self.source.claim).map_err(|_|"invalid minimal review reward source")?.is_some(){
+        if state.minimal_selected_work(self.source.claim).map_err(|_| "invalid minimal review reward source")?.is_some() {
             return Err("minimal full replays are paid only by their original fixed fee account");
         }
         super::panel_payee::payments(self.panel_reward_bonds(state)?, panel_now)
@@ -199,7 +222,11 @@ pub enum WorkError {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum WorkPurpose { LegacyAward, Final, Moe3Award }
+enum WorkPurpose {
+    LegacyAward,
+    Final,
+    Moe3Award,
+}
 
 impl WorkPurpose {
     /// All three purposes construct a payment-capable work identity. Replay
@@ -219,7 +246,11 @@ impl WorkPurpose {
 
 /// Verify the disclosure used to consume a public Final and its original winning Ticket.
 pub fn resolve_moe3_award_work<'a>(
-    chain: &[u8; 64], parent: &PalwChainStateV2, source: Moe2AwardSource<'_>, close: &Block, original: &Block,
+    chain: &[u8; 64],
+    parent: &PalwChainStateV2,
+    source: Moe2AwardSource<'_>,
+    close: &Block,
+    original: &Block,
     disclosure: &'a [u8],
 ) -> Result<CertifiedQf1Work<'a>, NativeDecodeErrorV1<WorkError>> {
     resolve_work(chain, parent, source, close, original, disclosure, WorkPurpose::Moe3Award)
@@ -240,7 +271,11 @@ pub fn resolve_certified_work<'a>(
 
 /// Open the work under the contract of the accepted Original for Final validation.
 pub fn resolve_final_work<'a>(
-    chain: &[u8; 64], parent: &PalwChainStateV2, source: Moe2AwardSource<'_>, close: &Block, original: &Block,
+    chain: &[u8; 64],
+    parent: &PalwChainStateV2,
+    source: Moe2AwardSource<'_>,
+    close: &Block,
+    original: &Block,
     disclosure: &'a [u8],
 ) -> Result<CertifiedQf1Work<'a>, NativeDecodeErrorV1<WorkError>> {
     resolve_work(chain, parent, source, close, original, disclosure, WorkPurpose::Final)
@@ -248,16 +283,28 @@ pub fn resolve_final_work<'a>(
 
 /// Resolve the Original under its registered admission contract and return a Final transition.
 pub fn final_from_disclosure(
-    chain: &[u8; 64], parent: &PalwChainStateV2, selected_parent: Hash64, point: crate::palw_state_v2::PalwBlockContextV2,
-    source: Moe2AwardSource<'_>, close: &Block, original: &Block, disclosure: &[u8], protocol_cut: Option<u64>,
+    chain: &[u8; 64],
+    parent: &PalwChainStateV2,
+    selected_parent: Hash64,
+    point: crate::palw_state_v2::PalwBlockContextV2,
+    source: Moe2AwardSource<'_>,
+    close: &Block,
+    original: &Block,
+    disclosure: &[u8],
+    protocol_cut: Option<u64>,
 ) -> Result<Option<([u8; 64], crate::palw_state_v2::Qf1TerminalUpdate)>, NativeDecodeErrorV1<WorkError>> {
     let work = resolve_final_work(chain, parent, source, close, original, disclosure)?;
     Ok(crate::palw_state_v2::Qf1TerminalUpdate::successful_fow1_final(parent, selected_parent, point, &work, protocol_cut))
 }
 
 fn resolve_work<'a>(
-    chain: &[u8; 64], parent: &PalwChainStateV2, source: Moe2AwardSource<'_>, close: &Block, original: &Block,
-    disclosure: &'a [u8], purpose: WorkPurpose,
+    chain: &[u8; 64],
+    parent: &PalwChainStateV2,
+    source: Moe2AwardSource<'_>,
+    close: &Block,
+    original: &Block,
+    disclosure: &'a [u8],
+    purpose: WorkPurpose,
 ) -> Result<CertifiedQf1Work<'a>, NativeDecodeErrorV1<WorkError>> {
     use NativeDecodeErrorV1::{Decode, Resource};
     if disclosure.is_empty() || disclosure.len() > MAX_DISCLOSURE_BYTES {
@@ -267,8 +314,8 @@ fn resolve_work<'a>(
         Resource(why) => Resource(why),
         Decode(()) => Decode(WorkError::History),
     };
-    let (original_block, _) = parent.qf1_original_receipt(source.reference.claim)
-        .ok_or(Decode(WorkError::Carriage("missing QF1 Original receipt")))?;
+    let (original_block, _) =
+        parent.qf1_original_receipt(source.reference.claim).ok_or(Decode(WorkError::Carriage("missing QF1 Original receipt")))?;
     super::verify_accepted_body(original, original_block).map_err(history)?;
     super::verify_accepted_body(close, source.reference.close).map_err(history)?;
     decode_work(chain, parent, source, close, original, disclosure, purpose).map_err(|error| match error {
@@ -278,7 +325,13 @@ fn resolve_work<'a>(
 }
 
 fn decode_work<'a>(
-    chain: &[u8; 64], parent: &PalwChainStateV2, source: Moe2AwardSource<'_>, close: &Block, original: &Block, disclosure: &'a [u8], purpose: WorkPurpose,
+    chain: &[u8; 64],
+    parent: &PalwChainStateV2,
+    source: Moe2AwardSource<'_>,
+    close: &Block,
+    original: &Block,
+    disclosure: &'a [u8],
+    purpose: WorkPurpose,
 ) -> Result<CertifiedQf1Work<'a>, NativeDecodeErrorV1<&'static str>> {
     use NativeDecodeErrorV1::{Decode, Resource};
     let original_block = original.hash();
@@ -290,7 +343,14 @@ fn decode_work<'a>(
     if let ExecRegistrationProfile::RegisteredPaidHex64 { descriptor, .. } = registration.profile {
         let (model, record) = ReadoutRegistration::from_native(parent, &registration).map_err(Decode)?;
         let input = crate::palw_qf1::hex64_input::CertifiedInput::open_selected(
-            parent, source.reference, original_block, &original, close, descriptor, &registration, disclosure,
+            parent,
+            source.reference,
+            original_block,
+            &original,
+            close,
+            descriptor,
+            &registration,
+            disclosure,
         )?;
         let (counts, roots) = original.counts_and_roots();
         input.decoder().check_work_counts(registration.job_tokens, registration.max_leaves, counts).map_err(Decode)?;
@@ -298,27 +358,43 @@ fn decode_work<'a>(
             return Err(Decode("HEX64 Final input differs from the certified job"));
         }
         let key = input.work_key(record.graph_ir_root).map_err(Decode)?;
-        let subject = Fow1CertificationSubjectV1::from_qf1(chain, original_block, accepted_daa, source.reference,
-            &registration.key, registration.beneficiary, registration.class_id, key, registration.deadline_exclusive_daa)
-            .with_original_producer(parent, original_transactions).map_err(Decode)?;
+        let subject = Fow1CertificationSubjectV1::from_qf1(
+            chain,
+            original_block,
+            accepted_daa,
+            source.reference,
+            &registration.key,
+            registration.beneficiary,
+            registration.class_id,
+            key,
+            registration.deadline_exclusive_daa,
+        )
+        .with_original_producer(parent, original_transactions)
+        .map_err(Decode)?;
         let owner = libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey::new(*registration.owner);
         let producer = subject.producer().and_then(|bond| parent.bond(&bond)).ok_or(Decode("missing HEX64 producer"))?;
         let producer_key: [u8; 2592] = producer.pubkey.as_slice().try_into().map_err(|_| Decode("invalid HEX64 producer key"))?;
-        let producer_actor = super::panel_reply_carrier::actor_id(&libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey::new(producer_key));
-        let (replay_duty,replay_actor)=if parent.minimal_selected_work(source.reference.claim).map_err(|_|Decode("invalid native minimal source"))?.is_some(){
-            let source_work=parent.minimal_selected_work(source.reference.claim).map_err(|_|Decode("invalid native minimal source"))?
-                .ok_or(Decode("missing native minimal source"))?;
-            if source_work.work_key!=key || source_work.original_block!=original_block || source_work.four_roots!=roots {
-                return Err(Decode("minimal Final disclosure changes its actual Original"));
-            }
-            parent.minimal_final_replay_identity(source.reference.claim).map_err(|_|Decode("invalid native independent replay pair"))?
-                .ok_or(Decode("minimal Final requires both complete native approvals"))?
-        }else{
-            let draw=parent.qf1_panel_draw(source.reference.claim).ok_or(Decode("missing HEX64 replay duty"))?;
-            let [actor]=draw.selected.as_slice() else{return Err(Decode("HEX64 Final requires one replay actor"))};
-            (draw.duty,*actor)
-        };
-        if replay_actor==producer_actor || replay_actor==super::panel_reply_carrier::actor_id(&owner){
+        let producer_actor =
+            super::panel_reply_carrier::actor_id(&libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey::new(producer_key));
+        let (replay_duty, replay_actor) =
+            if parent.minimal_selected_work(source.reference.claim).map_err(|_| Decode("invalid native minimal source"))?.is_some() {
+                let source_work = parent
+                    .minimal_selected_work(source.reference.claim)
+                    .map_err(|_| Decode("invalid native minimal source"))?
+                    .ok_or(Decode("missing native minimal source"))?;
+                if source_work.work_key != key || source_work.original_block != original_block || source_work.four_roots != roots {
+                    return Err(Decode("minimal Final disclosure changes its actual Original"));
+                }
+                parent
+                    .minimal_final_replay_identity(source.reference.claim)
+                    .map_err(|_| Decode("invalid native independent replay pair"))?
+                    .ok_or(Decode("minimal Final requires both complete native approvals"))?
+            } else {
+                let draw = parent.qf1_panel_draw(source.reference.claim).ok_or(Decode("missing HEX64 replay duty"))?;
+                let [actor] = draw.selected.as_slice() else { return Err(Decode("HEX64 Final requires one replay actor")) };
+                (draw.duty, *actor)
+            };
+        if replay_actor == producer_actor || replay_actor == super::panel_reply_carrier::actor_id(&owner) {
             return Err(Decode("HEX64 Final replay actor is not independent"));
         }
         if purpose == WorkPurpose::Moe3Award {
@@ -326,24 +402,36 @@ fn decode_work<'a>(
             // roots and compared it to this slot's frozen target. Settle only that Final.
             let expected = Some(Hash64::from_bytes(*subject.id()));
             let attempt_owner = match input.canonical_attempt() {
-                Some(attempt) => parent.gc2_final_attempt_owner(attempt).map_err(|_| Resource(
-                    crate::palw_native_resource_v1::NativeCoverageV1::unsupported::<CertifiedQf1Work<'_>>(
-                        "selected GC2 Final", "canonical Final owner index unavailable")))?,
+                Some(attempt) => parent.gc2_final_attempt_owner(attempt).map_err(|_| {
+                    Resource(crate::palw_native_resource_v1::NativeCoverageV1::unsupported::<CertifiedQf1Work<'_>>(
+                        "selected GC2 Final",
+                        "canonical Final owner index unavailable",
+                    ))
+                })?,
                 None => parent.qf1_final_attempt_owner(&source.reference.attempt),
             };
             if parent.execution_close_role_assignment(source.reference.close).ok().flatten().is_none()
                 || parent.fow1_public_original(source.reference.claim) != Some(original_block)
                 || attempt_owner != expected
                 || parent.qf1_final_work_owner(key) != expected
-                || parent.fow1_public_final_receipt(subject.id()).is_none_or(|finality|
-                    finality.claim != source.reference.claim || finality.duty != replay_duty || finality.actor != replay_actor)
+                || parent.fow1_public_final_receipt(subject.id()).is_none_or(|finality| {
+                    finality.claim != source.reference.claim || finality.duty != replay_duty || finality.actor != replay_actor
+                })
             {
                 return Err(Decode("HEX64 award does not match its admitted winner and successful public Final"));
             }
         }
-        return Ok(CertifiedQf1Work { parent: parent.last_point().ok_or(Decode("missing HEX64 Final parent"))?.block,
-            source: source.reference, disclosure, key, model, program_disclosure_len: 0, certification_subject: subject,
-            chain: *chain, panel_payees: Vec::new() });
+        return Ok(CertifiedQf1Work {
+            parent: parent.last_point().ok_or(Decode("missing HEX64 Final parent"))?.block,
+            source: source.reference,
+            disclosure,
+            key,
+            model,
+            program_disclosure_len: 0,
+            certification_subject: subject,
+            chain: *chain,
+            panel_payees: Vec::new(),
+        });
     }
     check_original_target(&original, &registration).map_err(Decode)?;
     let (model, record) = ReadoutRegistration::from_native(parent, &registration).map_err(Decode)?;
@@ -396,7 +484,9 @@ fn decode_work<'a>(
         registration.class_id,
         key,
         registration.deadline_exclusive_daa,
-    ).with_original_producer(parent, original_transactions).map_err(Decode)?;
+    )
+    .with_original_producer(parent, original_transactions)
+    .map_err(Decode)?;
     Ok(CertifiedQf1Work {
         parent: parent.last_point().ok_or(Decode("missing QF1 work parent"))?.block,
         source: source.reference,

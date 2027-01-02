@@ -51,7 +51,10 @@ impl borsh::BorshSerialize for TxProfile {
             (Some(id), None, Some(policy)) => ExitTerms::Market1Payout(id, policy),
             _ => return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "mixed market exit versions")),
         };
-        borsh::BorshSerialize::serialize(&(self.activation_daa, self.permits, self.provisional, self.market, self.recovery, exit), writer)
+        borsh::BorshSerialize::serialize(
+            &(self.activation_daa, self.permits, self.provisional, self.market, self.recovery, exit),
+            writer,
+        )
     }
 }
 
@@ -71,7 +74,9 @@ impl borsh::BorshDeserialize for TxProfile {
 
 impl TxProfile {
     pub fn id(&self) -> Hash64 {
-        if let Some(policy) = self.external_payout { return policy.profile_id(); }
+        if let Some(policy) = self.external_payout {
+            return policy.profile_id();
+        }
         self.external_lock.map_or_else(|| self.base_id(), |lock| lock.profile_id())
     }
 
@@ -82,7 +87,10 @@ impl TxProfile {
         Hash64::from_bytes(
             Sha3_512::new()
                 .chain_update(b"MISAKA/PALW/TX-PROFILE/v1")
-                .chain_update(borsh::to_vec(&(self.activation_daa, self.permits, self.provisional, self.market, self.recovery)).expect("fixed-size TX policy"))
+                .chain_update(
+                    borsh::to_vec(&(self.activation_daa, self.permits, self.provisional, self.market, self.recovery))
+                        .expect("fixed-size TX policy"),
+                )
                 .finalize()
                 .into(),
         )
@@ -94,10 +102,18 @@ impl TxProfile {
             && self.recovery.valid()
             && self.t13_market_1.is_none_or(|id| self.valid_market_1_terms(id))
             && !(self.external_lock.is_some() && self.external_payout.is_some())
-            && self.external_payout.is_none_or(|policy| policy.valid() && policy.activation_daa == self.activation_daa
-                && policy.tx_profile == self.base_id() && policy.max_bytes <= self.market.max_disk_bytes)
-            && self.external_lock.is_none_or(|lock| lock.valid() && lock.activation_daa == self.activation_daa
-                && lock.tx_profile == self.base_id() && lock.max_bytes <= self.market.max_disk_bytes)
+            && self.external_payout.is_none_or(|policy| {
+                policy.valid()
+                    && policy.activation_daa == self.activation_daa
+                    && policy.tx_profile == self.base_id()
+                    && policy.max_bytes <= self.market.max_disk_bytes
+            })
+            && self.external_lock.is_none_or(|lock| {
+                lock.valid()
+                    && lock.activation_daa == self.activation_daa
+                    && lock.tx_profile == self.base_id()
+                    && lock.max_bytes <= self.market.max_disk_bytes
+            })
     }
     pub fn matches_schedule(&self, policy: &SchedulePolicy) -> bool {
         self.valid()

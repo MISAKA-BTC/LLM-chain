@@ -435,7 +435,11 @@ impl T12Chain {
         use std::time::{Duration, Instant};
 
         let build = || {
-            self.ctx.consensus.build_block_template(miner.clone(), Box::new(OnetimeTxSelector::new(txs.clone())), TemplateBuildMode::Standard)
+            self.ctx.consensus.build_block_template(
+                miner.clone(),
+                Box::new(OnetimeTxSelector::new(txs.clone())),
+                TemplateBuildMode::Standard,
+            )
         };
         let mut t = match build() {
             Ok(template) => template,
@@ -449,14 +453,22 @@ impl T12Chain {
                 let mut attempts = 1;
                 eprintln!("heartbeat template history unavailable at parent {parent}, DAA {daa}, nonce {nonce}; waiting");
                 let parent_header = self.ctx.consensus.get_header(parent).expect("heartbeat parent header");
-                let input_entries: Vec<_> = txs.iter().flat_map(|tx| &tx.inputs)
+                let input_entries: Vec<_> = txs
+                    .iter()
+                    .flat_map(|tx| &tx.inputs)
                     .map(|input| (input.previous_outpoint, self.ctx.consensus.get_virtual_utxo_entry(input.previous_outpoint)))
                     .collect();
                 let fail = |why: &str, attempts: u32, progress: &str| -> ! {
-                    let reason = format!("heartbeat template {why} at parent {parent}, DAA {daa}, nonce {nonce} after {attempts} attempts in {:?}; {progress}", started.elapsed());
+                    let reason = format!(
+                        "heartbeat template {why} at parent {parent}, DAA {daa}, nonce {nonce} after {attempts} attempts in {:?}; {progress}",
+                        started.elapsed()
+                    );
                     if let Some(path) = std::env::var_os("PALW_TEST_HEARTBEAT_FAILURE_CHECKPOINT") {
                         let path = std::path::PathBuf::from(path);
-                        let context = format!("{reason}\nclock={}\nparent_utxo_commitment={}\ninputs={input_entries:?}\nminer={miner:?}\n", self.ctx.simulated_time, parent_header.utxo_commitment);
+                        let context = format!(
+                            "{reason}\nclock={}\nparent_utxo_commitment={}\ninputs={input_entries:?}\nminer={miner:?}\n",
+                            self.ctx.simulated_time, parent_header.utxo_commitment
+                        );
                         // The runner assigns a fresh path private to this one test process.
                         // RocksDB's checkpoint API creates a consistent view of its temporary DB.
                         std::fs::write(path.with_extension("context.txt"), context).expect("save heartbeat failure context");
@@ -478,16 +490,26 @@ impl T12Chain {
                         let vp = self.ctx.consensus.virtual_processor();
                         // Copy the sample, releasing the observer lock before reading any other store.
                         let traversal = *vp.pruning_traversal_for_test.get().unwrap().lock().unwrap();
-                        let progress = format!("{progress} traversal={:?}", traversal.map(|s| (s.target, s.visited, s.reachable_rows)));
-                        let remaining = wait.observe(Instant::now(), target, completed, traversal)
+                        let progress =
+                            format!("{progress} traversal={:?}", traversal.map(|s| (s.target, s.visited, s.reachable_rows)));
+                        let remaining = wait
+                            .observe(Instant::now(), target, completed, traversal)
                             .unwrap_or_else(|reason| fail(reason, attempts, &progress));
-                        eprintln!("heartbeat template delayed at parent {parent}, DAA {daa}, nonce {nonce}, attempt {attempts}, elapsed {:?}; {progress}", started.elapsed());
+                        eprintln!(
+                            "heartbeat template delayed at parent {parent}, DAA {daa}, nonce {nonce}, attempt {attempts}, elapsed {:?}; {progress}",
+                            started.elapsed()
+                        );
                         if !pruning_observed {
                             // A writer may just have finished. Confirm with the standard builder
                             // immediately before treating the stable refusal as a history fault.
                             match build() {
-                                Ok(template) => { attempts += 1; break template; }
-                                Err(LocalNativeStateContextUnavailable(HistoryUnavailable)) => fail("history unavailable with no pruning work", attempts + 1, &progress),
+                                Ok(template) => {
+                                    attempts += 1;
+                                    break template;
+                                }
+                                Err(LocalNativeStateContextUnavailable(HistoryUnavailable)) => {
+                                    fail("history unavailable with no pruning work", attempts + 1, &progress)
+                                }
                                 Err(why) => panic!("heartbeat template at parent {parent}, DAA {daa}, nonce {nonce}: {why}"),
                             }
                         }
@@ -502,7 +524,9 @@ impl T12Chain {
                     match build() {
                         Ok(template) => break template,
                         Err(LocalNativeStateContextUnavailable(HistoryUnavailable)) => {}
-                        Err(why) => panic!("heartbeat template at parent {parent}, DAA {daa}, nonce {nonce}, attempt {attempts}: {why}"),
+                        Err(why) => {
+                            panic!("heartbeat template at parent {parent}, DAA {daa}, nonce {nonce}, attempt {attempts}: {why}")
+                        }
                     }
                 };
                 assert_eq!(template.selected_parent_hash, parent, "heartbeat template retry must use the original parent");
@@ -510,7 +534,10 @@ impl T12Chain {
                 for (outpoint, before) in input_entries {
                     assert_eq!(self.ctx.consensus.get_virtual_utxo_entry(outpoint), before, "heartbeat input changed during pruning");
                 }
-                eprintln!("heartbeat template available at parent {parent}, DAA {daa}, nonce {nonce} after {attempts} attempts in {:?}", started.elapsed());
+                eprintln!(
+                    "heartbeat template available at parent {parent}, DAA {daa}, nonce {nonce} after {attempts} attempts in {:?}",
+                    started.elapsed()
+                );
                 template
             }
             Err(why) => panic!("heartbeat template: {why}"),
@@ -547,21 +574,23 @@ impl T12Chain {
                 store.try_pruning_utxoset_stable_flag().expect("read UTXO stability"),
             )
         });
-        let native = vp.palw_state_v2_store.try_read().map(|store| {
-            (store.tip_key().expect("read native tip"), store.pruning_snapshot_key().expect("read native snapshot"))
-        });
+        let native = vp
+            .palw_state_v2_store
+            .try_read()
+            .map(|store| (store.tip_key().expect("read native tip"), store.pruning_snapshot_key().expect("read native snapshot")));
         // This fixture owns its chain and does not run an import while minting.
         if let Some((_, session, stable)) = &meta {
             assert!(session.active.is_none() && *stable, "unexpected import during heartbeat: {meta:?}");
         }
         // The same durable comparisons select work in recover_pruning_workflows_if_needed.
-        let pending = pruning.zip(meta.as_ref()).is_some_and(|(((point, _), root, checkpoint), (position, _, _))| {
-            root != checkpoint || point != *position
-        });
+        let pending = pruning
+            .zip(meta.as_ref())
+            .is_some_and(|(((point, _), root, checkpoint), (position, _, _))| root != checkpoint || point != *position);
         // Archival and time-retained nodes may keep their retention roots when the
         // point advances. Match palw_pruning_snapshot_missing_at_v1 without waiting on its lock.
         let capture_pending = pruning.as_ref().zip(native.as_ref()).is_some_and(|(((point, _), _, _), (_, snapshot))| {
-            vp.palw_state_params_v2.is_some() && *point != self.config.params.genesis.hash
+            vp.palw_state_params_v2.is_some()
+                && *point != self.config.params.genesis.hash
                 && snapshot.as_ref().is_none_or(|(saved, _)| saved != point)
         });
         let busy = pruning.is_none() || meta.is_none() || native.is_none();
@@ -574,7 +603,14 @@ impl T12Chain {
                     | (u8::from(checkpoint == root) << 2)
             },
         );
-        (busy || pending || capture_pending, target, completed, format!("utxo/retention-pending={pending} native-capture-pending={capture_pending} point/index,retention-root/checkpoint={pruning:?} utxo-position/import/stable={meta:?} native-tip/snapshot={native:?}"))
+        (
+            busy || pending || capture_pending,
+            target,
+            completed,
+            format!(
+                "utxo/retention-pending={pending} native-capture-pending={capture_pending} point/index,retention-root/checkpoint={pruning:?} utxo-position/import/stable={meta:?} native-tip/snapshot={native:?}"
+            ),
+        )
     }
 
     /// **An attempt block (the attempt lane) by genesis card `card`**: the template the node builds,

@@ -268,7 +268,8 @@ pub(crate) fn restore_protected_native_original_v3(
     let form = extras.prompt_ids_form_v1();
     // Same split as original admission: resolve policy/service at the actual
     // ordered prefix, immutable material identities at the selected parent.
-    let schedules = super::public_policy::ProtectedPlanningSchedulesV3::selected_v3(extras.protected_planning_v3).map_err(|e| e.into_native_v1())?;
+    let schedules = super::public_policy::ProtectedPlanningSchedulesV3::selected_v3(extras.protected_planning_v3)
+        .map_err(|e| e.into_native_v1())?;
     let pinned = resolve_protected_planning_policy_v3(
         prefix,
         extras,

@@ -11,8 +11,12 @@ pub(super) fn available_body(native: &dyn ConsensusApi, hash: Hash64) -> io::Res
     }
 }
 
-pub(super) fn retained_terms(native: &dyn ConsensusApi, tip: Hash64, original: Hash64, block: Hash64)
-    -> io::Result<(Moe2AwardReference, u64)> {
+pub(super) fn retained_terms(
+    native: &dyn ConsensusApi,
+    tip: Hash64,
+    original: Hash64,
+    block: Hash64,
+) -> io::Result<(Moe2AwardReference, u64)> {
     let material = native.palw_qf1_retained_original(tip, original, block)?.ok_or(io::ErrorKind::WouldBlock)?;
     material.request_terms(block, original).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "QF1 retained Original mismatch"))
 }
@@ -78,13 +82,20 @@ mod tests {
         let request = block(original.hash(), reference);
         let indexed = original.hash();
         let selected = || Ok(Some(indexed));
-        let read = |source: &Bodies| material_reply_reference(source, request.hash(), request.hash(), reference.claim, reference.attempt, selected);
+        let read = |source: &Bodies| {
+            material_reply_reference(source, request.hash(), request.hash(), reference.claim, reference.attempt, selected)
+        };
         assert_eq!(read(&Bodies(vec![original.clone()])).unwrap(), reference);
         assert_eq!(read(&Bodies(vec![])).unwrap_err().kind(), io::ErrorKind::WouldBlock);
         assert_eq!(
-            material_reply_reference(&Bodies(vec![request.clone()]), request.hash(), request.hash(), reference.claim, reference.attempt, || panic!(
-                "request was sufficient"
-            ))
+            material_reply_reference(
+                &Bodies(vec![request.clone()]),
+                request.hash(),
+                request.hash(),
+                reference.claim,
+                reference.attempt,
+                || panic!("request was sufficient")
+            )
             .unwrap(),
             reference
         );
@@ -92,7 +103,9 @@ mod tests {
         corrupt.transactions = Default::default();
         assert_eq!(read(&Bodies(vec![corrupt, original.clone()])).unwrap_err().kind(), io::ErrorKind::InvalidData);
         assert_eq!(
-            material_reply_reference(&Bodies(vec![original]), request.hash(), request.hash(), reference.claim, [0; 32], selected).unwrap_err().kind(),
+            material_reply_reference(&Bodies(vec![original]), request.hash(), request.hash(), reference.claim, [0; 32], selected)
+                .unwrap_err()
+                .kind(),
             io::ErrorKind::InvalidData
         );
     }

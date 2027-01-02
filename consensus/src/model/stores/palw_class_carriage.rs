@@ -39,7 +39,9 @@
 
 use std::sync::Arc;
 
-use kaspa_database::prelude::{BatchDbWriter, CachePolicy, CachedDbAccess, CachedDbItem, DB, DirectDbWriter, StoreError, StoreResult, StoreResultExt};
+use kaspa_database::prelude::{
+    BatchDbWriter, CachePolicy, CachedDbAccess, CachedDbItem, DB, DirectDbWriter, StoreError, StoreResult, StoreResultExt,
+};
 use kaspa_database::registry::DatabaseStorePrefixes;
 use kaspa_hashes::Hash64;
 use kaspa_utils::mem_size::MemSizeEstimator;

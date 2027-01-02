@@ -3,19 +3,19 @@ use super::*;
 use libcrux_ml_dsa::ml_dsa_87;
 use crate::{
     config::params::palw_t12_shipped_params,
-    palw_mode_v2::PalwConsensusMode,
     palw_gc2::profile::{Gc2Profile, fixture_profile},
     palw_kernel_route_v1::palw_kernel_route_policy_v1,
+    palw_mode_v2::PalwConsensusMode,
     palw_native_carriage_v22::NativeCarrierEnvelopeV22,
     palw_native_resource_v1::NativeWireReaderV1,
     palw_state_v2::{
-        PalwBondKeyV2, PalwChainStateV2, PalwStateDeltaV2, PalwTransitionExtrasV1,
-        TransitionBuilder, apply_delta_v2, revert_delta_v2,
+        PalwBondKeyV2, PalwChainStateV2, PalwStateDeltaV2, PalwTransitionExtrasV1, TransitionBuilder, apply_delta_v2,
         gc2_dealer_funding::{FundingPolicy, FundingTerms, StagePolicy, StageWindow},
         gc2_dealer_reader::DealerGrant,
-        gc2_protocol_profile::{ProtocolProfileRow, PROFILE_KEY},
+        gc2_protocol_profile::{PROFILE_KEY, ProtocolProfileRow},
         gc2_shared_calendar::SharedSupply,
         qf1_terminal_court::scan_row,
+        revert_delta_v2,
     },
     palw_tb1::publication::gc2::GateCRound,
     tx::TransactionOutpoint,
@@ -25,36 +25,72 @@ fn plan(n: usize, keys: [[u8; 2592]; 4], sponsor: [u8; 2592]) -> DealerPlan {
     let h = Hash64::from_u64_word;
     let profile = fixture_profile(h(42));
     let envelope = NativeCarrierEnvelopeV22 {
-        max_payload_bytes: 60_000, max_inputs: 4, max_outputs: 4,
-        max_signature_script_bytes: 8192, max_output_script_bytes: 69,
-        max_sig_ops: 4, max_storage_mass: 100_000,
+        max_payload_bytes: 60_000,
+        max_inputs: 4,
+        max_outputs: 4,
+        max_signature_script_bytes: 8192,
+        max_output_script_bytes: 69,
+        max_sig_ops: 4,
+        max_storage_mass: 100_000,
     };
     let policy = FundingPolicy {
-        dealer_principal: 100, retention_after_certificate_daa: 10,
-        retained_extra_bytes: 4096, minimum_admission_fee: 1, fees_per_service_unit: 1,
+        dealer_principal: 100,
+        retention_after_certificate_daa: 10,
+        retained_extra_bytes: 4096,
+        minimum_admission_fee: 1,
+        fees_per_service_unit: 1,
         admission: envelope.clone(),
-        shared: SharedSupply { positions: 64, total: [1_000_000; 6], ordinary: [0; 6],
-            retained_bytes: 1_000_000, io_available: 1_000_000, transport_available: 1_000_000 },
+        shared: SharedSupply {
+            positions: 64,
+            total: [1_000_000; 6],
+            ordinary: [0; 6],
+            retained_bytes: 1_000_000,
+            io_available: 1_000_000,
+            transport_available: 1_000_000,
+        },
         stage: std::array::from_fn(|_| StagePolicy {
-            envelope: envelope.clone(), units: 4, after_previous_daa: 1,
-            verification_units: 64, io_bytes: 1000, transport_bytes: 1000,
+            envelope: envelope.clone(),
+            units: 4,
+            after_previous_daa: 1,
+            verification_units: 64,
+            io_bytes: 1000,
+            transport_bytes: 1000,
         }),
     };
     let mut funding = PendingFunding {
         grant: DealerGrant {
-            round: GateCRound { network: profile.manifest().network, genesis: profile.manifest().genesis,
-                profile: profile.dealer_id(), authorization: h(5), slot: h(6), roster_root: h(7),
-                close_blue_score: 40, release_from_daa: 50, deadline_exclusive_daa: 60 },
-            authority_anchor: h(8), reserved_capacity: h(9), exchange_from_blue: 30, exchange_until_blue: 35,
-            holder_keys: keys, channel_keys: [[17; 2592]; 4],
+            round: GateCRound {
+                network: profile.manifest().network,
+                genesis: profile.manifest().genesis,
+                profile: profile.dealer_id(),
+                authorization: h(5),
+                slot: h(6),
+                roster_root: h(7),
+                close_blue_score: 40,
+                release_from_daa: 50,
+                deadline_exclusive_daa: 60,
+            },
+            authority_anchor: h(8),
+            reserved_capacity: h(9),
+            exchange_from_blue: 30,
+            exchange_until_blue: 35,
+            holder_keys: keys,
+            channel_keys: [[17; 2592]; 4],
         },
-        policy, payment_budget: h(10), until_daa: 70,
+        policy,
+        payment_budget: h(10),
+        until_daa: 70,
         fee_inputs: (0..n).map(|i| TransactionOutpoint::new(h(11), i as u32)).collect(),
     };
     let mut terms = FundingTerms {
-        parent: h(12), grant: h(5), reservation: h(9), capacity_policy: funding.policy.id().unwrap(),
-        payment_budget: h(10), bonds: std::array::from_fn(|i| PalwBondKeyV2(TransactionOutpoint::new(h(13), i as u32))),
-        until_daa: 70, stages: [StageWindow { earliest_daa: 25, deadline_daa: 29 }; 7],
+        parent: h(12),
+        grant: h(5),
+        reservation: h(9),
+        capacity_policy: funding.policy.id().unwrap(),
+        payment_budget: h(10),
+        bonds: std::array::from_fn(|i| PalwBondKeyV2(TransactionOutpoint::new(h(13), i as u32))),
+        until_daa: 70,
+        stages: [StageWindow { earliest_daa: 25, deadline_daa: 29 }; 7],
     };
     let mut result = DealerPlan { funding: funding.clone(), terms: terms.clone(), sponsor };
     funding.payment_budget = result.payment_budget_id().unwrap();
@@ -72,19 +108,28 @@ fn unsigned_packet(plan: &DealerPlan, full: Hash64) -> Vec<u8> {
     plan.encode_plan_v2(full, [&zero; 5]).unwrap()
 }
 fn opening_for(plan: &DealerPlan, profile: Gc2Profile) -> PlanAuthorizationV2 {
-    PlanAuthorizationV2::from_accepted(profile.id(), plan, Hash64::from_u64_word(20),
+    PlanAuthorizationV2::from_accepted(
+        profile.id(),
+        plan,
+        Hash64::from_u64_word(20),
         &PalwBlockContextV2 { block: Hash64::from_u64_word(21), daa_score: 25, blue_score: 25, subsidy: 0 },
-        &unsigned_packet(plan, profile.id())).unwrap()
+        &unsigned_packet(plan, profile.id()),
+    )
+    .unwrap()
 }
 fn route(plan: &DealerPlan, profile: Gc2Profile) -> PalwKernelRouteStateV1 {
     let h = Hash64::from_u64_word;
     let mut route = PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(h(41), h(42)), None, Default::default());
-    route.aux.insert((TABLE, PROFILE_KEY.to_vec()),
-        borsh::to_vec(&ProtocolProfileRow { version: 1, manifest: *profile.manifest() }).unwrap());
+    route.aux.insert(
+        (TABLE, PROFILE_KEY.to_vec()),
+        borsh::to_vec(&ProtocolProfileRow { version: 1, manifest: *profile.manifest() }).unwrap(),
+    );
     let reservation = plan.terms.reservation;
     for outpoint in &plan.funding.fee_inputs {
-        route.aux.insert((TABLE, crate::palw_state_v2::gc2_shared_calendar::fee_lock_key(outpoint).unwrap()),
-            borsh::to_vec(&plan.funding.payment_budget).unwrap());
+        route.aux.insert(
+            (TABLE, crate::palw_state_v2::gc2_shared_calendar::fee_lock_key(outpoint).unwrap()),
+            borsh::to_vec(&plan.funding.payment_budget).unwrap(),
+        );
     }
     route.aux.insert((TABLE, key(SLOT_USE_V2, plan.funding.grant.round.slot)), borsh::to_vec(&reservation).unwrap());
     route.aux.insert((TABLE, key(PENDING_FUNDING, reservation)), borsh::to_vec(&plan.funding).unwrap());
@@ -163,10 +208,10 @@ fn gc2_plan2_all_five_signatures_bind_full_profile_domain_and_seat_order() {
     let plan = plan(1, keys, sponsor);
     let profile = fixture_profile(Hash64::from_u64_word(42)).id();
     let message = plan.message_v2(profile).unwrap();
-    let signatures: [MLDSA87Signature; 5] = std::array::from_fn(|i|
-        ml_dsa_87::sign(&pairs[i].signing_key, message.as_byte_slice(), SIGNATURE_DOMAIN_V2, [i as u8; 32]).unwrap());
-    let packet = plan.encode_plan_v2(profile,
-        std::array::from_fn(|i| signatures[i].as_slice().try_into().unwrap())).unwrap();
+    let signatures: [MLDSA87Signature; 5] = std::array::from_fn(|i| {
+        ml_dsa_87::sign(&pairs[i].signing_key, message.as_byte_slice(), SIGNATURE_DOMAIN_V2, [i as u8; 32]).unwrap()
+    });
+    let packet = plan.encode_plan_v2(profile, std::array::from_fn(|i| signatures[i].as_slice().try_into().unwrap())).unwrap();
     let parsed = parse(&packet).unwrap();
     verify_signatures(&parsed.plan, parsed.profile, parsed.signatures).unwrap();
     assert!(verify_signatures(&plan, None, parsed.signatures).is_err());
@@ -184,8 +229,9 @@ fn gc2_plan2_all_five_signatures_bind_full_profile_domain_and_seat_order() {
     other_sponsor.sponsor = keys[0];
     assert!(verify_signatures(&other_sponsor, Some(profile), parsed.signatures).is_err());
     let legacy_message = plan.message().unwrap();
-    let old: [MLDSA87Signature; 5] = std::array::from_fn(|i|
-        ml_dsa_87::sign(&pairs[i].signing_key, legacy_message.as_byte_slice(), super::super::SIGNATURE_DOMAIN, [i as u8; 32]).unwrap());
+    let old: [MLDSA87Signature; 5] = std::array::from_fn(|i| {
+        ml_dsa_87::sign(&pairs[i].signing_key, legacy_message.as_byte_slice(), super::super::SIGNATURE_DOMAIN, [i as u8; 32]).unwrap()
+    });
     let old: Vec<u8> = old.iter().flat_map(|sig| sig.as_slice().iter().copied()).collect();
     verify_signatures(&plan, None, &old).unwrap();
     assert!(verify_signatures(&plan, Some(profile), &old).is_err());
@@ -228,11 +274,15 @@ fn gc2_plan2_row_whitelist_and_terminal_tombstone_preserve_original_scope() {
     route.aux.remove(&(TABLE, key(PENDING_FUNDING, reservation)));
     assert!(validate_snapshot(&route).is_err(), "orphan opening");
     route.aux.remove(&(TABLE, key(AUTHORIZATION_KEY, reservation)));
-    route.aux.insert((TABLE, key(TERMINAL_RECEIPT, reservation)),
-        borsh::to_vec(&(plan.funding.until_daa, plan.funding.until_daa + 1, plan.funding.payment_budget)).unwrap());
+    route.aux.insert(
+        (TABLE, key(TERMINAL_RECEIPT, reservation)),
+        borsh::to_vec(&(plan.funding.until_daa, plan.funding.until_daa + 1, plan.funding.payment_budget)).unwrap(),
+    );
     validate_snapshot(&route).unwrap();
-    route.aux.insert((TABLE, key(TERMINAL_RECEIPT, reservation)),
-        borsh::to_vec(&(plan.funding.until_daa, plan.funding.until_daa, plan.funding.payment_budget)).unwrap());
+    route.aux.insert(
+        (TABLE, key(TERMINAL_RECEIPT, reservation)),
+        borsh::to_vec(&(plan.funding.until_daa, plan.funding.until_daa, plan.funding.payment_budget)).unwrap(),
+    );
     assert!(validate_snapshot(&route).is_err(), "deadline itself is not terminal");
 }
 
@@ -258,16 +308,25 @@ fn gc2_plan2_unfunded_restore_requires_every_original_fee_lock_and_unique_input(
 
 #[test]
 fn gc2_paid_admission_keeps_foreign_and_future_service_inputs_separate_from_actual_fee() {
-    use crate::{subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
-        tx::{PopulatedTransaction, Transaction, TransactionInput, TransactionOutput, UtxoEntry}};
     use crate::palw_state_v2::gc2_dealer_funding::check_admission_fee;
+    use crate::{
+        subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+        tx::{PopulatedTransaction, Transaction, TransactionInput, TransactionOutput, UtxoEntry},
+    };
     let h = Hash64::from_u64_word;
     let plan = plan(2, [[1; 2592]; 4], [2; 2592]);
     let rows = route(&plan, fixture_profile(h(42)));
     let free = TransactionOutpoint::new(h(89), 1);
     let check = |input: TransactionOutpoint, change: u64, future: &[TransactionOutpoint], prospective: bool| {
-        let tx = Transaction::new(0, vec![TransactionInput::new(input, vec![], 0, 0)],
-            vec![TransactionOutput::new(change, Default::default())], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, vec![]);
+        let tx = Transaction::new(
+            0,
+            vec![TransactionInput::new(input, vec![], 0, 0)],
+            vec![TransactionOutput::new(change, Default::default())],
+            0,
+            SUBNETWORK_ID_PALW_LIFECYCLE,
+            0,
+            vec![],
+        );
         let populated = PopulatedTransaction::new(&tx, vec![UtxoEntry { amount: 101, ..Default::default() }]);
         check_admission_fee(&populated, &rows, &plan.terms.bonds, future, prospective, 10)
     };
@@ -283,7 +342,9 @@ fn gc2_paid_admission_keeps_foreign_and_future_service_inputs_separate_from_actu
 fn gc2_service_fee_reserves_follow_signed_units_and_reject_total_overflow() {
     let mut policy = plan(1, [[1; 2592]; 4], [2; 2592]).funding.policy;
     policy.fees_per_service_unit = 3;
-    for (i, stage) in policy.stage.iter_mut().enumerate() { stage.units = i as u16 + 1; }
+    for (i, stage) in policy.stage.iter_mut().enumerate() {
+        stage.units = i as u16 + 1;
+    }
     assert_eq!(policy.service_fee_reserves().unwrap(), (84, [3, 6, 9, 12, 15, 18, 21]));
     policy.fees_per_service_unit = u64::MAX / 7;
     assert!(policy.service_fee_reserves().is_err(), "sum of individually representable reserves overflows");
@@ -296,10 +357,20 @@ fn gc2_plan2_atomic_admission_delta_restores_and_reverts_all_authority_rows() {
     let plan = plan(1, [[1; 2592]; 4], [2; 2592]);
     let authorization = opening_for(&plan, profile);
     let packet = unsigned_packet(&plan, profile.id());
-    let accepted = super::super::AcceptedDealerPlan { conditional: None, shared_units: None, selected: None, selected_parent: None,
-        context: PalwBlockContextV2 { block: authorization.accepted_block, daa_score: authorization.accepted_daa,
-            blue_score: 25, subsidy: 0 },
-        plan: std::sync::Arc::new(parse(&packet).unwrap().plan), count: 0, authorization: Some(authorization),
+    let accepted = super::super::AcceptedDealerPlan {
+        conditional: None,
+        shared_units: None,
+        selected: None,
+        selected_parent: None,
+        context: PalwBlockContextV2 {
+            block: authorization.accepted_block,
+            daa_score: authorization.accepted_daa,
+            blue_score: 25,
+            subsidy: 0,
+        },
+        plan: std::sync::Arc::new(parse(&packet).unwrap().plan),
+        count: 0,
+        authorization: Some(authorization),
     };
     let mut parent = PalwChainStateV2::genesis();
     let mut base = route(&plan, profile);
@@ -319,8 +390,6 @@ fn gc2_plan2_atomic_admission_delta_restores_and_reverts_all_authority_rows() {
     assert_eq!(restored.kernel_route, parent.kernel_route);
     assert_eq!(restored.gc2_capacity_in_daa_range(25, 25).unwrap().retained_bytes, 0);
 }
-
-
 
 #[test]
 fn gc2_new_plan2_certificate_capacity_matches_actual_reference_without_repricing_legacy_plan1() {
@@ -383,8 +452,8 @@ fn gc2_plan2_unfunded_stock_counts_every_opening_without_double_charging_funding
     second.funding.fee_inputs[0].index = 2;
     second.funding.payment_budget = second.payment_budget_id().unwrap();
     second.terms.payment_budget = second.funding.payment_budget;
-    second.terms.reservation = second.terms.reservation_id(
-        second.funding.grant.round.genesis, second.funding.grant.round.slot).unwrap();
+    second.terms.reservation =
+        second.terms.reservation_id(second.funding.grant.round.genesis, second.funding.grant.round.slot).unwrap();
     second.funding.grant.reserved_capacity = second.terms.reservation;
     second.funding.grant.round.authorization = second.funding.grant.authorization_id().unwrap();
     second.terms.grant = second.funding.grant.round.authorization;
@@ -401,13 +470,19 @@ fn gc2_plan2_unfunded_stock_counts_every_opening_without_double_charging_funding
     // the original terminal actually removes it.
     assert_eq!(state.gc2_capacity_in_daa_range(500, 600).unwrap().retained_bytes, 2 * unit);
     let record = FundingRecord {
-        transaction: Hash64::from_u64_word(62), terms: first.terms.clone(), positions: Vec::new(),
-        principal_per_seat: first.funding.policy.dealer_principal, retained_bytes: 1000 + unit,
+        transaction: Hash64::from_u64_word(62),
+        terms: first.terms.clone(),
+        positions: Vec::new(),
+        principal_per_seat: first.funding.policy.dealer_principal,
+        retained_bytes: 1000 + unit,
     };
     rows.aux.insert((TABLE, key(FUNDING_KEY, first.terms.reservation)), borsh::to_vec(&record).unwrap());
     assert_eq!(unfunded_authorization_stock(&rows, None).unwrap(), unit);
-    assert_eq!(unfunded_authorization_stock(&rows, Some(first.terms.reservation)).unwrap(), unit,
-        "an already funded record never gains a self-discount");
+    assert_eq!(
+        unfunded_authorization_stock(&rows, Some(first.terms.reservation)).unwrap(),
+        unit,
+        "an already funded record never gains a self-discount"
+    );
     assert_eq!(unfunded_authorization_stock(&rows, Some(second.terms.reservation)).unwrap(), 0);
     state.kernel_route = Some(rows);
     assert_eq!(state.gc2_capacity_in_daa_range(25, 25).unwrap().retained_bytes, 1000 + 2 * unit);
@@ -426,11 +501,15 @@ fn gc2_plan2_stock_only_retires_with_the_actual_original_terminal_rows() {
     rows.aux.remove(&(TABLE, key(PENDING_FUNDING, reservation)));
     assert!(unfunded_authorization_stock(&rows, None).is_err(), "orphan opening cannot be discounted");
     rows.aux.remove(&auth_key);
-    rows.aux.insert((TABLE, key(TERMINAL_RECEIPT, reservation)),
-        borsh::to_vec(&(plan.funding.until_daa, plan.funding.until_daa + 1, plan.funding.payment_budget)).unwrap());
+    rows.aux.insert(
+        (TABLE, key(TERMINAL_RECEIPT, reservation)),
+        borsh::to_vec(&(plan.funding.until_daa, plan.funding.until_daa + 1, plan.funding.payment_budget)).unwrap(),
+    );
     assert_eq!(unfunded_authorization_stock(&rows, None).unwrap(), 0);
-    assert!(rows.aux.contains_key(&(TABLE, key(SLOT_USE_V2, plan.funding.grant.round.slot))),
-        "the original no-reuse tombstone remains");
+    assert!(
+        rows.aux.contains_key(&(TABLE, key(SLOT_USE_V2, plan.funding.grant.round.slot))),
+        "the original no-reuse tombstone remains"
+    );
     rows.aux.remove(&(TABLE, key(SLOT_USE_V2, plan.funding.grant.round.slot)));
     rows.aux.insert((TABLE, key(SLOT_USE, plan.funding.grant.round.slot)), reservation.as_byte_slice().to_vec());
     assert_eq!(unfunded_authorization_stock(&rows, None).unwrap(), 0, "legacy stock interpretation is unchanged");
@@ -444,8 +523,11 @@ fn selected_contract_tag_version_budget_and_consent_domain_are_bound() {
     let commitment = Hash64::from_u64_word(79);
     let v4 = SignedAssignment { version: SELECTED_VERSION, commitment };
     let v6 = SignedAssignment { version: EVENT_VERSION, commitment };
-    let expected_v4 = digest(b"MISAKA/PALW/GC2/TB1/dealer-service-budget/v4",
-        &(original.fee_budget(true).unwrap(), original.terms.parent, commitment)).unwrap();
+    let expected_v4 = digest(
+        b"MISAKA/PALW/GC2/TB1/dealer-service-budget/v4",
+        &(original.fee_budget(true).unwrap(), original.terms.parent, commitment),
+    )
+    .unwrap();
     let budget = original.fee_budget_for_assignment(true, Some(v6)).unwrap();
     assert_eq!(original.fee_budget_for_assignment(true, Some(v4)).unwrap(), expected_v4);
     assert_ne!(budget, expected_v4);

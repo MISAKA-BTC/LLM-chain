@@ -1,7 +1,7 @@
 //! Authenticated signer attribution is independent of portable certificate identity.
 use super::*;
 use crate::palw_gc2::certificate::CertificateError;
-use crate::palw_native_resource_v1::{NativeHeapV1, NativeRetainedV1, TirNativeRequestsV1, reserve_native_pending_requests_v1};
+use crate::palw_native_resource_v1::{NativeRetainedV1, TirNativeRequestsV1, reserve_native_pending_requests_v1};
 use std::sync::Arc;
 #[derive(Clone, Copy, Debug, Eq, PartialEq, BorshSerialize, BorshDeserialize)]
 pub struct VoteContextV2 {

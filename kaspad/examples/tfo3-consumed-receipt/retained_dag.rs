@@ -5,10 +5,18 @@ use kaspa_consensus::model::stores::{
     selected_chain::{DbSelectedChainStore, SelectedChainStoreReader},
 };
 use kaspa_consensus_core::{Hash64, hashing::header::hash};
-use kaspa_database::{prelude::{CachePolicy::Empty, DB, StoreResultExt}, registry::DatabaseStorePrefixes as Prefix};
+use kaspa_database::{
+    prelude::{CachePolicy::Empty, DB, StoreResultExt},
+    registry::DatabaseStorePrefixes as Prefix,
+};
 use serde_json::json;
-use std::{collections::{BTreeMap, BTreeSet}, error::Error, ffi::OsString, path::Path, sync::Arc};
-
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    error::Error,
+    ffi::OsString,
+    path::Path,
+    sync::Arc,
+};
 
 fn stopped_pair(args: &[OsString]) -> Result<(Arc<DB>, Arc<DB>), Box<dyn Error>> {
     let [reference, successor] = args else {
@@ -57,7 +65,11 @@ pub(super) fn compare(args: &[OsString]) -> Result<(), Box<dyn Error>> {
             } else if headers.insert(id) {
                 let before = old_headers.get_header_with_block_level(id)?;
                 let after = new_headers.get_header_with_block_level(id)?;
-                if before.header.hash != id || hash(&before.header) != id || before.header != after.header || before.block_level != after.block_level {
+                if before.header.hash != id
+                    || hash(&before.header) != id
+                    || before.header != after.header
+                    || before.block_level != after.block_level
+                {
                     return Err(format!("decoded block header or level differs at {id}").into());
                 }
                 if selected.get_by_hash(id).optional()?.is_none() {
@@ -74,10 +86,13 @@ pub(super) fn compare(args: &[OsString]) -> Result<(), Box<dyn Error>> {
     if !headers.contains(&tip) || bodies == 0 {
         return Err("reference header/body inventory incomplete at selected tip".into());
     }
-    println!("{}", json!({"scope":"retained-reference-headers-and-bodies","referenceSelectedTip":tip,
+    println!(
+        "{}",
+        json!({"scope":"retained-reference-headers-and-bodies","referenceSelectedTip":tip,
         "matchingHeaders":headers.len(),"matchingBodies":bodies,"matchingStoredBodyBytes":body_bytes,
         "referenceHeadersOutsideSelectedIndex":outside_index,"referenceBodiesOutsideSelectedIndex":outside_bodies,
-        "outsideSelectedIndexExamples":outside_examples}));
+        "outsideSelectedIndexExamples":outside_examples})
+    );
     Ok(())
 }
 
@@ -238,12 +253,15 @@ pub(super) fn compare_reachability(args: &[OsString]) -> Result<(), Box<dyn Erro
             }
         }
     }
-    println!("{}", json!({
-        "scope":"level-zero-retained-headers-vs-old-tip-direct-parents-and-adjacent-siblings-bidirectional",
-        "referenceSelectedTip":tip, "successorSelectedTip":later_tip,
-        "referenceHeaders":ids.len(), "outsideSelectedIndex":side_headers,
-        "directParentEdges":direct_links, "adjacentSiblingPairs":sibling_pairs,
-        "matchingOrderedPairsWithMultiplicity":query_pairs
-    }));
+    println!(
+        "{}",
+        json!({
+            "scope":"level-zero-retained-headers-vs-old-tip-direct-parents-and-adjacent-siblings-bidirectional",
+            "referenceSelectedTip":tip, "successorSelectedTip":later_tip,
+            "referenceHeaders":ids.len(), "outsideSelectedIndex":side_headers,
+            "directParentEdges":direct_links, "adjacentSiblingPairs":sibling_pairs,
+            "matchingOrderedPairsWithMultiplicity":query_pairs
+        })
+    );
     Ok(())
 }

@@ -6,9 +6,7 @@ use crate::{palw_gc2::public_court_activation_v1::PublicCourtActivationV1, palw_
 impl Params {
     /// Validate the entire installed profile before comparing only its P2
     /// layer with the four-DB bootstrap. Minimal and ROLE have later anchors.
-    pub fn verified_public_bootstrap_predecessor(
-        &self, profile: crate::palw_gc2::profile::Gc2Profile,
-    ) -> Result<&Params, String> {
+    pub fn verified_public_bootstrap_predecessor(&self, profile: crate::palw_gc2::profile::Gc2Profile) -> Result<&Params, String> {
         if self.palw_public_gc2 != Some(profile) {
             return Err("bootstrap capability differs from the installed public profile".into());
         }

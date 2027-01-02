@@ -131,7 +131,7 @@ impl PalwChainStateV2 {
             }
             let grant: DealerGrant = borsh::from_slice(row)?;
             grant.validate(profile, &key[ACTIVE_SLOT_PREFIX.len()..])?;
-            if grant.in_worker_window(point.blue_score,point.daa_score,public) {
+            if grant.in_worker_window(point.blue_score, point.daa_score, public) {
                 grants.push(grant);
             }
         }
@@ -140,10 +140,13 @@ impl PalwChainStateV2 {
 }
 
 impl DealerGrant {
-    fn in_worker_window(&self, blue:u64,daa:u64,public:bool)->bool {
-        blue>=self.exchange_from_blue && if public {
-            daa<self.round.deadline_exclusive_daa
-        } else {blue<self.exchange_until_blue && daa<self.round.release_from_daa}
+    fn in_worker_window(&self, blue: u64, daa: u64, public: bool) -> bool {
+        blue >= self.exchange_from_blue
+            && if public {
+                daa < self.round.deadline_exclusive_daa
+            } else {
+                blue < self.exchange_until_blue && daa < self.round.release_from_daa
+            }
     }
 }
 
@@ -189,10 +192,18 @@ mod tests {
             holder_keys,
             channel_keys: keys([5, 6, 7, 8]),
         };
-        for (blue,daa,public,private) in [(19,29,false,false),(20,29,true,true),(29,49,true,true),(30,49,true,false),
-            (40,50,true,false),(41,50,true,false),(42,59,true,false),(42,60,false,false)] {
-            assert_eq!(grant.in_worker_window(blue,daa,true),public);
-            assert_eq!(grant.in_worker_window(blue,daa,false),private);
+        for (blue, daa, public, private) in [
+            (19, 29, false, false),
+            (20, 29, true, true),
+            (29, 49, true, true),
+            (30, 49, true, false),
+            (40, 50, true, false),
+            (41, 50, true, false),
+            (42, 59, true, false),
+            (42, 60, false, false),
+        ] {
+            assert_eq!(grant.in_worker_window(blue, daa, true), public);
+            assert_eq!(grant.in_worker_window(blue, daa, false), private);
         }
         grant.round.authorization = grant.authorization_id().unwrap();
         let authenticated = borsh::to_vec(&grant).unwrap();

@@ -698,7 +698,20 @@ mod supported {
         {
             return child();
         }
-        if arg.is_some() || marker.is_some() {
+        // This OS-main test has no libtest harness. Advertise exactly one
+        // non-ignored case for nextest. Its exact invocation runs the same
+        // parent/child integration, including the audited build check.
+        const CASE: &str = "loaded_wide_process_v2";
+        let args: Vec<_> = std::env::args_os().skip(1).collect();
+        if marker.is_none() && args == ["--list", "--format", "terse"] {
+            println!("{CASE}: test");
+            return ExitCode::SUCCESS;
+        }
+        if marker.is_none() && args == ["--list", "--format", "terse", "--ignored"] {
+            return ExitCode::SUCCESS;
+        }
+        let exact = args == ["--exact", CASE, "--nocapture"] || args == ["--exact", CASE];
+        if (arg.is_some() && !exact) || marker.is_some() {
             eprintln!("A3_LOADED_PROCESS_V2_REFUSED unexpected-dispatch stack=os-main");
             return ExitCode::FAILURE;
         }

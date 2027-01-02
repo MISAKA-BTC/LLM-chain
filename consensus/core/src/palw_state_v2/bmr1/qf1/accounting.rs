@@ -106,16 +106,14 @@ pub(super) fn check_disbursement(
         }
         if !p.accepts_reveals()
             && let Some(winner) = p.best
-        {
-            if winner.committed_daa != 0
+            && (winner.committed_daa != 0
                 || winner.commitment != Hash64::default()
                 || winner.reporter.0 == record.accused
                 || state
                     .bond(&winner.reporter)
-                    .is_some_and(|b| b.registered_daa > record.accepted_daa || b.payout_payload != winner.payload)
-            {
-                return Err(INVALID);
-            }
+                    .is_some_and(|b| b.registered_daa > record.accepted_daa || b.payout_payload != winner.payload))
+        {
+            return Err(INVALID);
         }
     }
     let vesting = state.reporter_reward(&id);
@@ -132,18 +130,17 @@ pub(super) fn check_disbursement(
     let binding = budget.reporter_income.get(&award);
     // Pre-migration cash has its own quarantine key. Its payee bond is
     // unknown. After the physical payout this row outlives the cash by W.
-    if let Some(legacy) = budget.reporter_income.get(&legacy_queue_liability_id_v1(queue)) {
-        if binding.is_some()
+    if let Some(legacy) = budget.reporter_income.get(&legacy_queue_liability_id_v1(queue))
+        && (binding.is_some()
             || pending.is_some()
             || payable == 0
             || legacy.recipient.is_some()
             || legacy.queue != Some(queue)
             || legacy.maximum != payable
             || payload.is_some_and(|v| v != legacy.payload)
-            || cash.is_some_and(|r| legacy.paid_daa.is_some() || r.payload != legacy.payload)
-        {
-            return Err(INVALID);
-        }
+            || cash.is_some_and(|r| legacy.paid_daa.is_some() || r.payload != legacy.payload))
+    {
+        return Err(INVALID);
     }
     // A deferred income row retains its full original reserve across
     // partial tranches. It cannot coexist with a second legacy cash leg.

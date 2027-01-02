@@ -133,7 +133,9 @@ impl SchedulePlan {
         let inventory = state.frozen_exec_inventory(freeze, block)?.ok_or_else(|| invalid("missing SCHEDULE cut inventory"))?;
         for (&work, &purpose) in &inventory.credits {
             let hold = CreditHold { freeze: freeze.clone(), freeze_block: block, purpose };
-            if state.exec_credit_hold(work) != Some(hold) || state.schedule_credit_owner(work, purpose, freeze.allocation_policy).is_none() {
+            if state.exec_credit_hold(work) != Some(hold)
+                || state.schedule_credit_owner(work, purpose, freeze.allocation_policy).is_none()
+            {
                 return Err(invalid("SCHEDULE cut lacks original funded credit hold"));
             }
         }

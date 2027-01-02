@@ -44,16 +44,21 @@ impl HandleIbdBlockRequests {
             for hash in hashes {
                 let block = match session.async_get_block(hash).await {
                     Ok(block) => block,
-                    Err(ConsensusError::BlockNotFound(_)) => session.clone().spawn_blocking(move |consensus| {
-                        let mut block = consensus.palw_qf1_source_body(hash)?;
-                        // Court retains the committed transaction body. IBD must also serve the EVM bytes.
-                        let payload = consensus.get_block_evm_payload(hash)?;
-                        if !kaspa_consensus_core::evm::evm_payload_matches_header(&block.header, &payload) {
-                            return Err(ConsensusError::MissingData(hash));
-                        }
-                        block.evm_payload = Arc::new(payload);
-                        Ok(block)
-                    }).await?,
+                    Err(ConsensusError::BlockNotFound(_)) => {
+                        session
+                            .clone()
+                            .spawn_blocking(move |consensus| {
+                                let mut block = consensus.palw_qf1_source_body(hash)?;
+                                // Court retains the committed transaction body. IBD must also serve the EVM bytes.
+                                let payload = consensus.get_block_evm_payload(hash)?;
+                                if !kaspa_consensus_core::evm::evm_payload_matches_header(&block.header, &payload) {
+                                    return Err(ConsensusError::MissingData(hash));
+                                }
+                                block.evm_payload = Arc::new(payload);
+                                Ok(block)
+                            })
+                            .await?
+                    }
                     Err(error) => return Err(error.into()),
                 };
                 self.router.enqueue(make_response!(Payload::IbdBlock, (self.header_format, &block).into(), request_id)).await?;

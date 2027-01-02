@@ -642,11 +642,14 @@ fn assert_native39_birth_context_is_enforced(net: &Net, state: &PalwChainStateV2
         // The active checkpoint binds the frontier during cold restoration.
         let genuine = PalwStateCarriageV2::from_state(state).into_state(&params, Some(state.state_root())).unwrap();
         validate_native39_frontier_context_v1(&genuine, &params, expected).unwrap();
-        assert!(matches!(
-            restored,
-            Err(kaspa_consensus_core::palw_state_v2::PalwStateV2Error::CarriageInconsistent(ref why))
-                if why == "checkpoint differs from the fold's liability state"
-        ), "the active claim-local checkpoint must reject the changed frontier");
+        assert!(
+            matches!(
+                restored,
+                Err(kaspa_consensus_core::palw_state_v2::PalwStateV2Error::CarriageInconsistent(ref why))
+                    if why == "checkpoint differs from the fold's liability state"
+            ),
+            "the active claim-local checkpoint must reject the changed frontier"
+        );
     } else {
         let changed = restored.unwrap();
         assert!(
@@ -866,7 +869,12 @@ async fn rfc0012_native39_two_quantum_reopen_saved_pruning_boundary() {
     assert_eq!(chain.ctx.consensus.get_header(parent).unwrap().utxo_commitment, case.parent_utxo_commitment);
     eprintln!(
         "reopened heartbeat accepted: parent {parent}, child {}, parent DAA {}, child DAA {}, input clock {}, nonce {}, elapsed {:?}",
-        block.header.hash, case.parent_daa, chain.daa_of(block.header.hash), case.clock, case.nonce, began.elapsed()
+        block.header.hash,
+        case.parent_daa,
+        chain.daa_of(block.header.hash),
+        case.clock,
+        case.nonce,
+        began.elapsed()
     );
 
     // The normal pruning worker starts recovery on a processing message. Observe its durable completion.
@@ -1065,7 +1073,11 @@ pub(super) async fn run_native39_node_e2e_on_net_v3(
         assert_eq!((claim_a.model, claim.model), (model, model));
         assert_eq!((claim_a.master, claim.master), (a.master, c.master));
         assert_ne!(claim_a.id, claim.id, "the shared seat admitted two independent claims");
-        eprintln!("[n39] independent claims {:?} and {:?} admitted through the same model and seat", claim_a.claim_hash(), claim.claim_hash());
+        eprintln!(
+            "[n39] independent claims {:?} and {:?} admitted through the same model and seat",
+            claim_a.claim_hash(),
+            claim.claim_hash()
+        );
     }
     eprintln!(
         "[n39] 4. model {}, mining claim {} at DAA {} price {:?}",
@@ -1266,8 +1278,10 @@ pub(super) async fn run_native39_node_e2e_on_net_v3(
         let native = state.native_mining_source_summary_v20(id).unwrap().unwrap();
         assert_ne!(native.birth.block, native.updated.block, "the real receipt update follows its original admission");
         let birth = source20_birth.expect("stage 75 recorded B's actual scoped admission");
-        assert_eq!((native.claim, native.birth, native.original_root, native.liability_until),
-                   (id, birth.birth, birth.original_root, birth.liability_until));
+        assert_eq!(
+            (native.claim, native.birth, native.original_root, native.liability_until),
+            (id, birth.birth, birth.original_root, birth.liability_until)
+        );
         let current = mining_claim(&net, &claim.id);
         assert!(current.closed.is_some_and(|(_, issued)| issued));
         assert_eq!(native.latest_root, Hash64::from_bytes(current.root()));

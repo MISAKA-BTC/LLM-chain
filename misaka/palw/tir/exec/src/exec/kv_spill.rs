@@ -58,8 +58,7 @@ fn verified_prefix(page: &[u8], row_bytes: usize, tags: &[[u8; 32]]) -> usize {
     debug_assert_eq!(page.len(), row_bytes * tags.len());
     let mismatch = |(row, tag): (&[u8], &[u8; 32])| digest(row) != *tag;
     let first = if page.len() >= 64 * 1024 && tags.len() >= 8 && rayon::current_num_threads() > 1 {
-        page.par_chunks_exact(row_bytes).zip(tags.par_iter())
-            .with_min_len(8192usize.div_ceil(row_bytes)).position_first(mismatch)
+        page.par_chunks_exact(row_bytes).zip(tags.par_iter()).with_min_len(8192usize.div_ceil(row_bytes)).position_first(mismatch)
     } else {
         page.chunks_exact(row_bytes).zip(tags).position(mismatch)
     };
@@ -448,7 +447,9 @@ mod tests {
                     assert_eq!(verified_prefix(&page, row_bytes, &tags), row);
                 }
             });
-            for row in [127, 32, 1, 0] { page[row * row_bytes] ^= 1; }
+            for row in [127, 32, 1, 0] {
+                page[row * row_bytes] ^= 1;
+            }
         }
     }
 

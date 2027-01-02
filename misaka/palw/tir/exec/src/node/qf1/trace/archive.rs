@@ -43,11 +43,7 @@ struct Shape {
 // Keep the original level offsets so previously shipped readers still work.
 fn retained_nodes(count: u64, height: u32) -> u64 {
     let width = 1u64 << height;
-    if width >= count {
-        1
-    } else {
-        count.div_ceil(width).next_multiple_of(2)
-    }
+    if width >= count { 1 } else { count.div_ceil(width).next_multiple_of(2) }
 }
 
 impl Shape {
@@ -84,7 +80,7 @@ impl Plan {
         Ok(Self { parent: parent.to_owned(), reservation: None, file_bytes: total, records, count, padded, values })
     }
     pub(super) fn reserve(&mut self, directory: &Path, capacity: std::num::NonZeroU64, control: &RunControl) -> io::Result<()> {
-        use super::super::storage::{reserve_disk, RETAINED_POOL};
+        use super::super::storage::{RETAINED_POOL, reserve_disk};
         self.reservation = Some(reserve_disk(directory, RETAINED_POOL, capacity, self.file_bytes, control)?);
         Ok(())
     }
@@ -521,7 +517,8 @@ impl RetainedOriginal {
     /// Canonical disclosure payload for a single terminal relation, authenticated
     /// against this Original. The native caller binds it to the admitted claim.
     pub fn terminal_disclosure(
-        &self, relation: kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::Qf1TerminalRelation,
+        &self,
+        relation: kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::Qf1TerminalRelation,
     ) -> io::Result<Vec<u8>> {
         use kaspa_consensus_core::{
             palw_qf1::terminal::{END_BYTES, LAST_CHUNK_BYTES},
@@ -536,13 +533,19 @@ impl RetainedOriginal {
                 }
                 wire.extend_from_slice(&answer.record);
                 wire.extend_from_slice(&stop.record);
-                for hash in answer.siblings.iter().chain(&stop.siblings) { wire.extend_from_slice(hash); }
+                for hash in answer.siblings.iter().chain(&stop.siblings) {
+                    wire.extend_from_slice(hash);
+                }
             }
             Qf1TerminalRelation::End => {
                 for (opening, width) in self.end_openings()?.into_iter().zip([LAST_CHUNK_BYTES, END_BYTES]) {
-                    if opening.record.len() != width { return Err(io::Error::other("invalid End disclosure width")); }
+                    if opening.record.len() != width {
+                        return Err(io::Error::other("invalid End disclosure width"));
+                    }
                     wire.extend_from_slice(&opening.record);
-                    for hash in opening.siblings { wire.extend_from_slice(&hash); }
+                    for hash in opening.siblings {
+                        wire.extend_from_slice(&hash);
+                    }
                 }
             }
             Qf1TerminalRelation::EarlyEos
@@ -551,7 +554,10 @@ impl RetainedOriginal {
             | Qf1TerminalRelation::DecodeDecision
             | Qf1TerminalRelation::ExecInput
             | Qf1TerminalRelation::TraceGeometry => {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput, "retained Stop/End disclosure requires the Stop or End relation"));
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "retained Stop/End disclosure requires the Stop or End relation",
+                ));
             }
         }
         self.0.control.check().map_err(io::Error::other)?;
@@ -561,18 +567,22 @@ impl RetainedOriginal {
     /// Check the two local terminal relations. The caller supplies the generation
     /// limit from the external job, just as it supplies the ticket when opening.
     pub fn check_terminal(&self, decode_limit: u32) -> io::Result<[palw_qf1::terminal::TerminalOutcome; 2]> {
-        use kaspa_consensus_core::{Hash64, palw_qf1::terminal::Qf1TerminalContext, palw_tb1::qf1_terminal_carrier::Qf1TerminalRelation};
+        use kaspa_consensus_core::{
+            Hash64, palw_qf1::terminal::Qf1TerminalContext, palw_tb1::qf1_terminal_carrier::Qf1TerminalRelation,
+        };
         let roots = self.roots();
         let digests = roots.map(|r| Hash64::from_bytes(r.digest));
-        let ctx = Qf1TerminalContext {
-            attempt: self.0.manifest.attempt, counts: roots.map(|r| r.count()), roots: &digests, decode_limit,
-        };
+        let ctx =
+            Qf1TerminalContext { attempt: self.0.manifest.attempt, counts: roots.map(|r| r.count()), roots: &digests, decode_limit };
         let [last_answer, stop] = self.stop_openings()?;
         let paths = |opening: &TraceOpening| opening.siblings.iter().copied().map(Hash64::from_bytes).collect::<Vec<_>>();
-        let token = u32::from_le_bytes(last_answer.record.as_slice().try_into().map_err(|_| io::Error::other("invalid answer width"))?);
+        let token =
+            u32::from_le_bytes(last_answer.record.as_slice().try_into().map_err(|_| io::Error::other("invalid answer width"))?);
         let stop_outcome = ctx.judge_stop(
-            token, stop.record.as_slice().try_into().map_err(|_| io::Error::other("invalid Stop width"))?,
-            &paths(&last_answer), &paths(&stop),
+            token,
+            stop.record.as_slice().try_into().map_err(|_| io::Error::other("invalid Stop width"))?,
+            &paths(&last_answer),
+            &paths(&stop),
         )?;
         let end_outcome = ctx.judge_end(&self.terminal_disclosure(Qf1TerminalRelation::End)?)?;
         self.0.control.check().map_err(io::Error::other)?;
@@ -580,34 +590,40 @@ impl RetainedOriginal {
     }
 
     pub fn opening(&self, kind: TreeKind, index: u64) -> io::Result<TraceOpening> {
-        if kind == TreeKind::Trace { return self.0.opening(index); }
+        if kind == TreeKind::Trace {
+            return self.0.opening(index);
+        }
         self.value_openings(kind, [Some(index)])?.pop().ok_or_else(|| io::Error::other("missing QF1 opening"))
     }
 
     /// Disclose up to sixteen leaves from one tree, in request order. Value
     /// trees retain one bounded frontier for all requested paths in the scan.
     pub fn openings(&self, kind: TreeKind, indices: &[u64]) -> io::Result<Vec<TraceOpening>> {
-        if kind == TreeKind::Trace { return self.0.openings(indices); }
+        if kind == TreeKind::Trace {
+            return self.0.openings(indices);
+        }
         self.0.control.check().map_err(io::Error::other)?;
         if indices.is_empty() || indices.len() > MAX_OPENINGS {
             return Err(io::Error::other("expected 1 to 16 QF1 opening indices"));
         }
-        if indices.len() == 1 { return self.opening(kind, indices[0]).map(|open| vec![open]); }
+        if indices.len() == 1 {
+            return self.opening(kind, indices[0]).map(|open| vec![open]);
+        }
         self.value_openings(kind, std::array::from_fn::<_, MAX_OPENINGS, _>(|i| indices.get(i).copied()))
     }
 
     /// Find the first unequal real leaf in two authenticated trees of equal shape.
     /// Each opening covers its record and every sibling on the way to its root.
-    pub fn first_difference(
-        &self, replay: &Self, kind: TreeKind,
-    ) -> io::Result<Option<(TraceOpening, TraceOpening)>> {
+    pub fn first_difference(&self, replay: &Self, kind: TreeKind) -> io::Result<Option<(TraceOpening, TraceOpening)>> {
         let tree = kind as usize - 1;
         let claimed = self.roots()[tree];
         let actual = replay.roots()[tree];
         if self.0.manifest.attempt != replay.0.manifest.attempt || claimed.count() != actual.count() {
             return Err(io::Error::other("QF1 archives have different attempts or tree geometry"));
         }
-        if claimed == actual { return Ok(None); }
+        if claimed == actual {
+            return Ok(None);
+        }
 
         let mut index = 0u64;
         // At each step all earlier leaves match. If this record is equal, the
@@ -615,8 +631,14 @@ impl RetainedOriginal {
         loop {
             let left = self.opening(kind, index)?;
             let right = replay.opening(kind, index)?;
-            if left.record != right.record { return Ok(Some((left, right))); }
-            let next = left.siblings.iter().zip(&right.siblings).enumerate()
+            if left.record != right.record {
+                return Ok(Some((left, right)));
+            }
+            let next = left
+                .siblings
+                .iter()
+                .zip(&right.siblings)
+                .enumerate()
                 .find(|(height, (a, b))| a != b && ((index >> *height) & 1) == 0)
                 .map(|(height, _)| ((index >> height) + 1) << height)
                 .filter(|&at| at > index && at < claimed.count())
@@ -644,17 +666,25 @@ impl RetainedOriginal {
         let mut records: [Vec<u8>; N] = std::array::from_fn(|_| Vec::new());
         let paths = self.scan_values(kind, indices, |pos, bytes| {
             for (index, record) in indices.iter().zip(&mut records) {
-                if *index == Some(pos) { record.extend_from_slice(bytes); }
+                if *index == Some(pos) {
+                    record.extend_from_slice(bytes);
+                }
             }
             Ok(())
         })?;
-        Ok(indices.into_iter().zip(records).zip(paths).filter_map(|((index, record), siblings)| {
-            index.map(|index| TraceOpening { index, record, siblings })
-        }).collect())
+        Ok(indices
+            .into_iter()
+            .zip(records)
+            .zip(paths)
+            .filter_map(|((index, record), siblings)| index.map(|index| TraceOpening { index, record, siblings }))
+            .collect())
     }
 
     fn scan_values<const N: usize>(
-        &self, kind: TreeKind, indices: [Option<u64>; N], mut visit: impl FnMut(u64, &[u8]) -> io::Result<()>,
+        &self,
+        kind: TreeKind,
+        indices: [Option<u64>; N],
+        mut visit: impl FnMut(u64, &[u8]) -> io::Result<()>,
     ) -> io::Result<[Vec<[u8; 64]>; N]> {
         self.0.control.check().map_err(io::Error::other)?;
         let manifest = &self.0.manifest;
@@ -668,7 +698,8 @@ impl RetainedOriginal {
             TreeKind::Readout => (z, expected_bytes - 64, 64),
             TreeKind::Trace => return Err(io::Error::other("TRACE uses the indexed record file")),
         };
-        let mut tree = TreeBuilder::with_openings(manifest.attempt, kind, root.count(), root.count(), indices).map_err(io::Error::other)?;
+        let mut tree =
+            TreeBuilder::with_openings(manifest.attempt, kind, root.count(), root.count(), indices).map_err(io::Error::other)?;
         let mut file = open_component(self.0.dir.join("values"))?;
         if file.metadata()?.len() != expected_bytes {
             return Err(io::Error::other("invalid retained Original leaf file length"));
@@ -677,7 +708,9 @@ impl RetainedOriginal {
         let mut reader = io::BufReader::new(file);
         let mut leaf = [0; 64];
         for pos in 0..root.count() {
-            if pos.is_multiple_of(64) { self.0.control.check().map_err(io::Error::other)?; }
+            if pos.is_multiple_of(64) {
+                self.0.control.check().map_err(io::Error::other)?;
+            }
             let bytes = &mut leaf[..width];
             reader.read_exact(bytes)?;
             tree.push(bytes).map_err(io::Error::other)?;

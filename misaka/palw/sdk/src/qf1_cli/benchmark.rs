@@ -1,6 +1,9 @@
 //! Two complete, independently initialized jobs on one authenticated, open model.
 use super::*;
-use misaka_palw_tir_exec::{fused::metal, node::qf1::{OriginalExpectation, RunControl, TraceRequest}};
+use misaka_palw_tir_exec::{
+    fused::metal,
+    node::qf1::{OriginalExpectation, RunControl, TraceRequest},
+};
 use std::time::Instant;
 
 #[test]
@@ -15,20 +18,26 @@ fn compare_first_and_warm_qf1_jobs() -> Result<()> {
         "panel" => true,
         _ => return Err("expected producer or panel".into()),
     };
-    if cfg.projection.is_some() { return Err("this benchmark covers CPU and native Metal".into()); }
+    if cfg.projection.is_some() {
+        return Err("this benchmark covers CPU and native Metal".into());
+    }
     let gpu = misaka_palw_sdk::lineages::tir::select_budgeted_standalone_backend(cfg.backend, Some(cfg.host), cfg.device)?;
     let mut opts = RunOptions { worker_original_body: verifier, worker_retained_original: !verifier, ..Default::default() };
     cfg.configure_run(&mut opts)?;
     let pool = misaka_palw_sdk::lineages::tir::standalone_memory_limits_with_admission(
-        Some(cfg.host), gpu, cfg.device, opts.host_pool, None, opts.host_admission,
-    )?.unwrap();
+        Some(cfg.host),
+        gpu,
+        cfg.device,
+        opts.host_pool,
+        None,
+        opts.host_admission,
+    )?
+    .unwrap();
     metal::set_metal_shared_weight_staging(cfg.metal_shared_weights);
-    let short: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../docs/evidence/palw/pgm1-qf1-runtime/three-decisions.json"
-    ))?;
-    let longer: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../docs/evidence/palw/pgm1-qf1-runtime/33-token-original.json"
-    ))?;
+    let short: serde_json::Value =
+        serde_json::from_str(include_str!("../../../../../docs/evidence/palw/pgm1-qf1-runtime/three-decisions.json"))?;
+    let longer: serde_json::Value =
+        serde_json::from_str(include_str!("../../../../../docs/evidence/palw/pgm1-qf1-runtime/33-token-original.json"))?;
     let workload = std::env::var("PGM1_BENCH_WORKLOAD").or_else(|e| match e {
         std::env::VarError::NotPresent => Ok("three-decisions".to_owned()),
         e => Err(e),
@@ -50,9 +59,15 @@ fn compare_first_and_warm_qf1_jobs() -> Result<()> {
     let policy = standalone_weight_policy(Some(cfg.weight), cfg.cache, batch, Some(cfg.host))?;
     let artifact = TirArtifactV1::open_with_residency(Path::new(&model), policy)?;
     let mut local = bind(&artifact)?.with_gpu_required(gpu).with_prefill_batch(cfg.batch);
-    if let Some((dir, capacity)) = opts.retained_pool { local = local.with_retained_pool(dir, capacity); }
-    if let Some((dir, capacity)) = opts.scratch_pool { local = local.with_scratch_pool(dir, capacity); }
-    if let Some((host, disk)) = cfg.kv { local = local.with_kv_spill(host, disk)?; }
+    if let Some((dir, capacity)) = opts.retained_pool {
+        local = local.with_retained_pool(dir, capacity);
+    }
+    if let Some((dir, capacity)) = opts.scratch_pool {
+        local = local.with_scratch_pool(dir, capacity);
+    }
+    if let Some((host, disk)) = cfg.kv {
+        local = local.with_kv_spill(host, disk)?;
+    }
     if !verifier {
         local = local.with_retained_trace(archive.path(), retained_bytes.as_u64().unwrap())?;
     }

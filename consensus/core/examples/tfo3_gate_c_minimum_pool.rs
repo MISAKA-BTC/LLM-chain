@@ -17,9 +17,8 @@ fn main() {
     let producer = [1; 64];
     let peer = [2; 64];
     let stake = policy.verifier_min_collateral_sompi.max(1);
-    let eligible = |operator| {
-        palw_certification_pool_admits_v1(policy, policy.verifier_maturity_daa, &producer, true, 0, stake, operator)
-    };
+    let eligible =
+        |operator| palw_certification_pool_admits_v1(policy, policy.verifier_maturity_daa, &producer, true, 0, stake, operator);
     assert!(!eligible(&producer));
     assert!(eligible(&peer));
     let verifier = PalwEligibilityVerifierV1 { bond: [3; 64], operator: peer, stake };

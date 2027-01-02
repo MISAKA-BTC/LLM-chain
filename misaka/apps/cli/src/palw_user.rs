@@ -197,7 +197,12 @@ pub(crate) enum BuildCmd {
 // ---- reads -----------------------------------------------------------------------------------------------------------------------
 
 pub(crate) fn read_error(op_name: &str, op: u16, fallback: &str, e: &kaspa_rpc_core::RpcError) -> CliError {
-    if e.diagnostic().is_some() { return CliError::rpc(e, CliError::new(if rpc_error_is_connection_loss(e) { exit::COMPONENT_DOWN } else { exit::GENERIC }, e.to_string())); }
+    if e.diagnostic().is_some() {
+        return CliError::rpc(
+            e,
+            CliError::new(if rpc_error_is_connection_loss(e) { exit::COMPONENT_DOWN } else { exit::GENERIC }, e.to_string()),
+        );
+    }
     if rpc_error_is_connection_loss(e) {
         CliError::new(
             exit::COMPONENT_DOWN,
@@ -360,7 +365,9 @@ pub(crate) fn render_claim_detail(doc: &Value) -> String {
             Some("applicable") if audit["validReceipts"].is_u64() && audit["requiredReceipts"].is_u64() => {
                 out += &format!(
                     "  capacity auditor receipts {} valid / {} required  satisfied {}\n",
-                    audit["validReceipts"], audit["requiredReceipts"], reported(&audit["satisfied"])
+                    audit["validReceipts"],
+                    audit["requiredReceipts"],
+                    reported(&audit["satisfied"])
                 );
             }
             Some("not-applicable") => out += "  capacity auditor receipts not applicable\n",
@@ -1591,7 +1598,9 @@ mod tests {
         let output = render_claim_detail(&doc);
         assert!(output.contains("Final true  SecurityCertified false") && output.contains("certification (Gate C) not-certified"));
         assert!(output.contains("claim-local settlement unavailable") && output.contains("reward escrow (sompi) 0"));
-        assert!(output.contains("certification reward hold (sompi) unavailable") && output.contains("payout pending (sompi) unavailable"));
+        assert!(
+            output.contains("certification reward hold (sompi) unavailable") && output.contains("payout pending (sompi) unavailable")
+        );
         assert!(output.contains("Panel seats on record unavailable") && output.contains("capacity auditor receipts not applicable"));
         for amount in [0_u64, 320_084_650_080] {
             let mut observed = doc.clone();

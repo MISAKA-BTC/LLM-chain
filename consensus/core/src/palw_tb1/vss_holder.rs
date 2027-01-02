@@ -138,7 +138,7 @@ impl<'a> VssHolder<'a> {
     fn consistent_from_transcript(&self, transcript: &PublicTranscript, cut: Hash64) -> io::Result<Option<Vec<u8>>> {
         if !transcript.has_complaints()
             || !transcript.resolved_joint_complaints()
-            || !self.complaints_are_recorded(&transcript)
+            || !self.complaints_are_recorded(transcript)
             || transcript.reveals.contains_key(&(self.holder as usize))
         {
             return Ok(None);

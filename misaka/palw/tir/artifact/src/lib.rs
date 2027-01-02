@@ -331,7 +331,11 @@ pub struct TensorFile {
 
 impl TensorFile {
     pub fn new(file: std::fs::File) -> Self {
-        Self { file, #[cfg(not(unix))] cursor: std::sync::Mutex::new(()) }
+        Self {
+            file,
+            #[cfg(not(unix))]
+            cursor: std::sync::Mutex::new(()),
+        }
     }
 
     /// Descriptor for metadata and read-only mapping. Use read_at for payload access.
@@ -466,7 +470,11 @@ impl PalwTirContainerV1 {
 
     /// Check cooperative cancellation before each MiB of payload and after the final read.
     pub fn read_tensor_into_checked(
-        &self, param: u16, layer: Option<u16>, dst: &mut [u8], mut check: impl FnMut() -> std::io::Result<()>,
+        &self,
+        param: u16,
+        layer: Option<u16>,
+        dst: &mut [u8],
+        mut check: impl FnMut() -> std::io::Result<()>,
     ) -> Result<()> {
         let (off, len) = self.locate(param, layer).ok_or(PalwTirContainerError::NoSuchTensor { param, layer })?;
         if dst.len() as u64 != len {
@@ -595,7 +603,8 @@ mod tests {
         let replacement = path.with_extension("next");
         write_container_v1(&replacement, &p, vec![1, 2, 3], [7; 64], "{}".into(), &mut |j, l| {
             Ok(vec![0; mp.tensors[&(j, l)].to_le_bytes().len()])
-        }).unwrap();
+        })
+        .unwrap();
         std::fs::rename(&replacement, &path).unwrap();
         let updated = PalwTirContainerV1::open(&path).unwrap();
         assert_eq!(updated.read_tensor_bytes(0, None).unwrap(), vec![0; 64]);

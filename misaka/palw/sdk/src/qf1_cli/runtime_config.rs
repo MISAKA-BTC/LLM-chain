@@ -89,7 +89,9 @@ impl RuntimeConfig {
         if let Some((helper, _)) = &mut config.projection {
             *helper = path.parent().unwrap_or(Path::new(".")).join(&*helper);
             // Command::new treats a bare relative program name as a PATH lookup.
-            if helper.is_relative() { *helper = std::env::current_dir()?.join(&*helper); }
+            if helper.is_relative() {
+                *helper = std::env::current_dir()?.join(&*helper);
+            }
         }
         if let Some(directory) = &mut config.device_pool_directory {
             *directory = path.parent().unwrap_or(Path::new(".")).join(&*directory);
@@ -120,7 +122,9 @@ impl RuntimeConfig {
                 misaka_palw_tir_exec::projection_process::workspace_bytes(cap)?;
                 Some((path, cap))
             }
-            (Backend::WgpuProjections, _, _) => return Err("wgpu-projections requires projection_helper and projection_tile_bytes".into()),
+            (Backend::WgpuProjections, _, _) => {
+                return Err("wgpu-projections requires projection_helper and projection_tile_bytes".into());
+            }
             (_, None, None) => None,
             _ => return Err("projection helper options require the wgpu-projections backend".into()),
         };
@@ -159,7 +163,9 @@ impl RuntimeConfig {
             return Err("device_pool_directory requires a directory and a capped wgpu-projections backend".into());
         }
         let disk_pool = |pool: DiskPoolConfig| -> Result<(PathBuf, NonZeroU64)> {
-            if pool.directory.as_os_str().is_empty() { return Err("disk pool requires a directory".into()); }
+            if pool.directory.as_os_str().is_empty() {
+                return Err("disk pool requires a directory".into());
+            }
             Ok((pool.directory, NonZeroU64::new(bytes(pool.capacity_mib.get())?).unwrap()))
         };
         let scratch_pool = cfg.scratch_pool.map(disk_pool).transpose()?;
@@ -201,15 +207,21 @@ impl RuntimeConfig {
         self.host.get() - protected
     }
 
-    pub fn reserve_disclosure(&self, control: &misaka_palw_tir_exec::node::qf1::RunControl, bytes: u64)
-        -> Result<misaka_palw_tir_exec::node::memory::TirMemoryLeaseV1>
-    {
+    pub fn reserve_disclosure(
+        &self,
+        control: &misaka_palw_tir_exec::node::qf1::RunControl,
+        bytes: u64,
+    ) -> Result<misaka_palw_tir_exec::node::memory::TirMemoryLeaseV1> {
         use misaka_palw_tir_exec::node::memory::ProcessMemoryBudget;
         let pool = match &self.host_pool {
             Some((directory, bands)) => {
                 let control = control.clone();
-                ProcessMemoryBudget::install_shared_admission(self.host, directory, Some(std::sync::Arc::new(move || control.check())),
-                    Some(SharedHostAdmission { priority: HostPriority::Court, reserved_bytes: *bands }))?
+                ProcessMemoryBudget::install_shared_admission(
+                    self.host,
+                    directory,
+                    Some(std::sync::Arc::new(move || control.check())),
+                    Some(SharedHostAdmission { priority: HostPriority::Court, reserved_bytes: *bands }),
+                )?
             }
             None => ProcessMemoryBudget::install(self.host)?,
         };
@@ -222,7 +234,8 @@ impl RuntimeConfig {
         if self.host_pool.is_some() && (options.host_pool.is_some() || options.host_admission.is_some()) {
             return Err("shared host pool options overlap --runtime-config".into());
         }
-        if options.metal_shared_weights || options.gpu_required
+        if options.metal_shared_weights
+            || options.gpu_required
             || options.projection_helper.is_some()
             || options.kv.is_some()
             || options.host_bytes.is_some()
@@ -300,11 +313,7 @@ mod tests {
         let config = RuntimeConfig::parse(&source).unwrap();
         assert_eq!(config.backend, "cpu");
         for miner in [true, false] {
-            let mut options = RunOptions {
-                worker_retained_original: miner,
-                worker_original_body: !miner,
-                ..Default::default()
-            };
+            let mut options = RunOptions { worker_retained_original: miner, worker_original_body: !miner, ..Default::default() };
             config.configure_run(&mut options).unwrap();
             assert!(options.scalar_cpu);
             assert!(!options.gpu_required);
@@ -316,7 +325,8 @@ mod tests {
     fn scratch_and_retained_quotas_resolve_independent_paths_and_capacities() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config");
-        let source = format!("{CPU}[scratch_pool]\ndirectory='quota'\ncapacity_mib=1\n[retained_pool]\ndirectory='archive'\ncapacity_mib=32");
+        let source =
+            format!("{CPU}[scratch_pool]\ndirectory='quota'\ncapacity_mib=1\n[retained_pool]\ndirectory='archive'\ncapacity_mib=32");
         fs::write(&path, &source).unwrap();
         let cfg = RuntimeConfig::open(&path).unwrap();
         let mut options = RunOptions::default();
@@ -350,7 +360,8 @@ mod tests {
     fn bound_workers_use_role_reserves_from_the_same_local_policy() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("runtime.toml");
-        let source = format!("{CPU}[host_pool]\ndirectory='ledger'\nongoing_reserve_mib=128\npanel_reserve_mib=256\ncourt_reserve_mib=512");
+        let source =
+            format!("{CPU}[host_pool]\ndirectory='ledger'\nongoing_reserve_mib=128\npanel_reserve_mib=256\ncourt_reserve_mib=512");
         fs::write(&path, &source).unwrap();
         let cfg = RuntimeConfig::open(&path).unwrap();
         for (producer, verifier, evaluation, priority, mib) in [
@@ -371,7 +382,8 @@ mod tests {
         assert_eq!(cfg.host_ceiling(HostPriority::Court), 4096 << 20);
         let mut duplicate = RunOptions { host_pool: Some(dir.path()), ..Default::default() };
         assert!(cfg.configure_run(&mut duplicate).is_err());
-        for invalid in [source.replace("512", "4096"), source.replace("ledger", ""), source.replace("panel_reserve", "other_reserve")] {
+        for invalid in [source.replace("512", "4096"), source.replace("ledger", ""), source.replace("panel_reserve", "other_reserve")]
+        {
             assert!(RuntimeConfig::parse(&invalid).is_err());
         }
     }
@@ -379,8 +391,9 @@ mod tests {
     #[test]
     fn an_allowance_alone_does_not_promote_auto_to_gpu() {
         let config = RuntimeConfig::parse(&format!("{CPU}device_budget_mib = 1")).unwrap();
-        let metal = misaka_palw_sdk::lineages::tir::select_budgeted_standalone_backend(config.backend, Some(config.host), config.device)
-            .unwrap();
+        let metal =
+            misaka_palw_sdk::lineages::tir::select_budgeted_standalone_backend(config.backend, Some(config.host), config.device)
+                .unwrap();
         assert!(!metal);
     }
 

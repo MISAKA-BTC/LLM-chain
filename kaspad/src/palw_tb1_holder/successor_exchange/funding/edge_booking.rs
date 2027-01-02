@@ -269,6 +269,7 @@ pub(super) fn reserved_frame(fees: &Fees, genesis: Hash64, assignment: Hash64, t
 
 // The approval token is never a spendable packet. A separate payer may
 // only consume a published, duty-signed frame from its approved inbox.
+#[expect(clippy::too_many_arguments, reason = "Keep the existing role, ownership and deadline inputs explicit at this boundary.")]
 pub(super) fn pay_consistency(
     fees: &mut Fees,
     root: &Path,
@@ -414,6 +415,7 @@ pub(super) fn pay_consistency(
     Ok(Some(tx))
 }
 
+#[expect(clippy::too_many_arguments, reason = "Keep the existing role, ownership and deadline inputs explicit at this boundary.")]
 pub(super) fn prepare(
     fees: &mut Fees,
     root: &Path,
@@ -502,10 +504,10 @@ pub(super) fn prepare(
                 coins[index].push((src.transaction_id.as_bytes(), src.index));
                 continue;
             }
-            if let Some(seat) = (0..4u8).find(|s| *packet_name == format!("duty-key-{s}.packet")) {
-                if index != 0 || !native.palw_tb1_check_duty_key_packet(tip, assignment, seat, &packet)? {
-                    return Ok(None);
-                }
+            if let Some(seat) = (0..4u8).find(|s| *packet_name == format!("duty-key-{s}.packet"))
+                && (index != 0 || !native.palw_tb1_check_duty_key_packet(tip, assignment, seat, &packet)?)
+            {
+                return Ok(None);
             }
             let Some(coin) = job_preflight::selected_coin(native, src)? else { return Ok(None) };
             let (prepared, quote) =

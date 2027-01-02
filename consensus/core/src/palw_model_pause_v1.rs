@@ -128,7 +128,11 @@ fn registered_model_v1(
 }
 
 fn catalog_exempts(
-    state: &PalwChainStateV2, params: &crate::palw_state_v2::PalwStateParamsV2, class: Hash64, artifact: Hash64, daa: u64,
+    state: &PalwChainStateV2,
+    params: &crate::palw_state_v2::PalwStateParamsV2,
+    class: Hash64,
+    artifact: Hash64,
+    daa: u64,
 ) -> bool {
     let mirror = params.model_tier_v1();
     palw_model_tier_of_v1(mirror, &class, &artifact, false, daa).is_approved()
@@ -139,7 +143,10 @@ fn catalog_exempts(
 /// Only an additional model can acquire a funded pause receipt. A subsequent
 /// catalog designation exempts the model while retaining its receipt for undo.
 pub(crate) fn blocks_new_effect(
-    state: &PalwChainStateV2, params: &crate::palw_state_v2::PalwStateParamsV2, class: Hash64, daa: u64,
+    state: &PalwChainStateV2,
+    params: &crate::palw_state_v2::PalwStateParamsV2,
+    class: Hash64,
+    daa: u64,
 ) -> bool {
     if state.moe3_market(class).is_some() {
         return !state.common_model_authorized(class);

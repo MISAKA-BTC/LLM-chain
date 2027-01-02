@@ -10,10 +10,7 @@ use kaspa_consensus_core::{
     block::Block,
     blockstatus::BlockStatus,
     daa_score_timestamp::DaaScoreTimestamp,
-    dns_finality::{
-        ActiveValidatorSet, AttestationQualityDeficit, DnsConfirmation, StakeBondPage, StakeBondQuery, StakeBondRecord,
-        ValidatorAttestationTarget,
-    },
+    dns_finality::{ActiveValidatorSet, AttestationQualityDeficit, DnsConfirmation, StakeBondPage, StakeBondQuery, StakeBondRecord},
     errors::consensus::ConsensusResult,
     header::Header,
     mass::{ContextualMasses, NonContextualMasses},
@@ -1506,7 +1503,7 @@ impl ConsensusSessionOwned {
 
     pub async fn async_palw_preflight_common_carrier(&self, tip: BlockHash, body: &Block) -> std::io::Result<()> {
         let body = body.clone();
-        self.clone().spawn_blocking(move |c| c.palw_preflight_common_carrier(tip,&body)).await
+        self.clone().spawn_blocking(move |c| c.palw_preflight_common_carrier(tip, &body)).await
     }
 
     /// ADR-0125 §7.4: the round's view with the span's schedule and ledger, off the async runtime.

@@ -33,7 +33,7 @@ struct Base {
 const BASE_BYTES: u64 = 339;
 const LEGACY_BASE_BYTES: u64 = BASE_BYTES + 433;
 
-fn challenge<'a>(object: &'a PalwConsensusObjectV2, actor: PalwBondKeyV2, claim: Digest) -> Result<Option<&'a Action>, Error> {
+fn challenge(object: &PalwConsensusObjectV2, actor: PalwBondKeyV2, claim: Digest) -> Result<Option<&Action>, Error> {
     let PalwConsensusObjectV2::MonetaryMaterialActionV1 { action, signer, .. } = object else { return Ok(None) };
     let Action::ChallengeCurrentV4 { root, dependency, .. } = &**action else {
         return Err("checker history refuses an unbound/foreign monetary action".into());
@@ -76,10 +76,10 @@ pub(super) fn needs_finalized_view(outbox: &Path, cap: u64, actor: PalwBondKeyV2
         return Ok(true);
     }
     for slot in 0..64 {
-        if let Some(object) = read_action(outbox, slot, cap)? {
-            if challenge(&object, actor, claim)?.is_some() {
-                return Ok(true);
-            }
+        if let Some(object) = read_action(outbox, slot, cap)?
+            && challenge(&object, actor, claim)?.is_some()
+        {
+            return Ok(true);
         }
     }
     Ok(false)
@@ -103,10 +103,8 @@ pub(super) fn ensure_base(
     let network = Hash64::from_bytes(route.header.policy.network_domain);
     // A new durable subject starts only from a finalized, caught-up prefix. An
     // existing exact WAL may reconstruct its predecessor, but never rebind it.
-    if first_existing.is_none() {
-        if finalized_anchor(finalized, network, actor)? != current(route, actor)?.0 {
-            return Err(Error::NativeView("checker challenge prefix awaits own finality; no new subject".into()));
-        }
+    if first_existing.is_none() && finalized_anchor(finalized, network, actor)? != current(route, actor)?.0 {
+        return Err(Error::NativeView("checker challenge prefix awaits own finality; no new subject".into()));
     }
     if path.exists() {
         read_base(outbox, cap, network, actor, claim, enrollment, round)?;
@@ -165,10 +163,10 @@ fn read_base(
     {
         return Err("checker challenge base belongs to another actor/network/job".into());
     }
-    if let Some(legacy) = base.legacy {
-        if native_anchor(network, actor, Some(&legacy), None).map_err(str::to_string)? != base.anchor {
-            return Err("checker legacy challenge bridge differs".into());
-        }
+    if let Some(legacy) = base.legacy
+        && native_anchor(network, actor, Some(&legacy), None).map_err(str::to_string)? != base.anchor
+    {
+        return Err("checker legacy challenge bridge differs".into());
     }
     Ok(base)
 }
@@ -205,11 +203,11 @@ pub(super) fn accepted_actions(
 ) -> Result<ChallengeObservation, Error> {
     let mut first = None;
     for slot in 0..64 {
-        if let Some(object) = read_action(outbox, slot, cap)? {
-            if challenge(&object, actor, claim)?.is_some() {
-                first = Some(object);
-                break;
-            }
+        if let Some(object) = read_action(outbox, slot, cap)?
+            && challenge(&object, actor, claim)?.is_some()
+        {
+            first = Some(object);
+            break;
         }
     }
     let empty = || ChallengeObservation { applied: [false; 64], finalized: [false; 64] };

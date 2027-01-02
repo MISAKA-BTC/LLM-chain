@@ -81,7 +81,10 @@ fn service_filter_cost() {
             values.sort_unstable();
             eprintln!(
                 "service_filter variant={variant} rows=1024 candidates={} samples=256 p50_ns={} p95_ns={} p99_ns={}",
-                candidates.len(), values[127], values[243], values[253]
+                candidates.len(),
+                values[127],
+                values[243],
+                values[253]
             );
         }
     }

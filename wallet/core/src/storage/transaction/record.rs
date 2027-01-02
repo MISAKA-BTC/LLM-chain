@@ -392,7 +392,11 @@ impl TransactionRecord {
 
     fn display_period(&self) -> u64 {
         let params = NetworkParams::from(self.network_id);
-        if self.is_coinbase() { params.coinbase_transaction_maturity_period_daa() } else { params.user_transaction_maturity_period_daa() }
+        if self.is_coinbase() {
+            params.coinbase_transaction_maturity_period_daa()
+        } else {
+            params.user_transaction_maturity_period_daa()
+        }
     }
 
     pub fn maturity(&self, current_daa_score: u64) -> Maturity {
@@ -448,8 +452,7 @@ impl TransactionRecord {
     // that transactions in stasis are not visible to the user.
     pub fn maturity_progress(&self, current_daa_score: u64) -> Option<f64> {
         let period = self.display_period();
-        crate::utxo::reference::pending_age(self.block_daa_score, current_daa_score, period)
-            .map(|age| age as f64 / period as f64)
+        crate::utxo::reference::pending_age(self.block_daa_score, current_daa_score, period).map(|age| age as f64 / period as f64)
     }
 
     pub fn aggregate_input_value(&self) -> u64 {

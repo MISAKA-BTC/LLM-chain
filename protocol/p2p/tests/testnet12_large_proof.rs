@@ -94,7 +94,7 @@ fn large_t12_proof_restarts_at_zero_and_round_trips_above_the_old_frame_cap() {
             break result;
         }
     };
-    assert!(total >= INCIDENT_BYTES && total <= 2 << 30);
+    assert!((INCIDENT_BYTES..=2 << 30).contains(&total));
     assert!((2..=1024).contains(&pages));
     assert_eq!(received, *proof);
     assert!(Arc::ptr_eq(&received[0][0], &received[2][33 * fixture::POOL - 32_000]));

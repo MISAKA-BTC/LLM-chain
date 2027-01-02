@@ -295,7 +295,9 @@ fn retained_role_marker_never_frees_a_paid_freeze() {
             g.observe_lanes(header(n), lanes).unwrap();
         }
         assert_eq!(g.role.status(), if own { Status::TimingOnly } else { Status::OccupiedFreeze });
-        for lane in g.paid.unwrap().unwrap() { assert_eq!(lane.status(), Status::OccupiedFreeze); }
+        for lane in g.paid.unwrap().unwrap() {
+            assert_eq!(lane.status(), Status::OccupiedFreeze);
+        }
     }
 }
 
@@ -307,10 +309,8 @@ fn storage_admission_matches_encoded_batches_and_does_not_spend_role_room() {
     prior.release(id(601)).unwrap();
     let bytes = |p: Option<Paid<'_>>| {
         let mut copy = prior.clone();
-        let terms = book::reopen::Terms {
-            role: service(40, 140, 142, 90),
-            paid: p.as_ref().map(|p| (p.funding.owner, p.exec, p.panel)),
-        };
+        let terms =
+            book::reopen::Terms { role: service(40, 140, 142, 90), paid: p.as_ref().map(|p| (p.funding.owner, p.exec, p.panel)) };
         generation(&mut copy, p).unwrap().paid.unwrap();
         let mut raw = copy.encode();
         terms.append(&mut raw);
@@ -348,7 +348,9 @@ fn simultaneous_lanes_cannot_borrow_scheduled_capacity() {
     let role = service(40, 140, 142, 90);
     let mut p = paid();
     for s in [&mut p.exec, &mut p.panel] {
-        for d in &mut s.demand { d[8] = 1; }
+        for d in &mut s.demand {
+            d[8] = 1;
+        }
     }
     assert_eq!(service_partition(12, [3; 6], 3, &role, Some(&p)), Ok(true));
     for axis in 0..6 {
@@ -415,7 +417,9 @@ fn selected_supply_rechecks_live_tails_but_preserves_expired_history() {
 #[test]
 fn selected_exec_needs_both_cuts_and_first_eligible_edge() {
     let mut g = generation(&mut empty(), Some(paid())).unwrap();
-    for n in 1..=99 { g.observe_lanes(header(n), [false; 3]).unwrap(); }
+    for n in 1..=99 {
+        g.observe_lanes(header(n), [false; 3]).unwrap();
+    }
     let cuts = g.paid.as_ref().unwrap().as_ref().unwrap().each_ref().map(|lane| lane.phase_positions()[4].unwrap().block);
     let child = header(101);
     assert!(g.exec_slot(99, header(99).block, child.blue, child.daa, cuts).is_err());
@@ -452,7 +456,7 @@ fn selected_panel_replays_the_same_exec_and_never_substitutes_occupancy() {
             other[i] = id(999);
             assert!(g.panel_slot(111, child.parent, child.blue, child.daa, other, exec).is_err());
         }
-        g.observe_lanes(child, [true;3]).unwrap();
+        g.observe_lanes(child, [true; 3]).unwrap();
         assert!(g.panel_slot(112, child.block, header(113).blue, header(113).daa, cuts, exec).is_err());
     }
 }
@@ -469,12 +473,10 @@ fn preview_checks_interior_marker_collisions_without_adding_alternative_phases()
     let room = [500_000; 6];
     // At phase 0 Original occupies 116 and at phase 6 it occupies 110.
     // Neither endpoint collides with ROLE at 113, but phase 3 does.
-    assert!(matches!(check(service(1, 113, 113, 90), room),
-        Err(Error::Booking(book::Error::Capacity { edge: 113, axis: 0 }))));
+    assert!(matches!(check(service(1, 113, 113, 90), room), Err(Error::Booking(book::Error::Capacity { edge: 113, axis: 0 }))));
     // Adjacent intervals are allowed. The G14 and Final envelopes overlap.
     assert_eq!(check(service(1, 117, 117, 90), room), Ok(()));
     let mut tight = room;
     tight[0] = 2;
-    assert!(matches!(check(service(1, 117, 117, 90), tight),
-        Err(Error::Booking(book::Error::Capacity { axis: 2, .. }))));
+    assert!(matches!(check(service(1, 117, 117, 90), tight), Err(Error::Booking(book::Error::Capacity { axis: 2, .. }))));
 }

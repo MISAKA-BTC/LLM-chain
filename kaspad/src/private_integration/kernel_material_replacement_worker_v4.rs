@@ -222,11 +222,11 @@ impl PreparedKernelMaterialReplacementV4 {
                 let mut count = self.input_requests;
                 proposal = Some(decode_input::<Recovery>(&proposal_path, &self.spec, &mut count)?);
             }
-            if let Err(e) = exchange.0.replace_kernel_material_v4(&self.context, &self.bundle, &self.intent, &grant) {
-                if !warned {
-                    kaspa_core::warn!("private material replacement pending; native acceptance still unconfirmed: {e}");
-                    warned = true;
-                }
+            if let Err(e) = exchange.0.replace_kernel_material_v4(&self.context, &self.bundle, &self.intent, &grant)
+                && !warned
+            {
+                kaspa_core::warn!("private material replacement pending; native acceptance still unconfirmed: {e}");
+                warned = true;
             }
             // No queued/submitted/local marker is accepted as a native result.
             // Reads are repeated against current own state across reopen/reorg.

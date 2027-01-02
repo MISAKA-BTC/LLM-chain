@@ -48,24 +48,41 @@ pub(super) fn panel_mempool(node: &Rig) -> kaspa_mining::manager::MiningManager 
     use kaspa_mining::{AttestationMempoolPolicy, MiningCounters, manager::MiningManager};
     let params = &node.config.params;
     MiningManager::new_with_extended_config(
-        params.target_time_per_block(), false, params.max_block_mass, node.config.ram_scale, node.config.block_template_cache_lifetime,
-        std::sync::Arc::new(MiningCounters::default()), true, params.palw_model_market.is_some(), params.palw_activation_pool_fence().is_some(),
-        None, params.dns_params.as_ref().map_or_else(AttestationMempoolPolicy::disabled, AttestationMempoolPolicy::from_dns_params),
+        params.target_time_per_block(),
+        false,
+        params.max_block_mass,
+        node.config.ram_scale,
+        node.config.block_template_cache_lifetime,
+        std::sync::Arc::new(MiningCounters::default()),
+        true,
+        params.palw_model_market.is_some(),
+        params.palw_activation_pool_fence().is_some(),
+        None,
+        params.dns_params.as_ref().map_or_else(AttestationMempoolPolicy::disabled, AttestationMempoolPolicy::from_dns_params),
         kaspa_mining::mempool::config::palw_h1_carrier_priority_for(params),
-    ).with_native_queue_v30(params.palw_native_final_v27.as_ref()
-        .filter(|f| f.activation != kaspa_consensus_core::config::params::ForkActivation::never())
-        .map(|f| f.policy.queue_policy.clone())).unwrap()
+    )
+    .with_native_queue_v30(
+        params
+            .palw_native_final_v27
+            .as_ref()
+            .filter(|f| f.activation != kaspa_consensus_core::config::params::ForkActivation::never())
+            .map(|f| f.policy.queue_policy.clone()),
+    )
+    .unwrap()
 }
 
 /// Let the standard-policy mempool select both funded carriers for a heartbeat.
 pub(super) fn heartbeat_from_pool(
-    node: &mut Rig, manager: &kaspa_mining::manager::MiningManager, txs: Vec<kaspa_consensus_core::tx::Transaction>,
+    node: &mut Rig,
+    manager: &kaspa_mining::manager::MiningManager,
+    txs: Vec<kaspa_consensus_core::tx::Transaction>,
 ) -> MutableBlock {
     use kaspa_mining::mempool::tx::{Orphan, Priority, RbfPolicy};
     let ids: Vec<_> = txs.iter().map(|tx| tx.id()).collect();
     for tx in txs {
         let id = tx.id();
-        let inserted = manager.validate_and_insert_transaction(node.api().as_ref(), tx, Priority::Low, Orphan::Forbidden, RbfPolicy::Forbidden)
+        let inserted = manager
+            .validate_and_insert_transaction(node.api().as_ref(), tx, Priority::Low, Orphan::Forbidden, RbfPolicy::Forbidden)
             .expect("funded PANEL carrier admitted under standard relay policy");
         assert!(inserted.accepted.iter().any(|tx| tx.id() == id));
     }
@@ -142,12 +159,7 @@ pub(super) fn evidence_spend(
         0,
         payload,
     );
-    super::super::super::t12_round_lane_e2e::sign_spend(
-        &mut tx,
-        utxo,
-        card,
-        config.params.storage_mass_parameter,
-    );
+    super::super::super::t12_round_lane_e2e::sign_spend(&mut tx, utxo, card, config.params.storage_mass_parameter);
     tx
 }
 
@@ -639,7 +651,8 @@ pub(super) async fn release<'t>(
         node.api().checkpoint_database(&checkpoint_dir.join("before-panel-release"));
     }
     let freeze = gate.holder_freeze();
-    let packet = journal.sign_release_packet(node.api().as_ref(), freeze, q, &shares, LIMITS.message_bytes, key, rand::random()).unwrap();
+    let packet =
+        journal.sign_release_packet(node.api().as_ref(), freeze, q, &shares, LIMITS.message_bytes, key, rand::random()).unwrap();
     let packets = if let Some(s) = parent {
         send(s, &packet);
         receive::<Vec<Vec<u8>>>(s)
@@ -657,16 +670,7 @@ pub(super) async fn release<'t>(
     let records: Vec<_> = packets.iter().map(|packet| ReleaseRecord::from_packet(packet, freeze, q)).collect();
     let decoded: Vec<_> = records.iter().map(ReleaseRecord::decode).collect();
     let rows = views(&decoded, context);
-    let batch = local_evidence_carrier(
-        node,
-        parent,
-        peers,
-        0,
-        carrier.commitment,
-        carrier.payload,
-        "signed PANEL shares",
-    )
-    .await;
+    let batch = local_evidence_carrier(node, parent, peers, 0, carrier.commitment, carrier.payload, "signed PANEL shares").await;
     let api = node.api().as_ref();
     assert!(gate.propose(api, batch.hash(), exec_rows, q, LIMITS).is_err());
     let certificate_marker = gate.propose_published(api, batch.hash(), q, LIMITS).unwrap();
@@ -1007,8 +1011,12 @@ pub(super) async fn release<'t>(
                 };
                 let (model_free, payload) = read(&class, &metadata, &opening).unwrap();
                 let expected = kaspa_consensus_core::palw_tb1::qf1_work_carrier::disclosure_payload(
-                    &class.layout, &metadata, input.terms().job_tokens, &opening,
-                ).unwrap();
+                    &class.layout,
+                    &metadata,
+                    input.terms().job_tokens,
+                    &opening,
+                )
+                .unwrap();
                 assert_eq!(payload, expected);
                 assert_eq!(model_free.approval(), archived);
                 assert_eq!(model_free.execution().work(), execution.work());
@@ -1031,11 +1039,7 @@ pub(super) async fn release<'t>(
                 let mut changed = opening.clone();
                 changed.leaf_count += 1;
                 assert!(read(&class, &metadata, &changed).is_err());
-                assert!(
-                    earlier_input
-                        .read_panel_approved_qf1_publication(&branch, archived, &class, &metadata, &opening)
-                        .is_err()
-                );
+                assert!(earlier_input.read_panel_approved_qf1_publication(&branch, archived, &class, &metadata, &opening).is_err());
                 peer_log!("QF1 public metadata work key pid={} key={}", std::process::id(), model_free.execution().work());
             }
             let terminal = branch_input.read_terminal_court_at_parent(&branch, original, original_receipt, 128).unwrap();

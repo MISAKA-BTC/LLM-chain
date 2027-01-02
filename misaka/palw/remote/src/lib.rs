@@ -50,7 +50,6 @@ pub fn host_monotonic_ns() -> Option<u64> {
 }
 
 pub mod attempt;
-pub mod strict_carrier_policy;
 pub mod bondreg;
 pub mod bundle;
 pub mod checkpoint;
@@ -59,11 +58,12 @@ pub mod l2;
 /// RFC09: the fork choice under rule E + Gate C from op 203 v2 committed leaves (the full node's own readers).
 pub mod l2_rule_e;
 pub mod miner;
-pub mod private_moe2;
+pub mod opening_request;
 #[cfg(feature = "positive-panel")]
 pub mod positive_panel;
 #[cfg(feature = "positive-panel")]
 pub mod positive_panel_sources;
+pub mod private_moe2;
 pub mod proof;
 /// Lane DA16: the public material transport — artifacts (both roots of a binding) and claim material (kernel positions, V2 held units).
 pub mod public_material;
@@ -72,15 +72,16 @@ pub mod review_delivery;
 /// Lane G14-R: the kernel route's public prosecution planner — what to send next, rebuilt from public reads (restart, reorg, IBD, RPC).
 pub mod pursuit;
 pub mod register;
-pub mod relay;
 #[cfg(unix)]
 pub mod registered_artifact;
 #[cfg(unix)]
 pub mod registered_container;
+pub mod relay;
 pub mod resubmit;
-pub mod template;
+pub mod strict_carrier_policy;
 #[cfg(unix)]
 pub mod tb1_exposure;
+pub mod template;
 pub mod track;
 pub mod transport;
 pub mod trust;

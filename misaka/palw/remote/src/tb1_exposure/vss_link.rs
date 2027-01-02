@@ -61,7 +61,9 @@ impl BootstrapVssLink {
         recipient: u32,
         phase: Phase,
     ) -> io::Result<Self> {
-        if kaspa_consensus_core::palw_tb1::bootstrap::holder_plan_at(params, u64::MAX) != Some(plan.id()) || dealer as usize >= plan.holder_keys.len() {
+        if kaspa_consensus_core::palw_tb1::bootstrap::holder_plan_at(params, u64::MAX) != Some(plan.id())
+            || dealer as usize >= plan.holder_keys.len()
+        {
             return Err(invalid("VSS link differs from node bootstrap"));
         }
         let domain = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
@@ -197,7 +199,7 @@ impl BootstrapVssLink {
         aad: &[u8],
         size: usize,
     ) -> io::Result<Zeroizing<Vec<u8>>> {
-        let mut file = options().open(&path)?;
+        let mut file = options().open(path)?;
         let held = file.metadata()?;
         if !held.is_file() || held.len() != (32 + size + 16) as u64 {
             return Err(invalid("incomplete VSS sequence reservation"));
@@ -259,7 +261,7 @@ impl BootstrapVssLink {
         file.write_all(&salt)?;
         file.write_all(&sealed)?;
         file.sync_all()?;
-        std::fs::hard_link(&pending, &path)?;
+        std::fs::hard_link(&pending, path)?;
         if Self::read_record(journal, storage_key, path, aad, body.len())?.as_slice() != body {
             return Err(invalid("VSS sequence readback differs"));
         }

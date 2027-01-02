@@ -116,8 +116,7 @@ pub fn calculate_storage_mass(network_id: NetworkIdT, input_values: &NumberArray
             .iter()
             .map(|v| {
                 let amount = v.as_f64()?;
-                (amount > 0.0 && amount <= 9_007_199_254_740_991.0 && amount.fract() == 0.0)
-                    .then(|| UtxoCell::new(1, amount as u64))
+                (amount > 0.0 && amount <= 9_007_199_254_740_991.0 && amount.fract() == 0.0).then(|| UtxoCell::new(1, amount as u64))
             })
             .collect()
     };

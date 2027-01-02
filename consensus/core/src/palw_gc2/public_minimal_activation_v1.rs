@@ -488,7 +488,10 @@ mod tests {
             let pin = kaspa_hashes::Hash::from_bytes([0xcf; 32]);
             match field {
                 "version" => changed.common.version += 1,
-                "network" => { changed.common.network = other; changed.common.profile.network = other; }
+                "network" => {
+                    changed.common.network = other;
+                    changed.common.profile.network = other;
+                }
                 "genesis" => changed.common.genesis = other,
                 "public activation" => changed.prior_public_activation_id = other,
                 "base profile" => changed.common.base_profile_id = other,
@@ -531,11 +534,25 @@ mod tests {
     fn unconfigured_presets_offer_no_public_minimal_contract() {
         use crate::config::params::*;
         let presets: &[fn() -> Params] = &[
-            || MAINNET_PARAMS, || TESTNET_PARAMS, || TESTNET11_PARAMS, || DEVNET_PARAMS, || SIMNET_PARAMS,
-            mainnet_shipped_params, devnet_shipped_params, palw_rc_base_params, palw_rc_shipped_params,
-            palw_t12_base_params, palw_t12_shipped_params, palw_t12_pre_model_panel_one_params_v1, palw_t12_launch_params_v1,
-            palw_t12_release_v1_params, palw_t12_release_v2_params,
-            palw_t12_release_v3_params, palw_t12_release_v4_params, palw_t12_release_v5_params, palw_t12_release_v6_params,
+            || MAINNET_PARAMS,
+            || TESTNET_PARAMS,
+            || TESTNET11_PARAMS,
+            || DEVNET_PARAMS,
+            || SIMNET_PARAMS,
+            mainnet_shipped_params,
+            devnet_shipped_params,
+            palw_rc_base_params,
+            palw_rc_shipped_params,
+            palw_t12_base_params,
+            palw_t12_shipped_params,
+            palw_t12_pre_model_panel_one_params_v1,
+            palw_t12_launch_params_v1,
+            palw_t12_release_v1_params,
+            palw_t12_release_v2_params,
+            palw_t12_release_v3_params,
+            palw_t12_release_v4_params,
+            palw_t12_release_v5_params,
+            palw_t12_release_v6_params,
         ];
         for preset in presets {
             let params = preset();

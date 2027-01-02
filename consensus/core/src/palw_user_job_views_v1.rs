@@ -40,9 +40,7 @@ pub fn palw_kernel_classes_json_v1(
 /// Resolve the candidate policy separately from the selected epoch's
 /// already committed allocation. Neither value grants a mining licence.
 fn common_coefficient(network: Option<&crate::config::params::Params>, now: u64) -> Option<u32> {
-    network
-        .filter(|p| p.palw_common_admission_active_at(now))
-        .map(|_| crate::palw_model_tier_v1::PALW_MODEL_TIER_APPROVED_PERMILLE_V1)
+    network.filter(|p| p.palw_common_admission_active_at(now)).map(|_| crate::palw_model_tier_v1::PALW_MODEL_TIER_APPROVED_PERMILLE_V1)
 }
 
 pub fn palw_kernel_classes_with_network_v1(

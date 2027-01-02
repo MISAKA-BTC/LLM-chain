@@ -31,16 +31,17 @@ pub(super) fn at_selected(
     let anchor = state.last_point().ok_or("missing PALW anchor")?.block;
     let sink = match selected_block {
         Some(block) => block,
-        None => CachedDbItem::<Arc<VirtualState>>::new(db.clone(), DatabaseStorePrefixes::VirtualState.into())
-            .read()?
-            .ghostdag_data
-            .selected_parent,
+        None => {
+            CachedDbItem::<Arc<VirtualState>>::new(db.clone(), DatabaseStorePrefixes::VirtualState.into())
+                .read()?
+                .ghostdag_data
+                .selected_parent
+        }
     };
     let chain = DbSelectedChainStore::new(db.clone(), Empty);
     let ghosts = DbGhostdagStore::new(db, 0, Empty, Empty);
-    let (state, removed, added) = kaspa_consensus::processes::palw_state_walk::walk_to_selected_for_audit(
-        store, &chain, &ghosts, rules, state, sink,
-    )?;
+    let (state, removed, added) =
+        kaspa_consensus::processes::palw_state_walk::walk_to_selected_for_audit(store, &chain, &ghosts, rules, state, sink)?;
     Ok((state, json!({"anchor":anchor, "removed":removed, "added":added})))
 }
 

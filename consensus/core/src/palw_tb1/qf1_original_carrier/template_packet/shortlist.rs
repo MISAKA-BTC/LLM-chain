@@ -50,10 +50,10 @@ pub fn shortlist_originals(rows: [Vec<Arc<Transaction>>; 4], turn: u64) -> Vec<A
             }
             group.ambiguous |= !indices.is_empty();
             indices.push(index);
-            if let Some(id) = registration {
-                if group.registration.replace(id).is_some_and(|previous| previous != id) {
-                    group.ambiguous = true;
-                }
+            if let Some(id) = registration
+                && group.registration.replace(id).is_some_and(|previous| previous != id)
+            {
+                group.ambiguous = true;
             }
         }
     }

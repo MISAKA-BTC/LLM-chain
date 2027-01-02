@@ -31,7 +31,8 @@ impl Fence {
             prior_schedule: prior.consensus_schedule_id(),
         };
         let point = state.last_point().ok_or("missing selected state")?;
-        if !fence.valid(prior) || point.daa_score >= activation_daa
+        if !fence.valid(prior)
+            || point.daa_score >= activation_daa
             || (point.block, point.daa_score, point.blue_score) != (selected.block, selected.daa_score, selected.blue_score)
             || state.state_root() != selected.palw_state
         {
@@ -175,14 +176,19 @@ mod tests {
             assert_eq!(record["sha256"], format!("{:x}", Sha256::digest(&raw)));
             assert_eq!(record["parent"], selected.block.to_string());
             assert_eq!(record["root"], selected.palw_state.to_string());
-            let car = retain_native_carriage_decode_v1(selected.block, &raw, || borsh::from_slice::<PalwStateCarriageV2>(&raw)).unwrap();
+            let car =
+                retain_native_carriage_decode_v1(selected.block, &raw, || borsh::from_slice::<PalwStateCarriageV2>(&raw)).unwrap();
             drop(raw);
-            let state = car.try_restore_checked_v1(
-                selected.block, &bundle.state, Some(selected.palw_state),
-                prior.palw_uncertified_weightless.is_some_and(|f| f.is_active(selected.daa_score)),
-                prior.palw_canonical_work_daa(),
-                |s| s.check_gc2_configured_state(&prior).map_err(|e| PalwStateV2Error::CarriageInconsistent(e.to_string())),
-            ).unwrap();
+            let state = car
+                .try_restore_checked_v1(
+                    selected.block,
+                    &bundle.state,
+                    Some(selected.palw_state),
+                    prior.palw_uncertified_weightless.is_some_and(|f| f.is_active(selected.daa_score)),
+                    prior.palw_canonical_work_daa(),
+                    |s| s.check_gc2_configured_state(&prior).map_err(|e| PalwStateV2Error::CarriageInconsistent(e.to_string())),
+                )
+                .unwrap();
             assert!(Fence::for_selected(&prior, &state, selected, selected.daa_score).is_err());
             let fence = Fence::for_selected(&prior, &state, selected, at).unwrap();
             assert_eq!(*candidate.get_or_insert(fence), fence);

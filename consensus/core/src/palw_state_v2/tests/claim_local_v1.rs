@@ -22,6 +22,28 @@ fn extra() -> PalwTransitionExtrasV1 {
 fn parent(p: &PalwStateParamsV2) -> PalwChainStateV2 {
     apply(&PalwChainStateV2::genesis(), p, &ctx(1, 99, 1), &register_class_and_bond(), None).0
 }
+// A mid-chain activation has no proof of an empty historical root. Start
+// modern cohort cases at their actual native genesis, keeping rules() and
+// parent() unchanged for legacy and activation-boundary tests.
+fn native_parent(p: &PalwStateParamsV2, extras: &PalwTransitionExtrasV1, registration: &[PalwConsensusObjectV2]) -> PalwChainStateV2 {
+    let origin = ctx(12, 0, 0);
+    assert_eq!(extras.kernel_route.as_ref().unwrap().chain_genesis, origin.block);
+    assert!(extras.native_fact_ruleset.is_some());
+    apply_palw_transition_v2_with_extras(
+        &PalwChainStateV2::genesis(),
+        p,
+        &origin,
+        registration,
+        None,
+        false,
+        false,
+        false,
+        false,
+        extras,
+    )
+    .unwrap()
+    .0
+}
 fn step(
     s: &PalwChainStateV2,
     p: &PalwStateParamsV2,
@@ -710,6 +732,8 @@ fn rfc23s2_native_transient_journal_keeps_intermediate_values_and_refuses_discon
     let extras = extra();
     let point = ctx(2, 100, 2);
     let mut builder = TransitionBuilder::new(&before, &p, false, false, false, false, &extras);
+    // Match the fold's block context before writing any native journal entries.
+    builder.claim_local_lock_point_v6 = Some(point);
     palw_kernel_route_fold_v1::ensure_route_header(&mut builder, &point).unwrap();
     // Real journal writer seam; the row is absent in both boundary carriages.
     for value in [Some(vec![1]), Some(vec![2]), None] {
@@ -858,7 +882,12 @@ fn rfc23s2_cohort_v15_postblock_red_peers_cold_material_and_native_inverse() {
     use super::super::palw_claim_local_execution_cohort_archive_v15 as cohorts;
     use crate::palw_native_resource_v1::{native_value_requests_v1, reserve_native_requests_v1};
     let p = rules();
-    let before = parent(&p);
+    // Three concurrent 40-PWU attempts require 3 * 40 * 5 of exposure.
+    // Fund the producer at the unchanged 500-per-mille ceiling before admission.
+    let mut registration = register_class_and_bond();
+    let PalwConsensusObjectV2::BondRegistered { collateral, .. } = &mut registration[1] else { unreachable!() };
+    *collateral = 1_200;
+    let before = apply(&PalwChainStateV2::genesis(), &p, &ctx(1, 99, 1), &registration, None).0;
     let point = ctx(2, 100, 2);
     let mut extras = extra();
     assert!(
@@ -994,10 +1023,10 @@ fn rfc23s2_cohort_v15_postblock_red_peers_cold_material_and_native_inverse() {
 #[test]
 fn rfc23s2_cohort_v15_known_exact_a5_denial_survives_raw_reuse_and_f0() {
     use super::super::palw_claim_local_rewards_v1 as rewards;
-    let p = rules().with_claim_retirement_daa(30).unwrap();
-    let before = parent(&p);
+    let p = params().with_claim_local_settlement_from_daa(Some(0)).with_claim_retirement_daa(30).unwrap();
     let mut extras = extra();
     extras.native_fact_ruleset = Some(kaspa_hashes::Hash::from_bytes([15; 32]));
+    let before = native_parent(&p, &extras, &register_class_and_bond());
     let id = h64(0xFC);
     let birth = ctx(2, 100, 2);
     let old_object = fp_commit(0xFC, 60, 3);
@@ -1225,10 +1254,10 @@ fn rfc23s2_cohort_v15_known_exact_a5_denial_survives_raw_reuse_and_f0() {
 #[test]
 fn rfc23s2_owner18_actual_current_and_held_retirement_survive_cold_and_undo() {
     use super::super::palw_claim_local_legacy_terminal_v18 as owner;
-    let p = rules().with_claim_retirement_daa(1).unwrap();
+    let p = params().with_claim_local_settlement_from_daa(Some(0)).with_claim_retirement_daa(1).unwrap();
     let mut x = extra();
     x.native_fact_ruleset = Some(crate::Hash::from_bytes([18; 32]));
-    let s1 = parent(&p);
+    let s1 = native_parent(&p, &x, &register_class_and_bond());
     let env = attempt(40, 1);
     let id = attempt_id_v2(&env.attempt);
     let born = ctx(2, 100, 2);
@@ -1485,10 +1514,10 @@ fn assert_canonical_descriptor_image_v27(state: &PalwChainStateV2, params: &Palw
 #[test]
 fn rfc23_targeted_native_material_ignores_an_unrelated_birth_body() {
     use super::super::{palw_claim_local_retired_dependency_material_v24 as related, palw_claim_local_source_admission_v8 as source};
-    let p = rules();
-    let before = parent(&p);
+    let p = params().with_claim_local_settlement_from_daa(Some(0));
     let mut x = extra();
     x.native_fact_ruleset = Some(crate::Hash::from_bytes([24; 32]));
+    let before = native_parent(&p, &x, &register_class_and_bond());
     let a = attempt(40, 2401);
     let aid = attempt_id_v2(&a.attempt);
     let aborn = ctx(2, 100, 2);

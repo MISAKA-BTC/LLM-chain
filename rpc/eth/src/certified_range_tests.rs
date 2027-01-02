@@ -63,11 +63,7 @@ impl EthProvider for Provider {
     }
     async fn account_at(&self, _: [u8; 20], selector: BlockId) -> EthResult<Option<EvmAccountSnapshot>> {
         self.calls.lock().unwrap().push(Call::Account(selector));
-        if self.read_fault {
-            Err(EthRpcError::server("requested historical state unavailable"))
-        } else {
-            Ok(None)
-        }
+        if self.read_fault { Err(EthRpcError::server("requested historical state unavailable")) } else { Ok(None) }
     }
     async fn eth_call(&self, _: EthCallRequest, _: BlockId) -> EthResult<Vec<u8>> {
         unreachable!()

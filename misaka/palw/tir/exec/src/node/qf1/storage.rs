@@ -15,8 +15,8 @@ pub(super) fn reserve_disk(
     crate::shared_pool::reserve_named(directory, ledger, capacity, bytes, Some(std::sync::Arc::new(move || control.check())))
 }
 
-pub(super) use crate::shared_pool::SCRATCH_POOL;
 pub(super) use crate::shared_pool::RETAINED_POOL;
+pub(super) use crate::shared_pool::SCRATCH_POOL;
 pub(super) const RETAINED_LEASE: &str = ".qf1-retained-quota-v1";
 
 pub(super) fn transfer_retained(record: tempfile::NamedTempFile, generation: &Path) -> std::io::Result<()> {

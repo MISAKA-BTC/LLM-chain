@@ -3,10 +3,10 @@
 use super::*;
 use kaspa_consensus_core::{block::Block, palw_state_v2::PalwChainStateV2};
 
-#[path = "paid_retirement_extension.rs"]
-mod paid_retirement_extension;
 #[path = "paid_material_gc.rs"]
 mod paid_material_gc;
+#[path = "paid_retirement_extension.rs"]
+mod paid_retirement_extension;
 
 fn selected_launch_state(
     native: &crate::consensus::Consensus,
@@ -17,11 +17,9 @@ fn selected_launch_state(
     let chain = native.storage.selected_chain_store.read().clone();
     let store = native.storage.palw_state_v2_store.read();
     let (_, anchor) = store.load_tip(params).unwrap().unwrap();
-    crate::processes::palw_state_walk::walk_to_selected_for_audit(
-        &store, &chain, &native.storage.ghostdag_store, params, anchor, tip,
-    )
-    .unwrap()
-    .0
+    crate::processes::palw_state_walk::walk_to_selected_for_audit(&store, &chain, &native.storage.ghostdag_store, params, anchor, tip)
+        .unwrap()
+        .0
 }
 
 #[derive(Debug, PartialEq)]
@@ -41,17 +39,31 @@ fn economic_inventory(state: &PalwChainStateV2) -> EconomicInventory {
         palw_state_v2::{PalwBondKeyV2, PalwClaimSourceV2, palw_court_conviction_offence_id_v1},
     };
     let mut rows = std::collections::BTreeMap::from([
-        ("legacyMarket", state.model_markets_iter().count()), ("moe3Market", 0), ("positionBalance", 0),
-        ("permanentLp", 0), ("registrantLot", 0), ("miningLot", 0), ("panelLot", 0), ("gateCLot", 0), ("tb1HolderLot", 0), ("commonServiceLot", 0),
-        ("modelRetirement", 0), ("courtCollection", 0), ("outstandingReceipt", 0),
+        ("legacyMarket", state.model_markets_iter().count()),
+        ("moe3Market", 0),
+        ("positionBalance", 0),
+        ("permanentLp", 0),
+        ("registrantLot", 0),
+        ("miningLot", 0),
+        ("panelLot", 0),
+        ("gateCLot", 0),
+        ("tb1HolderLot", 0),
+        ("commonServiceLot", 0),
+        ("modelRetirement", 0),
+        ("courtCollection", 0),
+        ("outstandingReceipt", 0),
     ]);
     let seed_line = kaspa_consensus_core::palw_context_ladder::palw_a16_context_row_profile_v7(
         kaspa_consensus_core::config::params::PALW_T12_DENSE_N_CTX,
-    ).unwrap().shape_profile_id();
-    let seeded_market = state.model_market(&seed_line).map(|market| serde_json::json!({
-        "model":seed_line, "seedSompi":market.seed_sompi, "pledgedSompi":market.seed_pledged_sompi,
-        "seededBy":market.seeded_by, "openedDaa":market.opened_daa,
-    }));
+    )
+    .unwrap()
+    .shape_profile_id();
+    let seeded_market = state.model_market(&seed_line).map(|market| {
+        serde_json::json!({
+            "model":seed_line, "seedSompi":market.seed_sompi, "pledgedSompi":market.seed_pledged_sompi,
+            "seededBy":market.seeded_by, "openedDaa":market.opened_daa,
+        })
+    });
     let mut retirements = Vec::new();
     for (model, _) in state.classes_iter() {
         if let Some(market) = state.moe3_market(*model) {
@@ -71,7 +83,9 @@ fn economic_inventory(state: &PalwChainStateV2) -> EconomicInventory {
     let mut courts = Vec::new();
     let mut gate_c_lots = Vec::new();
     let mut gate_c_funding = std::collections::BTreeSet::new();
-    let Some(route) = state.kernel_route_state_v1() else { return EconomicInventory { rows, courts, gate_c_lots, seeded_market, retirements } };
+    let Some(route) = state.kernel_route_state_v1() else {
+        return EconomicInventory { rows, courts, gate_c_lots, seeded_market, retirements };
+    };
     // The isolated QF1/MAD2 economic owner occupies native table 212.
     for ((_, key), bytes) in route.aux.range((212, Vec::new())..).take_while(|((table, _), _)| *table == 212) {
         if let Some(raw) = key.strip_prefix(b"MOE3r").filter(|raw| raw.len() == 64) {
@@ -87,7 +101,8 @@ fn economic_inventory(state: &PalwChainStateV2) -> EconomicInventory {
             use kaspa_consensus_core::tx::TransactionOutpoint;
             let model = Hash64::from_bytes(key[5..69].try_into().unwrap());
             let miner = PalwBondKeyV2(TransactionOutpoint::new(
-                Hash64::from_bytes(key[69..133].try_into().unwrap()), u32::from_be_bytes(key[133..].try_into().unwrap()),
+                Hash64::from_bytes(key[69..133].try_into().unwrap()),
+                u32::from_be_bytes(key[133..].try_into().unwrap()),
             ));
             if state.moe3_position_atoms(model, miner) > 0 {
                 *rows.get_mut("positionBalance").unwrap() += 1;
@@ -96,7 +111,8 @@ fn economic_inventory(state: &PalwChainStateV2) -> EconomicInventory {
             // BMR1 GateCAttestor pointers are sorted by claim, funding transaction and big-endian outpoint index.
             let claim = Hash64::from_bytes(key[2..66].try_into().unwrap());
             let funding = PalwBondKeyV2(kaspa_consensus_core::tx::TransactionOutpoint::new(
-                Hash64::from_bytes(key[66..130].try_into().unwrap()), u32::from_be_bytes(key[130..].try_into().unwrap()),
+                Hash64::from_bytes(key[66..130].try_into().unwrap()),
+                u32::from_be_bytes(key[130..].try_into().unwrap()),
             ));
             let lot = state.bmr1_gate_c_lot(claim, funding).expect("Gate C duty pointer must resolve to its funding lot");
             if lot.held && lot.remaining > 0 {
@@ -110,11 +126,17 @@ fn economic_inventory(state: &PalwChainStateV2) -> EconomicInventory {
             }
         } else if key.first() == Some(&b'L') && key.len() == 77 {
             if let Ok(lot) = borsh::from_slice::<Lot>(bytes)
-                && lot.held && lot.remaining > 0 && state.bmr1_lot(lot.funding, lot.index) == Some(lot) {
+                && lot.held
+                && lot.remaining > 0
+                && state.bmr1_lot(lot.funding, lot.index) == Some(lot)
+            {
                 let category = match lot.purpose {
-                    Purpose::Registrant => "registrantLot", Purpose::Mining => "miningLot",
-                    Purpose::Panel => "panelLot", Purpose::GateC => "gateCLot",
-                    Purpose::Tb1Holder => "tb1HolderLot", Purpose::CommonService => "commonServiceLot",
+                    Purpose::Registrant => "registrantLot",
+                    Purpose::Mining => "miningLot",
+                    Purpose::Panel => "panelLot",
+                    Purpose::GateC => "gateCLot",
+                    Purpose::Tb1Holder => "tb1HolderLot",
+                    Purpose::CommonService => "commonServiceLot",
                 };
                 *rows.get_mut(category).unwrap() += 1;
             }
@@ -141,9 +163,11 @@ fn economic_inventory(state: &PalwChainStateV2) -> EconomicInventory {
             let model = Hash64::from_bytes(key[1..65].try_into().unwrap());
             let id = Hash64::from_bytes(key[65..].try_into().unwrap());
             if let Some(claim) = state.claim(&id)
-                && claim.class_id == model && borsh::from_slice::<PalwBondKeyV2>(bytes).ok() == Some(claim.bond)
+                && claim.class_id == model
+                && borsh::from_slice::<PalwBondKeyV2>(bytes).ok() == Some(claim.bond)
                 && let PalwClaimSourceV2::FreePrompt { quanta, spent } = &claim.source
-                && spent.len() < *quanta as usize {
+                && spent.len() < *quanta as usize
+            {
                 *rows.get_mut("outstandingReceipt").unwrap() += 1;
             }
         }
@@ -164,8 +188,12 @@ pub(in crate::pipeline::virtual_processor::tests) async fn compare_launch_transi
 }
 
 async fn compare_launch_ledger(
-    prefix: &TestConsensus, cfg: &Config, premine: &[(TransactionOutpoint, UtxoEntry)],
-    transition: Option<Block>, retirement: Option<(Hash64, Hash64, &std::path::Path)>, check: impl Fn(&PalwChainStateV2, bool) -> serde_json::Value,
+    prefix: &TestConsensus,
+    cfg: &Config,
+    premine: &[(TransactionOutpoint, UtxoEntry)],
+    transition: Option<Block>,
+    retirement: Option<(Hash64, Hash64, &std::path::Path)>,
+    check: impl Fn(&PalwChainStateV2, bool) -> serde_json::Value,
 ) {
     let kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &cfg.params.palw_consensus_mode else {
         panic!("expected PALW consensus");
@@ -176,7 +204,9 @@ async fn compare_launch_ledger(
     let network = cfg.params.net.to_string();
     let pow = (!cfg.params.skip_proof_of_work).then_some((network.as_str(), cfg.params.heartbeat_work_log2_for_genesis()));
     let dir = kaspa_database::utils::get_kaspa_tempdir();
-    let clock = FixtureClockV1::new(transition.as_ref().map_or_else(|| prefix.get_header(common_parent).unwrap().timestamp, |block| block.header.timestamp));
+    let clock = FixtureClockV1::new(
+        transition.as_ref().map_or_else(|| prefix.get_header(common_parent).unwrap().timestamp, |block| block.header.timestamp),
+    );
     let mut pruned = cfg.clone();
     pruned.is_archival = false;
     let start = |role: &str, settings: &Config, seed: bool, reopen: bool| {
@@ -184,8 +214,12 @@ async fn compare_launch_ledger(
         if !reopen {
             std::fs::create_dir(&root).unwrap();
         }
-        let management = ConnBuilder::default().with_files_limit(20).with_create_if_missing(!reopen)
-            .with_db_path(root.join("management")).build().unwrap();
+        let management = ConnBuilder::default()
+            .with_files_limit(20)
+            .with_create_if_missing(!reopen)
+            .with_db_path(root.join("management"))
+            .build()
+            .unwrap();
         if !reopen {
             let path = reserve_existing_entry_v1(management.clone(), &root, settings);
             if seed {
@@ -204,8 +238,14 @@ async fn compare_launch_ledger(
         let (tx, rx) = async_channel::unbounded();
         let notifications = Arc::new(ConsensusNotificationRoot::new(tx));
         let factory = Factory::retained_wire_fixture_v1(
-            management, settings, root.clone(), notifications.clone(), premine,
-            settings.params.genesis.hash, &settings.params.consensus_params_id().to_string(), clock.clone(),
+            management,
+            settings,
+            root.clone(),
+            notifications.clone(),
+            premine,
+            settings.params.genesis.hash,
+            &settings.params.consensus_params_id().to_string(),
+            clock.clone(),
         );
         // The Factory checks that the notification channel remains open when it creates a staging DB.
         (WireNode::start(factory, settings, notifications, root.join("addresses"), role == "archive"), rx)
@@ -220,7 +260,9 @@ async fn compare_launch_ledger(
         let (open, terminal) = paid_retirement_extension::append(&archive, cfg, &clock, model, awarded, journal).await;
         opening_block = Some(open);
         Some(terminal)
-    } else { transition };
+    } else {
+        transition
+    };
     let initial_tip = if opening_block.is_some() {
         transition.as_ref().unwrap().hash()
     } else if let Some(block) = &transition {
@@ -236,21 +278,28 @@ async fn compare_launch_ledger(
             while !source.flow.hub().has_peers() || !peer.flow.hub().has_peers() {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
-        }).await.unwrap();
+        })
+        .await
+        .unwrap();
     };
     let converge = async |peer: &WireNode, tip: Hash64| {
         source.announce(tip).await;
         tokio::time::timeout(Duration::from_secs(if external { 900 } else { 60 }), async {
             loop {
                 let receiver = peer.factory.retained_fixture_active_consensus_v1();
-                if receiver.get_sink() == tip && receiver.pruning_point() == archive.pruning_point()
-                    && receiver.is_pruning_utxoset_stable() && !peer.flow.is_ibd_running() {
+                if receiver.get_sink() == tip
+                    && receiver.pruning_point() == archive.pruning_point()
+                    && receiver.is_pruning_utxoset_stable()
+                    && !peer.flow.is_ibd_running()
+                {
                     break;
                 }
                 assert!(peer.flow.hub().has_peers(), "economic IBD peer disconnected");
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
-        }).await.expect("economic pruned peer did not converge");
+        })
+        .await
+        .expect("economic pruned peer did not converge");
     };
     let compare = |peer: &WireNode, tip, on_a, stage| {
         use sha3::{Digest, Sha3_512};
@@ -286,10 +335,12 @@ async fn compare_launch_ledger(
         let mut oldest = None;
         for (id, row) in left.claims_iter() {
             let owes = |node: &crate::consensus::Consensus| {
-                node.palw_material_retention_owed_v1(*id).or_else(|_| {
-                    node.palw_claim_detail_v1(*id)?;
-                    node.palw_material_retention_owed_v1(*id)
-                }).expect("missing material retention decision on stable cut")
+                node.palw_material_retention_owed_v1(*id)
+                    .or_else(|_| {
+                        node.palw_claim_detail_v1(*id)?;
+                        node.palw_material_retention_owed_v1(*id)
+                    })
+                    .expect("missing material retention decision on stable cut")
             };
             let owed = owes(&archive);
             assert_eq!(owed, owes(&receiver), "different GC decisions for {id}");
@@ -351,7 +402,9 @@ async fn compare_launch_ledger(
     let held_capture = if external && let Some(manifest) = std::env::var_os("MISAKA_PRIVATE_PAID_MATERIALS") {
         assert!(retirement.is_none());
         Some(paid_material_gc::measure(&source, &fresh[0].1, &dir.path().join("pruned"), cfg, manifest.as_ref()).await)
-    } else { None };
+    } else {
+        None
+    };
     storage_boundary("compaction-start");
     for (_, peer, _, _) in &fresh {
         let active = peer.factory.retained_fixture_active_consensus_v1();
@@ -367,26 +420,36 @@ async fn compare_launch_ledger(
         cold.push((peer, notifications));
     }
     emit(cold.iter().map(|(peer, _)| compare(peer, initial_tip, true, "cold-reopen")).collect());
-    if let Some(held) = &held_capture { held.check(&cold[0].0, cfg, "cold-reopen"); }
-    for (peer, _) in &cold { connect(peer).await; }
+    if let Some(held) = &held_capture {
+        held.check(&cold[0].0, cfg, "cold-reopen");
+    }
+    for (peer, _) in &cold {
+        connect(peer).await;
+    }
     let economic_block = if let Some(block) = transition {
         block
     } else {
         let first = launch_heartbeat_blocks(&archive, &clock, step, 0xca00, 1, pow).await.pop().unwrap();
-        for (peer, _) in &cold { converge(peer, first.hash()).await; }
+        for (peer, _) in &cold {
+            converge(peer, first.hash()).await;
+        }
         first
     };
     let branch_a = economic_block.hash();
     // Produce both continuations independently on the same accepted prefix.
     let (alternative, _alternative_notifications) = start("fork", cfg, false, false);
     let alt = alternative.factory.retained_fixture_active_consensus_v1();
-    if let Some(open) = &opening_block { alt.validate_and_insert_block(open.clone()).virtual_state_task.await.unwrap(); }
+    if let Some(open) = &opening_block {
+        alt.validate_and_insert_block(open.clone()).virtual_state_task.await.unwrap();
+    }
     let b = launch_heartbeat_blocks(&alt, &clock, step, 0xb100, 2, pow).await;
     drop(alt);
     alternative.stop().await;
     let (continued, _continued_notifications) = start("continued", cfg, false, false);
     let miner = continued.factory.retained_fixture_active_consensus_v1();
-    if let Some(open) = opening_block { miner.validate_and_insert_block(open).virtual_state_task.await.unwrap(); }
+    if let Some(open) = opening_block {
+        miner.validate_and_insert_block(open).virtual_state_task.await.unwrap();
+    }
     miner.validate_and_insert_block(economic_block).virtual_state_task.await.unwrap();
     let a = launch_heartbeat_blocks(&miner, &clock, step, 0xa100, 2, pow).await;
     drop(miner);
@@ -407,10 +470,14 @@ async fn compare_launch_ledger(
             points.push(compare(peer, end, on_a, stage));
         }
         emit(points);
-        if let Some(held) = &held_capture { held.check(&cold[0].0, cfg, stage); }
+        if let Some(held) = &held_capture {
+            held.check(&cold[0].0, cfg, stage);
+        }
         prior = end;
     }
-    for (peer, _notifications) in cold { peer.stop().await; }
+    for (peer, _notifications) in cold {
+        peer.stop().await;
+    }
     drop(archive);
     source.stop().await;
 }
@@ -438,8 +505,7 @@ async fn stopped_paid_launch_ledger_pruned_wire() {
     use kaspa_consensus_core::config::drill::{PalwDrillSaltV1, palw_t12_drill_genesis_utxos_v1};
     let probe = PathBuf::from(std::env::var_os("MISAKA_PRIVATE_MARKET_PROBE").expect("use the volume sampler"));
     let scratch = probe.parent().unwrap();
-    let handoff: StoppedLaunchLedger =
-        serde_json::from_slice(&std::fs::read(scratch.join("launch-input.json")).unwrap()).unwrap();
+    let handoff: StoppedLaunchLedger = serde_json::from_slice(&std::fs::read(scratch.join("launch-input.json")).unwrap()).unwrap();
     assert_eq!(handoff.version, 1);
     let extension = std::env::var("MISAKA_PRIVATE_RETIRE_AUX_MODEL").ok().map(|s| s.parse::<Hash64>().unwrap());
     let salt = PalwDrillSaltV1::from_hex(&handoff.salt).unwrap();
@@ -454,8 +520,12 @@ async fn stopped_paid_launch_ledger_pruned_wire() {
     cfg.palw_drill_genesis_salt = Some(salt);
     let mut reopen = cfg.clone();
     reopen.process_genesis = false;
-    let db = ConnBuilder::default().with_files_limit(40).with_db_path(scratch.join("stopped-input"))
-        .with_create_if_missing(false).build().unwrap();
+    let db = ConnBuilder::default()
+        .with_files_limit(40)
+        .with_db_path(scratch.join("stopped-input"))
+        .with_create_if_missing(false)
+        .build()
+        .unwrap();
     let (tx, _rx) = async_channel::unbounded();
     let prefix = TestConsensus::with_db(db, &reopen, tx);
     assert_eq!(prefix.get_sink(), handoff.tip);
@@ -468,7 +538,9 @@ async fn stopped_paid_launch_ledger_pruned_wire() {
     let original_award = prefix.get_block(handoff.award_block).unwrap();
     assert_eq!(original_award.hash(), handoff.award_block);
     let reference = kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference::from_transactions(
-        original_award.transactions.iter()).unwrap();
+        original_award.transactions.iter(),
+    )
+    .unwrap();
     assert_eq!(reference.claim, handoff.claim);
     assert!(prefix.is_chain_ancestor_of(handoff.award_block, tip).unwrap());
     // Require archived bodies strictly below the actual pruning point.
@@ -477,7 +549,8 @@ async fn stopped_paid_launch_ledger_pruned_wire() {
     let old = prefix.get_header(point).unwrap().direct_parents()[0];
     assert_eq!(prefix.get_block(old).unwrap().hash(), old);
     let read = |state: &PalwChainStateV2, _on_a: bool| {
-        let receipt = state.moe3_terminal_award(handoff.claim, &reference.attempt)
+        let receipt = state
+            .moe3_terminal_award(handoff.claim, &reference.attempt)
             .expect("the restored claim, source, work and attempt must name the same award");
         assert_eq!(receipt.reservation, reference.reservation);
         assert!(reference.check_parent_unspent(state).is_err());
@@ -491,8 +564,11 @@ async fn stopped_paid_launch_ledger_pruned_wire() {
     };
     read(&state, true);
     let EconomicInventory { rows: inventory, courts, gate_c_lots, seeded_market, retirements } = economic_inventory(&state);
-    eprintln!("launch source {}", serde_json::json!({"tip":tip, "stateRoot":state.state_root(),
-        "inventory":inventory, "courtCollections":courts, "gateCLots":gate_c_lots, "seededMarket":seeded_market, "retirements":retirements, "scratchRetiredModel":extension}));
+    eprintln!(
+        "launch source {}",
+        serde_json::json!({"tip":tip, "stateRoot":state.state_root(),
+        "inventory":inventory, "courtCollections":courts, "gateCLots":gate_c_lots, "seededMarket":seeded_market, "retirements":retirements, "scratchRetiredModel":extension})
+    );
     let awarded = state.moe3_award_receipt(handoff.claim).unwrap().model;
     // Rotate the reopened scratch state across the actual award, not only
     // across descendants which already contain its one-use rows on both forks.
@@ -508,14 +584,18 @@ async fn stopped_paid_launch_ledger_pruned_wire() {
         if point.block == handoff.award_block {
             let paid = cursor.moe3_award_receipt(reference.claim).unwrap();
             assert_eq!(before.last_point().unwrap().block, paid.source);
-            assert!(before.moe3_award_receipt(reference.claim).is_none() && !before.moe3_work_consumed(paid.work)
-                && !before.moe3_attempt_consumed(&reference.attempt));
+            assert!(
+                before.moe3_award_receipt(reference.claim).is_none()
+                    && !before.moe3_work_consumed(paid.work)
+                    && !before.moe3_attempt_consumed(&reference.attempt)
+            );
             assert!(reference.check_parent_unspent(&before).is_ok());
             assert!(reference.check_parent_reservation(&before, point.daa_score).is_ok());
             assert!(reference.check_parent_unspent(&cursor).is_err());
             assert!(reference.check_parent_reservation(&cursor, point.daa_score).is_err());
             let alias = kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference {
-                claim: paid.source, ..reference
+                claim: paid.source,
+                ..reference
             };
             assert_ne!(alias.claim, reference.claim);
             assert!(cursor.moe3_award_receipt(alias.claim).is_none() && alias.check_parent_unspent(&cursor).is_err());

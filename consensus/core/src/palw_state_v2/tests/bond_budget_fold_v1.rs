@@ -104,7 +104,7 @@ fn allocation_view_reports_only_models_and_their_remaining_block_units() {
 
 #[test]
 fn allocation_coefficient_uses_the_recorded_epoch_and_keeps_the_historical_tier() {
-    use crate::config::params::{palw_t12_shipped_params, PALW_T12_COMMON_ADMISSION_FENCE_DAA_V1 as CUT};
+    use crate::config::params::{PALW_T12_COMMON_ADMISSION_FENCE_DAA_V1 as CUT, palw_t12_shipped_params};
     use crate::palw_user_status_v1::palw_model_allocation_with_network_v1;
 
     let network = palw_t12_shipped_params();
@@ -116,15 +116,15 @@ fn allocation_coefficient_uses_the_recorded_epoch_and_keeps_the_historical_tier(
     let weight = PalwAllocationWeightV1::from_u64(1);
     budget.models.insert(model, PalwModelBudgetRowV1 { epoch: 4, capital: 1, weight, reserved_sompi: 0 });
     let params = params().with_bond_budget(Some(mirror)).with_model_tier_v1(Some(tier));
-    let (mut state, _) = apply_palw_transition_v3(
-        &PalwChainStateV2::genesis(), &params, &ctx(1, CUT, 1), &[], PalwBlockWorkV3::None,
-    ).unwrap();
+    let (mut state, _) =
+        apply_palw_transition_v3(&PalwChainStateV2::genesis(), &params, &ctx(1, CUT, 1), &[], PalwBlockWorkV3::None).unwrap();
     state.bond_budget = Some(budget);
     let read = |state: &PalwChainStateV2, network| {
         palw_model_allocation_with_network_v1(state, &params, Some(&model), CUT + 1, network).unwrap()["models"][0].clone()
     };
     for (index, start_daa, coefficient) in [(4, CUT - 1, 300), (4, CUT, 1000), (5, CUT, 300), (4, CUT + 1, 300)] {
-        state.bond_budget.as_mut().unwrap().header.allocation = Some(PalwAllocationEpochV1 { index, start_daa, sum_a: weight, accrued_sompi: 0 });
+        state.bond_budget.as_mut().unwrap().header.allocation =
+            Some(PalwAllocationEpochV1 { index, start_daa, sum_a: weight, accrued_sompi: 0 });
         let row = read(&state, Some(&network));
         assert_eq!(row["cPermille"], coefficient);
         assert_eq!(row["historicalTierCPermille"], 300);
@@ -2190,9 +2190,18 @@ fn bmr1_ordinary_mining_principal_tracks_real_claims_and_original_hold() {
             let claim = mined.claim(&id).unwrap();
             let model = claim.class_id;
             let owner = mined.bond(&bond).unwrap().operator_id;
-            let resolve = |state: &PalwChainStateV2, claim, duty, index| state.bmr1_court_recovery_plan(
-                h64(80), h64(81), claim, model, owner, crate::palw_bmr1::Purpose::Mining, 1, &[Bmr1CourtLot { duty, bond, index, maximum: 1 }],
-            );
+            let resolve = |state: &PalwChainStateV2, claim, duty, index| {
+                state.bmr1_court_recovery_plan(
+                    h64(80),
+                    h64(81),
+                    claim,
+                    model,
+                    owner,
+                    crate::palw_bmr1::Purpose::Mining,
+                    1,
+                    &[Bmr1CourtLot { duty, bond, index, maximum: 1 }],
+                )
+            };
             assert!(resolve(&mined, id, Bmr1Duty::Producer, 2).is_ok());
             assert!(resolve(&mined, id, Bmr1Duty::Escrow, 1).is_ok());
             assert_eq!(resolve(&mined, id, Bmr1Duty::Producer, 1).unwrap_err(), crate::palw_bmr1::Refusal::WrongSource);
@@ -2297,10 +2306,18 @@ fn bmr1_priced_receipt_budget_keeps_actual_collateral_until_original_retention()
     let lead_id = attempt_id_v2(&attempt.attempt);
     let mined = fold(&init.state, PalwBlockContextV2 { subsidy: 50, ..ctx(2, 101, 2) }, &[], PalwBlockWorkV3::Attempt(&attempt));
     let lead = mined.claim(&lead_id).unwrap();
-    let escrow = |state: &PalwChainStateV2, id, index, maximum| state.bmr1_court_recovery_plan(
-        h64(80), h64(81), id, lead.class_id, mined.bond(&lead.bond).unwrap().operator_id,
-        crate::palw_bmr1::Purpose::Mining, maximum, &[Bmr1CourtLot { duty: Bmr1Duty::Escrow, bond: lead.bond, index, maximum }],
-    );
+    let escrow = |state: &PalwChainStateV2, id, index, maximum| {
+        state.bmr1_court_recovery_plan(
+            h64(80),
+            h64(81),
+            id,
+            lead.class_id,
+            mined.bond(&lead.bond).unwrap().operator_id,
+            crate::palw_bmr1::Purpose::Mining,
+            maximum,
+            &[Bmr1CourtLot { duty: Bmr1Duty::Escrow, bond: lead.bond, index, maximum }],
+        )
+    };
     let lot = mined.bmr1_lot(lead.bond, 1).unwrap();
     assert!(escrow(&mined, lead_id, lot.index, lot.remaining).is_ok());
     assert!(escrow(&mined, h64(82), lot.index, 1).is_err());
@@ -2312,21 +2329,28 @@ fn bmr1_priced_receipt_budget_keeps_actual_collateral_until_original_retention()
     let collateral = closed.state.bond(&lead.bond).unwrap().collateral;
     let judgement = palw_court_conviction_offence_id_v1(&lead.bond.0, &lead_id);
     assert!(reserved > lot.remaining && lot.remaining > 0);
-    assert_eq!(bmr1::producer::collect_post_final(&mut closed, lead_id, lead.bond, judgement, bond_key(2),
-        u128::from(reserved), 102).unwrap(), Some(reserved));
+    assert_eq!(
+        bmr1::producer::collect_post_final(&mut closed, lead_id, lead.bond, judgement, bond_key(2), u128::from(reserved), 102)
+            .unwrap(),
+        Some(reserved)
+    );
     let receipt = closed.state.bmr1_court_collection(judgement).unwrap();
     assert_eq!(u128::from(receipt.finder_allocation), u128::from(reserved) * 49 / 100);
     assert_eq!(receipt.initial_burn + receipt.finder_allocation, reserved);
     assert_eq!(closed.state.bond(&lead.bond).unwrap().collateral, collateral - reserved);
     assert_eq!(closed.state.bmr1_producer_tail(lead.bond, 102).unwrap(), 0);
-    let repeat = bmr1::producer::collect_post_final(&mut closed, lead_id, lead.bond, judgement, bond_key(2),
-        u128::from(reserved), 102).unwrap();
+    let repeat =
+        bmr1::producer::collect_post_final(&mut closed, lead_id, lead.bond, judgement, bond_key(2), u128::from(reserved), 102)
+            .unwrap();
     assert_eq!(repeat, Some(0));
     assert_eq!(closed.state.bond(&lead.bond).unwrap().collateral, collateral - reserved);
-    eprintln!("BMR1 accounting {}", serde_json::json!({"judgement":judgement,"claim":lead_id,"model":lead.class_id,
+    eprintln!(
+        "BMR1 accounting {}",
+        serde_json::json!({"judgement":judgement,"claim":lead_id,"model":lead.class_id,
         "fundingBond":lead.bond.0.to_string(),"collateralBefore":collateral,"collateralAfter":collateral-reserved,
         "collectedSompi":receipt.offence.collected,"finderAllocationSompi":receipt.finder_allocation,
-        "initialBurnSompi":receipt.initial_burn,"repeatCollectedSompi":repeat.unwrap()}));
+        "initialBurnSompi":receipt.initial_burn,"repeatCollectedSompi":repeat.unwrap()})
+    );
     let mut split = lead.clone();
     split.escrowed_reward /= 2;
     let mut staged = TransitionBuilder::new(&mined, &p, false, false, false, false, &extras);
@@ -2421,13 +2445,20 @@ fn bmr1_priced_receipt_budget_keeps_actual_collateral_until_original_retention()
     for (branch, expected_spent) in [(&first, 0), (&sibling, 1)] {
         let mut cancellations = Vec::new();
         let scope = branch.collect_bmr1_receipt_scope(model, 2, Some(&mut cancellations)).unwrap();
-        assert_eq!(cancellations, vec![crate::palw_bmr1::ReceiptCancellation {
-            claim: id, funding: bond, quanta: 2, spent: vec![expected_spent],
-            accepted_block: point.block, accepted_daa: point.daa_score,
-            execution_root: accepted.claim(&id).unwrap().execution_root,
-            trace_retention_daa: accepted.claim(&id).unwrap().trace_retention_daa,
-            unissued_budget_sompi: scope.unissued_budget_sompi.try_into().unwrap(),
-        }]);
+        assert_eq!(
+            cancellations,
+            vec![crate::palw_bmr1::ReceiptCancellation {
+                claim: id,
+                funding: bond,
+                quanta: 2,
+                spent: vec![expected_spent],
+                accepted_block: point.block,
+                accepted_daa: point.daa_score,
+                execution_root: accepted.claim(&id).unwrap().execution_root,
+                trace_retention_daa: accepted.claim(&id).unwrap().trace_retention_daa,
+                unissued_budget_sompi: scope.unissued_budget_sompi.try_into().unwrap(),
+            }]
+        );
         assert_eq!(scope.remaining_quanta, 1);
     }
     assert!(first.bond_budget().unwrap().claim_row(&id).unwrap().open);
@@ -2437,9 +2468,11 @@ fn bmr1_priced_receipt_budget_keeps_actual_collateral_until_original_retention()
     let mut charged = TransitionBuilder::new(&first, &p, false, false, false, false, &extras);
     let scope_before = charged.state.bmr1_retirement_lot_scope(model, 512).unwrap();
     bmr1::review_hold::open(&mut charged, case, 130).unwrap();
-    charged.write_kernel_row_encoded_v1(qf1_terminal_court::TABLE,
-        &qf1_terminal_court::key(b'Y', &model.as_bytes()), Some(&case)).unwrap();
-    let timed_extras = PalwTransitionExtrasV1 { private_common_admission: true, audit_2026_09_11_deep_active: true, ..Default::default() };
+    charged
+        .write_kernel_row_encoded_v1(qf1_terminal_court::TABLE, &qf1_terminal_court::key(b'Y', &model.as_bytes()), Some(&case))
+        .unwrap();
+    let timed_extras =
+        PalwTransitionExtrasV1 { private_common_admission: true, audit_2026_09_11_deep_active: true, ..Default::default() };
     let mut timed = TransitionBuilder::new(&first, &p, false, false, false, false, &timed_extras);
     let collateral = timed.state.bond(&bond).unwrap().collateral;
     let free = timed.state.collateral_outside_bmr1_lots(bond).unwrap().unwrap();
@@ -2486,12 +2519,19 @@ fn bmr1_priced_receipt_budget_keeps_actual_collateral_until_original_retention()
         (2, PalwFpAdmissionV3Error::QuantumOutOfRange { claim: id, index: 2, quanta: 2 }),
     ] {
         let facts = ReceiptSpendFacts { quantum_index: index, ..facts };
-        assert_eq!(receipt_items_1_to_5(&reviewing.state, &ctx(7, 131, 7), 6, 20, &beacon, &facts, None, Some(&p)).unwrap_err(), expected);
+        assert_eq!(
+            receipt_items_1_to_5(&reviewing.state, &ctx(7, 131, 7), 6, 20, &beacon, &facts, None, Some(&p)).unwrap_err(),
+            expected
+        );
     }
-    assert!(matches!(spend_at(&reviewing.state, &p, &ctx(7, 131, 7), &fp_spend(0xfc, 0)),
-        Err(PalwStateV2Error::QuantumAlreadySpent { index: 0, .. })));
-    assert!(matches!(spend_at(&reviewing.state, &p, &ctx(7, 131, 7), &fp_spend(0xfc, 2)),
-        Err(PalwStateV2Error::QuantumOutOfRange { index: 2, .. })));
+    assert!(matches!(
+        spend_at(&reviewing.state, &p, &ctx(7, 131, 7), &fp_spend(0xfc, 0)),
+        Err(PalwStateV2Error::QuantumAlreadySpent { index: 0, .. })
+    ));
+    assert!(matches!(
+        spend_at(&reviewing.state, &p, &ctx(7, 131, 7), &fp_spend(0xfc, 2)),
+        Err(PalwStateV2Error::QuantumOutOfRange { index: 2, .. })
+    ));
     assert!(!reviewing.state.bmr1_receipt_held(id, case.terms.deadline));
     let mut retirement = TransitionBuilder::new(&reviewing.state, &p, false, false, false, false, &extras);
     let root_before = retirement.state.state_root();

@@ -9,8 +9,8 @@
 //! [`PalwAttemptJournalStore`]) and the wallet (native send / consolidate) share the same key
 //! and signing path. No consensus surface — this is a node-local helper crate.
 
-pub mod palw_carrier;
 mod minimal_review_carrier;
+pub mod palw_carrier;
 mod palw_fp_answer_accounting;
 mod protected_original_v3;
 pub use protected_original_v3::{build_protected_original_carrier_v3_with, build_quoted_protected_original_carrier_v1_with};
@@ -25,11 +25,10 @@ pub use palw_fp_answer_accounting::{
 use kaspa_addresses::{Address, Prefix, Version};
 use kaspa_consensus_core::constants::{MAX_TX_IN_SEQUENCE_NUM, TX_VERSION};
 use kaspa_consensus_core::dns_finality::{
-    ATTESTATION_MLDSA87_CONTEXT, DNS_PAYLOAD_VERSION_V1, PRECOMMIT_MLDSA87_CONTEXT, PalwAttemptSignRecordV1, PrecommitEvidencePayload,
-    SignedEpochCheckOutcome, SignedEpochRecord, SlashingEvidencePayload, StakeAttestation,
-    StakeAttestationShardPayload, StakeBondPayload, StakePrecommitPayload, StakeUnbondRequestPayload, UNBOND_REQUEST_CONTEXT,
-    check_palw_attempt_sign_record_v1, check_signed_epoch_record, precommit_fault, single_attestation_shard,
-    unbond_request_message, validator_id_from_pubkey,
+    ATTESTATION_MLDSA87_CONTEXT, DNS_PAYLOAD_VERSION_V1, PalwAttemptSignRecordV1, PrecommitEvidencePayload, SignedEpochCheckOutcome,
+    SignedEpochRecord, SlashingEvidencePayload, StakeAttestation, StakeAttestationShardPayload, StakeBondPayload,
+    StakePrecommitPayload, StakeUnbondRequestPayload, UNBOND_REQUEST_CONTEXT, check_palw_attempt_sign_record_v1,
+    check_signed_epoch_record, precommit_fault, single_attestation_shard, unbond_request_message, validator_id_from_pubkey,
 };
 use kaspa_consensus_core::hashing::sighash::{Mldsa87SigHashReusedValuesUnsync, calc_mldsa87_signature_hash};
 use kaspa_consensus_core::hashing::sighash_type::SIG_HASH_ALL;
@@ -40,8 +39,8 @@ use kaspa_consensus_core::palw_freeprompt_v3::{
 };
 use kaspa_consensus_core::subnets::{
     SUBNETWORK_ID_COMPUTE_CERTIFICATE, SUBNETWORK_ID_NATIVE, SUBNETWORK_ID_PALW_FP_COMMITMENT, SUBNETWORK_ID_PRECOMMIT_EVIDENCE,
-    SUBNETWORK_ID_SLASHING_EVIDENCE, SUBNETWORK_ID_STAKE_ATTESTATION_SHARD, SUBNETWORK_ID_STAKE_BOND,
-    SUBNETWORK_ID_STAKE_UNBOND, SubnetworkId,
+    SUBNETWORK_ID_SLASHING_EVIDENCE, SUBNETWORK_ID_STAKE_ATTESTATION_SHARD, SUBNETWORK_ID_STAKE_BOND, SUBNETWORK_ID_STAKE_UNBOND,
+    SubnetworkId,
 };
 use kaspa_consensus_core::tx::{
     MutableTransaction, PopulatedTransaction, ScriptPublicKey, Transaction, TransactionInput, TransactionOutpoint, TransactionOutput,
@@ -1013,7 +1012,7 @@ impl ValidatorKey {
     ///    and the attempt it was mined under; `PalwBlockCommitmentV1::message` recomputes what is
     ///    signed. There is no input to this method that can express "an attestation".
     /// 2. **The context is [`PALW_BLOCK_COMMITMENT_MLDSA87_CONTEXT`]**, disjoint from
-    ///    [`ATTESTATION_MLDSA87_CONTEXT`], [`PRECOMMIT_MLDSA87_CONTEXT`] and the transaction
+    ///    [`ATTESTATION_MLDSA87_CONTEXT`], [`kaspa_consensus_core::dns_finality::PRECOMMIT_MLDSA87_CONTEXT`] and the transaction
     ///    context. ML-DSA binds the context into the signature, so even a digest that collided
     ///    with an attestation message would produce a signature no attestation verifier accepts.
     ///
@@ -1190,7 +1189,12 @@ impl ValidatorKey {
         kaspa_consensus_core::palw_tb1::exec_close_carrier::ExecCloseCarrier::decode(&payload, usize::from(u16::MAX), max_block_mass)
             .map_err(|why| format!("invalid TB1 EXEC close payload: {why:?}"))?;
         self.build_funded_overlay_tx(
-            kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE, payload, funding_outpoint, funding, fee, false,
+            kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+            payload,
+            funding_outpoint,
+            funding,
+            fee,
+            false,
         )
     }
 
@@ -2062,12 +2066,12 @@ impl ValidatorKey {
                 outputs.push(TransactionOutput::new(gross, order.sink(payer)));
                 gross
             }
-            Side::Limit { buy:true,.. } | Side::Replace{buy:true,..} if order.bond.is_none() => {
-                let (gross,_) = order.side.deposit().filter(|(n,_)|*n>0).ok_or("invalid limit deposit")?;
+            Side::Limit { buy: true, .. } | Side::Replace { buy: true, .. } if order.bond.is_none() => {
+                let (gross, _) = order.side.deposit().filter(|(n, _)| *n > 0).ok_or("invalid limit deposit")?;
                 outputs.push(TransactionOutput::new(gross, order.sink(payer)));
                 gross
             }
-            Side::Limit{buy:false,..}|Side::Replace{buy:false,..}|Side::Cancel{..} if order.bond.is_none()=>0,
+            Side::Limit { buy: false, .. } | Side::Replace { buy: false, .. } | Side::Cancel { .. } if order.bond.is_none() => 0,
             Side::Sell { atoms, .. } if atoms > 0 => 0,
             Side::ClaimLegacy if order.bond.is_none() => 0,
             Side::Transfer { .. } | Side::Approve { .. } | Side::TransferFrom { .. } => 0,
@@ -2080,8 +2084,13 @@ impl ValidatorKey {
         if outputs.is_empty() {
             return Err("MOE3 sell fee exhausts its funding".into());
         }
-        self.sign_funded_multi(fundings, outputs, kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
-            order.payload(), storage_mass_parameter)
+        self.sign_funded_multi(
+            fundings,
+            outputs,
+            kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+            order.payload(),
+            storage_mass_parameter,
+        )
     }
 
     /// Shared tail for native, self-funded multi-input txs: assemble the inputs,
@@ -2803,7 +2812,7 @@ mod tests {
             .unwrap(),
             "the commitment signature must verify under its own context"
         );
-        for foreign in [ATTESTATION_MLDSA87_CONTEXT, PRECOMMIT_MLDSA87_CONTEXT] {
+        for foreign in [ATTESTATION_MLDSA87_CONTEXT, kaspa_consensus_core::dns_finality::PRECOMMIT_MLDSA87_CONTEXT] {
             assert!(
                 !kaspa_txscript::verify_mldsa87_with_context(key.public_key(), message.as_bytes().as_slice(), &sig, foreign).unwrap(),
                 "a commitment signature verified under a foreign context — the domains are not disjoint"
@@ -4391,7 +4400,9 @@ mod rfc9_sighash_audit {
         let model = Hash64::from_bytes([0x44; 64]);
         let payer = Hash64::from_bytes(key.reward_spk_payload());
         let fee = 400_000;
-        for side in [Side::Buy { gross: 2_000_000, min_atoms: 11, sink_index: 0 }, Side::Sell { atoms: 11, min_net: 9 }, Side::ClaimLegacy] {
+        for side in
+            [Side::Buy { gross: 2_000_000, min_atoms: 11, sink_index: 0 }, Side::Sell { atoms: 11, min_net: 9 }, Side::ClaimLegacy]
+        {
             let order = Order { genesis, model, bond: None, deadline: 12, side };
             let tx = key.build_moe3_order_tx(order, &[(outpoint, entry.clone())], fee, 1_000_000_000_000).unwrap();
             assert_eq!(tx.payload, order.payload());
@@ -4409,8 +4420,15 @@ mod rfc9_sighash_audit {
                 // Sign a valid native transfer whose output goes to the payer, not the contract sink.
                 let mut outputs = tx.outputs.clone();
                 outputs[0].script_public_key = entry.script_public_key.clone();
-                let wrong_sink = key.sign_funded_multi(&[(outpoint, entry.clone())], outputs,
-                    kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE, order.payload(), 1_000_000_000_000).unwrap();
+                let wrong_sink = key
+                    .sign_funded_multi(
+                        &[(outpoint, entry.clone())],
+                        outputs,
+                        kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+                        order.payload(),
+                        1_000_000_000_000,
+                    )
+                    .unwrap();
                 assert!(!funded_buy_in_view(&wrong_sink, genesis, &view));
                 let wrong_sink = MutableTransaction::with_entries(wrong_sink, vec![entry.clone()]);
                 assert!(!funded_buy(&wrong_sink.as_verifiable(), genesis));

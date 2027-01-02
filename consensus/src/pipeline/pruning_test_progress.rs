@@ -42,7 +42,16 @@ impl<K: Copy + Eq> PruningWait<K> {
     const BASE: Duration = Duration::from_secs(180);
 
     pub(super) fn new(start: Instant) -> Self {
-        Self { start, changed_at: start, limit: Self::BASE, target: None, durable: None, row_bound: None, pass_started: None, high_water: 0 }
+        Self {
+            start,
+            changed_at: start,
+            limit: Self::BASE,
+            target: None,
+            durable: None,
+            row_bound: None,
+            pass_started: None,
+            high_water: 0,
+        }
     }
 
     pub(super) fn total_left(&self, now: Instant) -> Duration {
@@ -123,7 +132,14 @@ mod tests {
     const S: fn(u64) -> Duration = Duration::from_secs;
     const TARGET: (u8, u8) = (2, 5);
     fn row(start: Instant, elapsed: u64, count: u64, visited: u64) -> Traversal<(u8, u8)> {
-        Traversal { target: TARGET, reachable_rows: count, visited, started_at: start, continuously_active_since: start + S(elapsed), changed_at: start + S(elapsed) }
+        Traversal {
+            target: TARGET,
+            reachable_rows: count,
+            visited,
+            started_at: start,
+            continuously_active_since: start + S(elapsed),
+            changed_at: start + S(elapsed),
+        }
     }
 
     #[test]

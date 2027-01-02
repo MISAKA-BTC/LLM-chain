@@ -175,18 +175,14 @@ impl Clock {
         if daa >= self.lane.release_daa {
             return Status::Expired;
         }
-        if let Some(i) = self.cuts.iter().position(|&cut| cut == edge) {
-            if blue < self.lane.min_blue[i] {
-                return Status::BlueFloor;
-            }
+        if let Some(i) = self.cuts.iter().position(|&cut| cut == edge)
+            && blue < self.lane.min_blue[i]
+        {
+            return Status::BlueFloor;
         }
         // The last phase must already be visible in the parent. Test the
         // first eligible child, including the last allowed edge, exactly once.
-        if edge >= self.earliest
-            && edge > self.cuts[4]
-            && daa >= self.lane.freeze_from_daa
-            && blue >= self.lane.min_blue[5]
-        {
+        if edge >= self.earliest && edge > self.cuts[4] && daa >= self.lane.freeze_from_daa && blue >= self.lane.min_blue[5] {
             return if occupied { Status::OccupiedFreeze } else { Status::TimingOnly };
         }
         if edge == self.lane.max_edges {

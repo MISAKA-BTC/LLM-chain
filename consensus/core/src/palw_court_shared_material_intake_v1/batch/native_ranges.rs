@@ -824,20 +824,14 @@ fn project_numerical_batch_geometry_v1(
         .map_err(E::Resource)?;
     let lease = reserve_native_requests_v1(q.bytes_v1()).map_err(E::Resource)?;
     let cache_key = (claim, source.source_id_v1(), record.facts.class_id, prompt, streaming, maximum_ranges);
-    if !cfg!(test) && leaf.is_none() {
-        if let Ok(guard) = LAST_PROJECTION_CACHE.lock() {
-            if let Some((ref key, ref cached_max)) = *guard {
-                if *key == cache_key {
-                    let projection = NumericalBatchProjectionV1 {
-                        claim,
-                        source_id: source.source_id_v1(),
-                        prompt,
-                        maximums: cached_max.clone(),
-                    };
-                    return Ok((NativeRetainedV1::from_owner_reserved_v1(projection, lease), None));
-                }
-            }
-        }
+    if !cfg!(test)
+        && leaf.is_none()
+        && let Ok(guard) = LAST_PROJECTION_CACHE.lock()
+        && let Some((ref key, ref cached_max)) = *guard
+        && *key == cache_key
+    {
+        let projection = NumericalBatchProjectionV1 { claim, source_id: source.source_id_v1(), prompt, maximums: cached_max.clone() };
+        return Ok((NativeRetainedV1::from_owner_reserved_v1(projection, lease), None));
     }
     let mut maximums = Vec::with_capacity(maximum_ranges);
     let mut selected = None;
@@ -846,12 +840,22 @@ fn project_numerical_batch_geometry_v1(
     let mut inventory = crate::palw_tir_court_v1::PalwTirInventoryIndexV1::new(program);
     let summary =
         PalwTirPublicSourceV1::root_input_cover_streaming_size_v1(source, record, layout, streaming, |root, params, inputs| {
-            let ranges =
-                root_ranges_with_index_v1(claim, prompt, source, root, inputs.iter().copied(), params, program, inventory.as_ref(), maximum_ranges, &mut ids_bytes)
-                    .map_err(|error| {
-                    callback_error = Some(error);
-                    "numerical Batch range projection failed".to_string()
-                })?;
+            let ranges = root_ranges_with_index_v1(
+                claim,
+                prompt,
+                source,
+                root,
+                inputs.iter().copied(),
+                params,
+                program,
+                inventory.as_ref(),
+                maximum_ranges,
+                &mut ids_bytes,
+            )
+            .map_err(|error| {
+                callback_error = Some(error);
+                "numerical Batch range projection failed".to_string()
+            })?;
             fold_maximums(&mut maximums, ranges.values().map(|(_, bytes)| *bytes), maximum_ranges)?;
             if Some(root) == leaf {
                 selected = Some(ranges);
@@ -869,10 +873,11 @@ fn project_numerical_batch_geometry_v1(
     if summary.source_id != source.source_id_v1() {
         return Err(E::Decode("streamed Batch cover differs from the original".into()));
     }
-    if !cfg!(test) && leaf.is_none() {
-        if let Ok(mut guard) = LAST_PROJECTION_CACHE.lock() {
-            *guard = Some((cache_key, maximums.clone()));
-        }
+    if !cfg!(test)
+        && leaf.is_none()
+        && let Ok(mut guard) = LAST_PROJECTION_CACHE.lock()
+    {
+        *guard = Some((cache_key, maximums.clone()));
     }
     let projection = NumericalBatchProjectionV1 { claim, source_id: summary.source_id, prompt, maximums };
     Ok((NativeRetainedV1::from_owner_reserved_v1(projection, lease), selected))

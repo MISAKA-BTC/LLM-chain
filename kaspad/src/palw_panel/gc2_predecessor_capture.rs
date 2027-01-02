@@ -124,19 +124,18 @@ impl CaptureReader for OriginalCaptureReader {
             .resolve_or_chain(claim.class_id, class.artifact_root, |_| carriage.map(|c| (c.profile.clone(), c.canonical.clone())))
             .map_err(missing)?;
         let now = state.last_point().ok_or_else(|| bad("missing accepted history point"))?.daa_score;
-        if params.palw_tir_public_conviction_v1_fence().is_some_and(|f| f.is_active(now)) {
-            if let Some(s) = state
+        if params.palw_tir_public_conviction_v1_fence().is_some_and(|f| f.is_active(now))
+            && let Some(s) = state
                 .class_semantics_v1(&claim.class_id)
                 .filter(|s| palw_semantics_bind_claim_v1(s, class.artifact_root, Some(claim.accepted_daa)))
-            {
-                backend.set_registered_class_facts_v1(PalwFpClassFactsV3 {
-                    model_profile_id: s.model_profile_id,
-                    runtime_manifest_hash: s.runtime_manifest_hash,
-                    runtime_class_id: s.runtime_class_id,
-                    shape_profile_id: claim.class_id,
-                    cu_ruleset_id: s.cu_ruleset_id,
-                });
-            }
+        {
+            backend.set_registered_class_facts_v1(PalwFpClassFactsV3 {
+                model_profile_id: s.model_profile_id,
+                runtime_manifest_hash: s.runtime_manifest_hash,
+                runtime_class_id: s.runtime_class_id,
+                shape_profile_id: claim.class_id,
+                cu_ruleset_id: s.cu_ruleset_id,
+            });
         }
         let shape = carriage
             .map(|c| c.profile.clone())

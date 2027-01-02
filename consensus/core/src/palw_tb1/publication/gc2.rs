@@ -4,13 +4,13 @@
 
 use super::*;
 pub mod freeze_consent;
-use freeze_consent::{FreezeConsentStatement, VerifiedFreezeConsent};
 use crate::palw_gc2::{
     CertificationSubject, WorkContext,
     attestation::FrozenSelection,
     draw::{DrawPolicy, SeedMaterial},
 };
 use borsh::{BorshDeserialize, BorshSerialize};
+use freeze_consent::{FreezeConsentStatement, VerifiedFreezeConsent};
 
 /// A separate GC2 VSS RoundRef. The native GC2 owner authorizes the finite
 /// slot, roster and schedule before dealer material is sampled.
@@ -31,21 +31,26 @@ impl GateCRound {
     /// Dealer funding retains its narrower scope. It can service a full GC2
     /// contract only when the installed profile pins that exact descriptor.
     pub fn check_protocol_scope(&self, profile: crate::palw_gc2::profile::Gc2Profile, work: &WorkContext) -> io::Result<()> {
-        if self.profile != profile.dealer_id() || work.protocol_profile != profile.id()
-            || self.network != work.network_id || self.genesis != work.genesis_hash
-            || profile.manifest().network != work.network_id || profile.manifest().genesis != work.genesis_hash
-        { return Err(invalid("GC2 dealer and full work scopes differ from the installed contract")); }
+        if self.profile != profile.dealer_id()
+            || work.protocol_profile != profile.id()
+            || self.network != work.network_id
+            || self.genesis != work.genesis_hash
+            || profile.manifest().network != work.network_id
+            || profile.manifest().genesis != work.genesis_hash
+        {
+            return Err(invalid("GC2 dealer and full work scopes differ from the installed contract"));
+        }
         Ok(())
     }
 
     /// Canonical transition coordinate used by both the native freeze writer
     /// and the historical release verifier. This is not an arrival timestamp.
     pub fn freeze_position(&self, daa: u64, blue: u64) -> io::Result<u64> {
-        self.freeze_position_for_contract(daa,blue,false)
+        self.freeze_position_for_contract(daa, blue, false)
     }
 
-    pub(crate) fn freeze_position_for_contract(&self,daa:u64,blue:u64,conditional:bool)->io::Result<u64>{
-        if daa>=self.release_from_daa || blue>self.close_blue_score || (!conditional && blue!=self.close_blue_score){
+    pub(crate) fn freeze_position_for_contract(&self, daa: u64, blue: u64, conditional: bool) -> io::Result<u64> {
+        if daa >= self.release_from_daa || blue > self.close_blue_score || (!conditional && blue != self.close_blue_score) {
             return Err(invalid("GC2 freeze is outside its signed close horizon"));
         }
         position(daa, blue, 3)
@@ -108,8 +113,12 @@ pub struct SelectedOriginalReceipt {
 }
 
 fn check_selected_original(
-    receipt: Option<SelectedOriginalReceipt>, history: GateCHistory, execution_context: Hash64,
-    subject: &CertificationSubject, frozen_subject: Hash64, g14_approval: Hash64,
+    receipt: Option<SelectedOriginalReceipt>,
+    history: GateCHistory,
+    execution_context: Hash64,
+    subject: &CertificationSubject,
+    frozen_subject: Hash64,
+    g14_approval: Hash64,
 ) -> io::Result<()> {
     let subject_id = subject.subject_id().map_err(|_| invalid("invalid GC2 Original subject encoding"))?;
     let expected = SelectedOriginalReceipt {
@@ -196,8 +205,21 @@ impl<'a> GateCPublication<'a> {
         consent_block: Hash64,
         consent: &VerifiedFreezeConsent,
     ) -> io::Result<Self> {
-        Self::observe_contract(native, profile, round, work, subject, selection, policy, history, close, qualified,
-            consent_block, consent, false)
+        Self::observe_contract(
+            native,
+            profile,
+            round,
+            work,
+            subject,
+            selection,
+            policy,
+            history,
+            close,
+            qualified,
+            consent_block,
+            consent,
+            false,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -214,8 +236,21 @@ impl<'a> GateCPublication<'a> {
         consent_block: Hash64,
         consent: &VerifiedFreezeConsent,
     ) -> io::Result<Self> {
-        Self::observe_contract(native, context.profile(), &context.grant().round, work, subject, selection, policy,
-            history, close, qualified, consent_block, consent, context.event_calendar())
+        Self::observe_contract(
+            native,
+            context.profile(),
+            &context.grant().round,
+            work,
+            subject,
+            selection,
+            policy,
+            history,
+            close,
+            qualified,
+            consent_block,
+            consent,
+            context.event_calendar(),
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -257,7 +292,7 @@ impl<'a> GateCPublication<'a> {
         let header = get_header(close)?;
         let stable_block = consent_block;
         let stable = get_header(stable_block)?;
-        let closed_at = round.freeze_position_for_contract(header.daa_score, header.blue_score,event_calendar)?;
+        let closed_at = round.freeze_position_for_contract(header.daa_score, header.blue_score, event_calendar)?;
         let stable_at = position(stable.daa_score, stable.blue_score, 3)?;
         if !profile.active_at(header.daa_score)
             || !profile.active_at(stable.daa_score)
@@ -272,9 +307,8 @@ impl<'a> GateCPublication<'a> {
             return Err(invalid("GC2 freeze consent is outside the original semantic history"));
         }
         let parent = native.get_selected_parent_hash(close).map_err(Error::other)?;
-        let expected = FreezeConsentStatement::from_frozen(
-            profile, round, work, subject, selection, policy, history, close, parent, qualified,
-        )?;
+        let expected =
+            FreezeConsentStatement::from_frozen(profile, round, work, subject, selection, policy, history, close, parent, qualified)?;
         if consent.statement() != &expected {
             return Err(invalid("GC2 freeze consent changes the authenticated native assignment"));
         }
@@ -304,8 +338,8 @@ impl<'a> GateCPublication<'a> {
             return Err(invalid("GC2 TB1 branch does not commit to the preparation and freeze"));
         }
         let release_from_daa = if event_calendar { stable.daa_score } else { round.release_from_daa };
-        let first_share_position = daa_start(release_from_daa)?
-            .max(stable_at.checked_add(1).ok_or_else(|| invalid("GC2 TB1 release position overflow"))?);
+        let first_share_position =
+            daa_start(release_from_daa)?.max(stable_at.checked_add(1).ok_or_else(|| invalid("GC2 TB1 release position overflow"))?);
         if first_share_position >= daa_start(round.deadline_exclusive_daa)? {
             return Err(invalid("GC2 TB1 freeze leaves no authorized release window"));
         }
@@ -328,9 +362,13 @@ impl<'a> GateCPublication<'a> {
         Ok(Self { protocol_profile: profile.id(), gate, qualified, source, frozen_selection, first_share_position })
     }
 
-    pub fn protocol_profile(&self) -> Hash64 { self.protocol_profile }
+    pub fn protocol_profile(&self) -> Hash64 {
+        self.protocol_profile
+    }
 
-    pub fn first_share_position(&self) -> u64 { self.first_share_position }
+    pub fn first_share_position(&self) -> u64 {
+        self.first_share_position
+    }
 
     pub fn qualification(&self) -> &Tb1Qualification<'_> {
         self.qualified
@@ -355,53 +393,81 @@ impl<'a> GateCPublication<'a> {
     /// Authenticate and reconstruct a sponsor's complete release batch before signing.
     /// Source-block position and the coinbase commitment are checked by candidate_batch_marker.
     pub fn verify_sponsor_batch(&self, payload: &[u8], maximum_bytes: usize) -> io::Result<()> {
-        use crate::palw_tb1::release_batch_carrier::{assemble_schedule_releases,decode_release_batch};
         use crate::palw_native_resource_v1::reserve_native_pending_requests_v1;
-        if payload.len() > maximum_bytes {return Err(invalid("GC2 sponsor batch exceeds its signed envelope"));}
-        let limits = PublicationLimits::for_native_batch(maximum_bytes,self.qualified)?;
-        let bytes=payload.len().checked_mul(8).and_then(|n|n.checked_add(limits.matrix_cells.checked_mul(128)?))
-            .ok_or_else(||io::Error::new(io::ErrorKind::WouldBlock,"GC2 sponsor workspace overflows"))?;
-        let _owner=reserve_native_pending_requests_v1(bytes as u64).map_err(|why|io::Error::new(io::ErrorKind::WouldBlock,why.to_string()))?;
-        let rows=decode_release_batch(payload,4,limits.message_bytes).map_err(|_|invalid("invalid GC2 sponsor batch"))?;
-        if rows.len()<3 {return Err(invalid("GC2 sponsor batch has no signed quorum"));}
-        let mut packets:[Option<Vec<u8>>;4]=Default::default();
-        for retained in &rows {
-            let row=retained.view();
-            let seat=row.row.holder_slot;
-            let entry=packets.get_mut(seat).filter(|entry|entry.is_none()).ok_or_else(||invalid("duplicate GC2 release seat"))?;
-            let mut message=super::super::signatures::release_message(&row.row,limits.message_bytes)
-                .ok_or_else(||invalid("invalid GC2 signed release message"))?;
-            message.extend_from_slice(row.signature.as_slice());
-            *entry=Some(message);
+        use crate::palw_tb1::release_batch_carrier::{assemble_schedule_releases, decode_release_batch};
+        if payload.len() > maximum_bytes {
+            return Err(invalid("GC2 sponsor batch exceeds its signed envelope"));
         }
-        let checked=assemble_schedule_releases(self.qualified,Hash64::from_bytes(self.freeze_id()),
-            &packets.each_ref().map(|p|p.as_deref()),limits).map_err(|_|invalid("GC2 release shares do not reconstruct"))?;
-        if checked!=payload {return Err(invalid("GC2 release changed its canonical signed quorum"));}
+        let limits = PublicationLimits::for_native_batch(maximum_bytes, self.qualified)?;
+        let bytes = payload
+            .len()
+            .checked_mul(8)
+            .and_then(|n| n.checked_add(limits.matrix_cells.checked_mul(128)?))
+            .ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, "GC2 sponsor workspace overflows"))?;
+        let _owner = reserve_native_pending_requests_v1(bytes as u64)
+            .map_err(|why| io::Error::new(io::ErrorKind::WouldBlock, why.to_string()))?;
+        let rows = decode_release_batch(payload, 4, limits.message_bytes).map_err(|_| invalid("invalid GC2 sponsor batch"))?;
+        if rows.len() < 3 {
+            return Err(invalid("GC2 sponsor batch has no signed quorum"));
+        }
+        let mut packets: [Option<Vec<u8>>; 4] = Default::default();
+        for retained in &rows {
+            let row = retained.view();
+            let seat = row.row.holder_slot;
+            let entry = packets.get_mut(seat).filter(|entry| entry.is_none()).ok_or_else(|| invalid("duplicate GC2 release seat"))?;
+            let mut message = super::super::signatures::release_message(&row.row, limits.message_bytes)
+                .ok_or_else(|| invalid("invalid GC2 signed release message"))?;
+            message.extend_from_slice(row.signature.as_slice());
+            *entry = Some(message);
+        }
+        let checked = assemble_schedule_releases(
+            self.qualified,
+            Hash64::from_bytes(self.freeze_id()),
+            &packets.each_ref().map(|p| p.as_deref()),
+            limits,
+        )
+        .map_err(|_| invalid("GC2 release shares do not reconstruct"))?;
+        if checked != payload {
+            return Err(invalid("GC2 release changed its canonical signed quorum"));
+        }
         Ok(())
     }
     /// Validate the actual, signed reconstruction batch before its ordinary
     /// paid carrier can consume one of this contract's original service units.
     pub fn candidate_batch_marker(
-        &self, native: &dyn ConsensusApi, parent: Hash64, candidate: &Block, limits: PublicationLimits,
+        &self,
+        native: &dyn ConsensusApi,
+        parent: Hash64,
+        candidate: &Block,
+        limits: PublicationLimits,
     ) -> io::Result<[u8; 64]> {
         use crate::palw_native_resource_v1::reserve_native_pending_requests_v1;
         if !candidate.header.direct_parents().contains(&parent)
             || !native.is_chain_ancestor_of(self.gate.stable_block, parent).map_err(Error::other)?
-        { return Err(invalid("GC2 release candidate leaves its original consent branch")); }
+        {
+            return Err(invalid("GC2 release candidate leaves its original consent branch"));
+        }
         self.gate.check_window(candidate.header.daa_score)?;
-        let limits=PublicationLimits {records:limits.records.min(self.qualified.roster().coordinates.len()),..limits};
-        if limits.records < 3 || limits.records > 4 { return Err(invalid("GC2 release record bound differs from its original roster")); }
-        let bytes = limits.message_bytes.checked_mul(limits.records)
+        let limits = PublicationLimits { records: limits.records.min(self.qualified.roster().coordinates.len()), ..limits };
+        if limits.records < 3 || limits.records > 4 {
+            return Err(invalid("GC2 release record bound differs from its original roster"));
+        }
+        let bytes = limits
+            .message_bytes
+            .checked_mul(limits.records)
             .and_then(|n| n.checked_add(limits.records * (SIGNATURE_BYTES + 1024)))
             .and_then(|n| n.checked_add(limits.matrix_cells.checked_mul(128)?))
             .ok_or_else(|| Error::new(ErrorKind::WouldBlock, "GC2 release workspace overflows"))?;
-        let lease = reserve_native_pending_requests_v1(bytes as u64)
-            .map_err(|why| Error::new(ErrorKind::WouldBlock, why.to_string()))?;
+        let lease =
+            reserve_native_pending_requests_v1(bytes as u64).map_err(|why| Error::new(ErrorKind::WouldBlock, why.to_string()))?;
         let retained = release_batch_from_block(candidate, limits.records, limits.message_bytes)
             .map_err(|_| invalid("invalid GC2 release batch encoding"))?;
-        if retained.len() < 3 { return Err(invalid("GC2 release batch has no original 3-of-4 quorum")); }
+        if retained.len() < 3 {
+            return Err(invalid("GC2 release batch has no original 3-of-4 quorum"));
+        }
         let rows: Vec<_> = retained.iter().map(|row| row.view()).collect();
-        let context = Tb1ReleaseContext { round_ref: &self.gate.round, qual_root: self.gate.qual_root, freeze_id: self.gate.freeze_id };
+        let context =
+            Tb1ReleaseContext { round_ref: &self.gate.round, qual_root: self.gate.qual_root, freeze_id: self.gate.freeze_id };
         let mut prior = None;
         for signed in &rows {
             let row = signed.row;
@@ -409,54 +475,80 @@ impl<'a> GateCPublication<'a> {
                 return Err(invalid("GC2 release batch has duplicate or unordered original holders"));
             }
             prior = Some(row.holder_slot);
-            let key = self.qualified.roster().holder_keys.get(row.holder_slot)
+            let key = self
+                .qualified
+                .roster()
+                .holder_keys
+                .get(row.holder_slot)
                 .ok_or_else(|| invalid("GC2 release holder is outside the funded roster"))?;
-            let message = self.qualified.holder_release_message(&row, key, limits.message_bytes)
+            let message = self
+                .qualified
+                .holder_release_message(&row, key, limits.message_bytes)
                 .map_err(|_| invalid("GC2 release changes its prepared shares"))?;
-            if !super::super::signatures::verify(key, signed.signature.as_slice(), &message,
-                super::super::signatures::RELEASE_CONTEXT) {
+            if !super::super::signatures::verify(key, signed.signature.as_slice(), &message, super::super::signatures::RELEASE_CONTEXT)
+            {
                 return Err(invalid("GC2 release signature differs from its original assignment"));
             }
         }
         let accepted_position = position(candidate.header.daa_score, candidate.header.blue_score, 2)?;
-        let signed: BTreeMap<_, _> = rows.iter().enumerate().map(|(index, row)| (index, Tb1SignedRelease {
-            row: row.row, accepted_position, signature: row.signature.as_slice(),
-        })).collect();
+        let signed: BTreeMap<_, _> = rows
+            .iter()
+            .enumerate()
+            .map(|(index, row)| (index, Tb1SignedRelease { row: row.row, accepted_position, signature: row.signature.as_slice() }))
+            .collect();
         let cut = self.gate.release_cut(context, &candidate.header)?;
         let set = Tb1ReleaseSet::new(&cut, self.qualified, &signed, limits.records, limits.message_bytes)
             .map_err(|_| invalid("GC2 release cut is outside the original window"))?;
         let certificate = set.assemble(limits.matrix_cells).map_err(|_| invalid("GC2 release batch does not reconstruct"))?;
         set.verify_seed(&certificate).map_err(|_| invalid("GC2 release reconstruction is inconsistent"))?;
         let marker = batch_commitment(&rows, limits)?;
-        if let Some(lease) = &lease { lease.materialized_v1(); }
+        if let Some(lease) = &lease {
+            lease.materialized_v1();
+        }
         Ok(marker)
     }
 
     /// Candidate computation uses the dedicated prospective consent. It cannot
     /// enter the legacy Finalized/short-certificate publication gate.
     pub fn candidate_certificate_marker(
-        &self, native: &dyn ConsensusApi, parent: Hash64, batch: Hash64,
-        candidate: &Block, limits: PublicationLimits,
+        &self,
+        native: &dyn ConsensusApi,
+        parent: Hash64,
+        batch: Hash64,
+        candidate: &Block,
+        limits: PublicationLimits,
     ) -> io::Result<([u8; 64], Tb1BeaconSeed)> {
-        if !candidate.header.direct_parents().contains(&parent) || batch == candidate.hash()
+        if !candidate.header.direct_parents().contains(&parent)
+            || batch == candidate.hash()
             || !native.is_chain_ancestor_of(batch, parent).map_err(Error::other)?
             || !native.is_chain_ancestor_of(self.gate.stable_block, parent).map_err(Error::other)?
-        { return Err(invalid("GC2 certificate candidate leaves its original consent and batch history")); }
+        {
+            return Err(invalid("GC2 certificate candidate leaves its original consent and batch history"));
+        }
         with_published_batch(native, batch, limits, |rows| {
             self.gate.assemble_for_header(native, batch, &candidate.header, rows, self.qualified, limits)
         })
     }
 
     pub fn verify_candidate_release(
-        &self, native: &dyn ConsensusApi, parent: Hash64, batch: Hash64,
-        candidate: &Block, limits: PublicationLimits,
+        &self,
+        native: &dyn ConsensusApi,
+        parent: Hash64,
+        batch: Hash64,
+        candidate: &Block,
+        limits: PublicationLimits,
     ) -> io::Result<VerifiedGateCRelease> {
         let (marker, seed) = self.candidate_certificate_marker(native, parent, batch, candidate, limits)?;
         if super::super::qf1_original_carrier::qf1_marker(candidate) != Some(marker) {
             return Err(invalid("GC2 certificate candidate lacks its exact native commitment"));
         }
-        Ok(VerifiedGateCRelease { frozen_selection: self.frozen_selection, source: self.source,
-            first_share_position: self.first_share_position, certificate: candidate.hash(), seed: *seed.as_bytes() })
+        Ok(VerifiedGateCRelease {
+            frozen_selection: self.frozen_selection,
+            source: self.source,
+            first_share_position: self.first_share_position,
+            certificate: candidate.hash(),
+            seed: *seed.as_bytes(),
+        })
     }
 
     /// Reconstruct from the normal native, branch-pinned release batch and
@@ -528,15 +620,21 @@ mod tests {
     fn freeze_requires_the_selected_gc2_original_and_g14_for_this_subject() {
         let history = GateCHistory { preparation: id(1), original: id(2), g14: id(3) };
         let subject = CertificationSubject {
-            attempt: id(4), work_key: id(5), original_id: id(6), roots: [id(7); 4], counts: [1, 2, 3, 4], ticket: [8; 32],
+            attempt: id(4),
+            work_key: id(5),
+            original_id: id(6),
+            roots: [id(7); 4],
+            counts: [1, 2, 3, 4],
+            ticket: [8; 32],
         };
         let receipt = SelectedOriginalReceipt {
-            execution_context: id(9), subject: subject.subject_id().unwrap(), original_block: history.original,
-            g14_block: history.g14, g14_approval: id(10),
+            execution_context: id(9),
+            subject: subject.subject_id().unwrap(),
+            original_block: history.original,
+            g14_block: history.g14,
+            g14_approval: id(10),
         };
-        let check = |row, s: &CertificationSubject| {
-            check_selected_original(row, history, id(9), s, receipt.subject, id(10))
-        };
+        let check = |row, s: &CertificationSubject| check_selected_original(row, history, id(9), s, receipt.subject, id(10));
         assert!(check(Some(receipt), &subject).is_ok());
         assert!(check(None, &subject).is_err());
         for wrong in [
@@ -707,26 +805,36 @@ mod tests {
     }
     #[test]
     fn independent_dealer_scope_is_not_the_full_work_contract() {
-        let h=Hash64::from_u64_word;
-        let profile=crate::palw_gc2::profile::fixture_profile(h(42));
-        let (mut work,_,_)=crate::palw_gc2::attestation::tests::verified_credit_fixture(h(1),1,h(2),false);
-        work.protocol_profile=profile.id();work.network_id=profile.manifest().network;work.genesis_hash=profile.manifest().genesis;
-        let round=GateCRound{network:work.network_id,genesis:work.genesis_hash,profile:profile.dealer_id(),
-            authorization:h(3),slot:h(4),roster_root:h(5),close_blue_score:40,release_from_daa:50,deadline_exclusive_daa:70};
-        assert_ne!(profile.id(),profile.dealer_id());
-        assert!(round.check_protocol_scope(profile,&work).is_ok());
-        assert!(GateCRound{profile:profile.id(),..round}.check_protocol_scope(profile,&work).is_err());
-        work.protocol_profile=profile.dealer_id();
-        assert!(round.check_protocol_scope(profile,&work).is_err());
-        assert!(round.freeze_position(49,40).is_ok());
-        assert!(round.freeze_position(50,40).is_err());
-        assert!(round.freeze_position(49,41).is_err());
-        assert!(round.freeze_position(49,39).is_err());
-        assert_eq!(round.freeze_position_for_contract(49,39,true).unwrap(),position(49,39,3).unwrap());
-        assert!(round.freeze_position_for_contract(49,41,true).is_err());
-        assert!(round.freeze_position_for_contract(50,39,true).is_err());
+        let h = Hash64::from_u64_word;
+        let profile = crate::palw_gc2::profile::fixture_profile(h(42));
+        let (mut work, _, _) = crate::palw_gc2::attestation::tests::verified_credit_fixture(h(1), 1, h(2), false);
+        work.protocol_profile = profile.id();
+        work.network_id = profile.manifest().network;
+        work.genesis_hash = profile.manifest().genesis;
+        let round = GateCRound {
+            network: work.network_id,
+            genesis: work.genesis_hash,
+            profile: profile.dealer_id(),
+            authorization: h(3),
+            slot: h(4),
+            roster_root: h(5),
+            close_blue_score: 40,
+            release_from_daa: 50,
+            deadline_exclusive_daa: 70,
+        };
+        assert_ne!(profile.id(), profile.dealer_id());
+        assert!(round.check_protocol_scope(profile, &work).is_ok());
+        assert!(GateCRound { profile: profile.id(), ..round }.check_protocol_scope(profile, &work).is_err());
+        work.protocol_profile = profile.dealer_id();
+        assert!(round.check_protocol_scope(profile, &work).is_err());
+        assert!(round.freeze_position(49, 40).is_ok());
+        assert!(round.freeze_position(50, 40).is_err());
+        assert!(round.freeze_position(49, 41).is_err());
+        assert!(round.freeze_position(49, 39).is_err());
+        assert_eq!(round.freeze_position_for_contract(49, 39, true).unwrap(), position(49, 39, 3).unwrap());
+        assert!(round.freeze_position_for_contract(49, 41, true).is_err());
+        assert!(round.freeze_position_for_contract(50, 39, true).is_err());
     }
-
 }
 
 crate::palw_native_resource_v1::native_struct!(GateCRound; network, genesis, profile, authorization, slot, roster_root, close_blue_score, release_from_daa, deadline_exclusive_daa);

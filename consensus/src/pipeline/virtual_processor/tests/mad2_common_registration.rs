@@ -30,13 +30,24 @@ async fn publish_transactions(rig: &mut Rig, txs: Vec<Transaction>) -> Hash64 {
 fn launch_float(rig: &Rig, card: usize, minimum: u64) -> (TransactionOutpoint, UtxoEntry) {
     use kaspa_consensus_core::palw_state_v2::PalwBondKeyV2;
     let state = rig.chain.tip_state().1;
-    rig.api().get_virtual_utxos(None, 1_000_000, false).into_iter().filter(|(point, entry)| {
-        !entry.is_coinbase && entry.script_public_key == card_payout_spk(card) && entry.amount > minimum
-            && state.bond(&PalwBondKeyV2(*point)).is_none()
-    }).max_by_key(|(_, entry)| entry.amount).expect("available unbonded carrier float")
+    rig.api()
+        .get_virtual_utxos(None, 1_000_000, false)
+        .into_iter()
+        .filter(|(point, entry)| {
+            !entry.is_coinbase
+                && entry.script_public_key == card_payout_spk(card)
+                && entry.amount > minimum
+                && state.bond(&PalwBondKeyV2(*point)).is_none()
+        })
+        .max_by_key(|(_, entry)| entry.amount)
+        .expect("available unbonded carrier float")
 }
 
-async fn buy_launch_position(rig: &mut Rig, model: Hash64, creator: kaspa_consensus_core::palw_model_market_v1::moe3::trade::Creator) -> u128 {
+async fn buy_launch_position(
+    rig: &mut Rig,
+    model: Hash64,
+    creator: kaspa_consensus_core::palw_model_market_v1::moe3::trade::Creator,
+) -> u128 {
     use kaspa_consensus_core::{
         palw_state_v2::moe3_order::{Order, Side},
         subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
@@ -53,15 +64,24 @@ async fn buy_launch_position(rig: &mut Rig, model: Hash64, creator: kaspa_consen
     assert_eq!((expected.cash.burn, expected.cash.registrant, expected.cash.net), (gross / 20, 0, gross - gross / 20));
     let old = state.moe3_position_atoms(model, bond);
     let order = Order {
-        genesis: rig.config.params.genesis.hash, model, bond: Some(bond),
+        genesis: rig.config.params.genesis.hash,
+        model,
+        bond: Some(bond),
         deadline: state.last_point().unwrap().daa_score + 8,
         side: Side::Buy { gross, min_atoms: expected.atoms, sink_index: 1 },
     };
     let (point, entry) = launch_float(rig, card, gross + fee);
     let mut tx = Transaction::new(
-        crate::constants::TX_VERSION, vec![TransactionInput::new(point, vec![], 0, 1)],
-        vec![TransactionOutput::new(entry.amount - gross - fee, card_payout_spk(card)), TransactionOutput::new(gross, order.sink(payer))],
-        0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, order.payload(),
+        crate::constants::TX_VERSION,
+        vec![TransactionInput::new(point, vec![], 0, 1)],
+        vec![
+            TransactionOutput::new(entry.amount - gross - fee, card_payout_spk(card)),
+            TransactionOutput::new(gross, order.sink(payer)),
+        ],
+        0,
+        SUBNETWORK_ID_PALW_LIFECYCLE,
+        0,
+        order.payload(),
     );
     sign_spend(&mut tx, entry, card, rig.config.params.storage_mass_parameter);
     publish_transactions(rig, vec![tx]).await;
@@ -75,9 +95,11 @@ async fn buy_launch_position(rig: &mut Rig, model: Hash64, creator: kaspa_consen
 /// Fund the same signed BASE0 carrier as the RFC-0009 redemption fixture from
 /// the selected ledger. Use this rig's native template clock, including its EVM head.
 async fn open_launch_receipt(rig: &mut Rig, directory: &std::path::Path) -> Hash64 {
-    use crate::pipeline::virtual_processor::tests::rfc9_v4_chain_e2e::{floor_backend, floor_lane_objects, signed_carrier, signed_floor_capture};
-    use kaspa_consensus_core::subnets::{SUBNETWORK_ID_PALW_FP_COMMITMENT, SUBNETWORK_ID_PALW_LIFECYCLE};
+    use crate::pipeline::virtual_processor::tests::rfc9_v4_chain_e2e::{
+        floor_backend, floor_lane_objects, signed_carrier, signed_floor_capture,
+    };
     use kaspa_consensus_core::palw_state_v2::PalwClaimSourceV2;
+    use kaspa_consensus_core::subnets::{SUBNETWORK_ID_PALW_FP_COMMITMENT, SUBNETWORK_ID_PALW_LIFECYCLE};
     let floor = rig.bundle.base_class_id;
     let backend = floor_backend(&rig.chain);
     let fund = |rig: &Rig, card: usize, subnet, bytes, fee| {
@@ -420,33 +442,56 @@ async fn check_common_model_registration(measurement_ref: Option<Hash64>) {
             let ballot = Ballot::from_review(roster.genesis, scope).unwrap();
             assert_eq!((ballot.parent, ballot.state_root, ballot.opening), (block, after.state_root(), block));
             assert!(roster.model_retirement_payload(rig.api().as_ref(), &enrollment, terms.case_id, &rows).is_err());
-            let signed: Vec<_> = keys[..3].iter().map(|k| ml_dsa_87::sign(
-                &k.signing_key, &ballot.message(rig.domain.as_bytes(), authority), SIGN_DOMAIN, [42; 32],
-            ).unwrap()).collect();
-            let retire_rows: Vec<_> = signed.iter().enumerate().map(|(slot, signature)| AdmissionSignature {
-                slot: slot as u32, signature,
-            }).collect();
-            let assemble = |rows: &[AdmissionSignature<'_>]| roster.model_retirement_payload(
-                rig.api().as_ref(), &enrollment, terms.case_id, rows,
-            );
+            let signed: Vec<_> = keys[..3]
+                .iter()
+                .map(|k| {
+                    ml_dsa_87::sign(&k.signing_key, &ballot.message(rig.domain.as_bytes(), authority), SIGN_DOMAIN, [42; 32]).unwrap()
+                })
+                .collect();
+            let retire_rows: Vec<_> =
+                signed.iter().enumerate().map(|(slot, signature)| AdmissionSignature { slot: slot as u32, signature }).collect();
+            let assemble = |rows: &[AdmissionSignature<'_>]| {
+                roster.model_retirement_payload(rig.api().as_ref(), &enrollment, terms.case_id, rows)
+            };
             assert!(assemble(&retire_rows[..2]).is_err());
-            let txs = [Transaction::new(0, vec![], vec![], 0,
-                kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE, 0, assemble(&retire_rows).unwrap())];
+            let txs = [Transaction::new(
+                0,
+                vec![],
+                vec![],
+                0,
+                kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+                0,
+                assemble(&retire_rows).unwrap(),
+            )];
             let verify = |ballot: Ballot, daa| ballot.verify(&txs, rig.domain.as_bytes(), authority, daa);
             let marker = verify(ballot, scope.parent_daa).unwrap();
             let unspent = |point: &kaspa_consensus_core::tx::TransactionOutpoint| {
                 rig.api().get_virtual_utxo_entry(*point).map(|entry| entry.amount)
             };
-            let selected = |state, daa| kaspa_consensus_core::palw_tb1::mad2_admission::retirement::verify_selected(
-                state, &rig.config.params, rig.domain.as_bytes(), daa, &txs, unspent,
-            );
+            let selected = |state, daa| {
+                kaspa_consensus_core::palw_tb1::mad2_admission::retirement::verify_selected(
+                    state,
+                    &rig.config.params,
+                    rig.domain.as_bytes(),
+                    daa,
+                    &txs,
+                    unspent,
+                )
+            };
             assert_eq!(selected(&after, scope.parent_daa), Some((ballot, marker)));
             assert!(selected(&before, scope.parent_daa).is_none());
             assert!(selected(&after, deadline).is_none());
             assert!(verify(ballot, deadline).is_none());
             let mut mixed = txs.to_vec();
-            mixed.push(Transaction::new(0, vec![], vec![], 0, kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
-                0, review::TAG.to_vec()));
+            mixed.push(Transaction::new(
+                0,
+                vec![],
+                vec![],
+                0,
+                kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+                0,
+                review::TAG.to_vec(),
+            ));
             assert!(ballot.verify(&mixed, rig.domain.as_bytes(), authority, scope.parent_daa).is_none());
             assert!(verify(Ballot { state_root: before.state_root(), ..ballot }, scope.parent_daa).is_none());
             let mut changed = ballot;
@@ -462,19 +507,39 @@ async fn check_common_model_registration(measurement_ref: Option<Hash64>) {
                 assert!(!before.bmr1_review_funding_available(model, |_| None));
                 assert!(!before.bmr1_review_funding_available(model, |_| backing.checked_sub(1)));
                 for balance in [None, backing.checked_sub(1)] {
-                    assert!(kaspa_consensus_core::palw_tb1::mad2_admission::retirement::verify_selected(
-                        &after, &rig.config.params, rig.domain.as_bytes(), scope.parent_daa, &txs, |_| balance,
-                    ).is_none());
+                    assert!(
+                        kaspa_consensus_core::palw_tb1::mad2_admission::retirement::verify_selected(
+                            &after,
+                            &rig.config.params,
+                            rig.domain.as_bytes(),
+                            scope.parent_daa,
+                            &txs,
+                            |_| balance,
+                        )
+                        .is_none()
+                    );
                 }
                 // An unrelated fee input leaves the same signed cut valid;
                 // spending its bond in either transaction position does not.
-                let spend = |outpoint| Transaction::new(
-                    0, vec![kaspa_consensus_core::tx::TransactionInput::new(outpoint, vec![], 0, 1)], vec![], 0,
-                    kaspa_consensus_core::subnets::SUBNETWORK_ID_NATIVE, 0, vec![],
-                );
+                let spend = |outpoint| {
+                    Transaction::new(
+                        0,
+                        vec![kaspa_consensus_core::tx::TransactionInput::new(outpoint, vec![], 0, 1)],
+                        vec![],
+                        0,
+                        kaspa_consensus_core::subnets::SUBNETWORK_ID_NATIVE,
+                        0,
+                        vec![],
+                    )
+                };
                 let selected_with = |candidate: &[Transaction]| {
                     kaspa_consensus_core::palw_tb1::mad2_admission::retirement::verify_selected(
-                        &after, &rig.config.params, rig.domain.as_bytes(), scope.parent_daa, candidate, unspent,
+                        &after,
+                        &rig.config.params,
+                        rig.domain.as_bytes(),
+                        scope.parent_daa,
+                        candidate,
+                        unspent,
                     )
                 };
                 let other = kaspa_consensus_core::tx::TransactionOutpoint::new(Hash64::from_u64_word(903), 0);
@@ -485,7 +550,10 @@ async fn check_common_model_registration(measurement_ref: Option<Hash64>) {
                 funded_carrier.inputs = spend(lot.funding.0).inputs;
                 funded_carrier.finalize();
                 assert!(selected_with(&[funded_carrier]).is_none());
-                assert_eq!(scope.lot_debits[0].remaining_source_reservation, before.bmr1_source(lot.funding).unwrap().reserved - lot.remaining);
+                assert_eq!(
+                    scope.lot_debits[0].remaining_source_reservation,
+                    before.bmr1_source(lot.funding).unwrap().reserved - lot.remaining
+                );
             } else {
                 assert!(scope.lot_debits.is_empty());
             }
@@ -494,9 +562,14 @@ async fn check_common_model_registration(measurement_ref: Option<Hash64>) {
             assert_eq!(assets.authority, authority);
             let live = before.moe3_market(model).unwrap();
             assert_eq!(assets.market, live);
-            assert_eq!(scope.pool, kaspa_consensus_core::palw_bmr1::PoolRetirement {
-                burn_sompi: live.real_cash, frozen_inventory_atoms: live.inventory, holder_atoms: live.holders,
-            });
+            assert_eq!(
+                scope.pool,
+                kaspa_consensus_core::palw_bmr1::PoolRetirement {
+                    burn_sompi: live.real_cash,
+                    frozen_inventory_atoms: live.inventory,
+                    holder_atoms: live.holders,
+                }
+            );
             assert_eq!(assets.lots, before.bmr1_retirement_lot_scope(model, 512).unwrap());
         } else {
             assert!(current.is_none());
@@ -572,18 +645,34 @@ async fn check_common_model_registration(measurement_ref: Option<Hash64>) {
         let (_, current) = rig.chain.tip_state();
         let now = current.last_point().unwrap().daa_score;
         let object = crate::pipeline::virtual_processor::tests::g14_registration_e2e::common_registration_candidate_for_card(
-            &parts, &current, artifact.class().unwrap(), id.inventory, now + 200, 3);
+            &parts,
+            &current,
+            artifact.class().unwrap(),
+            id.inventory,
+            now + 200,
+            3,
+        );
         let other = AdmissionProposal {
-            proposal_id: Hash64::from_u64_word(827), generation: 1, model: id.class,
-            artifact_root: id.inventory, descriptor: id.descriptor, registration_ref: registration::registration_ref(&object).unwrap(),
-            readout: prediction::readout_metadata(norm, b"unit scale"), deadline_exclusive: now + 100, ..proposal
+            proposal_id: Hash64::from_u64_word(827),
+            generation: 1,
+            model: id.class,
+            artifact_root: id.inventory,
+            descriptor: id.descriptor,
+            registration_ref: registration::registration_ref(&object).unwrap(),
+            readout: prediction::readout_metadata(norm, b"unit scale"),
+            deadline_exclusive: now + 100,
+            ..proposal
         };
-        let anchor = publish(&mut rig, vec![other.evidence_payload().unwrap(), registration::candidate_payload(&object).unwrap()]).await;
+        let anchor =
+            publish(&mut rig, vec![other.evidence_payload().unwrap(), registration::candidate_payload(&object).unwrap()]).await;
         let ballot = OpenProposal::read_common(rig.api().as_ref(), &roster, &enrollment, &other, anchor).unwrap();
-        let signatures = keys[..3].iter().enumerate().map(|(i, key)|
-            ballot.sign_vote(rig.api().as_ref(), dir.path(), i as u32, key, Vote::Yes, [69; 32]).unwrap()
-        ).collect::<Vec<_>>();
-        let rows = signatures.iter().enumerate().map(|(i, signature)| AdmissionSignature { slot: i as u32, signature }).collect::<Vec<_>>();
+        let signatures = keys[..3]
+            .iter()
+            .enumerate()
+            .map(|(i, key)| ballot.sign_vote(rig.api().as_ref(), dir.path(), i as u32, key, Vote::Yes, [69; 32]).unwrap())
+            .collect::<Vec<_>>();
+        let rows =
+            signatures.iter().enumerate().map(|(i, signature)| AdmissionSignature { slot: i as u32, signature }).collect::<Vec<_>>();
         let block = publish(&mut rig, vec![ballot.assigned_quorum_payload(Vote::Yes, &rows).unwrap()]).await;
         assert_eq!(ballot.read_quorum(rig.api().as_ref(), block, block, Vote::Yes, &rows).unwrap(), Vote::Yes);
         let request = borsh::to_vec(&PalwLifecycleTxPayloadV2 { version: PALW_LIFECYCLE_TX_VERSION_V2, object }).unwrap();
@@ -611,9 +700,9 @@ async fn check_common_model_registration(measurement_ref: Option<Hash64>) {
         sequence: 3,
         deadline: after.last_point().unwrap().daa_score + 40,
     };
-    let sign = |message: [u8; 64], domain: &[u8]| keys[..3].iter().map(|k|
-        ml_dsa_87::sign(&k.signing_key, &message, domain, [68; 32]).unwrap()
-    ).collect::<Vec<_>>();
+    let sign = |message: [u8; 64], domain: &[u8]| {
+        keys[..3].iter().map(|k| ml_dsa_87::sign(&k.signing_key, &message, domain, [68; 32]).unwrap()).collect::<Vec<_>>()
+    };
     let approvals = sign(terms.message(rig.domain.as_bytes(), authority), terms.action.domain());
     let rows = approvals.iter().enumerate().map(|(i, signature)| AdmissionSignature { slot: i as u32, signature }).collect::<Vec<_>>();
     let payload = roster.retirement_review_payload(rig.api().as_ref(), &enrollment, &terms, &rows).unwrap();
@@ -622,9 +711,8 @@ async fn check_common_model_registration(measurement_ref: Option<Hash64>) {
     let review = rig.api().palw_bmr1_review_collateral(open, terms.case_id).unwrap().unwrap();
     use kaspa_consensus_core::palw_tb1::mad2_admission::retirement;
     let ballot = retirement::Ballot::from_review(roster.genesis, &review).unwrap();
-    let sign_retirement = |slot, key, cut| roster.sign_model_retirement(
-        rig.api().as_ref(), &enrollment, cut, dir.path(), slot, key, [68; 32],
-    );
+    let sign_retirement =
+        |slot, key, cut| roster.sign_model_retirement(rig.api().as_ref(), &enrollment, cut, dir.path(), slot, key, [68; 32]);
     assert!(sign_retirement(1, &keys[0], &ballot).is_err());
     let wrong_sequence = retirement::Ballot { sequence: 99, ..ballot };
     assert!(sign_retirement(0, &keys[0], &wrong_sequence).is_err());
@@ -690,5 +778,4 @@ async fn check_common_model_registration(measurement_ref: Option<Hash64>) {
             },
         ).await;
     }
-
 }

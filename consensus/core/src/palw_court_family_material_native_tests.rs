@@ -321,16 +321,10 @@ fn family_material_four_role_prefix_corpus_binds_real_tokenizer_before_class_and
         crate::palw_fp_execution_v3::palw_fp_job_pin_of_context_v1(&fx.execution.binding.job_context));
     assert_eq!(eof.actual_bytes,raw.len() as u64);
     material_test_schedule();
-    let (mut state,_,_,claim,_)=material_intake_world(&fx);
-    state.class_semantics.insert(sem.class_id,sem.clone());
-    state.claim_semantics.insert(claim,sem);
-    state.staged_courts.insert(Key::Inventory(eof.artifact_hash),Row::ArtifactInventory(eof));
-    state.kernel_route=Some(crate::palw_kernel_route_v1::PalwKernelRouteStateV1::new_typed(
-        crate::palw_kernel_route_v1::palw_kernel_route_policy_v1(h(0x4E7),h(0x42)),None,None,
-        misaka_palw_kernel::rows::LedgerScalarsV1{daa:100,burned:0}));
-    let (_,params,extras)=world(&fx,&fx.frame);
-    let mut builder=TransitionBuilder::new(&state,&params,false,false,false,false,&extras);
-    super::super::palw_court_family_material_fold_v1::install_family_table_inventory_v1(&mut builder,claim,&crate::palw_fp_constraint_job_v1::palw_token_table_file_encode_v1(&table),crate::tx::TransactionOutpoint::new(h(0xF42),0)).unwrap();
+    let admitted = semantic_service_world(&fx, &sem, Some(eof));
+    let (mut state, params, extras, claim, _) = material_intake_with_world(&fx, admitted);
+    let mut builder = TransitionBuilder::new(&state, &params, false, false, false, false, &extras);
+    install_consumer_table(&mut builder, claim, &crate::palw_fp_constraint_job_v1::palw_token_table_file_encode_v1(&table));
     state=builder.state.clone();
     let mut inventories=std::collections::BTreeSet::new();
     for role in [Role::ParameterAndPrompt,Role::SemanticTable,Role::TokenizerArtifact,Role::PrefixGeneratedSelectionAndStop] {

@@ -94,7 +94,8 @@ impl TirCellStepperV2 for CpuCellStepperV2<'_> {
         keep: &dyn Fn(u16, Option<u16>) -> bool,
         tails: &[(u16, Option<u16>, Vec<Vec<i32>>)],
     ) -> Result<(), String> {
-        self.0.import_cell_checkpoint(st, keep, tails.iter().map(|(j, layer, rows)| (*j, *layer, rows.as_slice())))
+        self.0
+            .import_cell_checkpoint(st, keep, tails.iter().map(|(j, layer, rows)| (*j, *layer, rows.as_slice())))
             .map_err(|e| e.to_string())
     }
 }

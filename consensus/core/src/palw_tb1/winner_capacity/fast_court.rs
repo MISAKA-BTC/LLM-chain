@@ -194,7 +194,7 @@ impl FastCourtPolicyV1 {
         let inclusion_end_ms = add(decision_end_ms, self.inclusion_ms)?;
         Ok(FastCourtStagesV1 { notice_end_ms, data_end_ms, replay_end_ms, filing_end_ms, decision_end_ms, inclusion_end_ms })
     }
-    pub fn check_geometry(
+    pub(crate) fn check_geometry(
         &self,
         trees: [u64; 4],
         bounds: crate::palw_qf1::hex64_history_bounds::WitnessBounds,

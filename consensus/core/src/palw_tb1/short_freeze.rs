@@ -92,8 +92,14 @@ impl ShortFreeze {
 
     /// Bind a node's event packet to the signer's own source opening and retained original votes.
     /// The current capacity decision is independently made against the selected post-tip state.
-    pub fn authenticate_event_votes(params: &crate::config::params::Params, state: &PalwChainStateV2,
-        purpose: RecoveryPurpose, close: Hash64, packets: &[Vec<u8>], payload: &[u8]) -> io::Result<()> {
+    pub fn authenticate_event_votes(
+        params: &crate::config::params::Params,
+        state: &PalwChainStateV2,
+        purpose: RecoveryPurpose,
+        close: Hash64,
+        packets: &[Vec<u8>],
+        payload: &[u8],
+    ) -> io::Result<()> {
         let (statement, epoch) = Self::selected(params, state, purpose, close)?;
         if purpose == RecoveryPurpose::Role || !state.tb1_event_service(statement.assignment)? {
             return Err(io::ErrorKind::InvalidInput.into());
@@ -103,15 +109,24 @@ impl ShortFreeze {
             [a, b, c] => statement.assemble_votes([a.as_slice(), b.as_slice(), c.as_slice()], &epoch.keys)? == payload,
             _ => false,
         };
-        if !same { return Err(io::Error::new(io::ErrorKind::InvalidData, "node substituted the retained TB1 votes")); }
+        if !same {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "node substituted the retained TB1 votes"));
+        }
         statement.verify_packet(&epoch.keys, payload)
     }
 
     /// Prepare only an opt-in event certificate, at the actual current virtual
     /// coordinates. Opening the votes never manufactures a holder signature.
-    pub fn prepare_event_certificate(params: &crate::config::params::Params, native: &dyn ConsensusApi,
-        state: &PalwChainStateV2, purpose: RecoveryPurpose, close: Hash64, blue: u64, daa: u64,
-        packets: &[Vec<u8>]) -> io::Result<Vec<u8>> {
+    pub fn prepare_event_certificate(
+        params: &crate::config::params::Params,
+        native: &dyn ConsensusApi,
+        state: &PalwChainStateV2,
+        purpose: RecoveryPurpose,
+        close: Hash64,
+        blue: u64,
+        daa: u64,
+        packets: &[Vec<u8>],
+    ) -> io::Result<Vec<u8>> {
         let (statement, epoch) = Self::selected(params, state, purpose, close)?;
         if purpose == RecoveryPurpose::Role || !state.tb1_event_service(statement.assignment)? {
             return Err(io::ErrorKind::InvalidInput.into());
@@ -132,7 +147,13 @@ impl ShortFreeze {
     fn check_selected_signing_window(state: &PalwChainStateV2, statement: &Self) -> io::Result<()> {
         let point = state.last_point().ok_or_else(|| io::Error::other("missing TB1 signing point"))?;
         let blue = point.blue_score.checked_add(1).ok_or_else(|| io::Error::other("TB1 signing blue overflow"))?;
-        if !state.tb1_service_permits_at(statement.assignment, statement.purpose, super::split_windows::Service::ShortFreeze, blue, point.daa_score)? {
+        if !state.tb1_service_permits_at(
+            statement.assignment,
+            statement.purpose,
+            super::split_windows::Service::ShortFreeze,
+            blue,
+            point.daa_score,
+        )? {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "TB1 freeze vote is outside its signed service window"));
         }
         Ok(())
@@ -169,11 +190,7 @@ impl ShortFreeze {
         Ok((statement, epoch))
     }
 
-    fn assemble_votes(
-        &self,
-        mut votes: [&[u8]; 3],
-        keys: &[[u8; 2592]; 4],
-    ) -> io::Result<Vec<u8>> {
+    fn assemble_votes(&self, mut votes: [&[u8]; 3], keys: &[[u8; 2592]; 4]) -> io::Result<Vec<u8>> {
         if votes.iter().any(|vote| vote.len() != VOTE_BYTES) {
             return Err(io::Error::other("incorrect short freeze vote length"));
         }
@@ -190,8 +207,11 @@ impl ShortFreeze {
 
     /// Confirm at least three selected-parent edges; blue score alone does not count edges.
     pub fn check_depth(&self, native: &dyn ConsensusApi, parent: Hash64, event: bool) -> io::Result<()> {
-        if self.depth_reached(native, parent, event)? { Ok(()) }
-        else { Err(io::Error::new(io::ErrorKind::InvalidData, "short TB1 close lacks selected depth")) }
+        if self.depth_reached(native, parent, event)? {
+            Ok(())
+        } else {
+            Err(io::Error::new(io::ErrorKind::InvalidData, "short TB1 close lacks selected depth"))
+        }
     }
 
     pub fn depth_reached(&self, native: &dyn ConsensusApi, parent: Hash64, event: bool) -> io::Result<bool> {
@@ -202,10 +222,16 @@ impl ShortFreeze {
     /// The short profile pins the assignment and every operational key on the
     /// same stable history. Voters and the accepting node use the same cut.
     pub fn cohort_is_stable(
-        &self, native: &dyn ConsensusApi, epoch: &super::vss_public::successor_ready::CommonVssEpoch, pruning: Hash64,
+        &self,
+        native: &dyn ConsensusApi,
+        epoch: &super::vss_public::successor_ready::CommonVssEpoch,
+        pruning: Hash64,
         authenticated_policy: Option<Hash64>,
     ) -> io::Result<bool> {
-        if self.assignment != epoch.assignment || epoch.capacity_policy != Some(self.ruleset) || self.round != epoch.round_ref(self.purpose) {
+        if self.assignment != epoch.assignment
+            || epoch.capacity_policy != Some(self.ruleset)
+            || self.round != epoch.round_ref(self.purpose)
+        {
             return Ok(false);
         }
         if epoch.uses_authenticated_policy(authenticated_policy)? {
@@ -242,9 +268,16 @@ impl ShortFreeze {
         let (statement, epoch) = Self::selected(params, state, purpose, close)?;
         let schedule = &epoch.plan.rounds[purpose.ordinal() as usize];
         let event = !matches!(purpose, RecoveryPurpose::Role) && state.tb1_event_service(epoch.assignment)?;
-        if daa >= schedule.deadline_exclusive_daa || (!event && daa < schedule.release_from_daa)
+        if daa >= schedule.deadline_exclusive_daa
+            || (!event && daa < schedule.release_from_daa)
             || !super::common_role::handover::generation::receipt::permits(
-                params, state, epoch.assignment, purpose, super::split_windows::Service::ShortFreeze, blue, daa,
+                params,
+                state,
+                epoch.assignment,
+                purpose,
+                super::split_windows::Service::ShortFreeze,
+                blue,
+                daa,
             )?
             || !state.tb1_service_permits_at(epoch.assignment, purpose, super::split_windows::Service::ShortFreeze, blue, daa)?
         {
@@ -263,7 +296,8 @@ impl ShortFreeze {
     pub fn verify_vote(&self, keys: &[[u8; 2592]; 4], seat: usize, vote: &[u8]) -> io::Result<()> {
         let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid TB1 freeze approval");
         let key = keys.get(seat).ok_or_else(invalid)?;
-        if vote.len() != VOTE_BYTES || usize::from(vote[0]) != seat
+        if vote.len() != VOTE_BYTES
+            || usize::from(vote[0]) != seat
             || !signatures::verify(&MLDSA87VerificationKey::new(*key), &vote[1..], &self.message(), DOMAIN)
         {
             return Err(invalid());
@@ -276,18 +310,25 @@ impl ShortFreeze {
         packet.extend_from_slice(TAG);
         packet.extend_from_slice(&self.message());
         for (seat, vote) in votes.into_iter().enumerate() {
-            if let Some(vote) = vote {
-                if self.verify_vote(keys, seat, vote).is_ok() {
-                    packet.extend_from_slice(vote);
-                    if packet.len() == CERTIFICATE_BYTES { return Ok(Some(packet)); }
+            if let Some(vote) = vote
+                && self.verify_vote(keys, seat, vote).is_ok()
+            {
+                packet.extend_from_slice(vote);
+                if packet.len() == CERTIFICATE_BYTES {
+                    return Ok(Some(packet));
                 }
             }
         }
         Ok(None)
     }
 
-    pub fn verify_for_funding(params: &crate::config::params::Params, state: &PalwChainStateV2,
-        purpose: RecoveryPurpose, close: Hash64, certificate: &[u8]) -> io::Result<()> {
+    pub fn verify_for_funding(
+        params: &crate::config::params::Params,
+        state: &PalwChainStateV2,
+        purpose: RecoveryPurpose,
+        close: Hash64,
+        certificate: &[u8],
+    ) -> io::Result<()> {
         let (statement, epoch) = Self::selected(params, state, purpose, close)?;
         Self::check_selected_signing_window(state, &statement)?;
         statement.verify_packet(&epoch.keys, certificate)
@@ -321,8 +362,11 @@ pub(crate) fn check_selected_depth(native: &dyn ConsensusApi, close_block: Hash6
 }
 
 fn selected_depth_with_daa(native: &dyn ConsensusApi, close_block: Hash64, parent: Hash64, min_daa: u64) -> io::Result<()> {
-    if depth_reached(native, close_block, parent, min_daa)? { Ok(()) }
-    else { Err(io::Error::new(io::ErrorKind::InvalidData, "short TB1 close lacks selected depth")) }
+    if depth_reached(native, close_block, parent, min_daa)? {
+        Ok(())
+    } else {
+        Err(io::Error::new(io::ErrorKind::InvalidData, "short TB1 close lacks selected depth"))
+    }
 }
 
 fn depth_reached(native: &dyn ConsensusApi, close_block: Hash64, parent: Hash64, min_daa: u64) -> io::Result<bool> {
@@ -347,48 +391,59 @@ mod tests {
 
     #[test]
     fn unchanged_daa_requires_three_actual_selected_edges_in_event_mode() {
-        use crate::{block::Block, config::genesis::PALW_T12_GENESIS, errors::consensus::{ConsensusError, ConsensusResult},
-            header::Header, trusted::ExternalGhostdagData};
+        use crate::{
+            block::Block,
+            config::genesis::PALW_T12_GENESIS,
+            errors::consensus::{ConsensusError, ConsensusResult},
+            header::Header,
+            trusted::ExternalGhostdagData,
+        };
         use std::sync::Arc;
-        struct History(Vec<(Arc<Header>,Hash64)>);
+        struct History(Vec<(Arc<Header>, Hash64)>);
         impl ConsensusApi for History {
-            fn get_header(&self, id:Hash64)->ConsensusResult<Arc<Header>> {
-                self.0.iter().find(|(head,_)| head.hash==id).map(|(head,_)|head.clone())
-                    .ok_or(ConsensusError::MissingData(id))
+            fn get_header(&self, id: Hash64) -> ConsensusResult<Arc<Header>> {
+                self.0.iter().find(|(head, _)| head.hash == id).map(|(head, _)| head.clone()).ok_or(ConsensusError::MissingData(id))
             }
-            fn get_ghostdag_data(&self,id:Hash64)->ConsensusResult<ExternalGhostdagData> {
-                let (head,parent)=self.0.iter().find(|(head,_)|head.hash==id).ok_or(ConsensusError::MissingData(id))?;
-                Ok(ExternalGhostdagData {blue_score:head.blue_score,blue_work:head.blue_work,selected_parent:*parent,
-                    mergeset_blues:Vec::new(),mergeset_reds:Vec::new(),blues_anticone_sizes:Default::default()})
+            fn get_ghostdag_data(&self, id: Hash64) -> ConsensusResult<ExternalGhostdagData> {
+                let (head, parent) = self.0.iter().find(|(head, _)| head.hash == id).ok_or(ConsensusError::MissingData(id))?;
+                Ok(ExternalGhostdagData {
+                    blue_score: head.blue_score,
+                    blue_work: head.blue_work,
+                    selected_parent: *parent,
+                    mergeset_blues: Vec::new(),
+                    mergeset_reds: Vec::new(),
+                    blues_anticone_sizes: Default::default(),
+                })
             }
-            fn is_chain_ancestor_of(&self,ancestor:Hash64,mut block:Hash64)->ConsensusResult<bool> {
-                while block!=ancestor && block!=Hash64::default() {
-                    block=self.get_ghostdag_data(block)?.selected_parent;
+            fn is_chain_ancestor_of(&self, ancestor: Hash64, mut block: Hash64) -> ConsensusResult<bool> {
+                while block != ancestor && block != Hash64::default() {
+                    block = self.get_ghostdag_data(block)?.selected_parent;
                 }
-                Ok(block==ancestor)
+                Ok(block == ancestor)
             }
         }
-        let base=Block::from(&PALW_T12_GENESIS);
-        let mut nodes=vec![];
-        let mut previous=Hash64::default();
-        for blue in [4,6,7,9] {
-            let mut head=(*base.header).clone();
-            head.blue_score=blue;head.daa_score=4;
-            head.parents_by_level=vec![vec![previous]].try_into().unwrap();
+        let base = Block::from(&PALW_T12_GENESIS);
+        let mut nodes = vec![];
+        let mut previous = Hash64::default();
+        for blue in [4, 6, 7, 9] {
+            let mut head = (*base.header).clone();
+            head.blue_score = blue;
+            head.daa_score = 4;
+            head.parents_by_level = vec![vec![previous]].try_into().unwrap();
             head.finalize();
-            nodes.push((Arc::new(head),previous));
-            previous=nodes.last().unwrap().0.hash;
+            nodes.push((Arc::new(head), previous));
+            previous = nodes.last().unwrap().0.hash;
         }
-        let close=nodes[0].0.hash;
-        let two=nodes[2].0.hash;
-        let three=nodes[3].0.hash;
-        let history=History(nodes);
-        assert!(check_selected_depth(&history,close,three).is_err());
-        assert!(selected_depth_with_daa(&history,close,two,0).is_err());
-        selected_depth_with_daa(&history,close,three,0).unwrap();
-        assert!(!depth_reached(&history,close,two,0).unwrap());
-        assert!(depth_reached(&history,close,three,0).unwrap());
-        assert!(depth_reached(&history,Hash64::from_u64_word(100),three,0).is_err());
+        let close = nodes[0].0.hash;
+        let two = nodes[2].0.hash;
+        let three = nodes[3].0.hash;
+        let history = History(nodes);
+        assert!(check_selected_depth(&history, close, three).is_err());
+        assert!(selected_depth_with_daa(&history, close, two, 0).is_err());
+        selected_depth_with_daa(&history, close, three, 0).unwrap();
+        assert!(!depth_reached(&history, close, two, 0).unwrap());
+        assert!(depth_reached(&history, close, three, 0).unwrap());
+        assert!(depth_reached(&history, Hash64::from_u64_word(100), three, 0).is_err());
     }
 
     #[test]
@@ -441,8 +496,11 @@ mod tests {
                 freeze.verify_packet(black_box(&public), black_box(&cert)).unwrap();
             }
             let elapsed = start.elapsed();
-            println!("short_freeze87 sample={sample} certificates=32 signatures=96 elapsed_ns={} debug_assertions={}",
-                elapsed.as_nanos(), cfg!(debug_assertions));
+            println!(
+                "short_freeze87 sample={sample} certificates=32 signatures=96 elapsed_ns={} debug_assertions={}",
+                elapsed.as_nanos(),
+                cfg!(debug_assertions)
+            );
         }
     }
 

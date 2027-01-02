@@ -25,19 +25,19 @@ use libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey;
 use sha3::{Digest, Sha3_512};
 use std::{collections::BTreeSet, io};
 
-pub mod plan2;
 pub mod event_stages;
+pub mod plan2;
 pub use event_stages::Gc2EventStageState;
 pub mod selected_history;
 pub(in crate::palw_state_v2) mod selected_slots;
-pub use selected_slots::{ClaimQuotaProof,Gc2IdleOpportunity};
-pub(super) mod source_parent;
+pub use selected_slots::{ClaimQuotaProof, Gc2IdleOpportunity};
 pub(super) mod conditional;
+pub mod plan2_history;
 pub(in crate::palw_state_v2) mod shared_supply;
 pub(in crate::palw_state_v2) mod shared_units;
-pub mod plan2_history;
-pub use plan2::is_plan_payload;
+pub(super) mod source_parent;
 use crate::palw_native_resource_v1::NativeRetainedV1;
+pub use plan2::is_plan_payload;
 use std::sync::Arc;
 
 pub const TAG: &[u8; 8] = b"GC2PLAN1";
@@ -101,8 +101,8 @@ pub fn verify_dealer_plan(
     let grant = &pending.grant;
     let (state_params, profile) = selected_profile(params, context.daa_score, &pending.policy)?;
     if let Some(full) = parsed.profile {
-        let adopted = params.isolated_gc2_profile_at(context.daa_score)
-            .ok_or_else(|| invalid("PLAN2 requires an active full GC2 profile"))?;
+        let adopted =
+            params.isolated_gc2_profile_at(context.daa_score).ok_or_else(|| invalid("PLAN2 requires an active full GC2 profile"))?;
         if adopted.id() != full || adopted.dealer_id() != profile.id {
             return Err(invalid("PLAN2 full and dealer scopes differ from the adopted profile"));
         }
@@ -122,12 +122,30 @@ pub fn verify_dealer_plan(
         .deadline_exclusive_daa
         .checked_add(pending.policy.retention_after_certificate_daa)
         .ok_or_else(|| invalid("GC2 original retention deadline overflows"))?;
-    selected_history::check_version(params, native, state, source, terms.parent, context.daa_score, parsed.assignment.map(|s| s.version))?;
+    selected_history::check_version(
+        params,
+        native,
+        state,
+        source,
+        terms.parent,
+        context.daa_score,
+        parsed.assignment.map(|s| s.version),
+    )?;
     source_parent::verify(native, parsed.conditional, source, terms.parent, parent)?;
-    crate::palw_gc2::shared_court_schedule::check_plan_source(params, native, terms.parent, parsed.conditional, terms.capacity_policy, context.daa_score)?;
-    if params.isolated_gc2_profile().and_then(|p| p.capacity())
+    crate::palw_gc2::shared_court_schedule::check_plan_source(
+        params,
+        native,
+        terms.parent,
+        parsed.conditional,
+        terms.capacity_policy,
+        context.daa_score,
+    )?;
+    if params
+        .isolated_gc2_profile()
+        .and_then(|p| p.capacity())
         .is_some_and(|capacity| capacity.funding_policy_id == terms.capacity_policy)
-        && parsed.assignment.is_none_or(|a| a.version != plan2::EVENT_VERSION) {
+        && parsed.assignment.is_none_or(|a| a.version != plan2::EVENT_VERSION)
+    {
         return Err(invalid("prospective capacity requires the signed PLAN6 event contract"));
     }
     if parsed.conditional {
@@ -155,23 +173,28 @@ pub fn verify_dealer_plan(
         };
         if let Some(capacity) = cohort_state.gc2_capacity()? {
             let new_cohort = epoch.epoch_number > capacity.rules.predecessor_generation;
-            if (new_cohort && (terms.capacity_policy != capacity.funding_policy_id
-                || parsed.assignment.is_none_or(|a| a.version != plan2::EVENT_VERSION)))
+            if (new_cohort
+                && (terms.capacity_policy != capacity.funding_policy_id
+                    || parsed.assignment.is_none_or(|a| a.version != plan2::EVENT_VERSION)))
                 || (!new_cohort && terms.capacity_policy == capacity.funding_policy_id)
                 || (epoch.epoch_number == capacity.rules.predecessor_generation + 1
-                    && epoch.assignment != capacity.rules.first_assignment) {
+                    && epoch.assignment != capacity.rules.first_assignment)
+            {
                 return Err(invalid("PLAN6 capacity policy differs from its original cohort contract"));
             }
         }
-        if !epoch.authenticated_at(native, at)? || grant.authority_anchor != epoch.activated_at || grant.holder_keys != epoch.keys
-            || grant.channel_keys.iter().any(|key| epoch.channels.iter().flatten().any(|old| *old == channel_commitment(key))) {
+        if !epoch.authenticated_at(native, at)?
+            || grant.authority_anchor != epoch.activated_at
+            || grant.holder_keys != epoch.keys
+            || grant.channel_keys.iter().any(|key| epoch.channels.iter().flatten().any(|old| *old == channel_commitment(key)))
+        {
             return Err(invalid("GC2 plan uses a different cohort or another purpose's channel binding"));
         }
         Ok(())
     };
-    check_cohort(state,parent)?;
+    check_cohort(state, parent)?;
     if parsed.conditional {
-        native.palw_gc2_read_parent_state_v1(source,source,&mut |original|check_cohort(original,terms.parent))?;
+        native.palw_gc2_read_parent_state_v1(source, source, &mut |original| check_cohort(original, terms.parent))?;
     }
     let route = state.kernel_route.as_ref().ok_or_else(|| invalid("native GC2 plan storage unavailable"))?;
     let count: u32 = route.aux.get(&(TABLE, PLAN_COUNT.to_vec())).map(|row| borsh::from_slice(row)).transpose()?.unwrap_or(0);
@@ -205,34 +228,65 @@ pub fn verify_dealer_plan(
         }
     }
     super::gc2_dealer_funding::check_admission_fee(
-        carrier, route, &terms.bonds, &pending.fee_inputs, parsed.profile.is_some(), pending.policy.minimum_admission_fee,
+        carrier,
+        route,
+        &terms.bonds,
+        &pending.fee_inputs,
+        parsed.profile.is_some(),
+        pending.policy.minimum_admission_fee,
     )?;
     NativeCarriageMassParamsV22::from_consensus_params(params)
         .check_transaction(&pending.policy.admission, carrier)
         .map_err(io::Error::other)?;
-    let calendar = parsed.assignment.map(|signed| selected_history::check_plan(params, native, state, plan, context.daa_score, signed)).transpose()?;
+    let calendar = parsed
+        .assignment
+        .map(|signed| selected_history::check_plan(params, native, state, plan, context.daa_score, signed))
+        .transpose()?;
     plan2::verify_assignment_signatures(plan, parsed.profile, parsed.conditional, parsed.assignment, parsed.signatures)?;
-    let authorization = parsed.profile.map(|full|
-        plan2::PlanAuthorizationV2::from_accepted(full, plan, carrier.id(), context, &carrier.tx().payload)).transpose()?;
+    let authorization = parsed
+        .profile
+        .map(|full| plan2::PlanAuthorizationV2::from_accepted(full, plan, carrier.id(), context, &carrier.tx().payload))
+        .transpose()?;
     let (conditional, shared_units) = if parsed.conditional {
         let opening = authorization.as_ref().ok_or_else(|| invalid("PLAN3 lacks full profile consent"))?;
         let (booking, units) = conditional::ConditionalBooking::for_plan(params, state, context, plan, opening, fees)?;
         (Some(booking), units)
     } else {
-        let prepared = NativeRetainedV1::try_from_clone_v1(pending)
-            .map_err(|why| io::Error::new(io::ErrorKind::WouldBlock, why.to_string()))?;
+        let prepared =
+            NativeRetainedV1::try_from_clone_v1(pending).map_err(|why| io::Error::new(io::ErrorKind::WouldBlock, why.to_string()))?;
         let calendar = state.project_gc2_native_calendar(params, parent, prepared, fees)?;
         let extra = if parsed.profile.is_some() { plan2::PlanAuthorizationV2::RETAINED_BYTES } else { 0 };
         check_capacity_schedule(params, parent_point.daa_score, context, grant, terms, &pending.policy, &calendar.selected(), extra)?;
         (None, None)
     };
-    let selected = calendar.as_ref().map(|(allocation, _, parent_edge)| {
-        let counts = std::array::from_fn(|i| pending.policy.stage[i].units);
-        selected_slots::SelectedBooking::new(allocation, terms.reservation, allocation.commitment()?, counts,
-            parent_edge.checked_add(1).ok_or_else(|| invalid("GC2 accepting edge overflows"))?, plan.fee_budget(true)?)
-    }).transpose()?;
-    Ok(AcceptedDealerPlan { context: *context, plan: Arc::new(parsed.plan), count, authorization, conditional, shared_units,
-        selected, selected_parent: calendar.map(|(layout, origin, edges)| selected_history::CheckedParent::new(params, context.daa_score, origin, edges, layout.version)).transpose()? })
+    let selected = calendar
+        .as_ref()
+        .map(|(allocation, _, parent_edge)| {
+            let counts = std::array::from_fn(|i| pending.policy.stage[i].units);
+            selected_slots::SelectedBooking::new(
+                allocation,
+                terms.reservation,
+                allocation.commitment()?,
+                counts,
+                parent_edge.checked_add(1).ok_or_else(|| invalid("GC2 accepting edge overflows"))?,
+                plan.fee_budget(true)?,
+            )
+        })
+        .transpose()?;
+    Ok(AcceptedDealerPlan {
+        context: *context,
+        plan: Arc::new(parsed.plan),
+        count,
+        authorization,
+        conditional,
+        shared_units,
+        selected,
+        selected_parent: calendar
+            .map(|(layout, origin, edges)| {
+                selected_history::CheckedParent::new(params, context.daa_score, origin, edges, layout.version)
+            })
+            .transpose()?,
+    })
 }
 
 pub(super) fn fold_dealer_plan(
@@ -252,7 +306,9 @@ pub(super) fn fold_dealer_plan(
         .transpose()
         .map_err(|_| err.clone())?
         .unwrap_or(0);
-    let shared = crate::palw_gc2::shared_court_schedule::is_shared_id_for_state(&builder.state, pending.policy.id().map_err(|_| err.clone())?).map_err(|_| err.clone())?;
+    let shared =
+        crate::palw_gc2::shared_court_schedule::is_shared_id_for_state(&builder.state, pending.policy.id().map_err(|_| err.clone())?)
+            .map_err(|_| err.clone())?;
     if &plan.context != point
         || shared != (plan.shared_units.is_some() || plan.selected.is_some())
         || plan.selected.is_some() != plan.authorization.is_some_and(|a| plan2::uses_selected_funding(a.version))
@@ -271,29 +327,47 @@ pub(super) fn fold_dealer_plan(
             return Err(err);
         }
     }
-    if let Some(authorization) = &plan.authorization {
-        if authorization.accepted_block != point.block || authorization.accepted_daa != point.daa_score
-            || authorization.reservation != reservation || authorization.grant != pending.grant.round.authorization
-            || route.aux.contains_key(&(TABLE, key(plan2::AUTHORIZATION_KEY, reservation)))
-        { return Err(err.clone()); }
+    if let Some(authorization) = &plan.authorization
+        && (authorization.accepted_block != point.block
+            || authorization.accepted_daa != point.daa_score
+            || authorization.reservation != reservation
+            || authorization.grant != pending.grant.round.authorization
+            || route.aux.contains_key(&(TABLE, key(plan2::AUTHORIZATION_KEY, reservation))))
+    {
+        return Err(err.clone());
     }
-    if let Some(units)=&plan.shared_units {
-        let b=plan.conditional.as_ref().ok_or_else(||err.clone())?;
-        shared_supply::agreed_windows(&builder.state,point.daa_score,&pending.policy,b.stages(),b.retained_bytes(),None,units)
-            .map_err(|_|err.clone())?;
+    if let Some(units) = &plan.shared_units {
+        let b = plan.conditional.as_ref().ok_or_else(|| err.clone())?;
+        shared_supply::agreed_windows(&builder.state, point.daa_score, &pending.policy, b.stages(), b.retained_bytes(), None, units)
+            .map_err(|_| err.clone())?;
     }
     if let (Some(selected), Some(parent)) = (&plan.selected, &plan.selected_parent) {
         let booking = plan.conditional.as_ref().ok_or_else(|| err.clone())?;
         let layout = selected.allocation().map_err(|_| err.clone())?;
-        parent.recheck(&builder.state, point.daa_score, &pending.grant, &pending.policy, booking, selected.commitment(), None, Some(&layout))
+        parent
+            .recheck(
+                &builder.state,
+                point.daa_score,
+                &pending.grant,
+                &pending.policy,
+                booking,
+                selected.commitment(),
+                None,
+                Some(&layout),
+            )
             .map_err(|_| err.clone())?;
     }
     if let Some(booking) = &plan.conditional {
         if !plan.authorization.is_some_and(|a| plan2::uses_conditional_funding(a.version))
-            || route.aux.contains_key(&(TABLE, key(conditional::PREFIX, reservation))) { return Err(err.clone()); }
+            || route.aux.contains_key(&(TABLE, key(conditional::PREFIX, reservation)))
+        {
+            return Err(err.clone());
+        }
         builder.write_kernel_row_encoded_v1(TABLE, &key(conditional::PREFIX, reservation), Some(booking))?;
     }
-    if let Some(row) = &plan.selected { selected_slots::fold(builder, row)?; }
+    if let Some(row) = &plan.selected {
+        selected_slots::fold(builder, row)?;
+    }
     if let Some(units) = &plan.shared_units {
         let unit_key = key(shared_units::PREFIX, reservation);
         builder.write_kernel_row_encoded_v1(TABLE, &unit_key, Some(units))?;
@@ -324,17 +398,18 @@ pub(super) fn mark_activated(
     let err = PalwStateV2Error::DeltaMismatch("GC2 activated dealer has no accepted plan");
     let route = builder.state.kernel_route.as_ref().ok_or_else(|| err.clone())?;
     let pending: PendingFunding = route.aux_row(TABLE, &key(PENDING_FUNDING, grant.reserved_capacity)).ok_or_else(|| err.clone())?;
-    let opening=plan2::opening(route, &pending).map_err(|_| err.clone())?;
+    let opening = plan2::opening(route, &pending).map_err(|_| err.clone())?;
     let due = due_key(pending.until_daa, grant.reserved_capacity);
     if pending.grant != *grant || !route.aux.contains_key(&(TABLE, due.clone())) {
         return Err(err);
     }
     if opening.is_some_and(|a| a.version == plan2::EVENT_VERSION)
-        && builder.state.gc2_selected_service_status(grant.reserved_capacity).map_err(|_| err.clone())? != Some(true) {
+        && builder.state.gc2_selected_service_status(grant.reserved_capacity).map_err(|_| err.clone())? != Some(true)
+    {
         return Err(err);
     }
-    if opening.is_some_and(|a|plan2::uses_conditional_funding(a.version)) {
-        super::gc2_dealer_publication::fee_release::start(builder,&pending)?;
+    if opening.is_some_and(|a| plan2::uses_conditional_funding(a.version)) {
+        super::gc2_dealer_publication::fee_release::start(builder, &pending)?;
     }
     builder.write_kernel_row_encoded_v1::<Hash64>(TABLE, &due, None)
 }
@@ -400,7 +475,9 @@ pub(super) fn settle_unactivated(builder: &mut TransitionBuilder<'_>, point: &Pa
             }
             builder.write_kernel_row_encoded_v1::<FundingRecord>(TABLE, &funded_key, None)?;
             builder.write_kernel_row_encoded_v1::<super::gc2_dealer_funding::FreezeFundingAuthorization>(
-                TABLE, &key(super::gc2_dealer_funding::consent::AUTHORIZATION_KEY, reservation), None,
+                TABLE,
+                &key(super::gc2_dealer_funding::consent::AUTHORIZATION_KEY, reservation),
+                None,
             )?;
             builder.write_kernel_row_encoded_v1::<super::gc2_dealer_fold::DealerCapacityReservation>(
                 TABLE,
@@ -413,15 +490,27 @@ pub(super) fn settle_unactivated(builder: &mut TransitionBuilder<'_>, point: &Pa
         }
         if plan2_opening.is_some_and(|a| plan2::uses_selected_funding(a.version)) {
             selected_slots::remove(builder, reservation)?;
-        } else if crate::palw_gc2::shared_court_schedule::is_shared_id_for_state(&builder.state, pending.policy.id().map_err(|_| err.clone())?).map_err(|_| err.clone())? {
+        } else if crate::palw_gc2::shared_court_schedule::is_shared_id_for_state(
+            &builder.state,
+            pending.policy.id().map_err(|_| err.clone())?,
+        )
+        .map_err(|_| err.clone())?
+        {
             builder.write_kernel_row_encoded_v1::<shared_units::BookedUnits>(TABLE, &key(shared_units::PREFIX, reservation), None)?;
         }
         if plan2_opening.is_some_and(|a| plan2::uses_conditional_funding(a.version)) {
-            builder.write_kernel_row_encoded_v1::<conditional::ConditionalBooking>(TABLE, &key(conditional::PREFIX, reservation), None)?;
+            builder.write_kernel_row_encoded_v1::<conditional::ConditionalBooking>(
+                TABLE,
+                &key(conditional::PREFIX, reservation),
+                None,
+            )?;
         }
         if plan2_opening.is_some() {
             builder.write_kernel_row_encoded_v1::<plan2::PlanAuthorizationV2>(
-                TABLE, &key(plan2::AUTHORIZATION_KEY, reservation), None)?;
+                TABLE,
+                &key(plan2::AUTHORIZATION_KEY, reservation),
+                None,
+            )?;
         }
         builder.write_kernel_row_encoded_v1::<PendingFunding>(TABLE, &pending_key, None)?;
         builder.write_kernel_row_encoded_v1::<Hash64>(TABLE, &due_key(deadline, reservation), None)?;

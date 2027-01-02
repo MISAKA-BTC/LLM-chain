@@ -14,9 +14,7 @@ pub(crate) fn pending_age(origin: u64, current: u64, period: u64) -> Option<u64>
 }
 
 pub(crate) fn maturity_percent(origin: u64, current: u64, period: u64) -> String {
-    pending_age(origin, current, period)
-        .map(|age| (u128::from(age) * 100 / u128::from(period)).to_string())
-        .unwrap_or_default()
+    pending_age(origin, current, period).map(|age| (u128::from(age) * 100 / u128::from(period)).to_string()).unwrap_or_default()
 }
 
 pub enum Maturity {

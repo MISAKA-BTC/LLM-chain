@@ -663,30 +663,49 @@ mod tests {
             "palw_common_admission_v1" => params.palw_common_admission_v1 = Some(at),
             "palw_full_protocol_v1" => params.palw_full_protocol_v1 = Some(at),
             "palw_batch_plain_output_v2" => {
-                params.palw_batch_plain_output_v2 = Some(crate::palw_batch_court_v1::plain_output_transport::BatchPlainOutputTransportV2 {
-                    activation: at, maximum_source_blocks: 1, maximum_source_controls: 1, maximum_work_per_pass: 1,
-                    maximum_io_per_pass: 1, maximum_workspace_per_carrier: 1, maximum_prefix_bytes: 1, maximum_prefix_work_per_byte: 1,
-                });
+                params.palw_batch_plain_output_v2 =
+                    Some(crate::palw_batch_court_v1::plain_output_transport::BatchPlainOutputTransportV2 {
+                        activation: at,
+                        maximum_source_blocks: 1,
+                        maximum_source_controls: 1,
+                        maximum_work_per_pass: 1,
+                        maximum_io_per_pass: 1,
+                        maximum_workspace_per_carrier: 1,
+                        maximum_prefix_bytes: 1,
+                        maximum_prefix_work_per_byte: 1,
+                    });
             }
-            "palw_tokenizer_registration_v1" => params.palw_tokenizer_registration_v1 = crate::config::params::planning_probe_params(at).palw_tokenizer_registration_v1,
+            "palw_tokenizer_registration_v1" => {
+                params.palw_tokenizer_registration_v1 = crate::config::params::planning_probe_params(at).palw_tokenizer_registration_v1
+            }
             "palw_tokenizer_registration_open_cutoff_v1" => {
                 let fence = params.palw_tokenizer_registration_v1.get_or_insert_with(|| {
                     crate::config::params::planning_probe_params(ForkActivation::new(1)).palw_tokenizer_registration_v1.unwrap()
                 });
                 fence.open_cutoff = Some(at);
             }
-            "palw_manifest_ingress_v3" => params.palw_manifest_ingress_v3 = crate::config::params::planning_probe_params(at).palw_manifest_ingress_v3,
-            "palw_protected_planning_v3" => params.palw_protected_planning_v3 = crate::config::params::planning_probe_params(at).palw_protected_planning_v3,
+            "palw_manifest_ingress_v3" => {
+                params.palw_manifest_ingress_v3 = crate::config::params::planning_probe_params(at).palw_manifest_ingress_v3
+            }
+            "palw_protected_planning_v3" => {
+                params.palw_protected_planning_v3 = crate::config::params::planning_probe_params(at).palw_protected_planning_v3
+            }
             "palw_positive_assignment_v2" => {
                 let court = crate::config::params::PositiveCourtFenceV2::unapproved_probe_at(at);
                 params.palw_positive_assignment_v2 = Some(crate::config::params::PositiveAssignmentFenceV2 {
-                    activation: at, policy: super::assignment_probe::policy(&court), native_preimages: None, service_capacity: None,
+                    activation: at,
+                    policy: super::assignment_probe::policy(&court),
+                    native_preimages: None,
+                    service_capacity: None,
                 });
             }
-            "palw_positive_funding_relay_v2" => params.palw_positive_funding_relay_v2 = Some(super::relay_probe::relay_fence(at.daa_score())),
+            "palw_positive_funding_relay_v2" => {
+                params.palw_positive_funding_relay_v2 = Some(super::relay_probe::relay_fence(at.daa_score()))
+            }
             "palw_verifier_watch_v1" => {
                 params.palw_verifier_watch_v1 = Some(crate::palw_verifier_watch_v1::PalwVerifierWatchFenceV1 {
-                    activation: at, policy: crate::palw_verifier_watch_v1::tests::policy(),
+                    activation: at,
+                    policy: crate::palw_verifier_watch_v1::tests::policy(),
                 });
                 params.sync_palw_verifier_watch_v1();
             }
@@ -697,23 +716,36 @@ mod tests {
             "palw_qf1_supplier_attribution" => params.palw_qf1_supplier_attribution = court().supplier_attribution,
             "palw_winner_court_clock" => params.palw_winner_court_clock = Some(court().court_clock),
             "palw_bmr1_policy" => params.palw_bmr1_policy = Some(court().bond_policy),
-            "palw_t12_model_governance" => params.palw_t12_model_governance = Some(
-                crate::palw_tb1::mad2_profile::test_profile(at.daa_score(), at.daa_score())
-            ),
+            "palw_t12_model_governance" => {
+                params.palw_t12_model_governance = Some(crate::palw_tb1::mad2_profile::test_profile(at.daa_score(), at.daa_score()))
+            }
             "palw_current_protocol_v1" => params.palw_current_protocol_v1 = Some(at),
             "palw_tb1_common_roles_v1" => params.palw_tb1_common_roles_v1 = Some(at),
             "palw_t12_initial_recovery_v1" => params.palw_t12_initial_recovery_v1 = Some(at),
             "palw_exec_schedule" => {
                 params.palw_exec_schedule = Some(crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy {
-                    history_blocks: 2, history_bytes_per_block: 8192,
-            rate_clock: crate::palw_unified_carrier_and_eligibility_v1::schedule::NativeRateClockPolicy::SelectedParentTimestampV1 { origin_ms: 0 },
-                    activation_daa: at.daa_score(), generation: 1, purpose_domain: crate::Hash64::from_u64_word(1),
+                    history_blocks: 2,
+                    history_bytes_per_block: 8192,
+                    rate_clock:
+                        crate::palw_unified_carrier_and_eligibility_v1::schedule::NativeRateClockPolicy::SelectedParentTimestampV1 {
+                            origin_ms: 0,
+                        },
+                    activation_daa: at.daa_score(),
+                    generation: 1,
+                    purpose_domain: crate::Hash64::from_u64_word(1),
                     allocation_policy: crate::palw_unified_carrier_and_eligibility_v1::schedule::allocation::rank_pair_policy_id(),
-        plan_anchor: crate::Hash64::from_u64_word(19), max_plan_entries: 8,
-        schedule_partition: crate::palw_tb1::stage_capacity::Resources([1, 1, 1, 1, 1, 1_048_576]), credit_lifetime_daa: 1, permit_lifetime_slots: 2,
-                    publication_lead_slots: 1, exec_slot_mask: 0x5555_5555_5555_5555, max_schedule_slots: 1, max_reservation_changes: 1,
-                    carrier_network: [1; 32], flow_cap: crate::palw_claim_admission_difficulty_v1::Cad1FlowVectorV1::from_array([100_000; 10]),
-            carrier_meter: crate::palw_unified_carrier_and_eligibility_v1::schedule::meter::CarrierMeter::fixture(),
+                    plan_anchor: crate::Hash64::from_u64_word(19),
+                    max_plan_entries: 8,
+                    schedule_partition: crate::palw_tb1::stage_capacity::Resources([1, 1, 1, 1, 1, 1_048_576]),
+                    credit_lifetime_daa: 1,
+                    permit_lifetime_slots: 2,
+                    publication_lead_slots: 1,
+                    exec_slot_mask: 0x5555_5555_5555_5555,
+                    max_schedule_slots: 1,
+                    max_reservation_changes: 1,
+                    carrier_network: [1; 32],
+                    flow_cap: crate::palw_claim_admission_difficulty_v1::Cad1FlowVectorV1::from_array([100_000; 10]),
+                    carrier_meter: crate::palw_unified_carrier_and_eligibility_v1::schedule::meter::CarrierMeter::fixture(),
                 });
             }
             "palw_public_court" => {
@@ -736,32 +768,35 @@ mod tests {
             "palw_public_gc2" | "palw_public_gc2_maturity" | "palw_public_gc2_forfeiture" => {
                 use crate::palw_gc2::profile::{ForfeitureRules, MaturityRules};
                 let (prior, fixture) = crate::palw_gc2::public_activation::fixture();
-                let mut activation = params.palw_public_gc2
-                    .and_then(|profile| profile.public_activation()).unwrap_or(fixture);
+                let mut activation = params.palw_public_gc2.and_then(|profile| profile.public_activation()).unwrap_or(fixture);
                 match name {
                     "palw_public_gc2" => {
-                        let width = activation.manifest.dealer.enroll_until_daa
-                            .checked_sub(activation.manifest.dealer.from_daa).unwrap();
+                        let width =
+                            activation.manifest.dealer.enroll_until_daa.checked_sub(activation.manifest.dealer.from_daa).unwrap();
                         activation.manifest.activation_daa = at.daa_score();
                         activation.manifest.dealer.from_daa = at.daa_score();
                         activation.manifest.dealer.enroll_until_daa = at.daa_score().checked_add(width).unwrap();
                         activation.rules.court.from_daa = at.daa_score();
                     }
-                    "palw_public_gc2_maturity" => activation.manifest.maturity = Some(MaturityRules {
-                        from_daa: at.daa_score(), max_original_depth: 30,
-                        max_custody_bytes: 6986, max_progress_bytes: 6630,
-                    }),
+                    "palw_public_gc2_maturity" => {
+                        activation.manifest.maturity = Some(MaturityRules {
+                            from_daa: at.daa_score(),
+                            max_original_depth: 30,
+                            max_custody_bytes: 6986,
+                            max_progress_bytes: 6630,
+                        })
+                    }
                     "palw_public_gc2_forfeiture" => {
                         // A stand-alone forfeiture probe still requires maturity.
                         // Keep it fixed in the early/late pair and preserve any
                         // distinct height already set by the all-fences probe.
                         activation.manifest.maturity.get_or_insert(MaturityRules {
-                            from_daa: activation.manifest.activation_daa, max_original_depth: 30,
-                            max_custody_bytes: 6986, max_progress_bytes: 6630,
+                            from_daa: activation.manifest.activation_daa,
+                            max_original_depth: 30,
+                            max_custody_bytes: 6986,
+                            max_progress_bytes: 6630,
                         });
-                        activation.manifest.forfeiture = Some(ForfeitureRules {
-                            version: 1, from_daa: at.daa_score(),
-                        });
+                        activation.manifest.forfeiture = Some(ForfeitureRules { version: 1, from_daa: at.daa_score() });
                     }
                     _ => unreachable!(),
                 }
@@ -777,20 +812,36 @@ mod tests {
                 let id = crate::Hash64::from_u64_word;
                 params.palw_fast_final600 = Some(crate::palw_fast_final600::FastFinalProfileV1 {
                     network: crate::palw_attempt_v2::palw_network_domain_v2_for(
-                        params.net.to_string().as_bytes(), Some(params.genesis.hash)),
+                        params.net.to_string().as_bytes(),
+                        Some(params.genesis.hash),
+                    ),
                     activation_daa: at.daa_score(),
                     origin_ms: 1_700_000_000_000,
-                    capacity_commitment: id(2), carrier_policy: id(3), job_class: id(4),
+                    capacity_commitment: id(2),
+                    carrier_policy: id(3),
+                    job_class: id(4),
                     court: crate::palw_tb1::winner_capacity::fast_court::test_policy(),
-                    economics: None, meter: None, retarget: None, max_jobs_per_cycle: 1,
-                    review: None, max_payload_bytes: 1_024,
+                    economics: None,
+                    meter: None,
+                    retarget: None,
+                    max_jobs_per_cycle: 1,
+                    review: None,
+                    max_payload_bytes: 1_024,
                 });
             }
             "palw_ticket_qualified_panel_v1" => params.palw_ticket_qualified_panel_v1 = Some(at),
-            "palw_batch_auction" => params.palw_batch_auction = Some(crate::palw_state_v2::moe3_order::batch::Profile {
-                activation_daa: at.daa_score(), max_step_ms: 1_000, lot_atoms: 1, max_tick: 200,
-                max_orders: 32, max_lots: 500, listing: None, mdc: None,
-            }),
+            "palw_batch_auction" => {
+                params.palw_batch_auction = Some(crate::palw_state_v2::moe3_order::batch::Profile {
+                    activation_daa: at.daa_score(),
+                    max_step_ms: 1_000,
+                    lot_atoms: 1,
+                    max_tick: 200,
+                    max_orders: 32,
+                    max_lots: 500,
+                    listing: None,
+                    mdc: None,
+                })
+            }
             "palw_moe3_burn_only" => params.palw_moe3_burn_only = Some(at),
             "palw_moe3_market_burn_v2" => params.palw_moe3_market_burn_v2 = Some(at),
             "palw_bootstrap_activation" => params.palw_bootstrap_activation = Some(at),

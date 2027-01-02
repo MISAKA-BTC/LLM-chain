@@ -99,9 +99,7 @@ fn main() {
     let flag = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     let network = flag("--network").unwrap_or_else(|| "testnet-11".to_string());
     let block_daa = args.iter().position(|a| a == "--block-daa").map(|i| {
-        args.get(i + 1)
-            .and_then(|s| s.parse::<u64>().ok())
-            .unwrap_or_else(|| die("--block-daa requires an unsigned DAA score".into()))
+        args.get(i + 1).and_then(|s| s.parse::<u64>().ok()).unwrap_or_else(|| die("--block-daa requires an unsigned DAA score".into()))
     });
     let artifact_path = flag("--artifact").unwrap_or_else(|| die("--artifact <file> is required".into()));
     let anchor_hex = flag("--anchor").unwrap_or_else(|| die("--anchor <128-hex> is required".into()));
@@ -267,8 +265,7 @@ mod tests {
         ))
         .unwrap();
         let canonical = palw_attempt_canonical_v1(&profile, false).unwrap();
-        let (job, prompt) =
-            palw_attempt_job_for_anchor_v1(&profile, &anchor, canonical, params.palw_prompt_ids_form_v1()).unwrap();
+        let (job, prompt) = palw_attempt_job_for_anchor_v1(&profile, &anchor, canonical, params.palw_prompt_ids_form_v1()).unwrap();
         let draw = attempt_draw(&params, Some(30278)).unwrap();
         let replay = palw_attempt_job_v1(job.clone(), draw);
 

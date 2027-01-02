@@ -21,8 +21,7 @@ pub(super) fn reopen(initial: &PalwChainStateV2, before: Hash64, after: Hash64, 
         durable.set_sync(true);
         {
             let db = open();
-            db.put_opt(b"root", before.as_byte_slice(), &durable)
-                .unwrap();
+            db.put_opt(b"root", before.as_byte_slice(), &durable).unwrap();
             drop(stage()); // Interrupted before submitting the selected block.
         }
         {
@@ -33,8 +32,7 @@ pub(super) fn reopen(initial: &PalwChainStateV2, before: Hash64, after: Hash64, 
         }
         let db = open();
         let expected = Hash64::from_slice(&db.get(b"root").unwrap().unwrap());
-        let entries: Vec<PalwDeltaEntryV2> =
-            borsh::from_slice(&db.get(b"journal").unwrap().unwrap()).unwrap();
+        let entries: Vec<PalwDeltaEntryV2> = borsh::from_slice(&db.get(b"journal").unwrap().unwrap()).unwrap();
         let mut state = initial.clone();
         let apply = |s: &mut PalwChainStateV2| {
             assert_eq!(s.state_root(), before);
@@ -42,12 +40,7 @@ pub(super) fn reopen(initial: &PalwChainStateV2, before: Hash64, after: Hash64, 
                 apply_delta_entry(s, e, false).unwrap();
             }
             assert_eq!(s.state_root(), expected);
-            check_snapshot(
-                s.kernel_route.as_ref().unwrap(),
-                &BTreeSet::new(),
-                Some(&s.pending_payouts),
-            )
-            .unwrap();
+            check_snapshot(s.kernel_route.as_ref().unwrap(), &BTreeSet::new(), Some(&s.pending_payouts)).unwrap();
         };
         apply(&mut state);
         assert_ne!(state.state_root(), before);

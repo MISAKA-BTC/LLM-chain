@@ -106,8 +106,9 @@ impl TransactionRecordStore for TransactionStore {
         let folder = self.make_folder(binding, network_id);
         let path = folder.join(id.to_hex());
         match read(&path, None).await {
-            Err(Error::WorkflowStore(err)) if err.code() == Some("ENOENT")
-                || matches!(&err, workflow_store::error::Error::IoError(e) if e.kind() == std::io::ErrorKind::NotFound) =>
+            Err(Error::WorkflowStore(err))
+                if err.code() == Some("ENOENT")
+                    || matches!(&err, workflow_store::error::Error::IoError(e) if e.kind() == std::io::ErrorKind::NotFound) =>
             {
                 Err(Error::NoRecordsFound)
             }
@@ -434,10 +435,14 @@ mod discovery_tests {
         let path = &folder.join("entry");
         let barrier = &std::sync::Barrier::new(8);
         let winners = std::thread::scope(|scope| {
-            let handles: Vec<_> = (0..8u8).map(|i| scope.spawn(move || {
-                barrier.wait();
-                insert_new(path, &[i; 4096]).unwrap().then_some(i)
-            })).collect();
+            let handles: Vec<_> = (0..8u8)
+                .map(|i| {
+                    scope.spawn(move || {
+                        barrier.wait();
+                        insert_new(path, &[i; 4096]).unwrap().then_some(i)
+                    })
+                })
+                .collect();
             handles.into_iter().filter_map(|h| h.join().unwrap()).collect::<Vec<_>>()
         });
         assert_eq!(winners.len(), 1);

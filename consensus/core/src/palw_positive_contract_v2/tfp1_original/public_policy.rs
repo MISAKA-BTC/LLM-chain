@@ -403,7 +403,7 @@ pub(crate) fn resolve_protected_planning_policy_v3(
         .map_err(|error| format!("protected tokenizer resources: {error:?}"))?
         .budget_v2(service, batch.cover.max_workspace_bytes.max(1), batch.delivery.timing.verification_daa.max(1));
     let tokenizer_cost = tokenizer.verification;
-    let selection_bounds = SelectionTerminalBoundsV2::derive_v2(original, source, record, &layout)
+    let selection_bounds = SelectionTerminalBoundsV2::derive_v2(original, source, record, layout)
         .map_err(|error| ProtectedPolicyErrorV1::native("selection bounds", error))?;
     let (selection_work, selection_io, selection_workspace) = PlainSelectionBudgetV3::service_floors_v3(selection_bounds)
         .map_err(|error| format!("protected Selection resources: {error:?}"))?;

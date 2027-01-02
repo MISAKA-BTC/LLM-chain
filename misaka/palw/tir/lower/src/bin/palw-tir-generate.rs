@@ -373,7 +373,12 @@ fn run_artifact(a: &Args, control: &ExecutionControl, projection: Option<&Decode
         return Err("framed execution requires --expect-decoder or --describe-decoder".into());
     }
     let deadline_uses_pager = cfg!(feature = "node-runtime") && a.deadline_ms.is_some() && a.resident_weight_limit_bytes.is_none();
-    if a.weight_budget_bytes.is_some() || a.describe_decoder || a.expect_decoder.is_some() || a.uses_node_resources() || deadline_uses_pager {
+    if a.weight_budget_bytes.is_some()
+        || a.describe_decoder
+        || a.expect_decoder.is_some()
+        || a.uses_node_resources()
+        || deadline_uses_pager
+    {
         #[cfg(feature = "node-runtime")]
         {
             use misaka_palw_tir_exec::node::{TirArtifactV1, TirResidencyPolicyV1};
@@ -434,9 +439,7 @@ fn run_artifact(a: &Args, control: &ExecutionControl, projection: Option<&Decode
                     if a.describe_decoder && model.layout()?.is_some() {
                         let layout = &model.header().layout;
                         let base = spec.encode();
-                        let disclosure = misaka_palw_tir_exec::node::decoder_spec::hex64_program_disclosure(
-                            layout, &base, &encoded,
-                        )?;
+                        let disclosure = misaka_palw_tir_exec::node::decoder_spec::hex64_program_disclosure(layout, &base, &encoded)?;
                         description["hex64_program_disclosure_hex"] = hex(&disclosure).into();
                     }
                     description["decoder_digest"] = spec.digest().to_hex().to_string().into();
@@ -449,10 +452,18 @@ fn run_artifact(a: &Args, control: &ExecutionControl, projection: Option<&Decode
             } else {
                 None
             };
-            let mut result =
-                run_loaded(a, model.plan(), model.params(), model.header(), spec.as_ref(), frame.as_ref(), t0, control, projection, || {
-                    model.check_weights_unmodified()
-                })?;
+            let mut result = run_loaded(
+                a,
+                model.plan(),
+                model.params(),
+                model.header(),
+                spec.as_ref(),
+                frame.as_ref(),
+                t0,
+                control,
+                projection,
+                || model.check_weights_unmodified(),
+            )?;
             if let Some(spec) = spec {
                 result["decoder_spec"] = spec;
             }
@@ -477,8 +488,8 @@ fn run_artifact(a: &Args, control: &ExecutionControl, projection: Option<&Decode
     control.check()?;
     let c = PalwTirContainerV1::open(&a.artifact).map_err(|e| e.to_string())?;
     control.check()?;
-    let weight_bytes = c.header.tensors.iter().try_fold(0u64, |sum, e| sum.checked_add(e.bytes))
-        .ok_or("resident weight byte count overflow")?;
+    let weight_bytes =
+        c.header.tensors.iter().try_fold(0u64, |sum, e| sum.checked_add(e.bytes)).ok_or("resident weight byte count overflow")?;
     if let Some(limit) = a.resident_weight_limit_bytes {
         if weight_bytes > limit {
             return Err(format!("resident weights require {weight_bytes} bytes, configured limit is {limit}"));
@@ -490,9 +501,12 @@ fn run_artifact(a: &Args, control: &ExecutionControl, projection: Option<&Decode
         control.check()?;
         let dtype = c.program.params[e.param as usize].dtype;
         let bytes = usize::try_from(e.bytes).map_err(|_| "tensor exceeds address space")?;
-        let mut buf = misaka_palw_tir_exec::Buf::try_zeros(dtype, bytes / dtype.width())
-            .map_err(|err| format!("cannot allocate {bytes} bytes for resident tensor {} at layer {:?}: {err}",
-                                   c.program.params[e.param as usize].name, e.layer))?;
+        let mut buf = misaka_palw_tir_exec::Buf::try_zeros(dtype, bytes / dtype.width()).map_err(|err| {
+            format!(
+                "cannot allocate {bytes} bytes for resident tensor {} at layer {:?}: {err}",
+                c.program.params[e.param as usize].name, e.layer
+            )
+        })?;
         let dst = buf.native_bytes_mut();
         c.read_tensor_into_checked(e.param, e.layer, dst, || control.check().map_err(std::io::Error::other))
             .map_err(|e| e.to_string())?;
@@ -658,7 +672,12 @@ impl<'a> ReadoutFile<'a> {
 }
 
 #[cfg(feature = "node-runtime")]
-fn compare_trace(record: usize, position: u32, submitted: Option<&serde_json::Value>, replay: &serde_json::Value) -> Result<(), String> {
+fn compare_trace(
+    record: usize,
+    position: u32,
+    submitted: Option<&serde_json::Value>,
+    replay: &serde_json::Value,
+) -> Result<(), String> {
     if submitted == Some(replay) {
         return Ok(());
     }
@@ -720,8 +739,14 @@ fn greedy(exec: &DecoderSession<'_>) -> u32 {
 
 #[cfg(feature = "node-runtime")]
 fn report_record_resources(
-    a: &Args, completed: usize, total: usize, start: Instant, first_token: Option<(Instant, Instant, &str)>,
-    records: Option<&job_output::Records>, readout: Option<&ReadoutFile<'_>>, projection: Option<&DecoderProjection>,
+    a: &Args,
+    completed: usize,
+    total: usize,
+    start: Instant,
+    first_token: Option<(Instant, Instant, &str)>,
+    records: Option<&job_output::Records>,
+    readout: Option<&ReadoutFile<'_>>,
+    projection: Option<&DecoderProjection>,
 ) {
     if !a.record_resources {
         return;
@@ -806,11 +831,8 @@ fn run_loaded(
 ) -> Result<serde_json::Value, String> {
     use misaka_palw_tir_exec::kernels::matmul::{ProjectionKernel, ScalarProjection};
     let scalar = ScalarProjection::default();
-    let kernel: Option<&dyn ProjectionKernel> = if a.scalar_cpu {
-        Some(&scalar)
-    } else {
-        projection.map(|p| p as &dyn ProjectionKernel)
-    };
+    let kernel: Option<&dyn ProjectionKernel> =
+        if a.scalar_cpu { Some(&scalar) } else { projection.map(|p| p as &dyn ProjectionKernel) };
     let vocab = plan.program.token_bound;
     if a.checkpoint_budget_bytes.is_some() && a.save_prefill.is_none() && a.save_decode.is_none() {
         return Err("checkpoint budget requires a checkpoint destination".into());
@@ -862,7 +884,9 @@ fn run_loaded(
             }
             let mut exec = DecoderSession::new(exec);
             #[cfg(feature = "node-runtime")]
-            if let (Some(host), Some(disk)) = (a.kv_host_bytes, a.kv_disk_bytes) && !ids.is_empty() {
+            if let (Some(host), Some(disk)) = (a.kv_host_bytes, a.kv_disk_bytes)
+                && !ids.is_empty()
+            {
                 let positions = u32::try_from(ids.len()).map_err(|_| "KV position count overflow")?;
                 (exec, _kv_leases) = attach_file_kv(exec, positions, host, disk, a, control)?;
             }
@@ -911,7 +935,9 @@ fn run_loaded(
                 "sequences": paged_sequences, "peak_host_payload_bytes": peak_kv_host, "peak_file_bytes": peak_kv_disk,
             });
         }
-        if a.scalar_cpu { report["scalar_projection_calls"] = scalar.completed_calls().into(); }
+        if a.scalar_cpu {
+            report["scalar_projection_calls"] = scalar.completed_calls().into();
+        }
         return Ok(report);
     }
     let prompts = a.prompts.as_ref().ok_or("--prompts (or --sequences with --logits-out)")?;
@@ -975,7 +1001,16 @@ fn run_loaded(
     let mut first_token = None;
     for record in 0..record_count {
         #[cfg(feature = "node-runtime")]
-        report_record_resources(a, record, record_count, t0, first_token.take(), staged_records.as_ref(), readout.as_ref(), projection);
+        report_record_resources(
+            a,
+            record,
+            record_count,
+            t0,
+            first_token.take(),
+            staged_records.as_ref(),
+            readout.as_ref(),
+            projection,
+        );
         #[cfg(feature = "node-runtime")]
         let record_start = Instant::now();
         #[cfg(all(feature = "node-runtime", feature = "metal", target_os = "macos"))]
@@ -1390,7 +1425,9 @@ fn run_loaded(
             return Err("producer Readout coordinates or row count differ from replay".into());
         }
     }
-    if a.scalar_cpu { report["scalar_projection_calls"] = scalar.completed_calls().into(); }
+    if a.scalar_cpu {
+        report["scalar_projection_calls"] = scalar.completed_calls().into();
+    }
     Ok(report)
 }
 
@@ -1506,7 +1543,9 @@ fn main() {
             .map_err(|e| format!("host admission: {e}"))?;
             let decoder = a.expect_decoder.clone();
             let deadline = a.deadline_ms;
-            pool.observe_capacity_refusals(move |stage, held, e| emit_pool_refusal(decoder.as_deref(), deadline, stage, e, Some(held)))?;
+            pool.observe_capacity_refusals(move |stage, held, e| {
+                emit_pool_refusal(decoder.as_deref(), deadline, stage, e, Some(held))
+            })?;
             Some(pool)
         } else {
             None
@@ -1564,8 +1603,13 @@ fn main() {
                 if let (Some(directory), Some(capacity)) = (&a.retained_pool_directory, a.retained_pool_bytes) {
                     let signal = control.clone();
                     misaka_palw_tir_exec::shared_pool::retain_decoder_output(
-                        directory, capacity, bytes, path, std::sync::Arc::new(move || signal.check()),
-                    ).map_err(|e| {
+                        directory,
+                        capacity,
+                        bytes,
+                        path,
+                        std::sync::Arc::new(move || signal.check()),
+                    )
+                    .map_err(|e| {
                         report_pool_refusal(&a, "publication", &e);
                         std::io::Error::new(e.kind(), format!("retained output reservation: {e}"))
                     })?;

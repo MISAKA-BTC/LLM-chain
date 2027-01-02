@@ -13,11 +13,13 @@
 //! chain, verifies signatures, and hands the verified inputs over.
 
 use super::VirtualStateProcessor;
+#[cfg(test)]
+use crate::model::stores::stake_bonds::StakeBondsStoreReader;
 use crate::model::{
     services::reachability::ReachabilityService,
     stores::{
         acceptance_data::AcceptanceDataStoreReader, block_transactions::BlockTransactionsStoreReader, dns_state::DnsStateStoreReader,
-        headers::HeaderStoreReader, stake_bonds::StakeBondsStoreReader,
+        headers::HeaderStoreReader,
     },
 };
 use kaspa_consensus_core::{
@@ -25,17 +27,19 @@ use kaspa_consensus_core::{
     config::params::DnsBftGateV1,
     dns_bft_v1::{
         DnsBftAttestationV1, DnsBftChainBlockV1, DnsBftEpochV1, DnsBftEpochVerdictV1, DnsBftRulesV1, PrecommitRecord,
-        decode_stake_precommit_v1, dns_bft_confirmed_anchor_v1, dns_bft_evaluate_epochs_v1, dns_bft_precommit_duty_v1,
-        dns_bft_window_epochs_v1, newest_dns_final_v1,
+        decode_stake_precommit_v1, dns_bft_confirmed_anchor_v1, dns_bft_evaluate_epochs_v1, dns_bft_window_epochs_v1,
+        newest_dns_final_v1,
     },
     dns_finality::{
         ATTESTATION_MLDSA87_CONTEXT, DnsParams, DnsReorgOutcome, DnsRolloutStage, DnsState, DnsTxKind, PRECOMMIT_MLDSA87_CONTEXT,
-        PrecommitDuty, PrecommitLock, StakeAttestation, StakeBondRecord, StakePrecommitPayload, anchor_cutoff_blue_score,
+        PrecommitLock, StakeAttestation, StakeBondRecord, StakePrecommitPayload, anchor_cutoff_blue_score,
         canonical_lagged_epoch_anchor, decode_attestation_shard, dns_tx_kind, is_bond_active_at, ready_epoch_from_tip_blue_score,
         stake_attestation_message, stake_precommit_message,
     },
     tx::{TransactionId, TransactionOutpoint},
 };
+#[cfg(test)]
+use kaspa_consensus_core::{dns_bft_v1::dns_bft_precommit_duty_v1, dns_finality::PrecommitDuty};
 use kaspa_core::{debug, info, warn};
 use kaspa_txscript::verify_mldsa87_with_context;
 use parking_lot::Mutex;
@@ -589,7 +593,8 @@ impl VirtualStateProcessor {
     ) -> Option<PrecommitDuty> {
         let dns_params = self.dns_params.as_ref()?;
         let sink_daa = self.headers_store.get_daa_score(sink).ok()?;
-        let Some(gate) = self.dns_bft_gate.filter(|gate| gate.activation.is_active(sink_daa) && !self.dns_voting_retired_at(sink_daa)) else {
+        let Some(gate) = self.dns_bft_gate.filter(|gate| gate.activation.is_active(sink_daa) && !self.dns_voting_retired_at(sink_daa))
+        else {
             return Some(PrecommitDuty { round_active: false, sink_daa_score: sink_daa, ..Default::default() });
         };
         let remembered =

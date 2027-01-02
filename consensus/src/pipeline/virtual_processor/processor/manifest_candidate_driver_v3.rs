@@ -150,7 +150,9 @@ impl VirtualStateProcessor {
             )? {
                 PalwCandidateResultV3::Projected { fees, relay, fees_match_actual } => (fees, relay, fees_match_actual),
                 refusal @ PalwCandidateResultV3::Refused { .. } => return Ok(refusal),
-                PalwCandidateResultV3::Prepared(_) | PalwCandidateResultV3::TemplateReady { .. } | PalwCandidateResultV3::TemplateProjected => {
+                PalwCandidateResultV3::Prepared(_)
+                | PalwCandidateResultV3::TemplateReady { .. }
+                | PalwCandidateResultV3::TemplateProjected => {
                     return Err(unavailable("projection unexpectedly finalized a candidate").into());
                 }
             };
@@ -214,7 +216,12 @@ impl VirtualStateProcessor {
                 }),
                 None,
             )?;
-            if matches!(result, PalwCandidateResultV3::Projected { .. } | PalwCandidateResultV3::TemplateReady { .. } | PalwCandidateResultV3::TemplateProjected) {
+            if matches!(
+                result,
+                PalwCandidateResultV3::Projected { .. }
+                    | PalwCandidateResultV3::TemplateReady { .. }
+                    | PalwCandidateResultV3::TemplateProjected
+            ) {
                 return Err(unavailable("strict candidate returned only a fee projection").into());
             }
             return Ok(result);

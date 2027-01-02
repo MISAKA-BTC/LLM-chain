@@ -174,10 +174,14 @@ mod namespace_tests {
         }
         // Tag 6 is an allocated work identity, never a fourth journal owner.
         assert!(preflight_native_value_v1::<PalwClaimLocalRowOwnerV1>(&[6][..], 1).is_err());
-        let work = PalwClaimLocalWorkRefV1::KernelClaim { claim: Hash64::from_u64_word(0x144) };
-        let bytes = borsh::to_vec(&work).unwrap();
-        assert_eq!(bytes[0], 6);
-        preflight_native_value_v1::<PalwClaimLocalWorkRefV1>(&bytes[..], bytes.len() as u64).unwrap();
-        assert_eq!(borsh::from_slice::<PalwClaimLocalWorkRefV1>(&bytes).unwrap(), work);
+        let claim = Hash64::from_u64_word(0x144);
+        for (tag, work) in
+            [(1, PalwClaimLocalWorkRefV1::KernelClaim { claim }), (6, PalwClaimLocalWorkRefV1::NativeMiningClaim39 { claim })]
+        {
+            let bytes = borsh::to_vec(&work).unwrap();
+            assert_eq!(bytes[0], tag);
+            preflight_native_value_v1::<PalwClaimLocalWorkRefV1>(&bytes[..], bytes.len() as u64).unwrap();
+            assert_eq!(borsh::from_slice::<PalwClaimLocalWorkRefV1>(&bytes).unwrap(), work);
+        }
     }
 }

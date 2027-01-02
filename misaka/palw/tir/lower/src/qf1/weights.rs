@@ -116,7 +116,11 @@ pub fn visit_fixed_scale_tensors(
             _ => return Err("tensor type".into()),
         };
         let n = record.shape.iter().product::<usize>();
-        put(base, layer, FixedScaleTensor(TensorSource::Codes { reader: input, len: n * dtype.width(), sha256: &record.codes_sha256 }))?;
+        put(
+            base,
+            layer,
+            FixedScaleTensor(TensorSource::Codes { reader: input, len: n * dtype.width(), sha256: &record.codes_sha256 }),
+        )?;
         if let Some(digest) = record.absmax_bf16le_sha256 {
             let raw = read_verified(input, record.shape[0] * 2, &digest)?;
             let ratio = match base {
@@ -135,7 +139,11 @@ pub fn visit_fixed_scale_tensors(
                     mul_shift((if peak == 0. { 1. } else { peak / rail }) * ratio)
                 })
                 .unzip();
-            put(&format!("{base}.multiplier"), layer, FixedScaleTensor(TensorSource::Generated(m.into_iter().flat_map(i64::to_le_bytes).collect())))?;
+            put(
+                &format!("{base}.multiplier"),
+                layer,
+                FixedScaleTensor(TensorSource::Generated(m.into_iter().flat_map(i64::to_le_bytes).collect())),
+            )?;
             put(&format!("{base}.shift"), layer, FixedScaleTensor(TensorSource::Generated(s.into_iter().map(|v| v as u8).collect())))?;
         }
     }

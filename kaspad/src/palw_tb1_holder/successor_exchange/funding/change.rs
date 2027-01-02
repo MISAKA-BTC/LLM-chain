@@ -52,7 +52,7 @@ pub(super) fn receipt_slots(root: &Path, prefix: &str, limit: u32) -> io::Result
 impl Policy {
     /// Follow the restored, signed change journal. Output zero on a change
     /// transaction does not identify the original fee pool.
-    pub(super) fn from_seat_source(&self, point: TransactionOutpoint) -> io::Result<bool> {
+    pub(super) fn is_from_seat_source(&self, point: TransactionOutpoint) -> io::Result<bool> {
         Ok(self.source_root(point)?.index == 0)
     }
 

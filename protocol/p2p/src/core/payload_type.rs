@@ -85,7 +85,6 @@ pub enum KaspadMessagePayloadType {
     Gc2CertificateInventoryRequest,
     Gc2CertificateInventory,
     Gc2CertificateRequest,
-
 }
 
 impl From<&KaspadMessagePayload> for KaspadMessagePayloadType {
@@ -172,7 +171,6 @@ impl From<&KaspadMessagePayload> for KaspadMessagePayloadType {
             KaspadMessagePayload::Gc2CertificateInventoryRequest(_) => KaspadMessagePayloadType::Gc2CertificateInventoryRequest,
             KaspadMessagePayload::Gc2CertificateInventory(_) => KaspadMessagePayloadType::Gc2CertificateInventory,
             KaspadMessagePayload::Gc2CertificateRequest(_) => KaspadMessagePayloadType::Gc2CertificateRequest,
-
         }
     }
 }

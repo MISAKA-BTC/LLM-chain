@@ -1,14 +1,14 @@
 //! Read the selected Court registrations once before planning a prospective
 //! dealer. The native decoder and original ownership/clock checks are shared
 //! with ordinary Court admission; the historical booking format stays unchanged.
-#[path = "gc2_shared_phase/planner.rs"]
-mod planner;
 #[path = "gc2_shared_phase/calendar.rs"]
 pub(crate) mod calendar;
+#[path = "gc2_shared_phase/planner.rs"]
+mod planner;
 use super::*;
 pub(crate) use planner::{
-    PhaseLoad, PhaseStage, UnitWindow, fits, funded_vss_source_stages, gc2_new_court_intersects_dealer, keep_future_court_phase,
-    plan_units, plan_units_in_protected_phases, turn_conflict,
+    PhaseLoad, PhaseStage, UnitWindow, fits, funded_vss_source_stages, keep_future_court_phase, plan_units_in_protected_phases,
+    turn_conflict,
 };
 use std::io;
 
@@ -37,7 +37,8 @@ impl CourtPhaseCalendar {
         let parent_daa = state.last_point().ok_or_else(|| io::Error::other("shared Court calendar has no selected point"))?.daa_score;
         let public = PublicCourtSearch::selected(state).map_err(io::Error::other)?;
         let remaining_work = public.as_ref().map_or(planner::MAX_PHASE_WORK, |b| b.work);
-        let mut result = Self { parent_daa, obligations: Vec::new(), remaining_work, public_position_limit: public.map(|b| b.positions) };
+        let mut result =
+            Self { parent_daa, obligations: Vec::new(), remaining_work, public_position_limit: public.map(|b| b.positions) };
         let Some(route) = state.kernel_route.as_ref() else { return Ok(result) };
         // The snapshot decoder also examines marker and owner rows. Bound those
         // scans before allocating its validation scratch.
@@ -114,12 +115,14 @@ impl CourtPhaseCalendar {
             if self.obligations.iter().filter(|row| row.from <= last && row.through >= first).count() >= limit {
                 return Ok(0);
             }
-            let mut mask = calendar::available_in_range(period, width, first, last, &mut self.remaining_work)
-                .map_err(io::Error::other)?;
+            let mut mask =
+                calendar::available_in_range(period, width, first, last, &mut self.remaining_work).map_err(io::Error::other)?;
             for row in &self.obligations {
                 let lo = first.max(row.from);
                 let hi = last.min(row.through);
-                if lo > hi { continue; }
+                if lo > hi {
+                    continue;
+                }
                 let Some(turn) = row.turn else { return Ok(0) };
                 calendar::subtract_occupied(&mut mask, period, width, turn, lo, hi, &mut self.remaining_work)
                     .map_err(io::Error::other)?;
@@ -132,7 +135,9 @@ impl CourtPhaseCalendar {
                 continue;
             }
             let Some(turn) = row.turn else { return Ok(0) };
-            if turn.2 != width { return Ok(0); }
+            if turn.2 != width {
+                return Ok(0);
+            }
             if turn_conflict(turn, first, last, row.from, row.through)?.is_some() {
                 mask &= !calendar::blocked_mask(period, width, turn).map_err(io::Error::other)?;
             }
@@ -248,9 +253,12 @@ mod tests {
     fn prospective_phase_reader_preserves_old_four_phase_and_adds_all_verification() {
         let old_rate = ServiceVector { compute_mass: 3, transient_mass: 5, verification_units: 7 };
         let new_rate = ServiceVector { compute_mass: 4, transient_mass: 6, verification_units: 11 };
-        let mut calendar = CourtPhaseCalendar { parent_daa: 4,
+        let mut calendar = CourtPhaseCalendar {
+            parent_daa: 4,
             obligations: vec![Obligation { from: 4, through: 200, turn: Some((4, 1, 10)), rate: old_rate }],
-            remaining_work: planner::MAX_PHASE_WORK, public_position_limit: None };
+            remaining_work: planner::MAX_PHASE_WORK,
+            public_position_limit: None,
+        };
         assert_eq!(calendar.candidate_mask(4, 200, 8, 10).unwrap(), 0b1101_1101);
         assert!(calendar.include_projected_court(4, 200, (8, 5, 10), new_rate).is_err());
         calendar.include_projected_court(4, 200, (8, 2, 10), new_rate).unwrap();

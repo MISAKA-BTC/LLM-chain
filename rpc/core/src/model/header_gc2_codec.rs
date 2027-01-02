@@ -4,13 +4,15 @@ use super::{RpcHeader, RpcRawHeader};
 use crate::{RpcCompressedParents, RpcOptionalHeader};
 use kaspa_consensus_core::{
     BlockHash, BlueWorkType,
-    header::{Gc2HeaderExtension, GC2_HEADER_VERSION},
+    header::{GC2_HEADER_VERSION, Gc2HeaderExtension},
 };
 use kaspa_hashes::Hash64;
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
-fn invalid(reason: &str) -> io::Error { io::Error::new(io::ErrorKind::InvalidData, reason) }
+fn invalid(reason: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, reason)
+}
 
 pub(super) fn check_workflow_version(wire: u16, header: u16) -> io::Result<()> {
     Gc2HeaderExtension::encoded_len_for_version(header)?;
@@ -27,7 +29,9 @@ pub(super) fn read_extension<R: Read>(version: u16, reader: &mut R) -> io::Resul
     Gc2HeaderExtension::decode_for_version(version, &bytes[..length])
 }
 
-fn is_zero(extension: &Gc2HeaderExtension) -> bool { *extension == Gc2HeaderExtension::default() }
+fn is_zero(extension: &Gc2HeaderExtension) -> bool {
+    *extension == Gc2HeaderExtension::default()
+}
 
 macro_rules! full_header_codec {
     ($type:ident, $json:ident, { $( $(#[$attr:meta])* $field:ident : $ty:ty ),* $(,)? }) => {

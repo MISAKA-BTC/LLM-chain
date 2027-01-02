@@ -29,19 +29,26 @@ pub(super) fn observe(params: &Params, state: &PalwChainStateV2, committed: Hash
         if let Some(charged) = state.bmr1_court_collection(judgement) {
             let conviction = state.consumed_offence(&judgement).ok_or("Court collection has no consumed conviction")?;
             if conviction.kind != kaspa_consensus_core::palw_offence_v1::PalwOffenceKindV1::CourtConviction
-                || conviction.claim_id != id || conviction.accused != claim_row.bond.0
-                || charged.claim != id || charged.funding != claim_row.bond || charged.offence.model != claim_row.class_id
-                || charged.offence.collected == 0 || conviction.collected != charged.offence.collected
+                || conviction.claim_id != id
+                || conviction.accused != claim_row.bond.0
+                || charged.claim != id
+                || charged.funding != claim_row.bond
+                || charged.offence.model != claim_row.class_id
+                || charged.offence.collected == 0
+                || conviction.collected != charged.offence.collected
                 || charged.finder_allocation.checked_add(charged.initial_burn) != Some(charged.offence.collected)
             {
                 return Err("Court collection differs from the original claim, consumed conviction or collateral split".into());
             }
-            collection = Some((charged.offence.collected, serde_json::json!({
-                "judgement":judgement,"claim":id,"model":claim_row.class_id,"fundingBond":charged.funding.0.to_string(),
-                "acceptedDaa":conviction.accepted_daa,"collectedSompi":charged.offence.collected,
-                "finderAllocationSompi":charged.finder_allocation,"initialBurnSompi":charged.initial_burn,
-                "firstLotIndex":charged.lot_index,"firstLotSequence":charged.lot_sequence,"plan":charged.offence.plan
-            })));
+            collection = Some((
+                charged.offence.collected,
+                serde_json::json!({
+                    "judgement":judgement,"claim":id,"model":claim_row.class_id,"fundingBond":charged.funding.0.to_string(),
+                    "acceptedDaa":conviction.accepted_daa,"collectedSompi":charged.offence.collected,
+                    "finderAllocationSompi":charged.finder_allocation,"initialBurnSompi":charged.initial_burn,
+                    "firstLotIndex":charged.lot_index,"firstLotSequence":charged.lot_sequence,"plan":charged.offence.plan
+                }),
+            ));
         }
     }
     let exam = palw_certification_id_v1(&id);
@@ -63,7 +70,9 @@ pub(super) fn observe(params: &Params, state: &PalwChainStateV2, committed: Hash
         let source = state.bmr1_source(bond).ok_or("Gate C lot has no funding source")?;
         let backing = state.bond(&bond).ok_or("Gate C lot has no backing bond")?;
         if !claim.is_some_and(|c| c.class_id == lot.model)
-            || source.funding != bond || source.owner != lot.owner || backing.operator_id != lot.owner
+            || source.funding != bond
+            || source.owner != lot.owner
+            || backing.operator_id != lot.owner
             || (lot.held && lot.remaining > source.reserved)
         {
             return Err("Gate C lot and selected claim, model or funding source differ".into());
@@ -77,8 +86,10 @@ pub(super) fn observe(params: &Params, state: &PalwChainStateV2, committed: Hash
         None
     };
     let positive_attestation = row.as_ref().is_some_and(|r| {
-        r.claim == id.as_bytes() && claim.is_some_and(|c| c.class_id.as_bytes() == r.class_id)
-            && r.draws.contains(&verifier) && r.attestations.iter().any(|a| {
+        r.claim == id.as_bytes()
+            && claim.is_some_and(|c| c.class_id.as_bytes() == r.class_id)
+            && r.draws.contains(&verifier)
+            && r.attestations.iter().any(|a| {
                 a.verifier == verifier
                     && matches!(a.verdict, kaspa_consensus_core::palw_model_eligibility_v1::PalwEligibilityVerdictV1::Reproduced)
                     && a.transcript != [0; 64]
@@ -89,7 +100,10 @@ pub(super) fn observe(params: &Params, state: &PalwChainStateV2, committed: Hash
         for (index, card) in cards.iter().enumerate() {
             let candidate = PalwBondKeyV2(palw_t12_drill_premine_outpoint_v1(&salt, card.premine_index));
             let id = kaspa_consensus_core::palw_kernel_route_v1::palw_kernel_bond_id_v1(&candidate);
-            if claim.is_some_and(|r| r.bond != candidate) && cert.draws.contains(&id) && !cert.attestations.iter().any(|a| a.verifier == id) {
+            if claim.is_some_and(|r| r.bond != candidate)
+                && cert.draws.contains(&id)
+                && !cert.attestations.iter().any(|a| a.verifier == id)
+            {
                 available_attestor_cards.push(index);
             }
         }

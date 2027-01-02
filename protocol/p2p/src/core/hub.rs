@@ -131,10 +131,10 @@ impl Hub {
         // A boundary crossed during initialization or outbound event delivery
         // might have missed this peer. Later snapshots can already see it.
         if let Err(err) = initializer.validate_registered_connection(&new_router) {
-            if let Occupied(entry) = self.peers.write().entry(key) {
-                if Arc::ptr_eq(entry.get(), &new_router) {
-                    entry.remove_entry();
-                }
+            if let Occupied(entry) = self.peers.write().entry(key)
+                && Arc::ptr_eq(entry.get(), &new_router)
+            {
+                entry.remove_entry();
             }
             warn!("P2P, registration rejected for {}: {}", new_router, err);
             // close sends PeerClosing to this same loop, which might be full.

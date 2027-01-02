@@ -22,10 +22,9 @@ use std::{
 
 use kaspa_consensus_core::{
     dns_finality::{
-        AUDIT_CHECKPOINT_MLDSA87_CONTEXT, HostId, PalwAttemptSignRecordV1, SignedEpochCheckOutcome,
-        SignerAuditCheckpoint, SignerAuditRecord, SignerError, SignerMessageDigest, SignerMetadata, SignerOutcome,
-        SignerPolicy, SignerRequest, SignerResponse, SigningPurpose, UNBOND_REQUEST_CONTEXT, compute_signer_audit_chain_entry,
-        signature_fingerprint,
+        AUDIT_CHECKPOINT_MLDSA87_CONTEXT, HostId, PalwAttemptSignRecordV1, SignedEpochCheckOutcome, SignerAuditCheckpoint,
+        SignerAuditRecord, SignerError, SignerMessageDigest, SignerMetadata, SignerOutcome, SignerPolicy, SignerRequest,
+        SignerResponse, SigningPurpose, UNBOND_REQUEST_CONTEXT, compute_signer_audit_chain_entry, signature_fingerprint,
     },
     palw_attempt_v2::PALW_ATTEMPT_V2_MLDSA87_CONTEXT,
     palw_freeprompt_v3::{PALW_FP_V3_MLDSA87_COMMITMENT_CONTEXT, PALW_FP_V3_MLDSA87_SPEND_CONTEXT},
@@ -910,8 +909,8 @@ pub mod sidecar {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kaspa_consensus_core::tx::TransactionOutpoint;
     use kaspa_consensus_core::dns_finality::{ATTESTATION_MLDSA87_CONTEXT, stake_attestation_message};
+    use kaspa_consensus_core::tx::TransactionOutpoint;
     use kaspa_hashes::Hash;
     use kaspa_pq_validator_core::VALIDATOR_SEED_LEN;
     // **The value, not a copy of it** (mainnet audit L-5, 2026-09-06). This used to re-type the
@@ -1355,7 +1354,11 @@ mod tests {
             metadata: SignerMetadata::None,
         };
         assert!(matches!(s.handle_request(&tx, Hash::default(), 1).result, Err(SignerError::PolicyViolation(_))));
-        assert!(s.handle_request(&palw_request(2, vid, Hash64::from_bytes([1; 64]), Hash64::from_bytes([2; 64])), Hash::default(), 2).result.is_ok());
+        assert!(
+            s.handle_request(&palw_request(2, vid, Hash64::from_bytes([1; 64]), Hash64::from_bytes([2; 64])), Hash::default(), 2)
+                .result
+                .is_ok()
+        );
     }
 
     #[test]
@@ -1371,8 +1374,10 @@ mod tests {
             let k = key(0x44);
             let vid = k.validator_id;
             let mut state = SignerState::new(vec![k], policy, tmp_dir("retired-dns"), Hash::default()).unwrap();
-            assert!(matches!(state.handle_request(&att_request(1, vid, 7, Hash64::default(), 70),
-                Hash::default(), 1).result, Err(SignerError::PolicyViolation(_))));
+            assert!(matches!(
+                state.handle_request(&att_request(1, vid, 7, Hash64::default(), 70), Hash::default(), 1).result,
+                Err(SignerError::PolicyViolation(_))
+            ));
         }
     }
 

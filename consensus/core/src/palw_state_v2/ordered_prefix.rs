@@ -583,8 +583,12 @@ pub(super) fn prepare_ordered_prefix_v1<'a>(
         bmr1::qf1::sweep(&mut builder, ctx.daa_score)?;
         // The selected fold and accepted-prefix replay share this transition.
         // Historical blocks never committed the rehearsal-only ROLE sweep.
-        if extras.common_role_release_v2 { bmr1::common_tb1::sweep(&mut builder, ctx.daa_score)?; }
-        if extras.model_review_limit_daa.is_some() { bmr1::model_service::sweep(&mut builder, ctx.daa_score)?; }
+        if extras.common_role_release_v2 {
+            bmr1::common_tb1::sweep(&mut builder, ctx.daa_score)?;
+        }
+        if extras.model_review_limit_daa.is_some() {
+            bmr1::model_service::sweep(&mut builder, ctx.daa_score)?;
+        }
         if let Some(review) = review {
             common_admission::apply_review(&mut builder, parent.last_point().map(|p| p.block), ctx, review)?;
         }
@@ -988,7 +992,7 @@ fn apply_raw_located_v1(
         }
         result
     })
-    .map_err(|error| {
+    .inspect_err(|_| {
         *location = PalwOrderedReplayLocationV1::RawAssignment {
             action_index: *cursor,
             accepted_tx_ordinal: builder
@@ -997,6 +1001,5 @@ fn apply_raw_located_v1(
                 .get(*cursor)
                 .map(|scheduled| scheduled.action.origin().accepted_tx_ordinal),
         };
-        error
     })
 }

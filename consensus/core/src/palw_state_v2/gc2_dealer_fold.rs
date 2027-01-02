@@ -185,8 +185,12 @@ pub fn authorize_dealer_fold(
         let reservation: DealerCapacityReservation = borsh::from_slice(raw)?;
         if reservation.reservation != grant.reserved_capacity
             || reservation.authorization != grant.round.authorization
-            || !crate::palw_gc2::shared_court_schedule::retained_policy_matches(params, descriptor.capacity_policy,
-                reservation.capacity_policy, super::gc2_dealer_lifecycle::plan2::opening_for_funding(route, grant)?)
+            || !crate::palw_gc2::shared_court_schedule::retained_policy_matches(
+                params,
+                descriptor.capacity_policy,
+                reservation.capacity_policy,
+                super::gc2_dealer_lifecycle::plan2::opening_for_funding(route, grant)?,
+            )
             || reservation.slot != slot
             || reservation.until_daa < grant.round.deadline_exclusive_daa
         {

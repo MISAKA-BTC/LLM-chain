@@ -116,6 +116,7 @@ pub(super) fn unique_settlement_slot(
 
 /// The only constructor re-prices on the active builder. Unrelated transactions
 /// may already have changed the market or spent a fee input in this candidate.
+#[expect(clippy::too_many_arguments, reason = "Preserve the existing call signature and its separately validated inputs.")]
 fn stage_full_source_fill(
     builder: &mut TransitionBuilder<'_>,
     parent: &PalwChainStateV2,

@@ -14,13 +14,6 @@ use std::{
 pub(super) enum Stage {
     WaitingForPolicy,
     WaitingForAuthority,
-    Preparing,
-    ProvisionalApproval,
-    PublicWindow,
-    PendingCase,
-    SettlementPending,
-    Settled,
-    Unsuccessful,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -66,10 +59,10 @@ pub(super) fn save(root: &Path, row: &Observation, previous: &mut Option<Hash64>
         return Err(bad("resident observation exceeds bounded extent"));
     }
     let path = root.join("fast-cycle-progress.json");
-    if let Ok(meta) = std::fs::symlink_metadata(&path) {
-        if !meta.is_file() {
-            return Err(bad("invalid resident observation file"));
-        }
+    if let Ok(meta) = std::fs::symlink_metadata(&path)
+        && !meta.is_file()
+    {
+        return Err(bad("invalid resident observation file"));
     }
     let mut file = tempfile::NamedTempFile::new_in(root)?;
     file.write_all(&bytes)?;

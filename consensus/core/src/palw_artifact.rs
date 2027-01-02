@@ -533,7 +533,9 @@ impl PalwArtifactMultiproofStreamV1 {
         }
         let mut path = Vec::new();
         for (level, &width) in self.widths.iter().enumerate() {
-            if (at ^ 1) < width { path.push(*self.kept.get(&(level, at ^ 1))?); }
+            if (at ^ 1) < width {
+                path.push(*self.kept.get(&(level, at ^ 1))?);
+            }
             at /= 2;
         }
         Some(path)

@@ -207,14 +207,23 @@ pub fn retained_original_capacity_with_retry(
 /// Original. The working set includes batched trace staging at the original
 /// registration limit. Only the disclosure tree uses the claimed answer size.
 pub fn verifier_execution_quote(
-    space: &PalwTirStepSpaceV1, prompt: u32, limit: u32, answer_len: u32, working_with_staging: u64,
+    space: &PalwTirStepSpaceV1,
+    prompt: u32,
+    limit: u32,
+    answer_len: u32,
+    working_with_staging: u64,
 ) -> Result<u64, String> {
     verifier_execution_quote_with_retry(space, prompt, limit, answer_len, working_with_staging, crate::fused::metal::metal_enabled())
 }
 
 /// Includes the TRACE checkpoint when the selected backend can replay an interrupted position.
 pub fn verifier_execution_quote_with_retry(
-    space: &PalwTirStepSpaceV1, prompt: u32, limit: u32, answer_len: u32, working_with_staging: u64, can_retry: bool,
+    space: &PalwTirStepSpaceV1,
+    prompt: u32,
+    limit: u32,
+    answer_len: u32,
+    working_with_staging: u64,
+    can_retry: bool,
 ) -> Result<u64, String> {
     Ok(verifier_capacity(space, prompt, limit, answer_len, working_with_staging, can_retry)?.execution_host_bytes)
 }
@@ -228,14 +237,20 @@ pub struct VerifierCapacity {
 }
 
 pub fn verifier_capacity(
-    space: &PalwTirStepSpaceV1, prompt: u32, limit: u32, answer_len: u32, working_with_staging: u64, can_retry: bool,
+    space: &PalwTirStepSpaceV1,
+    prompt: u32,
+    limit: u32,
+    answer_len: u32,
+    working_with_staging: u64,
+    can_retry: bool,
 ) -> Result<VerifierCapacity, String> {
     palw_qf1::check_capacity(prompt, limit)?;
     if answer_len > limit {
         return Err("QF1 trace answer exceeds original limit".into());
     }
     let layout = Geometry::new(space, prompt, answer_len, u64::MAX)?;
-    let execution_host_bytes = super::execution_reservation(working_with_staging, limit, Some(buffer_bytes(layout.count, None, 0, can_retry)))?;
+    let execution_host_bytes =
+        super::execution_reservation(working_with_staging, limit, Some(buffer_bytes(layout.count, None, 0, can_retry)))?;
     Ok(VerifierCapacity { execution_host_bytes, trace_leaves: layout.count, body_tiles: layout.tiles, readout_chunks: layout.chunks })
 }
 
@@ -332,7 +347,12 @@ impl Trace {
         }
         if let Some((parent, budget)) = &instance.archive {
             trace.archive_plan = Some(archive::Plan::new(
-                parent, *budget, bytes, trace.layout.chunks, trace.layout.count, retained_value_bytes(trace.len, limit)?,
+                parent,
+                *budget,
+                bytes,
+                trace.layout.chunks,
+                trace.layout.count,
+                retained_value_bytes(trace.len, limit)?,
             )?);
         }
         // Admission opens the selected writer before publishing Init.
@@ -409,8 +429,12 @@ impl Trace {
         (extra, archive)
     }
 
-    pub(super) fn reserve_retained(&mut self, directory: &std::path::Path, capacity: std::num::NonZeroU64,
-        control: &super::RunControl) -> Result<(), String> {
+    pub(super) fn reserve_retained(
+        &mut self,
+        directory: &std::path::Path,
+        capacity: std::num::NonZeroU64,
+        control: &super::RunControl,
+    ) -> Result<(), String> {
         if let Some(plan) = &mut self.archive_plan {
             plan.reserve(directory, capacity, control).map_err(|e| format!("QF1 retained reservation: {e}"))?;
         }
@@ -432,7 +456,11 @@ impl Trace {
     }
 
     pub(super) fn resolve_length(
-        &mut self, instance: &LocalInstance<'_>, steps: u32, cap: u64, progress: &mut super::Progress<'_>,
+        &mut self,
+        instance: &LocalInstance<'_>,
+        steps: u32,
+        cap: u64,
+        progress: &mut super::Progress<'_>,
     ) -> Result<(), String> {
         if self.direct_body_remaining.take().is_some_and(|n| n != 0) {
             return Err("QF1 direct body length differs from the executed geometry".into());
@@ -464,7 +492,7 @@ impl Trace {
         progress.record(super::RunPhase::TraceRecords);
         let start = std::time::Instant::now();
         self.spool_read = records.replay(self.next, |record| {
-            if index.records_indexed % 1024 == 0 {
+            if index.records_indexed.is_multiple_of(1024) {
                 self.control.check()?;
             }
             match &mut self.archive {
@@ -481,7 +509,11 @@ impl Trace {
         })?;
         progress.state.body_index = Some(index);
         if usage.shares_retained_records {
-            self.archive.as_mut().ok_or("missing retained records")?.finish_body_replay(usage.written_bytes).map_err(|e| e.to_string())?;
+            self.archive
+                .as_mut()
+                .ok_or("missing retained records")?
+                .finish_body_replay(usage.written_bytes)
+                .map_err(|e| e.to_string())?;
         }
         self.body_replay_time = Some(start.elapsed());
         self.tree = tree;
@@ -497,7 +529,7 @@ impl Trace {
     }
 
     fn push(&mut self) -> Result<(), &'static str> {
-        if self.next % 1024 == 0 {
+        if self.next.is_multiple_of(1024) {
             self.control.check()?;
         }
         let len = u32::try_from(self.record.len() - 5).map_err(|_| "QF1 record length")?;

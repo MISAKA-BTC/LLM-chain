@@ -327,7 +327,8 @@ fn replay_cold_journal(args: &[std::ffi::OsString], mode: ColdRead) -> Result<()
         options.set_max_open_files(32);
         let reference_db = rocksdb::DBWithThreadMode::<rocksdb::MultiThreaded>::open_for_read_only(&options, reference, false)?;
         let original = DbPalwStateV2Store::new(Arc::new(DB::new(reference_db, guard)), Empty)
-            .tip_record()?.ok_or("reference database has no PALW tip")?;
+            .tip_record()?
+            .ok_or("reference database has no PALW tip")?;
         let ghosts = DbGhostdagStore::new(db, 0, Empty, Empty);
         let target = headers.get_header(original.block)?;
         let mut state = applied;
@@ -353,12 +354,18 @@ fn replay_cold_journal(args: &[std::ffi::OsString], mode: ColdRead) -> Result<()
                 eprintln!("reverted {reverted} selected-chain blocks to DAA {}", cursor.daa_score);
             }
         }
-        if reverted == 0 || state.state_root() != original.state_root || store.state_root_of(cursor.block)? != original.state_root
-            || borsh::to_vec(&PalwStateCarriageV2::from_state(&state))? != original.carriage_borsh {
+        if reverted == 0
+            || state.state_root() != original.state_root
+            || store.state_root_of(cursor.block)? != original.state_root
+            || borsh::to_vec(&PalwStateCarriageV2::from_state(&state))? != original.carriage_borsh
+        {
             return Err("historical reconstruction differs from reference tip or has no suffix".into());
         }
-        println!("{}", json!({"successorDaa":point.daa_score,"referenceBlock":cursor.block,"referenceDaa":cursor.daa_score,
-            "stateRoot":original.state_root,"identicalCarriageBytes":original.carriage_borsh.len(),"revertedBlocks":reverted}));
+        println!(
+            "{}",
+            json!({"successorDaa":point.daa_score,"referenceBlock":cursor.block,"referenceDaa":cursor.daa_score,
+            "stateRoot":original.state_root,"identicalCarriageBytes":original.carriage_borsh.len(),"revertedBlocks":reverted})
+        );
         return Ok(());
     }
     if let ColdRead::LeadRoom(class, artifact, daa) = mode {
@@ -725,7 +732,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         );
     }
     if args.first().is_some_and(|arg| arg == "--cold-recover-ancestor") {
-        let [_, db, policy, salt, reference] = args.as_slice() else { return Err("expected SUCCESSOR_DB POLICY SALT REFERENCE_DB".into()) };
+        let [_, db, policy, salt, reference] = args.as_slice() else {
+            return Err("expected SUCCESSOR_DB POLICY SALT REFERENCE_DB".into());
+        };
         return replay_cold_journal(&[db.clone(), policy.clone(), salt.clone()], ColdRead::RecoverAncestor(reference.into()));
     }
     if args.first().is_some_and(|arg| arg == "--cold-frontier-path") {

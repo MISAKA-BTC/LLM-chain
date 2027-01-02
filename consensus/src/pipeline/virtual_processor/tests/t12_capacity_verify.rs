@@ -1048,7 +1048,13 @@ async fn adr0160_vt1b_a_licence_landed_first_leaves_the_batch_standing() {
     // A broken copy is refused alone: the batch behind it licenses six.
     let mut broken_entry = entries[0].clone();
     if roots[broken_entry.seats[0].root_index as usize].leaves.is_empty() {
-        broken_entry.seats[0].path[0] = Hash64::from_u64_word(0xBAD);
+        // A singleton tree has no siblings. An extra sibling must also be rejected.
+        let path = &mut broken_entry.seats[0].path;
+        if let Some(first) = path.first_mut() {
+            *first = Hash64::from_u64_word(0xBAD);
+        } else {
+            path.push(Hash64::from_u64_word(0xBAD));
+        }
     } else {
         let count = roots[broken_entry.seats[0].root_index as usize].count;
         broken_entry.seats[0].leaf_index = (broken_entry.seats[0].leaf_index + 1) % count;

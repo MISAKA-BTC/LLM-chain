@@ -449,7 +449,7 @@ impl PreparedKernelPaidMaterialGenerationV5 {
             let Some(route) = own.as_ref().and_then(|own| own.state.kernel_route()).or(legacy_route.as_ref()) else { continue };
             self.validate_original(route)?;
             if let Some(saved) = &object {
-                self.validate_wrapper(&route, saved)?;
+                self.validate_wrapper(route, saved)?;
             }
             match route.paid_claim_for_base_v2(&self.generation.root) {
                 Ok(Some(authority)) => {
@@ -602,7 +602,7 @@ impl PreparedKernelPaidMaterialGenerationV5 {
                         &inner,
                     )?;
                     let signed = NativeRetainedV1::retain_existing_v1(signed).map_err(|e| e.to_string())?;
-                    self.validate_wrapper(&route, &signed)?;
+                    self.validate_wrapper(route, &signed)?;
                     publish_borsh(&object_path, &*signed, self.spec.max_input_bytes)?;
                     requests = requests.checked_add(signing).ok_or("V5 retained wrapper workspace overflow")?;
                     object = Some(signed);
@@ -650,10 +650,10 @@ impl PreparedKernelPaidMaterialGenerationV5 {
                 // Rollback to the original generation resumes ONLY its exact
                 // prior signed transaction. Missing old tx means hold, not an
                 // additional unrequested spend/reconstruction from new inputs.
-                if let Some((tx, _owner)) = &self.old_transaction {
-                    if matches!(api.palw_object_rehearsal_v1(&self.original), Some(PalwObjectRehearsalV1::Accepted)) {
-                        self.relay(&self.original, tx, &self.old_payer, self.original_config.maximum_fee_sompi).await?;
-                    }
+                if let Some((tx, _owner)) = &self.old_transaction
+                    && matches!(api.palw_object_rehearsal_v1(&self.original), Some(PalwObjectRehearsalV1::Accepted))
+                {
+                    self.relay(&self.original, tx, &self.old_payer, self.original_config.maximum_fee_sompi).await?;
                 }
             }
             // Other/unknown/terminal generations retain both exact WALs.
@@ -667,10 +667,10 @@ impl PreparedKernelPaidMaterialGenerationV5 {
         let (enrollment, commit, salt, family) = original_parts(&inner)?;
         self.spec.validate_family(family)?;
         self.generation.validate(enrollment)?;
-        if let OriginalFamily::ApprovedV7(policy) = family {
-            if self.config.params.palw_paid_bootstrap_source_v6.map(|f| f.policy.id()) != Some(policy) {
-                return Err("V7 original source policy differs from explicit compiled policy".into());
-            }
+        if let OriginalFamily::ApprovedV7(policy) = family
+            && self.config.params.palw_paid_bootstrap_source_v6.map(|f| f.policy.id()) != Some(policy)
+        {
+            return Err("V7 original source policy differs from explicit compiled policy".into());
         }
         let Object::KernelRouteV1 { bytes, signature, .. } = &*self.original else { unreachable!() };
         let network = Hash64::from_bytes(route.header.policy.network_domain);

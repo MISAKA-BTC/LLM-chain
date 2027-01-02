@@ -121,10 +121,11 @@ pub fn walk_to_selected_for_audit(
     let end = chain.get_by_hash(sink)?;
     let mut removed = Vec::new();
     let common = loop {
-        if let Some(index) = chain.get_by_hash(at).optional()? {
-            if index <= end && chain.get_by_index(index)? == at {
-                break index;
-            }
+        if let Some(index) = chain.get_by_hash(at).optional()?
+            && index <= end
+            && chain.get_by_index(index)? == at
+        {
+            break index;
         }
         if removed.len() >= 4096 {
             return Err("selected PALW audit exceeds 4096 journal steps".into());

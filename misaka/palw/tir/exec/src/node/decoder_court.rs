@@ -7,10 +7,7 @@ use super::{
 };
 use kaspa_consensus_core::{
     Hash64,
-    palw_artifact::{
-        PalwArtifactMultiproofStreamV1, PalwArtifactOperandV1,
-        verify_artifact_multiproof_v1,
-    },
+    palw_artifact::{PalwArtifactMultiproofStreamV1, PalwArtifactOperandV1, verify_artifact_multiproof_v1},
     palw_tir_court_v1::PalwTirInventoryIndexV1,
 };
 use misaka_palw_tir::{
@@ -25,7 +22,7 @@ pub mod history;
 pub mod projection;
 
 pub use kaspa_consensus_core::palw_qf1::hex64_history::MAX_COURT_BYTES;
-use kaspa_consensus_core::palw_qf1::hex64_history::{Reader, MAX_PIECES, coords, with_parameters};
+use kaspa_consensus_core::palw_qf1::hex64_history::{MAX_PIECES, Reader, coords, with_parameters};
 
 pub struct PreCarryRequest {
     pub position: u32,

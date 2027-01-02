@@ -18,12 +18,21 @@ impl Ballot {
         let (body, _, _) = decision.transcript()?;
         let domain = match decision.authority {
             Authority::FreezeMlDsa87 { plan: declared }
-                if declared == enrolled && plan.commitment(decision)? == enrolled
+                if declared == enrolled
+                    && plan.commitment(decision)? == enrolled
                     && plan.frozen_policy != plan.successor_policy
-                    && ![plan.frozen_policy, plan.successor_policy].contains(&decision.prior_policy) => FREEZE_DOMAIN,
+                    && ![plan.frozen_policy, plan.successor_policy].contains(&decision.prior_policy) =>
+            {
+                FREEZE_DOMAIN
+            }
             Authority::ActivateRecovery { plan: declared, successor_policy, successor_descriptor, .. }
-                if declared == enrolled && decision.prior_policy == plan.frozen_policy
-                    && successor_policy == plan.successor_policy && successor_descriptor == plan.successor_descriptor => ACTIVATE_DOMAIN,
+                if declared == enrolled
+                    && decision.prior_policy == plan.frozen_policy
+                    && successor_policy == plan.successor_policy
+                    && successor_descriptor == plan.successor_descriptor =>
+            {
+                ACTIVATE_DOMAIN
+            }
             _ => return Err(Rejection::WrongRecoveryContext),
         };
         if decision.minimum_notice < plan.minimum_notice {

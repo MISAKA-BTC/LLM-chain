@@ -762,10 +762,7 @@ pub fn palw_drill_validate_args_v1(args: &Args) -> ConfigResult<()> {
     }
     let ring = PalwDrillKeyringV1::new(salt);
     palw_drill_keys_are_drill_only_v1(args, &ring)?;
-    for (flag, value) in [
-        ("--palw-producer-bond", &args.palw_producer_bond),
-        ("--palw-fee-outpoint", &args.palw_fee_outpoint),
-    ] {
+    for (flag, value) in [("--palw-producer-bond", &args.palw_producer_bond), ("--palw-fee-outpoint", &args.palw_fee_outpoint)] {
         if let Some(outpoint) = value.as_deref().and_then(|s| crate::palw_producer::parse_outpoint(s).ok())
             && palw_t12_public_genesis_txid_v1(&outpoint.transaction_id)
         {

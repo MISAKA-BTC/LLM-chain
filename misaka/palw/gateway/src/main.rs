@@ -1621,9 +1621,13 @@ fn handle_chat(
         let refusal = budget.lock().expect("the budget lock is never poisoned").may_commit(config, price).err();
         // The producer estimate prices a whole canonical job. A protected Studio job
         // can cost less. Only a live, priced native quote may supersede this refusal.
-        if config.protected_original && chain_source.can_submit() && !config.answer_never_commit
-            && config.claim_exposure_sompi == 0 && config.bond_exposure_room_sompi == 0
-            && config.claim_budget_permille > 0 && price.room_sompi > 0
+        if config.protected_original
+            && chain_source.can_submit()
+            && !config.answer_never_commit
+            && config.claim_exposure_sompi == 0
+            && config.bond_exposure_room_sompi == 0
+            && config.claim_budget_permille > 0
+            && price.room_sompi > 0
         {
             canonical_budget_refusal = refusal;
         } else {

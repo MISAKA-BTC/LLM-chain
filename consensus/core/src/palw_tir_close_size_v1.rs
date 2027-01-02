@@ -623,19 +623,20 @@ impl Twin<'_> {
             Ref::Node(j) if !(key == self.target && self.supplied.contains(&j)) => {
                 self.tick(1)?;
                 let (block, _) = self.block_of(key.occurrence)?;
-                let tile_len = self.space.commit_tile_len(block, j)
-                    .ok_or_else(|| format!("node {j} is not a commit point"))? as usize;
+                let tile_len = self.space.commit_tile_len(block, j).ok_or_else(|| format!("node {j} is not a commit point"))? as usize;
                 let mut k = 0;
                 loop {
                     let index = start + k * stride;
                     self.leaf_read(key, j, index)?;
                     let remaining = count - k;
-                    let lanes = if stride == 0 { remaining } else {
-                        remaining.min(1 + (tile_len - 1 - index % tile_len) / stride)
-                    };
-                    if lanes > 1 { self.tick((lanes - 1) as u64)?; }
+                    let lanes = if stride == 0 { remaining } else { remaining.min(1 + (tile_len - 1 - index % tile_len) / stride) };
+                    if lanes > 1 {
+                        self.tick((lanes - 1) as u64)?;
+                    }
                     k += lanes;
-                    if k == count { return Ok(()); }
+                    if k == count {
+                        return Ok(());
+                    }
                     self.tick(1)?;
                 }
             }

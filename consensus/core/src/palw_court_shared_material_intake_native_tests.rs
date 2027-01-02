@@ -4,11 +4,15 @@
 
 fn material_intake_world(fx: &PalwTirPublicFrameFixtureV1)
     -> (PalwChainStateV2, PalwStateParamsV2, PalwTransitionExtrasV1, Hash64, Hash64) {
+    material_intake_with_world(fx, world(fx, &fx.frame))
+}
+
+fn material_intake_with_world(fx: &PalwTirPublicFrameFixtureV1, (state, params, extras): (PalwChainStateV2, PalwStateParamsV2, PalwTransitionExtrasV1))
+    -> (PalwChainStateV2, PalwStateParamsV2, PalwTransitionExtrasV1, Hash64, Hash64) {
     use crate::palw_court_shared_tir_state_v1 as shared;
     let frame = &fx.frame;
     let p = frame.plan_v1();
     let claim = p.original_claim;
-    let (state, params, extras) = world(fx, frame);
     let params = params.with_tir_from_daa(Some(0));
     let state = bind_clock_service(&state, frame, &params, &extras);
     let profile = shared::shared_native_profile_id_v1(state.court_service_state_v1().unwrap().profile_id);

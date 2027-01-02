@@ -94,7 +94,7 @@ impl<'a> VoteBatch<'a> {
         let width = 1 + batch.len;
         if data.is_empty()
             || data.len() > rows.len() * width
-            || data.len() % width != 0
+            || !data.len().is_multiple_of(width)
             || reservation.checkpoint_id(batch_id, data) != checkpoint_id
         {
             return Err(Rejection::InvalidCheckpoint);

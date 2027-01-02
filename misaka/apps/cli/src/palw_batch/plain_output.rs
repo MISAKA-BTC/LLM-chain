@@ -121,7 +121,7 @@ fn checked_plain_full_ids_open(
         || view["kind"] != "palwBatchPlainOutputFullIdsOpen"
         || view["claimId"] != claim.to_string()
         || view["noticeId"] != notice.to_string()
-        || view["ordinal"] != BATCH_PLAIN_OUTPUT_ORDINAL_V2.to_string()
+        || view["ordinal"] != BATCH_PLAIN_OUTPUT_ORDINAL_V2
         || view["networkDomain"] != network.to_string()
         || view["nowDaa"] != now
         || !view["error"].is_null()
@@ -399,7 +399,7 @@ mod tests {
             response_deadline_daa: 40,
             maximum_bytes: u64::from(range.bytes),
             part_bytes: MAX_BATCH_PART_BYTES_V1,
-            ranges: vec![range.clone()],
+            ranges: vec![range],
         };
         let view = serde_json::json!({
             "version": 2, "kind": "palwBatchPlainOutputFullIdsOpen", "claimId": claim.to_string(),

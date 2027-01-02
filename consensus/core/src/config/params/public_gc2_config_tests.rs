@@ -8,9 +8,7 @@ use crate::{
         profile::{ForfeitureRules, MaturityRules},
         public_activation::{PublicActivationV1, fixture_v2 as fixture},
     },
-    palw_unified_carrier_and_eligibility_v1::schedule::{
-        NativeRateClockPolicy, SchedulePolicy, allocation, meter::CarrierMeter,
-    },
+    palw_unified_carrier_and_eligibility_v1::schedule::{NativeRateClockPolicy, SchedulePolicy, allocation, meter::CarrierMeter},
 };
 
 fn installed(prior: &Params, activation: PublicActivationV1) -> Params {
@@ -159,16 +157,20 @@ fn installed_public_activation_is_atomic_and_cannot_be_replaced_or_silently_clea
 fn public_fence_visitor_reports_staged_coordinates_without_mutating_the_capability() {
     let (prior, mut activation) = fixture();
     let at = activation.manifest.activation_daa;
-    activation.manifest.maturity = Some(MaturityRules {
-        from_daa: at + 10, max_original_depth: 30, max_custody_bytes: 6986, max_progress_bytes: 6630,
-    });
+    activation.manifest.maturity =
+        Some(MaturityRules { from_daa: at + 10, max_original_depth: 30, max_custody_bytes: 6986, max_progress_bytes: 6630 });
     activation.manifest.forfeiture = Some(ForfeitureRules { version: 1, from_daa: at + 11 });
     let current = installed(&prior, activation);
     let expected = current.palw_public_gc2;
     let mut visited = Vec::new();
     let mut probe = current.clone();
-    probe.for_each_fence(&mut |score| { visited.push(*score); *score = u64::MAX; });
-    for score in [at, at + 10, at + 11] { assert!(visited.contains(&score)); }
+    probe.for_each_fence(&mut |score| {
+        visited.push(*score);
+        *score = u64::MAX;
+    });
+    for score in [at, at + 10, at + 11] {
+        assert!(visited.contains(&score));
+    }
     assert_eq!(probe.palw_public_gc2, expected);
     assert_eq!(current.consensus_identity_id(), prior.consensus_identity_id());
 }

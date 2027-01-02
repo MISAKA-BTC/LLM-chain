@@ -2,7 +2,7 @@
 //! only version two binds an explicitly derived confirmed head to the same
 //! secure head, observed-index root and virtual generation. Neither raw version
 //! is a confirmation capability: the native execution owner authenticates it.
-use super::{Gc2VirtualSidecarV1, GC2_VIRTUAL_BYTES, invalid};
+use super::{GC2_VIRTUAL_BYTES, Gc2VirtualSidecarV1, invalid};
 use crate::model::stores::virtual_state::VirtualState;
 use kaspa_consensus_core::{Hash64, palw_gc2::profile::Gc2Profile};
 use kaspa_database::prelude::StoreResult;
@@ -42,9 +42,7 @@ impl Gc2VirtualSidecarV2 {
         Ok(bytes)
     }
     pub fn decode(raw: &[u8]) -> StoreResult<Self> {
-        if raw.len() != GC2_VIRTUAL_V2_BYTES || !raw.starts_with(V2_MAGIC)
-            || raw[8..10] != 2u16.to_le_bytes()
-        {
+        if raw.len() != GC2_VIRTUAL_V2_BYTES || !raw.starts_with(V2_MAGIC) || raw[8..10] != 2u16.to_le_bytes() {
             return Err(invalid("GC2 virtual v2 has a noncanonical extent, tag or version"));
         }
         let mut legacy = [0; GC2_VIRTUAL_BYTES];
@@ -53,10 +51,7 @@ impl Gc2VirtualSidecarV2 {
         legacy[10..].copy_from_slice(&raw[10..GC2_VIRTUAL_BYTES]);
         let mut confirmed = [0; 64];
         confirmed.copy_from_slice(&raw[GC2_VIRTUAL_BYTES..]);
-        let value = Self {
-            base: Gc2VirtualSidecarV1::decode(&legacy)?,
-            confirmed_head: Hash64::from_bytes(confirmed),
-        };
+        let value = Self { base: Gc2VirtualSidecarV1::decode(&legacy)?, confirmed_head: Hash64::from_bytes(confirmed) };
         value.check_shape()?;
         Ok(value)
     }
@@ -79,20 +74,33 @@ impl Deref for Gc2VirtualPublication {
     }
 }
 impl From<Gc2VirtualSidecarV1> for Gc2VirtualPublication {
-    fn from(base: Gc2VirtualSidecarV1) -> Self { Self::Legacy(base) }
+    fn from(base: Gc2VirtualSidecarV1) -> Self {
+        Self::Legacy(base)
+    }
 }
 impl From<Gc2VirtualSidecarV2> for Gc2VirtualPublication {
-    fn from(value: Gc2VirtualSidecarV2) -> Self { Self::Confirmed(value) }
+    fn from(value: Gc2VirtualSidecarV2) -> Self {
+        Self::Confirmed(value)
+    }
 }
 impl Gc2VirtualPublication {
     pub fn format_version(&self) -> u16 {
-        match self { Self::Legacy(_) => 1, Self::Confirmed(_) => 2 }
+        match self {
+            Self::Legacy(_) => 1,
+            Self::Confirmed(_) => 2,
+        }
     }
     pub fn confirmed_head(&self) -> Option<Hash64> {
-        match self { Self::Legacy(_) => None, Self::Confirmed(value) => Some(value.confirmed_head) }
+        match self {
+            Self::Legacy(_) => None,
+            Self::Confirmed(value) => Some(value.confirmed_head),
+        }
     }
     pub fn check_shape(&self) -> StoreResult<()> {
-        match self { Self::Legacy(base) => base.check_shape(), Self::Confirmed(value) => value.check_shape() }
+        match self {
+            Self::Legacy(base) => base.check_shape(),
+            Self::Confirmed(value) => value.check_shape(),
+        }
     }
     pub fn check_view(&self, profile: Gc2Profile, state: &VirtualState) -> StoreResult<()> {
         self.check_shape()?;
@@ -128,19 +136,32 @@ pub(crate) struct EncodedGc2VirtualPublication {
     len: usize,
 }
 impl EncodedGc2VirtualPublication {
-    pub fn as_bytes(&self) -> &[u8] { &self.bytes[..self.len] }
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes[..self.len]
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn h(n: u8) -> Hash64 { Hash64::from_bytes([n; 64]) }
+    fn h(n: u8) -> Hash64 {
+        Hash64::from_bytes([n; 64])
+    }
     fn base() -> Gc2VirtualSidecarV1 {
         Gc2VirtualSidecarV1 {
-            version: 1, protocol_profile: h(1), network: h(2), genesis: h(3),
-            ledger_tip: h(4), secure_head: h(5), parent_palw_commitment: h(6),
-            parent_utxo_commitment: h(7), parent_evm_commitment: h(8),
-            effective_order: h(9), virtual_binding: h(10), certified_index: h(11), generation: 1,
+            version: 1,
+            protocol_profile: h(1),
+            network: h(2),
+            genesis: h(3),
+            ledger_tip: h(4),
+            secure_head: h(5),
+            parent_palw_commitment: h(6),
+            parent_utxo_commitment: h(7),
+            parent_evm_commitment: h(8),
+            effective_order: h(9),
+            virtual_binding: h(10),
+            certified_index: h(11),
+            generation: 1,
         }
     }
     #[test]
@@ -164,15 +185,20 @@ mod tests {
         let value = Gc2VirtualSidecarV2 { base: base(), confirmed_head: h(12) };
         let raw = value.encode().unwrap();
         assert!(Gc2VirtualPublication::decode(&raw[..785]).is_err());
-        let mut extra = raw.to_vec(); extra.push(0);
+        let mut extra = raw.to_vec();
+        extra.push(0);
         assert!(Gc2VirtualPublication::decode(&extra).is_err());
-        let mut wrong = raw; wrong[8] = 1;
+        let mut wrong = raw;
+        wrong[8] = 1;
         assert!(Gc2VirtualPublication::decode(&wrong).is_err());
-        wrong = raw; wrong[7] = b'3';
+        wrong = raw;
+        wrong[7] = b'3';
         assert!(Gc2VirtualPublication::decode(&wrong).is_err());
-        wrong = raw; wrong[722..].fill(0);
+        wrong = raw;
+        wrong[722..].fill(0);
         assert!(Gc2VirtualPublication::decode(&wrong).is_err());
-        let mut old = base().encode().unwrap(); old[8] = 2;
+        let mut old = base().encode().unwrap();
+        old[8] = 2;
         assert!(Gc2VirtualPublication::decode(&old).is_err());
     }
 }

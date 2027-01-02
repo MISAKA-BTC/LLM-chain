@@ -149,17 +149,30 @@ fn instrument(items: &mut Vec<Item>) {
                         cases.push(quote!(#tag => { #body },));
                     }
                 }
+                // Empty messages still need to consume and validate every unknown wire field.
+                let scan = if slots == 0 {
+                    quote! {
+                        while let Some((tag, wire)) = cursor.key()? {
+                            cursor.skip(tag, wire, depth)?;
+                        }
+                        estimate.finish_fields(&[])
+                    }
+                } else {
+                    quote! {
+                        let mut states = [kaspa_utils_tower::wire_preflight::FieldState::default(); #slots];
+                        while let Some((tag, wire)) = cursor.key()? {
+                            match tag { #(#cases)* _ => cursor.skip(tag, wire, depth)?, }
+                        }
+                        estimate.finish_fields(&states)
+                    }
+                };
                 let generated = quote! {
                     #[allow(unused_mut, unused_variables)]
                     impl kaspa_utils_tower::wire_preflight::WirePreflight for #name {
                         fn wire_fragment_bound(bytes: &[u8], depth: usize) -> kaspa_utils_tower::wire_preflight::Result<kaspa_utils_tower::wire_preflight::FragmentBound> {
                             let mut cursor = kaspa_utils_tower::wire_preflight::Cursor::new(bytes, depth)?;
                             let mut estimate = kaspa_utils_tower::wire_preflight::FragmentBound::default();
-                            let mut states = [kaspa_utils_tower::wire_preflight::FieldState::default(); #slots];
-                            while let Some((tag, wire)) = cursor.key()? {
-                                match tag { #(#cases)* _ => cursor.skip(tag, wire, depth)?, }
-                            }
-                            estimate.finish_fields(&states)
+                            #scan
                         }
                     }
                 };

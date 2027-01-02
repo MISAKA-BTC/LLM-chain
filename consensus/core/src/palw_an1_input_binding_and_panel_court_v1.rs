@@ -492,7 +492,7 @@ pub fn an1_verify_opening_v1(kind: &str, scope: &str, n: usize, root: &[u8; 32],
     let mut digest: [u8; 32] = Sha256::digest(&pre).into();
     for (h_zero, sibling) in opening.siblings.iter().enumerate() {
         let height = h_zero + 1;
-        let (left, right) = if idx % 2 == 0 { (&digest, sibling) } else { (sibling, &digest) };
+        let (left, right) = if idx.is_multiple_of(2) { (&digest, sibling) } else { (sibling, &digest) };
         idx /= 2;
         let node_pre = An1TreeV1::node_preimage(kind, scope, n, l, height, idx, left, right);
         digest = Sha256::digest(&node_pre).into();
@@ -515,6 +515,25 @@ pub enum An1InstructionOpV1 {
     ArgmaxUpdate,
 }
 
+impl std::str::FromStr for An1InstructionOpV1 {
+    type Err = An1ErrorV1;
+    fn from_str(s: &str) -> Result<Self, An1ErrorV1> {
+        match s {
+            "CONST" => Ok(Self::Const),
+            "INPUT" => Ok(Self::Input),
+            "WEIGHT" => Ok(Self::Weight),
+            "EMBED" => Ok(Self::Embed),
+            "ADD" => Ok(Self::Add),
+            "MUL" => Ok(Self::Mul),
+            "MAX0" => Ok(Self::Max0),
+            "MAX" => Ok(Self::Max),
+            "DIV" => Ok(Self::Div),
+            "ARGMAX_UPDATE" => Ok(Self::ArgmaxUpdate),
+            other => Err(An1ErrorV1::UnknownInstructionOp(other.to_owned())),
+        }
+    }
+}
+
 impl An1InstructionOpV1 {
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -528,22 +547,6 @@ impl An1InstructionOpV1 {
             Self::Max => "MAX",
             Self::Div => "DIV",
             Self::ArgmaxUpdate => "ARGMAX_UPDATE",
-        }
-    }
-
-    pub fn from_str(s: &str) -> Result<Self, An1ErrorV1> {
-        match s {
-            "CONST" => Ok(Self::Const),
-            "INPUT" => Ok(Self::Input),
-            "WEIGHT" => Ok(Self::Weight),
-            "EMBED" => Ok(Self::Embed),
-            "ADD" => Ok(Self::Add),
-            "MUL" => Ok(Self::Mul),
-            "MAX0" => Ok(Self::Max0),
-            "MAX" => Ok(Self::Max),
-            "DIV" => Ok(Self::Div),
-            "ARGMAX_UPDATE" => Ok(Self::ArgmaxUpdate),
-            other => Err(An1ErrorV1::UnknownInstructionOp(other.to_owned())),
         }
     }
 
@@ -590,7 +593,7 @@ impl An1InstructionV1 {
         if parsed_i != expected_index {
             return Err(An1ErrorV1::IncorrectRecordIndex { expected: expected_index, got: parsed_i as i64 });
         }
-        let op = An1InstructionOpV1::from_str(op_part)?;
+        let op = op_part.parse::<An1InstructionOpV1>()?;
         let args: Vec<usize> = if args_part.is_empty() {
             Vec::new()
         } else {
@@ -692,13 +695,13 @@ pub fn an1_compile_program_v1(input_length: usize) -> Result<An1ProgramV1, An1Er
         let mut keys = Vec::with_capacity(embeddings.len());
         for e in &embeddings {
             let mut out_row = [0usize; 2];
-            for row in 0..2 {
+            for (row, target) in out_row.iter_mut().enumerate() {
                 let mut prods = Vec::with_capacity(2);
-                for col in 0..2 {
+                for (col, &value) in e.iter().enumerate() {
                     let w = put(An1InstructionOpV1::Weight, vec![], vec![(522 + row * 2 + col) as i64])?;
-                    prods.push(put(An1InstructionOpV1::Mul, vec![e[col], w], vec![])?);
+                    prods.push(put(An1InstructionOpV1::Mul, vec![value, w], vec![])?);
                 }
-                out_row[row] = put(An1InstructionOpV1::Add, prods, vec![])?;
+                *target = put(An1InstructionOpV1::Add, prods, vec![])?;
             }
             keys.push(out_row);
         }
@@ -706,26 +709,26 @@ pub fn an1_compile_program_v1(input_length: usize) -> Result<An1ProgramV1, An1Er
         let mut values = Vec::with_capacity(embeddings.len());
         for e in &embeddings {
             let mut out_row = [0usize; 2];
-            for row in 0..2 {
+            for (row, target) in out_row.iter_mut().enumerate() {
                 let mut prods = Vec::with_capacity(2);
-                for col in 0..2 {
+                for (col, &value) in e.iter().enumerate() {
                     let w = put(An1InstructionOpV1::Weight, vec![], vec![(526 + row * 2 + col) as i64])?;
-                    prods.push(put(An1InstructionOpV1::Mul, vec![e[col], w], vec![])?);
+                    prods.push(put(An1InstructionOpV1::Mul, vec![value, w], vec![])?);
                 }
-                out_row[row] = put(An1InstructionOpV1::Add, prods, vec![])?;
+                *target = put(An1InstructionOpV1::Add, prods, vec![])?;
             }
             values.push(out_row);
         }
 
         let last_emb = *embeddings.last().unwrap();
         let mut query = [0usize; 2];
-        for row in 0..2 {
+        for (row, target) in query.iter_mut().enumerate() {
             let mut prods = Vec::with_capacity(2);
-            for col in 0..2 {
+            for (col, &value) in last_emb.iter().enumerate() {
                 let w = put(An1InstructionOpV1::Weight, vec![], vec![(518 + row * 2 + col) as i64])?;
-                prods.push(put(An1InstructionOpV1::Mul, vec![last_emb[col], w], vec![])?);
+                prods.push(put(An1InstructionOpV1::Mul, vec![value, w], vec![])?);
             }
-            query[row] = put(An1InstructionOpV1::Add, prods, vec![])?;
+            *target = put(An1InstructionOpV1::Add, prods, vec![])?;
         }
 
         let mut scores = Vec::with_capacity(keys.len());
@@ -757,30 +760,30 @@ pub fn an1_compile_program_v1(input_length: usize) -> Result<An1ProgramV1, An1Er
 
         // matvec(residual, 530, bias=538) -> MAX0
         let mut pre_middle = [0usize; 2];
-        for row in 0..2 {
+        for (row, target) in pre_middle.iter_mut().enumerate() {
             let mut prods = Vec::with_capacity(2);
-            for col in 0..2 {
+            for (col, &value) in residual.iter().enumerate() {
                 let w = put(An1InstructionOpV1::Weight, vec![], vec![(530 + row * 2 + col) as i64])?;
-                prods.push(put(An1InstructionOpV1::Mul, vec![residual[col], w], vec![])?);
+                prods.push(put(An1InstructionOpV1::Mul, vec![value, w], vec![])?);
             }
             let total = put(An1InstructionOpV1::Add, prods, vec![])?;
             let b_w = put(An1InstructionOpV1::Weight, vec![], vec![(538 + row) as i64])?;
-            pre_middle[row] = put(An1InstructionOpV1::Add, vec![total, b_w], vec![])?;
+            *target = put(An1InstructionOpV1::Add, vec![total, b_w], vec![])?;
         }
         let middle =
             [put(An1InstructionOpV1::Max0, vec![pre_middle[0]], vec![])?, put(An1InstructionOpV1::Max0, vec![pre_middle[1]], vec![])?];
 
         // matvec(middle, 534, bias=540)
         let mut projected = [0usize; 2];
-        for row in 0..2 {
+        for (row, target) in projected.iter_mut().enumerate() {
             let mut prods = Vec::with_capacity(2);
-            for col in 0..2 {
+            for (col, &value) in middle.iter().enumerate() {
                 let w = put(An1InstructionOpV1::Weight, vec![], vec![(534 + row * 2 + col) as i64])?;
-                prods.push(put(An1InstructionOpV1::Mul, vec![middle[col], w], vec![])?);
+                prods.push(put(An1InstructionOpV1::Mul, vec![value, w], vec![])?);
             }
             let total = put(An1InstructionOpV1::Add, prods, vec![])?;
             let b_w = put(An1InstructionOpV1::Weight, vec![], vec![(540 + row) as i64])?;
-            projected[row] = put(An1InstructionOpV1::Add, vec![total, b_w], vec![])?;
+            *target = put(An1InstructionOpV1::Add, vec![total, b_w], vec![])?;
         }
 
         let hidden = [
@@ -792,18 +795,18 @@ pub fn an1_compile_program_v1(input_length: usize) -> Result<An1ProgramV1, An1Er
         let mut logits = Vec::with_capacity(AN1_VOCABULARY_V1);
         for row in 0..AN1_VOCABULARY_V1 {
             let mut prods = Vec::with_capacity(2);
-            for col in 0..2 {
+            for (col, &value) in hidden.iter().enumerate() {
                 let w = put(An1InstructionOpV1::Weight, vec![], vec![(542 + row * 2 + col) as i64])?;
-                prods.push(put(An1InstructionOpV1::Mul, vec![hidden[col], w], vec![])?);
+                prods.push(put(An1InstructionOpV1::Mul, vec![value, w], vec![])?);
             }
             logits.push(put(An1InstructionOpV1::Add, prods, vec![])?);
         }
 
         let mut best_index = zero;
         let mut best_value = logits[0];
-        for i in 1..AN1_VOCABULARY_V1 {
-            best_index = put(An1InstructionOpV1::ArgmaxUpdate, vec![best_index, best_value, logits[i]], vec![i as i64])?;
-            best_value = put(An1InstructionOpV1::Max, vec![best_value, logits[i]], vec![])?;
+        for (i, &logit) in logits.iter().enumerate().skip(1) {
+            best_index = put(An1InstructionOpV1::ArgmaxUpdate, vec![best_index, best_value, logit], vec![i as i64])?;
+            best_value = put(An1InstructionOpV1::Max, vec![best_value, logit], vec![])?;
         }
         output_refs.push(best_index);
         tokens.push(best_index);

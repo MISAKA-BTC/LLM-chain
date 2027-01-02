@@ -6,13 +6,13 @@ use misaka_palw_tir::{Block, DType, Dim, Prim, Ref, TensorType};
 
 pub(crate) mod decision_court;
 pub mod decoder_spec;
-pub mod hex64_terminal;
-pub mod hex64_tiles;
 pub mod hex64_history;
 pub(crate) mod hex64_history_bounds;
 pub mod hex64_input;
-pub use hex64_input::hex64_program_preimages;
+pub mod hex64_terminal;
+pub mod hex64_tiles;
 pub use hex64_input::certified_hex64_program;
+pub use hex64_input::hex64_program_preimages;
 pub mod input_court;
 pub mod readout_chunks;
 pub mod readout_court;
@@ -300,8 +300,7 @@ impl Readout {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[derive(serde::Deserialize, serde::Serialize, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize, Hash)]
 #[serde(rename_all = "snake_case")]
 #[repr(u8)]
 pub enum TreeKind {
@@ -495,7 +494,7 @@ impl<const N: usize> TreeBuilder<N> {
         }
         check()?;
         while self.next < self.padded {
-            if self.next % 1024 == 0 {
+            if self.next.is_multiple_of(1024) {
                 check()?;
             }
             self.append_hash(*self.root.hash(1).update(&self.next.to_le_bytes()).finalize().as_array(), &mut observe);
@@ -627,14 +626,10 @@ mod tests {
 /// Fixed-scale Qwen3-8B measured by the private retention run. The isolated
 /// reward profile also requires the current common admission and native budget.
 pub mod private_paid {
-    pub const CLASS: &str =
-        "64b927d057d7d088c605e739823a4ba38c631c764737a3fd82d7558fd668910381d0d674a9640396b13d5698ca03428487e4b19f8ae0268ef4b231b3979b9260";
-    pub const INVENTORY: &str =
-        "4f049b89bc96796d6c69f30b97067082553b03c4207b270203ee28e962fd00a94ca87a4feaf533b69851880d4fbf2cc1a462245e329d45f52e2a2d104d30a7bd";
-    pub const DESCRIPTOR: &str =
-        "10ad792f5d831449678cc26e24459b67c10c8065946ecdc98eaa20906c92bed1a45c1ce8e31700354575482faf72eb1d0aad7fb85aed3d68603a198b6ff1ae8d";
-    pub const TOKENIZER: &str =
-        "10ed14bc48937bd836b309447040a8d43d38f103fde39682f7f9f2c4cbb6b4b4666658ab71ed3d90de7c6e2e00cce21c01863b4403ae41dab361b099fdfe2ec5";
+    pub const CLASS: &str = "64b927d057d7d088c605e739823a4ba38c631c764737a3fd82d7558fd668910381d0d674a9640396b13d5698ca03428487e4b19f8ae0268ef4b231b3979b9260";
+    pub const INVENTORY: &str = "4f049b89bc96796d6c69f30b97067082553b03c4207b270203ee28e962fd00a94ca87a4feaf533b69851880d4fbf2cc1a462245e329d45f52e2a2d104d30a7bd";
+    pub const DESCRIPTOR: &str = "10ad792f5d831449678cc26e24459b67c10c8065946ecdc98eaa20906c92bed1a45c1ce8e31700354575482faf72eb1d0aad7fb85aed3d68603a198b6ff1ae8d";
+    pub const TOKENIZER: &str = "10ed14bc48937bd836b309447040a8d43d38f103fde39682f7f9f2c4cbb6b4b4666658ab71ed3d90de7c6e2e00cce21c01863b4403ae41dab361b099fdfe2ec5";
     /// Strict ticket < 2^255, fixed before EXEC on this short-duration genesis.
     pub const TARGET: [u8; 33] = {
         let mut target = [0; 33];

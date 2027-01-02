@@ -87,7 +87,11 @@ mod tests {
         let retain = |bytes, dir: &Path| {
             assert_eq!(bytes, 6);
             misaka_palw_tir_exec::shared_pool::retain_decoder_output(
-                parent.path(), 6.try_into().unwrap(), bytes, dir, std::sync::Arc::new(|| Ok(())),
+                parent.path(),
+                6.try_into().unwrap(),
+                bytes,
+                dir,
+                std::sync::Arc::new(|| Ok(())),
             )
         };
         let checks = Cell::new(0);

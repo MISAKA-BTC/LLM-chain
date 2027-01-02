@@ -485,7 +485,9 @@ impl Serializer for GetMoe3PositionRequest {
 
 impl Deserializer for GetMoe3PositionRequest {
     fn deserialize<R: std::io::Read>(reader: &mut R) -> std::io::Result<Self> {
-        if load!(u16, reader)? != 1 { return Err(std::io::ErrorKind::InvalidData.into()); }
+        if load!(u16, reader)? != 1 {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
         Ok(Self {
             parent: load!(String, reader)?,
             model: load!(String, reader)?,
@@ -548,7 +550,9 @@ impl Serializer for GetMoe3PositionResponse {
 impl Deserializer for GetMoe3PositionResponse {
     fn deserialize<R: std::io::Read>(reader: &mut R) -> std::io::Result<Self> {
         let version = load!(u16, reader)?;
-        if !matches!(version, 1 | 2) { return Err(std::io::ErrorKind::InvalidData.into()); }
+        if !matches!(version, 1 | 2) {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
         Ok(Self {
             parent: load!(String, reader)?,
             root: load!(String, reader)?,
@@ -567,7 +571,9 @@ impl Deserializer for GetMoe3PositionResponse {
             seed_floor_sompi: load!(String, reader)?,
             settlement: if version == 2 {
                 Some(serde_json::from_str(&load!(String, reader)?).map_err(std::io::Error::other)?)
-            } else { None },
+            } else {
+                None
+            },
         })
     }
 }
@@ -575,13 +581,20 @@ impl Deserializer for GetMoe3PositionResponse {
 #[cfg(test)]
 #[test]
 fn tx07_position_legacy_and_protected_wire_versions() {
-    use kaspa_consensus_core::{Hash64, market_external_v1::{PositionSettlement, PositionStatus}};
+    use kaspa_consensus_core::{
+        Hash64,
+        market_external_v1::{PositionSettlement, PositionStatus},
+    };
     let mut response = GetMoe3PositionResponse::default();
     for version in [1u16, 2] {
         if version == 2 {
             response.settlement = Some(PositionSettlement {
-                profile: Hash64::from_u64_word(7), status: PositionStatus::SafetyStop, external_atoms: "0".into(),
-                safe: None, settled: None, settled_atoms: None,
+                profile: Hash64::from_u64_word(7),
+                status: PositionStatus::SafetyStop,
+                external_atoms: "0".into(),
+                safe: None,
+                settled: None,
+                settled_atoms: None,
             });
         }
         let mut bytes = Vec::new();

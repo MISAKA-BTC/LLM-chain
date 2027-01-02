@@ -47,9 +47,9 @@ pub(super) fn preview(params: &Params, input: &str) -> Result<serde_json::Value,
     let ceiling = kaspa_consensus_core::palw_state_v2::PalwChainStateV2::tb1_preview_ceiling(params, rules.activation_daa)
         .map_err(|e| e.to_string())?;
     let lanes = services.try_into().map_err(|_| "expected three TB1 services")?;
-    plan.terms().map_err(|e| e.to_string())?.check_capacity(&lanes, partition.0, params.max_block_mass, ceiling)
+    plan.terms()
+        .map_err(|e| e.to_string())?
+        .check_capacity(&lanes, partition.0, params.max_block_mass, ceiling)
         .map_err(|e| format!("TB1 service and follow windows: {e:?}"))?;
-    Ok(
-        serde_json::json!({"edge_commitments": ids, "follow_plan": plan, "demand": lanes.iter().map(|s| s.demand).collect::<Vec<_>>()}),
-    )
+    Ok(serde_json::json!({"edge_commitments": ids, "follow_plan": plan, "demand": lanes.iter().map(|s| s.demand).collect::<Vec<_>>()}))
 }

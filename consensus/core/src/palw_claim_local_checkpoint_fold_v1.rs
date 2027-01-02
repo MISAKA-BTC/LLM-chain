@@ -360,13 +360,17 @@ fn expected_with_base_observer_v3(
     // certification, and checked every lot's frozen claim/receipt/quantum.
     // Require that scoped origin for *every* open vertex before this private
     // result can cover a native-only image with an empty L.
-    let all_open_scoped_mining = liability_state.is_empty() && records.values().filter(|r| !r.liability_closed).all(|r| {
-        use PalwClaimLocalWorkRefV1 as W;
-        let (W::NativeMiningClaim39 { claim } | W::NativeMining39 { claim, .. }) = r.work else { return false };
-        native_context.births.get(&W::NativeMiningClaim39 { claim }).is_some_and(|birth| birth.native_coordinate)
-    });
+    let all_open_scoped_mining = liability_state.is_empty()
+        && records.values().filter(|r| !r.liability_closed).all(|r| {
+            use PalwClaimLocalWorkRefV1 as W;
+            let (W::NativeMiningClaim39 { claim } | W::NativeMining39 { claim, .. }) = r.work else { return false };
+            native_context.births.get(&W::NativeMiningClaim39 { claim }).is_some_and(|birth| birth.native_coordinate)
+        });
     Ok(Some(FoldDerivedClaimCheckpointV1 {
-        image: NativeRetainedV1::from_owner_reserved_v1(PalwClaimLocalCheckpointV1 { point: *point, records, liability_state, material }, lease),
+        image: NativeRetainedV1::from_owner_reserved_v1(
+            PalwClaimLocalCheckpointV1 { point: *point, records, liability_state, material },
+            lease,
+        ),
         all_open_scoped_mining,
     }))
 }
@@ -412,7 +416,8 @@ pub fn palw_claim_local_irreversible_anchors_v1(
         checkpoint.validate_from_fold(&expected)
     } else {
         checkpoint.validate(&point, &checkpoint.records, &checkpoint.liability_state)
-    }.map_err(checkpoint_err)?;
+    }
+    .map_err(checkpoint_err)?;
     Ok(checkpoint
         .records
         .values()

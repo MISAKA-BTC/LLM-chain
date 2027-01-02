@@ -76,7 +76,9 @@ pub(crate) trait AssetContext {
 }
 
 impl AssetContext for Option<&crate::executor::PqExecutionAuthority<'_>> {
-    fn authority(&self) -> Option<&crate::executor::PqExecutionAuthority<'_>> { *self }
+    fn authority(&self) -> Option<&crate::executor::PqExecutionAuthority<'_>> {
+        *self
+    }
 }
 
 impl AssetContext for (Option<&crate::executor::PqExecutionAuthority<'_>>, crate::mldsa_verify::work::Work) {

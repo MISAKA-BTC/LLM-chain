@@ -14,7 +14,9 @@ impl HistoryScope {
     }
 }
 impl Drop for HistoryScope {
-    fn drop(&mut self) { OCCURRENCE.set(self.0); }
+    fn drop(&mut self) {
+        OCCURRENCE.set(self.0);
+    }
 }
 
 /// Scratch reuse is private to a job, occurrence, K/V kind and time tile.
@@ -26,7 +28,9 @@ pub(super) fn history_key(first: usize, values: bool) -> (usize, u64) {
     }
 }
 
-pub(super) fn registration_job() -> usize { JOB.get() }
+pub(super) fn registration_job() -> usize {
+    JOB.get()
+}
 
 #[cfg(feature = "node")]
 /// Thread-bound lifetime for reusing budgeted Metal registrations within one inference job.
@@ -64,7 +68,9 @@ pub(crate) fn forget_mapping(base: *const u8) {
 pub(crate) unsafe fn with_mapped_weights<T>(weights: &[u8], page: usize, run: impl FnOnce() -> T) -> T {
     struct Restore(Option<(usize, usize, usize)>);
     impl Drop for Restore {
-        fn drop(&mut self) { MAPPED.set(self.0); }
+        fn drop(&mut self) {
+            MAPPED.set(self.0);
+        }
     }
     let start = weights.as_ptr() as usize;
     let _restore = Restore(MAPPED.replace(Some((start, start + weights.len(), page))));
@@ -172,11 +178,15 @@ fn resident_history_rechecks_replaced_rows_and_releases_its_lease() {
     if std::env::var_os(CHILD).is_none() {
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "fused::metal::activation::resident_history_rechecks_replaced_rows_and_releases_its_lease"])
-            .env(CHILD, "1").status().unwrap();
+            .env(CHILD, "1")
+            .status()
+            .unwrap();
         assert!(status.success());
         return;
     }
-    if !metal_available() { return; }
+    if !metal_available() {
+        return;
+    }
     set_metal_backend(true).unwrap();
     set_metal_buffer_budget(1 << 20).unwrap();
     let mut marker = 0;

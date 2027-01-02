@@ -173,7 +173,10 @@ pub(super) async fn settle_worker(chain: &mut Chain, fixture: &TirFixture, float
             .unwrap();
         let next = base.expect("original claim in the accepted state") + chain.bundle.panel.anchor_delay();
         let before = chain.daa();
-        assert!(before <= bind_deadline && next <= bind_deadline, "post-payout claim {claim} still waiting at {before}, slot {next}, deadline {bind_deadline}");
+        assert!(
+            before <= bind_deadline && next <= bind_deadline,
+            "post-payout claim {claim} still waiting at {before}, slot {next}, deadline {bind_deadline}"
+        );
         if before < bind_deadline {
             fixture.refresh_readiness(chain, floats).await;
         }
@@ -187,7 +190,10 @@ pub(super) async fn settle_worker(chain: &mut Chain, fixture: &TirFixture, float
         assert!((next..=bind_deadline).contains(&block.header.daa_score), "follow-up outside bind window");
         eprintln!(
             "[service-tir-frame] settlement {claim}, slot {next}, follow-up {followup:?}, block {} DAA {}, sink {}, phase {:?}",
-            block.hash(), block.header.daa_score, chain.tc.get_sink(), chain.view(claim).phase
+            block.hash(),
+            block.header.daa_score,
+            chain.tc.get_sink(),
+            chain.view(claim).phase
         );
         assert!(chain.daa() > before, "post-payout settlement clock stalled at {before}");
     }

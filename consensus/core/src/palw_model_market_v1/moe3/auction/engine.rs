@@ -87,12 +87,19 @@ pub(super) fn select(
 }
 
 pub(super) fn select_band(
-    market: MarketAmounts, rules: Rules, creator: Creator,
-    levels: &BTreeMap<u32, (u64, u64)>, low: u32, high: u32,
+    market: MarketAmounts,
+    rules: Rules,
+    creator: Creator,
+    levels: &BTreeMap<u32, (u64, u64)>,
+    low: u32,
+    high: u32,
 ) -> Result<Candidate, Refusal> {
-    if low == 0 || low > high || high > rules.max_tick
-        || levels.first_key_value().is_some_and(|(&tick,_)|tick < low)
-        || levels.last_key_value().is_some_and(|(&tick,_)|tick > high) {
+    if low == 0
+        || low > high
+        || high > rules.max_tick
+        || levels.first_key_value().is_some_and(|(&tick, _)| tick < low)
+        || levels.last_key_value().is_some_and(|(&tick, _)| tick > high)
+    {
         return Err(OutsideQuote);
     }
     // Read each occupied price once to initialise demand and check the
@@ -169,7 +176,11 @@ mod tests {
         for round in 0..120 {
             let count = if round % 2 == 0 { 1 } else { 4 };
             let rules = Rules { lot_atoms: 1, max_tick: 512, max_orders: 64, max_lots: 4096 };
-            let creator = match round % 3 { 0 => Creator::Registered, 1 => Creator::Genesis, _ => Creator::LegacyRegistered };
+            let creator = match round % 3 {
+                0 => Creator::Registered,
+                1 => Creator::Genesis,
+                _ => Creator::LegacyRegistered,
+            };
             let mut books = BTreeMap::new();
             let mut inverted = BTreeMap::new();
             let input = reference::history(round, count);

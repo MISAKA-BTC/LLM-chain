@@ -1,8 +1,8 @@
 use kaspa_wallet_core::{
     error::Error,
     storage::{
-        local::transaction::{fsio, indexdb},
         Binding, TransactionData, TransactionId, TransactionRecord, TransactionRecordStore,
+        local::transaction::{fsio, indexdb},
     },
     utxo::UtxoContextId,
 };
@@ -10,11 +10,8 @@ use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
 pub async fn probe_history(node: bool, legacy: bool) -> Result<String, JsValue> {
-    let s: Box<dyn TransactionRecordStore> = if node {
-        Box::new(fsio::TransactionStore::new(".", "offline"))
-    } else {
-        Box::new(indexdb::TransactionStore::new("offline"))
-    };
+    let s: Box<dyn TransactionRecordStore> =
+        if node { Box::new(fsio::TransactionStore::new(".", "offline")) } else { Box::new(indexdb::TransactionStore::new("offline")) };
     let r = record();
     let (b, n, i) = (r.binding(), r.network_id(), r.id());
     if legacy {
@@ -37,9 +34,7 @@ pub async fn probe_history(node: bool, legacy: bool) -> Result<String, JsValue> 
         edited.note = Some("retained".into());
         s.store(&[&edited]).await?;
     }
-    if s.store_discovered(&r).await?
-        || s.load_single(b, n, i).await?.note.as_deref() != Some("retained")
-    {
+    if s.store_discovered(&r).await? || s.load_single(b, n, i).await?.note.as_deref() != Some("retained") {
         return Ok("note".into());
     }
     let mut second = r.clone();
@@ -53,10 +48,7 @@ pub async fn probe_history(node: bool, legacy: bool) -> Result<String, JsValue> 
         return Ok("read".into());
     }
     let range = s.load_range(b, n, None, 0..2).await?;
-    if range.total != 2
-        || range.transactions.len() != 2
-        || range.transactions[0].id == range.transactions[1].id
-    {
+    if range.total != 2 || range.transactions.len() != 2 || range.transactions[0].id == range.transactions[1].id {
         return Ok("range".into());
     }
     Ok("pass".into())
@@ -70,10 +62,7 @@ fn record() -> TransactionRecord {
         binding: Binding::Custom(UtxoContextId::new(Default::default())),
         block_daa_score: 30664,
         network_id: "testnet-12".parse().unwrap(),
-        transaction_data: TransactionData::External {
-            utxo_entries: vec![],
-            aggregate_input_value: 0,
-        },
+        transaction_data: TransactionData::External { utxo_entries: vec![], aggregate_input_value: 0 },
         note: None,
         metadata: None,
     }
@@ -88,8 +77,7 @@ pub fn legacy_seed() -> Vec<u8> {
 #[wasm_bindgen]
 pub fn legacy_name() -> String {
     let r = record();
-    indexdb::TransactionStore::new("offline")
-        .make_db_name(&r.binding.to_hex(), &r.network_id.to_string())
+    indexdb::TransactionStore::new("offline").make_db_name(&r.binding.to_hex(), &r.network_id.to_string())
 }
 #[wasm_bindgen]
 pub fn legacy_id() -> String {

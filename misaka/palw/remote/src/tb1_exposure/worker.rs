@@ -46,7 +46,8 @@ impl BootstrapReleaseDuty {
         let open = |round: Tb1MiningRound| -> io::Result<Self> {
             // Resume the walk at the previously exposed close. Every publication still
             // observes finality and validates the cursor against the current selected parent.
-            let (journal, cursor) = Tb1ExposureJournal::resume_with_anchor(directory, &round.id(), &key.verification_key, slot as u32)?;
+            let (journal, cursor) =
+                Tb1ExposureJournal::resume_with_anchor(directory, &round.id(), &key.verification_key, slot as u32)?;
             Ok(Self { round, journal, ready_ends: [None; 4], cursor, batch_cursor: None, delivered: false })
         };
         Ok([open(exec)?, open(panel)?])
@@ -309,7 +310,7 @@ impl ReleaseOutbox {
         let prefix = policy.carrier(close, &[]);
         let width = 64 + std::mem::size_of::<libcrux_ml_dsa::ml_dsa_87::MLDSA87Signature>();
         match Self::read_file(self.panel_path(close), prefix.len() + width * usize::from(policy.max_originals)) {
-            Ok(packet) if packet.starts_with(&prefix) && (packet.len() - prefix.len()) % width == 0 => Ok(packet),
+            Ok(packet) if packet.starts_with(&prefix) && (packet.len() - prefix.len()).is_multiple_of(width) => Ok(packet),
             Ok(_) => Err(invalid("invalid PANEL assignment envelope")),
             // Only the native candidate check can authorize an empty intake.
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(prefix),

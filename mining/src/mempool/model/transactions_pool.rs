@@ -27,8 +27,10 @@ use crate::{
 use kaspa_consensus_core::{
     block::TemplateTransactionSelector,
     palw_native_carrier_index_v22::{NativeCarriageSnapshotV22, NativeCarrierCandidateV22},
+    palw_tb1::exec_close_carrier::template_packet::{
+        MAX_ROWS_PER_ROLE as MAX_EXEC_ROWS_PER_ROLE, PaidExecTemplatePacket, exec_template_role,
+    },
     palw_tb1::qf1_original_carrier::template_packet::{FundedOriginalTemplatePacket, local_original_template_role},
-    palw_tb1::exec_close_carrier::template_packet::{PaidExecTemplatePacket, MAX_ROWS_PER_ROLE as MAX_EXEC_ROWS_PER_ROLE, exec_template_role},
     tx::{MutableTransaction, Transaction, TransactionId, TransactionOutpoint},
 };
 use kaspa_core::{debug, time::unix_now, trace};
@@ -489,7 +491,9 @@ impl TransactionsPool {
     pub(crate) fn funded_original_window(&self) -> [Vec<Arc<Transaction>>; 4] {
         use kaspa_consensus_core::palw_tb1::qf1_original_carrier::template_packet::MAX_SCAN_PER_ROLE;
         std::array::from_fn(|index| {
-            self.funded_original_rows[index].iter().take(MAX_SCAN_PER_ROLE)
+            self.funded_original_rows[index]
+                .iter()
+                .take(MAX_SCAN_PER_ROLE)
                 .filter_map(|(_, id)| self.ready_funded_original_row(id).map(|row| row.mtx.tx.clone()))
                 .collect()
         })
@@ -525,15 +529,17 @@ impl TransactionsPool {
         Some(self.build_shared_priority_selector(latest_ready_epoch, lane, exclude))
     }
 
-
     pub(crate) fn paid_exec_candidates(&self) -> Vec<Arc<Transaction>> {
         const MAX_SCAN_PER_ROLE: usize = 4 * MAX_EXEC_ROWS_PER_ROLE;
         let mut candidates = Vec::new();
         for role in &self.paid_exec_rows {
             let before = candidates.len();
-            candidates.extend(role.iter().take(MAX_SCAN_PER_ROLE)
-                .filter_map(|(_, id)| self.ready_funded_original_row(id).map(|row| row.mtx.tx.clone()))
-                .take(MAX_EXEC_ROWS_PER_ROLE));
+            candidates.extend(
+                role.iter()
+                    .take(MAX_SCAN_PER_ROLE)
+                    .filter_map(|(_, id)| self.ready_funded_original_row(id).map(|row| row.mtx.tx.clone()))
+                    .take(MAX_EXEC_ROWS_PER_ROLE),
+            );
             if candidates.len() == before {
                 return Vec::new();
             }
@@ -555,19 +561,20 @@ impl TransactionsPool {
         lane.retain(|row| !packet.member_ids().contains(&row.tx.id()));
         for id in packet.member_ids() {
             let row = self.ready_funded_original_row(id)?;
-            if !packet.contains(&row.mtx.tx) { return None; }
+            if !packet.contains(&row.mtx.tx) {
+                return None;
+            }
             lane.push(SequenceSelectorTransaction::new(row.mtx.tx.clone(), FeerateTransactionKey::from(row).mass));
         }
         let mass = lane.iter().try_fold(0u64, |total, row| total.checked_add(row.mass))?;
-        if mass > self.config.maximum_mass_per_block { return None; }
+        if mass > self.config.maximum_mass_per_block {
+            return None;
+        }
         let exclude = lane.iter().map(|row| row.tx.id()).collect();
         Some(self.build_shared_priority_selector(latest_ready_epoch, lane, exclude))
     }
 
-    fn ready_native_carrier(
-        &self,
-        native: &NativeCarriageSnapshotV22,
-    ) -> Option<(TransactionId, &NativeCarrierCandidateV22, u64)> {
+    fn ready_native_carrier(&self, native: &NativeCarriageSnapshotV22) -> Option<(TransactionId, &NativeCarrierCandidateV22, u64)> {
         if !native.is_service_turn() {
             return None;
         }
@@ -1670,7 +1677,7 @@ mod palw_carrier_lane_tests {
         mtx(SUBNETWORK_ID_PALW_LIFECYCLE, payload(accusation(claim)), claim, mass, fee)
     }
 
-    use kaspa_consensus_core::palw_tb1::qf1_original_carrier::template_packet::{shortlist_originals, MAX_ROWS_PER_ROLE};
+    use kaspa_consensus_core::palw_tb1::qf1_original_carrier::template_packet::{MAX_ROWS_PER_ROLE, shortlist_originals};
 
     fn add(pool: &mut TransactionsPool, mtx: MutableTransaction) -> TransactionId {
         let (size, id) = (mtx.mempool_estimated_bytes(), mtx.id());
@@ -1946,7 +1953,6 @@ mod palw_carrier_lane_tests {
         assert_eq!(supplied.len(), MAX_ROWS_PER_ROLE + 3);
         assert_eq!(supplied.iter().filter(|tx| tx.id() == supplier).count(), 1);
     }
-
 
     #[test]
     fn paid_exec_candidate_supply_is_bounded_ready_and_survives_retransmission() {

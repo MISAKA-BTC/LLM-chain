@@ -306,7 +306,10 @@ mod tests {
         let base = palw_chain_params_v1(palw_drill_network_v1(), Some(&salt())).unwrap();
         for (mode, set) in [
             (PrivateG14DrillModeV1::Genesis, PrivateG14DrillSetV1::RouteRequiredOnly),
-            (PrivateG14DrillModeV1::Cross { at_daa: kaspa_consensus_core::config::params::PALW_T12_G14_18400_DAA_V1 }, PrivateG14DrillSetV1::Full),
+            (
+                PrivateG14DrillModeV1::Cross { at_daa: kaspa_consensus_core::config::params::PALW_T12_G14_18400_DAA_V1 },
+                PrivateG14DrillSetV1::Full,
+            ),
             (PrivateG14DrillModeV1::Cross { at_daa: 40 }, PrivateG14DrillSetV1::RouteRequiredOnly),
         ] {
             let drill = private_g14_drill_v1(&salt(), mode, set, 3).unwrap_or_else(|e| panic!("{mode:?} {set:?}: {e}"));

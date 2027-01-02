@@ -106,8 +106,8 @@ fn new_miner_data() -> MinerData {
 
 fn virtual_state(consensus: &TestConsensus) -> Arc<VirtualState> {
     let stores = consensus.virtual_stores();
-    let state = stores.read().state.get().unwrap();
-    state
+
+    stores.read().state.get().unwrap()
 }
 
 fn stored_multiset(db: &Arc<DB>, hash: BlockHash) -> MuHash {

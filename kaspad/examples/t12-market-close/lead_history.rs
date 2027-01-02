@@ -329,9 +329,14 @@ pub(super) fn scan(
         }
         if through == Some(id) {
             let at = Pin {
-                block: id, parent, daa: header.daa_score, blue: header.blue_score,
-                utxo_commitment: header.utxo_commitment, parent_state_root: parent_root,
-                vesting_state_root: root, ..pin.clone()
+                block: id,
+                parent,
+                daa: header.daa_score,
+                blue: header.blue_score,
+                utxo_commitment: header.utxo_commitment,
+                parent_state_root: parent_root,
+                vesting_state_root: root,
+                ..pin.clone()
             };
             common = Some(Interval::new(at, first)?);
         }
@@ -531,14 +536,20 @@ mod tests {
     #[test]
     fn archive_stopped_later_preserves_common_digest_and_counts_equal_daa_children_separately() {
         let pin = Pin {
-            genesis: h(1), params: "profile".into(), schedule: "schedule".into(),
-            block: h(81), parent: h(80), daa: 32506, blue: 81, utxo_commitment: h(4),
-            parent_state_root: h(5), vesting_state_root: h(6),
+            genesis: h(1),
+            params: "profile".into(),
+            schedule: "schedule".into(),
+            block: h(81),
+            parent: h(80),
+            daa: 32506,
+            blue: 81,
+            utxo_commitment: h(4),
+            parent_state_root: h(5),
+            vesting_state_root: h(6),
         };
         let mut earlier = Interval::new(pin.clone(), 32506).unwrap();
-        let mut later = Interval::new(Pin {
-            block: h(82), parent: h(81), blue: 82, vesting_state_root: h(7), ..pin.clone()
-        }, 32506).unwrap();
+        let mut later =
+            Interval::new(Pin { block: h(82), parent: h(81), blue: 82, vesting_state_root: h(7), ..pin.clone() }, 32506).unwrap();
         let a = admission(81, 81, Origin::Attempt);
         let b = admission(82, 82, Origin::Rider);
         earlier.push(&a, h(80), h(6)).unwrap();

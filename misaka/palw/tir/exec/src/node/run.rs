@@ -776,9 +776,11 @@ impl<'a> TirClassRunnerV1<'a> {
             .iter()
             .map(|inst| exec.fixed_value(inst.state, inst.layer).map(|v| v.to_i128s()).ok_or("a Fixed instance"))
             .collect::<Result<Vec<_>, _>>()?;
-        let hist = space.hist_instances().iter().map(|inst| {
-            exec.checkpoint_history_lanes(inst.state, inst.layer).ok_or("history unavailable at checkpoint")
-        }).collect::<Result<Vec<_>, _>>()?;
+        let hist = space
+            .hist_instances()
+            .iter()
+            .map(|inst| exec.checkpoint_history_lanes(inst.state, inst.layer).ok_or("history unavailable at checkpoint"))
+            .collect::<Result<Vec<_>, _>>()?;
         Ok(TirResumePointV1 { position: a, fixed, hist, generated: generated.to_vec() })
     }
 

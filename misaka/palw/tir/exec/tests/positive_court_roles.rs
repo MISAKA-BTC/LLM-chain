@@ -188,19 +188,19 @@ fn run_case(wide: bool, scenario: Scenario) {
                     .any(|bytes| i64::from_le_bytes(bytes.try_into().unwrap()).unsigned_abs() > i32::MAX as u64)
             );
         }
-        if matches!(scenario, Scenario::BadPanelTrace) {
-            if let Some(event) = &mut part.trace {
-                match event {
-                    kaspa_consensus_core::palw_tir_court_v1::PalwTirTraceEventDisclosureV1::Tiled { tile_lanes, .. } => {
-                        let last = tile_lanes.len() - 1;
-                        tile_lanes[last] ^= 1;
-                    }
-                    kaspa_consensus_core::palw_tir_court_v1::PalwTirTraceEventDisclosureV1::WideQ24V2 { event, .. } => {
-                        let last = event.lanes.len() - 1;
-                        event.lanes[last] ^= 1;
-                    }
-                    _ => unreachable!(),
+        if matches!(scenario, Scenario::BadPanelTrace)
+            && let Some(event) = &mut part.trace
+        {
+            match event {
+                kaspa_consensus_core::palw_tir_court_v1::PalwTirTraceEventDisclosureV1::Tiled { tile_lanes, .. } => {
+                    let last = tile_lanes.len() - 1;
+                    tile_lanes[last] ^= 1;
                 }
+                kaspa_consensus_core::palw_tir_court_v1::PalwTirTraceEventDisclosureV1::WideQ24V2 { event, .. } => {
+                    let last = event.lanes.len() - 1;
+                    event.lanes[last] ^= 1;
+                }
+                _ => unreachable!(),
             }
         }
         let cone = borsh::to_vec(&part.cone).unwrap();

@@ -1,5 +1,8 @@
 use super::*;
-use kaspa_consensus_core::{config::params::MAINNET_PARAMS, header::{CompressedParents, Gc2HeaderExtension, GC2_HEADER_VERSION}};
+use kaspa_consensus_core::{
+    config::params::MAINNET_PARAMS,
+    header::{CompressedParents, GC2_HEADER_VERSION, Gc2HeaderExtension},
+};
 use kaspa_database::{create_temp_db, prelude::ConnBuilder};
 
 fn fixture(runs: usize, commitment: usize) -> Header {

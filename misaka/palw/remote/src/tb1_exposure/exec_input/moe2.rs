@@ -137,7 +137,8 @@ impl ClosedMoe2Quote {
         self.check_still_selected(native, tip)?;
         result.map_err(|error| {
             use kaspa_consensus_core::palw_model_market_v1::moe2::settlement::Moe2SettlementError;
-            let kind = if matches!(error, Moe2SettlementError::OutsideWindow) { io::ErrorKind::TimedOut } else { io::ErrorKind::InvalidData };
+            let kind =
+                if matches!(error, Moe2SettlementError::OutsideWindow) { io::ErrorKind::TimedOut } else { io::ErrorKind::InvalidData };
             io::Error::new(kind, format!("{error:?}"))
         })
     }
@@ -157,7 +158,8 @@ impl ClosedMoe2Quote {
         let header = native.get_header(tip).map_err(io::Error::other)?;
         let offer = self.slot.quote;
         let anchor = anchor_state.last_point().ok_or_else(|| invalid("missing MOE3 anchor"))?;
-        if anchor.block != offer.quote_anchor || !anchor_state.model_mining_authorized_at_cut(offer.model, anchor.daa_score, config.palw_current_protocol_cut())
+        if anchor.block != offer.quote_anchor
+            || !anchor_state.model_mining_authorized_at_cut(offer.model, anchor.daa_score, config.palw_current_protocol_cut())
             || !execution_parent.model_mining_authorized_at_cut(offer.model, header.daa_score, config.palw_current_protocol_cut())
             || !(offer.valid_from..=offer.deadline).contains(&header.daa_score)
         {
@@ -170,13 +172,18 @@ impl ClosedMoe2Quote {
         let reserved = book.get(source.block).ok_or_else(|| invalid("empty MOE3 reservation"))?;
         let anchor_market = anchor_state.moe3_market(offer.model).ok_or_else(|| invalid("missing MOE3 anchor market"))?;
         let current = execution_parent.moe3_market(offer.model).ok_or_else(|| invalid("missing MOE3 source market"))?;
-        let quote = reserved.quote_signed(&offer, &anchor_market, &current).map_err(|_| invalid("MOE3 quote exceeds signed limits"))?;
+        let quote =
+            reserved.quote_signed(&offer, &anchor_market, &current).map_err(|_| invalid("MOE3 quote exceeds signed limits"))?;
         self.check_still_selected(native, tip)?;
         Ok(quote)
     }
 
     fn check_selected_history(
-        &self, native: &dyn ConsensusApi, config: &Params, anchor_state: &PalwChainStateV2, execution_parent: &PalwChainStateV2,
+        &self,
+        native: &dyn ConsensusApi,
+        config: &Params,
+        anchor_state: &PalwChainStateV2,
+        execution_parent: &PalwChainStateV2,
     ) -> io::Result<Hash64> {
         let tip = native.get_sink();
         let header = native.get_header(tip).map_err(io::Error::other)?;
@@ -200,7 +207,6 @@ impl ClosedMoe2Quote {
         }
         Ok(())
     }
-
 }
 
 /// Historical monetary capacity for one dual-signed slot in the complete close.

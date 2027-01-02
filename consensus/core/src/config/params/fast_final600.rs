@@ -1,9 +1,13 @@
 //! Binds the complete adopted carrier policy to a signed fast contract.
 //! The 32-byte carrier domain and 64-byte PALW network identity are distinct.
 use super::Params;
-use crate::{Hash64, palw_unified_carrier_and_eligibility_v1::{
-    UAI1_CARRIER_SLOT_MS_V1, schedule::{NativeRateClockPolicy, SchedulePolicy},
-}};
+use crate::{
+    Hash64,
+    palw_unified_carrier_and_eligibility_v1::{
+        UAI1_CARRIER_SLOT_MS_V1,
+        schedule::{NativeRateClockPolicy, SchedulePolicy},
+    },
+};
 use sha3::{Digest, Sha3_512};
 
 impl Params {
@@ -48,7 +52,9 @@ impl Params {
         hash.update(policy.allocation_policy.as_byte_slice());
         hash.update(policy.plan_anchor.as_byte_slice());
         hash.update(policy.max_plan_entries.to_le_bytes());
-        for value in policy.schedule_partition.0 { hash.update(value.to_le_bytes()); }
+        for value in policy.schedule_partition.0 {
+            hash.update(value.to_le_bytes());
+        }
         hash.update(policy.credit_lifetime_daa.to_le_bytes());
         hash.update(policy.permit_lifetime_slots.to_le_bytes());
         hash.update(policy.publication_lead_slots.to_le_bytes());
@@ -57,9 +63,13 @@ impl Params {
         hash.update(policy.max_reservation_changes.to_le_bytes());
         hash.update(policy.carrier_network);
         for row in policy.carrier_meter.rows() {
-            for dimension in row.as_array() { hash.update(dimension.to_le_bytes()); }
+            for dimension in row.as_array() {
+                hash.update(dimension.to_le_bytes());
+            }
         }
-        for dimension in policy.flow_cap.as_array() { hash.update(dimension.to_le_bytes()); }
+        for dimension in policy.flow_cap.as_array() {
+            hash.update(dimension.to_le_bytes());
+        }
         Hash64::from_bytes(hash.finalize().into())
     }
 }
@@ -111,15 +121,17 @@ mod tests {
         assert!(params.palw_fast_final600.is_none());
         let id = Hash64::from_u64_word;
         let profile = FastFinalProfileV1 {
-            network: crate::palw_attempt_v2::palw_network_domain_v2_for(
-                params.net.to_string().as_bytes(), Some(params.genesis.hash)),
-            activation_daa: 900_001, origin_ms: 1_700_000_000_000,
-            capacity_commitment: id(2), carrier_policy: id(3), job_class: id(4),
+            network: crate::palw_attempt_v2::palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash)),
+            activation_daa: 900_001,
+            origin_ms: 1_700_000_000_000,
+            capacity_commitment: id(2),
+            carrier_policy: id(3),
+            job_class: id(4),
             court: crate::palw_tb1::winner_capacity::fast_court::test_policy(),
             economics: None,
-        meter: None,
-        retarget: None,
-        max_jobs_per_cycle: 1,
+            meter: None,
+            retarget: None,
+            max_jobs_per_cycle: 1,
             review: None,
             max_payload_bytes: 1_024,
         };

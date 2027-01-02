@@ -96,11 +96,20 @@ pub(super) async fn send_batch(chain: &mut Chain, floats: &mut [Funding], items:
             let funding = &floats[*card];
             let payer = fixture_payer(*card, funding);
             let tx = palw_carrier_fees::build_lifecycle_carrier_v2(
-                &chain.config, key(payer), object, funding.0, &funding.1, &[], None, daa,
+                &chain.config,
+                key(payer),
+                object,
+                funding.0,
+                &funding.1,
+                &[],
+                None,
+                daa,
             )
             .unwrap();
             let mut validated = MutableTransaction::from_tx(tx);
-            chain.tc.validate_mempool_transaction(&mut validated, &Default::default())
+            chain
+                .tc
+                .validate_mempool_transaction(&mut validated, &Default::default())
                 .unwrap_or_else(|e| panic!("card {card}, input {:?}, DAA {daa}: {e}", funding.0));
             let tx = validated.tx.as_ref().clone();
             let index = tx.outputs.len() - 1;
@@ -114,7 +123,9 @@ pub(super) async fn send_batch(chain: &mut Chain, floats: &mut [Funding], items:
     }
     chain.heartbeat(vec![]).await;
     for (card, point, expected) in changes {
-        let entry = chain.tc.get_virtual_utxo_entry(point)
+        let entry = chain
+            .tc
+            .get_virtual_utxo_entry(point)
             .unwrap_or_else(|| panic!("card {card} change {point:?} absent after fold at DAA {}", chain.daa()));
         assert_eq!(entry.amount, expected.value);
         assert_eq!(entry.script_public_key, expected.script_public_key);
@@ -933,8 +944,7 @@ async fn step_ready(node: &Node, chain: &mut Chain, floats: &mut [Funding], fixt
 
 /// The TFP1-framed free-prompt claims producer card 0 carried in the actual blocks (the envelope's pledge names the claim).
 fn framed_claims_since(chain: &Chain, start: usize) -> Vec<Hash64> {
-    chain
-        .history[start..]
+    chain.history[start..]
         .iter()
         .flat_map(|b| b.transactions.iter())
         .filter_map(|t| kaspa_consensus_core::palw_tir_public_fp_envelope_v1::PalwTirPublicFpEnvelopeV1::decode_v1(&t.payload).ok())
@@ -1910,7 +1920,10 @@ async fn tn1_node_with(forged: bool, declared: bool, producer_kind: Tn1ProducerV
                 PalwClaimPhaseV2::Voided { reason, .. } if provider_down => {
                     // Lane FPSEL: the provider's silence is the claimant's DA no-response — a default, never a computation fault.
                     assert_ne!(*reason, PalwVoidReasonV2::CourtFraud, "provider silence convicted the computation: {view:?}");
-                    eprintln!("[service-tir-frame] provider down: claim {claim} voided by DA default ({reason:?}) at DAA {}", chain.daa());
+                    eprintln!(
+                        "[service-tir-frame] provider down: claim {claim} voided by DA default ({reason:?}) at DAA {}",
+                        chain.daa()
+                    );
                     break;
                 }
                 PalwClaimPhaseV2::Voided { reason, .. } => {
@@ -2006,7 +2019,10 @@ async fn tn1_node_with(forged: bool, declared: bool, producer_kind: Tn1ProducerV
                     )
                     .ok()
                     .and_then(|clock| {
-                        kaspa_consensus_core::palw_freeprompt_v3::fp_draw_slot_v3(clock, chain.bundle.freeprompt.receipt_maturity_daa())
+                        kaspa_consensus_core::palw_freeprompt_v3::fp_draw_slot_v3(
+                            clock,
+                            chain.bundle.freeprompt.receipt_maturity_daa(),
+                        )
                     })
                     .is_some_and(|slot| slot <= chain.daa())
                     {

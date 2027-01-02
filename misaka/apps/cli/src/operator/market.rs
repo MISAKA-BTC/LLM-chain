@@ -118,7 +118,11 @@ struct ModelDagSample {
 
 async fn model_dag_sample(reader: &crate::palw_derived::Reader) -> Option<ModelDagSample> {
     let dag = reader.client.get_block_dag_info().await.ok()?;
-    let selected_daa = reader.client.get_block(dag.sink, false).await.ok()
+    let selected_daa = reader
+        .client
+        .get_block(dag.sink, false)
+        .await
+        .ok()
         .filter(|block| block.header.hash == dag.sink)
         .map(|block| block.header.daa_score);
     Some(ModelDagSample { selected_hash: dag.sink.to_string(), selected_daa, virtual_daa: dag.virtual_daa_score })
@@ -146,7 +150,10 @@ impl ModelListReads {
         };
         format!(
             "Separate reads · classes virtual DAA {} · registry tip DAA {} · response hashes unreported\nBefore  {}\nAfter   {}",
-            self.classes_virtual_daa, registry, sample(&self.before), sample(&self.after)
+            self.classes_virtual_daa,
+            registry,
+            sample(&self.before),
+            sample(&self.after)
         )
     }
 }
@@ -225,7 +232,7 @@ pub(crate) async fn model_list(ctx: &crate::node::Ctx, profile: Profile) -> CliR
             serde_json::to_string_pretty(&json!({
                 "schema": "misaka.model.list.v1", "tip_daa": classes.tip_daa, "classes": doc, "observations": observations
             }))
-                .expect("serializable")
+            .expect("serializable")
         );
         return Ok(());
     }

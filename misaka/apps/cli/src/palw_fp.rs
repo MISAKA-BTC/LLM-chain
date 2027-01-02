@@ -438,13 +438,24 @@ pub async fn submit_objects_with_funding(
     reviewed_tip: Option<kaspa_consensus_core::Hash64>,
 ) -> Result<Vec<String>, CliError> {
     submit_objects_with_funding_and_journal(
-        ctx, ks, paths, yes, allow_duplicate, maximum_total_fee_sompi,
-        fee_outpoint, expected_carrier_txid, reviewed_tip, None, None,
-    ).await
+        ctx,
+        ks,
+        paths,
+        yes,
+        allow_duplicate,
+        maximum_total_fee_sompi,
+        fee_outpoint,
+        expected_carrier_txid,
+        reviewed_tip,
+        None,
+        None,
+    )
+    .await
 }
 
 /// A journal explicitly prepares one signed carrier before preview and retains
 /// those same bytes for transport. Existing multi-object callers keep their API.
+#[expect(clippy::too_many_arguments, reason = "Preserve the existing call signature and its separately validated inputs.")]
 pub async fn submit_objects_with_funding_and_journal(
     ctx: &Ctx,
     ks: &crate::keys::KeySource,
@@ -461,9 +472,15 @@ pub async fn submit_objects_with_funding_and_journal(
     use kaspa_consensus_core::palw_state_v2::PalwConsensusObjectV2;
     use kaspa_consensus_core::tx::UtxoEntry;
 
-    if signing_journal.is_some() && (paths.len() != 1 || fee_outpoint.is_none()
-        || (reviewed_tip.is_some() == reviewed_tip_file.is_some()) || maximum_total_fee_sompi.is_none()) {
-        return Err(CliError::generic("--signing-journal requires one object, --fee-outpoint, one reviewed-tip source and --maximum-total-fee-sompi"));
+    if signing_journal.is_some()
+        && (paths.len() != 1
+            || fee_outpoint.is_none()
+            || (reviewed_tip.is_some() == reviewed_tip_file.is_some())
+            || maximum_total_fee_sompi.is_none())
+    {
+        return Err(CliError::generic(
+            "--signing-journal requires one object, --fee-outpoint, one reviewed-tip source and --maximum-total-fee-sompi",
+        ));
     }
     if reviewed_tip_file.is_some() && signing_journal.is_none() {
         return Err(CliError::generic("--reviewed-tip-file requires --signing-journal"));
@@ -557,10 +574,21 @@ pub async fn submit_objects_with_funding_and_journal(
         {
             let (path, object, summary) = &objects[0];
             return object_journal::submit(
-                ctx, ks, path, object, summary, yes, allow_duplicate,
-                maximum_total_fee_sompi.unwrap(), fee_outpoint.unwrap(),
-                expected_carrier_txid, reviewed_tip, reviewed_tip_file, directory,
-            ).await;
+                ctx,
+                ks,
+                path,
+                object,
+                summary,
+                yes,
+                allow_duplicate,
+                maximum_total_fee_sompi.unwrap(),
+                fee_outpoint.unwrap(),
+                expected_carrier_txid,
+                reviewed_tip,
+                reviewed_tip_file,
+                directory,
+            )
+            .await;
         }
         #[cfg(not(unix))]
         {
@@ -614,11 +642,10 @@ pub async fn submit_objects_with_funding_and_journal(
     // Automatic selection preserves the historical panel fee fallback. A pinned payment uses
     // only confirmed, unreserved funds and fails if a pending transaction spends them.
     let candidates = candidates_v1(&nv, &addr, fee_outpoint.is_none(), fee_outpoint.is_some()).await?;
-    let (first_outpoint, first_entry) = select_first_carrier_input(candidates, fee_outpoint)
-        .ok_or_else(|| match fee_outpoint {
-            Some(point) => CliError::generic(format!("requested fee outpoint {point} is unavailable at {addr}")),
-            None => CliError::generic(format!("no mature, unbonded, unspent UTXO at {addr} to fund the carrier")),
-        })?;
+    let (first_outpoint, first_entry) = select_first_carrier_input(candidates, fee_outpoint).ok_or_else(|| match fee_outpoint {
+        Some(point) => CliError::generic(format!("requested fee outpoint {point} is unavailable at {addr}")),
+        None => CliError::generic(format!("no mature, unbonded, unspent UTXO at {addr} to fund the carrier")),
+    })?;
 
     // Build every carrier first — chained on the previous one's change — so a refusal costs nothing.
     let mut funding_outpoint = first_outpoint;
@@ -642,10 +669,10 @@ pub async fn submit_objects_with_funding_and_journal(
 
     let total_fee_sompi = check_carrier_batch_fees_v1(carriers.iter().map(|(_, _, _, _, fee)| *fee), maximum_total_fee_sompi)?;
 
-    if let Some(expected) = expected_carrier_txid {
-        if carriers.len() != 1 || carriers[0].2.id() != expected {
-            return Err(CliError::generic(format!("rebuilt carrier does not match the single reserved transaction {expected}")));
-        }
+    if let Some(expected) = expected_carrier_txid
+        && (carriers.len() != 1 || carriers[0].2.id() != expected)
+    {
+        return Err(CliError::generic(format!("rebuilt carrier does not match the single reserved transaction {expected}")));
     }
 
     if !yes {
@@ -991,9 +1018,14 @@ fn price_carrier_for_params_v1(
         params.storage_mass_parameter,
     );
     let probe = misaka_palw_remote::bundle::carrier_body_v1(
-        object, funding_outpoint, funding_entry.amount, floor, &funding_entry.script_public_key,
+        object,
+        funding_outpoint,
+        funding_entry.amount,
+        floor,
+        &funding_entry.script_public_key,
         misaka_palw_remote::bundle::placeholder_funding_script_v1(),
-    ).map_err(|e| format!("build the carrier: {e}"))?;
+    )
+    .map_err(|e| format!("build the carrier: {e}"))?;
     let compute_mass = calc.calc_non_contextual_masses(&probe).compute_mass;
     let fee = kaspa_pq_validator_core::relay_fee_for_compute_mass(compute_mass).max(floor).max(carrier_rent_v1(object));
     if funding_entry.amount <= fee {

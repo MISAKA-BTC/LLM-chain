@@ -450,20 +450,20 @@ impl PalwHostLedgerV1 {
             // The live check above excludes already-accounted resident owner
             // rows. This separate capacity check still covers their aggregate
             // alongside this new execution promise across all host processes.
-            if state.reservations.iter().any(|r| r.role == "node-audited-bytes") {
-                if let Some(cap) = audited_host_capacity_v1() {
-                    let reserved = state.reserved_bytes();
-                    if bytes > cap.saturating_sub(reserved) {
-                        return (
-                            Err(PalwHostRefusalV1 {
-                                need_bytes: bytes,
-                                host_bound_bytes: cap,
-                                host_reserved_bytes: reserved,
-                                holders: state.reserving(),
-                            }),
-                            false,
-                        );
-                    }
+            if state.reservations.iter().any(|r| r.role == "node-audited-bytes")
+                && let Some(cap) = audited_host_capacity_v1()
+            {
+                let reserved = state.reserved_bytes();
+                if bytes > cap.saturating_sub(reserved) {
+                    return (
+                        Err(PalwHostRefusalV1 {
+                            need_bytes: bytes,
+                            host_bound_bytes: cap,
+                            host_reserved_bytes: reserved,
+                            holders: state.reserving(),
+                        }),
+                        false,
+                    );
                 }
             }
             state.reservations.push(PalwHostReservationV1 {

@@ -3,7 +3,8 @@ name = "kaspad"
 default-run = "kaspad"
 description = "Kaspa full node daemon"
 keywords = ["kaspa", "blockdag"]
-rust-version.workspace = true
+# File::lock and File::try_lock are required for exclusive journal ownership.
+rust-version = "1.89.0"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true

@@ -47,7 +47,7 @@ pub(super) fn individual_openings(combined: PalwArtifactMultiproofV1) -> Result<
                 let paired = nodes.next_if(|(next, _, _)| *next == partner);
                 let other = match &paired {
                     Some((_, other, _)) => *other,
-                    None => siblings.next().ok_or_else(|| "missing shared artifact sibling")?,
+                    None => siblings.next().ok_or("missing shared artifact sibling")?,
                 };
                 for path in &mut paths[range.clone()] {
                     path.push(other);

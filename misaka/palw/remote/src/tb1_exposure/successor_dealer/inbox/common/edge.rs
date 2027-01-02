@@ -155,14 +155,14 @@ fn provision_journal(
 ) -> io::Result<()> {
     let marker = dir.with_extension("provisioned");
     let guard = lock_directory(root, true)?;
-    match std::fs::symlink_metadata(&dir) {
+    match std::fs::symlink_metadata(dir) {
         Ok(info) if info.is_dir() && info.mode() & 0o077 == 0 => {
             let manifest = std::fs::symlink_metadata(dir.join("role-journal"))?;
             if !manifest.is_file() || manifest.len() == 0 {
                 return Err(invalid("missing selected release manifest"));
             }
             verify_marker(&dir.join("edge-journal"), &assignment.as_bytes())?;
-            return finish_publication(&guard, &dir, &marker, &assignment.as_bytes());
+            return finish_publication(&guard, dir, &marker, &assignment.as_bytes());
         }
         Ok(_) => return Err(invalid("invalid selected journal directory")),
         Err(e) if e.kind() == io::ErrorKind::NotFound => (),
@@ -184,8 +184,8 @@ fn provision_journal(
     retain_once(tmp.path(), "edge-journal", &assignment.as_bytes())?;
     retain_once(tmp.path(), PENDING_MARKER, &assignment.as_bytes())?;
     current()?;
-    std::fs::rename(tmp.path(), &dir)?;
-    finish_publication(&guard, &dir, &marker, &assignment.as_bytes())
+    std::fs::rename(tmp.path(), dir)?;
+    finish_publication(&guard, dir, &marker, &assignment.as_bytes())
 }
 
 impl<'a> Exchange<'a> {

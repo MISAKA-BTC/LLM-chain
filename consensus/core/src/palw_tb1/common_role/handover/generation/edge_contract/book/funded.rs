@@ -43,13 +43,7 @@ impl Book {
     /// Supply the selected assignment, absolute base and replayed terms.
     /// Only the windows and loads can be recovered from the book itself.
     /// Preserve the committed order of Original, G14, Final and of all coins.
-    pub(crate) fn funded_follow_on(
-        &self,
-        role: Id,
-        base: u64,
-        terms: Terms,
-        owner: Id,
-    ) -> io::Result<([Slot; 3], &[(Id, u32)])> {
+    pub(crate) fn funded_follow_on(&self, role: Id, base: u64, terms: Terms, owner: Id) -> io::Result<([Slot; 3], &[(Id, u32)])> {
         let (paid, _, _) = terms.paid.ok_or_else(invalid)?;
         if paid != owner || !self.exclusive_marker_limit() {
             return Err(invalid());
@@ -68,8 +62,8 @@ impl Book {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::super::{Funding, Header, Lane, Paid, Service, begin};
+    use super::*;
 
     const BASE: u64 = 930;
     const ROLE: Id = [31; 64];
@@ -156,16 +150,20 @@ mod tests {
         let (mut book, mut terms, _) = fixture();
         let role_coin = (COINS[0].0, 1);
         for denied in [role_coin, COINS[0], COINS[1]] {
-            assert!(book.check_new_inputs(ROLE, BASE, terms, |_, id, index| {
-                if (id, index) == denied { Err(invalid()) } else { Ok(()) }
-            }).is_err());
+            assert!(
+                book.check_new_inputs(ROLE, BASE, terms, |_, id, index| {
+                    if (id, index) == denied { Err(invalid()) } else { Ok(()) }
+                })
+                .is_err()
+            );
         }
         let mut seen = Vec::new();
         book.check_new_inputs(ROLE, BASE, terms, |owner, id, index| {
             assert_eq!(owner, if seen.is_empty() { ROLE } else { PAID });
             seen.push((id, index));
             Ok(())
-        }).unwrap();
+        })
+        .unwrap();
         assert_eq!(seen, [role_coin, COINS[0], COINS[1]]);
         book.release(PAID).unwrap();
         terms.paid = None;
@@ -173,7 +171,8 @@ mod tests {
         book.check_new_inputs(ROLE, BASE, terms, |_, id, index| {
             assert_eq!((id, index), role_coin);
             Ok(())
-        }).unwrap();
+        })
+        .unwrap();
         assert!(book.coins.remove(&role_coin));
         assert!(book.check_new_inputs(ROLE, BASE, terms, |_, _, _| Ok(())).is_err());
     }
@@ -244,10 +243,12 @@ mod tests {
 
 impl Book {
     pub(crate) fn retains_batches(&self, prior: &Book, owners: [Id; 2]) -> bool {
-        owners[0] != owners[1] && self.exclusive_marker_limit() && owners.into_iter().all(|owner| {
-            let Some(Some(batch)) = prior.owners.get(&owner) else { return false };
-            self.owners.get(&owner).and_then(Option::as_ref) == Some(batch)
-                && batch.coins.iter().all(|coin| self.coins.contains(coin))
-        })
+        owners[0] != owners[1]
+            && self.exclusive_marker_limit()
+            && owners.into_iter().all(|owner| {
+                let Some(Some(batch)) = prior.owners.get(&owner) else { return false };
+                self.owners.get(&owner).and_then(Option::as_ref) == Some(batch)
+                    && batch.coins.iter().all(|coin| self.coins.contains(coin))
+            })
     }
 }

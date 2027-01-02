@@ -242,8 +242,8 @@ fn the_collector_follows_the_licences_and_sampled_precedes_the_memory_check() {
     let retained = worker.find_code("for (&claim, (receipt, _)) in own {").expect("retained seats");
     let branches = &worker[retained..];
     let spare = branches.find_code("if !main_takes {").expect("class lane");
-    let main = branches.find_code("let Some((funding_outpoint, funding_entry)) = funding.clone() else { continue };")
-        .expect("main funding");
+    let main =
+        branches.find_code("let Some((funding_outpoint, funding_entry)) = funding.clone() else { continue };").expect("main funding");
     assert!(spare < main);
     assert_eq!(worker.count_code(call), 2);
     assert_eq!(branches[spare..main].count_code(call), 1, "class lane uses the seat receipt");

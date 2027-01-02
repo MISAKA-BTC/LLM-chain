@@ -1,10 +1,14 @@
 //! One parent-pinned job for a local paid-profile source miner.
-use kaspa_consensus_core::{Hash64, palw_model_market_v1::moe2::award_reference::Moe2AwardReference, palw_state_v2::moe3_award::SourceContract};
+use kaspa_consensus_core::{
+    Hash64, palw_model_market_v1::moe2::award_reference::Moe2AwardReference, palw_state_v2::moe3_award::SourceContract,
+};
 use std::{fs::File, io::Read};
 
 pub(super) fn requested(genesis: Hash64, parent: Hash64) -> Result<Option<(Moe2AwardReference, SourceContract)>, String> {
     let launch = std::env::var_os("MISAKA_PRIVATE_MOE3_LAUNCH_DIR").map(std::path::PathBuf::from);
-    let path = launch.as_ref().map(|dir| dir.join("source-request.json"))
+    let path = launch
+        .as_ref()
+        .map(|dir| dir.join("source-request.json"))
         .or_else(|| std::env::var_os("MISAKA_PRIVATE_MOE3_SOURCE_REQUEST").map(Into::into));
     let Some(path) = path else { return Ok(None) };
     match super::source_request::read(&path, genesis, parent) {
@@ -17,7 +21,10 @@ pub(super) fn requested(genesis: Hash64, parent: Hash64) -> Result<Option<(Moe2A
 
 /// A paid-profile signer can hand its sealed award to a separate submitBlock
 /// client. Publish exactly once so the observer never sees a partial block.
-pub(super) fn award_export(parent: Hash64, txs: &[kaspa_consensus_core::tx::Transaction]) -> Result<Option<std::path::PathBuf>, String> {
+pub(super) fn award_export(
+    parent: Hash64,
+    txs: &[kaspa_consensus_core::tx::Transaction],
+) -> Result<Option<std::path::PathBuf>, String> {
     let path = if let Some(dir) = std::env::var_os("MISAKA_PRIVATE_MOE3_LAUNCH_DIR") {
         let dir = std::path::PathBuf::from(dir);
         let permit = match std::fs::read_to_string(dir.join("award-parent")) {
@@ -25,16 +32,22 @@ pub(super) fn award_export(parent: Hash64, txs: &[kaspa_consensus_core::tx::Tran
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e.to_string()),
         };
-        if permit != parent.to_string() { return Err("award export parent changed".into()); }
+        if permit != parent.to_string() {
+            return Err("award export parent changed".into());
+        }
         dir.join("signed-award.json")
     } else if let Some(path) = std::env::var_os("MISAKA_PRIVATE_MOE3_SIGNED_AWARD") {
         path.into()
     } else {
         return Ok(None);
     };
-    if path.exists() { return Err("private signed award already published".into()); }
-    if !txs.iter().any(|tx| tx.subnetwork_id == kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
-        && tx.payload.as_slice() == kaspa_consensus_core::palw_state_v2::moe3_award::TAG) {
+    if path.exists() {
+        return Err("private signed award already published".into());
+    }
+    if !txs.iter().any(|tx| {
+        tx.subnetwork_id == kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
+            && tx.payload.as_slice() == kaspa_consensus_core::palw_state_v2::moe3_award::TAG
+    }) {
         return Err("waiting for the funded MOE3 award in the private template".into());
     }
     Ok(Some(path))

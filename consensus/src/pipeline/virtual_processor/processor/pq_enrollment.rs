@@ -105,7 +105,11 @@ impl VirtualStateProcessor {
     /// Inspect both the selected UTXO set and newly merged virtual locks.
     /// The same live index and read guard as the candidate path bind the diff.
     pub(crate) fn paid_pq_deposit_locked(
-        &self, stores: &VirtualStores, state: &VirtualState, address: [u8; 20], allow_cold_scan: bool,
+        &self,
+        stores: &VirtualStores,
+        state: &VirtualState,
+        address: [u8; 20],
+        allow_cold_scan: bool,
     ) -> std::io::Result<bool> {
         let mut vacant = BTreeSet::from([address]);
         let selected = (&stores.utxo_set).compose(state.utxo_diff.as_reversed());

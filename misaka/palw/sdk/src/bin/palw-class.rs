@@ -358,12 +358,15 @@ fn run(args: &[String]) -> Result<(), String> {
         let budget = bytes.parse::<u64>().ok().filter(|n| *n > 0).ok_or("weight budget must be a positive byte count")?;
         let container = misaka_palw_tir_artifact::PalwTirContainerV1::open(std::path::Path::new(path)).map_err(|e| e.to_string())?;
         let a = misaka_palw_tir_exec::node::TirWeightStoreV1::streamed_weight_quote(&container, budget, Default::default())?;
-        println!("{}", serde_json::json!({
-            "schema_version": 1, "scope": "weight_placement", "payload_authenticated": false,
-            "weight_budget_bytes": budget, "weight_bytes": a.weight_bytes, "floor_bytes": a.floor_bytes,
-            "pinned_bytes": a.pinned_bytes, "projection_bytes": a.projection_bytes, "projection_tile_bytes": a.projection_tile_bytes,
-            "routed_bytes": a.routed_bytes, "gathered_bytes": a.gathered_bytes, "in_flight_bytes": a.in_flight_bytes
-        }));
+        println!(
+            "{}",
+            serde_json::json!({
+                "schema_version": 1, "scope": "weight_placement", "payload_authenticated": false,
+                "weight_budget_bytes": budget, "weight_bytes": a.weight_bytes, "floor_bytes": a.floor_bytes,
+                "pinned_bytes": a.pinned_bytes, "projection_bytes": a.projection_bytes, "projection_tile_bytes": a.projection_tile_bytes,
+                "routed_bytes": a.routed_bytes, "gathered_bytes": a.gathered_bytes, "in_flight_bytes": a.in_flight_bytes
+            })
+        );
         return Ok(());
     }
     if command == "panel-lifetime-v2" {
@@ -3337,12 +3340,9 @@ fn preflight(view: &NetworkView, path: &std::path::Path, wanted: Option<&str>) -
                 Vec::new(),
                 at,
             ) {
-                Ok(_) => println!(
-                    "  ADMISSIBLE (technical gate v10 {})  {}  root {}",
-                    gate.note(),
-                    entry.model_id,
-                    entry.artifact_root
-                ),
+                Ok(_) => {
+                    println!("  ADMISSIBLE (technical gate v10 {})  {}  root {}", gate.note(), entry.model_id, entry.artifact_root)
+                }
                 Err(why) => {
                     refused = true;
                     println!("  REFUSED   {}  — {why}", entry.model_id);

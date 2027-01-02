@@ -46,7 +46,8 @@ impl Pipeline {
 impl ConsensusApi for Pipeline {
     fn pruning_import_status(
         &self,
-    ) -> kaspa_consensus_core::errors::pruning::PruningImportResult<(kaspa_consensus_core::pruning::PruningImportSessionStateV1, bool)> {
+    ) -> kaspa_consensus_core::errors::pruning::PruningImportResult<(kaspa_consensus_core::pruning::PruningImportSessionStateV1, bool)>
+    {
         assert!(self.workers.load(Ordering::Acquire), "startup metadata was observed before recovery");
         Ok((kaspa_consensus_core::pruning::PruningImportSessionStateV1 { epoch: 41, ..Default::default() }, false))
     }

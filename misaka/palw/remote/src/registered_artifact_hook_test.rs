@@ -148,7 +148,10 @@ fn operator_model_cold_fetch_and_cache_hit_match_the_pinned_container() {
     let config = std::env::var_os(POLICY).expect("worker acquisition policy");
     let policy: Policy = serde_json::from_reader(File::open(config).unwrap()).unwrap();
     assert!(policy.whole_container);
-    let path = policy.cache_dir.join(expected.network.to_string()).join(expected.class.to_string())
+    let path = policy
+        .cache_dir
+        .join(expected.network.to_string())
+        .join(expected.class.to_string())
         .join(format!("{}.palwtir", expected.inventory));
     assert!(!path.try_exists().unwrap(), "expected a new cold cache");
     for should_fetch in [true, false] {

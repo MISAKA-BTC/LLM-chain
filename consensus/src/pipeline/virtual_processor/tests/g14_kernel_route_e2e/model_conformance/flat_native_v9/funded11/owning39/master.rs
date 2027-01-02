@@ -687,6 +687,29 @@ async fn g14n2_node_a_forged_mining_claim_is_convicted_after_its_master_final_an
     act(&mut net, 1, ACCUSE_MINING_ACTION_V39, borsh::to_vec(&accuse(good_claim.id)).unwrap()).await;
     assert_eq!(net.collateral(3), c3, "a filing that does not verify on the honest component never touches its producer");
     assert!(row(&net, MINING_CONVICTED_KIND_V39, &good_claim.id).is_none());
+    // Price exposure is only the floor. Read the original reservation
+    // before the accusation consumes it, independently of the resulting debit.
+    let budget_id = kaspa_consensus_core::palw_native_receipt_v39::native_mining_budget_id_v39(&bad_claim.id);
+    let liability = {
+        let (_, state) = net.chain.tip_state();
+        let budget = state.bond_budget().expect("the native producer budget");
+        let reservation = budget.claim_row(&budget_id).expect("the forged claim's actual reservation");
+        assert_eq!(reservation.bond, net.bond(0));
+        assert_eq!(reservation.accepted_daa, bad_claim.admitted_daa);
+        assert!(reservation.live);
+        if !reservation.open {
+            use kaspa_consensus_core::palw_bond_budget_v1::{
+                PalwHoldViewV1, palw_bond_hold_shadow_bond_v1, palw_bond_hold_shadow_claim_v1,
+            };
+            let shadow = palw_bond_hold_shadow_claim_v1(PalwHoldViewV1::Liability, &budget_id);
+            let held = budget.claim_row(&shadow).expect("closed source retains producer liability");
+            assert_eq!(held.bond, palw_bond_hold_shadow_bond_v1(PalwHoldViewV1::Liability, &net.bond(0)));
+            assert!(held.open && held.in_window && held.reuse_not_before > net.chain.daa_of(net.chain.sink()));
+            assert_eq!(held.liability_sompi, reservation.liability_sompi);
+        }
+        reservation.liability_sompi
+    };
+    let expected = u64::try_from(liability.max(bad_claim.price.reserved_exposure)).unwrap().min(c0);
     let attestor_collateral: Vec<(usize, u64)> = colluders.iter().map(|card| (*card, net.collateral(*card))).collect();
     act(&mut net, 1, ACCUSE_MINING_ACTION_V39, borsh::to_vec(&accuse(bad_claim.id)).unwrap()).await;
     assert!(
@@ -694,7 +717,7 @@ async fn g14n2_node_a_forged_mining_claim_is_convicted_after_its_master_final_an
         "the forged mining claim is convicted after its Master Final"
     );
     let collected = c0 - net.collateral(0);
-    assert_eq!(collected, u64::try_from(bad_claim.price.reserved_exposure).unwrap().min(c0), "the reserved exposure is collected");
+    assert_eq!(collected, expected, "the exact outstanding producer liability is collected");
     assert_eq!(mining_claim(&net, &bad_claim.id).closed.map(|(_, issued)| issued), Some(false), "closed without reward");
     assert!(row(&net, MINING_RECEIPT_KIND_V39, &native_mining_receipt_id_v39(bad_claim.id)).is_none(), "the receipt is revoked");
     assert!(row(&net, MINING_JOB_HOLD_KIND_V39, &forged.job).is_none(), "the hold ends with the conviction");

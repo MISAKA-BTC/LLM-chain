@@ -33,20 +33,39 @@ impl PalwChainStateV2 {
 
     /// A past cohort can still serve its original close while the selected
     /// operator's service lot and underlying UTXO fully cover the obligation.
-    pub fn tb1_mining_duty_backed(&self, id: Hash64, seat: usize, daa: u64,
-        mut unspent: impl FnMut(&crate::tx::TransactionOutpoint) -> Option<u64>) -> Result<bool, PalwStateV2Error> {
+    pub fn tb1_mining_duty_backed(
+        &self,
+        id: Hash64,
+        seat: usize,
+        daa: u64,
+        mut unspent: impl FnMut(&crate::tx::TransactionOutpoint) -> Option<u64>,
+    ) -> Result<bool, PalwStateV2Error> {
         let Some(duty) = self.tb1_common_service_duty(id)? else { return Ok(false) };
         let Some(&(owner, key)) = duty.seats.get(seat) else { return Ok(false) };
-        if daa >= duty.service_until_exclusive || duty.exposure_sompi == 0 { return Ok(false); }
+        if daa >= duty.service_until_exclusive || duty.exposure_sompi == 0 {
+            return Ok(false);
+        }
         let Some(route) = &self.kernel_route else { return Ok(false) };
-        let Some((funding, index)) = route.aux_row::<(PalwBondKeyV2, u64)>(TABLE, &Duty::CommonService.key(id, key))
-            else { return Ok(false) };
-        let (Some(bond), Some(lot), Some(source)) = (self.bond(&key), self.bmr1_lot(key, index), self.bmr1_source(key))
-            else { return Ok(false) };
-        Ok(funding == key && bond.operator_id == owner && source.funding == key && source.owner == owner
-            && lot.funding == key && lot.owner == owner && lot.model == id && lot.index == index && lot.held
-            && lot.purpose == Purpose::CommonService && lot.remaining == duty.exposure_sompi
-            && source.sequence >= index && source.reserved >= lot.remaining && source.reserved <= bond.collateral
+        let Some((funding, index)) = route.aux_row::<(PalwBondKeyV2, u64)>(TABLE, &Duty::CommonService.key(id, key)) else {
+            return Ok(false);
+        };
+        let (Some(bond), Some(lot), Some(source)) = (self.bond(&key), self.bmr1_lot(key, index), self.bmr1_source(key)) else {
+            return Ok(false);
+        };
+        Ok(funding == key
+            && bond.operator_id == owner
+            && source.funding == key
+            && source.owner == owner
+            && lot.funding == key
+            && lot.owner == owner
+            && lot.model == id
+            && lot.index == index
+            && lot.held
+            && lot.purpose == Purpose::CommonService
+            && lot.remaining == duty.exposure_sompi
+            && source.sequence >= index
+            && source.reserved >= lot.remaining
+            && source.reserved <= bond.collateral
             && unspent(&key.0).is_some_and(|amount| amount >= bond.collateral))
     }
 
@@ -63,7 +82,9 @@ impl PalwChainStateV2 {
         }
         let (funding, index): (PalwBondKeyV2, u64) = route.aux_row(TABLE, &Duty::CommonService.key(id, bond)).ok_or(INVALID)?;
         let lot = self.bmr1_lot(bond, index).ok_or(INVALID)?;
-        if funding != bond || lot.funding != funding || lot.index != index
+        if funding != bond
+            || lot.funding != funding
+            || lot.index != index
             || lot.owner != operator
             || lot.model != id
             || lot.purpose != Purpose::CommonService
@@ -111,7 +132,9 @@ pub(in crate::palw_state_v2) fn bind(
     let duty = CommonServiceDuty { seats: *seats, service_until_exclusive, evidence_until_exclusive, exposure_sompi };
     builder.write_kernel_row_encoded_v1(TABLE, &[ASSIGNMENT, id.as_byte_slice()].concat(), Some(&duty))?;
     let v2 = builder.extras.common_role_release_v2;
-    if v2 { release_v2::record(builder, id, point.daa_score, &duty)?; }
+    if v2 {
+        release_v2::record(builder, id, point.daa_score, &duty)?;
+    }
     for seat in 0..4 {
         builder.write_kernel_row_encoded_v1(TABLE, &due(v2, evidence_until_exclusive, id, seat), Some(&(id, seat)))?;
     }
@@ -197,7 +220,8 @@ pub(in crate::palw_state_v2) fn sweep(builder: &mut TransitionBuilder<'_>, daa: 
             let (tx, payload): (Hash64, Vec<u8>) = borsh::from_slice(raw).map_err(|_| INVALID)?;
             if !payload.starts_with(crate::palw_tb1::release_batch_carrier::common_conflict::TAG)
                 || payload.len() > crate::palw_tb1::release_batch_carrier::common_conflict::MAX_PAYLOAD
-                || builder.state.tb1_common_release_conflict(id, seat).map_err(|_| INVALID)?.is_none() {
+                || builder.state.tb1_common_release_conflict(id, seat).map_err(|_| INVALID)?.is_none()
+            {
                 return Err(INVALID);
             }
             // Keep the filing transaction reference after the seat's final case
@@ -217,30 +241,58 @@ impl PalwChainStateV2 {
         let lot = self.bmr1_lot(funding, index)?;
         let source = self.bmr1_source(funding)?;
         let backing = self.bond(&funding)?;
-        (funding == bond && lot.funding == bond && lot.index == index && lot.model == id
-            && lot.purpose == Purpose::CommonService && lot.held && lot.owner == source.owner
-            && lot.owner == backing.operator_id && source.funding == bond && source.sequence >= index
-            && source.reserved >= lot.remaining).then_some(lot)
+        (funding == bond
+            && lot.funding == bond
+            && lot.index == index
+            && lot.model == id
+            && lot.purpose == Purpose::CommonService
+            && lot.held
+            && lot.owner == source.owner
+            && lot.owner == backing.operator_id
+            && source.funding == bond
+            && source.sequence >= index
+            && source.reserved >= lot.remaining)
+            .then_some(lot)
     }
 }
 
-pub(in crate::palw_state_v2) fn reserve_service_seat(builder: &mut TransitionBuilder<'_>, id: Hash64, bond: PalwBondKeyV2, exposure: u64)
-    -> Result<(), PalwStateV2Error> {
+pub(in crate::palw_state_v2) fn reserve_service_seat(
+    builder: &mut TransitionBuilder<'_>,
+    id: Hash64,
+    bond: PalwBondKeyV2,
+    exposure: u64,
+) -> Result<(), PalwStateV2Error> {
     let total = builder.state.tb1_holder_balance(bond)?.checked_add(exposure).ok_or(INVALID)?;
     move_hold(builder, id, bond, Purpose::CommonService, Duty::CommonService.key(id, bond), exposure, true)?;
     builder.write_kernel_row_encoded_v1(TABLE, &holder_lease_balance_key(bond), Some(&total))
 }
 
 /// Bounded snapshot check for the original four PLAN3 service positions.
-pub(in crate::palw_state_v2) fn gc2_closed_service_lot(route:&crate::palw_kernel_route_v1::PalwKernelRouteStateV1,
-    id:Hash64,bond:PalwBondKeyV2,owner:Hash64,index:u64)->bool{
-    route.aux_row::<Lot>(TABLE,&lot_key(bond,index)).is_some_and(|lot|
-        lot.funding==bond && lot.owner==owner && lot.index==index && lot.model==id && lot.purpose==Purpose::CommonService
-            && !lot.held && lot.remaining==0 && lot.liability_until.is_none())
-        && !route.aux.contains_key(&(TABLE,Duty::CommonService.key(id,bond)))
+pub(in crate::palw_state_v2) fn gc2_closed_service_lot(
+    route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1,
+    id: Hash64,
+    bond: PalwBondKeyV2,
+    owner: Hash64,
+    index: u64,
+) -> bool {
+    route.aux_row::<Lot>(TABLE, &lot_key(bond, index)).is_some_and(|lot| {
+        lot.funding == bond
+            && lot.owner == owner
+            && lot.index == index
+            && lot.model == id
+            && lot.purpose == Purpose::CommonService
+            && !lot.held
+            && lot.remaining == 0
+            && lot.liability_until.is_none()
+    }) && !route.aux.contains_key(&(TABLE, Duty::CommonService.key(id, bond)))
 }
-pub(in crate::palw_state_v2) fn release_service_seat(builder: &mut TransitionBuilder<'_>, id: Hash64, operator: Hash64, bond: PalwBondKeyV2,
-    exposure: u64) -> Result<(), PalwStateV2Error> {
+pub(in crate::palw_state_v2) fn release_service_seat(
+    builder: &mut TransitionBuilder<'_>,
+    id: Hash64,
+    operator: Hash64,
+    bond: PalwBondKeyV2,
+    exposure: u64,
+) -> Result<(), PalwStateV2Error> {
     let route = builder.state.kernel_route.as_ref().ok_or(INVALID)?;
     let pointer = Duty::CommonService.key(id, bond);
     let (funding, index): (PalwBondKeyV2, u64) = route.aux_row(TABLE, &pointer).ok_or(INVALID)?;
@@ -264,25 +316,32 @@ pub(in crate::palw_state_v2) fn release_service_seat(builder: &mut TransitionBui
     Ok(())
 }
 
-
 /// Exact retained rows owned by a new cycle service reservation. Existing
 /// source balances belong to their original source and have fixed-width value
 /// updates; each new duty owns its own immutable lot and live duty pointer.
 pub(in crate::palw_state_v2) fn cycle_retained_bytes(
-    state: &PalwChainStateV2, id: Hash64, seats: &[(Hash64, PalwBondKeyV2); 4], indices: &[u64; 4],
+    state: &PalwChainStateV2,
+    id: Hash64,
+    seats: &[(Hash64, PalwBondKeyV2); 4],
+    indices: &[u64; 4],
 ) -> Result<u64, PalwStateV2Error> {
     let route = state.kernel_route.as_ref().ok_or(INVALID)?;
     let mut total = 0u64;
     for ((_, bond), index) in seats.iter().zip(indices) {
         for key in [lot_key(*bond, *index), Duty::CommonService.key(id, *bond)] {
             if let Some(raw) = route.aux.get(&(TABLE, key.clone())) {
-                let bytes = u64::try_from(key.len()).ok().and_then(|n| n.checked_add(raw.len() as u64))
-                    .and_then(|n| n.checked_add(9)).ok_or(INVALID)?;
+                let bytes = u64::try_from(key.len())
+                    .ok()
+                    .and_then(|n| n.checked_add(raw.len() as u64))
+                    .and_then(|n| n.checked_add(9))
+                    .ok_or(INVALID)?;
                 total = total.checked_add(bytes).ok_or(INVALID)?;
             }
         }
-        let lot=state.bmr1_lot(*bond,*index).ok_or(INVALID)?;
-        if lot.model!=id||lot.funding!=*bond||lot.purpose!=Purpose::CommonService {return Err(INVALID);}
+        let lot = state.bmr1_lot(*bond, *index).ok_or(INVALID)?;
+        if lot.model != id || lot.funding != *bond || lot.purpose != Purpose::CommonService {
+            return Err(INVALID);
+        }
     }
     Ok(total)
 }

@@ -86,7 +86,7 @@ fn fragments_cost(fragments: &[&[u8]]) -> Result<(Purpose, u64, Vec<u64>), Error
     for (index, &part) in fragments.iter().enumerate() {
         if part.len() > PALW_OBJECT_CHUNK_MAX_BYTES
             || part.len() < HEADER_BYTES + SEAT_BYTES
-            || (part.len() - HEADER_BYTES) % SEAT_BYTES != 0
+            || !(part.len() - HEADER_BYTES).is_multiple_of(SEAT_BYTES)
             || !part.starts_with(LABEL)
             || part[..HEADER_BYTES - 2] != fragments[0][..HEADER_BYTES - 2]
             || part[HEADER_BYTES - 2] as usize != index

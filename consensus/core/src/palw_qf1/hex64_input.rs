@@ -12,10 +12,10 @@ use crate::{
 };
 
 pub(crate) mod selected_gc2;
-use selected_gc2::SelectedGc2Input;
-use crate::palw_native_resource_v1::NativeDecodeErrorV1;
 use crate::palw_model_market_v1::moe2::award_reference::Moe2AwardReference;
+use crate::palw_native_resource_v1::NativeDecodeErrorV1;
 use crate::palw_tb1::qf1_original_carrier::Qf1OriginalCarrier;
+use selected_gc2::SelectedGc2Input;
 
 pub(crate) enum CertifiedInput {
     Legacy { decoder: RegisteredDecoder, tokens: Vec<u32> },
@@ -24,7 +24,9 @@ pub(crate) enum CertifiedInput {
 
 /// Reopen the descriptor pinned by the EXEC close, before any job-token disclosure.
 pub(crate) fn certified_decoder<'a>(
-    close: &'a Block, descriptor: Hash64, registration: &ExecRegistration<'_>,
+    close: &'a Block,
+    descriptor: Hash64,
+    registration: &ExecRegistration<'_>,
 ) -> Result<(RegisteredDecoder, &'a [u8]), &'static str> {
     let (_, base, frame) = certified_hex64_program(close, descriptor)?;
     let decoder = RegisteredDecoder::from_certified_exec(descriptor, registration, base, frame)?;
@@ -73,9 +75,14 @@ impl CertifiedInput {
     /// Select the original signed version. GC2 never reaches the legacy
     /// attempt32/frame generator, even when some GC2 history is unavailable.
     pub(crate) fn open_selected(
-        state: &crate::palw_state_v2::PalwChainStateV2, reference: Moe2AwardReference,
-        original_block: Hash64, original: &Qf1OriginalCarrier<'_>,
-        close: &Block, descriptor: Hash64, registration: &ExecRegistration<'_>, job_bytes: &[u8],
+        state: &crate::palw_state_v2::PalwChainStateV2,
+        reference: Moe2AwardReference,
+        original_block: Hash64,
+        original: &Qf1OriginalCarrier<'_>,
+        close: &Block,
+        descriptor: Hash64,
+        registration: &ExecRegistration<'_>,
+        job_bytes: &[u8],
     ) -> Result<Self, NativeDecodeErrorV1<&'static str>> {
         if registration.gc2_terms.is_none() {
             return Self::open(close, descriptor, registration, &reference.attempt, job_bytes).map_err(NativeDecodeErrorV1::Decode);
@@ -86,11 +93,17 @@ impl CertifiedInput {
     }
 
     pub(crate) fn decoder(&self) -> &RegisteredDecoder {
-        match self { Self::Legacy { decoder, .. } => decoder, Self::Gc2(input) => &input.decoder }
+        match self {
+            Self::Legacy { decoder, .. } => decoder,
+            Self::Gc2(input) => &input.decoder,
+        }
     }
 
     pub(crate) fn canonical_attempt(&self) -> Option<Hash64> {
-        match self { Self::Legacy { .. } => None, Self::Gc2(input) => Some(input.canonical_attempt()) }
+        match self {
+            Self::Legacy { .. } => None,
+            Self::Gc2(input) => Some(input.canonical_attempt()),
+        }
     }
 
     /// The final-carry Readout, numerical graph, ordinary weights, input and limit identify this work.
@@ -134,19 +147,38 @@ pub fn hex64_program_preimages(close: &Block, descriptor: Hash64) -> Result<(&[u
 /// Deliberately not a multiple of the four-byte token width.
 pub const SELECTED_JOB: &[u8; 9] = b"QF1JOB001";
 
-pub(crate) fn judge(state: &crate::palw_state_v2::PalwChainStateV2, claim: Hash64, close: &crate::block::Block,
-    descriptor: Hash64, registration: &crate::palw_tb1::exec_registration::ExecRegistration<'_>, attempt: &[u8;32],
-    input: (u64, Hash64), evidence: &[u8], gc2: Option<&SelectedGc2Input>) -> Result<bool, &'static str> {
+pub(crate) fn judge(
+    state: &crate::palw_state_v2::PalwChainStateV2,
+    claim: Hash64,
+    close: &crate::block::Block,
+    descriptor: Hash64,
+    registration: &crate::palw_tb1::exec_registration::ExecRegistration<'_>,
+    attempt: &[u8; 32],
+    input: (u64, Hash64),
+    evidence: &[u8],
+    gc2: Option<&SelectedGc2Input>,
+) -> Result<bool, &'static str> {
     if registration.gc2_terms.is_some() {
         let selected = gc2.ok_or("GC2 input Court requires full selected replay authority")?;
-        if selected.commitment(attempt)? != input { return Err("GC2 Court subject differs from the selected input"); }
+        if selected.commitment(attempt)? != input {
+            return Err("GC2 Court subject differs from the selected input");
+        }
         if evidence != SELECTED_JOB {
             selected.check_job_bytes(evidence)?;
             return Ok(false);
         }
-        return judge_selected_job(state, claim, registration, &selected.decoder, u64::from(crate::palw_gc2::runtime::SEED_TOKENS), input);
+        return judge_selected_job(
+            state,
+            claim,
+            registration,
+            &selected.decoder,
+            u64::from(crate::palw_gc2::runtime::SEED_TOKENS),
+            input,
+        );
     }
-    if gc2.is_some() { return Err("legacy input Court cannot use GC2 authority"); }
+    if gc2.is_some() {
+        return Err("legacy input Court cannot use GC2 authority");
+    }
     if evidence != SELECTED_JOB {
         return Ok(CertifiedInput::open(close, descriptor, registration, attempt, evidence)?.commitment(attempt)? != input);
     }
@@ -156,18 +188,26 @@ pub(crate) fn judge(state: &crate::palw_state_v2::PalwChainStateV2, claim: Hash6
 }
 
 fn judge_selected_job(
-    state: &crate::palw_state_v2::PalwChainStateV2, claim: Hash64, registration: &ExecRegistration<'_>,
-    decoder: &RegisteredDecoder, start: u64, input: (u64, Hash64),
+    state: &crate::palw_state_v2::PalwChainStateV2,
+    claim: Hash64,
+    registration: &ExecRegistration<'_>,
+    decoder: &RegisteredDecoder,
+    start: u64,
+    input: (u64, Hash64),
 ) -> Result<bool, &'static str> {
     let end = start.checked_add(u64::from(registration.job_tokens)).ok_or("job range overflow")?;
-    if end > input.0 { return Ok(true); }
+    if end > input.0 {
+        return Ok(true);
+    }
     // Validate borrowed fragments before hashing their exact stream. No new
     // job-sized vector escapes the selected replay's native reservation.
     for index in start..end {
         let position = crate::palw_tb1::panel_material::PublicOpening { tree: super::TreeKind::Input, index, tile: None };
         let (record, _) = state.qf1_retained_opening(claim, position).ok_or("missing authenticated job fragment")?;
-        let Ok(bytes) = <[u8;4]>::try_from(record) else { return Ok(true) };
-        if u32::from_le_bytes(bytes) >= decoder.vocab { return Ok(true); }
+        let Ok(bytes) = <[u8; 4]>::try_from(record) else { return Ok(true) };
+        if u32::from_le_bytes(bytes) >= decoder.vocab {
+            return Ok(true);
+        }
     }
     let ids = (start..end).map(|index| {
         let position = crate::palw_tb1::panel_material::PublicOpening { tree: super::TreeKind::Input, index, tile: None };
@@ -175,7 +215,8 @@ fn judge_selected_job(
         u32::from_le_bytes(record.try_into().expect("validated token width"))
     });
     Ok(crate::palw_prompt_ids_v1::prompt_token_ids_root_from_iter_v1(registration.job_tokens, ids)
-        .map_err(|_| "invalid selected job")? != registration.job)
+        .map_err(|_| "invalid selected job")?
+        != registration.job)
 }
 
 #[cfg(test)]

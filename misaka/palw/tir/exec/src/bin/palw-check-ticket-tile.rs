@@ -186,7 +186,9 @@ fn run() -> Result<std::process::ExitCode, String> {
                     Ok(data)
                 },
             );
-            if mode == "prepare-history-used" && let Some((p, i)) = missing {
+            if mode == "prepare-history-used"
+                && let Some((p, i)) = missing
+            {
                 println!("{p} {i}");
                 return Ok(std::process::ExitCode::from(3));
             }
@@ -205,7 +207,8 @@ fn run() -> Result<std::process::ExitCode, String> {
             let mut load = tile_loader(dir)?;
             let filing = history::filing(&read(params, MAX_COURT_BYTES)?, &q, &mut |p, i| {
                 load(p, i)?.ok_or_else(|| format!("missing {p}-{i}.bin"))
-            })?.ok_or("committed lane agrees with replay")?;
+            })?
+            .ok_or("committed lane agrees with replay")?;
             write_material(out, &filing)?;
             return Ok(std::process::ExitCode::SUCCESS);
         }

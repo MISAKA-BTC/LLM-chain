@@ -373,7 +373,7 @@ pub fn reclaim_temp_dir(dir: &Path, horizon: Duration) -> u64 {
         }
         let path = entry.path();
         let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
-        if !meta.is_file() || !meta.modified().ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age >= horizon) {
+        if !meta.is_file() || meta.modified().ok().and_then(|t| t.elapsed().ok()).is_none_or(|age| age < horizon) {
             continue;
         }
         let bytes = allocated_bytes(&meta);
@@ -742,7 +742,9 @@ impl StorageBudget {
     /// Run every reclaimer once; the bytes they report freed.
     pub fn run_reclaimers(&self, mode: ReclaimMode) -> u64 {
         let initial = self.snapshot();
-        if !initial.usage_known || initial.physical_free.is_none() { return 0; }
+        if !initial.usage_known || initial.physical_free.is_none() {
+            return 0;
+        }
         let reclaimers = self.reclaimers.lock().clone();
         let mut reported = 0u64;
         let mut headroom = initial.headroom;
@@ -750,7 +752,9 @@ impl StorageBudget {
             let request = match mode {
                 ReclaimMode::UnderPressure { need } => {
                     let remaining = need.saturating_sub(headroom.saturating_sub(initial.headroom));
-                    if remaining == 0 { break; }
+                    if remaining == 0 {
+                        break;
+                    }
                     ReclaimMode::UnderPressure { need: remaining }
                 }
                 ReclaimMode::Obsolete => ReclaimMode::Obsolete,
@@ -764,7 +768,9 @@ impl StorageBudget {
                     // while leaving the limiting volume headroom unchanged.
                     self.refresh_measurement();
                     let snapshot = self.snapshot();
-                    if !snapshot.usage_known || snapshot.physical_free.is_none() { break; }
+                    if !snapshot.usage_known || snapshot.physical_free.is_none() {
+                        break;
+                    }
                     headroom = snapshot.headroom;
                 }
             }
@@ -926,7 +932,7 @@ impl StorageUsage {
     /// cannot replace a complete sample or influence storage enforcement.
     pub fn refresh_until(&self, cancelled: impl Fn() -> bool) -> std::io::Result<()> {
         let measured = scan_managed_paths(&self.root, &self.paths, self.holder_dir.as_deref(), &cancelled);
-        *self.measured_bytes.lock() = measured.as_ref().ok().map(|counts| sum_scanned_bytes(counts));
+        *self.measured_bytes.lock() = measured.as_ref().ok().map(sum_scanned_bytes);
         measured.map(|_| ())
     }
 
@@ -1133,11 +1139,15 @@ pub fn volume_space(path: &Path) -> Option<(u64, u64)> {
             }
             // SAFETY: successful statvfs initialized the structure.
             let stat = unsafe { stat.assume_init() };
-            let unit = stat.f_frsize as u64;
+            // statvfs widths vary across Unix targets.
+            fn widen(value: impl Into<u64>) -> u64 {
+                value.into()
+            }
+            let unit = widen(stat.f_frsize);
             if unit == 0 {
                 return None;
             }
-            Some(((stat.f_bavail as u64).checked_mul(unit)?, (stat.f_blocks as u64).checked_mul(unit)?))
+            Some((widen(stat.f_bavail).checked_mul(unit)?, widen(stat.f_blocks).checked_mul(unit)?))
         }
         #[cfg(not(unix))]
         {

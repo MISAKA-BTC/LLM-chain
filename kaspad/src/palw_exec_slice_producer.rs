@@ -280,48 +280,47 @@ impl PalwExecSliceProducerService {
         }
         let manager = self.consensus_manager.clone();
         let journal = self.config.last_signed_round_path.clone();
-        session.clone().spawn_blocking(move |native| {
-            if !manager.is_current_consensus_v1(native) {
-                return Ok(SliceAuthority::Idle);
-            }
-            let tip = native.get_sink();
-            let Some(rounds) = native.palw_schedule_signing_rounds(tip).map_err(|err| err.to_string())? else {
-                return Ok(SliceAuthority::Historical);
-            };
-            let (status, stable) = native.pruning_import_status().map_err(|err| err.to_string())?;
-            if !stable
-                || status.active.is_some()
-                || status.utxos_started
-                || status.utxos_imported
-                || native.is_consensus_in_transitional_ibd_state()
-            {
-                return Ok(SliceAuthority::Idle);
-            }
-            let prior = if expected_round.is_none() {
-                crate::palw_round_producer::last_global_slot(&journal)?
-            } else {
-                None
-            };
-            for round in rounds {
-                if expected_round.is_some_and(|r| r != round) {
-                    continue;
+        session
+            .clone()
+            .spawn_blocking(move |native| {
+                if !manager.is_current_consensus_v1(native) {
+                    return Ok(SliceAuthority::Idle);
                 }
-                let plan = native.palw_round_view_v1(round).and_then(|view| view.scheduled).filter(|plan| {
-                    plan.signed_round == round
-                        && plan.selected_parent == tip
-                        && plan.producer == bond
-                        && plan.slice_marker().is_some()
-                        && prior.is_none_or(|used| used < plan.slot)
-                });
-                if let Some(plan) = plan {
-                    if native.get_sink() != tip || !manager.is_current_consensus_v1(native) {
-                        return Ok(SliceAuthority::Idle);
+                let tip = native.get_sink();
+                let Some(rounds) = native.palw_schedule_signing_rounds(tip).map_err(|err| err.to_string())? else {
+                    return Ok(SliceAuthority::Historical);
+                };
+                let (status, stable) = native.pruning_import_status().map_err(|err| err.to_string())?;
+                if !stable
+                    || status.active.is_some()
+                    || status.utxos_started
+                    || status.utxos_imported
+                    || native.is_consensus_in_transitional_ibd_state()
+                {
+                    return Ok(SliceAuthority::Idle);
+                }
+                let prior = if expected_round.is_none() { crate::palw_round_producer::last_global_slot(&journal)? } else { None };
+                for round in rounds {
+                    if expected_round.is_some_and(|r| r != round) {
+                        continue;
                     }
-                    return Ok(SliceAuthority::Scheduled(plan, status.epoch));
+                    let plan = native.palw_round_view_v1(round).and_then(|view| view.scheduled).filter(|plan| {
+                        plan.signed_round == round
+                            && plan.selected_parent == tip
+                            && plan.producer == bond
+                            && plan.slice_marker().is_some()
+                            && prior.is_none_or(|used| used < plan.slot)
+                    });
+                    if let Some(plan) = plan {
+                        if native.get_sink() != tip || !manager.is_current_consensus_v1(native) {
+                            return Ok(SliceAuthority::Idle);
+                        }
+                        return Ok(SliceAuthority::Scheduled(plan, status.epoch));
+                    }
                 }
-            }
-            Ok(SliceAuthority::Idle)
-        }).await
+                Ok(SliceAuthority::Idle)
+            })
+            .await
     }
 
     /// One `EXEC_SLICE` block: template, adapt, solve, sign, submit.

@@ -90,12 +90,12 @@ impl NativeRulesets {
         if let Some(stage) = params.palw_public_court {
             cuts.push(stage.activation_daa);
         }
-        if params.palw_public_court.is_some() || params.palw_mad2_first.is_some() {
-            if let Some(profile) = params.palw_public_gc2 {
-                cuts.push(profile.manifest().activation_daa);
-                if let Some(minimal) = profile.public_minimal_activation() {
-                    cuts.push(minimal.activation_daa);
-                }
+        if (params.palw_public_court.is_some() || params.palw_mad2_first.is_some())
+            && let Some(profile) = params.palw_public_gc2
+        {
+            cuts.push(profile.manifest().activation_daa);
+            if let Some(minimal) = profile.public_minimal_activation() {
+                cuts.push(minimal.activation_daa);
             }
         }
         if let Some(release) = params.palw_common_role_release_v2 {
@@ -103,9 +103,10 @@ impl NativeRulesets {
         }
         cuts.sort_unstable();
         cuts.dedup();
-        let before = cuts.into_iter().filter_map(|cut| {
-            cut.checked_sub(1).map(|daa| (cut, params.consensus_params_id_at_role_cut(daa)))
-        }).collect();
+        let before = cuts
+            .into_iter()
+            .filter_map(|cut| cut.checked_sub(1).map(|daa| (cut, params.consensus_params_id_at_role_cut(daa))))
+            .collect();
         Self { current: params.consensus_params_id(), before }
     }
 
@@ -1060,14 +1061,9 @@ impl VirtualStateProcessor {
             wait,
             withdrawn_from: if snapshot.finalized.is_none() && snapshot.stop != Some(SettlementStopV1::FinalizedConflict) {
                 // Only a committed withdrawal is reported, not an advisory reevaluation before publication.
-                let committed_withdrawal = self
-                    .evm_heads_store
-                    .read()
-                    .native_snapshot()
-                    .ok()
-                    .flatten()
-                    .is_some_and(|s| s.generation == snapshot.generation && s.finalized.is_none()
-                        && self.native_snapshot_ruleset_matches(&s));
+                let committed_withdrawal = self.evm_heads_store.read().native_snapshot().ok().flatten().is_some_and(|s| {
+                    s.generation == snapshot.generation && s.finalized.is_none() && self.native_snapshot_ruleset_matches(&s)
+                });
                 if committed_withdrawal { self.native_finalized_publication().ok().flatten().and_then(|s| s.finalized) } else { None }
             } else {
                 None
@@ -1256,10 +1252,7 @@ mod tests {
     #[test]
     fn native_rulesets_follow_the_writer_across_staged_cuts_and_rollback() {
         let id = |n| kaspa_consensus_core::Hash::from_bytes([n; 32]);
-        let history = NativeRulesets {
-            current: id(4),
-            before: vec![(10, id(0)), (20, id(1)), (30, id(2)), (40, id(3))],
-        };
+        let history = NativeRulesets { current: id(4), before: vec![(10, id(0)), (20, id(1)), (30, id(2)), (40, id(3))] };
         for (cut, index) in [(10, 1), (20, 2), (30, 3), (40, 4), (20, 2)] {
             assert_eq!(history.at(cut), id(index));
             assert!(history.matches(id(index - 1), || Some(cut - 1)));

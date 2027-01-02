@@ -736,19 +736,33 @@ async fn check_periodic_prefix_gc(wait_for_worker: bool) {
     let expired = if wait_for_worker { 129 } else { 65 };
     for n in 0..=expired {
         let record = PalwPrefixHistoryRecordV1::new(
-            Default::default(), 1, point, 0, if n == expired { daa } else { daa - 1 },
+            Default::default(),
+            1,
+            point,
+            0,
+            if n == expired { daa } else { daa - 1 },
             PalwConstraintStreamMoveV1 {
-                version: 1, claim: point, reserver: PalwBondKeyV2(TransactionOutpoint::new(point, 0)),
-                reserved_daa: 0, seed_id: kaspa_hashes::Hash64::from_u64_word(n + 1), phase: PalwConstraintStreamPhaseV1::PrefixCourt,
+                version: 1,
+                claim: point,
+                reserver: PalwBondKeyV2(TransactionOutpoint::new(point, 0)),
+                reserved_daa: 0,
+                seed_id: kaspa_hashes::Hash64::from_u64_word(n + 1),
+                phase: PalwConstraintStreamPhaseV1::PrefixCourt,
                 action: PalwConstraintStreamActionV1::Prefix(PalwPrefixCourtActionV1::FinishTile),
                 signature: vec![7; kaspa_consensus_core::mldsa87_primitives::MLDSA87_SIGNATURE_LEN],
             },
-        ).unwrap();
+        )
+        .unwrap();
         vp.palw_state_v2_store.read().insert_prefix_history_record_batch_v1(&mut batch, &record).unwrap();
         if n == expired {
             boundary = Some(kaspa_consensus_core::palw_prefix_history_v1::PalwPrefixHistoryRequestV1 {
-                head: record.head_v1().unwrap(), sequence: record.sequence, material_until_daa: daa, claim: record.movement.claim,
-                owner: record.movement.reserver, reserved_daa: record.movement.reserved_daa, seed_id: record.movement.seed_id,
+                head: record.head_v1().unwrap(),
+                sequence: record.sequence,
+                material_until_daa: daa,
+                claim: record.movement.claim,
+                owner: record.movement.reserver,
+                reserved_daa: record.movement.reserved_daa,
+                seed_id: record.movement.seed_id,
             });
         }
     }

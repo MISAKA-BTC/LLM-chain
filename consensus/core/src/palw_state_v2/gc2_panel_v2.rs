@@ -16,11 +16,11 @@ use libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey;
 use std::{io, sync::Arc};
 
 mod booking;
+mod evidence;
 #[cfg(test)]
 mod native_funding_owner_rejection_tests;
 #[cfg(all(test, feature = "private-integration-config"))]
 mod public_owner_admission_fixture_tests;
-mod evidence;
 #[cfg(test)]
 pub(in crate::palw_state_v2) use evidence::signed_fixture;
 pub(in crate::palw_state_v2) use evidence::{
@@ -30,10 +30,13 @@ mod freeze;
 pub use freeze::{Gc2PanelFreeze, prepare_gc2_panel_freeze};
 mod release;
 mod rows;
-pub(super) use super::bmr1::panel_v2::{balance, selected_g14_lot_v2, transfer_g14_v2};
+pub(super) use super::bmr1::panel_v2::{balance, selected_g14_lot_v2};
 pub(crate) use booking::prepare_exec_reservation_v2;
 pub(super) use booking::{MemberBookingV2, PoolBookingV2, fold_exec_reservation_v2};
-pub use booking::{NativePanelMemberV2, NativePanelPopulationV2, PanelExecReservationV2, PanelExecDemandPreviewV2, MinimumPanelExecDemandV2, preview_exec_reservation_v2, minimum_exec_reservation_v2};
+pub use booking::{
+    MinimumPanelExecDemandV2, NativePanelMemberV2, NativePanelPopulationV2, PanelExecDemandPreviewV2, PanelExecReservationV2,
+    minimum_exec_reservation_v2, preview_exec_reservation_v2,
+};
 pub(super) use release::sweep_one;
 pub(super) use rows::{scan, validate_snapshot};
 
@@ -73,8 +76,7 @@ impl std::error::Error for PanelFundingOwnerRejectionV2 {}
 /// Only the explicit owner-binding refusal can be ignored by the P2 carrier fold.
 /// Error text or a generic InvalidData kind is not an admission classification.
 pub fn is_panel_funding_owner_rejection_v2(error: &io::Error) -> bool {
-    error.kind() == io::ErrorKind::InvalidData
-        && error.get_ref().is_some_and(|cause| cause.is::<PanelFundingOwnerRejectionV2>())
+    error.kind() == io::ErrorKind::InvalidData && error.get_ref().is_some_and(|cause| cause.is::<PanelFundingOwnerRejectionV2>())
 }
 
 /// Check the actual responsibility UTXO against the registered Bond owner's key.
@@ -123,7 +125,7 @@ fn digest<T: BorshSerialize + ?Sized>(domain: &[u8], value: &T) -> io::Result<Ha
     value.serialize(&mut writer)?;
     Ok(Hash64::from_bytes(writer.0.finalize().into()))
 }
-fn selected<'a>(params: &'a Params, daa: u64) -> io::Result<(Gc2Profile, &'a PalwStateParamsV2)> {
+fn selected(params: &Params, daa: u64) -> io::Result<(Gc2Profile, &PalwStateParamsV2)> {
     let profile = params
         .isolated_gc2_profile_at(daa)
         .filter(|p| p.manifest().version == 2)

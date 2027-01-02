@@ -151,7 +151,9 @@ fn private_8b_recovers_after_shared_weight_command() {
     if std::env::var_os(CHILD).is_none() {
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--ignored", "--exact", "node::qf1::retry_tests::private_8b_recovers_after_shared_weight_command", "--nocapture"])
-            .env(CHILD, "1").status().unwrap();
+            .env(CHILD, "1")
+            .status()
+            .unwrap();
         assert!(status.success());
         return;
     }
@@ -239,20 +241,35 @@ fn verify_private_8b_retry(shared: bool) {
         let recorded = source["ticket_hex"].as_str().unwrap().parse::<kaspa_consensus_core::Hash>().unwrap().as_bytes();
         let count = source["tree_counts"][3].as_u64().unwrap();
         let events = std::sync::Mutex::new(Vec::new());
-        let panel = LocalInstance::bind(&artifact, manifest, norm, &scales).unwrap()
-            .with_kv_spill(12800, 294912).unwrap()
+        let panel = LocalInstance::bind(&artifact, manifest, norm, &scales)
+            .unwrap()
+            .with_kv_spill(12800, 294912)
+            .unwrap()
             .with_progress_observer(|p, reason| events.lock().unwrap().push((*p, reason.map(str::to_owned))));
         for mismatch in [false, true] {
             let mut expected = OriginalExpectation { ticket: recorded, trace_count: Some(count) };
-            if mismatch { expected.ticket[0] ^= 1; }
+            if mismatch {
+                expected.ticket[0] ^= 1;
+            }
             events.lock().unwrap().clear();
             command_fault::AFTER.set(Some(4000));
-            let replay = panel.replay_trace_with_original(&[151644, 8948], 1, 32000000, job, [0; 32],
-                TraceRequest { context_digest: context, answer_len: 1, open: Some(1) }, Some(expected));
+            let replay = panel.replay_trace_with_original(
+                &[151644, 8948],
+                1,
+                32000000,
+                job,
+                [0; 32],
+                TraceRequest { context_digest: context, answer_len: 1, open: Some(1) },
+                Some(expected),
+            );
             let events = events.lock().unwrap();
-            let phases: Vec<_> = events.iter().filter(|(p, reason)| {
-                reason.is_none() && matches!(p.phase, RunPhase::RetryCpu | RunPhase::CompareOriginal | RunPhase::ResultReady)
-            }).map(|(p, _)| (p.phase, p.position_committed, p.output_tokens_committed)).collect();
+            let phases: Vec<_> = events
+                .iter()
+                .filter(|(p, reason)| {
+                    reason.is_none() && matches!(p.phase, RunPhase::RetryCpu | RunPhase::CompareOriginal | RunPhase::ResultReady)
+                })
+                .map(|(p, _)| (p.phase, p.position_committed, p.output_tokens_committed))
+                .collect();
             let (last, reason) = events.last().unwrap();
             assert!(last.root_sealed && !last.material_durable && last.host_reserved_bytes == 0);
             assert!(events.iter().all(|(p, _)| p.trace_spool.is_none()));
@@ -274,7 +291,10 @@ fn verify_private_8b_retry(shared: bool) {
                 wanted.push((RunPhase::ResultReady, 2, 1));
             }
             assert_eq!(phases, wanted);
-            println!("Panel recovery: checked {count} TRACE leaves after CPU retry at position 1; external Ticket matched={}", !mismatch);
+            println!(
+                "Panel recovery: checked {count} TRACE leaves after CPU retry at position 1; external Ticket matched={}",
+                !mismatch
+            );
         }
     }
     set_metal_backend(false).unwrap();

@@ -48,15 +48,25 @@ impl IsolatedCapacityV1 {
         let r = &self.rules;
         let s = &r.shared;
         let old = super::shared_court_schedule::SHARED_SUPPLY;
-        if self.version != VERSION || r.version != VERSION
+        if self.version != VERSION
+            || r.version != VERSION
             || r.default_rules_version != SCHEDULE_RULES_VERSION
-            || [self.network, self.genesis, self.base_profile_id, self.adoption_anchor.block,
-                self.adoption_anchor.palw_state, self.funding_policy_id, r.first_assignment,
-                r.predecessor_assignment].contains(&Hash64::default())
+            || [
+                self.network,
+                self.genesis,
+                self.base_profile_id,
+                self.adoption_anchor.block,
+                self.adoption_anchor.palw_state,
+                self.funding_policy_id,
+                r.first_assignment,
+                r.predecessor_assignment,
+            ]
+            .contains(&Hash64::default())
             || self.prior_params_id == kaspa_hashes::Hash::default()
             || self.prior_schedule_id == kaspa_hashes::Hash::default()
             || r.first_assignment == r.predecessor_assignment
-            || r.predecessor_generation == 0 || r.predecessor_generation == u64::MAX
+            || r.predecessor_generation == 0
+            || r.predecessor_generation == u64::MAX
             || self.activation_daa == u64::MAX
             || self.adoption_anchor.daa_score >= self.activation_daa
             || self.adoption_anchor.blue_score == u64::MAX
@@ -68,14 +78,17 @@ impl IsolatedCapacityV1 {
         // A multiple of the existing period permits exact refinement of every
         // old phase; it does not move an old phase or change its service clock.
         if !(super::shared_court_schedule::PERIOD * 2..=16).contains(&self.period)
-            || self.period % super::shared_court_schedule::PERIOD != 0
+            || !self.period.is_multiple_of(super::shared_court_schedule::PERIOD)
             || self.width != super::shared_court_schedule::UNIT_WIDTH
-            || u64::from(self.period).checked_mul(self.width).and_then(|n| n.checked_add(1))
-                != Some(r.court.daa_per_service_unit)
+            || u64::from(self.period).checked_mul(self.width).and_then(|n| n.checked_add(1)) != Some(r.court.daa_per_service_unit)
             || self.width.checked_mul(u64::from(self.period)).is_none_or(|span| r.court.inclusion < span)
-            || s.positions != old.positions || s.total != old.total || s.ordinary != old.ordinary
-            || s.io_available != old.io_available || s.transport_available != old.transport_available
-            || s.retained_bytes != r.court.network_stock_bytes || s.retained_bytes < old.retained_bytes
+            || s.positions != old.positions
+            || s.total != old.total
+            || s.ordinary != old.ordinary
+            || s.io_available != old.io_available
+            || s.transport_available != old.transport_available
+            || s.retained_bytes != r.court.network_stock_bytes
+            || s.retained_bytes < old.retained_bytes
             || s.retained_bytes == u64::MAX
             || self.funding_policy_id == super::shared_court_schedule::predecessor_id()
             || self.funding_policy_id == super::shared_court_schedule::policy_id()
@@ -89,7 +102,9 @@ impl IsolatedCapacityV1 {
     pub fn validate_for_profile(&self, manifest: &IsolatedGc2Manifest) -> io::Result<()> {
         self.validate()?;
         manifest.validate().map_err(|e| invalid(format!("{e:?}")))?;
-        if manifest.version != 2 || manifest.genesis != self.genesis || manifest.network != self.network
+        if manifest.version != 2
+            || manifest.genesis != self.genesis
+            || manifest.network != self.network
             || manifest.contract_id().map_err(|e| invalid(format!("{e:?}")))? != self.base_profile_id
             || manifest.genesis == crate::config::genesis::PALW_T12_GENESIS.hash
             || self.adoption_anchor.daa_score < manifest.activation_daa
@@ -106,8 +121,11 @@ impl IsolatedCapacityV1 {
     pub fn validate_against_params(&self, base: &Params) -> Result<(), String> {
         let profile = base.isolated_gc2_profile().ok_or("capacity requires an installed base P2 profile")?;
         self.validate_for_profile(profile.manifest()).map_err(|e| e.to_string())?;
-        if !base.is_paid_devnet() || profile.public_activation().is_some() || profile.capacity().is_some()
-            || base.genesis.hash != self.genesis || base.consensus_params_id() != self.prior_params_id
+        if !base.is_paid_devnet()
+            || profile.public_activation().is_some()
+            || profile.capacity().is_some()
+            || base.genesis.hash != self.genesis
+            || base.consensus_params_id() != self.prior_params_id
             || base.consensus_schedule_id() != self.prior_schedule_id
             || base.mergeset_size_limit_history().upper_bound() != self.width
             || self.activation_daa - self.adoption_anchor.daa_score > self.width
@@ -117,21 +135,27 @@ impl IsolatedCapacityV1 {
             return Err("capacity differs from its exact isolated predecessor or activation parent".into());
         }
         let old = super::court_schedule::revised_for_profile(
-            profile, base.palw_winner_court_clock.ok_or("capacity predecessor lacks Court policy")?,
-        ).map_err(str::to_owned)?;
+            profile,
+            base.palw_winner_court_clock.ok_or("capacity predecessor lacks Court policy")?,
+        )
+        .map_err(str::to_owned)?;
         let new = self.rules.court;
         let same = (new.notice, new.evidence_bytes, new.source_body_bytes, new.max_position_tiles)
             == (old.notice, old.evidence_bytes, old.source_body_bytes, old.max_position_tiles);
         let stages_cover = [(new.data, old.data), (new.filing, old.filing), (new.adjudication, old.adjudication)]
-            .into_iter().all(|(next, prior)| {
-                next >= prior && next / new.daa_per_service_unit >= prior / old.daa_per_service_unit
-            });
-        if !same || !stages_cover || new.inclusion < old.inclusion
+            .into_iter()
+            .all(|(next, prior)| next >= prior && next / new.daa_per_service_unit >= prior / old.daa_per_service_unit);
+        if !same
+            || !stages_cover
+            || new.inclusion < old.inclusion
             || new.inclusion < u64::from(self.period) * self.width
-            || new.reexecution < old.reexecution || new.replay_units_per_daa > old.replay_units_per_daa
+            || new.reexecution < old.reexecution
+            || new.replay_units_per_daa > old.replay_units_per_daa
             || u128::from(new.reexecution) * u128::from(new.replay_units_per_daa)
                 < u128::from(old.reexecution) * u128::from(old.replay_units_per_daa)
-            || new.hard < old.hard || new.material < old.material || new.liability < old.liability
+            || new.hard < old.hard
+            || new.material < old.material
+            || new.liability < old.liability
             || new.unallocated_service_daa() < old.unallocated_service_daa()
         {
             return Err("capacity reduces an original service budget or changes protected Court terms".into());
@@ -148,7 +172,9 @@ impl IsolatedCapacityV1 {
         self.validate()?;
         let mut bytes = MAGIC.to_vec();
         bytes.extend(borsh::to_vec(self)?);
-        if bytes.len() > MAX_BYTES { return Err(invalid("descriptor exceeds its bound")); }
+        if bytes.len() > MAX_BYTES {
+            return Err(invalid("descriptor exceeds its bound"));
+        }
         Ok(bytes)
     }
 
@@ -172,8 +198,12 @@ impl IsolatedCapacityV1 {
         self.validate()?;
         let at = state.last_point().ok_or_else(|| invalid("missing adoption parent"))?;
         if (at.block, at.daa_score, at.blue_score, state.state_root())
-            != (self.adoption_anchor.block, self.adoption_anchor.daa_score,
-                self.adoption_anchor.blue_score, self.adoption_anchor.palw_state)
+            != (
+                self.adoption_anchor.block,
+                self.adoption_anchor.daa_score,
+                self.adoption_anchor.blue_score,
+                self.adoption_anchor.palw_state,
+            )
             || state.gc2_capacity()?.is_some()
         {
             return Err(invalid("selected activation parent differs from audited commitment"));
@@ -185,9 +215,12 @@ impl IsolatedCapacityV1 {
         let freeze = state.tb1_common_role_freeze(round)?.ok_or_else(|| invalid("missing ROLE freeze"))?;
         let selected = state.tb1_common_role_assignment(round)?.ok_or_else(|| invalid("missing ROLE selection"))?;
         if prior.assignment != self.rules.predecessor_assignment
-            || prior.epoch_number != self.rules.predecessor_generation || prior.round() != round
-            || freeze.round != round || selected.round != round
-            || selected.freeze != self.rules.first_assignment || freeze.id() != self.rules.first_assignment
+            || prior.epoch_number != self.rules.predecessor_generation
+            || prior.round() != round
+            || freeze.round != round
+            || selected.round != round
+            || selected.freeze != self.rules.first_assignment
+            || freeze.id() != self.rules.first_assignment
             || !state.tb1_successor_is_unsigned(self.rules.first_assignment)?
         {
             return Err(invalid("first capacity successor is not the original unsigned ROLE selection"));
@@ -232,7 +265,6 @@ impl<'de> serde::Deserialize<'de> for IsolatedCapacityV1 {
     }
 }
 
-
 /// Read-only preparation from the native poststate consumed by the next
 /// candidate. A header's committed selected-parent prestate cannot be relabelled
 /// as this current point. This result is never a replacement for the fold.
@@ -242,7 +274,9 @@ pub fn review_adoption_parent_v1(
     next_candidate_daa: u64,
     candidate: Option<&IsolatedCapacityV1>,
 ) -> io::Result<serde_json::Value> {
-    let at = state.last_point().filter(|at| at.block == expected_parent && expected_parent != Hash64::default())
+    let at = state
+        .last_point()
+        .filter(|at| at.block == expected_parent && expected_parent != Hash64::default())
         .ok_or_else(|| invalid("review state is not the requested actual selected parent"))?;
     if state.gc2_capacity()?.is_some() || state.gc2_public_activation()?.is_some() {
         return Err(invalid("review requires the unextended isolated P2 state"));
@@ -261,8 +295,7 @@ pub fn review_adoption_parent_v1(
     }
     let unsigned = state.tb1_successor_is_unsigned(selected.freeze)?;
     let width = super::shared_court_schedule::UNIT_WIDTH;
-    let within_window = next_candidate_daa.checked_sub(at.daa_score)
-        .is_some_and(|gap| (1..=width).contains(&gap))
+    let within_window = next_candidate_daa.checked_sub(at.daa_score).is_some_and(|gap| (1..=width).contains(&gap))
         && next_candidate_daa < manifest.dealer.enroll_until_daa;
     let mut checked_id = None;
     if let Some(capacity) = candidate {
@@ -307,21 +340,48 @@ pub(crate) fn fixture() -> (super::profile::Gc2Profile, IsolatedCapacityV1) {
     let mut shared = super::shared_court_schedule::SHARED_SUPPLY;
     shared.retained_bytes = 1 << 30;
     let capacity = IsolatedCapacityV1 {
-        version: VERSION, network: profile.manifest().network, genesis: profile.manifest().genesis,
-        base_profile_id: profile.id(), activation_daa: 101,
-        adoption_anchor: CapacityAnchorV1 { block: Hash64::from_u64_word(50), daa_score: 100,
-            blue_score: 100, palw_state: Hash64::from_u64_word(51) },
+        version: VERSION,
+        network: profile.manifest().network,
+        genesis: profile.manifest().genesis,
+        base_profile_id: profile.id(),
+        activation_daa: 101,
+        adoption_anchor: CapacityAnchorV1 {
+            block: Hash64::from_u64_word(50),
+            daa_score: 100,
+            blue_score: 100,
+            palw_state: Hash64::from_u64_word(51),
+        },
         prior_params_id: kaspa_hashes::Hash::from_bytes([1; 32]),
         prior_schedule_id: kaspa_hashes::Hash::from_bytes([2; 32]),
-        rules: PublicServiceRulesV1 { version: VERSION, first_assignment: Hash64::from_u64_word(53),
-            predecessor_assignment: Hash64::from_u64_word(52), predecessor_generation: 5,
+        rules: PublicServiceRulesV1 {
+            version: VERSION,
+            first_assignment: Hash64::from_u64_word(53),
+            predecessor_assignment: Hash64::from_u64_word(52),
+            predecessor_generation: 5,
             default_rules_version: SCHEDULE_RULES_VERSION,
-            court: crate::palw_tb1::winner_clock::Policy { from_daa: 101, notice: 320, hard: 336_354,
-                material: 336_476, liability: 336_476, data: 278_478, reexecution: 10_240, filing: 46_494,
-                adjudication: 486, inclusion: 80, daa_per_service_unit: 81, replay_units_per_daa: 1_716_734_575,
-                network_stock_bytes: shared.retained_bytes, evidence_bytes: 9_939_228, source_body_bytes: 500_000,
-                max_position_tiles: 20_800 }, shared },
-        period: 8, width: 10, funding_policy_id: Hash64::from_u64_word(54),
+            court: crate::palw_tb1::winner_clock::Policy {
+                from_daa: 101,
+                notice: 320,
+                hard: 336_354,
+                material: 336_476,
+                liability: 336_476,
+                data: 278_478,
+                reexecution: 10_240,
+                filing: 46_494,
+                adjudication: 486,
+                inclusion: 80,
+                daa_per_service_unit: 81,
+                replay_units_per_daa: 1_716_734_575,
+                network_stock_bytes: shared.retained_bytes,
+                evidence_bytes: 9_939_228,
+                source_body_bytes: 500_000,
+                max_position_tiles: 20_800,
+            },
+            shared,
+        },
+        period: 8,
+        width: 10,
+        funding_policy_id: Hash64::from_u64_word(54),
     };
     (profile, capacity)
 }
@@ -338,25 +398,35 @@ mod tests {
         assert_eq!(IsolatedCapacityV1::from_bytes(&raw).unwrap(), value);
         assert_eq!(serde_json::from_slice::<IsolatedCapacityV1>(&serde_json::to_vec(&value).unwrap()).unwrap(), value);
         assert!(IsolatedCapacityV1::from_bytes(&raw[..raw.len() - 1]).is_err());
-        let mut trailing = raw.clone(); trailing.push(0);
+        let mut trailing = raw.clone();
+        trailing.push(0);
         assert!(IsolatedCapacityV1::from_bytes(&trailing).is_err());
         for axis in 0..6 {
-            let mut changed = value; changed.rules.shared.total[axis] += 1;
+            let mut changed = value;
+            changed.rules.shared.total[axis] += 1;
             assert!(changed.validate().is_err());
-            let mut changed = value; changed.rules.shared.ordinary[axis] += 1;
+            let mut changed = value;
+            changed.rules.shared.ordinary[axis] += 1;
             assert!(changed.validate().is_err());
         }
-        let mut bad = value; bad.activation_daa = bad.adoption_anchor.daa_score;
+        let mut bad = value;
+        bad.activation_daa = bad.adoption_anchor.daa_score;
         assert!(bad.validate().is_err());
-        let mut bad = value; bad.period = 6;
+        let mut bad = value;
+        bad.period = 6;
         assert!(bad.validate().is_err());
-        let mut bad = value; bad.period = 4; bad.rules.court.daa_per_service_unit = 41;
+        let mut bad = value;
+        bad.period = 4;
+        bad.rules.court.daa_per_service_unit = 41;
         assert!(bad.validate().is_err());
-        let mut bad = value; bad.rules.court.daa_per_service_unit = 41;
+        let mut bad = value;
+        bad.rules.court.daa_per_service_unit = 41;
         assert!(bad.validate().is_err());
-        let mut bad = value; bad.rules.court.inclusion = 79;
+        let mut bad = value;
+        bad.rules.court.inclusion = 79;
         assert!(bad.validate().is_err());
-        let mut bad = value; bad.rules.court.material = bad.rules.court.hard + 64;
+        let mut bad = value;
+        bad.rules.court.material = bad.rules.court.hard + 64;
         assert!(bad.validate().is_err());
     }
 
@@ -366,15 +436,25 @@ mod tests {
         let previous = capacity.rules.court;
         capacity.period = 16;
         capacity.rules.court = crate::palw_tb1::winner_clock::Policy {
-            data: 553_518, reexecution: 32_768, filing: 92_414, adjudication: 966,
-            inclusion: 160, daa_per_service_unit: 161, replay_units_per_daa: 536_479_555,
-            hard: 680_402, material: 680_524, liability: 680_524, ..previous
+            data: 553_518,
+            reexecution: 32_768,
+            filing: 92_414,
+            adjudication: 966,
+            inclusion: 160,
+            daa_per_service_unit: 161,
+            replay_units_per_daa: 536_479_555,
+            hard: 680_402,
+            material: 680_524,
+            liability: 680_524,
+            ..previous
         };
         capacity.validate().unwrap();
         let next = capacity.rules.court;
         assert_eq!(next.unallocated_service_daa(), previous.unallocated_service_daa());
-        assert!(u128::from(next.reexecution) * u128::from(next.replay_units_per_daa)
-            >= u128::from(previous.reexecution) * u128::from(previous.replay_units_per_daa));
+        assert!(
+            u128::from(next.reexecution) * u128::from(next.replay_units_per_daa)
+                >= u128::from(previous.reexecution) * u128::from(previous.replay_units_per_daa)
+        );
         assert_eq!(next.network_stock_bytes, previous.network_stock_bytes);
         let decoded = IsolatedCapacityV1::from_bytes(&capacity.to_bytes().unwrap()).unwrap();
         assert_eq!(decoded, capacity);
@@ -391,7 +471,8 @@ mod tests {
         assert_eq!(configured.capacity_at(value.activation_daa), Some(value));
         assert_eq!(configured.without_capacity(), profile);
         assert!(value.check_adoption_parent(&PalwChainStateV2::genesis()).is_err());
-        let mut different = value; different.rules.first_assignment = Hash64::from_u64_word(99);
+        let mut different = value;
+        different.rules.first_assignment = Hash64::from_u64_word(99);
         assert_ne!(value.id().unwrap(), different.id().unwrap());
     }
     #[test]
@@ -424,12 +505,13 @@ mod tests {
         assert_ne!(current.consensus_schedule_id(), prior.consensus_schedule_id());
         assert_ne!(current.consensus_params_id(), prior.consensus_params_id());
         assert_eq!(OverrideParams::from(current.clone()).palw_gc2_capacity, Some(capacity));
-        assert!(current.palw_fences_v1().iter().any(|(name, at)|
-            *name == "palw_gc2_capacity_v1" && *at == Some(crate::config::params::ForkActivation::new(capacity.activation_daa))));
-        let mut changed = capacity; changed.rules.first_assignment = Hash64::from_u64_word(98);
-        let mut other = prior.clone(); other.isolated_gc2 = Some(profile.with_capacity(changed).unwrap());
+        assert!(current.palw_fences_v1().iter().any(|(name, at)| *name == "palw_gc2_capacity_v1"
+            && *at == Some(crate::config::params::ForkActivation::new(capacity.activation_daa))));
+        let mut changed = capacity;
+        changed.rules.first_assignment = Hash64::from_u64_word(98);
+        let mut other = prior.clone();
+        other.isolated_gc2 = Some(profile.with_capacity(changed).unwrap());
         assert_ne!(current.consensus_schedule_id(), other.consensus_schedule_id());
         assert_ne!(current.consensus_params_id(), other.consensus_params_id());
     }
-
 }

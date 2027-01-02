@@ -51,7 +51,11 @@ fn open_funding(dir: &Path, salt: &PalwDrillSaltV1) -> Result<(TransactionOutpoi
 }
 
 fn open_change(
-    txs: &[Transaction], opening: review::Record, split_fee: TransactionOutpoint, split_output: &TransactionOutput, cap: u64,
+    txs: &[Transaction],
+    opening: review::Record,
+    split_fee: TransactionOutpoint,
+    split_output: &TransactionOutput,
+    cap: u64,
 ) -> Result<(TransactionOutpoint, TransactionOutput)> {
     use borsh::BorshDeserialize;
     use kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE;
@@ -118,7 +122,9 @@ fn packet(api: &dyn ConsensusApi, cfg: &Config, dir: &Path, req: &Request, close
         return Err("retirement fee is not the assigned opening input or its selected change".into());
     }
     let fee = api.get_virtual_utxo_entry(assigned).ok_or("assigned retirement funding already spent")?;
-    if fee.is_coinbase || fee.amount != output.value || fee.script_public_key != output.script_public_key
+    if fee.is_coinbase
+        || fee.amount != output.value
+        || fee.script_public_key != output.script_public_key
         || fee.script_public_key != kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(&key.payload)
     {
         return Err("retirement UTXO differs from its original payer or selected output".into());
@@ -207,7 +213,10 @@ pub(crate) fn serve(api: &dyn ConsensusApi, cfg: &Config) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kaspa_consensus_core::{subnets::SUBNETWORK_ID_PALW_LIFECYCLE, tx::{ScriptPublicKey, TransactionInput}};
+    use kaspa_consensus_core::{
+        subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+        tx::{ScriptPublicKey, TransactionInput},
+    };
 
     #[test]
     fn selected_open_change_is_identified_by_the_authorized_input() {
@@ -215,8 +224,14 @@ mod tests {
         let opening = review::Record {
             block: hash(9),
             terms: review::Terms {
-                action: review::Action::Open, case_id: hash(1), model: hash(2), artifact: hash(3),
-                parent: hash(4), predecessor: None, sequence: 1, deadline: 50,
+                action: review::Action::Open,
+                case_id: hash(1),
+                model: hash(2),
+                artifact: hash(3),
+                parent: hash(4),
+                predecessor: None,
+                sequence: 1,
+                deadline: 50,
             },
         };
         let funding = TransactionOutpoint::new(hash(5), 18);
@@ -224,9 +239,15 @@ mod tests {
         let create = |fee, terms| {
             let mut payload = review::TAG.to_vec();
             payload.extend(borsh::to_vec(&terms).unwrap());
-            Transaction::new(0, vec![TransactionInput::new(fee, vec![], 0, 0)],
-                vec![TransactionOutput::new(990, original.script_public_key.clone())], 0,
-                SUBNETWORK_ID_PALW_LIFECYCLE.clone(), 0, payload)
+            Transaction::new(
+                0,
+                vec![TransactionInput::new(fee, vec![], 0, 0)],
+                vec![TransactionOutput::new(990, original.script_public_key.clone())],
+                0,
+                SUBNETWORK_ID_PALW_LIFECYCLE.clone(),
+                0,
+                payload,
+            )
         };
         let target = create(funding, opening.terms);
         let other = create(TransactionOutpoint::new(hash(6), 0), review::Terms { case_id: hash(7), ..opening.terms });

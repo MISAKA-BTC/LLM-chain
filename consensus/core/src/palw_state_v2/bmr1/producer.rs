@@ -22,7 +22,10 @@ fn lot(state: &PalwChainStateV2, claim: Hash64, bond: PalwBondKeyV2) -> Result<O
     let invalid = || PalwStateV2Error::DeltaMismatch("invalid BMR1 producer lot pointer");
     let (source, index): (PalwBondKeyV2, u64) = borsh::from_slice(raw).map_err(|_| invalid())?;
     let lot = state.bmr1_lot(source, index).ok_or_else(invalid)?;
-    if source != bond || lot.funding != bond || lot.index != index || lot.purpose != Purpose::Mining
+    if source != bond
+        || lot.funding != bond
+        || lot.index != index
+        || lot.purpose != Purpose::Mining
         || route.duty_lot_owners.get(&(source, index)) != Some(&(Duty::Producer.tag(), claim))
         || state.bmr1_source(bond).is_none_or(|row| row.funding != bond || row.owner != lot.owner)
         || state.bond(&bond).is_none_or(|row| row.operator_id != lot.owner)
@@ -49,7 +52,9 @@ impl PalwChainStateV2 {
                 let id: [u8; 64] = k[69..].try_into().map_err(|_| mismatch("invalid pending producer key"))?;
                 let (model, amount): (Hash64, u64) = borsh::from_slice(v).map_err(|_| mismatch("invalid pending producer balance"))?;
                 let until: Option<u64> = route.aux_row(TABLE, &key(b'i', &id));
-                if self.bmr1_retirement(model).is_some() { return Ok(sum); }
+                if self.bmr1_retirement(model).is_some() {
+                    return Ok(sum);
+                }
                 if until.is_some_and(|d| d <= now) && !self.retirement_review(model).is_some_and(|r| r.active(now)) {
                     return Ok(sum);
                 }
@@ -100,7 +105,10 @@ pub(in crate::palw_state_v2) fn move_escrow(
         return formula::claim_change(builder, claim.bond, id, claim.class_id, old, new);
     }
     let marker = key(b'x', &id.as_bytes());
-    let index: Option<u64> = builder.state.kernel_route.as_ref()
+    let index: Option<u64> = builder
+        .state
+        .kernel_route
+        .as_ref()
         .and_then(|route| route.aux.get(&(TABLE, marker.clone())))
         .map(|raw| borsh::from_slice(raw).map_err(|_| PalwStateV2Error::DeltaMismatch("invalid BMR1 escrow marker")))
         .transpose()?;
@@ -109,8 +117,8 @@ pub(in crate::palw_state_v2) fn move_escrow(
     if before.is_some() && index.is_none() {
         // Escrow opened before common admission has no lot. A reservation that
         // should have opened one cannot disappear on release.
-        if super::duty_pointer_present(&builder.state, Duty::Escrow, id, claim.bond) || old > 0
-            && super::bmr1_reservation_required_v1(builder.extras, Some(claim.accepted_daa))
+        if super::duty_pointer_present(&builder.state, Duty::Escrow, id, claim.bond)
+            || old > 0 && super::bmr1_reservation_required_v1(builder.extras, Some(claim.accepted_daa))
         {
             return Err(PalwStateV2Error::DeltaMismatch("BMR1 missing escrow marker"));
         }
@@ -173,7 +181,7 @@ pub(in crate::palw_state_v2) fn principal(
         principal = principal.checked_add(claim.rights_reserved).ok_or(PalwStateV2Error::Overflow("mining principal and rights"))?;
     } else if claim.rights_reserved != 0 {
         let pointer_present = super::duty_pointer_present(&builder.state, Duty::ReceiptRights, id, claim.bond);
-        let required = super::bmr1_reservation_required_v1(&builder.extras, Some(claim.accepted_daa));
+        let required = super::bmr1_reservation_required_v1(builder.extras, Some(claim.accepted_daa));
         if take || pointer_present {
             duty_exposure(builder, Duty::ReceiptRights, id, claim.class_id, claim.bond, claim.rights_reserved, take)?;
         } else if required {
@@ -191,7 +199,7 @@ pub(in crate::palw_state_v2) fn principal(
     // A producer lot is opened at claim acceptance. One accepted before common
     // admission completes on the ordinary ledger. One accepted after it must still name its lot.
     let Some(row) = lot(&builder.state, id, claim.bond)? else {
-        if !super::bmr1_reservation_required_v1(&builder.extras, Some(claim.accepted_daa))
+        if !super::bmr1_reservation_required_v1(builder.extras, Some(claim.accepted_daa))
             || (principal == 0 && indexed_contract(&builder.state, id))
         {
             return Ok(());
@@ -244,7 +252,10 @@ fn remember_contract(builder: &mut TransitionBuilder<'_>, id: Hash64) -> Result<
 }
 
 fn remember_surviving_contract(builder: &mut TransitionBuilder<'_>, id: Hash64) -> Result<(), PalwStateV2Error> {
-    if builder.state.claim(&id).is_some() || builder.state.panel_liabilities.contains_key(&id) || builder.state.vesting.contains_key(&id) {
+    if builder.state.claim(&id).is_some()
+        || builder.state.panel_liabilities.contains_key(&id)
+        || builder.state.vesting.contains_key(&id)
+    {
         remember_contract(builder, id)?;
     }
     Ok(())
@@ -276,7 +287,13 @@ impl PalwChainStateV2 {
 /// principal. The ordinary conviction owner computes and pays its finder
 /// share from the observed collateral delta under the same offence ID.
 pub(in crate::palw_state_v2) fn collect_post_final(
-    builder: &mut TransitionBuilder<'_>, id: Hash64, bond: PalwBondKeyV2, offence: Hash64, challenger: PalwBondKeyV2, tier: u128, now: u64,
+    builder: &mut TransitionBuilder<'_>,
+    id: Hash64,
+    bond: PalwBondKeyV2,
+    offence: Hash64,
+    challenger: PalwBondKeyV2,
+    tier: u128,
+    now: u64,
 ) -> Result<Option<u64>, PalwStateV2Error> {
     if palw_court_conviction_offence_id_v1(&bond.0, &id) != offence {
         return Err(PalwStateV2Error::DeltaMismatch("BMR1 Court debit differs from producer offence"));
@@ -291,8 +308,11 @@ pub(in crate::palw_state_v2) fn collect_post_final(
     let route = builder.state.kernel_route.as_ref().ok_or_else(invalid)?;
     let until: Option<u64> = route.aux_row(TABLE, &key(b'i', &id.as_bytes()));
     let model = first.model;
-    if until.is_some_and(|expiry| now >= expiry) || builder.state.bmr1_retirement(model).is_some()
-        || builder.state.consumed_offence(&offence).is_some() || builder.state.bmr1_court_collection(offence).is_some() {
+    if until.is_some_and(|expiry| now >= expiry)
+        || builder.state.bmr1_retirement(model).is_some()
+        || builder.state.consumed_offence(&offence).is_some()
+        || builder.state.bmr1_court_collection(offence).is_some()
+    {
         return Ok(Some(0));
     }
     let ceiling = u64::try_from(tier).unwrap_or(u64::MAX);
@@ -301,7 +321,9 @@ pub(in crate::palw_state_v2) fn collect_post_final(
     let mut lots = Vec::with_capacity(2);
     if let Some((pending_model, amount)) = route.aux_row::<(Hash64, u64)>(TABLE, &k) {
         let lot = fixed.ok_or_else(invalid)?;
-        if pending_model != model || amount != lot.remaining || !lot.held { return Err(invalid()); }
+        if pending_model != model || amount != lot.remaining || !lot.held {
+            return Err(invalid());
+        }
         lots.push((Duty::Producer, lot, amount));
     }
     if let Some((lot, budget)) = priced {
@@ -321,17 +343,23 @@ pub(in crate::palw_state_v2) fn collect_post_final(
     let Some(&(_, opening, _)) = debits.first() else { return Ok(Some(0)) };
     // Bind the named Court reporter used by the reward fold to this source authorization.
     use sha3::{Digest, Sha3_512};
-    let distribution = Hash64::from_bytes(Sha3_512::new()
-        .chain_update(b"MISAKA/private/BMR1/court-named-finder/v1")
-        .chain_update(borsh::to_vec(&challenger).expect("fixed Court challenger"))
-        .finalize().into());
-    let (plan, mut settled) = builder.state.bmr1_court_recovery_plan(offence, distribution, id, model, first.owner, first.purpose, ceiling, &duties)
+    let distribution = Hash64::from_bytes(
+        Sha3_512::new()
+            .chain_update(b"MISAKA/private/BMR1/court-named-finder/v1")
+            .chain_update(borsh::to_vec(&challenger).expect("fixed Court challenger"))
+            .finalize()
+            .into(),
+    );
+    let (plan, mut settled) = builder
+        .state
+        .bmr1_court_recovery_plan(offence, distribution, id, model, first.owner, first.purpose, ceiling, &duties)
         .map_err(|_| invalid())?;
     let mut finder_allocation = 0;
     let mut initial_burn = 0;
     let mut evidence = Vec::with_capacity(debits.len());
     for (duty, lot, debit) in debits {
-        let (offence, next_source, mut next_lot, split) = settled.collect(&plan, source, lot, lot.sequence, debit).map_err(|_| invalid())?;
+        let (offence, next_source, mut next_lot, split) =
+            settled.collect(&plan, source, lot, lot.sequence, debit).map_err(|_| invalid())?;
         if let Some(review) = review_hold::scheduled_case(&builder.state, model) {
             review_hold::collect_held(builder, review, lot, debit)?;
         }
@@ -347,15 +375,22 @@ pub(in crate::palw_state_v2) fn collect_post_final(
         finder_allocation += split.finder_reserve;
         initial_burn += split.burn;
     }
-    if builder.slash_bond(bond, settled.collected.into())? != settled.collected { return Err(invalid()); }
+    if builder.slash_bond(bond, settled.collected.into())? != settled.collected {
+        return Err(invalid());
+    }
     builder.write_kernel_row_encoded_v1(TABLE, &source_key(bond), Some(&source))?;
     if let [fixed, escrow] = evidence.as_slice() {
         let key = [LOT_PAIR_PREFIX, offence.as_byte_slice()].concat();
         builder.write_kernel_row_encoded_v1(TABLE, &key, Some(&(*fixed, *escrow)))?;
     }
     let collection = crate::palw_bmr1::CourtCollection {
-        claim: id, funding: bond, lot_index: opening.index, lot_sequence: opening.sequence,
-        offence: settled, finder_allocation, initial_burn,
+        claim: id,
+        funding: bond,
+        lot_index: opening.index,
+        lot_sequence: opening.sequence,
+        offence: settled,
+        finder_allocation,
+        initial_burn,
     };
     builder.write_kernel_row_encoded_v1(TABLE, &collection_key(offence), Some(&collection))?;
     Ok(Some(settled.collected))

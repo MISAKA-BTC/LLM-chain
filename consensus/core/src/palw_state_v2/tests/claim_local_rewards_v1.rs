@@ -378,14 +378,10 @@ enum ReleasedCheckpoint {
 
 /// Use the real folded claims and their scoped sources with one released
 /// physical checkpoint representation. Owner 12 holds the D3 current indexes.
-fn released_checkpoint_fixture(
-    state: &PalwChainStateV2,
-    params: &PalwStateParamsV2,
-    format: ReleasedCheckpoint,
-) -> PalwChainStateV2 {
+fn released_checkpoint_fixture(state: &PalwChainStateV2, params: &PalwStateParamsV2, format: ReleasedCheckpoint) -> PalwChainStateV2 {
+    use super::super::{palw_claim_local_context_store_v2 as store, palw_claim_local_descriptor_v2 as v2};
     use crate::palw_claim_local_context_nodes_v2::ComponentRootV2;
     use crate::palw_claim_local_v1::PALW_CLAIM_LOCAL_TABLE_V1;
-    use super::super::{palw_claim_local_context_store_v2 as store, palw_claim_local_descriptor_v2 as v2};
 
     let logical = super::super::palw_claim_local_checkpoint_snapshot_v2(state).unwrap().unwrap();
     let extras = extra();
@@ -441,9 +437,7 @@ fn rfc23s2_reference_descriptor_missing_same_snapshot_blob_is_not_material() {
 fn rfc23s2_reference_descriptor_retains_legacy_flat_v1_read_compatibility() {
     let (p, state, _) = world(false);
     let legacy = released_checkpoint_fixture(&state, &p, ReleasedCheckpoint::FlatV1);
-    let restored = PalwStateCarriageV2::from_state(&legacy)
-        .into_state_v3(&p, Some(legacy.state_root()), false, None)
-        .unwrap();
+    let restored = PalwStateCarriageV2::from_state(&legacy).into_state_v3(&p, Some(legacy.state_root()), false, None).unwrap();
     assert_eq!(checkpoint_bytes(&restored), checkpoint_bytes(&state), "V1 C bytes retain their original meaning");
 }
 
@@ -888,8 +882,8 @@ fn rfc23s2_owned_native_lifecycle_preserves_open_a_and_blocks_dependent_c_credit
     drop(view);
     let birth = state.claim(&a).unwrap().clone();
     let key = crate::palw_claim_local_v1::palw_claim_liability_frame_key_v1(birth.accepted_block);
-    use crate::palw_claim_local_v1::PALW_CLAIM_LOCAL_TABLE_V1;
     use super::super::palw_claim_local_source_admission_v8 as source;
+    use crate::palw_claim_local_v1::PALW_CLAIM_LOCAL_TABLE_V1;
     let original = source::for_stored_claim_v8(&state, a, &birth).unwrap().unwrap().original_reference_v18();
     state.kernel_route.as_mut().unwrap().aux.remove(&(PALW_CLAIM_LOCAL_TABLE_V1, key.to_vec())).unwrap();
     assert!(

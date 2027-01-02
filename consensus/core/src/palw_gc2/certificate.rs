@@ -142,27 +142,49 @@ impl<'a> CertificateEnvelope<'a> {
     ) -> Result<VerifiedObservedEnvelope<'a>, CertificateError> {
         let certificate = self.verify_observed(profile, assignment)?;
         let (work, subject) = assignment.original_parts();
-        Ok(VerifiedObservedEnvelope { raw: self.raw, profile: self.profile,
-            certificate: ObservedCertificateV1::P2(certificate), work, subject })
+        Ok(VerifiedObservedEnvelope {
+            raw: self.raw,
+            profile: self.profile,
+            certificate: ObservedCertificateV1::P2(certificate),
+            work,
+            subject,
+        })
     }
-    pub fn verify_selected_panel_evidence(&self,profile:Gc2Profile,assignment:&GateCAssignment<'_>,
-        security_parent:Hash64,effect_daa:u64)->Result<(VerifiedSelectedReceipt,Option<VerifiedPanelEvidenceV2>),CertificateError>{
-        self.verify(profile,assignment,|votes|{
-            let receipt=assignment.verify_selected_receipt(security_parent,effect_daa,votes)?;
-            Ok(if profile.manifest().version==2 {
-                assignment.selected_panel_evidence(receipt,votes).map(|e|(receipt,Some(e)))
-            }else{Ok((receipt,None))})
+    pub fn verify_selected_panel_evidence(
+        &self,
+        profile: Gc2Profile,
+        assignment: &GateCAssignment<'_>,
+        security_parent: Hash64,
+        effect_daa: u64,
+    ) -> Result<(VerifiedSelectedReceipt, Option<VerifiedPanelEvidenceV2>), CertificateError> {
+        self.verify(profile, assignment, |votes| {
+            let receipt = assignment.verify_selected_receipt(security_parent, effect_daa, votes)?;
+            Ok(if profile.manifest().version == 2 {
+                assignment.selected_panel_evidence(receipt, votes).map(|e| (receipt, Some(e)))
+            } else {
+                Ok((receipt, None))
+            })
         })?
     }
     /// Selected verification already authenticates the complete portable quorum before
     /// applying its extra branch/window tests. Return the exact verified bytes as well.
-    pub fn selected_publication_v1(self,profile:Gc2Profile,assignment:&GateCAssignment<'_>,
-        parent:Hash64,daa:u64)->Result<(VerifiedSelectedReceipt,Option<VerifiedPanelEvidenceV2>,VerifiedObservedEnvelope<'a>),CertificateError>{
-        let (selected,evidence)=self.verify_selected_panel_evidence(profile,assignment,parent,daa)?;
-        let (work,subject)=assignment.original_parts();
-        let global=VerifiedObservedEnvelope{raw:self.raw,profile:self.profile,
-            certificate:ObservedCertificateV1::P2(*selected.certificate()),work,subject};
-        Ok((selected,evidence,global))
+    pub fn selected_publication_v1(
+        self,
+        profile: Gc2Profile,
+        assignment: &GateCAssignment<'_>,
+        parent: Hash64,
+        daa: u64,
+    ) -> Result<(VerifiedSelectedReceipt, Option<VerifiedPanelEvidenceV2>, VerifiedObservedEnvelope<'a>), CertificateError> {
+        let (selected, evidence) = self.verify_selected_panel_evidence(profile, assignment, parent, daa)?;
+        let (work, subject) = assignment.original_parts();
+        let global = VerifiedObservedEnvelope {
+            raw: self.raw,
+            profile: self.profile,
+            certificate: ObservedCertificateV1::P2(*selected.certificate()),
+            work,
+            subject,
+        };
+        Ok((selected, evidence, global))
     }
     pub fn verify_selected(
         &self,
@@ -184,7 +206,10 @@ pub enum ObservedCertificateV1 {
 }
 impl ObservedCertificateV1 {
     pub fn certificate_id(&self) -> Hash64 {
-        match self { Self::P2(row) => row.certificate_id(), Self::Minimal(row) => row.certificate_id() }
+        match self {
+            Self::P2(row) => row.certificate_id(),
+            Self::Minimal(row) => row.certificate_id(),
+        }
     }
 }
 
@@ -209,7 +234,10 @@ impl<'a> VerifiedObservedEnvelope<'a> {
         &self.certificate
     }
     pub fn legacy_certificate(&self) -> Option<&VerifiedCertificate> {
-        match &self.certificate { ObservedCertificateV1::P2(row) => Some(row), _ => None }
+        match &self.certificate {
+            ObservedCertificateV1::P2(row) => Some(row),
+            _ => None,
+        }
     }
     pub fn work(&self) -> &super::WorkContext {
         &self.work
@@ -257,19 +285,29 @@ pub fn encode(
 /// Assemble a normal live carrier from independent replay votes. Restore
 /// canonical ordering after network delivery and count each assigned signer
 /// once. An incomplete but otherwise valid set is resumable.
-pub fn encode_active_quorum(profile:Gc2Profile,assignment:&GateCAssignment<'_>,
-    now:u64,votes:&[PositiveVote<'_>])->Result<Option<Vec<u8>>,CertificateError>{
-    if votes.len()>usize::from(profile.threshold().seats()){return Err(CertificateError::Limit);}
-    let (_,subject)=assignment.original_parts();
-    let original=subject.original_id;let selection=assignment.selection_id();let seed=assignment.seed_certificate();
-    assignment.check_certificate_scope(profile,original,selection,seed)?;
-    let mut ordered:Vec<_>=votes.iter().map(|v|PositiveVote{panel_id:v.panel_id,signature:v.signature}).collect();
-    ordered.sort_unstable_by(|a,b|a.panel_id.as_byte_slice().cmp(b.panel_id.as_byte_slice()));
-    if ordered.windows(2).any(|pair|pair[0].panel_id==pair[1].panel_id){return Err(CertificateError::VoteOrder);}
-    match assignment.verify_positive_votes(now,&ordered){
-        Err(AttestationError::InsufficientApprovals)=>Ok(None),
-        Err(other)=>Err(other.into()),
-        Ok(_)=>encode(profile,original,selection,seed,&ordered).map(Some)
+pub fn encode_active_quorum(
+    profile: Gc2Profile,
+    assignment: &GateCAssignment<'_>,
+    now: u64,
+    votes: &[PositiveVote<'_>],
+) -> Result<Option<Vec<u8>>, CertificateError> {
+    if votes.len() > usize::from(profile.threshold().seats()) {
+        return Err(CertificateError::Limit);
+    }
+    let (_, subject) = assignment.original_parts();
+    let original = subject.original_id;
+    let selection = assignment.selection_id();
+    let seed = assignment.seed_certificate();
+    assignment.check_certificate_scope(profile, original, selection, seed)?;
+    let mut ordered: Vec<_> = votes.iter().map(|v| PositiveVote { panel_id: v.panel_id, signature: v.signature }).collect();
+    ordered.sort_unstable_by(|a, b| a.panel_id.as_byte_slice().cmp(b.panel_id.as_byte_slice()));
+    if ordered.windows(2).any(|pair| pair[0].panel_id == pair[1].panel_id) {
+        return Err(CertificateError::VoteOrder);
+    }
+    match assignment.verify_positive_votes(now, &ordered) {
+        Err(AttestationError::InsufficientApprovals) => Ok(None),
+        Err(other) => Err(other.into()),
+        Ok(_) => encode(profile, original, selection, seed, &ordered).map(Some),
     }
 }
 

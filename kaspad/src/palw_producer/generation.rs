@@ -63,10 +63,13 @@ mod tests {
         let work = BlockHash::from_bytes([0xcd; 64]);
         let ns = (1u64 << 54) + 1;
         let row = event(block, 10, "execTx", ns, Some((work, 77, 21, 4)));
-        assert_eq!(row, serde_json::json!({
-            "block": "ab".repeat(64), "ns": ns, "algo": 10, "kind": "execTx",
-            "work": "cd".repeat(64), "slot": 77, "round": 21, "permitIndex": 4
-        }));
+        assert_eq!(
+            row,
+            serde_json::json!({
+                "block": "ab".repeat(64), "ns": ns, "algo": 10, "kind": "execTx",
+                "work": "cd".repeat(64), "slot": 77, "round": 21, "permitIndex": 4
+            })
+        );
         for (algo, kind) in [(6, "palw"), (9, "palw"), (8, "heartbeat"), (7, "receipt"), (10, "slice"), (10, "round")] {
             let plain = event(block, algo, kind, ns, None);
             assert_eq!(plain, serde_json::json!({"block": "ab".repeat(64), "ns": ns, "algo": algo, "kind": kind}));

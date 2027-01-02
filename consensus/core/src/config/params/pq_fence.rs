@@ -12,11 +12,11 @@ use crate::{
     Hash64,
     config::{genesis::PALW_T12_GENESIS, params::Params},
     constants::TRANSIENT_BYTE_TO_MASS_FACTOR,
-    network::{NetworkId, NetworkType},
     header::Header,
-    palw_state_v2::{PalwChainStateV2, moe3_order::check_pq_market_drain},
+    network::{NetworkId, NetworkType},
     palw_attempt_v2::palw_network_domain_v2_for,
     palw_gc2::capacity_v1::CapacityAnchorV1,
+    palw_state_v2::{PalwChainStateV2, moe3_order::check_pq_market_drain},
 };
 use borsh::{BorshDeserialize, BorshSerialize};
 use kaspa_hashes::Hash;
@@ -208,7 +208,7 @@ pub struct QuorumCost {
 }
 
 pub fn quorum_cost(seats: usize, mass_per_byte: u64) -> Option<QuorumCost> {
-    if !(4..=64).contains(&seats) || (seats - 1) % 3 != 0 || mass_per_byte == 0 {
+    if !(4..=64).contains(&seats) || !(seats - 1).is_multiple_of(3) || mass_per_byte == 0 {
         return None;
     }
     let quorum = 2 * ((seats as u64 - 1) / 3) + 1;
@@ -235,11 +235,7 @@ pub struct RelayBudget {
     pub minimum_carriers: u64,
 }
 
-pub fn relay_budget(
-    params: &Params,
-    framed: &crate::tx::Transaction,
-    bytes: u64,
-) -> Result<RelayBudget, &'static str> {
+pub fn relay_budget(params: &Params, framed: &crate::tx::Transaction, bytes: u64) -> Result<RelayBudget, &'static str> {
     use crate::{
         constants::TRANSIENT_BYTE_TO_MASS_FACTOR,
         mass::MassCalculator,
@@ -577,7 +573,12 @@ impl CheckedFence {
         {
             return Err("PQ selected parent differs from the observed state");
         }
-        Ok(CapacityAnchorV1 { block: last.block, daa_score: last.daa_score, blue_score: last.blue_score, palw_state: state.state_root() })
+        Ok(CapacityAnchorV1 {
+            block: last.block,
+            daa_score: last.daa_score,
+            blue_score: last.blue_score,
+            palw_state: state.state_root(),
+        })
     }
 
     fn selected_receipt(&self, state: &PalwChainStateV2) -> Result<Option<Hash64>, &'static str> {
@@ -597,12 +598,7 @@ impl CheckedFence {
     /// Compare the executed commitments observed by the caller with both
     /// the selected header and the fixed crossing descriptor. These two
     /// observations are only part of the authenticated inventory.
-    pub fn check_crossing_commitments(
-        &self,
-        header: &Header,
-        utxo: Hash64,
-        evm: Hash64,
-    ) -> Result<(), &'static str> {
+    pub fn check_crossing_commitments(&self, header: &Header, utxo: Hash64, evm: Hash64) -> Result<(), &'static str> {
         if header.hash != self.parent.anchor.block
             || header.version < crate::constants::EVM_HEADER_VERSION
             || header.utxo_commitment != utxo
@@ -617,11 +613,7 @@ impl CheckedFence {
 
     /// Use the actual result of archival replay. Presence of a report for a
     /// matching block is insufficient when its reconciliation digest differs.
-    pub fn check_archived_market(
-        &self,
-        state: &PalwChainStateV2,
-        observed: MarketCloseV1,
-    ) -> Result<(), &'static str> {
+    pub fn check_archived_market(&self, state: &PalwChainStateV2, observed: MarketCloseV1) -> Result<(), &'static str> {
         if Some(observed) != self.parent.market_close {
             return Err("T12 PQ archival market reconciliation differs");
         }
@@ -643,7 +635,9 @@ impl CheckedFence {
         let phase = self.phase(observed, self.selected_receipt(state)?, child_daa)?;
         if matches!(phase, Phase::Cross(_)) {
             self.check_crossing_commitments(header, observed.utxo_commitment, observed.evm_commitment)?;
-            state.kernel_route_state_v1().ok_or("missing PQ authority state")?
+            state
+                .kernel_route_state_v1()
+                .ok_or("missing PQ authority state")?
                 .check_t12_occupancy(self.profile.legacy_reserved, self.profile.contracts)
                 .map_err(|_| "PQ address occupied by an old right or contract")?;
             check_pq_market_drain(state)?;
@@ -696,8 +690,13 @@ mod tests {
         let witness = crate::pq_accounts::native::MAX_WITNESS_BYTES;
         for bytes in [c.dual_signature_bytes, c.freeze_carrier_bytes, seven.dual_signature_bytes, seven.freeze_carrier_bytes] {
             let tx = Transaction::new(
-                0, vec![TransactionInput::new(TransactionOutpoint::new(Hash64::from_u64_word(1), 0), vec![0; witness], 0, 2)],
-                vec![], 0, crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE, 0, vec![0; bytes as usize],
+                0,
+                vec![TransactionInput::new(TransactionOutpoint::new(Hash64::from_u64_word(1), 0), vec![0; witness], 0, 2)],
+                vec![],
+                0,
+                crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+                0,
+                vec![0; bytes as usize],
             );
             let masses = calc.calc_non_contextual_masses(&tx);
             assert!(masses.transient_mass > crate::palw_mode_v2::PALW_MIRRORED_STANDARD_TX_MASS);
@@ -706,11 +705,20 @@ mod tests {
         assert!(quorum_cost(5, 1).is_none());
         assert!(quorum_cost(4, u64::MAX).is_none());
         let frame = Transaction::new(
-            0, vec![TransactionInput::new(TransactionOutpoint::new(Hash64::from_u64_word(1), 0), vec![0; witness], 0, 2)],
-            vec![], 0, crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE, 0, vec![],
+            0,
+            vec![TransactionInput::new(TransactionOutpoint::new(Hash64::from_u64_word(1), 0), vec![0; witness], 0, 2)],
+            vec![],
+            0,
+            crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+            0,
+            vec![],
         );
-        for (bytes, count) in [(c.dual_signature_bytes, 2), (c.freeze_carrier_bytes, 2),
-            (seven.dual_signature_bytes, 3), (seven.freeze_carrier_bytes, 2)] {
+        for (bytes, count) in [
+            (c.dual_signature_bytes, 2),
+            (c.freeze_carrier_bytes, 2),
+            (seven.dual_signature_bytes, 3),
+            (seven.freeze_carrier_bytes, 2),
+        ] {
             let budget = relay_budget(&p, &frame, bytes).unwrap();
             assert_eq!(budget.minimum_carriers, count);
             eprintln!("carrier={bytes} max_fragment={} min_parts={count}", budget.fragment_bytes);
@@ -736,7 +744,11 @@ mod tests {
         let mut next = prior.clone();
         next.evm_pq_launch = Some(LaunchRules {
             falcon: Some(crate::pq_accounts::FalconSchedule {
-                genesis: prior.genesis.hash, generation: 1, suite: 42, register_from: at + 1, spend_from: at + 2,
+                genesis: prior.genesis.hash,
+                generation: 1,
+                suite: 42,
+                register_from: at + 1,
+                spend_from: at + 2,
             }),
             activation_daa: at,
             slh_verify_gas: 100.try_into().unwrap(),
@@ -802,9 +814,8 @@ mod tests {
         ] {
             let mut target = next.clone();
             target.evm_pq_launch.as_mut().unwrap().falcon = wrong;
-            let changed = PqFenceV1 {
-                next_params: target.consensus_params_id(), next_schedule: target.consensus_schedule_id(), ..stage
-            };
+            let changed =
+                PqFenceV1 { next_params: target.consensus_params_id(), next_schedule: target.consensus_schedule_id(), ..stage };
             assert!(changed.check(&prior, &target, changed.id().unwrap()).is_err());
         }
         let mut other = next.clone();
@@ -819,9 +830,7 @@ mod tests {
         let before = (params.consensus_params_id(), params.consensus_schedule_id());
         install_approved_cut(&mut params).unwrap();
         assert_eq!((params.consensus_params_id(), params.consensus_schedule_id()), before);
-        let cut = ApprovedCut {
-            descriptor, approved_id: descriptor.id().unwrap(), launch: next.evm_pq_launch.unwrap(),
-        };
+        let cut = ApprovedCut { descriptor, approved_id: descriptor.id().unwrap(), launch: next.evm_pq_launch.unwrap() };
         let bad = ApprovedCut { approved_id: Hash64::default(), ..cut };
         assert!(bad.install(&mut params).is_err());
         assert_eq!((params.consensus_params_id(), params.consensus_schedule_id()), before);
@@ -848,10 +857,8 @@ mod tests {
             assert_eq!(ready.t12_pq_params_mismatch_at(true), None);
         }
         let mut retired = t12;
-        retired.palw_fork_choice = Some(crate::palw_chain_weight::PalwChainWeightParamsV1 {
-            penalty_sompi_per_pwu: 1,
-            immature_bound_permille: 10,
-        });
+        retired.palw_fork_choice =
+            Some(crate::palw_chain_weight::PalwChainWeightParamsV1 { penalty_sompi_per_pwu: 1, immature_bound_permille: 10 });
         assert!(retired.validated_runtime_params().is_err());
     }
 
@@ -906,10 +913,7 @@ mod tests {
         stage.parent.anchor.daa_score = first.activation_daa - 1;
         next.t12_pq_rules = Some(stage.rules_pin().unwrap());
         stage.next_params = next.consensus_params_id();
-        assert!(matches!(
-            stage.check(&prior, &next, stage.id().unwrap()),
-            Err("invalid or overlapping T12 PQ boundary")
-        ));
+        assert!(matches!(stage.check(&prior, &next, stage.id().unwrap()), Err("invalid or overlapping T12 PQ boundary")));
     }
 
     #[test]
@@ -934,10 +938,7 @@ mod tests {
         stage.parent.anchor.daa_score = authority.activation_daa - 1;
         next.t12_pq_rules = Some(stage.rules_pin().unwrap());
         stage.next_params = next.consensus_params_id();
-        assert!(matches!(
-            stage.check(&prior, &next, stage.id().unwrap()),
-            Err("invalid or overlapping T12 PQ boundary")
-        ));
+        assert!(matches!(stage.check(&prior, &next, stage.id().unwrap()), Err("invalid or overlapping T12 PQ boundary")));
     }
 
     #[test]
@@ -959,8 +960,7 @@ mod tests {
         assert_eq!(next.max_block_mass, 500_000);
         assert!(stage.check(&prior, &next, stage.id().unwrap()).is_ok());
 
-        let (stage, prior, next) =
-            fixture_with_recovery_roster(&[[1; 64], [2; 64], [3; 64], [4; 64], [5; 64], [6; 64], [7; 64]]);
+        let (stage, prior, next) = fixture_with_recovery_roster(&[[1; 64], [2; 64], [3; 64], [4; 64], [5; 64], [6; 64], [7; 64]]);
         let cost = quorum_cost(7, next.mass_per_tx_byte).unwrap();
         assert_eq!(cost.quorum, 5);
         assert!(cost.freeze_carrier_bytes * next.mass_per_tx_byte < next.max_block_mass);
@@ -1007,19 +1007,37 @@ mod tests {
 
     #[test]
     fn pq_fence_checks_the_restored_parent_and_never_relabels_unpaid_assets() {
-        use crate::palw_state_v2::{PalwBlockContextV2, PalwPayoutV2, PalwStateCarriageV2, PalwStateParamsV2, palw_model_refund_payout_key_v1};
+        use crate::palw_state_v2::{
+            PalwBlockContextV2, PalwPayoutV2, PalwStateCarriageV2, PalwStateParamsV2, palw_model_refund_payout_key_v1,
+        };
         let (mut s, prior, mut next) = fixture();
         let h = Hash64::from_u64_word;
         let at = s.activation_daa;
-        use crate::{muhash::MuHashExtensions, tx::{TransactionOutpoint, UtxoEntry}, utxo::utxo_diff::UtxoDiff};
+        use crate::{
+            muhash::MuHashExtensions,
+            tx::{TransactionOutpoint, UtxoEntry},
+            utxo::utxo_diff::UtxoDiff,
+        };
         let source = UtxoEntry::new(37, crate::mldsa87_primitives::p2pkh_mldsa87_spk(&h(305).as_bytes()), at - 20, false);
         let outpoint = TransactionOutpoint::new(h(304), 0);
         let scheme = prior.utxo_commitment_scheme_at(at - 1);
         s.parent.utxo_commitment = kaspa_muhash::MuHash::from_utxo_with_scheme(&outpoint, &source, scheme).finalize();
         let header = Header::new_finalized(
-            crate::constants::EVM_HEADER_VERSION, Default::default(), h(110), h(111), s.parent.utxo_commitment, 1, 0, 0, 0,
-            at - 1, Default::default(), 8, h(112),
-        ).with_evm_commitment(s.parent.evm_commitment);
+            crate::constants::EVM_HEADER_VERSION,
+            Default::default(),
+            h(110),
+            h(111),
+            s.parent.utxo_commitment,
+            1,
+            0,
+            0,
+            0,
+            at - 1,
+            Default::default(),
+            8,
+            h(112),
+        )
+        .with_evm_commitment(s.parent.evm_commitment);
         s.parent.anchor.block = header.hash;
         let params = PalwStateParamsV2::new(100, 10, 40, 20, 500, 1000, h(1), 4, 1000, 100, 1000, 0).unwrap();
         let mut stored = PalwStateCarriageV2::from_state(&PalwChainStateV2::genesis());
@@ -1063,16 +1081,35 @@ mod tests {
                 }
                 let base = PrecutPointV1 { block: h(301), daa_score: at - 10, utxo_commitment: h(302) };
                 let ledger = PrecutInventoryV1::new(PrecutContextV1 {
-                    network: s.network, genesis: s.genesis, base, prior_policy: h(5), prior_policy_generation: 0,
-                    first_daa: at - 9, last_daa: at - 2, cut_daa: at,
-                }).unwrap();
+                    network: s.network,
+                    genesis: s.genesis,
+                    base,
+                    prior_policy: h(5),
+                    prior_policy_generation: 0,
+                    first_daa: at - 9,
+                    last_daa: at - 2,
+                    cut_daa: at,
+                })
+                .unwrap();
                 let view = || NativeCrossingV1 {
-                    header: &header, state: &parent, utxo: header.utxo_commitment, evm: h(4), market: close, policy: (h(5), 0), child_daa: at + 1,
+                    header: &header,
+                    state: &parent,
+                    utxo: header.utxo_commitment,
+                    evm: h(4),
+                    market: close,
+                    policy: (h(5), 0),
+                    child_daa: at + 1,
                 };
-                let scope = |limit| precut::NativeScopeV1::from_virtual(
-                    PrecutPointV1 { block: header.hash, daa_score: at - 1, utxo_commitment: header.utxo_commitment },
-                    scheme, &UtxoDiff::default(), [Ok((outpoint, source.clone()))], limit,
-                ).unwrap();
+                let scope = |limit| {
+                    precut::NativeScopeV1::from_virtual(
+                        PrecutPointV1 { block: header.hash, daa_score: at - 1, utxo_commitment: header.utxo_commitment },
+                        scheme,
+                        &UtxoDiff::default(),
+                        [Ok((outpoint, source.clone()))],
+                        limit,
+                    )
+                    .unwrap()
+                };
                 let selected = |p: PrecutPointV1| p == base || p.block == header.hash;
                 let reconcile = |v| checked.reconcile_native_precut(&ledger, v, scope(Some(1)), selected, &Free);
                 if pending {
@@ -1099,15 +1136,24 @@ mod tests {
                 assert_eq!(evaluate(&header), Ok(Phase::Cross(id)));
                 use crate::palw_state_v2::{PalwDeltaEntryV2, PalwStateDeltaV2, apply_delta_v2, revert_delta_v2};
                 let child_header = Header::new_finalized(
-                    crate::constants::EVM_HEADER_VERSION, Default::default(), h(120), h(121), h(122), 2, 0, 0, 0,
-                    at + 1, Default::default(), 9, h(123),
-                ).with_evm_commitment(h(124));
+                    crate::constants::EVM_HEADER_VERSION,
+                    Default::default(),
+                    h(120),
+                    h(121),
+                    h(122),
+                    2,
+                    0,
+                    0,
+                    0,
+                    at + 1,
+                    Default::default(),
+                    9,
+                    h(123),
+                )
+                .with_evm_commitment(h(124));
                 let point = PalwBlockContextV2 { block: child_header.hash, daa_score: at + 1, blue_score: 9, subsidy: 0 };
                 let unavailable = || Err("missing inventory");
-                assert_eq!(
-                    checked.check_candidate_parent(&header, &parent, at - 1, unavailable),
-                    Ok(Phase::Historical),
-                );
+                assert_eq!(checked.check_candidate_parent(&header, &parent, at - 1, unavailable), Ok(Phase::Historical),);
                 assert_eq!(checked.check_candidate_parent(&header, &parent, at, unavailable), Err("missing inventory"));
                 assert_eq!(checked.prepare_candidate_step(&header, &parent, point, unavailable), Err("missing inventory"));
                 let unrelated = ParentInventoryV1 { migration: h(132), ..s.parent };
@@ -1117,13 +1163,18 @@ mod tests {
                 assert!(step.insertion(&parent, &point, None).is_err());
                 assert!(step.insertion(&parent, &PalwBlockContextV2 { block: h(130), ..point }, next.evm_pq_launch).is_err());
                 let row = step.insertion(&parent, &point, next.evm_pq_launch).unwrap().unwrap();
-                let delta = PalwStateDeltaV2 { point, entries: vec![
-                    PalwDeltaEntryV2::KernelRouteRow {
-                        table: crate::palw_state_v2::qf1_terminal_court::TABLE,
-                        key: crate::pq_accounts::T12_RECEIPT.to_vec(), old: None, new: Some(borsh::to_vec(&row).unwrap()),
-                    },
-                    PalwDeltaEntryV2::LastPoint { old: parent.last_point().copied(), new: Some(point) },
-                ] };
+                let delta = PalwStateDeltaV2 {
+                    point,
+                    entries: vec![
+                        PalwDeltaEntryV2::KernelRouteRow {
+                            table: crate::palw_state_v2::qf1_terminal_court::TABLE,
+                            key: crate::pq_accounts::T12_RECEIPT.to_vec(),
+                            old: None,
+                            new: Some(borsh::to_vec(&row).unwrap()),
+                        },
+                        PalwDeltaEntryV2::LastPoint { old: parent.last_point().copied(), new: Some(point) },
+                    ],
+                };
                 let restored: PalwStateDeltaV2 = borsh::from_slice(&borsh::to_vec(&delta).unwrap()).unwrap();
                 let child = apply_delta_v2(&parent, &restored, &params).unwrap();
                 assert_ne!(child.state_root(), parent.state_root());
@@ -1135,16 +1186,21 @@ mod tests {
                 let mut legacy = stored.clone();
                 legacy.last_point = Some(point);
                 let legacy = legacy.into_state(&params, None).unwrap();
-                assert_eq!(
-                    checked.check_retained_state(&child_header, &legacy),
-                    Err("wrong or missing parent PQ receipt"),
-                );
+                assert_eq!(checked.check_retained_state(&child_header, &legacy), Err("wrong or missing parent PQ receipt"),);
                 let mut after = s.parent;
-                after.anchor = CapacityAnchorV1 { block: point.block, daa_score: point.daa_score, blue_score: point.blue_score, palw_state: cold.state_root() };
+                after.anchor = CapacityAnchorV1 {
+                    block: point.block,
+                    daa_score: point.daa_score,
+                    blue_score: point.blue_score,
+                    palw_state: cold.state_root(),
+                };
                 let next_point = PalwBlockContextV2 { block: h(131), daa_score: at + 2, blue_score: 10, subsidy: 0 };
-                let next_step = checked.prepare_candidate_step(&child_header, &cold, next_point, || {
-                    panic!("continuation must use the authenticated parent state and receipt")
-                }).unwrap().unwrap();
+                let next_step = checked
+                    .prepare_candidate_step(&child_header, &cold, next_point, || {
+                        panic!("continuation must use the authenticated parent state and receipt")
+                    })
+                    .unwrap()
+                    .unwrap();
                 assert_eq!(next_step, checked.prepare_step(&child_header, &cold, &after, next_point).unwrap().unwrap());
                 assert_eq!(next_step.insertion(&cold, &next_point, next.evm_pq_launch), Ok(None));
                 assert_eq!(checked.check_candidate_parent(&child_header, &cold, at + 2, unavailable), Ok(Phase::Continued));
@@ -1160,10 +1216,7 @@ mod tests {
                 assert_eq!(checked.check_restored_registry(&undone), Ok(()));
                 assert_eq!(checked.check_restored_registry(&legacy), Err("wrong or missing parent PQ receipt"));
                 assert_eq!(checked.check_candidate_parent(&header, &undone, at + 2, unavailable), Err("missing inventory"));
-                assert_eq!(
-                    checked.prepare_candidate_step(&header, &undone, point, || Ok(s.parent)),
-                    Ok(Some(step)),
-                );
+                assert_eq!(checked.prepare_candidate_step(&header, &undone, point, || Ok(s.parent)), Ok(Some(step)),);
                 let foreign = CheckedFence { id: h(132), ..checked };
                 assert_eq!(foreign.check_retained_state(&child_header, &cold), Err("wrong or missing parent PQ receipt"));
                 let foreign_parent = CheckedFence {

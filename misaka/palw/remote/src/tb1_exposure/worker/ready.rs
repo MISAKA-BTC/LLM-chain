@@ -116,6 +116,7 @@ impl BootstrapReleaseDuty {
 }
 
 impl Tb1ExposureJournal {
+    #[expect(clippy::too_many_arguments, reason = "Keep the existing role, ownership and deadline inputs explicit at this boundary.")]
     fn stored_ready_packet(
         &mut self,
         native: &dyn ConsensusApi,

@@ -1,9 +1,6 @@
 //! Isolated BMR1 review authorization. The active genesis assignment opens the
 //! ordered BFT roster. Signatures are specific to case opening or rejection.
-use super::super::{
-    mad2_authority::AdmissionAuthorityReceipt,
-    mad2_quorum::Witness,
-};
+use super::super::{mad2_authority::AdmissionAuthorityReceipt, mad2_quorum::Witness};
 use crate::{Hash64, tx::Transaction};
 use borsh::{BorshDeserialize, BorshSerialize};
 use sha3::{Digest, Sha3_512};
@@ -120,7 +117,9 @@ impl AuthorizedReview {
         self.authority
     }
 
-    pub(crate) fn deadline(&self) -> u64 { self.terms.deadline }
+    pub(crate) fn deadline(&self) -> u64 {
+        self.terms.deadline
+    }
 
     pub fn marker(&self) -> [u8; 64] {
         self.marker
@@ -154,7 +153,8 @@ pub fn verify(
     if anchor != parent || approve != 1 {
         return None;
     }
-    let marker = frozen.accept_frozen_ballot(terms.message(network, authority),
+    let marker = frozen.accept_frozen_ballot(
+        terms.message(network, authority),
         terms.action.domain(),
         b"MISAKA/private/BMR1/review-quorum/v1",
     )?;

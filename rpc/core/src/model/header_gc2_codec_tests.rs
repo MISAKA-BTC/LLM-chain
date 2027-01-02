@@ -24,9 +24,7 @@ fn native(version: u16) -> Header {
     header.palw_state_root = id(10);
     header.palw_commitment = vec![11, 12, 13];
     if version == GC2_HEADER_VERSION {
-        header.gc2_extension = Gc2HeaderExtension {
-            contract_id: id(101), security_parent: id(102), ordered_acceptance_root: id(103),
-        };
+        header.gc2_extension = Gc2HeaderExtension { contract_id: id(101), security_parent: id(102), ordered_acceptance_root: id(103) };
     }
     header.try_finalize().unwrap();
     header
@@ -56,12 +54,21 @@ struct LegacyCommon {
 
 fn legacy_body(header: &RpcRawHeader, workflow_order: bool) -> Vec<u8> {
     let common = LegacyCommon {
-        version: header.version, parents_by_level: header.parents_by_level.clone(),
-        hash_merkle_root: header.hash_merkle_root, accepted_id_merkle_root: header.accepted_id_merkle_root,
-        utxo_commitment: header.utxo_commitment, timestamp: header.timestamp, bits: header.bits,
-        nonce: header.nonce, pow_algo_id: header.pow_algo_id, daa_score: header.daa_score,
-        blue_work: header.blue_work, blue_score: header.blue_score, pruning_point: header.pruning_point,
-        evm_payload_hash: header.evm_payload_hash, evm_commitment_root: header.evm_commitment_root,
+        version: header.version,
+        parents_by_level: header.parents_by_level.clone(),
+        hash_merkle_root: header.hash_merkle_root,
+        accepted_id_merkle_root: header.accepted_id_merkle_root,
+        utxo_commitment: header.utxo_commitment,
+        timestamp: header.timestamp,
+        bits: header.bits,
+        nonce: header.nonce,
+        pow_algo_id: header.pow_algo_id,
+        daa_score: header.daa_score,
+        blue_work: header.blue_work,
+        blue_score: header.blue_score,
+        pruning_point: header.pruning_point,
+        evm_payload_hash: header.evm_payload_hash,
+        evm_commitment_root: header.evm_commitment_root,
         overlay_commitment_root: header.overlay_commitment_root,
     };
     let mut bytes = borsh::to_vec(&common).unwrap();
@@ -121,7 +128,7 @@ fn gc2_rpc_roundtrips_fixed_suffix_in_borsh_workflow_and_json() {
     assert_eq!(Header::try_from(round).unwrap().hash, header.hash);
     for bytes in [wire(&rpc), wire(&raw)] {
         assert_eq!(&bytes[..2], &7u16.to_le_bytes());
-        assert_eq!(&bytes[bytes.len()-192..], &suffix);
+        assert_eq!(&bytes[bytes.len() - 192..], &suffix);
     }
     let wire_bytes = wire(&rpc);
     let mut input = wire_bytes.as_slice();
@@ -140,7 +147,7 @@ fn gc2_wire_refuses_missing_partial_zero_extended_and_wrong_version_suffixes() {
     let raw = RpcRawHeader::from(&header);
     let bytes = borsh::to_vec(&raw).unwrap();
     for remove in [1, 64, 192] {
-        assert!(borsh::from_slice::<RpcRawHeader>(&bytes[..bytes.len()-remove]).is_err());
+        assert!(borsh::from_slice::<RpcRawHeader>(&bytes[..bytes.len() - remove]).is_err());
     }
     let mut extra = bytes.clone();
     extra.push(0);
@@ -148,7 +155,7 @@ fn gc2_wire_refuses_missing_partial_zero_extended_and_wrong_version_suffixes() {
     for offset in [0, 64, 128] {
         let mut zeroed = bytes.clone();
         let at = zeroed.len() - 192 + offset;
-        zeroed[at..at+64].fill(0);
+        zeroed[at..at + 64].fill(0);
         assert!(borsh::from_slice::<RpcRawHeader>(&zeroed).is_err());
     }
     let rpc = RpcHeader::from(&header);
@@ -199,12 +206,21 @@ struct LegacyOptional {
 
 fn legacy_optional(header: &RpcOptionalHeader) -> Vec<u8> {
     borsh::to_vec(&LegacyOptional {
-        hash: header.hash, version: header.version, parents_by_level: header.parents_by_level.clone(),
-        hash_merkle_root: header.hash_merkle_root, accepted_id_merkle_root: header.accepted_id_merkle_root,
-        utxo_commitment: header.utxo_commitment, timestamp: header.timestamp, bits: header.bits,
-        nonce: header.nonce, daa_score: header.daa_score, blue_work: header.blue_work,
-        blue_score: header.blue_score, pruning_point: header.pruning_point,
-    }).unwrap()
+        hash: header.hash,
+        version: header.version,
+        parents_by_level: header.parents_by_level.clone(),
+        hash_merkle_root: header.hash_merkle_root,
+        accepted_id_merkle_root: header.accepted_id_merkle_root,
+        utxo_commitment: header.utxo_commitment,
+        timestamp: header.timestamp,
+        bits: header.bits,
+        nonce: header.nonce,
+        daa_score: header.daa_score,
+        blue_work: header.blue_work,
+        blue_score: header.blue_score,
+        pruning_point: header.pruning_point,
+    })
+    .unwrap()
 }
 
 #[test]

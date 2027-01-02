@@ -54,9 +54,9 @@ use misaka_palw_positive_contract::{
 type Error = NativeDecodeErrorV1<String>;
 
 #[cfg(test)]
-pub(crate) mod tests;
-#[cfg(test)]
 mod retained_input;
+#[cfg(test)]
+pub(crate) mod tests;
 
 /// Native resolver inputs, deliberately without a Default, wire decoder,
 /// active flag or shipped values. A complete public resolver must also own

@@ -17,25 +17,36 @@ struct History {
     parent: Hash64,
     selected: Hash64,
     missing: bool,
-    source:Option<(Hash64,Hash64)>,
-    same_branch:bool,
+    source: Option<(Hash64, Hash64)>,
+    same_branch: bool,
 }
 impl ConsensusApi for History {
     fn get_header(&self, hash: Hash64) -> ConsensusResult<Arc<Header>> {
-        if self.missing || hash != self.accepting.hash { return Err(ConsensusError::MissingData(hash)); }
+        if self.missing || hash != self.accepting.hash {
+            return Err(ConsensusError::MissingData(hash));
+        }
         Ok(self.accepting.clone())
     }
-    fn palw_gc2_checked_ancestor_v1(&self,low:Hash64,high:Hash64)->io::Result<bool>{
-        Ok(self.same_branch && self.source.is_some_and(|(_,p)|p==low) && high==self.parent)
+    fn palw_gc2_checked_ancestor_v1(&self, low: Hash64, high: Hash64) -> io::Result<bool> {
+        Ok(self.same_branch && self.source.is_some_and(|(_, p)| p == low) && high == self.parent)
     }
     fn get_selected_parent_hash(&self, hash: Hash64) -> ConsensusResult<Hash64> {
-        if let Some((src,parent))=self.source && !self.missing && src==hash{return Ok(parent);}
+        if let Some((src, parent)) = self.source
+            && !self.missing
+            && src == hash
+        {
+            return Ok(parent);
+        }
 
-        if self.missing || hash != self.accepting.hash { return Err(ConsensusError::MissingData(hash)); }
+        if self.missing || hash != self.accepting.hash {
+            return Err(ConsensusError::MissingData(hash));
+        }
         Ok(self.parent)
     }
     fn is_chain_ancestor_of(&self, low: Hash64, high: Hash64) -> ConsensusResult<bool> {
-        if self.missing { return Err(ConsensusError::MissingData(low)); }
+        if self.missing {
+            return Err(ConsensusError::MissingData(low));
+        }
         Ok(low == self.accepting.hash && high == self.selected)
     }
 }
@@ -51,8 +62,18 @@ struct Fixture {
 }
 impl Fixture {
     fn verify(&self) -> io::Result<VerifiedDealerFunding> {
-        authenticate(&self.native, false, self.profile, self.native.selected, &self.grant, &self.terms,
-            &self.authorization, &self.acceptance, &self.source, &self.owners)
+        authenticate(
+            &self.native,
+            false,
+            self.profile,
+            self.native.selected,
+            &self.grant,
+            &self.terms,
+            &self.authorization,
+            &self.acceptance,
+            &self.source,
+            &self.owners,
+        )
     }
     // Recommit a changed source and opening, so signature rejection cannot
     // accidentally be satisfied by an earlier body or packet digest mismatch.
@@ -91,18 +112,32 @@ fn fixture() -> Fixture {
     let roster = Tb1Roster { coordinates: &coordinates, holder_keys: &dealers, f: 1 };
     let mut grant = DealerGrant {
         round: GateCRound {
-            network: profile.manifest().network, genesis: profile.manifest().genesis, profile: profile.dealer_id(),
-            authorization: Hash64::default(), slot: h(102), roster_root: Hash64::from_bytes(roster.root().unwrap()),
-            close_blue_score: 40, release_from_daa: 50, deadline_exclusive_daa: 60,
+            network: profile.manifest().network,
+            genesis: profile.manifest().genesis,
+            profile: profile.dealer_id(),
+            authorization: Hash64::default(),
+            slot: h(102),
+            roster_root: Hash64::from_bytes(roster.root().unwrap()),
+            close_blue_score: 40,
+            release_from_daa: 50,
+            deadline_exclusive_daa: 60,
         },
-        authority_anchor: h(103), reserved_capacity: Hash64::default(), exchange_from_blue: 30, exchange_until_blue: 35,
-        holder_keys: keys, channel_keys: std::array::from_fn(|i| owners[i].as_slice().try_into().unwrap()),
+        authority_anchor: h(103),
+        reserved_capacity: Hash64::default(),
+        exchange_from_blue: 30,
+        exchange_until_blue: 35,
+        holder_keys: keys,
+        channel_keys: std::array::from_fn(|i| owners[i].as_slice().try_into().unwrap()),
     };
     let mut terms = FundingTerms {
-        parent, grant: Hash64::default(), reservation: Hash64::default(),
-        capacity_policy: profile.manifest().dealer.capacity_policy, payment_budget: h(104),
+        parent,
+        grant: Hash64::default(),
+        reservation: Hash64::default(),
+        capacity_policy: profile.manifest().dealer.capacity_policy,
+        payment_budget: h(104),
         bonds: std::array::from_fn(|seat| PalwBondKeyV2(TransactionOutpoint::new(h(105), seat as u32))),
-        until_daa: 70, stages: [StageWindow { earliest_daa: 25, deadline_daa: 29 }; 7],
+        until_daa: 70,
+        stages: [StageWindow { earliest_daa: 25, deadline_daa: 29 }; 7],
     };
     terms.reservation = terms.reservation_id(grant.round.genesis, grant.round.slot).unwrap();
     grant.reserved_capacity = terms.reservation;
@@ -127,14 +162,29 @@ fn fixture() -> Fixture {
     let source = block(vec![base.transactions[0].clone(), transaction], 21, 21, parent);
     let accepting = block(base.transactions.as_ref().clone(), 22, 22, parent);
     let authorization = FreezeFundingAuthorization {
-        version: FREEZE_CONSENT_VERSION, protocol_profile: profile.id(), reservation: terms.reservation, grant: terms.grant,
-        transaction: transaction_id, accepted_block: accepting.hash(), accepted_daa: 22, packet_commitment: packet_hash,
+        version: FREEZE_CONSENT_VERSION,
+        protocol_profile: profile.id(),
+        reservation: terms.reservation,
+        grant: terms.grant,
+        transaction: transaction_id,
+        accepted_block: accepting.hash(),
+        accepted_daa: 22,
+        packet_commitment: packet_hash,
     };
     let acceptance = vec![MergesetBlockAcceptanceData {
-        block_hash: source.hash(), accepted_transactions: vec![AcceptedTxEntry { transaction_id, index_within_block: 1 }],
+        block_hash: source.hash(),
+        accepted_transactions: vec![AcceptedTxEntry { transaction_id, index_within_block: 1 }],
     }];
-    Fixture { profile, grant, terms, authorization, acceptance, source,
-        native: History { accepting: accepting.header, parent, selected: h(107), missing: false, source:None, same_branch:true }, owners }
+    Fixture {
+        profile,
+        grant,
+        terms,
+        authorization,
+        acceptance,
+        source,
+        native: History { accepting: accepting.header, parent, selected: h(107), missing: false, source: None, same_branch: true },
+        owners,
+    }
 }
 
 #[test]
@@ -149,8 +199,8 @@ fn gc2_funding_origin_uses_actual_acceptance_and_merged_source() {
     // No current selected-tip header is provided: arrival time cannot change
     // a historically accepted consent or its original signing window.
     let raw = &fixture.source.transactions[1].payload;
-    let expected = Hash64::from_bytes(Sha3_512::new().chain_update(PACKET_DOMAIN)
-        .chain_update(borsh::to_vec(raw).unwrap()).finalize().into());
+    let expected =
+        Hash64::from_bytes(Sha3_512::new().chain_update(PACKET_DOMAIN).chain_update(borsh::to_vec(raw).unwrap()).finalize().into());
     assert_eq!(packet_commitment(raw).unwrap(), expected);
 }
 
@@ -177,10 +227,16 @@ fn gc2_funding_origin_keeps_missing_history_and_limits_retryable() {
     fixture.native.missing = false;
     let mut limits = fixture.profile.manifest().history;
     limits.max_merge_groups = 0;
-    assert_eq!(locate_source(&fixture.acceptance, fixture.authorization.transaction, limits).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    assert_eq!(
+        locate_source(&fixture.acceptance, fixture.authorization.transaction, limits).unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
     limits.max_merge_groups = 1;
     limits.max_accepted_transactions = 0;
-    assert_eq!(locate_source(&fixture.acceptance, fixture.authorization.transaction, limits).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    assert_eq!(
+        locate_source(&fixture.acceptance, fixture.authorization.transaction, limits).unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
 }
 
 #[test]
@@ -192,8 +248,23 @@ fn gc2_funding_origin_rejects_changed_accepting_point_and_semantic_parent() {
     fixture.native.parent = Hash64::from_u64_word(999);
     assert_eq!(fixture.verify().unwrap_err().kind(), io::ErrorKind::InvalidData);
     fixture.native.parent = fixture.terms.parent;
-    assert_eq!(authenticate(&fixture.native, false, fixture.profile, Hash64::from_u64_word(998), &fixture.grant, &fixture.terms,
-        &fixture.authorization, &fixture.acceptance, &fixture.source, &fixture.owners).unwrap_err().kind(), io::ErrorKind::InvalidData);
+    assert_eq!(
+        authenticate(
+            &fixture.native,
+            false,
+            fixture.profile,
+            Hash64::from_u64_word(998),
+            &fixture.grant,
+            &fixture.terms,
+            &fixture.authorization,
+            &fixture.acceptance,
+            &fixture.source,
+            &fixture.owners
+        )
+        .unwrap_err()
+        .kind(),
+        io::ErrorKind::InvalidData
+    );
 }
 
 #[test]
@@ -204,8 +275,23 @@ fn gc2_funding_origin_rejects_uncommitted_body_and_every_corrupted_consent() {
     transactions[1].payload[100] ^= 1;
     transactions[1].finalize();
     let source = Block::new((*fixture.source.header).clone(), transactions);
-    assert_eq!(authenticate(&fixture.native, false, fixture.profile, fixture.native.selected, &fixture.grant, &fixture.terms,
-        &fixture.authorization, &fixture.acceptance, &source, &fixture.owners).unwrap_err().kind(), io::ErrorKind::InvalidData);
+    assert_eq!(
+        authenticate(
+            &fixture.native,
+            false,
+            fixture.profile,
+            fixture.native.selected,
+            &fixture.grant,
+            &fixture.terms,
+            &fixture.authorization,
+            &fixture.acceptance,
+            &source,
+            &fixture.owners
+        )
+        .unwrap_err()
+        .kind(),
+        io::ErrorKind::InvalidData
+    );
     for index in 0..8 {
         let mut changed = original.clone();
         changed[74 + FUNDING_TERMS_BYTES + index * MLDSA87_SIGNATURE_LEN] ^= 1;
@@ -228,17 +314,33 @@ fn gc2_funding_origin_rejects_old_format_and_wrong_original_owner() {
 }
 
 #[test]
-fn gc2_deal2_signed_source_parent_allows_linear_and_delayed_acceptance_only_on_its_selected_branch(){
-    let mut f=fixture();
-    let verify=|f:&Fixture,conditional|authenticate(&f.native,conditional,f.profile,f.native.selected,&f.grant,&f.terms,
-        &f.authorization,&f.acceptance,&f.source,&f.owners);
-    f.native.source=Some((f.source.hash(),f.terms.parent)); f.native.parent=f.source.hash();
-    assert_eq!(verify(&f,true).unwrap().original_parent(),f.terms.parent);
-    assert!(verify(&f,false).is_err());
-    f.native.parent=Hash64::from_u64_word(150);
-    assert!(verify(&f,true).is_ok());
-    f.native.same_branch=false;assert!(verify(&f,true).is_err());
-    f.native.same_branch=true;f.native.source=Some((f.source.hash(),Hash64::from_u64_word(151)));
-    assert!(verify(&f,true).is_err());
-    f.native.missing=true;assert_eq!(verify(&f,true).unwrap_err().kind(),io::ErrorKind::WouldBlock);
+fn gc2_deal2_signed_source_parent_allows_linear_and_delayed_acceptance_only_on_its_selected_branch() {
+    let mut f = fixture();
+    let verify = |f: &Fixture, conditional| {
+        authenticate(
+            &f.native,
+            conditional,
+            f.profile,
+            f.native.selected,
+            &f.grant,
+            &f.terms,
+            &f.authorization,
+            &f.acceptance,
+            &f.source,
+            &f.owners,
+        )
+    };
+    f.native.source = Some((f.source.hash(), f.terms.parent));
+    f.native.parent = f.source.hash();
+    assert_eq!(verify(&f, true).unwrap().original_parent(), f.terms.parent);
+    assert!(verify(&f, false).is_err());
+    f.native.parent = Hash64::from_u64_word(150);
+    assert!(verify(&f, true).is_ok());
+    f.native.same_branch = false;
+    assert!(verify(&f, true).is_err());
+    f.native.same_branch = true;
+    f.native.source = Some((f.source.hash(), Hash64::from_u64_word(151)));
+    assert!(verify(&f, true).is_err());
+    f.native.missing = true;
+    assert_eq!(verify(&f, true).unwrap_err().kind(), io::ErrorKind::WouldBlock);
 }

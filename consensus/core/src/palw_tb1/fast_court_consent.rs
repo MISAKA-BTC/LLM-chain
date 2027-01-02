@@ -175,11 +175,15 @@ pub(crate) fn original_template_terms(payload: &[u8]) -> Option<DutyTermsV1> {
         DutyRoleV1::Supplier => super::material_supplier::FUNDED_PAYLOAD_BYTES,
         DutyRoleV1::Panel => return None,
     };
-    if legacy.len() != expected { return None; }
+    if legacy.len() != expected {
+        return None;
+    }
     let terms = DutyTermsV1::deserialize(&mut tail).ok()?;
     (tail.len() == crate::mldsa87_primitives::MLDSA87_SIGNATURE_LEN
-        && terms.version == 1 && terms.role == role && terms.native_terms == native_terms(legacy))
-        .then_some(terms)
+        && terms.version == 1
+        && terms.role == role
+        && terms.native_terms == native_terms(legacy))
+    .then_some(terms)
 }
 
 pub(crate) fn legacy_payload(payload: &[u8]) -> Result<&[u8], &'static str> {

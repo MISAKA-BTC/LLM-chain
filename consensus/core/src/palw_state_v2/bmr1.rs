@@ -2,14 +2,14 @@
 //! same delta as its funding exposure. Untagged genesis reservations retain
 //! their original release contract.
 mod checked;
-pub(super) mod panel_v2;
-pub(super) mod minimal_review;
-pub(super) mod review_hold;
 pub(super) mod common_tb1;
+pub(super) mod formula;
+pub(super) mod minimal_review;
 pub(super) mod model_service;
+pub(super) mod panel_v2;
 pub(super) mod producer;
 pub(crate) mod qf1;
-pub(super) mod formula;
+pub(super) mod review_hold;
 use super::qf1_terminal_court::{TABLE, key};
 use super::*;
 use crate::palw_bmr1::{Lot, Purpose, Source};
@@ -37,7 +37,10 @@ impl PalwChainStateV2 {
     }
 
     pub(super) fn collect_bmr1_receipt_scope(
-        &self, model: Hash64, limit: u32, mut cancellations: Option<&mut Vec<crate::palw_bmr1::ReceiptCancellation>>,
+        &self,
+        model: Hash64,
+        limit: u32,
+        mut cancellations: Option<&mut Vec<crate::palw_bmr1::ReceiptCancellation>>,
     ) -> Result<crate::palw_bmr1::ReceiptScope, PalwStateV2Error> {
         use crate::palw_bmr1::ReceiptScope;
         use crate::palw_bond_budget_v1::{PALW_BUDGET_BLOCK_UNIT_V1, PalwBudgetOriginV1};
@@ -53,10 +56,15 @@ impl PalwChainStateV2 {
             let id = Hash64::from_bytes(k[prefix.len()..].try_into().map_err(|_| invalid("invalid BMR1 receipt key"))?);
             let funding: PalwBondKeyV2 = borsh::from_slice(v).map_err(|_| invalid("invalid BMR1 receipt funding"))?;
             let claim = self.claim(&id).ok_or(invalid("BMR1 receipt claim missing"))?;
-            let PalwClaimSourceV2::FreePrompt { quanta, spent } = &claim.source else { return Err(invalid("BMR1 receipt source changed")) };
+            let PalwClaimSourceV2::FreePrompt { quanta, spent } = &claim.source else {
+                return Err(invalid("BMR1 receipt source changed"));
+            };
             let used = u32::try_from(spent.len()).map_err(|_| invalid("invalid BMR1 receipt spend count"))?;
-            if claim.bond != funding || claim.class_id != model || matches!(claim.phase, PalwClaimPhaseV2::Voided { .. })
-                || used >= *quanta || spent.last().is_some_and(|i| i >= quanta)
+            if claim.bond != funding
+                || claim.class_id != model
+                || matches!(claim.phase, PalwClaimPhaseV2::Voided { .. })
+                || used >= *quanta
+                || spent.last().is_some_and(|i| i >= quanta)
             {
                 return Err(invalid("BMR1 receipt marker disagrees with claim"));
             }
@@ -75,7 +83,9 @@ impl PalwChainStateV2 {
             let budget = self.bond_budget().and_then(|book| book.claim_row(&id));
             let mut unissued = 0;
             if let Some(row) = budget {
-                if row.bond != funding || row.accepted_daa != claim.accepted_daa || row.model.is_some_and(|(class, _)| class != model)
+                if row.bond != funding
+                    || row.accepted_daa != claim.accepted_daa
+                    || row.model.is_some_and(|(class, _)| class != model)
                     || !matches!(row.origin, PalwBudgetOriginV1::FreePrompt | PalwBudgetOriginV1::Legacy)
                 {
                     return Err(invalid("BMR1 receipt budget source changed"));
@@ -89,7 +99,10 @@ impl PalwChainStateV2 {
                 hash.update([1]);
                 hash.update(borsh::to_vec(row).expect("fixed receipt budget"));
                 if row.open && row.origin == PalwBudgetOriginV1::FreePrompt {
-                    unissued = row.reserved.reward_sompi.checked_sub(row.consumed.reward_sompi)
+                    unissued = row
+                        .reserved
+                        .reward_sompi
+                        .checked_sub(row.consumed.reward_sompi)
                         .ok_or(invalid("BMR1 receipt reward exceeds original budget"))?;
                 }
             } else {
@@ -113,10 +126,13 @@ impl PalwChainStateV2 {
             scope.remaining_quanta += u64::from(quanta - used);
         }
         for (_, id) in qf1::exec_rights(self, model, room)? {
-            let funding = self.bond_budget().and_then(|book| book.claim_row(&id))
-                .ok_or(invalid("BMR1 EXEC funding absent"))?;
-            if !funding.open || !funding.live || funding.model.map(|m| m.0) != Some(model)
-                || funding.consumed.claims != 0 || !matches!(funding.origin, PalwBudgetOriginV1::Moe2ExecBound { .. }) {
+            let funding = self.bond_budget().and_then(|book| book.claim_row(&id)).ok_or(invalid("BMR1 EXEC funding absent"))?;
+            if !funding.open
+                || !funding.live
+                || funding.model.map(|m| m.0) != Some(model)
+                || funding.consumed.claims != 0
+                || !matches!(funding.origin, PalwBudgetOriginV1::Moe2ExecBound { .. })
+            {
                 return Err(invalid("BMR1 EXEC reward source changed"));
             }
             hash.update(b"BMR1/unissued/EXEC/v1");
@@ -158,7 +174,12 @@ pub(super) fn cancel_receipts(
         return Err(invalid);
     }
     let mut cancellations = Vec::new();
-    if builder.state.collect_bmr1_receipt_scope(model, qf1::review_limit(&builder.state, opening.terms.case_id)?, Some(&mut cancellations))? != signed {
+    if builder.state.collect_bmr1_receipt_scope(
+        model,
+        qf1::review_limit(&builder.state, opening.terms.case_id)?,
+        Some(&mut cancellations),
+    )? != signed
+    {
         return Err(invalid);
     }
     // The permanent model record rejects new awards. Keep the original EXEC
@@ -177,7 +198,11 @@ pub(super) fn cancel_receipts(
     Ok(())
 }
 
-pub(super) fn enroll_receipt(builder: &mut TransitionBuilder<'_>, claim: &PalwClaimStateV2, id: Hash64) -> Result<(), PalwStateV2Error> {
+pub(super) fn enroll_receipt(
+    builder: &mut TransitionBuilder<'_>,
+    claim: &PalwClaimStateV2,
+    id: Hash64,
+) -> Result<(), PalwStateV2Error> {
     if !builder.extras.private_common_admission {
         return Ok(());
     }
@@ -187,7 +212,11 @@ pub(super) fn enroll_receipt(builder: &mut TransitionBuilder<'_>, claim: &PalwCl
     builder.write_kernel_row_encoded_v1(TABLE, &receipt_key(claim.class_id, id), Some(&claim.bond))
 }
 
-pub(super) fn close_receipt(builder: &mut TransitionBuilder<'_>, id: Hash64, next: Option<&PalwClaimStateV2>) -> Result<(), PalwStateV2Error> {
+pub(super) fn close_receipt(
+    builder: &mut TransitionBuilder<'_>,
+    id: Hash64,
+    next: Option<&PalwClaimStateV2>,
+) -> Result<(), PalwStateV2Error> {
     let Some(route) = &builder.state.kernel_route else { return Ok(()) };
     let Some(old) = builder.state.claim(&id) else { return Ok(()) };
     if !matches!(old.source, PalwClaimSourceV2::FreePrompt { .. }) {
@@ -350,8 +379,12 @@ impl PalwChainStateV2 {
         self.bmr1_review_funding_with_policy(model, None, unspent_amount)
     }
 
-    pub fn bmr1_review_funding_with_policy(&self, model: Hash64, policy: Option<crate::palw_bmr1_consent::Policy>,
-        mut unspent_amount: impl FnMut(&crate::tx::TransactionOutpoint) -> Option<u64>) -> bool {
+    pub fn bmr1_review_funding_with_policy(
+        &self,
+        model: Hash64,
+        policy: Option<crate::palw_bmr1_consent::Policy>,
+        mut unspent_amount: impl FnMut(&crate::tx::TransactionOutpoint) -> Option<u64>,
+    ) -> bool {
         let capacity = policy.map_or(review_hold::PRIVATE_UNWIND_UNITS, |p| p.unwind_units);
         let mut previous = None;
         let mut funded = true;
@@ -374,7 +407,10 @@ impl PalwChainStateV2 {
         limit: u32,
         mut visit: impl FnMut(crate::palw_bmr1::RetirementDebit),
     ) -> Result<crate::palw_bmr1::RetirementLotScope, PalwStateV2Error> {
-        use crate::{palw_bmr1::{RetirementDebit, RetirementLotScope}, tx::TransactionOutpoint};
+        use crate::{
+            palw_bmr1::{RetirementDebit, RetirementLotScope},
+            tx::TransactionOutpoint,
+        };
         use sha3::{Digest, Sha3_512};
         let refused = PalwStateV2Error::DeltaMismatch;
         let route = self.kernel_route.as_ref().ok_or(refused("BMR1 scope has no native ledger"))?;
@@ -410,8 +446,8 @@ impl PalwChainStateV2 {
                 _ => return Err(refused("BMR1 verification lot in retirement scope")),
             }
             let current = projected.filter(|s| s.funding == bond).unwrap_or(source);
-            let (next, _) = current.retire(lot, model, lot.sequence)
-                .map_err(|_| refused("BMR1 lot cannot be debited from its funding source"))?;
+            let (next, _) =
+                current.retire(lot, model, lot.sequence).map_err(|_| refused("BMR1 lot cannot be debited from its funding source"))?;
             let burned_from_bond = source.reserved - next.reserved;
             visit(RetirementDebit {
                 lot,
@@ -427,24 +463,41 @@ impl PalwChainStateV2 {
 
     /// Decode the authenticated source or lot with its native owner and key grammar.
     /// Other table entries retain their existing, independent codecs.
-    pub fn predecessor_bmr1_row_v1(&self,table:u8,k:&[u8],raw:&[u8])->std::io::Result<Option<(&'static str,serde_json::Value)>>{
-        if table!=TABLE{return Ok(None);}
-        if k.len()==69 && k.first()==Some(&b'F'){
-            let source:Source=borsh::from_slice(raw)?;
-            if source_key(source.funding)!=k{return Err(std::io::Error::new(std::io::ErrorKind::InvalidData,"BMR1 source key mismatch"));}
-            let bond=self.bond(&source.funding);
-            return Ok(Some(("bmr1Principal",serde_json::json!({"transaction":source.funding.0.transaction_id,"outputIndex":source.funding.0.index,
+    pub fn predecessor_bmr1_row_v1(
+        &self,
+        table: u8,
+        k: &[u8],
+        raw: &[u8],
+    ) -> std::io::Result<Option<(&'static str, serde_json::Value)>> {
+        if table != TABLE {
+            return Ok(None);
+        }
+        if k.len() == 69 && k.first() == Some(&b'F') {
+            let source: Source = borsh::from_slice(raw)?;
+            if source_key(source.funding) != k {
+                return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "BMR1 source key mismatch"));
+            }
+            let bond = self.bond(&source.funding);
+            return Ok(Some((
+                "bmr1Principal",
+                serde_json::json!({"transaction":source.funding.0.transaction_id,"outputIndex":source.funding.0.index,
                 "owner":source.owner,"reservedSompi":source.reserved,"sequence":source.sequence,"registeredDaa":bond.map(|b|b.registered_daa),
-                "collateralSompi":bond.map(|b|b.collateral),"slashedSompi":bond.map(|b|b.slashed),"bondStatus":bond.map(|b|format!("{:?}",b.status))}))));
+                "collateralSompi":bond.map(|b|b.collateral),"slashedSompi":bond.map(|b|b.slashed),"bondStatus":bond.map(|b|format!("{:?}",b.status))}),
+            )));
         }
-        if k.len()==77 && k.first()==Some(&b'L'){
-            let lot:Lot=borsh::from_slice(raw)?;
-            if lot_key(lot.funding,lot.index)!=k{return Err(std::io::Error::new(std::io::ErrorKind::InvalidData,"BMR1 lot key mismatch"));}
-            return Ok(Some(("bmr1Lot",serde_json::json!({"transaction":lot.funding.0.transaction_id,"outputIndex":lot.funding.0.index,
+        if k.len() == 77 && k.first() == Some(&b'L') {
+            let lot: Lot = borsh::from_slice(raw)?;
+            if lot_key(lot.funding, lot.index) != k {
+                return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "BMR1 lot key mismatch"));
+            }
+            return Ok(Some((
+                "bmr1Lot",
+                serde_json::json!({"transaction":lot.funding.0.transaction_id,"outputIndex":lot.funding.0.index,
                 "owner":lot.owner,"lotIndex":lot.index,"model":lot.model,"purpose":format!("{:?}",lot.purpose),
-                "remainingSompi":lot.remaining,"liabilityUntil":lot.liability_until,"held":lot.held,"sequence":lot.sequence}))));
+                "remainingSompi":lot.remaining,"liabilityUntil":lot.liability_until,"held":lot.held,"sequence":lot.sequence}),
+            )));
         }
-        qf1::predecessor_contract_row_v1(k,raw)
+        qf1::predecessor_contract_row_v1(k, raw)
     }
 
     pub fn bmr1_source(&self, bond: PalwBondKeyV2) -> Option<Source> {
@@ -474,21 +527,39 @@ impl PalwChainStateV2 {
     /// A duty with another claim, role, funding outpoint or model supplies no liability.
     /// This read authenticates backing; the caller must establish the judgement and payees.
     pub fn bmr1_court_recovery_plan(
-        &self, judgement: Hash64, distribution: Hash64, claim: Hash64, model: Hash64,
-        defendant: Hash64, purpose: Purpose, ceiling: u64, duties: &[CourtLot],
+        &self,
+        judgement: Hash64,
+        distribution: Hash64,
+        claim: Hash64,
+        model: Hash64,
+        defendant: Hash64,
+        purpose: Purpose,
+        ceiling: u64,
+        duties: &[CourtLot],
     ) -> Result<(crate::palw_bmr1::RecoveryPlan, crate::palw_bmr1::Offence), crate::palw_bmr1::Refusal> {
-        self.bmr1_court_recovery_from_owner(judgement,distribution,claim,claim,model,defendant,purpose,ceiling,duties)
+        self.bmr1_court_recovery_from_owner(judgement, distribution, claim, claim, model, defendant, purpose, ceiling, duties)
     }
 
-    fn bmr1_court_recovery_from_owner(&self,judgement:Hash64,distribution:Hash64,claim:Hash64,pointer_owner:Hash64,model:Hash64,
-        defendant:Hash64,purpose:Purpose,ceiling:u64,duties:&[CourtLot])
-        ->Result<(crate::palw_bmr1::RecoveryPlan,crate::palw_bmr1::Offence),crate::palw_bmr1::Refusal>{
+    fn bmr1_court_recovery_from_owner(
+        &self,
+        judgement: Hash64,
+        distribution: Hash64,
+        claim: Hash64,
+        pointer_owner: Hash64,
+        model: Hash64,
+        defendant: Hash64,
+        purpose: Purpose,
+        ceiling: u64,
+        duties: &[CourtLot],
+    ) -> Result<(crate::palw_bmr1::RecoveryPlan, crate::palw_bmr1::Offence), crate::palw_bmr1::Refusal> {
         use crate::palw_bmr1::{RecoveryPlan, Refusal};
         let route = self.kernel_route.as_ref().ok_or(Refusal::WrongSource)?;
         let mut liabilities = Vec::with_capacity(duties.len());
         let mut subtotals = std::collections::BTreeMap::<PalwBondKeyV2, u64>::new();
         for &CourtLot { duty, bond, index, maximum } in duties {
-            if duty.purpose() != purpose { return Err(Refusal::WrongSource); }
+            if duty.purpose() != purpose {
+                return Err(Refusal::WrongSource);
+            }
             let priced = matches!(duty, Duty::Escrow) && formula::priced_court_escrow(self, bond, claim, model, index, maximum)?;
             if !priced && route.aux_row(TABLE, &duty.key(pointer_owner, bond)) != Some((bond, index)) {
                 return Err(Refusal::WrongSource);
@@ -496,8 +567,14 @@ impl PalwChainStateV2 {
             let lot = self.bmr1_lot(bond, index).ok_or(Refusal::WrongSource)?;
             let source = self.bmr1_source(bond).ok_or(Refusal::WrongSource)?;
             let backing = self.bond(&bond).ok_or(Refusal::WrongSource)?;
-            if lot.funding != bond || lot.index != index || !lot.held || index > source.sequence
-                || source.funding != bond || source.owner != defendant || backing.operator_id != defendant {
+            if lot.funding != bond
+                || lot.index != index
+                || !lot.held
+                || index > source.sequence
+                || source.funding != bond
+                || source.owner != defendant
+                || backing.operator_id != defendant
+            {
                 return Err(Refusal::WrongSource);
             }
             let subtotal = subtotals.entry(bond).or_default();
@@ -512,7 +589,8 @@ impl PalwChainStateV2 {
             RecoveryContract::Producer => qf1::split_for(route, qf1::PRODUCER40, claim),
             RecoveryContract::Service => qf1::service_split(route, claim),
             RecoveryContract::Legacy => Ok(crate::palw_bmr1::CourtSplit::Legacy49),
-        }.map_err(|_| Refusal::WrongSource)?;
+        }
+        .map_err(|_| Refusal::WrongSource)?;
         RecoveryPlan::open_for_contract(split, judgement, distribution, claim, model, defendant, purpose, ceiling, liabilities)
     }
 
@@ -520,18 +598,30 @@ impl PalwChainStateV2 {
     /// held or its inclusive liability horizon has not passed.
     pub(super) fn claim_lot_pins_material(&self, claim: Hash64, now: u64) -> Result<bool, PalwStateV2Error> {
         let Some(route) = &self.kernel_route else { return Ok(false) };
-        let model = self.claim(&claim).map(|record| record.class_id)
-            .or_else(|| self.moe3_award_receipt(claim).map(|record| record.model));
-        if model.is_some_and(|id| review_hold::scheduled_case(self, id).is_some()) { return Ok(true); }
-        let post_final_duties: &[Duty] = if self.qf1_has_post_final_contract(claim) {
-            &[Duty::Qf1Miner, Duty::Qf1Panel, Duty::Qf1Supplier]
-        } else { &[] };
-        for duty in [Duty::Executor, Duty::PanelSeat, Duty::GateCAttestor, Duty::Producer,
-            Duty::ReceiptRights, Duty::Escrow, Duty::CommonService].into_iter().chain(post_final_duties.iter().copied()) {
+        let model =
+            self.claim(&claim).map(|record| record.class_id).or_else(|| self.moe3_award_receipt(claim).map(|record| record.model));
+        if model.is_some_and(|id| review_hold::scheduled_case(self, id).is_some()) {
+            return Ok(true);
+        }
+        let post_final_duties: &[Duty] =
+            if self.qf1_has_post_final_contract(claim) { &[Duty::Qf1Miner, Duty::Qf1Panel, Duty::Qf1Supplier] } else { &[] };
+        for duty in [
+            Duty::Executor,
+            Duty::PanelSeat,
+            Duty::GateCAttestor,
+            Duty::Producer,
+            Duty::ReceiptRights,
+            Duty::Escrow,
+            Duty::CommonService,
+        ]
+        .into_iter()
+        .chain(post_final_duties.iter().copied())
+        {
             let mut prefix = vec![b'K', duty.tag()];
             prefix.extend_from_slice(claim.as_byte_slice());
-            for ((_, k), bytes) in route.aux.range((TABLE, prefix.clone())..)
-                .take_while(|((table, k), _)| *table == TABLE && k.starts_with(&prefix)) {
+            for ((_, k), bytes) in
+                route.aux.range((TABLE, prefix.clone())..).take_while(|((table, k), _)| *table == TABLE && k.starts_with(&prefix))
+            {
                 if !crate::palw_bmr1::is_duty_pointer(TABLE, k) {
                     return Err(PalwStateV2Error::DeltaMismatch("invalid material retention lot key"));
                 }
@@ -541,8 +631,10 @@ impl PalwChainStateV2 {
                 if lot.funding != bond || lot.index != index || lot.purpose != duty.purpose() {
                     return Err(PalwStateV2Error::DeltaMismatch("material retention lot differs from its duty"));
                 }
-                if lot.held || lot.liability_until.is_some_and(|until| now <= until)
-                    || review_hold::scheduled_case(self, lot.model).is_some() {
+                if lot.held
+                    || lot.liability_until.is_some_and(|until| now <= until)
+                    || review_hold::scheduled_case(self, lot.model).is_some()
+                {
                     return Ok(true);
                 }
             }
@@ -584,15 +676,16 @@ pub(super) fn registration_exposure(
     bond: PalwBondKeyV2,
     take: bool,
 ) -> Result<(), PalwStateV2Error> {
-    let amount = if take { builder.extras.bmr1_policy.map(|p| p.registrant_principal) }
-        else { qf1::registrant_amount(&builder.state, model)? }.unwrap_or(builder.params.registration_exposure_sompi());
+    let amount =
+        if take { builder.extras.bmr1_policy.map(|p| p.registrant_principal) } else { qf1::registrant_amount(&builder.state, model)? }
+            .unwrap_or(builder.params.registration_exposure_sompi());
     let pointer = key(b'J', &model.as_bytes());
     if !take && !builder.state.kernel_route.as_ref().is_some_and(|route| route.aux.contains_key(&(TABLE, pointer.clone()))) {
         let registered = builder.state.class(&model).map(|row| row.registered_daa);
         // A profile-wide flag does not name the reservation block. Keep the
         // previous exemption there. A public fence does: a class registered
         // after it must still have its lot.
-        if !bmr1_reservation_required_v1(&builder.extras, registered)
+        if !bmr1_reservation_required_v1(builder.extras, registered)
             || (builder.extras.common_admission_from_daa.is_none() && builder.state.effective_common_admission(model).is_none())
         {
             return Ok(());
@@ -626,14 +719,18 @@ pub(super) fn holder_lease_balance_key(bond: PalwBondKeyV2) -> Vec<u8> {
 
 impl PalwChainStateV2 {
     pub(super) fn tb1_holder_balance(&self, bond: PalwBondKeyV2) -> Result<u64, PalwStateV2Error> {
-        let Some(raw) = self.kernel_route.as_ref().and_then(|r| r.aux.get(&(TABLE, holder_lease_balance_key(bond)))) else { return Ok(0) };
+        let Some(raw) = self.kernel_route.as_ref().and_then(|r| r.aux.get(&(TABLE, holder_lease_balance_key(bond)))) else {
+            return Ok(0);
+        };
         borsh::from_slice(raw).map_err(|_| PalwStateV2Error::DeltaMismatch("invalid TB1 held balance"))
     }
 }
 
-pub(super) fn move_holder_lease(builder: &mut TransitionBuilder<'_>, lease: &crate::palw_tb1::rebootstrap::HolderLease, take: bool)
-    -> Result<(), PalwStateV2Error>
-{
+pub(super) fn move_holder_lease(
+    builder: &mut TransitionBuilder<'_>,
+    lease: &crate::palw_tb1::rebootstrap::HolderLease,
+    take: bool,
+) -> Result<(), PalwStateV2Error> {
     let id = lease.id();
     let bond = lease.funding;
     let held = builder.state.tb1_holder_balance(bond)?;
@@ -656,8 +753,8 @@ fn move_hold(
     let refused = PalwStateV2Error::DeltaMismatch;
     let route = builder.state.kernel_route.as_ref();
     let raw = route.and_then(|r| r.aux.get(&(TABLE, pointer.clone())));
-    let active: Option<(PalwBondKeyV2, u64)> = raw.map(|bytes| borsh::from_slice(bytes)).transpose()
-        .map_err(|_| refused("invalid BMR1 active lot pointer"))?;
+    let active: Option<(PalwBondKeyV2, u64)> =
+        raw.map(|bytes| borsh::from_slice(bytes)).transpose().map_err(|_| refused("invalid BMR1 active lot pointer"))?;
     if crate::palw_bmr1::is_duty_pointer(TABLE, &pointer)
         && let (Some(route), Some(raw)) = (route, raw)
     {
@@ -687,8 +784,12 @@ fn move_hold(
             return Err(refused("BMR1 duplicate live lot"));
         }
         let backing = builder.state.bond(&bond).ok_or(refused("BMR1 missing lot funding"))?;
-        let source =
-            builder.state.bmr1_source_checked_v1(bond)?.unwrap_or(Source { funding: bond, owner: backing.operator_id, reserved: 0, sequence: 0 });
+        let source = builder.state.bmr1_source_checked_v1(bond)?.unwrap_or(Source {
+            funding: bond,
+            owner: backing.operator_id,
+            reserved: 0,
+            sequence: 0,
+        });
         if source.owner != backing.operator_id || source.funding != bond {
             return Err(refused("BMR1 lot funding identity changed"));
         }
@@ -700,7 +801,13 @@ fn move_hold(
     } else {
         let (funding, index) = active.ok_or(refused("BMR1 missing active lot pointer"))?;
         let lot = builder.state.bmr1_lot(funding, index).ok_or(refused("BMR1 missing active lot"))?;
-        if funding != bond || lot.index != index || lot.funding != bond || lot.model != model || lot.purpose != purpose || lot.remaining != amount {
+        if funding != bond
+            || lot.index != index
+            || lot.funding != bond
+            || lot.model != model
+            || lot.purpose != purpose
+            || lot.remaining != amount
+        {
             return Err(refused("BMR1 release scope mismatch"));
         }
         let source = builder.state.bmr1_source(bond).ok_or(refused("BMR1 missing lot source"))?;
@@ -709,8 +816,10 @@ fn move_hold(
             return Err(refused("BMR1 lot funding identity changed"));
         }
         // The same lifecycle edge that closes the reservation clears its hold.
-        if lot.purpose.subject_to_retirement() && let Some(case) = review_hold::scheduled_case(&builder.state, model) {
-            (source, review_hold::detach(builder,case,lot)?)
+        if lot.purpose.subject_to_retirement()
+            && let Some(case) = review_hold::scheduled_case(&builder.state, model)
+        {
+            (source, review_hold::detach(builder, case, lot)?)
         } else {
             source.end_native_hold(lot).map_err(|_| refused("BMR1 lot release while liable"))?
         }
@@ -729,10 +838,9 @@ mod pointer_tests {
     fn court_recovery_never_defaults_mixed_contracts_to_legacy() {
         use crate::palw_bmr1::Refusal;
         use Duty::*;
-        for (a, b) in [
-            (Executor, Producer), (Qf1Miner, Escrow), (PanelSeat, Gc2G14),
-            (GateCAttestor, Gc2GateC), (Qf1Supplier, CommonService),
-        ] {
+        for (a, b) in
+            [(Executor, Producer), (Qf1Miner, Escrow), (PanelSeat, Gc2G14), (GateCAttestor, Gc2GateC), (Qf1Supplier, CommonService)]
+        {
             assert_eq!(a.purpose(), b.purpose());
             assert_eq!(RecoveryContract::resolve([a, b].into_iter()), Err(Refusal::WrongSource));
             assert_eq!(RecoveryContract::resolve([b, a].into_iter()), Err(Refusal::WrongSource));
@@ -758,8 +866,15 @@ mod pointer_tests {
         state.kernel_route = Some(route);
         assert!(state.claim_lot_pins_material(claim, 99).is_err());
         let lot = Lot {
-            funding: bond, owner: id(5), index: 1, model: id(6), purpose: Purpose::Panel,
-            remaining: 1, liability_until: Some(100), held: false, sequence: 1,
+            funding: bond,
+            owner: id(5),
+            index: 1,
+            model: id(6),
+            purpose: Purpose::Panel,
+            remaining: 1,
+            liability_until: Some(100),
+            held: false,
+            sequence: 1,
         };
         state.kernel_route.as_mut().unwrap().aux.insert((TABLE, lot_key(bond, 1)), borsh::to_vec(&lot).unwrap());
         assert!(!state.claim_lot_pins_material(id(7), 99).unwrap());

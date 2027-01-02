@@ -502,14 +502,7 @@ fn generator_rejects_unsupported_network_ids_before_wallet_lookup() {
 fn testnet_12_generator_constructs_pq_payment_from_network_defaults() -> Result<()> {
     let network = NetworkId::with_suffix(NetworkType::Testnet, 12);
     let payment_amount = kaspa_to_sompi(20.0);
-    let generator = generator(
-        network,
-        &[50.0],
-        &[],
-        None,
-        Fees::sender(Kaspa(1.0)),
-        &[(output_address, Sompi(payment_amount))],
-    )?;
+    let generator = generator(network, &[50.0], &[], None, Fees::sender(Kaspa(1.0)), &[(output_address, Sompi(payment_amount))])?;
 
     let pending = generator.generate_transaction()?.expect("payment funded by one simulated UTXO");
     let tx = pending.transaction();

@@ -134,7 +134,10 @@ pub fn simulate_call(snapshot: &EvmStateSnapshot, env: &EthCallEnv, call: &EthCa
 
 /// Non-persistent eth_call may inspect unreviewed code. Asset restrictions still apply.
 pub fn simulate_call_with_authority(
-    snapshot: &EvmStateSnapshot, env: &EthCallEnv, call: &EthCall, pq: Option<&crate::executor::PqExecutionAuthority>,
+    snapshot: &EvmStateSnapshot,
+    env: &EthCallEnv,
+    call: &EthCall,
+    pq: Option<&crate::executor::PqExecutionAuthority>,
 ) -> Result<EthCallOutcome, EvmExecError> {
     run_call(snapshot, env, call, pq, crate::pq_assets::ExecutionMode::ReadOnlySimulation)
 }
@@ -151,20 +154,21 @@ fn run_call(
     let gas_limit = effective_gas(call.gas_limit, env.gas_limit);
 
     // Build the tx env separately, then assign it (mirrors the executor pattern).
-    let mut txenv = TxEnv::default();
-    txenv.caller = to_address(&call.from);
-    txenv.transact_to = match &call.to {
-        Some(a) => TxKind::Call(to_address(a)),
-        None => TxKind::Create,
+    let txenv = TxEnv {
+        caller: to_address(&call.from),
+        transact_to: match &call.to {
+            Some(a) => TxKind::Call(to_address(a)),
+            None => TxKind::Create,
+        },
+        value: U256::from_be_bytes(call.value.to_be_bytes()),
+        data: call.data.clone().into(),
+        gas_limit,
+        // eth_call pays no fee; a zero basefee makes a zero gas price valid.
+        gas_price: U256::ZERO,
+        nonce: None, // read-only, no nonce check
+        chain_id: Some(env.chain_id),
+        ..Default::default()
     };
-    txenv.value = U256::from_be_bytes(call.value.to_be_bytes());
-    txenv.data = call.data.clone().into();
-    txenv.gas_limit = gas_limit;
-    // eth_call pays no fee; a zero basefee (below) makes a zero gas price valid.
-    txenv.gas_price = U256::ZERO;
-    // `None` nonce ⇒ revm skips the nonce check (read-only semantics).
-    txenv.nonce = None;
-    txenv.chain_id = Some(env.chain_id);
 
     let mut evm = Evm::builder()
         .with_external_context((pq, crate::mldsa_verify::work::Work::default()))
@@ -212,12 +216,14 @@ pub fn estimate_gas(snapshot: &EvmStateSnapshot, env: &EthCallEnv, call: &EthCal
 }
 
 pub fn estimate_gas_with_authority(
-    snapshot: &EvmStateSnapshot, env: &EthCallEnv, call: &EthCall, pq: Option<&crate::executor::PqExecutionAuthority>,
+    snapshot: &EvmStateSnapshot,
+    env: &EthCallEnv,
+    call: &EthCall,
+    pq: Option<&crate::executor::PqExecutionAuthority>,
 ) -> Result<u64, EvmExecError> {
     let cap = effective_gas(0, env.gas_limit);
-    let run = |gas_limit| {
-        run_call(snapshot, env, &EthCall { gas_limit, ..call.clone() }, pq, crate::pq_assets::ExecutionMode::Persistent)
-    };
+    let run =
+        |gas_limit| run_call(snapshot, env, &EthCall { gas_limit, ..call.clone() }, pq, crate::pq_assets::ExecutionMode::Persistent);
     let at_cap = run(cap)?;
     if !at_cap.success {
         return Err(EvmExecError::InvalidTx("execution reverted at the gas cap (cannot estimate gas)".to_string()));

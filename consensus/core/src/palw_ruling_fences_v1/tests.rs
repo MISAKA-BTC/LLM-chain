@@ -421,8 +421,11 @@ fn req_n4_1_a_nonpublic_evidence_route_earns_no_new_reward_or_weight() {
     assert!(palw_public_evidence_reward_refusal_v1(&sp, FENCE, None).is_some(), "nothing shows the evidence public");
     // The fold asks it at the claim gate with the reward gate's error and its own code.
     let objects = include_str!("../palw_state_v2/objects.rs");
-    assert!(objects.contains("crate::palw_ruling_fences_v1::palw_public_evidence_reward_refusal_v1(\n                builder.params,\n                ctx.daa_score,\n                public_job.as_deref(),"));
-    assert!(objects.contains("code: crate::palw_ruling_fences_v1::PALW_N4_NONPUBLIC_EVIDENCE_CODE_V1,"));
+    let signed = objects.split_whitespace().collect::<String>();
+    assert!(signed.contains("palw_tir_public_fold_v1::check_original_public_entry_v1(&builder.state,builder.params,builder.extras,ctx.daa_score,*class_id,public_job.as_deref(),Some(*claim_id),)"));
+    let entry = include_str!("../palw_tir_public_fold_v1.rs");
+    assert!(entry.contains("crate::palw_ruling_fences_v1::palw_public_evidence_reward_refusal_v1(params, now_daa, original)"));
+    assert!(entry.contains("code: crate::palw_ruling_fences_v1::PALW_N4_NONPUBLIC_EVIDENCE_CODE_V1,"));
 }
 
 /// REQ-N4-2: no retroactivity — a claim accepted below the fence (the gate is asked only at ACCEPTANCE, with the accepting block's
@@ -441,6 +444,7 @@ fn req_n4_2_claims_accepted_before_the_fence_keep_the_old_ruleset() {
     for src in [
         include_str!("../palw_state_v2.rs"),
         include_str!("../palw_state_v2/objects.rs"),
+        include_str!("../palw_tir_public_fold_v1.rs"),
         include_str!("../palw_state_v2/transition_builder.rs"),
         include_str!("../palw_state_v2/fold_read.rs"),
     ] {

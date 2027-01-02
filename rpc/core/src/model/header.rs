@@ -1,9 +1,8 @@
 use crate::RpcError;
-use borsh::{BorshDeserialize, BorshSerialize};
 use kaspa_consensus_core::{
     BlockHash, // PR-9.5e: block ids (hash, parents, pruning point) are Hash64
     BlueWorkType,
-    header::{CompressedParents, Header, Gc2HeaderExtension, GC2_HEADER_VERSION},
+    header::{CompressedParents, GC2_HEADER_VERSION, Gc2HeaderExtension, Header},
 };
 use kaspa_hashes::Hash64; // kaspa-pq (ADR-0004 / design §12): utxo_commitment is 64-byte BLAKE2b-512
 use workflow_serializer::prelude::*;

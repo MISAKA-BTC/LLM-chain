@@ -168,19 +168,28 @@ impl ExecInputTerms<'_> {
     /// byte-identical; the outer wrapper authenticates new runtime semantics.
     #[allow(clippy::too_many_arguments)]
     pub fn gc2_registration_preimage(
-        &self, profile: kaspa_consensus_core::palw_gc2::profile::Gc2Profile,
-        preparation: Hash64, rounds: &QualifiedExecPanel, owner: &MLDSA87VerificationKey,
-        max_tokens: usize, class: &kaspa_consensus_core::palw_tir_class_v1::PalwTirClassV1, base: &[u8],
+        &self,
+        profile: kaspa_consensus_core::palw_gc2::profile::Gc2Profile,
+        preparation: Hash64,
+        rounds: &QualifiedExecPanel,
+        owner: &MLDSA87VerificationKey,
+        max_tokens: usize,
+        class: &kaspa_consensus_core::palw_tir_class_v1::PalwTirClassV1,
+        base: &[u8],
     ) -> io::Result<Vec<u8>> {
-        let Some(super::qf1::Qf1Use::RegisteredHex64 { decoder, frame, ticket_qualified_panel: true, court_policy: Some(_), .. }) = self.qf1
-            else { return Err(invalid("GC2 registration requires a funded registered winner contract")); };
+        let Some(super::qf1::Qf1Use::RegisteredHex64 { decoder, frame, ticket_qualified_panel: true, court_policy: Some(_), .. }) =
+            self.qf1
+        else {
+            return Err(invalid("GC2 registration requires a funded registered winner contract"));
+        };
         if decoder.frame_tokens != kaspa_consensus_core::palw_gc2::runtime::SEED_TOKENS {
             return Err(invalid("GC2 registration must use the explicit full64 input geometry"));
         }
         let inner = self.registration_preimage(preparation, rounds, owner, max_tokens)?;
         let terms = kaspa_consensus_core::palw_gc2::runtime::derive_terms(profile, &inner, class, base, frame)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("GC2 registration runtime differs: {e:?}")))?;
-        kaspa_consensus_core::palw_gc2::registration::wrap(&inner, terms).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("GC2 registration wrapper: {e:?}")))
+        kaspa_consensus_core::palw_gc2::registration::wrap(&inner, terms)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("GC2 registration wrapper: {e:?}")))
     }
 
     /// Canonical owner-signed preimage committed by the EXEC registration key.
@@ -213,10 +222,13 @@ impl ExecInputTerms<'_> {
             None => None,
         };
         let input_len = if let Some(Qf1Use::RegisteredHex64 { decoder, frame, ticket_qualified_panel, .. }) = self.qf1 {
-            if self.class_id != decoder.class_id || self.model_root.as_bytes() != decoder.spec.inventory_root
-                || self.tokenizer.as_bytes() != decoder.spec.tokenizer_id || self.moe2_quote.is_none()
+            if self.class_id != decoder.class_id
+                || self.model_root.as_bytes() != decoder.spec.inventory_root
+                || self.tokenizer.as_bytes() != decoder.spec.tokenizer_id
+                || self.moe2_quote.is_none()
                 || self.max_leaves < decoder.required_trace_capacity(n, ticket_qualified_panel)
-                || !decoder.matches_frame(frame) || !decoder.accepts_exec(self.vocab, self.max_positions, n, self.decode_tokens)
+                || !decoder.matches_frame(frame)
+                || !decoder.accepts_exec(self.vocab, self.max_positions, n, self.decode_tokens)
             {
                 return Err(invalid("paid HEX64 registration differs from the registered decoder or funded terms"));
             }
@@ -250,10 +262,20 @@ impl ExecInputTerms<'_> {
         self.threshold()?;
         let job = prompt_token_ids_root_v1(self.job_tokens).map_err(|_| invalid("invalid job token commitment"))?;
         let mut c = Vec::new();
-        if let Some(Qf1Use::RegisteredHex64 { decoder, accepted, source_digest, ticket_qualified_panel, court_policy, post_final, deferred_award, .. }) = self.qf1 {
+        if let Some(Qf1Use::RegisteredHex64 {
+            decoder,
+            accepted,
+            source_digest,
+            ticket_qualified_panel,
+            court_policy,
+            post_final,
+            deferred_award,
+            ..
+        }) = self.qf1
+        {
             use kaspa_consensus_core::palw_tb1::exec_registration::{
-                HEX64_COURT_CONTEXT_DOMAIN, HEX64_DEFERRED_AWARD_DOMAIN, HEX64_PAID_CONTEXT_DOMAIN,
-                HEX64_POST_FINAL_DOMAIN, HEX64_TICKET_QUALIFIED_DOMAIN,
+                HEX64_COURT_CONTEXT_DOMAIN, HEX64_DEFERRED_AWARD_DOMAIN, HEX64_PAID_CONTEXT_DOMAIN, HEX64_POST_FINAL_DOMAIN,
+                HEX64_TICKET_QUALIFIED_DOMAIN,
             };
             let domain = match (deferred_award, post_final, court_policy, ticket_qualified_panel) {
                 (Some(_), Some(_), _, _) => HEX64_DEFERRED_AWARD_DOMAIN,
@@ -307,18 +329,36 @@ impl ExecInputTerms<'_> {
         for value in [self.max_leaves, self.open_daa, self.deadline_exclusive_daa] {
             c.extend_from_slice(&value.to_be_bytes());
         }
-        if let Some(Qf1Use::RegisteredHex64 { court_policy: Some(clock), local_evidence_policy, split_filing_policy, ticket_qualified_panel, .. }) = self.qf1 {
-            if !ticket_qualified_panel || clock.deadlines(self.open_daa, self.deadline_exclusive_daa,
-                self.moe2_quote.ok_or_else(|| invalid("missing winner funding"))?.deadline).is_none() {
+        if let Some(Qf1Use::RegisteredHex64 {
+            court_policy: Some(clock),
+            local_evidence_policy,
+            split_filing_policy,
+            ticket_qualified_panel,
+            ..
+        }) = self.qf1
+        {
+            if !ticket_qualified_panel
+                || clock
+                    .deadlines(
+                        self.open_daa,
+                        self.deadline_exclusive_daa,
+                        self.moe2_quote.ok_or_else(|| invalid("missing winner funding"))?.deadline,
+                    )
+                    .is_none()
+            {
                 return Err(invalid("insufficient signed HEX64 Court horizons"));
             }
             c.extend(borsh::to_vec(&clock)?);
             if let Some(policy) = local_evidence_policy {
-                if !policy.valid() { return Err(invalid("invalid local evidence contract")); }
+                if !policy.valid() {
+                    return Err(invalid("invalid local evidence contract"));
+                }
                 c.extend_from_slice(kaspa_consensus_core::palw_tb1::exec_registration::LOCAL_EVIDENCE_TAG);
                 c.extend(borsh::to_vec(&policy)?);
                 if let Some(split) = split_filing_policy {
-                    if !split.valid() { return Err(invalid("invalid independent filing contract")); }
+                    if !split.valid() {
+                        return Err(invalid("invalid independent filing contract"));
+                    }
                     c.extend_from_slice(kaspa_consensus_core::palw_tb1::exec_registration::SPLIT_FILING_TAG);
                     c.extend(borsh::to_vec(&split)?);
                 }
@@ -613,7 +653,8 @@ impl<'a> ExecInputBatch<'a> {
         slot: u64,
         max_close_bytes: usize,
     ) -> io::Result<BranchExecInput<'a>> {
-        let parent = state.last_point().ok_or(kaspa_consensus_core::palw_state_v2::CertifiedExecReadError::MissingPoint { close })?.block;
+        let parent =
+            state.last_point().ok_or(kaspa_consensus_core::palw_state_v2::CertifiedExecReadError::MissingPoint { close })?.block;
         let (receipt, certificate) = state.read_certified_exec(parent, close)?;
         let closure = if native.get_sink() == parent {
             match native.palw_tb1_certified_exec(parent, close) {
@@ -871,7 +912,10 @@ impl<'a> ExecInputBatch<'a> {
     ) -> io::Result<DerivedExecInput<'a>> {
         let entry = self.entries.get(&slot).ok_or_else(|| invalid("unknown closed EXEC slot"))?;
         let (c, terms) = (&entry.context, entry.terms);
-        if kaspa_consensus_core::palw_gc2::registration::split_wrapper(c).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("invalid GC2 wrapper: {e:?}")))?.is_some() {
+        if kaspa_consensus_core::palw_gc2::registration::split_wrapper(c)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("invalid GC2 wrapper: {e:?}")))?
+            .is_some()
+        {
             return Err(invalid("GC2 input requires the full-width runtime and native anchor, not a legacy EXEC seed"));
         }
         let (attempt, tokens) = if let Some(mode) = terms.qf1 {
@@ -1007,7 +1051,10 @@ impl DerivedExecInput<'_> {
         let terms = self.terms;
         let frame = terms.qf1.ok_or("signed EXEC input has no QF1 frame")?.admitted().map_err(|e| e.to_string())?;
         Ok(misaka_palw_tir_exec::node::qf1::Identity {
-            descriptor: frame.instance_descriptor, inventory: terms.model_root, class: terms.class_id, tokenizer: terms.tokenizer,
+            descriptor: frame.instance_descriptor,
+            inventory: terms.model_root,
+            class: terms.class_id,
+            tokenizer: terms.tokenizer,
         })
     }
 
@@ -1044,14 +1091,25 @@ impl DerivedExecInput<'_> {
         let frame = terms.qf1.ok_or_else(|| invalid("signed EXEC input has no QF1 frame"))?.admitted()?;
         let input = misaka_palw_tir_exec::node::qf1::input_root(self.attempt, &self.tokens).map_err(invalid)?;
         let mut command = std::process::Command::new(paths.executable);
-        command.arg("trace").arg(paths.model).arg(input_json)
-            .arg(terms.decode_tokens.to_string()).arg(terms.max_leaves.to_string())
-            .arg("--runtime-config").arg(paths.runtime_config)
-            .arg("--trace-context").arg(faster_hex::hex_string(&self.registration_key))
-            .arg(faster_hex::hex_string(&self.attempt)).arg(self.context_digest.to_string())
-            .arg("--fixed-target").arg(faster_hex::hex_string(&terms.target))
-            .arg("--exec-binding").arg(frame.instance_descriptor.to_string())
-            .arg(terms.model_root.to_string()).arg(terms.class_id.to_string()).arg(terms.tokenizer.to_string())
+        command
+            .arg("trace")
+            .arg(paths.model)
+            .arg(input_json)
+            .arg(terms.decode_tokens.to_string())
+            .arg(terms.max_leaves.to_string())
+            .arg("--runtime-config")
+            .arg(paths.runtime_config)
+            .arg("--trace-context")
+            .arg(faster_hex::hex_string(&self.registration_key))
+            .arg(faster_hex::hex_string(&self.attempt))
+            .arg(self.context_digest.to_string())
+            .arg("--fixed-target")
+            .arg(faster_hex::hex_string(&terms.target))
+            .arg("--exec-binding")
+            .arg(frame.instance_descriptor.to_string())
+            .arg(terms.model_root.to_string())
+            .arg(terms.class_id.to_string())
+            .arg(terms.tokenizer.to_string())
             .arg(faster_hex::hex_string(&input.digest));
         self.check_live(native)?;
         Ok(command)
@@ -1155,17 +1213,18 @@ impl DerivedExecInput<'_> {
 }
 
 #[cfg(feature = "private-tb1-tir")]
-mod original;
-#[cfg(feature = "private-tb1-tir")]
 mod fow1_certification;
+#[cfg(feature = "private-tb1-tir")]
+mod original;
 #[cfg(feature = "private-tb1-tir")]
 mod worker;
 #[cfg(feature = "private-tb1-tir")]
-pub use worker::{Qf1WorkerOriginal, Qf1WorkerPaths};
-#[cfg(feature = "private-tb1-tir")]
 pub use original::{
-    BranchQf1Execution, LOCAL_ORIGINAL_DOMAIN, LocalOriginal, LocalOriginalBody, PanelApprovedQf1Execution, PublicEndFollowUp, PublicOriginalAudit, Qf1AwardPreparationError,
+    BranchQf1Execution, LOCAL_ORIGINAL_DOMAIN, LocalOriginal, LocalOriginalBody, PanelApprovedQf1Execution, PublicEndFollowUp,
+    PublicOriginalAudit, Qf1AwardPreparationError,
 };
+#[cfg(feature = "private-tb1-tir")]
+pub use worker::{Qf1WorkerOriginal, Qf1WorkerPaths};
 
 #[cfg(feature = "private-tb1-tir")]
 pub mod panel_cut;

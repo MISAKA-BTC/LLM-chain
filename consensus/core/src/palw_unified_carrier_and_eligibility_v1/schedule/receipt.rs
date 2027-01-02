@@ -47,18 +47,36 @@ impl ScheduleBatch<'_> {
         if publication.block() != certificate_block || !publication.is_schedule_control(policy) {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "SCHEDULE publication requires a verified control carrier"));
         }
-        self.published_at_window(native, parent, anchor, certificate_block, prepared, limits, freeze_state, policy, publication.inclusion_window())
+        self.published_at_window(
+            native,
+            parent,
+            anchor,
+            certificate_block,
+            prepared,
+            limits,
+            freeze_state,
+            policy,
+            publication.inclusion_window(),
+        )
     }
 
     /// Reopen the clock recorded by the same native transition on restart
     /// or IBD. Authenticate its elapsed time again at the certificate parent.
     #[allow(clippy::too_many_arguments)]
     pub fn read_published_schedule(
-        &self, native: &dyn ConsensusApi, parent: Hash64, anchor: Hash64, certificate_block: Hash64,
-        prepared: &SchedulePreparation<'_>, limits: PublicationLimits, freeze_state: &PalwChainStateV2,
-        policy: &SchedulePolicy, certificate_state: &PalwChainStateV2,
+        &self,
+        native: &dyn ConsensusApi,
+        parent: Hash64,
+        anchor: Hash64,
+        certificate_block: Hash64,
+        prepared: &SchedulePreparation<'_>,
+        limits: PublicationLimits,
+        freeze_state: &PalwChainStateV2,
+        policy: &SchedulePolicy,
+        certificate_state: &PalwChainStateV2,
     ) -> io::Result<PublishedSchedule> {
-        let clock = certificate_state.publication_window(certificate_block)
+        let clock = certificate_state
+            .publication_window(certificate_block)
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing admitted SCHEDULE control clock"))?;
         let parent_block = native.get_selected_parent_hash(certificate_block).map_err(io::Error::other)?;
         let daa = native.get_header(certificate_block).map_err(io::Error::other)?.daa_score;
@@ -71,15 +89,23 @@ impl ScheduleBatch<'_> {
 
     #[allow(clippy::too_many_arguments)]
     fn published_at_window(
-        &self, native: &dyn ConsensusApi, parent: Hash64, anchor: Hash64, certificate_block: Hash64,
-        prepared: &SchedulePreparation<'_>, limits: PublicationLimits, freeze_state: &PalwChainStateV2,
-        policy: &SchedulePolicy, clock: crate::palw_state_v2::exec_carrier::InclusionWindow,
+        &self,
+        native: &dyn ConsensusApi,
+        parent: Hash64,
+        anchor: Hash64,
+        certificate_block: Hash64,
+        prepared: &SchedulePreparation<'_>,
+        limits: PublicationLimits,
+        freeze_state: &PalwChainStateV2,
+        policy: &SchedulePolicy,
+        clock: crate::palw_state_v2::exec_carrier::InclusionWindow,
     ) -> io::Result<PublishedSchedule> {
         let invalid = |msg| io::Error::new(io::ErrorKind::InvalidData, msg);
         let point = freeze_state.last_point().ok_or_else(|| invalid("missing SCHEDULE freeze state"))?;
         let freeze = self.freeze;
         let header = native.get_header(certificate_block).map_err(io::Error::other)?;
-        if prepared.plan_anchor != Some(policy.plan_anchor) || point.block != self.freeze_block
+        if prepared.plan_anchor != Some(policy.plan_anchor)
+            || point.block != self.freeze_block
             || point.daa_score < policy.activation_daa
             || freeze.policy_generation != policy.generation
             || freeze.carrier_network != policy.carrier_network
@@ -99,7 +125,8 @@ impl ScheduleBatch<'_> {
             return Err(invalid("publication is too late for the frozen future slots"));
         }
         let seed = self.published_seed(native, parent, anchor, certificate_block, prepared, limits)?;
-        let inventory = freeze_state.frozen_exec_inventory(freeze, self.freeze_block)?
+        let inventory = freeze_state
+            .frozen_exec_inventory(freeze, self.freeze_block)?
             .ok_or_else(|| invalid("missing SCHEDULE frozen inventory"))?;
         for (&work, &purpose) in &inventory.credits {
             let hold = CreditHold { freeze: freeze.clone(), freeze_block: self.freeze_block, purpose };
@@ -112,8 +139,14 @@ impl ScheduleBatch<'_> {
 }
 
 impl PublishedSchedule {
-    pub(super) fn from_inventory(freeze_state: &PalwChainStateV2, policy: &SchedulePolicy, freeze: ScheduleFreeze,
-        freeze_block: Hash64, seed: ScheduleSeed, timing: PublicationTiming) -> io::Result<Self> {
+    pub(super) fn from_inventory(
+        freeze_state: &PalwChainStateV2,
+        policy: &SchedulePolicy,
+        freeze: ScheduleFreeze,
+        freeze_block: Hash64,
+        seed: ScheduleSeed,
+        timing: PublicationTiming,
+    ) -> io::Result<Self> {
         let invalid = |msg| io::Error::new(io::ErrorKind::InvalidData, msg);
         let inventory = freeze_state
             .frozen_exec_inventory(&freeze, freeze_block)?
@@ -139,7 +172,9 @@ impl PublishedSchedule {
             .ok_or_else(|| invalid("SCHEDULE inventory exceeds eligible slots"))?;
         let mut assignments = BTreeMap::new();
         for (slot, (work, purpose)) in assigned {
-            let miner = freeze_state.schedule_credit_owner(work, purpose, freeze.allocation_policy).ok_or_else(|| invalid("SCHEDULE credit lacks its original award"))?;
+            let miner = freeze_state
+                .schedule_credit_owner(work, purpose, freeze.allocation_policy)
+                .ok_or_else(|| invalid("SCHEDULE credit lacks its original award"))?;
             assignments.insert(slot, (work, purpose, miner));
         }
         Ok(PublishedSchedule {

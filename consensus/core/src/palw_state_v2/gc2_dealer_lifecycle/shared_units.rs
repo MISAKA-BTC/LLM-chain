@@ -174,8 +174,8 @@ pub(in crate::palw_state_v2) fn read(route: &PalwKernelRouteStateV1, id: Hash64)
     let Some(pending) = plan2::read_pending(route, id)? else {
         return if raw.is_some() { Err(invalid("orphan shared dealer calendar")) } else { Ok(None) };
     };
-    if route.aux.contains_key(&(TABLE,key(super::selected_slots::PREFIX,id))) {
-        if raw.is_some() || plan2::opening(route,&pending)?.is_none_or(|p|!plan2::uses_selected_funding(p.version)) {
+    if route.aux.contains_key(&(TABLE, key(super::selected_slots::PREFIX, id))) {
+        if raw.is_some() || plan2::opening(route, &pending)?.is_none_or(|p| !plan2::uses_selected_funding(p.version)) {
             return Err(invalid("mixed GC2 selected-position and original interval reservations"));
         }
         return Ok(None);

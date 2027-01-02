@@ -33,7 +33,12 @@ pub fn array<const N: usize>(input: &mut &[u8]) -> Result<[u8; N], String> {
     Ok(take(input, N)?.try_into().expect("exact length"))
 }
 
-pub fn headers(spec: &[u8; 64], attempt: &[u8; 32], ticket: &[u8; 32], witness: &mut &[u8]) -> Result<([u64; 4], [Hash64; 4]), String> {
+pub fn headers(
+    spec: &[u8; 64],
+    attempt: &[u8; 32],
+    ticket: &[u8; 32],
+    witness: &mut &[u8],
+) -> Result<([u64; 4], [Hash64; 4]), String> {
     let mut counts = [0u64; 4];
     let mut roots = [Hash64::from_bytes([0; 64]); 4];
     for (n, root) in counts.iter_mut().zip(&mut roots) {
@@ -82,7 +87,9 @@ pub(crate) fn verify_work_leaf(
     root: Hash64,
     path: &mut &[u8],
 ) -> Result<(), String> {
-    if index >= count { return Err("work leaf outside committed tree".into()); }
+    if index >= count {
+        return Err("work leaf outside committed tree".into());
+    }
     let leaf = hash(b"MISAKA/PALW/TIR/hex64-work/leaf/v1", &[&[kind], &index.to_le_bytes(), bytes]);
     let top = path_top(index, count, leaf, path)?;
     if hash(b"MISAKA/PALW/TIR/hex64-work/root/v1", &[spec, attempt, &[kind], &count.to_le_bytes(), &top.as_bytes()]) != root {

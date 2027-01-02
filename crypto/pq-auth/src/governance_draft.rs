@@ -17,8 +17,8 @@ use kaspa_hashes::{Hash64, blake2b_512_keyed};
 use std::collections::BTreeSet;
 
 mod checkpoint;
-pub mod transport;
 pub mod recovery_v2;
+pub mod transport;
 pub use checkpoint::VoteReservation;
 
 const UPDATE: &[u8] = b"MISAKA/draft/crypto/update/yes";
@@ -142,7 +142,7 @@ impl FrozenDecision<'_> {
         };
         let n = self.roster.len();
         // Same seat bound as the existing freeze verifier.
-        if !(4..=64).contains(&n) || (n - 1) % 3 != 0 {
+        if !(4..=64).contains(&n) || !(n - 1).is_multiple_of(3) {
             return Err(Rejection::InvalidRoster);
         }
         let next = self.generation.checked_add(1).ok_or(Rejection::InvalidGeneration)?;
@@ -248,7 +248,7 @@ impl EmergencyPlan {
     /// window: those are bound separately by the signed freeze transcript.
     pub fn commitment(&self, ctx: &FrozenDecision<'_>) -> Result<Hash64, Rejection> {
         let n = ctx.roster.len();
-        if !(4..=64).contains(&n) || (n - 1) % 3 != 0 || ctx.roster.iter().any(|s| s.keys.len() != slh::PK_LEN) {
+        if !(4..=64).contains(&n) || !(n - 1).is_multiple_of(3) || ctx.roster.iter().any(|s| s.keys.len() != slh::PK_LEN) {
             return Err(Rejection::InvalidRoster);
         }
         let mut bytes = Vec::new();

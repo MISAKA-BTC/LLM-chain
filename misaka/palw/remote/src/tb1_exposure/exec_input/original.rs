@@ -247,10 +247,12 @@ impl BranchExecInput<'_> {
         let source = Moe2AwardSource::from_transactions(original.transactions.iter()).map_err(|e| invalid(e.reason()))?;
         source.reference.check_parent_reservation(parent, candidate_daa).map_err(invalid)?;
         let close = read_accepted_block(native, execution.close)?;
-        let work = resolve_final_work(
-            &self.input.chain, parent, source, &close, &original, &disclosure[TAG.len()..],
-        ).map_err(|why| io::Error::other(format!("FOW1 Final work unavailable: {why:?}")))?;
-        if work.key() != execution.work || Qf1TerminalUpdate::fow1_final_marker(parent, self.parent, candidate_daa, &work, config.palw_current_protocol_cut()).is_none() {
+        let work = resolve_final_work(&self.input.chain, parent, source, &close, &original, &disclosure[TAG.len()..])
+            .map_err(|why| io::Error::other(format!("FOW1 Final work unavailable: {why:?}")))?;
+        if work.key() != execution.work
+            || Qf1TerminalUpdate::fow1_final_marker(parent, self.parent, candidate_daa, &work, config.palw_current_protocol_cut())
+                .is_none()
+        {
             return Err(invalid("FOW1 Final is unavailable for this candidate"));
         }
         if stable_import_epoch(native)? != epoch || native.get_sink() != self.parent {
@@ -543,8 +545,12 @@ impl PublicEndFollowUp {
     /// before consuming newly published responses. Model replay is unnecessary
     /// while the exact same publication remains on the selected history.
     pub fn resume(
-        self, inputs: &ExecInputBatch<'_>, native: &dyn ConsensusApi, state: &PalwChainStateV2,
-        max_close_bytes: usize, max_reply_blocks: usize,
+        self,
+        inputs: &ExecInputBatch<'_>,
+        native: &dyn ConsensusApi,
+        state: &PalwChainStateV2,
+        max_close_bytes: usize,
+        max_reply_blocks: usize,
     ) -> io::Result<PublicOriginalAudit> {
         let epoch = crate::tb1_exposure::stable_import_epoch(native)?;
         let (block, branch) = inputs.live_original_branch(native, state, self.original, max_close_bytes)?;
@@ -584,16 +590,25 @@ impl<'a> ExecInputBatch<'a> {
     /// Independently replay a discovered claim and localize a signed geometry
     /// violation or inspect published terminal openings. Unlocalized mismatches stay unresolved.
     pub fn audit_live_original(
-        &self, native: &dyn ConsensusApi, state: &PalwChainStateV2, original: Hash64,
-        max_close_bytes: usize, model: &misaka_palw_tir_exec::node::qf1::LocalInstance<'_>,
+        &self,
+        native: &dyn ConsensusApi,
+        state: &PalwChainStateV2,
+        original: Hash64,
+        max_close_bytes: usize,
+        model: &misaka_palw_tir_exec::node::qf1::LocalInstance<'_>,
     ) -> io::Result<PublicOriginalAudit> {
         self.audit_live_original_with_budget(native, state, original, max_close_bytes, model, 64)
     }
 
     /// Limit the number of selected block bodies read to recover shared openings.
     pub fn audit_live_original_with_budget(
-        &self, native: &dyn ConsensusApi, state: &PalwChainStateV2, original: Hash64,
-        max_close_bytes: usize, model: &misaka_palw_tir_exec::node::qf1::LocalInstance<'_>, max_reply_blocks: usize,
+        &self,
+        native: &dyn ConsensusApi,
+        state: &PalwChainStateV2,
+        original: Hash64,
+        max_close_bytes: usize,
+        model: &misaka_palw_tir_exec::node::qf1::LocalInstance<'_>,
+        max_reply_blocks: usize,
     ) -> io::Result<PublicOriginalAudit> {
         let epoch = crate::tb1_exposure::stable_import_epoch(native)?;
         let (block, branch) = self.live_original_branch(native, state, original, max_close_bytes)?;
@@ -601,7 +616,11 @@ impl<'a> ExecInputBatch<'a> {
             return Ok(PublicOriginalAudit::AlreadyRefuted);
         }
         let mut generation = self.audit_material_directory.as_ref().map(|dir| dir.join(original.to_string()));
-        if let Some(path) = &generation && !path.join("manifest").try_exists()? { generation = None; }
+        if let Some(path) = &generation
+            && !path.join("manifest").try_exists()?
+        {
+            generation = None;
+        }
         let scratch = generation.as_ref().map(|_| model.temporary_audit_job()).transpose()?;
         let replay_model = scratch.as_ref().map_or(model, |(job, _)| job);
         let (claimed, trace) = branch.replay_accepted_trace(native, block, original, replay_model, scratch.is_some())?;
@@ -612,9 +631,12 @@ impl<'a> ExecInputBatch<'a> {
             && let Some(filing) = branch.public_input_root_case(native, state, original)?
         {
             PublicOriginalAudit::ExecInput { filing }
-        } else if claimed.counts == actual.counts && claimed.roots[3] == actual.roots[3]
+        } else if claimed.counts == actual.counts
+            && claimed.roots[3] == actual.roots[3]
             && let Some(filing) = branch.check_public_terminal_relation(
-                native, state, original,
+                native,
+                state,
+                original,
                 kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::Qf1TerminalRelation::End,
                 &super::end_case::encode_end(&trace.end_openings)?,
             )?
@@ -623,7 +645,8 @@ impl<'a> ExecInputBatch<'a> {
         } else if let Some(filing) = branch.public_trace_geometry_case(native, state, original, model)? {
             PublicOriginalAudit::TraceGeometry { filing }
         } else if let (Some(generation), Some(local)) = (generation.as_deref(), trace.retained_generation.as_deref())
-            && let Some(filing) = branch.public_retained_tir_case(native, state, original, model, &claimed, generation, &trace, local)?
+            && let Some(filing) =
+                branch.public_retained_tir_case(native, state, original, model, &claimed, generation, &trace, local)?
         {
             PublicOriginalAudit::TirLane { filing }
         } else {
@@ -637,7 +660,11 @@ impl<'a> ExecInputBatch<'a> {
 
     /// Resolve the live receipt and its published EXEC reference at one selected tip.
     pub fn live_original_branch(
-        &self, native: &dyn ConsensusApi, state: &PalwChainStateV2, original: Hash64, max_close_bytes: usize,
+        &self,
+        native: &dyn ConsensusApi,
+        state: &PalwChainStateV2,
+        original: Hash64,
+        max_close_bytes: usize,
     ) -> io::Result<(Hash64, BranchExecInput<'a>)> {
         let point = state.last_point().ok_or(io::ErrorKind::WouldBlock)?;
         let epoch = crate::tb1_exposure::stable_import_epoch(native)?;
@@ -646,7 +673,7 @@ impl<'a> ExecInputBatch<'a> {
         }
         let (block, _) = state.qf1_original_receipt(original).ok_or(io::ErrorKind::NotFound)?;
         state.qf1_filing_end(original).ok_or(io::ErrorKind::InvalidData)?;
-        if !state.qf1_filing_open_at(original,point.daa_score) {
+        if !state.qf1_filing_open_at(original, point.daa_score) {
             return Err(io::ErrorKind::TimedOut.into());
         }
         let source = read_accepted_block(native, block)?;
@@ -666,29 +693,48 @@ impl BranchExecInput<'_> {
     /// Independently determine Stop before rebuilding the trace. The producer's
     /// signed length is part of the comparison, including when it is wrong.
     pub fn replay_accepted_original(
-        &self, native: &dyn ConsensusApi, block: Hash64, original: Hash64, instance: &misaka_palw_tir_exec::node::qf1::LocalInstance<'_>,
+        &self,
+        native: &dyn ConsensusApi,
+        block: Hash64,
+        original: Hash64,
+        instance: &misaka_palw_tir_exec::node::qf1::LocalInstance<'_>,
     ) -> io::Result<(LocalOriginalBody, LocalOriginalBody)> {
         let (body, trace) = self.replay_accepted_trace(native, block, original, instance, false)?;
         Ok((body, LocalOriginalBody::from_trace(&trace)))
     }
 
     fn public_retained_tir_case(
-        &self, native: &dyn ConsensusApi, state: &PalwChainStateV2, original: Hash64,
-        model: &misaka_palw_tir_exec::node::qf1::LocalInstance<'_>, claimed: &LocalOriginalBody,
-        generation: &std::path::Path, trace: &LocalTrace, local: &std::path::Path,
+        &self,
+        native: &dyn ConsensusApi,
+        state: &PalwChainStateV2,
+        original: Hash64,
+        model: &misaka_palw_tir_exec::node::qf1::LocalInstance<'_>,
+        claimed: &LocalOriginalBody,
+        generation: &std::path::Path,
+        trace: &LocalTrace,
+        local: &std::path::Path,
     ) -> io::Result<Option<[Vec<u8>; 2]>> {
-        let root = TreeRoot::from_claimed_digest(self.input.attempt, TreeKind::Trace, claimed.counts[3],
-            claimed.roots[3].as_bytes()).map_err(invalid)?;
+        let root = TreeRoot::from_claimed_digest(self.input.attempt, TreeKind::Trace, claimed.counts[3], claimed.roots[3].as_bytes())
+            .map_err(invalid)?;
         let material = RetainedOriginal::open(generation, root, claimed.ticket)?;
         let replay = RetainedOriginal::open(local, trace.roots[3], trace.ticket)?;
         let Some(wire) = model.retained_tir_refutation(&material, &replay).map_err(io::Error::other)? else { return Ok(None) };
-        self.check_public_terminal_relation(native, state, original,
-            kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::Qf1TerminalRelation::TirLane, &wire)
+        self.check_public_terminal_relation(
+            native,
+            state,
+            original,
+            kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::Qf1TerminalRelation::TirLane,
+            &wire,
+        )
     }
 
     fn replay_accepted_trace(
-        &self, native: &dyn ConsensusApi, block: Hash64, original: Hash64,
-        instance: &misaka_palw_tir_exec::node::qf1::LocalInstance<'_>, retain: bool,
+        &self,
+        native: &dyn ConsensusApi,
+        block: Hash64,
+        original: Hash64,
+        instance: &misaka_palw_tir_exec::node::qf1::LocalInstance<'_>,
+        retain: bool,
     ) -> io::Result<(LocalOriginalBody, LocalTrace)> {
         let epoch = crate::tb1_exposure::stable_import_epoch(native)?;
         let check_view = || {
@@ -707,12 +753,27 @@ impl BranchExecInput<'_> {
         let declared = u32::try_from(body.counts[1]).map_err(|_| invalid("answer length overflow"))?;
         let job = Hash64::from_bytes(input.registration_key);
         let trace = if retain {
-            instance.produce_trace(&input.tokens, input.terms.decode_tokens, input.terms.max_leaves,
-                job, input.attempt, input.context_digest, None)
+            instance.produce_trace(
+                &input.tokens,
+                input.terms.decode_tokens,
+                input.terms.max_leaves,
+                job,
+                input.attempt,
+                input.context_digest,
+                None,
+            )
         } else {
-            instance.replay_attestation_trace(&input.tokens, input.terms.decode_tokens, input.terms.max_leaves,
-                job, input.attempt, input.context_digest, declared)
-        }.map_err(io::Error::other)?;
+            instance.replay_attestation_trace(
+                &input.tokens,
+                input.terms.decode_tokens,
+                input.terms.max_leaves,
+                job,
+                input.attempt,
+                input.context_digest,
+                declared,
+            )
+        }
+        .map_err(io::Error::other)?;
         check_view()?;
         Ok((body, trace))
     }

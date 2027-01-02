@@ -17,12 +17,17 @@ pub(super) fn permit(route: &PalwKernelRouteStateV1, reservation: Hash64) -> Res
 }
 
 /// Historical receipts may predate both the winner marker and source binding.
-pub(crate) fn award_permit_horizon(route: &PalwKernelRouteStateV1, claim: Hash64, reservation: Hash64) -> Result<Option<u64>, &'static str> {
+pub(crate) fn award_permit_horizon(
+    route: &PalwKernelRouteStateV1,
+    claim: Hash64,
+    reservation: Hash64,
+) -> Result<Option<u64>, &'static str> {
     match permit(route, reservation)? {
         Some((owner, horizon)) if owner == claim => Ok(Some(horizon)),
         Some(_) => Err("MOE3 signed slot belongs to another award"),
-        None if qualified(route, claim) || route.aux.contains_key(&(TABLE, row(b'U', claim.as_byte_slice()))) =>
-            Err("MOE3 award missing its signed permit"),
+        None if qualified(route, claim) || route.aux.contains_key(&(TABLE, row(b'U', claim.as_byte_slice()))) => {
+            Err("MOE3 award missing its signed permit")
+        }
         None => Ok(None),
     }
 }
@@ -46,7 +51,9 @@ pub(crate) fn validate_winner_permits(route: &PalwKernelRouteStateV1, court_wind
             continue;
         }
         if let Some((_, expected)) = super::super::qf1_terminal_court::post_final_permit_horizon(route, claim)? {
-            if horizon != expected { return Err("winner permit differs from post-Final liability horizon"); }
+            if horizon != expected {
+                return Err("winner permit differs from post-Final liability horizon");
+            }
             continue;
         }
         let (_, original_deadline): (Hash64, u64) =
@@ -78,35 +85,48 @@ impl PalwChainStateV2 {
     /// Final still fixes the inclusive horizon used by material GC.
     pub(crate) fn check_funded_permit_horizons(&self, window: u64) -> Result<(), &'static str> {
         use crate::palw_security_certification_v1::{
-            certification_fow1_key_v1, PalwClaimCertificationRowV1, PALW_SECURITY_CERTIFICATION_TABLE_V1,
+            PALW_SECURITY_CERTIFICATION_TABLE_V1, PalwClaimCertificationRowV1, certification_fow1_key_v1,
         };
         let Some(route) = self.kernel_route_state_v1() else { return Ok(()) };
-        for ((_, key), raw) in route.aux.range((TABLE, b"MOE3U".to_vec())..)
-            .take_while(|((table, key), _)| *table == TABLE && key.starts_with(b"MOE3U"))
+        for ((_, key), raw) in
+            route.aux.range((TABLE, b"MOE3U".to_vec())..).take_while(|((table, key), _)| *table == TABLE && key.starts_with(b"MOE3U"))
         {
             let claim = Hash64::from_bytes(key[5..].try_into().map_err(|_| "invalid MOE3 funding claim")?);
             let funding: IssuedFunding = borsh::from_slice(raw).map_err(|_| "invalid MOE3 funding")?;
             let receipt = self.moe3_award_receipt(claim).ok_or("funded permit missing award")?;
             let (owner, horizon) = permit(route, receipt.reservation)?.ok_or("funded award missing permit")?;
-            if owner != claim { return Err("funded permit owner differs from award"); }
+            if owner != claim {
+                return Err("funded permit owner differs from award");
+            }
             if let Some((subject, expected)) = super::super::qf1_terminal_court::post_final_permit_horizon(route, claim)? {
-                if self.qf1_final_attempt_owner_for_claim(claim, &funding.attempt)
-                    .map_err(|_| "invalid full-width funded Final owner")? != Some(subject) || horizon != expected {
+                if self
+                    .qf1_final_attempt_owner_for_claim(claim, &funding.attempt)
+                    .map_err(|_| "invalid full-width funded Final owner")?
+                    != Some(subject)
+                    || horizon != expected
+                {
                     return Err("funded permit differs from post-Final liability horizon");
                 }
                 continue;
             }
             let (original, deadline) = self.qf1_original_receipt(claim).ok_or("funded permit missing Original")?;
             let start = if let Some(block) = self.fow1_public_original(claim) {
-                if block != original { return Err("public Original differs from funded award"); }
+                if block != original {
+                    return Err("public Original differs from funded award");
+                }
                 deadline
             } else {
-                let subject = self.qf1_final_attempt_owner_for_claim(claim, &funding.attempt)
-                    .map_err(|_| "invalid full-width funded Final owner")?.ok_or("funded permit missing Final")?;
-                let certification: PalwClaimCertificationRowV1 = route.aux_row(PALW_SECURITY_CERTIFICATION_TABLE_V1,
-                    &certification_fow1_key_v1(&subject.as_bytes())).ok_or("funded permit missing certification")?;
-                if certification.claim != claim.as_bytes() || certification.final_daa < deadline
-                    || !certification.outcome.is_some_and(|(outcome, _)| outcome.certifies()) {
+                let subject = self
+                    .qf1_final_attempt_owner_for_claim(claim, &funding.attempt)
+                    .map_err(|_| "invalid full-width funded Final owner")?
+                    .ok_or("funded permit missing Final")?;
+                let certification: PalwClaimCertificationRowV1 = route
+                    .aux_row(PALW_SECURITY_CERTIFICATION_TABLE_V1, &certification_fow1_key_v1(&subject.as_bytes()))
+                    .ok_or("funded permit missing certification")?;
+                if certification.claim != claim.as_bytes()
+                    || certification.final_daa < deadline
+                    || !certification.outcome.is_some_and(|(outcome, _)| outcome.certifies())
+                {
                     return Err("funded permit certification differs from award");
                 }
                 certification.final_daa

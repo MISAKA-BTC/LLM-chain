@@ -1179,9 +1179,9 @@ impl Wallet {
         let messages = std::iter::once(message).chain(std::iter::from_fn(|| self.wallet_bus().receiver.try_recv().ok()));
         // Snapshot the queue before the first asynchronous read. A reconnect
         // during that read must not drain discoveries from the new generation.
-        let messages = self.utxo_processor().with_utxo_observation_generation(generation, || {
-            Ok(messages.take(UtxoProcessor::DISCOVERY_BATCH).collect::<Vec<_>>())
-        })?;
+        let messages = self
+            .utxo_processor()
+            .with_utxo_observation_generation(generation, || Ok(messages.take(UtxoProcessor::DISCOVERY_BATCH).collect::<Vec<_>>()))?;
         for message in messages {
             let record = match message {
                 WalletBusMessage::Discovery { record } => record,

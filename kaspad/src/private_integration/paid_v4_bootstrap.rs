@@ -88,7 +88,7 @@ fn export_paid_bootstrap_for_validated_params(config: &Config, output: &Path) ->
     };
     let from = base_manifest["envelopeValidFromDaa"].as_u64().ok_or("base fixture lacks actual signed from DAA")?;
     let until = base_manifest["envelopeValidUntilDaa"].as_u64().ok_or("base fixture missing finite signed-registration interval")?;
-    misaka_palw_sdk::tir_registration::tir_registration_preflight_v1(&expected, bundle, &registration, from, &[])?;
+    misaka_palw_sdk::tir_registration::tir_registration_preflight_v1(expected, bundle, &registration, from, &[])?;
     let artifact = CompleteBootstrapArtifactV1::from_registration_file(
         &registration,
         &base_dir.join("wide128-code-fixture.palwtir"),
@@ -105,7 +105,7 @@ fn export_paid_bootstrap_for_validated_params(config: &Config, output: &Path) ->
         .ok_or("private producer card missing")?;
     let bond = PalwBondKeyV2(kaspa_consensus_core::config::drill::palw_t12_drill_premine_outpoint_v1(salt, card.premine_index));
     let signer = PaidSigner(kaspa_pq_validator_core::ValidatorKey::from_seed(card.bond.seed));
-    let domain = network_domain_v1(&expected);
+    let domain = network_domain_v1(expected);
     let message = misaka_palw_sdk::tir_registration::tir_registration_message_v1(domain, &registration)
         .ok_or("native registration message missing")?;
     let PalwConsensusObjectV2::ClassRegisteredTirV1 { admission, .. } = &registration else {
@@ -121,7 +121,7 @@ fn export_paid_bootstrap_for_validated_params(config: &Config, output: &Path) ->
     {
         return Err("base primitive registration does not authenticate under actual paid chain authority".into());
     }
-    let envelope = SignedRegistrationRequestV1::for_network(registration.clone(), bond, from, until, &expected)
+    let envelope = SignedRegistrationRequestV1::for_network(registration.clone(), bond, from, until, expected)
         .map_err(|e| e.to_string())?
         .sign(&signer)
         .map_err(|e| e.to_string())?;

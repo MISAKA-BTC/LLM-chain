@@ -1,5 +1,7 @@
-use borsh::{BorshDeserialize, BorshSerialize};
-use kaspa_consensus_core::{BlockHash, BlueWorkType, header::{Header, Gc2HeaderExtension, GC2_HEADER_VERSION}}; // PR-9.5e: block ids are Hash64
+use kaspa_consensus_core::{
+    BlockHash, BlueWorkType,
+    header::{GC2_HEADER_VERSION, Gc2HeaderExtension, Header},
+}; // PR-9.5e: block ids are Hash64
 use kaspa_hashes::Hash64; // kaspa-pq (ADR-0004 / design §12): utxo_commitment is 64-byte BLAKE2b-512
 use workflow_serializer::prelude::*;
 
@@ -44,8 +46,10 @@ impl RpcOptionalHeader {
         match (self.version, self.gc2_extension) {
             (None | Some(0..=2), None) => Ok(()),
             (Some(GC2_HEADER_VERSION), Some(extension)) => extension.check_for_version(GC2_HEADER_VERSION),
-            _ => Err(std::io::Error::new(std::io::ErrorKind::InvalidData,
-                "optional header GC2 extension requires its exact supported header version")),
+            _ => Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "optional header GC2 extension requires its exact supported header version",
+            )),
         }
     }
 
@@ -232,7 +236,9 @@ impl Serializer for RpcOptionalHeader {
         store!(Option<BlueWorkType>, &self.blue_work, writer)?;
         store!(Option<u64>, &self.blue_score, writer)?;
         store!(Option<BlockHash>, &self.pruning_point, writer)?;
-        if let Some(extension) = self.gc2_extension { writer.write_all(&extension.to_bytes())?; }
+        if let Some(extension) = self.gc2_extension {
+            writer.write_all(&extension.to_bytes())?;
+        }
 
         Ok(())
     }
@@ -266,7 +272,9 @@ impl Deserializer for RpcOptionalHeader {
             let mut bytes = [0u8; 192];
             reader.read_exact(&mut bytes)?;
             Some(Gc2HeaderExtension::from_bytes(&bytes)?)
-        } else { None };
+        } else {
+            None
+        };
 
         let header = Self {
             hash,

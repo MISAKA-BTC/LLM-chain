@@ -15,7 +15,9 @@ impl BorshSerialize for JobOfferV1 {
         BorshSerialize::serialize(&self.cycle_sequence, writer)?;
         BorshSerialize::serialize(&self.job, writer)?;
         BorshSerialize::serialize(&self.original_fee, writer)?;
-        if let Some(review) = &self.review { BorshSerialize::serialize(review, writer)?; }
+        if let Some(review) = &self.review {
+            BorshSerialize::serialize(review, writer)?;
+        }
         Ok(())
     }
 }
@@ -23,7 +25,9 @@ impl BorshSerialize for JobOfferV1 {
 impl BorshDeserialize for JobOfferV1 {
     fn deserialize_reader<R: Read>(reader: &mut R) -> io::Result<Self> {
         let version = u16::deserialize_reader(reader)?;
-        if !matches!(version, 1 | 2) { return Err(invalid("unsupported job offer version")); }
+        if !matches!(version, 1 | 2) {
+            return Err(invalid("unsupported job offer version"));
+        }
         Ok(Self {
             version,
             network: Hash64::deserialize_reader(reader)?,
@@ -42,12 +46,16 @@ impl NativeWireScanV1 for JobOfferV1 {
     fn scan_native_wire_v1<R: Read>(reader: &mut NativeWireReaderV1<R>) -> io::Result<NativeWireShapeV1> {
         reader.step()?;
         let version = reader.short()?;
-        if !matches!(version, 1 | 2) { return Err(invalid("unsupported native job offer version")); }
+        if !matches!(version, 1 | 2) {
+            return Err(invalid("unsupported native job offer version"));
+        }
         let mut shape = <[Hash64; 4]>::scan_native_wire_v1(reader)?;
         shape = shape.merge(u64::scan_native_wire_v1(reader)?)?;
         shape = shape.merge(StaticJobV1::scan_native_wire_v1(reader)?)?;
         shape = shape.merge(OriginalFeeV1::scan_native_wire_v1(reader)?)?;
-        if version == 2 { shape = shape.merge(MinimalReviewJobTermsV1::scan_native_wire_v1(reader)?)?; }
+        if version == 2 {
+            shape = shape.merge(MinimalReviewJobTermsV1::scan_native_wire_v1(reader)?)?;
+        }
         Ok(shape)
     }
 }
@@ -62,16 +70,33 @@ mod tests {
         let mut empty = std::io::Cursor::new(vec![0; MAX_BODY_BYTES]);
         let job = StaticJobV1::deserialize_reader(&mut empty).unwrap();
         let original_fee = OriginalFeeV1::deserialize_reader(&mut empty).unwrap();
-        JobOfferV1 { version: 1, network: Hash64::from_u64_word(1), profile: Hash64::from_u64_word(2),
-            lease: Hash64::from_u64_word(3), source_anchor: Hash64::from_u64_word(4),
-            cycle_sequence: 5, job, original_fee, review: None }
+        JobOfferV1 {
+            version: 1,
+            network: Hash64::from_u64_word(1),
+            profile: Hash64::from_u64_word(2),
+            lease: Hash64::from_u64_word(3),
+            source_anchor: Hash64::from_u64_word(4),
+            cycle_sequence: 5,
+            job,
+            original_fee,
+            review: None,
+        }
     }
 
     #[test]
     fn legacy_offer_bytes_and_signing_domains_do_not_gain_an_extension() {
         let offer = unadmitted_legacy_shape();
-        let original = borsh::to_vec(&(offer.version, offer.network, offer.profile, offer.lease,
-            offer.source_anchor, offer.cycle_sequence, &offer.job, &offer.original_fee)).unwrap();
+        let original = borsh::to_vec(&(
+            offer.version,
+            offer.network,
+            offer.profile,
+            offer.lease,
+            offer.source_anchor,
+            offer.cycle_sequence,
+            &offer.job,
+            &offer.original_fee,
+        ))
+        .unwrap();
         assert_eq!(borsh::to_vec(&offer).unwrap(), original);
         assert_eq!(borsh::from_slice::<JobOfferV1>(&original).unwrap(), offer);
         assert_eq!(offer.signature_domains().unwrap(), [OWNER_DOMAIN, REWARD_DOMAIN, FEE_DOMAIN]);

@@ -28,7 +28,9 @@ impl PalwTemplateProjectionBudgetV1 {
         NativeCoverageV1::unsupported::<Self>("producer full projection", why)
     }
     /// Avoid starting another expensive inference after this local allowance is exhausted.
-    pub fn has_signed_pass_v1(&self) -> bool { self.remaining != 0 }
+    pub fn has_signed_pass_v1(&self) -> bool {
+        self.remaining != 0
+    }
 
     pub fn begin_v1(&mut self, parent: Hash64, daa: u64, blue: u64) -> Result<(), NativeCoverageV1> {
         let scope = (parent, daa, blue);
@@ -63,7 +65,6 @@ impl PalwTemplateProjectionBudgetV1 {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -76,7 +77,9 @@ mod tests {
         assert!(budget.begin_v1(Hash64::from_u64_word(2), 11, 12).is_err());
         assert!(budget.begin_v1(parent, 12, 12).is_err());
         assert!(budget.begin_v1(parent, 11, 13).is_err());
-        for _ in 0..3 { assert!(budget.begin_v1(parent, 11, 12).is_ok()); }
+        for _ in 0..3 {
+            assert!(budget.begin_v1(parent, 11, 12).is_ok());
+        }
         assert!(budget.begin_v1(parent, 11, 12).is_err());
         assert!(budget.begin_v1(parent, 11, 12).is_err());
     }

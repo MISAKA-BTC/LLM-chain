@@ -333,9 +333,9 @@ fn usage() -> serde_json::Value {
         let mut u = std::mem::MaybeUninit::<libc::rusage>::uninit();
         assert_eq!(unsafe { libc::getrusage(libc::RUSAGE_SELF, u.as_mut_ptr()) }, 0);
         let u = unsafe { u.assume_init() };
-        return serde_json::json!({"peak_rss_bytes": u.ru_maxrss as u64 * if cfg!(target_os="macos") {1} else {1024},
+        serde_json::json!({"peak_rss_bytes": u.ru_maxrss as u64 * if cfg!(target_os="macos") {1} else {1024},
             "user_cpu_seconds": u.ru_utime.tv_sec as f64 + u.ru_utime.tv_usec as f64 / 1e6,
-            "system_cpu_seconds": u.ru_stime.tv_sec as f64 + u.ru_stime.tv_usec as f64 / 1e6});
+            "system_cpu_seconds": u.ru_stime.tv_sec as f64 + u.ru_stime.tv_usec as f64 / 1e6})
     }
     #[cfg(not(unix))]
     {

@@ -30,23 +30,36 @@ impl WorkProposalV1 {
     /// The native read owner supplies its independently checked anchor. The
     /// serializable result is only a work proposal for an ordinary worker.
     pub fn from_native(
-        params: &Params, state: &PalwChainStateV2, selected_header: Hash64,
-        accepted_child: Hash64, anchor: &AnchoredWorkContext, registration: &ExecRegistration<'_>,
+        params: &Params,
+        state: &PalwChainStateV2,
+        selected_header: Hash64,
+        accepted_child: Hash64,
+        anchor: &AnchoredWorkContext,
+        registration: &ExecRegistration<'_>,
     ) -> Result<Self, RuntimeError> {
         let point = state.last_point().ok_or(RuntimeError::History)?;
         let selected_root = crate::palw_fork_choice_rule_e_leaf_v3::PalwCommittedOpeningV2::of(state, params)
-            .ok_or(RuntimeError::History)?.committed_root();
+            .ok_or(RuntimeError::History)?
+            .committed_root();
         let work = anchor.work();
         let bytes = borsh::to_vec(work).map_err(|_| RuntimeError::Encoding)?;
         if bytes.len() != WORK_CONTEXT_BYTES || registration.gc2_terms.is_none() {
             return Err(RuntimeError::Binding);
         }
         Ok(Self {
-            version: 1, selected_header, selected_point: point.block, selected_root,
-            selected_daa: point.daa_score, selected_blue: point.blue_score,
-            accepted_child, execution_close: work.execution_anchor, reservation: anchor.reservation(),
-            protocol_profile: work.protocol_profile, genesis: work.genesis_hash,
-            open_daa: registration.open_daa, deadline_exclusive_daa: registration.deadline_exclusive_daa,
+            version: 1,
+            selected_header,
+            selected_point: point.block,
+            selected_root,
+            selected_daa: point.daa_score,
+            selected_blue: point.blue_score,
+            accepted_child,
+            execution_close: work.execution_anchor,
+            reservation: anchor.reservation(),
+            protocol_profile: work.protocol_profile,
+            genesis: work.genesis_hash,
+            open_daa: registration.open_daa,
+            deadline_exclusive_daa: registration.deadline_exclusive_daa,
             work_context: faster_hex::hex_string(&bytes),
             authenticated_exec: authenticated_exec(work, state)?,
         })
@@ -66,42 +79,74 @@ impl WorkProposalV1 {
     /// producer check; normal Node admission reconstructs every authority.
     #[allow(clippy::too_many_arguments)]
     pub fn check_selected(
-        &self, params: &Params, state: &PalwChainStateV2, selected_header: Hash64,
-        close: &Block, registration: &ExecRegistration<'_>, slot: u64, reservation: Hash64,
+        &self,
+        params: &Params,
+        state: &PalwChainStateV2,
+        selected_header: Hash64,
+        close: &Block,
+        registration: &ExecRegistration<'_>,
+        slot: u64,
+        reservation: Hash64,
     ) -> Result<WorkContext, RuntimeError> {
         let profile = params.isolated_gc2_profile_at(registration.open_daa).ok_or(RuntimeError::Profile)?;
         let terms = registration.gc2_terms.ok_or(RuntimeError::Binding)?;
         terms.check_profile(profile, registration).map_err(|_| RuntimeError::Profile)?;
         let point = state.last_point().ok_or(RuntimeError::History)?;
         let root = crate::palw_fork_choice_rule_e_leaf_v3::PalwCommittedOpeningV2::of(state, params)
-            .ok_or(RuntimeError::History)?.committed_root();
+            .ok_or(RuntimeError::History)?
+            .committed_root();
         let work = self.context()?;
-        if self.selected_header != selected_header || self.selected_point != point.block || self.selected_root != root
-            || self.selected_daa != point.daa_score || self.selected_blue != point.blue_score
-            || self.protocol_profile != profile.id() || self.genesis != params.genesis.hash
-            || self.execution_close != close.hash() || self.reservation != reservation
-            || self.accepted_child == close.hash() || self.accepted_child == Hash64::default()
-            || self.open_daa != registration.open_daa || self.deadline_exclusive_daa != registration.deadline_exclusive_daa
-            || work.genesis_hash != params.genesis.hash || work.network_id != profile.manifest().network
-            || work.protocol_profile != profile.id() || work.registration_id != Hash64::from_bytes(registration.key)
-            || work.exec_slot != slot || work.execution_anchor != close.hash()
-            || work.registration_slot_key != Hash64::from_bytes(crate::palw_model_market_v1::moe2::settlement::Moe2ExecSlot::consent_ref(registration.key, slot))
+        if self.selected_header != selected_header
+            || self.selected_point != point.block
+            || self.selected_root != root
+            || self.selected_daa != point.daa_score
+            || self.selected_blue != point.blue_score
+            || self.protocol_profile != profile.id()
+            || self.genesis != params.genesis.hash
+            || self.execution_close != close.hash()
+            || self.reservation != reservation
+            || self.accepted_child == close.hash()
+            || self.accepted_child == Hash64::default()
+            || self.open_daa != registration.open_daa
+            || self.deadline_exclusive_daa != registration.deadline_exclusive_daa
+            || work.genesis_hash != params.genesis.hash
+            || work.network_id != profile.manifest().network
+            || work.protocol_profile != profile.id()
+            || work.registration_id != Hash64::from_bytes(registration.key)
+            || work.exec_slot != slot
+            || work.execution_anchor != close.hash()
+            || work.registration_slot_key
+                != Hash64::from_bytes(crate::palw_model_market_v1::moe2::settlement::Moe2ExecSlot::consent_ref(registration.key, slot))
             || work.execution_anchor_order != close.header.gc2_extension.ordered_acceptance_root
             || work.protocol_profile != close.header.gc2_extension.contract_id
             || work.attempt_context_key(self.authenticated_exec).is_err()
             || authenticated_exec(&work, state)? != self.authenticated_exec
-        { return Err(RuntimeError::Binding); }
+        {
+            return Err(RuntimeError::Binding);
+        }
         Ok(work)
     }
 }
 
 /// Candidate work owned by the ordinary producer. There is deliberately no
 /// conversion from this type to DerivedInput or VerifiedOriginalInput.
-pub struct ProposedInput { pub(super) inner: DerivedInput }
+pub struct ProposedInput {
+    pub(super) inner: DerivedInput,
+}
 impl ProposedInput {
-    pub fn context_id(&self) -> Hash64 { self.inner.context_id() }
-    pub fn canonical_attempt(&self) -> Hash64 { self.inner.canonical_attempt() }
-    pub fn work_key(&self) -> Hash64 { self.inner.work_key() }
-    pub fn tokens(&self) -> &[u32] { self.inner.tokens() }
-    pub fn container_label(&self) -> [u8; 32] { self.inner.container_label() }
+    pub fn context_id(&self) -> Hash64 {
+        self.inner.context_id()
+    }
+    pub fn canonical_attempt(&self) -> Hash64 {
+        self.inner.canonical_attempt()
+    }
+    pub fn work_key(&self) -> Hash64 {
+        self.inner.work_key()
+    }
+    pub fn tokens(&self) -> &[u32] {
+        self.inner.tokens()
+    }
+    pub fn container_label(&self) -> [u8; 32] {
+        self.inner.container_label()
+    }
 }

@@ -120,15 +120,25 @@ fn autonomous_t12_stored_approval_and_stop_survive_committee_absence() {
         assert_eq!(b.state.state_root(), approved);
     }
     let stop = Control {
-        model, artifact, policy: proposal.policy, version: 1, parent: first.block, predecessor: None,
-        sequence: 1, deadline: 20, action: Action::Stop { cause: h64(40) },
+        model,
+        artifact,
+        policy: proposal.policy,
+        version: 1,
+        parent: first.block,
+        predecessor: None,
+        sequence: 1,
+        deadline: 20,
+        action: Action::Stop { cause: h64(40) },
     };
     let stopped = ctx(12, 12, 12);
     common_admission::apply_safety(&mut b, &stopped, &stop).unwrap();
     let held = b.state.state_root();
     let release = Control {
-        action: Action::Release { stop: stopped.block }, sequence: 2, parent: stopped.block,
-        predecessor: Some(stopped.block), ..stop
+        action: Action::Release { stop: stopped.block },
+        sequence: 2,
+        parent: stopped.block,
+        predecessor: Some(stopped.block),
+        ..stop
     };
     assert!(common_admission::apply_safety(&mut b, &ctx(13, 13, 13), &release).is_err());
     assert_eq!(b.state.state_root(), held);
@@ -298,7 +308,8 @@ fn paid_winner_intake_keeps_the_selected_yes_after_service_plan_and_committee_ex
         assert_eq!(state.frozen_admission_authority(opening.block), Some(authority));
         assert_eq!(state.effective_admission_receipt_at_cut(model, daa, cut), Some((accepted.block, decision)));
         assert_eq!(palw_producer_class_hold_v1(state, model, daa, true, cut), None);
-        let intake = |block, descriptor, bond| check_winner_intake_authority(state, &params, cut, daa, (model, block, descriptor), bond);
+        let intake =
+            |block, descriptor, bond| check_winner_intake_authority(state, &params, cut, daa, (model, block, descriptor), bond);
         intake(accepted.block, proposal.descriptor, bond_key(1)).unwrap();
         assert!(intake(opening.block, proposal.descriptor, bond_key(1)).is_err());
         assert!(intake(accepted.block, h64(50), bond_key(1)).is_err());
@@ -309,9 +320,12 @@ fn paid_winner_intake_keeps_the_selected_yes_after_service_plan_and_committee_ex
 
 #[test]
 fn temporary_mining_pause_requires_the_same_live_approval_and_a_reversible_hold() {
-    use crate::palw_model_pause_v1::ModelPauseModeV1;
-    use crate::palw_tb1::mad2_admission::{control::{Action, Control}, review};
     use super::super::qf1_terminal_court::{TABLE, key};
+    use crate::palw_model_pause_v1::ModelPauseModeV1;
+    use crate::palw_tb1::mad2_admission::{
+        control::{Action, Control},
+        review,
+    };
 
     let (mut parent, p, classes) = chain_with_classes(2, 1_000_000);
     install_admission_route(&mut parent);
@@ -334,8 +348,15 @@ fn temporary_mining_pause_requires_the_same_live_approval_and_a_reversible_hold(
     assert!(!paused(&b.state, 11));
 
     let stop = Control {
-        model, artifact, policy: proposal.policy, version: 1, parent: first.block, predecessor: None,
-        sequence: 1, deadline: 20, action: Action::Stop { cause: h64(40) },
+        model,
+        artifact,
+        policy: proposal.policy,
+        version: 1,
+        parent: first.block,
+        predecessor: None,
+        sequence: 1,
+        deadline: 20,
+        action: Action::Stop { cause: h64(40) },
     };
     let stopped = ctx(12, 12, 12);
     common_admission::apply_safety(&mut b, &stopped, &stop).unwrap();
@@ -351,8 +372,11 @@ fn temporary_mining_pause_requires_the_same_live_approval_and_a_reversible_hold(
         assert!(!b.state.model_mining_temporarily_paused_at_cut(model, root, block, descriptor, 12, fence));
     }
     let release = Control {
-        action: Action::Release { stop: stopped.block }, sequence: 2, parent: stopped.block,
-        predecessor: Some(stopped.block), ..stop
+        action: Action::Release { stop: stopped.block },
+        sequence: 2,
+        parent: stopped.block,
+        predecessor: Some(stopped.block),
+        ..stop
     };
     common_admission::apply_safety(&mut b, &ctx(13, 13, 13), &release).unwrap();
     assert!(b.state.model_mining_authorized_at_cut(model, 13, cut));
@@ -363,8 +387,14 @@ fn temporary_mining_pause_requires_the_same_live_approval_and_a_reversible_hold(
     let review = review::Record {
         block: h64(14),
         terms: review::Terms {
-            action: review::Action::Open, case_id: h64(44), model, artifact, parent: h64(13),
-            predecessor: None, sequence: 1, deadline: 15,
+            action: review::Action::Open,
+            case_id: h64(44),
+            model,
+            artifact,
+            parent: h64(13),
+            predecessor: None,
+            sequence: 1,
+            deadline: 15,
         },
     };
     b.write_kernel_row_encoded_v1(TABLE, &key(b'Y', &model.as_bytes()), Some(&review)).unwrap();
@@ -434,9 +464,15 @@ fn restricted_model_authority_refuses_legacy_ballots_but_leaves_worker_updates_a
 
     let receipt = AdmissionAuthorityReceipt { block: h64(1), marker: [2; 64], policy: h64(3), version: 1 };
     let proposal = Proposal {
-        id: h64(4), descriptor: h64(5), kernel_contract: h64(6),
-        requested: ModelClass::ForkDesignated, origin: ModelClass::Additional,
-        policy: receipt.policy, policy_version: receipt.version, generation: 1, deadline_exclusive: 42,
+        id: h64(4),
+        descriptor: h64(5),
+        kernel_contract: h64(6),
+        requested: ModelClass::ForkDesignated,
+        origin: ModelClass::Additional,
+        policy: receipt.policy,
+        policy_version: receipt.version,
+        generation: 1,
+        deadline_exclusive: 42,
     };
     let ballot = |track_generation| Update::AdmissionBallot {
         vote: VerifiedBallot { anchor: h64(7), proposal, yes: true, marker: [8; 64] },
@@ -457,8 +493,12 @@ fn restricted_model_authority_refuses_legacy_ballots_but_leaves_worker_updates_a
     let enrollment = |genesis_models| Update::CommonAuthority {
         receipt,
         funded: Some(FundedRoster {
-            seats: vec![], release_daa: 100, generation: (1, h64(9), h64(10), 90),
-            opening: vec![], exposure: 1, authority: receipt,
+            seats: vec![],
+            release_daa: 100,
+            generation: (1, h64(9), h64(10), 90),
+            opening: vec![],
+            exposure: 1,
+            authority: receipt,
         }),
         genesis_models,
     };
@@ -506,15 +546,24 @@ fn first_exec_admission_seed() -> (PalwChainStateV2, PalwStateParamsV2, PalwTran
         activation_daa: EXEC_FENCE_DAA,
         openings: [None; 7],
         exec_history: Some(first_lead::ExecHistory {
-            selected_block: h64(4), through_daa: EXEC_FENCE_DAA - 1, census: h64(5), unused_mask: 0,
+            selected_block: h64(4),
+            through_daa: EXEC_FENCE_DAA - 1,
+            census: h64(5),
+            unused_mask: 0,
         }),
     };
     let extras = PalwTransitionExtrasV1 { private_common_admission: true, current_protocol_cut: Some(10), ..Default::default() };
     let mut params = params.with_bond_budget(Some(mirror));
     params.first_lead_testnet12 = Some(fence);
     params.first_lead_policy = Some(first_lead::Policy {
-        activation: 18_400, epoch_daa: 720, epoch_reward_limit: 100, dedicated_leads: 1, dedicated_reward: 5,
-        lead_reward: 5, lifetime_daa: 720, budget_digest: params.bond_budget().unwrap().policy.digest(),
+        activation: 18_400,
+        epoch_daa: 720,
+        epoch_reward_limit: 100,
+        dedicated_leads: 1,
+        dedicated_reward: 5,
+        lead_reward: 5,
+        lifetime_daa: 720,
+        budget_digest: params.bond_budget().unwrap().policy.digest(),
     });
     (parent, params, extras)
 }
@@ -654,9 +703,17 @@ fn first_exec_plan_follows_the_selected_proposal_through_vote_and_registration_w
             let mut book = borsh::from_slice::<crate::palw_bond_budget_v1::PalwBondBudgetStateV1>(&bytes).unwrap();
             for now in [end - 1, end] {
                 crate::palw_bond_budget_v1::first_exec::tick(
-                    &mut book, &b.state, params.bond_budget().unwrap(), params.first_lead_testnet12.unwrap(),
-                    5, now, extras.current_protocol_cut, 0, &mut vec![],
-                ).unwrap();
+                    &mut book,
+                    &b.state,
+                    params.bond_budget().unwrap(),
+                    params.first_lead_testnet12.unwrap(),
+                    5,
+                    now,
+                    extras.current_protocol_cut,
+                    0,
+                    &mut vec![],
+                )
+                .unwrap();
                 assert_eq!(&book.models, if now == end { initial } else { &planned });
             }
             let opposite = AdmissionDecision { yes: false, marker: [32; 64], ..vote };
@@ -677,7 +734,10 @@ fn first_exec_plan_follows_the_selected_proposal_through_vote_and_registration_w
 fn first_exec_plan_is_prospective_and_only_a_first_non_migrating_hex64_listing_can_convert_it() {
     use super::super::qf1_terminal_court::{TABLE, fold_terminal_court, key};
     use crate::palw_model_market_v1::moe3::MarketAmounts;
-    use crate::palw_tb1::mad2_admission::{control::{Action, Control}, registration::RegistrationOpening};
+    use crate::palw_tb1::mad2_admission::{
+        control::{Action, Control},
+        registration::RegistrationOpening,
+    };
     let (parent, params, extras) = first_exec_admission_fixture();
     let initial = &parent.bond_budget().unwrap().models;
     let opening = ctx(10, EXEC_FENCE_DAA, 10);
@@ -686,15 +746,15 @@ fn first_exec_plan_is_prospective_and_only_a_first_non_migrating_hex64_listing_c
     let artifact_root = parent.class(&model).unwrap().artifact_root;
     let proposal = AdmissionProposal { model, artifact_root, deadline_exclusive: EXEC_FENCE_DAA + 10, ..admission_proposal() };
     let hex64_update = || Qf1TerminalUpdate::CommonOpening(Box::new(proposal), RegistrationOpening::RegisteredHex64);
-    for (daa, hex64, legacy) in [
-        (EXEC_FENCE_DAA - 1, true, false), (EXEC_FENCE_DAA, false, false), (EXEC_FENCE_DAA, true, true),
-    ] {
+    for (daa, hex64, legacy) in [(EXEC_FENCE_DAA - 1, true, false), (EXEC_FENCE_DAA, false, false), (EXEC_FENCE_DAA, true, true)] {
         let mut b = TransitionBuilder::new(&parent, &params, false, false, false, false, &extras);
         let point = ctx(9, daa, 9);
         if legacy {
             moe3_migration::close_unused_whole_market(&mut b, &point, model).unwrap();
         }
-        let update = if hex64 { hex64_update() } else {
+        let update = if hex64 {
+            hex64_update()
+        } else {
             Qf1TerminalUpdate::CommonOpening(Box::new(proposal), RegistrationOpening::NewRegistration)
         };
         fold_terminal_court(&mut b, None, &point, update).unwrap();
@@ -712,8 +772,15 @@ fn first_exec_plan_is_prospective_and_only_a_first_non_migrating_hex64_listing_c
         assert_eq!(b.state.bond_budget().unwrap().models.len(), initial.len() + 2);
         if stop {
             let control = Control {
-                model, artifact: artifact_root, policy: proposal.policy, version: 1, parent: opening.block, predecessor: None,
-                sequence: 1, deadline: proposal.deadline_exclusive, action: Action::Stop { cause: h64(40) },
+                model,
+                artifact: artifact_root,
+                policy: proposal.policy,
+                version: 1,
+                parent: opening.block,
+                predecessor: None,
+                sequence: 1,
+                deadline: proposal.deadline_exclusive,
+                action: Action::Stop { cause: h64(40) },
             };
             common_admission::apply_safety(&mut b, &ballot, &control).unwrap();
         } else {
@@ -892,9 +959,8 @@ fn exercise_first_exec_opening(fresh: bool) {
     }
     let params = params.with_worker_carve_permille(1000).unwrap();
     let network = [42; 64];
-    extras.kernel_route = Some(PalwKernelRouteExtrasV1 {
-        network_domain: Hash64::from_bytes(network), ruleset_digest: h64(2), ..Default::default()
-    });
+    extras.kernel_route =
+        Some(PalwKernelRouteExtrasV1 { network_domain: Hash64::from_bytes(network), ruleset_digest: h64(2), ..Default::default() });
     let fold = |parent: &PalwChainStateV2, point: PalwBlockContextV2, update: Option<Qf1TerminalUpdate>| {
         let replay = PositiveCaseReplayInputV2 {
             selected_parent: parent.last_point().unwrap().block,
@@ -902,9 +968,24 @@ fn exercise_first_exec_opening(fresh: bool) {
             load: &mut |_, _| unreachable!("no positive cases in the admission fixture"),
         };
         let (state, delta, skipped, _) = apply_palw_transition_retained_v8(
-            parent, &params, None, &point, &[], PalwBlockWorkV3::None, &[], Hash64::default(),
-            false, false, false, false, &extras, replay, None, update,
-        ).unwrap();
+            parent,
+            &params,
+            None,
+            &point,
+            &[],
+            PalwBlockWorkV3::None,
+            &[],
+            Hash64::default(),
+            false,
+            false,
+            false,
+            false,
+            &extras,
+            replay,
+            None,
+            update,
+        )
+        .unwrap();
         assert!(skipped.is_empty());
         let back = revert_delta_v2(&state, &delta, &params).unwrap();
         assert_eq!(back.state_root(), parent.state_root());
@@ -929,9 +1010,11 @@ fn exercise_first_exec_opening(fresh: bool) {
         policy: admission_proposal().policy,
         version: 1,
     };
-    let enrolled = fold(&seed, authority_point, Some(Qf1TerminalUpdate::CommonAuthority {
-        receipt: authority, funded: None, genesis_models: vec![],
-    }));
+    let enrolled = fold(
+        &seed,
+        authority_point,
+        Some(Qf1TerminalUpdate::CommonAuthority { receipt: authority, funded: None, genesis_models: vec![] }),
+    );
     assert_eq!(enrolled.mad2_admission_authority(), Some(authority));
     assert!(pool(&enrolled).is_null());
 
@@ -940,7 +1023,9 @@ fn exercise_first_exec_opening(fresh: bool) {
     let opening = ctx(5, EXEC_FENCE_DAA, 3);
     let model = h64(2);
     let proposal = AdmissionProposal {
-        model, artifact_root: enrolled.class(&model).unwrap().artifact_root, deadline_exclusive: end,
+        model,
+        artifact_root: enrolled.class(&model).unwrap().artifact_root,
+        deadline_exclusive: end,
         kernel_contract: mad2::registration::active_kernel(&carrier_params, opening.daa_score).unwrap(),
         ..admission_proposal()
     };
@@ -948,7 +1033,8 @@ fn exercise_first_exec_opening(fresh: bool) {
     let accepted = mad2::opening(&[tx(proposal.evidence_payload().unwrap())], authority, opening.daa_score).unwrap();
     // The fixture supplies the typed result of registered-class disclosure
     // validation. Ballot carriers below go through the quorum verifier.
-    let opened = fold(&enrolled, opening, Some(Qf1TerminalUpdate::CommonOpening(Box::new(accepted), RegistrationOpening::RegisteredHex64)));
+    let opened =
+        fold(&enrolled, opening, Some(Qf1TerminalUpdate::CommonOpening(Box::new(accepted), RegistrationOpening::RegisteredHex64)));
     let first = pool(&opened);
     assert_eq!(first["planned"][0]["anchor"], opening.block.to_string());
     assert_eq!(first["planned"][0]["model"], model.to_string());
@@ -975,9 +1061,11 @@ fn exercise_first_exec_opening(fresh: bool) {
             wire.extend_from_slice(&(slot as u32).to_be_bytes());
             wire.extend_from_slice(signature.as_slice());
         }
-        state.common_admission_update(&[tx(wire)], network, daa, &carrier_params, |_, _| {
-            unreachable!("a quorum publication carries no registration")
-        }).map(|(_, update)| update)
+        state
+            .common_admission_update(&[tx(wire)], network, daa, &carrier_params, |_, _| {
+                unreachable!("a quorum publication carries no registration")
+            })
+            .map(|(_, update)| update)
     };
     let last = |block| PalwBlockContextV2 { subsidy: 2, ..ctx(block, end - 1, 5) };
     let branch = |block, yes| {
@@ -1087,10 +1175,9 @@ fn exercise_first_exec_opening(fresh: bool) {
     // A YES for a new registration has no listing to consume the plan.
     // It survives the decision block but cannot reset the original deadline.
     let another = ctx(13, EXEC_FENCE_DAA, 3);
-    let terms = AdmissionProposal {
-        model: h64(21), artifact_root: h64(22), proposal_id: h64(41), ..proposal
-    };
-    let pending = fold(&enrolled, another, Some(Qf1TerminalUpdate::CommonOpening(Box::new(terms), RegistrationOpening::NewRegistration)));
+    let terms = AdmissionProposal { model: h64(21), artifact_root: h64(22), proposal_id: h64(41), ..proposal };
+    let pending =
+        fold(&enrolled, another, Some(Qf1TerminalUpdate::CommonOpening(Box::new(terms), RegistrationOpening::NewRegistration)));
     let vote = verify(&pending, terms, another.block, true, end - 1).unwrap();
     let approved = fold(&pending, PalwBlockContextV2 { subsidy: 5, ..ctx(14, end - 1, 4) }, Some(vote));
     assert_eq!(approved.latest_admission_status(terms.model, end - 1).unwrap().state, "BFT_APPROVED");

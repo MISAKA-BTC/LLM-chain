@@ -1,6 +1,9 @@
 use crate::pb as protowire;
 use kaspa_consensus_core::BlockHash;
-use kaspa_consensus_core::{BlueWorkType, header::{Header, Gc2HeaderExtension}}; // PR-9.5e: p2p block-hash convert sites widened to Hash64
+use kaspa_consensus_core::{
+    BlueWorkType,
+    header::{Gc2HeaderExtension, Header},
+}; // PR-9.5e: p2p block-hash convert sites widened to Hash64
 
 use super::error::ConversionError;
 use super::option::TryIntoOptionEx;
@@ -68,8 +71,7 @@ impl From<(HeaderFormat, &Header)> for protowire::BlockHeader {
             // block-identity preimage on PALW algo ids — dropping it on relay
             // would split-brain the identity hash between peers.
             palw_commitment: item.palw_commitment.clone(),
-            gc2_extension: item.gc2_extension.encode_for_version(item.version)
-                .expect("validated outgoing header GC2 shape"),
+            gc2_extension: item.gc2_extension.encode_for_version(item.version).expect("validated outgoing header GC2 shape"),
         }
     }
 }
@@ -299,9 +301,7 @@ mod tests {
         use kaspa_consensus_core::header::GC2_HEADER_VERSION;
         let mut header = honest_header();
         header.version = GC2_HEADER_VERSION;
-        header.gc2_extension = Gc2HeaderExtension {
-            contract_id: h(101), security_parent: h(102), ordered_acceptance_root: h(103),
-        };
+        header.gc2_extension = Gc2HeaderExtension { contract_id: h(101), security_parent: h(102), ordered_acceptance_root: h(103) };
         header.try_finalize().unwrap();
         for format in [HeaderFormat::Legacy, HeaderFormat::Compressed] {
             let wire = protowire::BlockHeader::from((format, &header));

@@ -502,7 +502,9 @@ mod tests {
         // One inbound dealer row was lost in the first sweep of 0 <-> 1.
         for _ in 0..12 {
             let i = routes.next(0, &done, open).unwrap();
-            if i != pull { done[i] = true; }
+            if i != pull {
+                done[i] = true;
+            }
         }
         assert_eq!(routes.next_ready(0, &done, open, |_, d| Ok(d != 1)).unwrap(), Some(pull));
         assert!(!done[pull]);

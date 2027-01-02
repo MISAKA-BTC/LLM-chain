@@ -9,8 +9,8 @@ pub(crate) mod storage;
 pub use storage::{RetainedFileUsage, VolumeCapacity, check_storage, reserve_output_with_headroom, storage_capacity};
 mod trace;
 use super::{TirArtifactV1, memory, positive_court::greedy_index};
-use crate::{NodeValue, Slice, StepSink, TirExecutor};
 use crate::kernels::matmul::{GpuProjectionKernel, ProjectionKernel};
+use crate::{NodeValue, Slice, StepSink, TirExecutor};
 use kaspa_consensus_core::{
     Hash64,
     palw_qf1::{self, ROLES, Readout, ReadoutBinding, Stop, VOCAB, WIDTH, WorkInput, WorkModel},
@@ -20,16 +20,17 @@ use kaspa_consensus_core::{
 use misaka_palw_tir::{TirError, TirErrorKind, TirResult};
 use progress::Progress;
 pub use progress::{BodyIndexProgress, RunPhase, RunProgress, SealPaddingProgress};
-use std::sync::{Arc, OnceLock};
 #[cfg(test)]
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use trace::Trace;
 pub use trace::{
-    LocalTrace, RetainedOriginal, RetainedOriginalCapacity, RetainedTrace, TraceOpening, TraceRequest, SpoolReadTimings, TraceSpoolUsage, TraceTimings,
-    DEFAULT_BODY_SPOOL_BYTES, VerifierCapacity, retained_original_capacity_with_retry, verifier_capacity, verifier_execution_quote_with_retry,
-    body_spool_bytes, input_root, recover_retained_generations, retained_original_capacity, retained_trace_file_bytes, retained_value_bytes, verifier_execution_quote,
+    DEFAULT_BODY_SPOOL_BYTES, LocalTrace, RetainedOriginal, RetainedOriginalCapacity, RetainedTrace, SpoolReadTimings, TraceOpening,
+    TraceRequest, TraceSpoolUsage, TraceTimings, VerifierCapacity, body_spool_bytes, input_root, recover_retained_generations,
+    retained_original_capacity, retained_original_capacity_with_retry, retained_trace_file_bytes, retained_value_bytes,
+    verifier_capacity, verifier_execution_quote, verifier_execution_quote_with_retry,
 };
 
 /// External values checked during a complete non-paying replay.
@@ -100,12 +101,19 @@ struct AttemptProjection<'a> {
 impl ProjectionKernel for AttemptProjection<'_> {
     fn project(&self, weights: &[i8], x: &[i16], out: &mut [i64], check: &dyn Fn() -> TirResult<()>) -> TirResult<u64> {
         use crate::fused::metal;
-        if !metal::projection_active() { return Ok(0); }
+        if !metal::projection_active() {
+            return Ok(0);
+        }
         match self.kernel.project_before(weights, x, out, self.deadline, check) {
-            Ok(n) => { metal::projection_completed(n); Ok(n) }
+            Ok(n) => {
+                metal::projection_completed(n);
+                Ok(n)
+            }
             Err(e) => {
                 check()?;
-                if e.kind == TirErrorKind::Missing { metal::projection_failed(metal::MetalFailure::Command); }
+                if e.kind == TirErrorKind::Missing {
+                    metal::projection_failed(metal::MetalFailure::Command);
+                }
                 Err(e)
             }
         }
@@ -162,7 +170,10 @@ pub struct LocalAnswer {
 // timing, GPU participation and scratch usage may differ on a matching replay.
 impl PartialEq for LocalAnswer {
     fn eq(&self, other: &Self) -> bool {
-        self.tokens == other.tokens && self.stop == other.stop && self.processed_positions == other.processed_positions && self.z == other.z
+        self.tokens == other.tokens
+            && self.stop == other.stop
+            && self.processed_positions == other.processed_positions
+            && self.z == other.z
     }
 }
 
@@ -249,7 +260,6 @@ impl<'a> LocalInstance<'a> {
         self
     }
 
-
     /// Apply a shared scratch-file payload cap to each job using this instance.
     pub fn with_scratch_pool(mut self, directory: &std::path::Path, capacity: std::num::NonZeroU64) -> Self {
         self.scratch_pool = Some((directory.to_owned(), capacity));
@@ -334,9 +344,9 @@ impl<'a> LocalInstance<'a> {
 
     /// Keep an auditor's replay generation only for the lifetime of its witness construction.
     pub fn temporary_audit_job(&self) -> std::io::Result<(LocalInstance<'_>, tempfile::TempDir)> {
-        let (directory, budget) = self.archive.as_ref().ok_or_else(|| std::io::Error::new(
-            std::io::ErrorKind::InvalidInput, "QF1 audit requires an explicit retained TRACE directory and budget",
-        ))?;
+        let (directory, budget) = self.archive.as_ref().ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "QF1 audit requires an explicit retained TRACE directory and budget")
+        })?;
         let scratch = tempfile::Builder::new().prefix("qf1-audit-").tempdir_in(directory)?;
         let mut job = self.for_job(self.control.clone());
         job.archive = Some((scratch.path().to_owned(), *budget));
@@ -401,14 +411,27 @@ impl<'a> LocalInstance<'a> {
         request: TraceRequest,
         expected_ticket: Option<[u8; 32]>,
     ) -> Result<LocalTrace, String> {
-        self.replay_trace_with_original(prompt, limit, max_leaves, job, seed, request,
-            expected_ticket.map(|ticket| OriginalExpectation { ticket, trace_count: None }))
+        self.replay_trace_with_original(
+            prompt,
+            limit,
+            max_leaves,
+            job,
+            seed,
+            request,
+            expected_ticket.map(|ticket| OriginalExpectation { ticket, trace_count: None }),
+        )
     }
 
     /// Check the supplied count during preflight and the Ticket after TRACE sealing.
     pub fn replay_trace_with_original(
-        &self, prompt: &[u32], limit: u32, max_leaves: u64, job: Hash64, seed: [u8; 32],
-        request: TraceRequest, expected: Option<OriginalExpectation>,
+        &self,
+        prompt: &[u32],
+        limit: u32,
+        max_leaves: u64,
+        job: Hash64,
+        seed: [u8; 32],
+        request: TraceRequest,
+        expected: Option<OriginalExpectation>,
     ) -> Result<LocalTrace, String> {
         self.tracked(job, seed, |p| {
             let mut trace = Trace::begin(self, prompt, limit, max_leaves, seed, request)?;
@@ -432,7 +455,14 @@ impl<'a> LocalInstance<'a> {
     /// Independently replay the attestation. A wrong declared length changes
     /// only the trace geometry and never the registered numerical limit.
     pub fn replay_attestation_trace(
-        &self, prompt: &[u32], limit: u32, max_leaves: u64, job: Hash64, seed: [u8; 32], context_digest: Hash64, declared: u32,
+        &self,
+        prompt: &[u32],
+        limit: u32,
+        max_leaves: u64,
+        job: Hash64,
+        seed: [u8; 32],
+        context_digest: Hash64,
+        declared: u32,
     ) -> Result<LocalTrace, String> {
         let request = TraceRequest { context_digest, answer_len: declared, open: None };
         let first = self.tracked(job, seed, |p| {
@@ -506,9 +536,10 @@ impl<'a> LocalInstance<'a> {
             kaspa_consensus_core::palw_prompt_ids_v1::prompt_token_ids_root_v1(prompt).map_err(|e| e.to_string())?;
         self.space.leaf_count_capped(&ctx, max_leaves).map_err(|e| e.to_string())?;
         let plan = self.artifact.plan();
-        let streamed = self.artifact.weight_store().filter(|store| {
-            self.artifact.composite_ref().is_none() && store.policy().projection_cache_limit().is_some()
-        });
+        let streamed = self
+            .artifact
+            .weight_store()
+            .filter(|store| self.artifact.composite_ref().is_none() && store.policy().projection_cache_limit().is_some());
         let resident_need = || match streamed {
             Some(store) => memory::qf1_resident_kv_streamed_executor_storage_need(&self.space, plan, &ctx, &store.arithmetic()),
             None => memory::tir_executor_storage_need_v1(&self.space, plan, &ctx),
@@ -554,9 +585,13 @@ impl<'a> LocalInstance<'a> {
         };
         let scratch_bytes = spool.checked_add(kv_disk).ok_or("QF1 scratch volume size overflow")?;
         storage::check_storage(scratch_bytes, retained)?;
-        let mut scratch_lease = self.scratch_pool.as_ref().filter(|_| scratch_bytes > 0)
+        let mut scratch_lease = self
+            .scratch_pool
+            .as_ref()
+            .filter(|_| scratch_bytes > 0)
             .map(|(dir, capacity)| storage::reserve_disk(dir, storage::SCRATCH_POOL, *capacity, scratch_bytes, &self.control))
-            .transpose().map_err(|e| format!("QF1 scratch reservation: {e}"))?;
+            .transpose()
+            .map_err(|e| format!("QF1 scratch reservation: {e}"))?;
         // A producer's spool belongs to Trace and can outlive the numerical executor on any return.
         if let Some(trace) = trace.as_deref_mut() {
             trace.scratch_lease = scratch_lease.take();
@@ -612,8 +647,13 @@ impl<'a> LocalInstance<'a> {
                     None
                 }
             }
-        } else { None };
-        if self.gpu_required && self.projection.is_none() && !metal_kernel_checks.as_ref().is_some_and(|checks| checks.iter().any(|(_, passed)| *passed)) {
+        } else {
+            None
+        };
+        if self.gpu_required
+            && self.projection.is_none()
+            && !metal_kernel_checks.as_ref().is_some_and(|checks| checks.iter().any(|(_, passed)| *passed))
+        {
             return Err("QF1 required GPU has no usable kernel under the selected budget".into());
         }
         self.control.check()?;
@@ -670,7 +710,9 @@ impl<'a> LocalInstance<'a> {
             for &id in ids {
                 trace::step(&mut exec, pager.as_mut(), id, None, trace.as_deref_mut(), &device, &self.control, progress)?;
                 progress.state.position_committed = exec.pos();
-                if let Some(t) = trace.as_deref() { progress.observe_spool(t); }
+                if let Some(t) = trace.as_deref() {
+                    progress.observe_spool(t);
+                }
                 progress.record(RunPhase::Prefill);
             }
         }
@@ -715,7 +757,9 @@ impl<'a> LocalInstance<'a> {
             let first = *first_commit.get_or_insert(committed);
             progress.state.output_tokens_committed = tokens.len() as u32;
             progress.state.position_committed = exec.pos();
-            if let Some(t) = trace.as_deref() { progress.observe_spool(t); }
+            if let Some(t) = trace.as_deref() {
+                progress.observe_spool(t);
+            }
             progress.record(RunPhase::Decision);
             let stopped = palw_qf1::is_eos(token) || tokens.len() == limit as usize;
             if length_hint.is_some_and(|hint| (tokens.len() == hint as usize) != stopped) {
@@ -845,7 +889,10 @@ mod control_tests {
         for policy in [TirResidencyPolicyV1::PageCache, TirResidencyPolicyV1::StreamedBytes(64 << 20)] {
             let stopped = RunControl::new(None);
             stopped.cancel();
-            assert_eq!(TirArtifactV1::open_authenticated_with_control(&path, policy, &stopped).err().unwrap(), "QF1 execution cancelled");
+            assert_eq!(
+                TirArtifactV1::open_authenticated_with_control(&path, policy, &stopped).err().unwrap(),
+                "QF1 execution cancelled"
+            );
             let artifact = TirArtifactV1::open_authenticated_with_control(&path, policy, &RunControl::new(None)).unwrap();
             assert_eq!(artifact.inventory_root().unwrap(), expected);
         }
@@ -866,13 +913,16 @@ mod control_tests {
             let artifact = TirArtifactV1::open_authenticated_with_progress(&path, policy, &control, &mut |seen, total| {
                 assert_eq!(total, payload);
                 events.push(seen);
-            }).unwrap();
+            })
+            .unwrap();
             assert_eq!(events.first(), Some(&0));
             assert_eq!(events.last(), Some(&payload));
             assert!(events.windows(2).all(|pair| pair[0] < pair[1]));
             assert_eq!(artifact.inventory_root().unwrap(), reference);
             let stopped = TirArtifactV1::open_authenticated_with_progress(&path, policy, &control, &mut |seen, _| {
-                if seen > 0 { control.cancel(); }
+                if seen > 0 {
+                    control.cancel();
+                }
             });
             assert!(stopped.err().unwrap().contains("QF1 execution cancelled"));
         }
@@ -889,13 +939,20 @@ mod control_tests {
         for policy in [PageCache, Bytes(64 << 20), StreamedBytes(64 << 20)] {
             // The first control check precedes header parsing; the next enters placement.
             let checks = std::sync::atomic::AtomicUsize::new(0);
-            let opened = TirArtifactV1::open_authenticated_with_rules(&path, policy, Default::default(), &|| {
-                if checks.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 1 {
-                    std::fs::rename(&path, &moved).map_err(|e| e.to_string())?;
-                    std::fs::write(&path, b"replacement").map_err(|e| e.to_string())?;
-                }
-                Ok(())
-            }, &mut |_, _| {}).unwrap();
+            let opened = TirArtifactV1::open_authenticated_with_rules(
+                &path,
+                policy,
+                Default::default(),
+                &|| {
+                    if checks.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 1 {
+                        std::fs::rename(&path, &moved).map_err(|e| e.to_string())?;
+                        std::fs::write(&path, b"replacement").map_err(|e| e.to_string())?;
+                    }
+                    Ok(())
+                },
+                &mut |_, _| {},
+            )
+            .unwrap();
             assert!(moved.exists());
             opened.check_weights_unmodified().unwrap();
             assert_eq!(opened.inventory_root().unwrap(), expected);
@@ -921,24 +978,46 @@ mod control_tests {
         let mut hashed = Vec::new();
         let mut observed = 0;
         let result = authenticate_instance(
-            &program, 0, None, InstanceBytes::Borrowed(&bytes), &|| control.check().map_err(str::to_owned),
-            &mut |leaf| hashed.push(leaf), &mut |_, chunk| { observed += chunk.len(); control.cancel(); },
+            &program,
+            0,
+            None,
+            InstanceBytes::Borrowed(&bytes),
+            &|| control.check().map_err(str::to_owned),
+            &mut |leaf| hashed.push(leaf),
+            &mut |_, chunk| {
+                observed += chunk.len();
+                control.cancel();
+            },
         );
         assert_eq!(result.unwrap_err(), "QF1 execution cancelled");
         assert_eq!(observed, 4 << 20);
-        let expected: Vec<_> = bytes.chunks_exact(3000).enumerate().map(|(i, row)| {
-            artifact_leaf_parts_v1(&program.params[0].name, None, (i * 3000) as u32, row)
-        }).collect();
+        let expected: Vec<_> = bytes
+            .chunks_exact(3000)
+            .enumerate()
+            .map(|(i, row)| artifact_leaf_parts_v1(&program.params[0].name, None, (i * 3000) as u32, row))
+            .collect();
         assert_eq!(hashed, expected[..observed / 3000]);
         hashed.clear();
-        authenticate_instance(&program, 0, None, InstanceBytes::Borrowed(&bytes), &|| Ok(()), &mut |leaf| hashed.push(leaf), &mut |_, _| {}).unwrap();
+        authenticate_instance(
+            &program,
+            0,
+            None,
+            InstanceBytes::Borrowed(&bytes),
+            &|| Ok(()),
+            &mut |leaf| hashed.push(leaf),
+            &mut |_, _| {},
+        )
+        .unwrap();
         assert_eq!(hashed, expected);
     }
 
     #[test]
     fn selected_projection_counts_only_committed_calls_and_retries_original() {
         use std::sync::atomic::AtomicUsize;
-        struct Provider { calls: AtomicUsize, fail_at: usize }
+        struct Provider {
+            calls: AtomicUsize,
+            fail_at: usize,
+        }
         impl ProjectionKernel for Provider {
             fn project(&self, w: &[i8], x: &[i16], out: &mut [i64], _: &dyn Fn() -> TirResult<()>) -> TirResult<u64> {
                 if self.calls.fetch_add(1, Ordering::SeqCst) == self.fail_at {
@@ -951,8 +1030,12 @@ mod control_tests {
             }
         }
         impl GpuProjectionKernel for Provider {
-            fn check_ready(&self) -> Result<(), String> { Ok(()) }
-            fn host_workspace_bytes(&self) -> Result<u64, String> { Ok(4096) }
+            fn check_ready(&self) -> Result<(), String> {
+                Ok(())
+            }
+            fn host_workspace_bytes(&self) -> Result<u64, String> {
+                Ok(4096)
+            }
         }
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("prediction.palwtir");
@@ -960,8 +1043,12 @@ mod control_tests {
         let artifact = TirArtifactV1::open(&path).unwrap();
         let id = Hash64::from_u64_word(5);
         let caps = kv_spill_capacity(artifact.plan(), 4).unwrap();
-        let bind = || LocalInstance::bind(&artifact, id, norm, &[id; ROLES]).unwrap()
-            .with_kv_spill(caps.host_payload_bytes, caps.disk_bytes).unwrap();
+        let bind = || {
+            LocalInstance::bind(&artifact, id, norm, &[id; ROLES])
+                .unwrap()
+                .with_kv_spill(caps.host_payload_bytes, caps.disk_bytes)
+                .unwrap()
+        };
         let run = |local: &LocalInstance<'_>| local.produce_trace(&[9, 2], 3, 400000, id, [3; 32], id, Some(1));
         let baseline = run(&bind()).unwrap();
         let reference = bind().with_scalar_cpu(true);
@@ -998,15 +1085,23 @@ mod control_tests {
 
     #[test]
     fn gathered_rows_yield_to_composite_placements_and_preserve_duplicate_order() {
-        use crate::{Buf, node::{TirResidencyPolicyV1, TirWeightStoreV1, residency::TirStoreOpenV1}, rows::TirRowSourceV1, tiers::TirTierRulesV1};
+        use crate::{
+            Buf,
+            node::{TirResidencyPolicyV1, TirWeightStoreV1, residency::TirStoreOpenV1},
+            rows::TirRowSourceV1,
+            tiers::TirTierRulesV1,
+        };
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("rows.palwtir");
         prediction_fixture::write(&path, true, true, [8; 64]);
         let container = misaka_palw_tir_artifact::PalwTirContainerV1::open(&path).unwrap();
         let budget = 8 << 20;
         let policy = TirResidencyPolicyV1::StreamedBytes(budget);
-        let TirStoreOpenV1::Resident(store) = TirWeightStoreV1::open(&container, policy, TirTierRulesV1 { pin_below_bytes: 0 }).unwrap()
-            else { panic!("expected streamed store") };
+        let TirStoreOpenV1::Resident(store) =
+            TirWeightStoreV1::open(&container, policy, TirTierRulesV1 { pin_below_bytes: 0 }).unwrap()
+        else {
+            panic!("expected streamed store")
+        };
         let gather = || {
             let mut out = Buf::I16(Vec::new());
             store.gather_rows(0, None, &[7, 9, 7], &mut out).unwrap();
@@ -1142,8 +1237,12 @@ mod control_tests {
         let plan = retained_original_capacity(&instance.space, 2, 3, 0).unwrap();
         assert!(kv.disk_bytes > 0 && plan.unretained_spool_file_bytes > 0);
         let total = std::num::NonZeroU64::new(kv.disk_bytes + plan.unretained_spool_file_bytes).unwrap();
-        let instance = instance.with_kv_spill(kv.host_payload_bytes, kv.disk_bytes).unwrap()
-            .with_trace_spool_bytes(plan.body_bytes as usize).unwrap().with_scratch_pool(dir.path(), total);
+        let instance = instance
+            .with_kv_spill(kv.host_payload_bytes, kv.disk_bytes)
+            .unwrap()
+            .with_trace_spool_bytes(plan.body_bytes as usize)
+            .unwrap()
+            .with_scratch_pool(dir.path(), total);
         let control = RunControl::new(None);
         let other = storage::reserve_disk(dir.path(), storage::SCRATCH_POOL, total, 1, &control).unwrap();
         let run = || instance.produce_trace(&[9, 2], 3, 400000, id, [3; 32], id, None);
@@ -1198,7 +1297,9 @@ mod control_tests {
             .unwrap()
             .with_progress_observer(|s, _| {
                 *host_observed.lock().unwrap() = s.host_quote_bytes;
-                if s.phase == RunPhase::MerkleSeal { *seal_observed.lock().unwrap() = s.seal_padding; }
+                if s.phase == RunPhase::MerkleSeal {
+                    *seal_observed.lock().unwrap() = s.seal_padding;
+                }
             });
         let run = instance.produce_trace(&prompt, limit, 400000, id, [3; 32], id, None).unwrap();
         let padding = run.roots[3].count().next_power_of_two() - run.roots[3].count();
@@ -1244,15 +1345,21 @@ mod control_tests {
         let generation = run.retained_generation.unwrap();
         let charge = generation.join(storage::RETAINED_LEASE);
         assert_eq!(std::fs::read(charge).unwrap(), plan.retained_original_bytes.to_le_bytes());
-        let metas = std::fs::read_dir(&generation).unwrap().map(Result::unwrap)
-            .filter(|e| e.file_name() != storage::RETAINED_LEASE).map(|e| e.metadata().unwrap()).collect::<Vec<_>>();
+        let metas = std::fs::read_dir(&generation)
+            .unwrap()
+            .map(Result::unwrap)
+            .filter(|e| e.file_name() != storage::RETAINED_LEASE)
+            .map(|e| e.metadata().unwrap())
+            .collect::<Vec<_>>();
         let actual: u64 = metas.iter().map(|m| m.len()).sum();
         let allocated: u64 = metas.iter().map(|m| m.blocks() * 512).sum();
         let reported = run.retained_files.unwrap();
         assert_eq!(reported.logical_bytes, actual);
         assert_eq!(reported.allocated_bytes, Some(allocated));
         assert!(actual < plan.retained_original_bytes);
-        assert!(instance.produce_trace(&prompt, limit, 400000, id, [3; 32], id, None).err().unwrap().contains("retained pool requested"));
+        assert!(
+            instance.produce_trace(&prompt, limit, 400000, id, [3; 32], id, None).err().unwrap().contains("retained pool requested")
+        );
         assert_eq!(recover_retained_generations(generations.path()).unwrap(), 0);
         std::fs::remove_dir_all(generation).unwrap();
         let next = instance.produce_trace(&prompt, limit, 400000, id, [3; 32], id, None).unwrap();
@@ -1269,8 +1376,10 @@ mod control_tests {
         let norm = prediction_fixture::write(&path, false, true, [8; 64]);
         let artifact = TirArtifactV1::open(&path).unwrap();
         let id = Hash64::from_u64_word(5);
-        let run = LocalInstance::bind(&artifact, id, norm, &[id; ROLES]).unwrap()
-            .with_retained_trace(archive.path(), 128 << 20).unwrap()
+        let run = LocalInstance::bind(&artifact, id, norm, &[id; ROLES])
+            .unwrap()
+            .with_retained_trace(archive.path(), 128 << 20)
+            .unwrap()
             .with_progress_observer(|p, reason| {
                 if p.phase == RunPhase::TraceRecords && reason.is_none() {
                     let generation = archive.path().read_dir().unwrap().next().unwrap().unwrap().path();
@@ -1279,7 +1388,8 @@ mod control_tests {
                     records.read_exact_at(&mut byte, 8).unwrap();
                     records.write_all_at(&[byte[0] ^ 1], 8).unwrap();
                 }
-            }).produce_trace(&[9, 2], 3, 400000, id, [3; 32], id, None);
+            })
+            .produce_trace(&[9, 2], 3, 400000, id, [3; 32], id, None);
         assert_eq!(run.err().as_deref(), Some("QF1 body spool checksum mismatch"));
         assert_eq!(archive.path().read_dir().unwrap().count(), 0);
     }
@@ -1316,8 +1426,10 @@ mod control_tests {
         assert_eq!(staged.record, opening.record);
         assert_eq!(staged.siblings, opening.siblings);
         let request = TraceRequest { context_digest: id, answer_len: 1, open: Some(4) };
-        let scalar = bind(4).with_scalar_cpu(true)
-            .replay_trace_with_ticket(&prompt, 1, 400000, id, [3; 32], request, Some(serial.ticket)).unwrap();
+        let scalar = bind(4)
+            .with_scalar_cpu(true)
+            .replay_trace_with_ticket(&prompt, 1, 400000, id, [3; 32], request, Some(serial.ticket))
+            .unwrap();
         assert_eq!(scalar.roots, serial.roots);
         assert_eq!(scalar.kv_spill.unwrap().batched_positions, 6);
         let replay = bind(4).replay_trace_with_ticket(&prompt, 1, 400000, id, [3; 32], request, Some(serial.ticket)).unwrap();
@@ -1369,16 +1481,15 @@ mod control_tests {
 
         let control = RunControl::new(None);
         let events = std::sync::Mutex::new(Vec::new());
-        let instance =
-            model.for_job(control.clone()).with_retained_trace(staging.path(), 128 << 20).unwrap().with_progress_observer(
-                |p, reason| {
-                    events.lock().unwrap().push((*p, reason.map(ToOwned::to_owned)));
-                    if p.phase == RunPhase::Publish && reason.is_none() {
-                        assert_eq!(staging.path().read_dir().unwrap().count(), 1);
-                        std::thread::scope(|scope| scope.spawn(|| control.cancel()).join().unwrap());
-                    }
-                },
-            );
+        let instance = model.for_job(control.clone()).with_retained_trace(staging.path(), 128 << 20).unwrap().with_progress_observer(
+            |p, reason| {
+                events.lock().unwrap().push((*p, reason.map(ToOwned::to_owned)));
+                if p.phase == RunPhase::Publish && reason.is_none() {
+                    assert_eq!(staging.path().read_dir().unwrap().count(), 1);
+                    std::thread::scope(|scope| scope.spawn(|| control.cancel()).join().unwrap());
+                }
+            },
+        );
         let result = instance.produce_trace(&[9, 2], 3, 400000, id, [3; 32], id, Some(1));
         let events = events.lock().unwrap();
         let (p, reason) = events.last().unwrap();

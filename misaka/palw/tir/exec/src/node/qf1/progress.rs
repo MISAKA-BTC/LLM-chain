@@ -156,8 +156,10 @@ mod tests {
         let artifact = TirArtifactV1::open(&path).unwrap();
         let id = Hash64::from_u64_word(5);
         let control = RunControl::new(None);
-        let run = LocalInstance::bind(&artifact, id, norm, &[id; ROLES]).unwrap()
-            .with_retained_trace(archive.path(), 128 << 20).unwrap()
+        let run = LocalInstance::bind(&artifact, id, norm, &[id; ROLES])
+            .unwrap()
+            .with_retained_trace(archive.path(), 128 << 20)
+            .unwrap()
             .with_run_control(control.clone())
             .with_progress_observer(|state, error| {
                 assert!(!state.root_sealed && !state.material_durable);
@@ -188,7 +190,10 @@ mod tests {
             let total = count.next_power_of_two() - count;
             let seals: Vec<_> = events.iter().filter(|(s, _)| s.phase == RunPhase::MerkleSeal).collect();
             assert_eq!(seals.first().unwrap().0.seal_padding.unwrap().leaves_hashed, 0);
-            assert_eq!(seals.last().unwrap().0.seal_padding.unwrap(), SealPaddingProgress { leaves_hashed: total, leaves_total: total });
+            assert_eq!(
+                seals.last().unwrap().0.seal_padding.unwrap(),
+                SealPaddingProgress { leaves_hashed: total, leaves_total: total }
+            );
             assert!(seals.iter().all(|(s, _)| !s.root_sealed && !s.material_durable));
             let first = events.iter().find_map(|(s, _)| s.trace_spool).unwrap();
             let last = events.last().unwrap().0.trace_spool.unwrap();

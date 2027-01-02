@@ -257,7 +257,12 @@ mod tests {
         let mut too_small = ServiceReservations::new(UNIT).unwrap();
         let saved = too_small.clone();
         let failure = reserve_independent_batch_cases_v2(window(), &mut too_small, &[case(1, &a), case(2, &b)], 1, 6, |_| Ok(()));
-        assert!(matches!(failure, Err(Error::Reservation(ServiceRefusal::NoCapacity))));
+        let Err(Error::ReservationCapacity(details)) = failure else { panic!("expected insufficient capacity") };
+        assert_eq!(details.stage, crate::palw_court_service_v1::causal::CausalCapacityStageV1::NoFreeSlot);
+        assert_eq!(details.required, UNIT);
+        assert_eq!(details.budget, UNIT);
+        assert_eq!(details.existing_packets, 0);
+        assert_eq!(details.proposed_packets, 3);
         assert_eq!(too_small, saved);
 
         let mut together = book();
