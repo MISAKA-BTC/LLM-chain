@@ -714,7 +714,8 @@ mod tests {
             max_settlement_receipts: 2,
             max_outer_signatures: 3,
             // Include the scanner's eight typed body slots and both material copies.
-            max_decode_heap: 65536,
+            max_decode_heap: (8 * std::mem::size_of::<PositiveAssignmentNativeBodyV2>()
+                + 4 * std::mem::size_of::<AcceptedMaterial>()) as u64,
         };
         let schedule = AssignmentWorkScheduleV2 {
             version: 2,
@@ -727,7 +728,13 @@ mod tests {
             per_io_byte: 1,
             per_control: 1,
         };
-        let mut room = Room { heap: 65536, scratch: 0, bytes: 4096, work: 8192, units: 2 };
+        let raw = &tx.payload[3..];
+        let summary = scan_assignment_body_v2(raw, limits).unwrap();
+        assert_eq!(summary.heap, limits.max_decode_heap);
+        assert!(scan_assignment_body_v2(raw, AssignmentBodyLimitsV2 {
+            max_decode_heap: summary.heap - 1, ..limits
+        }).is_err());
+        let mut room = Room { heap: summary.heap + 65536, scratch: 0, bytes: 4096, work: 8192, units: 2 };
         assert!(room.retain(&tx, limits, &schedule, true).is_err());
         room.retain(&tx, limits, &schedule, false).unwrap();
         assert_eq!(room.units, 0);
