@@ -671,6 +671,7 @@ pub mod palw_provider_court_v1;
 /// against (always the chain's root), the artifact manifest, and a binding confirmed or refuted from the bytes. Since ADR-0177 the
 /// ARTIFACT half is NON-CONSENSUS (optional off-chain tooling; no fold arm reads it); only `ClaimPosition` is a court unit.
 pub mod palw_public_material_v1;
+pub mod palw_public_model_source_v1;
 pub mod palw_public_token_table_v1;
 pub mod palw_pwu;
 pub mod palw_qwen25_profile;

@@ -76,7 +76,7 @@ Devnet・Testnet・Mainnetは同じ配布バイナリを起動設定で切り替
 
 ## 3. モデル追加はBFTのみ
 
-**T13新規Genesisのモデル登録（2027-01-02 正式採択・未発効）。** 初期モデルは固定したGenesisから一度だけ認可する。起動後のBFT追加を含め、モデルを登録するための担保は不要とする。採掘・検証・資料供給など実際に引き受ける役務には元の担保・原資・予約条件を適用する。[登録と引受けの境界](rfc/0007-bft-model-admission.md#model-registration)
+**T13新規Genesisのモデル登録（2027-01-02 正式採択・未発効）。** 初期モデルは固定したGenesisから一度だけ認可する。起動後の追加は[HFの固定版へのBFT承認](rfc/0007-bft-model-admission.md#hf-bft-only)に一本化する。独立したTIR登録取引は受理しない。起動後のBFT追加を含め、モデルを登録するための担保は不要とする。採掘・検証・資料供給など実際に引き受ける役務には元の担保・原資・予約条件を適用する。[登録と引受けの境界](rfc/0007-bft-model-admission.md#model-registration)
 
 新規モデルの正式追加は、共通技術互換と有効なBFT YES定足数に基づく。kernel自動解析のPASS、timeout、別経路のfallbackでは追加しない。BFT採否に数学的証明・品質証明・費用測定の提出を必須としない。未評価はUNKNOWNとして保持する。
 

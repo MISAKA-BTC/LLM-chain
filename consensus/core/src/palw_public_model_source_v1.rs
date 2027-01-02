@@ -1,7 +1,6 @@
 //! **A public, immutable source reference for a newly registered model.**
 //!
-//! Consensus guarantees that an economically active registration past
-//! [`crate::config::params::Params::palw_public_model_source_required`] commits a URI and
+//! The HF proposal profile commits a URI and
 //! revision sufficient for a stranger to obtain or reproduce the registered artifact. It does
 //! **not** trust any hosting provider, and it never performs DNS, HTTP, download or API
 //! lookup — a down, private, or 404 repository is not a consensus fact.
@@ -105,6 +104,15 @@ pub fn palw_public_model_source_syntax_v1(
         return Err(PalwPublicModelSourceError::InvalidPublicModelSource);
     }
     Ok(())
+}
+
+/// RFC-0007. Apply the narrower immutable HF policy only for new proposals.
+pub fn valid_hf_pin(source: &PalwPublicModelSourceV1) -> bool {
+    !source.uri.ends_with('/')
+        && !source.uri.contains("..")
+        && !source.revision.bytes().any(|b| b.is_ascii_uppercase())
+        && source.revision.bytes().any(|b| b != b'0')
+        && palw_public_model_source_syntax_v1(source, &[TESTNET_11_PUBLIC_SOURCE_URI_PREFIX.to_owned()]).is_ok()
 }
 
 fn palw_public_uri_is_well_formed_v1(uri: &str) -> bool {
@@ -295,5 +303,27 @@ mod tests {
         moved.uri.push('x');
         let b = palw_class_public_source_message_v1(domain, &bond, &class, &moved);
         assert_ne!(a, b);
+    }
+}
+
+#[cfg(test)]
+mod hf_tests {
+    use super::*;
+    #[test]
+    fn hf_fixed_revision_only() {
+        let mut pin = PalwPublicModelSourceV1 { uri: "https://huggingface.co/owner/model".into(), revision: "a".repeat(40) };
+        assert!(valid_hf_pin(&pin));
+        for revision in ["main", "v1", &"0".repeat(40), &"A".repeat(40)] {
+            assert!(!valid_hf_pin(&PalwPublicModelSourceV1 { revision: revision.into(), ..pin.clone() }));
+        }
+        for uri in [
+            "https://example.org/a/b",
+            "https://huggingface.co/a/b/tree/main",
+            "https://huggingface.co/a/b/",
+            "https://huggingface.co/a/..",
+        ] {
+            pin.uri = uri.into();
+            assert!(!valid_hf_pin(&pin));
+        }
     }
 }

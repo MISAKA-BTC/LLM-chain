@@ -85,7 +85,7 @@ local資源不足、供給者不在、偽資料、署名不一致、期限切れ
 
 本節は採択済みの限定契約と、その実装前に確定を要するwire候補を定める。`prover`は再実行・局所証拠の役務であり、暗号学的計算証明を生成しない。op・aux・domain・数値policyの候補は未割当状態を維持する。モデル採用はRFC-0007、全モデルの経済はRFC-0016、公開Court条件はRFC-0011へ結合する。
 
-最初の経路は既存TIR登録、受理済みCanonicalTirAssignment、後続body0 Result、Panel、Node、P、poster-funded settlementとする。新Resultはprimary L1 workを代替せず、PAV2/PAV3、own-template job、class ticket、L1 tag、PoW、既存発行規則を変更しない。assignmentの発行・block/Final weight entitlementはB=F=R=0とし、実資金・役務費用・資源までゼロにしない。
+最初の経路は採択済みモデルの実行記述、受理済みCanonicalTirAssignment、後続body0 Result、Panel、Node、P、poster-funded settlementとする。新Resultはprimary L1 workを代替せず、PAV2/PAV3、own-template job、class ticket、L1 tag、PoW、既存発行規則を変更しない。assignmentの発行・block/Final weight entitlementはB=F=R=0とし、実資金・役務費用・資源までゼロにしない。
 
 ### 8.2. native正本と権限の境界
 
@@ -93,7 +93,7 @@ assignmentの正本は、actual native transaction validatorと現在のaccepted
 
 最初のprivate profileは **poster=payer、worker=data-source、prover** の3役に限定する。3役とも実native bondであり、same accepted-prefixの登録key・仕事受付資格をnativeが検査する。posterは仕事と支払条件、workerは推論と有限資料供給、proverは再計算・record/evidence生成の有限契約へ明示同意する。workerに全証拠生成を移さない。兼任を許す場合もrole別署名と会計を省略しない。別payer・別providerへの委任は初期profileでは拒否し、後の別profile決定とする。無署名の第三者に仕事・債務を課さない。
 
-初期modeは `CanonicalTirAssignmentV1` の一種類とし、任意prompt、任意seed、任意decode長、動的EOS、opaque外部処理を追加しない。TIR登録そのものは既存の登録規則で行い、assignment受付をモデル品質・公開性・保持者数の審査にしない。claimに必要な資料供給は、そのclaimの有限な署名契約として扱う。
+初期modeは `CanonicalTirAssignmentV1` の一種類とし、任意prompt、任意seed、任意decode長、動的EOS、opaque外部処理を追加しない。モデル追加は[RFC-0007](0007-bft-model-admission.md#hf-bft-only)に従い、assignment受付をモデル品質・公開性・保持者数の審査にしない。claimに必要な資料供給は、そのclaimの有限な署名契約として扱う。
 
 `AssignmentPolicyV2`の正規preimageには、version/revision、mode、Positive policy ID、assignment/Case fee schedule ID、physical service profile ID、frame/program/layout caps、global/per-poster/per-worker/per-prover/per-class live caps、全role候補数・prover join数上限、全履歴/保持/復旧caps、accept/result/build/check/fraud-tail/refund各windowを必須fieldとして提案する。countはu32、bytes/work/金額/DAAはu64、IDはDigestとし、全演算をcheckedにする。実branch schedule・金額・単価は対応preimageから解決する。初期の代替提出を可能にする候補/joins上限は正かつ有限とし、ゼロ・最大整数・未定義IDを「無制限」「無料」「即時成功」の代用にしない。具体値は未採択であり、本節で公開値を与えない。
 
@@ -134,7 +134,7 @@ nativeは登録class/artifact/program/layout/tokenizerを解決し、既存 `pal
 | job | AssignmentIdをanchorとして導出したcontext.job_id |
 | execution | 同context.context_hash() |
 | miner | worker bondの実登録keyから導出したPrincipalId |
-| registered_class / artifact / program | native TIR登録metadata |
+| registered_class / artifact / program | Genesis又は採択済み提案の実行metadata（旧履歴は元契約） |
 | input / generation_seed / prefill / decode | 同じ導出contextの値 |
 | tokenizer | 同context.tokenizer_id。canonical TIR yardstickのゼロを維持 |
 | max_context | 同context.max_context_tokens。layoutのposition上限は別途既存TIR規則で検査 |
