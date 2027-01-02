@@ -1334,12 +1334,14 @@ def current_reviews(observers, reviewed):
                 settlement='NOT_CHECKED', successor='NOT_CHECKED', cadence='NOT_CHECKED')
 
 
-def spawn_node(argv, env):
+def spawn_node(argv, env, *, stdout=None):
     # Preserve the inspected node arguments, including paths with spaces. Only
     # the Mac child needs a larger main stack, even with RUST_MIN_STACK set.
     prefix = node_stack_prefix()
     if prefix:
         env = {k: v for k, v in env.items() if k not in ('BASH_ENV', 'ENV')}
+    if stdout is not None:
+        return subprocess.Popen([*prefix, *argv], env=env, stdout=stdout)
     return subprocess.Popen([*prefix, *argv], env=env)
 
 
@@ -1412,7 +1414,14 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
             healthy()
             if 'MISAKA_PRIVATE_HEARTBEAT_NONCE_DIR' in env:
                 Path(env['MISAKA_PRIVATE_HEARTBEAT_NONCE_DIR']).mkdir(mode=0o700, exist_ok=True)
-            children.append(spawn_node(argv, env))
+            if direct is not None and long_clock:
+                # Keep the normal console output separate per node. No pipe
+                # or second logger can delay a holder while the observer reads.
+                from devnet_court_traffic import capture
+                with capture(first_final, index) as stream:
+                    children.append(spawn_node(argv, env, stdout=stream))
+            else:
+                children.append(spawn_node(argv, env))
 
         def await_identity(index):
             node = nodes[index]

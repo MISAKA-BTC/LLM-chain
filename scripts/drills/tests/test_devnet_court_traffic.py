@@ -2,13 +2,24 @@
 import unittest
 from hashlib import sha256
 import json
+import sys
+from unittest.mock import patch
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from copy import deepcopy
 import devnet_court_traffic as t
 
 def h(n):
     return f'{n:0128x}'
+
+
+def frame(claim, **changes):
+    values=dict.fromkeys(t.COUNTERS,0)
+    values.update(window=h(17),attempts=2,contactedRoutes=2,sentBytes=16020,receivedBytes=9427,
+                  reservedMs=30000,directBudgetMs=4000,verifiedItems=2,missingItems=1,byteLimit=False)
+    values.update(changes)
+    return f'[INFO ] [palw-tb1-holder] court-direct claim={claim} tip={h(11)} counts={json.dumps(values)}\n'.encode()
 
 
 def payments(batch):
@@ -115,6 +126,15 @@ class CourtTraffic(unittest.TestCase):
         with self.assertRaises(ValueError):
             t.measurement(row,'reorg',self.peers)
 
+    def test_native_frames_reject_truncation_private_data_and_invalid_counters(self):
+        raw=frame(h(16))
+        self.assertEqual(t.resident_frame(raw)[2]['sentBytes'],16020)
+        for bad in (raw[:-1],frame(h(0)),frame(h(16),openingHex='ff'),frame(h(16),attempts=1),
+                    frame(h(16),receivedBytes=0),frame(h(16),directBudgetMs=0),frame(h(16),sentBytes=True),
+                    raw.replace(b'"window":',b'"attempts":2,"window":')):
+            with self.assertRaises(ValueError):
+                t.resident_frame(bad)
+
     def test_all_six_models_and_seven_scenarios_bound_to_one_ledger(self):
         root=Path(self.enterContext(TemporaryDirectory())).resolve()
         (root/'court').mkdir()
@@ -128,12 +148,30 @@ class CourtTraffic(unittest.TestCase):
             body=json.dumps(dict(base,**value)).encode()
             (root/path).write_bytes(body)
             pins.append(dict(path=path,sha256=sha256(body).hexdigest()))
+        observer=SimpleNamespace(ledger=root/'ledger',digest=base['launchSha256'],
+                                 plan=dict(session='fixture',sourceCommit=source['commit'],genesis=h(7),
+                                           nodeBinary=dict(sha256=source['binarySha256']),directService={},
+                                           longRunLimits=dict(modelJobCounts=dict.fromkeys(models,2))))
+        from paid_autonomous_four import spawn_node
+        output=b'x'*12000+b'\n'+b''.join(frame(h(16+i)) for i in range(len(models)))
+        with t.capture(observer,0) as stream:
+            log=Path(stream.name)
+            self.assertFalse(log.stat().st_mode & 0o077)
+            with patch('paid_autonomous_four.node_stack_prefix',return_value=[]):
+                child=spawn_node([sys.executable,'-c','import sys; sys.stdout.buffer.write('+repr(output)+')'],{},stdout=stream)
+        self.assertEqual(child.wait(timeout=10),0)
+        with log.open('rb') as source_log:
+            frames=[ref for _,_,ref,_ in t.resident_frames(source_log)]
+        self.assertEqual(len(frames),6)
+        pins.append(dict(path=log.name,sha256=sha256(log.read_bytes()).hexdigest()))
         paths={}
         for i,model in enumerate(models):
             paths[model]={}
             for scenario in t.SCENARIOS:
                 row=deepcopy(self.row)
-                row.update(model=model,scenario=scenario)
+                row.update(model=model,scenario=scenario,claim=h(16+i))
+                if scenario=='normal':
+                    row.update(residentFrames=[frames[i]])
                 if scenario in ('minerStopped','refusal'):
                     row.update(publicWireBytes=6000,onlyUnresolved=True,withinOriginalDeadline=True)
                     row['traffic']['publicRequest']=dict(count=1,bytes=1000)
@@ -148,13 +186,24 @@ class CourtTraffic(unittest.TestCase):
                 path=f'court/{i}-{scenario}.json'
                 paths[model][scenario]=path
                 save(path,row)
-        self.assertEqual(len(pins),42)
+        self.assertEqual(len(pins),43)
         save(t.PATH,dict(source,models=paths))
         for case in ('A05','B04','B08','B09','B10','B11','B13','B14','D11'):
             doc=dict(case=case,sources=pins)
             t.verify(root,data,dict(peers=self.peers),doc)
             with self.assertRaises(ValueError):
                 t.verify(root,dict(data,session='other'),dict(peers=self.peers),doc)
+        sample=dict(self.row,scenario='normal',residentFrames=frames[:1])
+        for changed in (dict(claim=h(20)),dict(window=h(22)),dict(directWireBytes=25446),
+                        dict(residentFrames=frames[:1]*2),dict(residentFrames=[dict(frames[0],offset=1)]),
+                        dict(residentFrames=[dict(frames[0],tip=h(99))])):
+            with self.assertRaises(ValueError):
+                t.check_resident(root,data,{log.name:pins[0]['sha256']},set(),set(),dict(sample,**changed))
+        original=log.read_bytes()
+        log.write_bytes(original+b'unverified')
+        with self.assertRaises(ValueError):
+            t.verify(root,data,dict(peers=self.peers),doc)
+        log.write_bytes(original)
         (root/paths[models[-1]]['reorg']).write_bytes(b'{}')
         with self.assertRaises(ValueError):
             t.verify(root,data,dict(peers=self.peers),doc)

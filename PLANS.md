@@ -1,4 +1,16 @@
 # 実装計画と進捗
+## T13 50b・50c　Courtの通常通信と実行記録（2027-01-02 JST）
+
+50b `ca50f6863c` のcheck・nodeは終了コード0、Rust 1,889件、Python 807件成功。
+最小実空き34.805 GiB。40桁のcommit probeと10本のテスト実行ファイルのSHA256を照合。
+実モデル単体再実行は14.195秒（inventory含む）、archive 343,216,384 bytes。通常Nodeの
+容量や8台のFinalの測定には含めない。試験用実行ファイルは埋込commitが残らず配布物に使わない。
+証跡は統合ルートの evidence/t12-devnet-succession/verified50b.json とnode50bの各ログ。
+50cは[長時間試験の標準出力と検査](docs/maintenance/t13-court-direct.md)のみ。
+同一会期の通常取得とNode原本を紐付け、6モデル間のClaimの使い回しを拒否する。
+Rust変更なし。GPT APIは共通予算不足で未送信。市場起動の準備上限、初回と連続Final、
+有償役務の一括決済、6モデル実測、全46項目とTB1追加6群は未達。公開操作なし。
+
 ## T13 50b　期限境界の回帰入力（2027-01-02 JST）
 
 50a `25e2027846` はPython 807件成功。check50aは追加テストのmax_bytes不足で101、node未開始。
