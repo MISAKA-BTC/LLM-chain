@@ -2216,7 +2216,7 @@ mod pq_output_class_enforcement_tests {
         p.net = kaspa_consensus_core::config::params::t13::NETWORK;
         let lock = kaspa_txscript::script_class::evm_deposit_lock_script([3; 20], 77, 0, pq_p2pkh_spk().script());
         for network in [SUBNETWORK_ID_NATIVE, SUBNETWORK_ID_COINBASE] {
-            let tx = tx_with_output(lock.clone(), network);
+            let tx = tx_with_output(lock.clone(), network.clone());
             let old = validator(PqEnforcementMode::Consensus);
             old.check_transaction_outputs_in_isolation(&tx).unwrap();
             old.check_transaction_pq_output_classes(&tx).unwrap();
