@@ -29,7 +29,8 @@ def committee(wire, native):
 def direct_committee(wire, native):
     """Open the MAD2 assignment of a W13 Genesis without any predecessor service."""
     from paid_direct_genesis import RESERVED_VERSION, WIRE_SIZE, direct_wire
-    check(type(wire) is bytes and wire.startswith(b'MSKPDW13') and direct_wire(wire)
+    check(type(wire) is bytes and wire.startswith((b'MSKPDW13', b'MSKPDW14', b'MSKPDW15')) and direct_wire(wire)
+          and native.get('splitGenesis', False) is (wire[:8] in (b'MSKPDW14', b'MSKPDW15'))
           and native['tb1CarriageVersion'] == RESERVED_VERSION == struct.unpack_from('<H', wire, WIRE_SIZE)[0]
           and m.hash_bytes(wire) == native['manifestSha256'] and native['network'] == NET
           and wire[8:28] == struct.pack('<IQQ', 1, native['fullDaa'], native['tb1DirectService']['openDaa'])
@@ -380,7 +381,7 @@ class Stage:
               and bind['class']==g.SMOL and bind['inventory']==g.INVENTORY and bind['container']==g.CONTAINER
               and bind['activeRegistrant'] is None and r['genesisMarkets']
               and all(x['enrollmentMarketError'] is None for x in r['genesisMarkets'])
-              and [x['model'] for x in r['genesisMarkets'] if x['deferredUntilFirstYes']]==[g.SMOL], 'ineligible enrollment')
+              and [x['model'] for x in r['genesisMarkets'] if x['deferredUntilFirstYes']]==([] if "genesisModels" in self.s.native else [g.SMOL]), 'ineligible enrollment')
 
     def make_enroll(self):
         base = self.parent.manifest
@@ -431,6 +432,20 @@ class Stage:
               and row['model']==g.SMOL and row['artifactRoot']==g.INVENTORY and row['registeredTir'] is True
               and row['atDaa']==self.point['daa'] and number(row['containerBoundDaa'])<=row['atDaa']
               and row['activeContainerRegistrant'] is False, 'wrong paid model or parent')
+        if "genesisModels" in self.s.native:
+            first = self.s.native["genesisModels"][0]
+            rules = row["ruleSelection"]
+            paid = rules["paidModel"]
+            check(self.stage == "capital" and row["genesisWorkEligible"] is row["disclosureMatches"] is True
+                  and row["miningAuthorized"] is row["marketExists"] is True and row["blockers"] == []
+                  and row["effectiveYesBlock"] is row["currentDecision"] is None
+                  and row["currentConflict"] is row["temporarilyPaused"] is False
+                  and row["genesisWorkId"] == first["acceptedModel"] and row["genesisRegistrationRef"] == first["registrationRef"]
+                  and rules["parent"] == self.point["parent"] and rules["model"] == first["model"] == g.SMOL
+                  and rules["evaluatedDaa"] == str(row["atDaa"]) and paid["activeKernel"] == self.s.opening["kernelContract"]
+                  and paid["status"] == "matched" and paid["input"] == dict(source="isolated-genesis-v1",proposal=None,
+                      descriptor=first["descriptor"],reference=first["acceptedModel"]), "different W15 capital source")
+            return
         check_model_input(row,self.stage,self.point['parent'],
                           vote=self.s.records['vote']['block'] if self.stage=='capital' else None,
                           proposal=self.plan['proposalId'])
@@ -478,9 +493,8 @@ class Stage:
         self.inspect_model()
         role = 'capitalAssignmentCarrier'
         fee = self.parent.grants[role]
-        # This fresh private session only runs SmolLM2. Require the first
-        # block unit at promotion. Actual EXEC funding is checked at G5.
-        continuity=[dict(model=g.SMOL,splitSompi=0,rewardSompi=0,blockUnits=1000000,userEscrow=False)]
+        # Require one block unit per admitted model at promotion. EXEC is funded separately.
+        continuity = g.continuity_targets(self.s.native, self.s.amount)
         limit=self.write('continuity.json',continuity)
         terms = dict(network=NET,continuity=continuity,registrantBond=self.s.bond,modelClass=g.SMOL,assignmentSompi=self.s.amount,
                      input=fee['point']['transactionId']+':0',inputSompi=fee['output']['value'],
@@ -489,10 +503,10 @@ class Stage:
         obj = self.folder/'assignment.borsh'
         result = self.cli('assign','assign-capital','--key-stdin','--bond',self.s.bond,'--class-id',g.SMOL,
                           '--amount-sompi',self.s.amount,'--continuity',limit,'--out',obj,group='bond',roles=('owner0',),stdin='owner0')
-        check(result['bond']==self.s.bond and same(result['assignments'],[[g.SMOL,self.s.amount]]) and result['amountSompi']==self.s.amount
+        check(result['bond']==self.s.bond and same(result['assignments'],g.initial_capital(self.s.native, self.s.amount)) and result['amountSompi']==self.s.amount
               and result['sequence']==1 and result['reviewedTip']==self.point['sink'] and result['submitted'] is False
               and result['object']==str(obj), 'wrong assignment terms')
-        g.check_packet('capital',{role:b'\x01\x00'+self.collect(obj.name)},self.s.premine,self.s.amount,None,None)
+        g.check_packet('capital',{role:b'\x01\x00'+self.collect(obj.name)},self.s.premine,self.s.amount,None,None,native=self.s.native)
         self.cli('capital','fund-capital-assignment','--terms',proposal,'--descriptor',self.s.opening['descriptor'],
                  '--object',obj,'--funding',self.write('funding.json',fee),'--output-packet',self.output,
                  group='bond',roles=(role,),final=True)

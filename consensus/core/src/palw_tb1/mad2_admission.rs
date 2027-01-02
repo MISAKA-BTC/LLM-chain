@@ -6,6 +6,7 @@ pub mod review;
 pub mod retirement;
 pub mod service;
 pub mod registration;
+pub mod identity;
 use super::mad2_authority::AdmissionAuthorityReceipt;
 use super::mad2_quorum::Witness;
 use crate::{Hash64, subnets::SUBNETWORK_ID_PALW_LIFECYCLE, tx::Transaction};

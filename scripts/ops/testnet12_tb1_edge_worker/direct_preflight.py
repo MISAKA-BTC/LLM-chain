@@ -386,6 +386,16 @@ def lease_deadline(origin, sequence):
     return unsigned(unsigned(origin) + (unsigned(sequence)-LOOKAHEAD)*PERIOD)
 
 
+def ready_floor(origin_ms, selected_start_ms, signed_first):
+    """Independent consensus-clock calculation. No conversion to elapsed wall time."""
+    delta = unsigned(unsigned(selected_start_ms)-unsigned(origin_ms))
+    first = max(unsigned(signed_first), unsigned(delta//PERIOD + LOOKAHEAD + 2))
+    preparation = lease_deadline(origin_ms, first)
+    ready = unsigned(preparation+900_001)
+    return dict(firstSequence=first, preparationFromMs=preparation, jointReadyFromMs=ready,
+                minimumConsensusDelayMs=ready-selected_start_ms)
+
+
 def _round(t, lease, n, duty):
     start = unsigned(t.origin+n*PERIOD)
     prep = unsigned(start-LOOKAHEAD*PERIOD)
@@ -457,6 +467,9 @@ def _job(t, cycle, previous, contract, duty, next_start, *, phases=None):
         review_end = min(end,s+phases['review']['throughMs'])
         earliest = s+phases['final']['fromMs']
         end = min(end,s+phases['final']['throughMs'])
+    # S+450s reserves the full 180s replay contingency after PANEL.
+    # The native calendar has no G14 embargo. Keep the late turns in
+    # _phase_positions, price actual completion from the signed replay delta.
     step('g14','panelCertificate',s+240_000,review_end,'replay')
     step('final','g14',earliest,end,'finality')
     require(t.rows[stages['panelCertificate']]['daa'] < duty['serviceUntilDaa']
@@ -518,7 +531,7 @@ def _accepted_child(t, carrier, name, until_daa, *, through=None):
     return child
 
 
-def _candidate(t, plan, candidate, fleet, result, *, commissioned=False, per_edge=False, phases=None):
+def _candidate(t, plan, candidate, fleet, result, *, commissioned=False, per_edge=False, phases=None, market_operation=False):
     terms = candidate['terms']
     require(len(terms) == (7 if t.long else 1), 'need seven ordinary assignments for a long run')
     starts = [unsigned(term['startEdge']) for term in terms]
@@ -528,6 +541,9 @@ def _candidate(t, plan, candidate, fleet, result, *, commissioned=False, per_edg
     require(len(regs) == len(set(regs)) == 4 and min(regs)>0 and max(regs)<starts[0]
             and rows[starts[0]]['daa'] < unsigned(candidate['startUntilDaa']),
             'direct start needs four prior registrations in the original start window')
+    if market_operation:
+        require(commissioned and per_edge and phases and unsigned(plan['marketReadyEdge']) <= t.begin < min(regs),
+                'W14 needs a reserved market opening before registration')
     for k,n in zip(AXES,_values(candidate['registrationFloor'])):
         require(rows[min(regs)][k] >= n, f'premature registration on {k}')
     if per_edge:
@@ -570,12 +586,13 @@ def _candidate(t, plan, candidate, fleet, result, *, commissioned=False, per_edg
         at = rows[start]
         require(t.activation <= at['daa'] < unsigned(duty['serviceUntilDaa']) < unsigned(duty['evidenceUntilDaa']) < 2**64-1
                 and unsigned(duty['leaseVersion']) == 3, 'inactive or unbounded resident duty')
-        n = max((at['clockMs']-t.origin)//PERIOD+LOOKAHEAD+2, unsigned(duty['firstSequence']))
+        floor = ready_floor(t.origin, at['clockMs'], duty['firstSequence'])
+        n = floor['firstSequence']
         end = unsigned(duty['endSequenceExclusive'])
         require(last_end <= n < end <= n+1120, 'empty, overlapping or oversized resident lease')
         last_end = end
         unsigned(duty['coverageUntilMs'])
-        deadline = lease_deadline(t.origin,n)
+        deadline = floor['preparationFromMs']
         setup = duty.get('leaseSetup')
         if setup is not None:
             require(unsigned(setup['realMs']) > 0, 'missing lease preparation duration')
@@ -603,8 +620,8 @@ def _candidate(t, plan, candidate, fleet, result, *, commissioned=False, per_edg
             if early:
                 require(edge < start, 'missing three Genesis operator acceptances before Start')
             committed = t.find(edge,'operatorChild')
-            require(committed <= t.begin and rows[committed]['daa'] < duty['serviceUntilDaa'],
-                    'missing operator confirmation before the operation anchor')
+            require(committed <= (start if market_operation else t.begin) and rows[committed]['daa'] < duty['serviceUntilDaa'],
+                    'missing operator confirmation by Start or operation anchor')
             result['operatorsConfirmed'] = rows[committed]
         next_start = starts[i+1] if i+1<len(starts) else t.end
         usable = []
@@ -621,19 +638,33 @@ def _candidate(t, plan, candidate, fleet, result, *, commissioned=False, per_edg
         result['generations'].append(dict(generation=i+1,start=at,lease=rows[lease],
                                            leaseDeadlineMs=deadline,leaseSlackMs=deadline-t.clocks[round_anchor],
                                            leaseSetupRealMs=rows[lease]['realMs']-at['realMs'],
-                                           firstSequence=n,endSequenceExclusive=end,intakeSequences=usable))
+                                           firstSequence=n,endSequenceExclusive=end,intakeSequences=usable,
+                                           jointReadyFromMs=floor['jointReadyFromMs']))
     require(first_cycles and len(plan['pairContracts']) == 2, 'missing first-term intake or pair')
     ready = rows[first_cycles[0]['stages']['jointReady']]
     result['jointReady'] = ready
-    result['readyToOperationMs'] = t.rows[t.begin]['realMs']-ready['realMs']
-    result['preparationSlackMs'] = durations(plan['launch'])[0]*1000-ready['realMs']
+    anchor = rows[t.begin]['realMs']
+    result['preparationSlackMs'] = durations(plan['launch'])[0]*1000-(anchor if market_operation else ready['realMs'])
+    if market_operation:
+        require(t.begin < ready['edge'] < t.end, 'first Joint Ready outside operation')
+        result['operationToReadyMs'] = ready['realMs']-anchor
+        result['operatorConfirmationCut'] = starts[0]
+    else:
+        require(ready['edge'] <= t.begin, 'first Joint Ready outside preparation')
+        result['readyToOperationMs'] = anchor-ready['realMs']
     result['initialRounds'] = [dict(sequence=c['sequence'], startMs=c['startMs'],
                                     positions={k:rows[e] for k,e in c['stages'].items()})
                                for c in first_cycles]
     result['genesisToReadyMs'] = ready['realMs']-rows[0]['realMs']
-    require(ready['edge'] <= t.begin, 'first Joint Ready outside preparation')
     previous = t.begin-1
-    for contract in plan['pairContracts']:
+    contracts = list(plan['pairContracts'])
+    if market_operation and t.long:
+        # The resident continuation uses the same signed Job template.
+        # Its third turn inherits the existing cuts, never a renewed deadline.
+        require(unsigned(plan['pin']['modelJobCounts'][plan['firstModel']]) >= 3,
+                'missing W14 continuation authority')
+        contracts.append(contracts[-1])
+    for ordinal,contract in enumerate(contracts):
         # If a prior Final used up a whole intake, skip the unused window.
         # A bound Job failure never retries a different round.
         cycle = next((c for c in first_cycles if previous+1 < t.end
@@ -645,7 +676,10 @@ def _candidate(t, plan, candidate, fleet, result, *, commissioned=False, per_edg
                 t,phases,cycle['startMs'],job['positions']['job']['edge'],
                 min(terms[0]['serviceUntilDaa'],contract['deadlineDaa']),contract['deadlineMs'])
         first_cycles = [c for c in first_cycles if c['sequence'] > cycle['sequence']]
-        result['pair'].append(job)
+        if ordinal < 2:
+            result['pair'].append(job)
+        else:
+            result['continuation'] = job
         events.extend((p['edge'],stage) for stage,p in job['positions'].items())
         previous = job['positions']['final']['edge']
         if per_edge:
@@ -653,6 +687,10 @@ def _candidate(t, plan, candidate, fleet, result, *, commissioned=False, per_edg
             final_cut = contract['deadlineMs']-1
             if phases:
                 final_cut = min(final_cut,cycle['startMs']+phases['final']['throughMs'])
+                checks['g14'] = rows[_accepted_child(t,job['positions']['g14']['edge'],'g14',
+                    min(terms[0]['serviceUntilDaa'],contract['deadlineDaa']),
+                    through=min(contract['deadlineMs']-1,cycle['startMs']+phases['review']['throughMs']))]
+                require(checks['g14']['edge'] < job['positions']['final']['edge'], 'Final before G14 acceptance')
                 checks['job'] = rows[_accepted_child(t,job['positions']['job']['edge'],'job',
                     min(terms[0]['serviceUntilDaa'],contract['deadlineDaa']),through=cycle['intakeCut']-1)]
             for stage, through in (('execFreeze',cycle['startMs']-1),
@@ -670,12 +708,12 @@ def _candidate(t, plan, candidate, fleet, result, *, commissioned=False, per_edg
         if len(result['pair']) == 1:
             result['genesisToFirstFinalMs'] = rows[previous]['realMs']-rows[0]['realMs']
     require((not t.long or previous < starts[1]) and rows[previous]['daa'] < terms[0]['serviceUntilDaa'],
-            'second Final after change of assignment')
+            'continuation Final after change of assignment' if len(contracts)>2 else 'second Final after change of assignment')
     # Template ordinals are indexed by sequence, including unspent gaps.
-    slots = result['pair'][1]['sequence'] - result['generations'][0]['firstSequence'] + 1
+    slots = result.get('continuation',result['pair'][1])['sequence'] - result['generations'][0]['firstSequence'] + 1
     # W10 resident Original reserves two additional supplier response
     # inputs per template ordinal. They cannot fund Job or review packets.
-    required = (4 if commissioned else 2)*(slots + plan['pin']['modelJobCounts'][plan['firstModel']] - 2)
+    required = (4 if commissioned else 2)*(slots + plan['pin']['modelJobCounts'][plan['firstModel']] - len(contracts))
     result['firstModelInputsRequired'] = required
     require(len(plan['models'][plan['firstModel']]['inputs']) >= required,
             'missing Original and review inputs for skipped sequences')
@@ -737,7 +775,27 @@ def _screen_candidate(native, plan, fixed, t, fleet, supply, candidate, report):
         require(native.get('directRegistration') == AUTH_DEPTH and supply
                 and supply.get('capacity',{}).get('perEdge'), 'missing W12 registration or capacity')
     _candidate(t,plan,candidate,fleet,report,commissioned='directRegistration' in native,per_edge=per_edge,
-               phases=supply['capacity'].get('controlPhases') if per_edge else None)
+               phases=supply['capacity'].get('controlPhases') if per_edge else None,
+               market_operation=native.get('splitGenesis') is True)
+
+
+def pair_calendar(rule, capacity, origin_ms, coverage_until_ms, pair, *, continuation=None):
+    """Same physical bound before funding and after policy installation."""
+    from . import direct_carriage
+    require(len(pair) == 2, 'missing W13 pair calendar')
+    lease_end = unsigned(coverage_until_ms)
+    windows = []
+    jobs = [*pair,continuation] if continuation is not None else pair
+    for job in jobs:
+        start = unsigned(origin_ms + job['sequence']*direct_carriage.PERIOD)
+        for name,phase in capacity['controlPhases'].items():
+            # Even ignoring conflicts with selected reservations a finite
+            # Genesis calendar must cover both Jobs through the last child.
+            lo = (job['positions']['job']['clockMs'] if phase['fromMs'] is None
+                  else start + phase['fromMs'])
+            hi = min(lease_end-1,job['phaseLowerBounds'][name]['throughMs'])
+            windows.append((job['sequence'], name, lo, hi, phase['minimumPositions']))
+    return direct_carriage.pair_slot_floor(rule, windows)
 
 
 def unsigned_preparation(native, plan, fixed, index):
@@ -762,19 +820,9 @@ def unsigned_preparation(native, plan, fixed, index):
     require(capacity['listing']['selected'] is True and capacity['firstCapacityShortage'] is None
             and not supply['physicalBound']['deficit'], 'insufficient installed W13 capacity')
     direct_fees.check(native,fixed,chosen['registrations'])
-    rule = direct_carriage.rules(native)
-    lease_end = unsigned(chosen['terms'][0]['coverageUntilMs'])
-    for job in candidate['pair']:
-        start = unsigned(plan['originMs'] + job['sequence']*direct_carriage.PERIOD)
-        for name,phase in capacity['controlPhases'].items():
-            # Even ignoring conflicts with selected reservations a finite
-            # Genesis calendar must cover both Jobs through the last child.
-            lo = (job['positions']['job']['clockMs'] if phase['fromMs'] is None
-                  else start + phase['fromMs'])
-            hi = min(lease_end-1,job['phaseLowerBounds'][name]['throughMs'])
-            bounds = direct_carriage._bounds(rule,rule['intervalMs'],start,name,window=(lo,hi))
-            require(bounds['worstOneStopped'] >= phase['minimumPositions']+1,
-                    f"W13 {name} physical slots exhausted in cycle {job['sequence']} with one outage and retry")
+    candidate['physicalSlotFloor'] = pair_calendar(direct_carriage.rules(native), capacity,
+        plan['originMs'], chosen['terms'][0]['coverageUntilMs'], candidate['pair'],
+        continuation=candidate.get('continuation'))
     return candidate
 
 

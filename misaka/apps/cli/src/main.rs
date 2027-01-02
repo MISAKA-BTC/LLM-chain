@@ -2709,14 +2709,8 @@ enum PalwCmd {
         #[arg(long, requires = "material_out")]
         dsl_payload: Option<std::path::PathBuf>,
     },
-    /// **Write a signed IR class registration** (RFC-0002 Phase F: `ClassRegisteredTirV1`) for a
-    /// PALWTIR1 artifact with a declared layout (`palw-class declare-layout`), at the connected
-    /// chain's live pricing (`getPalwRegistrationTerms`), weightless, the registrant bond named by
-    /// `--bond` and signed with this key under the chain's own domain (a drill's with
-    /// `--palw-drill-genesis-salt`). Nothing is submitted: file it with `misaka palw submit-object
-    /// --object <out> --yes`. The node's own gate is NOT asked first, so an object for a height the
-    /// IR fence does not cover yet can be written (a drill's below-the-fence check); `misaka model
-    /// preflight <artifact>` asks the gate.
+    /// Write an IR registration. W15 uses --identity-proposal and a personal signing key.
+    /// Older contracts retain --bond. Submission and BFT approval are separate.
     TirRegistration {
         #[command(flatten)]
         key: KeyArgs,
@@ -2729,9 +2723,12 @@ enum PalwCmd {
         /// (parent class, parent root, adapter root, P) — which `CandidateSubmitted` then names.
         #[arg(long)]
         parent: Option<std::path::PathBuf>,
-        /// The registrant bond, `<txid>:<index>` (its key is the one --key-file names).
+        /// Legacy registrant bond, <txid>:<index>.
+        #[arg(long, required_unless_present = "identity_proposal", conflicts_with = "identity_proposal")]
+        bond: Option<String>,
+        /// W15 Borsh AdmissionProposal with registration_ref zeroed. All other terms are signed.
         #[arg(long)]
-        bond: String,
+        identity_proposal: Option<std::path::PathBuf>,
         /// Where to write the borsh `PalwConsensusObjectV2`.
         #[arg(long)]
         out: std::path::PathBuf,
@@ -3330,7 +3327,7 @@ enum PalwCmd {
         /// Show the unassigned admission, record and relation costs within the original Case fee.
         #[arg(long, conflicts_with = "amounts_only")]
         service_costs: bool,
-        /// Prepare one unsigned Case payment payload using selected history. Does not sign or send.
+        /// Prepare an unsigned Case payment from selected history. Does not sign or send.
         #[arg(long, conflicts_with = "amounts_only")]
         payment_candidate: bool,
         #[command(flatten)]
@@ -5577,6 +5574,7 @@ async fn run_cli() -> std::process::ExitCode {
             artifact,
             parent,
             bond,
+            identity_proposal,
             out,
             model_id,
             pack_gate,
@@ -5589,7 +5587,8 @@ async fn run_cli() -> std::process::ExitCode {
                     &key.source(),
                     &artifact,
                     parent.as_deref(),
-                    &bond,
+                    bond.as_deref(),
+                    identity_proposal.as_deref(),
                     &out,
                     model_id.as_deref(),
                     &pack_gate,

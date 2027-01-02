@@ -37,10 +37,13 @@ def text(value):
     return isinstance(value, str) and bool(value.strip())
 
 
-def create(session):
+def create(session, *, w15=False):
     require(text(session), "empty session")
     rows = re.findall(r"^\| ([A-Z]\d\d) \| (.+) \|$", SOURCE.read_text(encoding="utf-8"), re.M)
     require([key for key, _ in rows] == IDS, "invalid verification catalog")
+    if w15:
+        criterion, = re.findall(r"^\| W15-B01 \| (.+) \|$", SOURCE.read_text(encoding="utf-8"), re.M)
+        rows = [(k, criterion if k == "B01" else v) for k,v in rows]
     return dict(schema=SCHEMA, session=session, profile="", cases=[
         dict(id=key, criterion=criterion, plan="", status="NOT_RUN", result="", next="", evidence=[])
         for key, criterion in rows])
@@ -94,7 +97,7 @@ def check_duration(root, data, row):
 
 def audit(path, *, ready=False, close=False):
     data = json.loads(path.read_bytes(), object_pairs_hook=unique)
-    expected = create(data["session"])
+    expected = create(data["session"], w15=data.get("paidModelProfile") == "W15")
     rows = data["cases"]
     legacy = data["schema"] == LEGACY_SCHEMA
     require((legacy or data["schema"] == SCHEMA) and [r["id"] for r in rows] == IDS, "missing, reordered or duplicate ID")

@@ -87,9 +87,14 @@ def _settings(plan):
                 and all(0<unsigned(options[key]) for key in ('timeout_ms','max_bytes','public_reserve_ms')),
                 'unfunded or unbounded direct Court read')
         endpoints = options['providers']
-        require(type(endpoints) is list and 1<=len(endpoints)<=8 and all(type(v) is str for v in endpoints)
-                and len(endpoints)==len(set(endpoints)), 'invalid direct Court providers')
+        require(type(endpoints) is list and 1<=len(endpoints)<=8, 'invalid direct Court providers')
+        seen = set()
         for endpoint in endpoints:
+            if type(endpoint) is dict:
+                require(set(endpoint)=={'miner'}, 'unknown direct Court provider role')
+                endpoint = endpoint['miner']
+            require(type(endpoint) is str and endpoint not in seen, 'invalid or repeated direct Court endpoint')
+            seen.add(endpoint)
             host,_,port = endpoint.rpartition(':')
             addr = ip_address(host.removeprefix('[').removesuffix(']'))
             expected = str(addr) if addr.version==4 else f'[{addr}]'

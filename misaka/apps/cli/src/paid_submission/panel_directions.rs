@@ -194,7 +194,9 @@ pub(crate) async fn sign(ctx: &Ctx, authority: &Path) -> CliResult {
     if sink != request.parent {
         return Err(error(format!("PANEL immediately before signing: requested parent {}, selected tip {sink}", request.parent)));
     }
-    if !local.assignment.panel_matches(&view.state, local.genesis, authority, request.assignment)? {
+    if local.genesis != node.params.genesis.hash
+        || !local.assignment.panel_matches(&view.state, &node.params, authority, request.assignment)?
+    {
         return Err(error("PANEL request is outside the selected assignment authority"));
     }
     if super::worker_sink(&node).await? != request.parent {

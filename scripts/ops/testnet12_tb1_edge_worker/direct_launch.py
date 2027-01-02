@@ -151,7 +151,8 @@ def prepare(root, *, source_commit, node_binary, cli_binary, native, port_base):
                                              "initialP2Candidate", "fourDbBootstrapInventory", "falconTrial", "nativePqTrial"))
             and [s["bond"]["index"] for s in fixed["registrations"]] == list(range(4)),
             "not the original pinned W10 predecessor")
-    if len(wire) == MAX_WIRE:
+    from paid_direct_genesis import CONTROL_END
+    if len(wire) >= CONTROL_END:
         # No installed supply yet. The paid supervisor checks supply before launch.
         from .direct_preflight import require_genesis_capacity
         require_genesis_capacity(native)
@@ -179,6 +180,8 @@ def install(root, *, verification, **inputs):
     ledger = json.loads(original,object_pairs_hook=unique)
     require(all(k in ledger for k in ("commit","binarySha256","suites","tb1"))
             and "sourceLedgerSha256" not in ledger, "expected a fresh 46-case and six-group TB1 plan")
+    require((ledger.get("paidModelProfile") == "W15") == ("genesisModels" in native),
+            "verification model profile differs from Genesis")
     verification_pin = fresh_eight_plan(verification, inputs["source_commit"])
     report = audit(verification,ready=True)
     require(report["commit"] == inputs["source_commit"]
@@ -436,7 +439,7 @@ def _model_inventory(root, installed, service, resident, model_assets, continuat
         require(model_assets is None and unsigned(config["version"]) == 1, "unexpected short-session model index")
         return resident
     require(continuation and model_assets is not None and set(config) == {"version", "limits"}
-            and unsigned(config["version"]) == 2, "expected explicit six-model resident inputs")
+            and unsigned(config["version"]) == 2, "expected the full resident model inventory")
     pin = direct_models.prepare(root, installed, service, model_assets)
     return dict(resident, gateways=dict(config, model=pin))
 
@@ -466,20 +469,39 @@ def seal_paid(root, *, allocation_sha256, installed, service, resident, job, hol
             and allocation["session"] == original["session"]
             and canonical(_json(root, original["topology"], 1<<20)) == canonical(predecessor["topology"]),
             "different W10 allocation, session or topology")
+    if "genesisModels" in installed:
+        rows = installed["genesisModels"]
+        from paid_genesis_models import job_catalog
+        require(service["launch"].get("genesisModels", rows) == rows
+                and service["pin"].get("genesisModels", rows) == rows
+                and service["pin"]["modelDecisions"] == job_catalog(rows, fleet=continuation),
+                "different W15 launch catalog or authorization")
+        # Supply the native inventory before any fleet, funding or timetable checks.
+        service = dict(service, pin=dict(service["pin"], genesisModels=rows),
+                       launch=dict(service["launch"], genesisModels=rows))
+    else:
+        require("genesisModels" not in service["launch"] and "genesisModels" not in service["pin"],
+                "legacy launch cannot use W15 scope")
     from paid_direct_genesis import RESERVED_VERSION
     from .direct_preflight import require_supply, unsigned_preparation
     if installed.get("tb1CarriageVersion") == RESERVED_VERSION:
         require(clock is not None, "W13 requires the original funding clock")
         clock.check_scope(service["launch"], f.pin(predecessor), allocation_sha256)
-        if "longRunLimits" not in service["launch"]:
+        long_session = "longRunLimits" in service["launch"]
+        if not long_session or "paidPair" in allocation:
             from . import direct_allocation as funds
-            require("paidPair" in allocation and not continuation and producer_fee is None,
-                    "short W13 requires selected paired outputs without an override")
-            service, resident = funds.bind_pair(allocation, service, resident, job, funds._duty(root))
+            require("paidPair" in allocation and producer_fee is None and continuation is long_session
+                    and (not long_session or installed.get("splitGenesis") is True and model_assets is not None),
+                    "expected selected paired outputs and explicit W14 fleet authority for continuation")
+            service, resident = funds.bind_pair(allocation, service, resident, job, funds._duty(root), long_session=long_session)
             producer_fee = funds.selected_producer(allocation, read("direct-allocation-confirmed.json"),
                                                    read("direct-predecessor-checkpoint.json"))
-        else:
-            require("paidPair" not in allocation, "pair-only funds cannot cover six models")
+        if installed.get("splitGenesis") is True:
+            from .direct_activation import check_opening
+            from .direct_preflight import Timeline
+            calendar = read("direct-initial-calendar.json")
+            require(calendar["registrationInOperation"] is True, "different W14 calendar")
+            check_opening(Timeline(dict(service,activationDaa=calendar["roleDaa"])), service, calendar)
         unsigned_preparation(installed, service, readback(installed,profile(root)[1]), resident["candidateIndex"])
     else:
         require_supply(installed, service)
@@ -587,6 +609,8 @@ def production(root, topology, native, producer, entry, tip, allocation, models)
                 "producer fee missing or outside the original allocation")
     for lane in allocation["lanes"]:
         taken.add(f.point(lane["root"]["outpoint"]))
+        if 'secondRoot' in lane:
+            taken.add(f.point(lane['secondRoot']['outpoint']))
         for row in lane["rows"]:
             taken.add((row["transactionId"], 1))
             if not paired or row["stage"] != "producer":

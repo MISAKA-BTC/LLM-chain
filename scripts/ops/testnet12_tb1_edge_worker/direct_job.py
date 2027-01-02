@@ -78,15 +78,15 @@ def _opening(plan, config):
     observed = config['admission']
     reg,view = observed['models'][model]
     row = view['model']
-    accepted = row['effectiveAdmissionOpening']
+    from paid_model_admission_fleet import selected_reference
+    accepted = row["genesisOpening"] if "genesisReference" in row else row['effectiveAdmissionOpening']
     identity = config['classIdentity']
     root = hash64(identity['inventory'])
     require(model != BASE and reg['status'] == view['status'] == 'observed'
             and reg['classStatus'] == 'Active' and reg['isBaseClass'] is False
             and row['model'] == model and row['stopped'] is False
             and row['authorized'] is True and row['miningAuthorized'] is True
-            and row['effectiveAdmissionYes'] is True
-            and hash64(row['effectiveAdmissionBlock']) == request['accepted'] == plan['decision']
+            and selected_reference(row) == request['accepted'] == plan['decision']
             and root == reg['artifactRoot'] == row['registeredTirInventoryRoot'] == accepted['artifactRoot']
             and hash64(observed['point']['block']) and hash64(row['containerBinding']['containerRoot'])
             and unsigned(row['containerBinding']['boundDaa']) <= unsigned(observed['point']['daa']),
@@ -380,6 +380,7 @@ def verify(network: Path, resident: dict, config: dict) -> str:
 
 
 def inspect_pair(root, native, *, inspector, model, tokenizer, base_path, frame_path, text, guard, deadline):
+    from testnet12_tb1_edge_model_gate import first_listing
     """Derive the short resident template's public input from this Genesis and native decoder."""
     import json
     from devnet_verification import unique
@@ -396,7 +397,7 @@ def inspect_pair(root, native, *, inspector, model, tokenizer, base_path, frame_
     del candidate['container']
     opening = wire[85812:99814]
     require(native['tb1CarriageVersion'] == RESERVED_VERSION and profile[2] == native['manifestSha256']
-            and sha256(opening).hexdigest() == OPENING and native['deferredListing'] ==
+            and sha256(opening).hexdigest() == OPENING and first_listing(native) ==
             dict(model=SMOL,artifact=candidate['inventoryRoot']) and model['sha256'] == PINS['artifact']
             and type(text) is str and 0 < len(text.encode()) <= 32<<10, 'different direct model or empty Job')
     launch.pinned(model)

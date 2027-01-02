@@ -39,6 +39,8 @@ pub struct Moe2ExecCloseV1 {
     pub slots: Vec<Moe2ExecSlot>,
     pub timed_winner_contracts: bool,
     pub winner_service_windows: std::collections::BTreeMap<u64, (u64, u64, crate::palw_tb1::winner_capacity::ServiceVector)>,
+    /// Only the verified EXEC close supplies this transient W15 inventory.
+    pub initial_winners: std::collections::BTreeMap<u64, (Hash64, Hash64)>,
     pub winner_slots: std::collections::BTreeMap<u64, u64>,
     /// (combined old-opening demand, original signed stock limit), only in a
     /// post-fence close. This is verified candidate input, never a stored row.
@@ -77,6 +79,7 @@ pub(super) fn fold_exec_close_v1(
         || close.gc2_panel_reservations.keys().any(|slot| !close.winner_service_windows.contains_key(slot))
         || close.winner_periodic_stages.keys().any(|slot| !close.winner_marker_calendars.contains_key(slot))
         || close.winner_marker_calendars.keys().any(|slot| !close.winner_slots.contains_key(slot) || !close.winner_service_windows.contains_key(slot))
+        || close.initial_winners.keys().any(|slot| !close.winner_slots.contains_key(slot))
         || close.winner_slots.keys().any(|slot| close.slots.binary_search_by_key(slot, |s| s.slot).is_err())
         || close.slots.windows(2).any(|pair| pair[0].slot >= pair[1].slot)
         || close.slots.iter().any(|slot| (slot.close, slot.close_daa) != (close.block, close.daa_score))
@@ -159,7 +162,13 @@ pub(super) fn fold_exec_close_v1(
             // decision identity after this block's accepted model operations.
             let cut = builder.extras.current_protocol_cut;
             let accepted = parent.effective_admission_receipt_at_cut(slot.quote.model, point.daa_score, cut);
-            if !accepted.is_some_and(|(_, vote)| vote.yes)
+            let authorized = match close.initial_winners.get(&slot.slot) {
+                Some(&(model, artifact)) => model == slot.quote.model && accepted.is_none()
+                    && [parent, &builder.state].into_iter().all(|s| s.genesis_market_matches(model, artifact)
+                        && s.moe3_market(model).is_some() && s.model_mining_authorized_at_cut(model, point.daa_score, cut)),
+                None => accepted.is_some_and(|(_, vote)| vote.yes),
+            };
+            if !authorized
                 || builder.state.effective_admission_receipt_at_cut(slot.quote.model, point.daa_score, cut) != accepted
             {
                 return Err(PalwStateV2Error::DeltaMismatch("winner model decision changed before reserving funds"));

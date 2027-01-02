@@ -185,7 +185,7 @@ class SessionClock:
         self.check()
         return final['launchSha256']
 
-    def begin(self):
+    def begin(self, *, market=None):
         require(not self.allocating and not self.lock.closed, 'owner preparation cannot start operation')
         self.check()
         if self.sealed:
@@ -194,10 +194,15 @@ class SessionClock:
         if self.operation is None:
             anchor = dict(self.bound, preparationSha256=sha256(_json(self.prep)).hexdigest(),
                           monotonicNs=int(time.monotonic() * NS), wallNs=time.time_ns())
+            if market is not None:
+                require(self.sealed, 'market operation requires a sealed launch')
+                anchor['marketOpening'] = market
             self.check()
             _save(self.root / 'operation.json', anchor)
             self.operation = anchor
             self.until = self._deadline(anchor if self.long else self.prep, self.seconds)
+        require(market is None or self.operation.get('marketOpening') == market,
+                'different market operation anchor')
         if not os.path.lexists(self.root / 'running'):
             _save(self.root / 'running', self.operation)
         require(_load(self.root / 'running') == self.operation, 'different paid operation record')
@@ -233,14 +238,21 @@ def scope(plan, pin, count, first_model):
     limits = plan['longRunLimits']
     require(set(limits) == {'modelJobCounts', 'sessionMaxRequests', 'budgetSompi', 'fundingLimitSompi',
                             'followerFeesSompi', 'authoritySha256'}, 'incomplete long-run limits')
-    paid = set(expected_ids(pin['fleetRoots'])) - {BASE}
+    paid = set(expected_ids(pin['fleetRoots'], initial=pin.get('genesisModels'))) - {BASE}
+    if 'genesisModels' in pin or 'genesisModels' in plan:
+        initial = pin.get('genesisModels')
+        require(isinstance(initial, list) and initial == plan.get('genesisModels')
+                and initial[0]['model'] == first_model
+                and pin['modelDecisions'] == {r['model']:r['acceptedModel'] for r in initial}
+                and all(pin['fleetRoots'][r['model']] == r['artifact'] for r in initial),
+                'different W15 model selection or inventory root')
     counts = limits['modelJobCounts']
     require(count == 8 and pin['network'] == 'devnet-1' and pin['genesis'] == plan['genesis']
             and plan['clock'] == {'mode': 'wall'} and pin['chainClockMode'] == 'wall'
             and first_model in paid and set(counts) == paid == set(pin['modelDecisions'])
-            and len({hash64(h) for h in pin['modelDecisions'].values()}) == 6
+            and len({hash64(h) for h in pin['modelDecisions'].values()}) == len(paid)
             and all(unsigned(n) >= 2 for n in counts.values()) and counts == pin['modelJobCounts'],
-            'expected six authorized paid models with successors on eight isolated nodes')
+            'expected all authorized paid models with successors on eight isolated nodes')
     award = pin['awardSource']
     maximum = unsigned(limits['sessionMaxRequests'], 16)
     require(isinstance(award['peer'], str) and award['peer'].strip() and 0 < maximum == unsigned(award['sessionMaxRequests'])
@@ -301,7 +313,7 @@ def authority_digest(plan):
     return sha256(_json(digests)).hexdigest()
 
 
-def inventory(plan, pin, count, reports, reserved):
+def inventory(plan, pin, count, reports, reserved, *, direct_models=None):
     """Extend native key checks with cross-series ROLE reservations and cost caps."""
     from paid_autonomous_four import checked_file
     from t12_paid_replay import CANDIDATE, CANDIDATE_SHA
@@ -334,6 +346,16 @@ def inventory(plan, pin, count, reports, reserved):
     require(all(0 < n <= limits['followerFeesSompi'][k] for k, n in stages.items()),
             'follower fees exceed session budget')
     starts, successors, funding, first_slot = set(), set(), 0, False
+    if direct_models is not None:
+        require(set(direct_models) == set(pin['modelDecisions'])
+                and pin['modelJobCounts'][first] >= 3, 'different resident and external inventory')
+        starts.add(first)
+        successors.add(first)
+        first_slot = True
+        funding = unsigned(direct_models[first]['limitSompi'])
+        totals = dict.fromkeys(set(direct_models) - starts, 0)
+        allocated = {k:set(map(_point,row['inputs'])) for k,row in direct_models.items()}
+        require(allocated[first] <= reserved, 'missing resident input reservations')
     for index, worker, base, series in _series(plan):
         goal = series['follow_on']
         require(unsigned(goal['pipeline_version']) == 1, 'independent follow-on pipeline required')
@@ -345,6 +367,12 @@ def inventory(plan, pin, count, reports, reserved):
             starts.add(models[0])
         for model, entry, cap, job in zip(models, series['assignments'], caps, reports[index]['jobs'], strict=True):
             funding += unsigned(cap)
+            if direct_models is not None:
+                require(model in totals and set(map(_point, job['fundingInputs'])) <= allocated[model],
+                        'external miner duplicates resident or uses another model allocation')
+                totals[model] += cap
+                require(totals[model] <= unsigned(direct_models[model]['limitSompi']),
+                        'external miner exceeds model limit')
             selector = entry['assignment']
             if isinstance(selector, dict) and 'successor_of_job' in selector:
                 require(models[selector['successor_of_job']] == model, 'successor changes paid model')

@@ -54,6 +54,17 @@ class Descriptor(unittest.TestCase):
         self.assertEqual(result['rounds']['ROLE'].pop('freezePolicy'), h(12))
         self.assertEqual(result, plan)
 
+    def test_w15_binding_preserves_catalog_and_checks_before_key_creation(self):
+        plan = dict(inputs(), splitGenesis=True, fullDaa=9, openDaa=10, genesisModels=[])
+        result = self.bind(plan, relative())
+        self.assertEqual(result["genesisModels"], [])
+        self.assertEqual(a.genesis.checked_plan(result)[-1][0], 1)
+        for invalid in (None, [None], [None]*4):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                a.genesis.checked_plan(dict(result, genesisModels=invalid))
+        with self.assertRaises(ValueError):
+            a.genesis.checked_plan(dict(result, fullDaa=16, openDaa=17, splitGenesis=False))
+
     def test_no_foreign_approval_or_preset_identity(self):
         for patching in (dict(activationApproved=True), dict(sourceCommit='a'*40), dict(generationDescriptor=h(0))):
             with self.assertRaises(ValueError), patch.dict(self.reply, patching):

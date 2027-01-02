@@ -62,8 +62,11 @@ def check_records(receipt, producer, replay, *, network, registration, reservati
     else:
         from paid_model_admission_fleet import BASE
         from tb1_recovery_request import GENESIS
+        from paid_genesis_models import _sources
+        sources = {row.get("sourceModel") for row in fleet.values()}
+        valid = (len(fleet) == 6 and sources == {None}) or (len(fleet) == 5 and sources == set(_sources()))
         require(network == b"devnet-1" and hash64(receipt["genesis"]) != GENESIS
-                and BASE not in fleet and len(fleet) == 6 and hash64(win["model"]) in fleet,
+                and BASE not in fleet and valid and hash64(win["model"]) in fleet,
                 "wrong paid fleet or network")
         model = fleet[win["model"]]
         require(model["genesis"] == receipt["genesis"] and model["accepted"] == hash64(win["accepted"])

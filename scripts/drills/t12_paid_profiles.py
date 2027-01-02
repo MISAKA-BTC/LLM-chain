@@ -10,7 +10,7 @@ from pathlib import Path
 import stat
 import struct
 
-from paid_model_admission_fleet import BASE, expected_ids
+from paid_model_admission_fleet import BASE, expected_ids, selected_reference
 from protected_claim_observation import hash64, require, unsigned
 
 
@@ -42,15 +42,19 @@ def _decoder(request, root):
     opening = request["hex64"]
     base = _file(opening["base"], 1 << 16)
     frame = _file(opening["frame"], 1 << 17)
-    require(len(base) in (214, 218) and base[200] in (0, 1) and len(base) == 214 + 4 * base[200]
-            and base[64:128].hex() == root and int.from_bytes(base[128:132], "little") > 0,
-            "different HEX64 inventory or decoder encoding")
     tokenizer = _file(request["tokenizer"], 32 << 20)
     token_id = blake2b(struct.pack("<Q", len(tokenizer)) + tokenizer,
                        key=b"MISAKA/PALW/BASE0/TOKENIZER/V1\0\0").hexdigest()
+    return _decoder_bytes(base, frame, root, token_id, unsigned(request["decode_limit"], 32))
+
+
+def _decoder_bytes(base, frame, root, token_id, expected_limit):
+    require(len(base) in (214, 218) and base[200] in (0, 1) and len(base) == 214 + 4 * base[200]
+            and base[64:128].hex() == root and int.from_bytes(base[128:132], "little") > 0,
+            "different HEX64 inventory or decoder encoding")
     limit = int.from_bytes(base[196:200], "little")
     width = int.from_bytes(base[-4:], "little")
-    require(token_id == base[132:196].hex() and 0 < limit == unsigned(request["decode_limit"], 32)
+    require(token_id == base[132:196].hex() and 0 < limit == expected_limit
             and width > 0, "different tokenizer, decode limit or readout")
     require(frame[:64] == blake2b(base, key=b"MISAKA/PALW/TIR/local-decoder-final-carry/v1").digest(),
             "HEX64 frame does not open the decoder")
@@ -74,7 +78,8 @@ def _profiles(plan):
     genesis = hash64(plan["genesis"])
     require(genesis != GENESIS, "paid fleet requires an isolated genesis")
     rows = pinned_json(plan["fleetRegistry"])["classes"]
-    ids = set(expected_ids([row["classId"] for row in rows])) - {BASE}
+    initial = plan.get("genesisModels")
+    ids = set(expected_ids([row["classId"] for row in rows], initial=initial)) - {BASE}
     roots = {row["classId"]: hash64(row["artifactRoot"]) for row in rows}
     profiles = {}
     slots = {}
@@ -99,8 +104,28 @@ def _profiles(plan):
             profile = dict(decoders[key], classId=model, genesis=genesis, accepted=hash64(request["accepted"]))
             require(profiles.setdefault(model, profile) == profile, "different profiles for one paid class")
             slots.setdefault(model, set()).add(unsigned(request["slot"]))
-    require(set(profiles) == ids and len({v["accepted"] for v in profiles.values()}) == 6,
-            "expected six separately admitted paid classes")
+    if initial is not None:
+        catalog = {r["model"]: r for r in initial}
+        if "directService" in plan:
+            from t12_paid_replay import CANDIDATE, CANDIDATE_SHA
+            primary = pinned_json(dict(path=CANDIDATE, sha256=CANDIDATE_SHA))
+            model = primary["classId"]
+            require(initial[0]["model"] == model and model not in profiles and set(profiles) == ids - {model},
+                    "expected one resident and four distinct external workers")
+            base = bytes.fromhex(primary["baseHex"])
+            decoder = _decoder_bytes(base, bytes.fromhex(primary["frameHex"]), roots[model],
+                                     primary["tokenizerId"], int.from_bytes(base[196:200], "little"))
+            profiles[model] = dict(decoder, classId=model, genesis=genesis, accepted=catalog[model]["acceptedModel"])
+            # The resident EXEC slot comes from the selected cycle and is
+            # verified by tb1_selected_series. Never invent a CLI slot.
+            slots[model] = set()
+        for model, profile in profiles.items():
+            row = catalog[model]
+            require(row["acceptedModel"] == profile["accepted"] and row["artifact"] == profile["inventoryRoot"]
+                    and row["descriptor"] == profile["descriptor"], "different Genesis decoder or reference")
+            profile["sourceModel"] = row["sourceModel"]
+    require(set(profiles) == ids and len({v["accepted"] for v in profiles.values()}) == len(ids),
+            "expected separately admitted paid classes")
     for model, profile in profiles.items():
         profile["slots"] = sorted(slots[model])
     return profiles
@@ -115,7 +140,8 @@ def fleet_pin(plan):
     return dict(profileSha256=_digest(profiles), network="devnet-1", genesis=plan["genesis"], consensusParamsId=plan["consensusParamsId"],
                 consensusScheduleId=plan["consensusScheduleId"],
                 modelDecisions={m:p["accepted"] for m,p in profiles.items()},
-                fleetRoots={m:p["inventoryRoot"] for m,p in profiles.items()})
+                fleetRoots={m:p["inventoryRoot"] for m,p in profiles.items()},
+                **({"genesisModels":plan["genesisModels"]} if "genesisModels" in plan else {}))
 
 
 def isolated_fleet(plan, admission, *, expected_digest=None):
@@ -127,11 +153,17 @@ def isolated_fleet(plan, admission, *, expected_digest=None):
     for model, profile in profiles.items():
         reg, view = admission["models"][model]
         row = view["model"]
-        opening = row["effectiveAdmissionOpening"]
+        initial = row.get("genesisMarket") is True
+        if "genesisModels" in plan:
+            require(initial, "expected selected Genesis market")
+        if initial:
+            require(reg.get("registeredDaa") == 0 and row.get("effectiveAdmissionOpening") is None
+                    and isinstance(row.get("genesisOpening"), dict), "missing selected Genesis opening")
+        opening = row["genesisOpening" if initial else "effectiveAdmissionOpening"]
         require(reg["status"] == view["status"] == "observed" and reg["classStatus"] == "Active"
                 and reg["isBaseClass"] is False and row["model"] == model and row["stopped"] is False
                 and row["authorized"] is True and row["miningAuthorized"] is True
-                and row["effectiveAdmissionYes"] is True and row["effectiveAdmissionBlock"] == profile["accepted"]
+                and selected_reference(row) == profile["accepted"]
                 and reg["artifactRoot"] == row["registeredTirInventoryRoot"] == opening["artifactRoot"] == profile["inventoryRoot"]
                 and opening["descriptor"] == profile["descriptor"]
                 and unsigned(row["containerBinding"]["boundDaa"]) <= unsigned(point["daa"]),

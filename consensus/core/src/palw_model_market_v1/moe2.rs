@@ -209,7 +209,7 @@ impl Moe2RegisteredModel {
             Some(catalog),
             &model,
             &class.artifact_root,
-            class.registrant_bond.is_none(),
+            class.registrant_bond.is_none() && !state.has_registration_identity_row(model),
             registration_daa,
         );
         let allocation = if tier.is_approved() {

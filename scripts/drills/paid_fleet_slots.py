@@ -15,15 +15,15 @@ from testnet12_exec_carriers import network_domain
 
 
 def _inventory(plan, miner):
-    paid = set(expected_ids(plan['registered'])) - {BASE}
+    paid = set(expected_ids(plan['registered'], initial=plan.get('genesisModels'))) - {BASE}
     require(miner['diagnosticOnly'] is True and miner['qualification'] is False
             and all(plan[k] == miner[k] for k in ('sourceCommit', 'workerSha256', 'clockMode', 'genesis'))
             and plan['network'] == network_domain('devnet-1', plan['genesis']).hex(),
             'wrong miner run or Devnet domain')
     digest(plan['sourceCommit'], 40)
     digest(plan['workerSha256'], 64)
-    require(len(plan['reviews']) == 6 and {r['model'] for r in plan['reviews']} == paid,
-            'expected six paid model reviews')
+    require(len(plan['reviews']) == len(paid) and {r['model'] for r in plan['reviews']} == paid,
+            'expected all paid model reviews')
     expected, positions = {}, set()
     for r in plan['reviews']:
         require(r['jobs'] and r['clock'] == 'CLOCK_MONOTONIC'
@@ -83,12 +83,13 @@ def _awards(report, genesis):
         yield scope, row, attempt
 
 
-def fleet_reviews(summary, miner):
+def fleet_reviews(summary, miner, *, initial=None):
     """Validate the supervisor envelope. Distinct selected tips stay distinct."""
     require(summary['outcome'] == 'four_node_model_award_pairs' and summary['qualification'] is False
             and not summary.get('workerFailures'), 'incomplete or failed fleet awards')
     pairs = summary['reviews']
-    require(isinstance(pairs, dict) and len(pairs) == 6 and BASE not in pairs, 'need six paid pairs')
+    require(isinstance(pairs, dict) and BASE not in pairs, 'need every paid pair')
+    expected_ids([BASE,*pairs], initial=initial)
     cohort, tips, claims, slots = None, {}, set(), set()
     for model, pair in pairs.items():
         digest(model)
@@ -140,7 +141,7 @@ def check_fleet_slots(plan, miner, captures):
     """Compare only observed projections. Reject contradictions and list uncovered reservations."""
     expected, observed = _inventory(plan, miner)
     if len(captures) == 1 and 'reviews' in captures[0]:
-        pairs = fleet_reviews(captures[0], miner)
+        pairs = fleet_reviews(captures[0], miner, initial=plan.get('genesisModels'))
         require(set(pairs) == {r['model'] for r in plan['reviews']}, 'unexpected reviewed model')
         # These observations may span many tips. Keep the single-checkpoint
         # invariant of the flat capture format, including its duplicate checks.

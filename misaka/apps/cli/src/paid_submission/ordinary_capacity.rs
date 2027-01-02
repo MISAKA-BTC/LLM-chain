@@ -65,10 +65,14 @@ fn lower_demand(
     wire: &[u8], job_tokens: u32,
 ) -> Result<Demand,CliError> {
     let params=&node.params;
-    let decision=view.state.common_admission_decision(request.accepted).ok_or_else(||error("missing reviewed model admission"))?;
-    let class=view.state.tir_class_v1(&decision.proposal.model).ok_or_else(||error("missing registered TIR model"))?;
-    let mut decoder=registration::open_registered_hex64(&decision.proposal,&view.state,wire,params,daa)
-        .ok_or_else(||error("opening does not reproduce the voted registered model"))?;
+    let (model, decoder) = if let Some(m) = params.isolated_model_by_reference(request.accepted) {
+        (m.model, registration::open_initial_hex64(request.accepted, &view.state, wire, params, daa))
+    } else {
+        let decision=view.state.common_admission_decision(request.accepted).ok_or_else(||error("missing reviewed model admission"))?;
+        (decision.proposal.model, registration::open_registered_hex64(&decision.proposal,&view.state,wire,params,daa))
+    };
+    let class=view.state.tir_class_v1(&model).ok_or_else(||error("missing registered TIR model"))?;
+    let mut decoder=decoder.ok_or_else(||error("opening does not reproduce the authorized registered model"))?;
     let gc2=params.isolated_gc2_profile_at(daa).is_some();
     if gc2 {decoder.frame_tokens=kaspa_consensus_core::palw_gc2::runtime::SEED_TOKENS;}
     let kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle)=&params.palw_consensus_mode
@@ -161,29 +165,38 @@ impl Review {
             }
             let request:misaka_cli::paid_registration::RegistrationRequest<Option<Hash64>>=
                 serde_json::from_slice(&inputs.registration_bytes).map_err(error)?;
-            let Some(vote)=view.state.common_admission_decision(request.accepted) else {
-                self.jobs.push(pending("awaiting selected registered model decision"));return Ok(());
-            };
-            let class=vote.proposal.model;
-            if !vote.yes || view.state.effective_admission_receipt_at_cut(class,daa,params.palw_current_protocol_cut())!=Some((request.accepted,vote)) {
-                self.jobs.push(pending("reviewed decision is not the effective selected admission"));return Ok(());
-            }
-            if !view.state.model_mining_authorized_at_cut(class,daa,params.palw_current_protocol_cut())
-                || view.state.moe3_market(class).is_none() {
-                self.jobs.push(pending("awaiting mining authorization and the selected MOE3 market"));return Ok(());
-            }
-            if !self.wires.contains_key(&vote.anchor) {
-                let block=match super::qf1_source_body(node,&view.state,vote.anchor).await {
-                    Ok(block)=>block,
-                    Err(why)=>{self.jobs.push(pending(&format!("cannot authenticate selected model disclosure: {}",why.msg)));return Ok(());}
+            let (class, anchor) = if let Some(m) = params.isolated_model_by_reference(request.accepted) {
+                if view.state.paid_model_input_at(params, m.model, daa).map_err(error)? != Some((m.accepted, m.descriptor)) {
+                    self.jobs.push(pending("awaiting active Genesis binding and market")); return Ok(());
+                }
+                self.wires.insert(m.accepted, m.disclosure.to_vec());
+                (m.model, m.accepted)
+            } else {
+                let Some(vote)=view.state.common_admission_decision(request.accepted) else {
+                    self.jobs.push(pending("awaiting selected registered model decision"));return Ok(());
                 };
-                let mut matching=block.transactions.iter().filter(|tx|tx.subnetwork_id==SUBNETWORK_ID_PALW_LIFECYCLE)
-                    .filter_map(|tx|tx.payload.strip_prefix(registration::HEX64_TAG.as_slice()))
-                    .filter(|wire|registration::open_registered_hex64(&vote.proposal,&view.state,wire,params,daa).is_some());
-                let Some(wire)=matching.next() else {self.jobs.push(pending("verified model block has no matching HEX64 disclosure"));return Ok(());};
-                if matching.next().is_some(){return Err(error("ambiguous registered HEX64 disclosure"));}
-                self.wires.insert(vote.anchor,wire.to_vec());
-            }
+                let class=vote.proposal.model;
+                if !vote.yes || view.state.effective_admission_receipt_at_cut(class,daa,params.palw_current_protocol_cut())!=Some((request.accepted,vote)) {
+                    self.jobs.push(pending("reviewed decision is not the effective selected admission"));return Ok(());
+                }
+                if !view.state.model_mining_authorized_at_cut(class,daa,params.palw_current_protocol_cut())
+                    || view.state.moe3_market(class).is_none() {
+                    self.jobs.push(pending("awaiting mining authorization and the selected MOE3 market"));return Ok(());
+                }
+                if !self.wires.contains_key(&vote.anchor) {
+                    let block=match super::qf1_source_body(node,&view.state,vote.anchor).await {
+                        Ok(block)=>block,
+                        Err(why)=>{self.jobs.push(pending(&format!("cannot authenticate selected model disclosure: {}",why.msg)));return Ok(());}
+                    };
+                    let mut matching=block.transactions.iter().filter(|tx|tx.subnetwork_id==SUBNETWORK_ID_PALW_LIFECYCLE)
+                        .filter_map(|tx|tx.payload.strip_prefix(registration::HEX64_TAG.as_slice()))
+                        .filter(|wire|registration::open_registered_hex64(&vote.proposal,&view.state,wire,params,daa).is_some());
+                    let Some(wire)=matching.next() else {self.jobs.push(pending("verified model block has no matching HEX64 disclosure"));return Ok(());};
+                    if matching.next().is_some(){return Err(error("ambiguous registered HEX64 disclosure"));}
+                    self.wires.insert(vote.anchor,wire.to_vec());
+                }
+                (class, vote.anchor)
+            };
             let tokenizer_bytes=misaka_cli::paid_hex64::read(&request.tokenizer,32<<20).map_err(error)?;
             let registered=view.state.tir_class_v1(&class).ok_or_else(||error("selected HEX64 class is missing"))?;
             if kaspa_consensus_core::palw_tokenizer_rendering_v1::palw_tokenizer_raw_commitment_v1(&tokenizer_bytes)!=registered.tokenizer_id {
@@ -192,7 +205,7 @@ impl Review {
             let job=misaka_cli::paid_hex64::read(&request.job,32<<10).map_err(error)?;
             let ids=misaka_palw_base0::tokenizer::QwenTokenizer::from_json(&tokenizer_bytes).map_err(error)?
                 .encode_without_specials(std::str::from_utf8(&job).map_err(error)?).map_err(error)?;
-            let min=lower_demand(node,view,daa,&request,&self.wires[&vote.anchor],u32::try_from(ids.len()).map_err(error)?)?;
+            let min=lower_demand(node,view,daa,&request,&self.wires[&anchor],u32::try_from(ids.len()).map_err(error)?)?;
             (min.stock,min.service,daa)
         };
         let Some(capacity)=params.palw_winner_service_capacity_at(daa) else {

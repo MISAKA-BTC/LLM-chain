@@ -771,6 +771,11 @@ pub(crate) async fn capital_vector(
     let assignment = preflight::checked_first_assignment(
         &carriage.state, &bundle.state, params, request, &report, &header, subsidy,
     ).map_err(CliError::generic)?;
+    if params.isolated_genesis_model(request.primary).is_some()
+        && assignment != request.vector(true).map_err(CliError::generic)?
+    {
+        return Err(CliError::generic("Genesis capital projection dropped a reviewed split"));
+    }
     if node.client.get_sink().await.map_err(|e| CliError::generic(e.to_string()))?.sink != sink {
         return Err(CliError::generic("selected tip changed during capital projection"));
     }

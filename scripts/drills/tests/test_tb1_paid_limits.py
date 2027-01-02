@@ -32,6 +32,24 @@ class Limits(unittest.TestCase):
                         fleetRoots={BASE:BASE, **{k:k for k in counts}},
                         awardSource=dict(peer='source', sessionMaxRequests=16, maxRequests=[2]*12))
 
+    def test_w15_requires_five_exact_genesis_references_and_roots(self):
+        from w15_fixture import catalog
+        rows = catalog()
+        self.limit['modelJobCounts'] = {r['model']:2 for r in rows}
+        self.plan['genesisModels'] = rows
+        self.pin.update(genesisModels=rows, modelJobCounts=self.limit['modelJobCounts'],
+                        modelDecisions={r['model']:r['acceptedModel'] for r in rows},
+                        fleetRoots={BASE:BASE, **{r['model']:r['artifact'] for r in rows}})
+        bounds.scope(self.plan, self.pin, 8, self.first)
+        for key in ('fleetRoots', 'modelDecisions'):
+            other = deepcopy(self.pin)
+            other[key][self.first] = 'a'*128
+            with self.assertRaises(ValueError):
+                bounds.scope(self.plan, other, 8, self.first)
+        del self.plan['genesisModels']
+        with self.assertRaises(ValueError):
+            bounds.scope(self.plan, self.pin, 8, self.first)
+
     def test_bounds_are_absolute(self):
         bounds.scope(self.plan, self.pin, 8, self.first)
         for key in bounds.CEILINGS:
@@ -139,6 +157,24 @@ class Limits(unittest.TestCase):
         (owner.root/'paid-launch.json').unlink()
         with self.assertRaises(ValueError):
             self.clock(5000,digest)
+
+    @patch('tb1_paid_limits.time')
+    def test_market_anchor_counts_registration_and_ready_across_restart(self,time):
+        owner = self.prepare_direct(time)
+        digest = owner.seal_direct(self.plan,'a'*64,'b'*64,self.suite)
+        owner.lock.close()
+        self.at(time,2500)
+        paid = self.clock(2500,digest)
+        opening = dict(block='1'*128,daa=20)
+        self.assertEqual(paid.begin(market=opening),45700)
+        self.at(time,4500)
+        self.assertEqual(paid.begin(),45700)
+        paid.lock.close()
+        resumed = self.clock(4500,digest)
+        with self.assertRaises(ValueError):
+            resumed.begin(market=dict(opening,daa=21))
+        self.assertEqual(resumed.begin(market=opening),45700)
+        resumed.lock.close()
 
     @patch('tb1_paid_limits.time')
     def test_expired_allocation_never_seals(self,time):
@@ -284,6 +320,31 @@ class Limits(unittest.TestCase):
         return reports, [dict(outcome='finite_series_unsigned_preflight', submitted=False, signatures=0,
                               genesis=self.plan['genesis'], capacity=dict(status='future-demands-pending'),
                               jobs=quotes[i:i+2], fundingLimitSompi=200) for i in range(0, 12, 2)]
+
+    def test_resident_and_five_independent_miners_share_one_limit(self):
+        reports, _ = self.fixture()
+        models = {model:dict(inputs=[j['fundingInputs'][0] for j in r['jobs']], limitSompi=200)
+                  for model,r in zip(self.models,reports)}
+        self.pin['modelJobCounts'][self.first] = self.limit['modelJobCounts'][self.first] = 3
+        self.pin['awardSource']['maxRequests'].append(2)
+        self.plan['workers'].pop(0)
+        reports.pop(0)
+        self.limit['authoritySha256'] = bounds.authority_digest(self.plan)
+        own = set(map(bounds._point,models[self.first]['inputs']))
+        def inspect():
+            bounds.inventory(self.plan,self.pin,8,reports,own,direct_models=models)
+        inspect()
+        models[self.models[2]]['limitSompi'] -= 1
+        with self.assertRaisesRegex(ValueError,'model limit'):
+            inspect()
+        models[self.models[2]]['limitSompi'] += 1
+        self.plan['workers'][0]['modelIds'] = [self.first]*2
+        with self.assertRaisesRegex(ValueError,'duplicates resident'):
+            inspect()
+        self.plan['workers'][0]['modelIds'] = [self.models[1]]*2
+        own.clear()
+        with self.assertRaisesRegex(ValueError,'resident input'):
+            inspect()
 
     def test_independent_reservations_and_indirect_grants(self):
         reports, _ = self.fixture()

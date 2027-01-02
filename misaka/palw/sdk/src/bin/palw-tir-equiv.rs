@@ -67,7 +67,7 @@ use std::num::NonZeroU64;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-const USAGE: &str = "usage: palw-tir-equiv --network <id> [--model-id <row>] (--artifact <file.palwart> [--respan] | --derive [--derive-seed N]) [--tir <file.palwtir>] [--prompts N] [--seed N] [--max-prefill N] [--core-v1-anchor <hash> --core-v1-daa <score> [--position-progress <N>]] [--require-registration] [--registered-class-id <hash> --registered-artifact-root <hash>] [--registered-artifact-digest <hash>] [--json]";
+const USAGE: &str = "usage: palw-tir-equiv --network <id> [--model-id <row>] (--artifact <file.palwart> [--respan] | --derive [--derive-seed N]) [--tir <file.palwtir>] [--prompts N] [--seed N] [--max-prefill N] [--core-v1-anchor <hash> --core-v1-daa <score> [--position-progress <N>]] [--require-registration] [--registered-class-id <hash> --registered-artifact-root <hash>] [--registered-artifact-digest <hash>] [--json] [--genesis-opening --genesis-tokenizer <tokenizer.json>]";
 
 fn die(message: String) -> ! {
     eprintln!("palw-tir-equiv: {message}");
@@ -119,9 +119,15 @@ impl Registration {
         const STRICT: &str = "--require-registration";
         const CLASS: &str = "--registered-class-id";
         const ROOT: &str = "--registered-artifact-root";
-        let switches = [STRICT, "--json", "--derive", "--respan"];
+        let switches = [STRICT, "--json", "--derive", "--respan", "--genesis-opening"];
+        let opening = args.iter().any(|s| s == "--genesis-opening");
+        if opening != args.iter().any(|s| s == "--genesis-tokenizer")
+            || opening && ![STRICT, "--json", "--tir"].iter().all(|flag| args.iter().any(|s| s == flag))
+        {
+            return Err("genesis opening requires --require-registration, --genesis-tokenizer, --tir and --json");
+        }
         let valued = [
-            CLASS, ROOT, DIGEST, "--network", "--model-id", "--artifact", "--tir", "--prompts", "--seed",
+            CLASS, ROOT, DIGEST, "--genesis-tokenizer", "--network", "--model-id", "--artifact", "--tir", "--prompts", "--seed",
             "--max-prefill", "--core-v1-anchor", "--core-v1-daa", "--position-progress", "--derive-seed",
         ];
         // Reject misspelled switches before deciding whether strict mode was
@@ -214,6 +220,21 @@ fn core_v1_mirror_program(row: &CanonicalClassV1, ctx: &PalwJobContextV2) -> Res
     }
     misaka_palw_tir::validate::validate(&program).map_err(|error| format!("the CoreV1 mirror program: {error}"))?;
     Ok((program, rows))
+}
+
+fn opening_file_digest(path: &std::path::Path) -> std::io::Result<String> {
+    use std::io::Read;
+    use sha2::{Digest, Sha256};
+    let mut file = std::fs::File::open(path)?;
+    if !file.metadata()?.is_file() { return Err(std::io::Error::other("expected a regular TIR file")); }
+    let mut hash = Sha256::new();
+    let mut buffer = vec![0; 1 << 20];
+    loop {
+        let n = file.read(&mut buffer)?;
+        if n == 0 { break; }
+        hash.update(&buffer[..n]);
+    }
+    Ok(format!("{:x}", hash.finalize()))
 }
 
 fn main() {
@@ -327,9 +348,26 @@ fn main() {
     let mirror = if let Some((_, ctx, _)) = &exact_job {
         core_v1_mirror_program(&row, ctx)
     } else {
-        a16_mirror_program_with_rows(&artifact.shape, HISTORY_BOUND_V1_SMALL)
+        let history = if has("--genesis-opening") && artifact.shape.max_position as u64 > u64::from(HISTORY_BOUND_V1_SMALL) {
+            misaka_palw_tir::program::HISTORY_BOUND_V1_HELD
+        } else { HISTORY_BOUND_V1_SMALL };
+        a16_mirror_program_with_rows(&artifact.shape, history)
     };
     let (program, rows) = mirror.unwrap_or_else(|e| die(e));
+    let opening_file = has("--genesis-opening").then(|| {
+        use std::io::Read;
+        let name = flag(&args, "--genesis-tokenizer").unwrap_or_else(|| die(USAGE.into()));
+        let mut bytes = Vec::new();
+        let file = std::fs::File::open(name).unwrap_or_else(|e| die(e.to_string()));
+        file.take((32 << 20) + 1).read_to_end(&mut bytes).unwrap_or_else(|e| die(e.to_string()));
+        if bytes.is_empty() || bytes.len() > 32 << 20
+            || Base0ArtifactV1::tokenizer_commitment_of(&bytes) != artifact.tokenizer_commitment
+        {
+            die("tokenizer file differs from the registered A16 source".into());
+        }
+        let path = std::path::Path::new(flag(&args, "--tir").unwrap_or_else(|| die(USAGE.into())));
+        (path, opening_file_digest(path).unwrap_or_else(|e| die(e.to_string())))
+    });
     let tensors: BTreeMap<(u16, Option<u16>), Vec<u8>> = match flag(&args, "--tir") {
         Some(p) => {
             let c = misaka_palw_tir_artifact::PalwTirContainerV1::open(std::path::Path::new(p))
@@ -477,9 +515,27 @@ fn main() {
                 "source": source, "class_id": row.class_id().to_string(), "artifact_root": root.to_string(),
                 "artifact_digest": exact_artifact_digest.map(|h| h.to_string()), "artifact_digest_source": digest_source,
                 "tokenizer_commitment": artifact.tokenizer_commitment.to_string(),
-                "tokenizer_file_checked": false,
+                "tokenizer_file_checked": opening_file.is_some(),
                 "tir_file_checked": has("--tir"),
             });
+        }
+        if has("--genesis-opening") {
+            if checked.is_none() || !report.is_equal() || report.positions == 0 || report.logit_rows == 0
+                || network != "testnet-12" || !model_id.starts_with("Qwen/Qwen2.5-1.5B/graph-v7@") {
+                die("expected the original T12 A16 registration and equal execution".into());
+            }
+            let (path, file_digest) = opening_file.expect("checked Genesis mode");
+            let entry = misaka_palw_sdk::lineages::tir::TirLineageV1::open_entry(path).unwrap_or_else(|why|die(why));
+            if model_id != format!("Qwen/Qwen2.5-1.5B/graph-v7@{}",entry.class.layout.max_context)
+                || entry.class.tokenizer_id != artifact.tokenizer_commitment {
+                die("TIR context or tokenizer differs from the original row".into());
+            }
+            if opening_file_digest(path).unwrap_or_else(|e| die(e.to_string())) != file_digest {
+                die("TIR changed between tensor comparison and class opening".into());
+            }
+            v["tirSha256"] = serde_json::json!(file_digest);
+            v["genesisOpening"] = serde_json::json!({"model":entry.class_id(),"artifact":entry.artifact_root,
+                "tokenizer":entry.class.tokenizer_id,"maxContext":entry.class.layout.max_context});
         }
         if let Some(evidence) = exact_evidence {
             v["core_v1"] = evidence;
@@ -589,6 +645,8 @@ mod tests {
         for args in [
             format!("--artifact f {pair} {pair}"),
             format!("--artifact f {pair} --tir"),
+            format!("--artifact f {pair} --tir f --json --require-registration --genesis-opening"),
+            format!("--artifact f {pair} --genesis-tokenizer file"),
             format!("--artifact f {pair} --tir=other.palwtir"),
             format!("--artifact f {pair} --respan"),
             format!("--artifact f {pair} --derive"),

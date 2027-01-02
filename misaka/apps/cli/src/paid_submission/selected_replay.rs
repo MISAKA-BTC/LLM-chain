@@ -340,7 +340,7 @@ pub(crate) async fn follow(ctx: &Ctx, selector: super::miner_series::follower::S
             cached_close = None;
             continue;
         }
-        let Some(assignment) = selector.resolve(&view.state, node.params.genesis.hash, output)? else {
+        let Some(assignment) = selector.resolve(&view.state, &node.params, output)? else {
             if let Some(packet) = retained && review.current(&node).await? {
                 packet.wait("assignment-detached", review, until, &view);
             }

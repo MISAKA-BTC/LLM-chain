@@ -37,7 +37,13 @@ fn genesis_market_review(
                 Object::ClassRegistered { class_id, artifact_root, .. }
                 | Object::ClassRegisteredTirV1 { class_id, artifact_root, .. }
                 | Object::ClassRegisteredGenV1 { class_id, artifact_root, .. } => {
-                    let eligibility = state.check_admission_genesis_market(*class_id, *artifact_root, migrate);
+                    let installed = params.bondless_model_registration() && params.isolated_genesis_model(*class_id).is_some();
+                    let eligibility = if installed {
+                        if !state.genesis_market_matches(*class_id, *artifact_root) || state.moe3_market(*class_id).is_none() {
+                            return Err("missing initial Genesis market at service enrollment".into());
+                        }
+                        Ok(())
+                    } else { state.check_admission_genesis_market(*class_id, *artifact_root, migrate) };
                     let deferred = params.paid_devnet_deferred_listing() == Some((*class_id, *artifact_root));
                     ready &= eligibility.is_ok() && (!deferred || state.model_market(class_id).is_none());
                     genesis_rows.push(serde_json::json!({

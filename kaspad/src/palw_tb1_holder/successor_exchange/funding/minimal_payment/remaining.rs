@@ -55,6 +55,16 @@ pub(in crate::palw_tb1_holder::successor_exchange) struct PaymentGaps {
     signed_bytes: u128,
 }
 
+impl PaymentGaps {
+    pub(in crate::palw_tb1_holder::successor_exchange::funding) fn covered(&self) -> bool {
+        self.actions == 0
+            && self.service_sompi == 0
+            && self.carrier_sompi == 0
+            && self.input_sompi == Some(0)
+            && self.signed_bytes == 0
+    }
+}
+
 impl PaymentRoom {
     // Only fresh trial envelopes. Old payment holds are reported
     // separately and their journaled debits are already subtracted.
@@ -138,6 +148,23 @@ impl Policy {
             self.verify_row(root, action)?;
         }
         self.remaining().map(Some)
+    }
+}
+
+#[test]
+fn missing_input_observation_or_any_gap_blocks_fresh_review() {
+    let mut gaps = PaymentGaps { actions: 0, service_sompi: 0, carrier_sompi: 0, input_sompi: None, signed_bytes: 0 };
+    assert!(!gaps.covered());
+    gaps.input_sompi = Some(0);
+    assert!(gaps.covered());
+    for row in [
+        PaymentGaps { actions: 1, ..gaps },
+        PaymentGaps { service_sompi: 1, ..gaps },
+        PaymentGaps { carrier_sompi: 1, ..gaps },
+        PaymentGaps { input_sompi: Some(1), ..gaps },
+        PaymentGaps { signed_bytes: 1, ..gaps },
+    ] {
+        assert!(!row.covered());
     }
 }
 

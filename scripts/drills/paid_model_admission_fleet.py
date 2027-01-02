@@ -20,10 +20,27 @@ BASE = ("f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897"
         "bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8")
 
 
-def expected_ids(models):
+def expected_ids(models, *, initial=None):
+    """Only the explicit W15 inventory changes the legacy six-model requirement."""
     ids = [hash64(model) for model in models]
-    require(len(ids) == len(set(ids)) == 7, "expected seven distinct class IDs")
-    require(BASE in ids, "expected the BASE recovery class and six other IDs")
+    if initial is not None:
+        from paid_genesis_models import _sources
+        sources = _sources()
+        require(isinstance(initial, list) and len(initial) == len(sources)
+                and {m.get("sourceModel") for m in initial} == set(sources)
+                and {hash64(m["model"]) for m in initial} == set(ids) - {BASE}
+                and len({hash64(m["acceptedModel"]) for m in initial}) == len(initial),
+                "different W15 source, registration or model inventory")
+        for m in initial:
+            source = sources[m["sourceModel"]]
+            require(m.get("maxContext") == source["context"]
+                    and m.get("sourceDigest") == source.get("digest", source["artifact"])
+                    and (m["model"] not in sources if source["convert"] else
+                         m["model"] == source["model"] and m["artifact"] == source["artifact"]),
+                    "different W15 model, version or context")
+    count = 6 if initial is None else len(initial)
+    require(len(ids) == len(set(ids)) == count + 1, "expected distinct registered class IDs")
+    require(BASE in ids, "expected BASE recovery and all paid classes")
     return ids
 
 
@@ -136,7 +153,7 @@ def read_admission(peer, model, point):
         "effectiveAdmissionOpening", "effectiveAdmissionAuthority", "authorized", "miningAuthorized", "stopped")}
     # Retain exactly the selected-parent economic fields. Older sources
     # can lack them. Absence is not an observed allocation or an empty one.
-    fields = ("marketExists", "selectedEpochAllocation", "selectedAllocationEpoch")
+    fields = ("marketExists", "selectedEpochAllocation", "selectedAllocationEpoch", "genesisMarket")
     if row.get("selectedAllocationBootstrap") is not None:
         fields += ("selectedAllocationBootstrap", "nextAllocationBoundaryDaa")
     for field in fields:
@@ -219,6 +236,32 @@ def read(function, *args):
         return {"status": "unknown"}
 
 
+def selected_reference(row):
+    """A selected genesis market has no proposal or vote. Never mix the two."""
+    if row.get("genesisMarket") is True:
+        require(row.get("effectiveAdmissionYes") is None and row.get("effectiveAdmissionBlock") is None
+                and row.get("marketExists") is True and row["authorized"] is row["miningAuthorized"] is True
+                and row["stopped"] is False, "inactive or ambiguous Genesis authorization")
+        return hash64(row["genesisReference"])
+    require(row["effectiveAdmissionYes"] is True, "missing effective YES")
+    return hash64(row["effectiveAdmissionBlock"])
+
+
+def bind_initial(manifest, model, row):
+    if "genesisModels" not in manifest:
+        return
+    items = [m for m in manifest["genesisModels"] if m["model"] == model]
+    if not items:
+        return
+    require(len(items) == 1 and row.get("genesisMarket") is True and row["model"] == model
+            and row["registeredTirInventoryRoot"] == items[0]["artifact"]
+            and row["containerBinding"] is not None and row["containerBinding"]["containerRoot"] == items[0]["container"]
+            and row["effectiveAdmissionYes"] is None, "wrong selected genesis model")
+    row["genesisReference"] = hash64(items[0]["acceptedModel"])
+    row["genesisOpening"] = dict(artifactRoot=items[0]["artifact"], descriptor=hash64(items[0]["descriptor"]),
+                                 registrationRef=hash64(items[0]["registrationRef"]))
+
+
 def verdict(reg, admission, committee):
     if reg["status"] != "observed":
         return reg["status"]
@@ -239,14 +282,17 @@ def verdict(reg, admission, committee):
         return "recovery_only"
     if not committee["authorityEnrolled"] or not committee["commonAdmissionActive"]:
         return "committee_inactive"
-    if model["effectiveAdmissionYes"] is not True:
+    if "genesisReference" in model:
+        if reg.get("registeredDaa") != 0 or not selected_reference(model):
+            return "registration_mismatch"
+    elif model["effectiveAdmissionYes"] is not True:
         return "no_effective_vote" if model["effectiveAdmissionYes"] is None else "effective_no"
     if not model["miningAuthorized"] or not model["authorized"] or model["stopped"]:
         return "not_authorized"
     return "authorized"
 
 
-def summarize(readings, committees):
+def summarize(readings, committees, *, initial=None):
     results = {}
     for model, rows in readings.items():
         first = rows[0]
@@ -278,13 +324,15 @@ def summarize(readings, committees):
               for route in ("recovery_only", "non_tir", "tir_unbound", "tir_bound", "unknown")}
     unsupported = routes["non_tir"] + routes["tir_unbound"]
     base_observed = results[BASE]["status"] == "recovery_only"
+    count = 6 if initial is None else len(initial)
     return dict(models=results, registeredCount=registered, allSevenRegistered=registered == 7,
                 recoveryBaseRegistered=results[BASE]["registered"], routes=routes,
                 recoveryBaseObserved=base_observed, recoveryExecution="not_checked",
                 scope="registration_and_admission_only", hex64Compatibility="not_checked",
                 authorizedNonBaseCount=authorized, allSixAuthorized=authorized == 6,
                 boundTirCount=len(routes["tir_bound"]), unsupportedOrUnbound=unsupported, paidAdmissionCount=paid,
-                allSixPaidAdmissions=paid == 6, complete=registered == 7 and base_observed and paid == 6)
+                allSixPaidAdmissions=paid == 6, complete=registered == count + 1 and base_observed and paid == count,
+                **({"expectedPaidCount":count,"allFivePaidAdmissions":paid == count} if initial is not None else {}))
 
 
 def admission_pin(peers, block, manifest, map_peers):
@@ -301,7 +349,7 @@ def admission_pin(peers, block, manifest, map_peers):
 
 
 def inspect_fleet(peers, block, models, manifest):
-    ids = expected_ids(models)
+    ids = expected_ids(models, initial=manifest.get("genesisModels"))
     require(len(peers) in (4, 8), "expected four or eight observers")
     committees, readings = [], {model: [] for model in ids}
 
@@ -312,6 +360,8 @@ def inspect_fleet(peers, block, models, manifest):
         for model in ids:
             reg = read(registration, table, model, point)
             admission = read(read_admission, peer, model, point)
+            if admission["status"] == "observed":
+                bind_initial(manifest, model, admission["model"])
             results[model] = dict(status=verdict(reg, admission, committee),
                                   registration=reg, admission=admission)
         return committee, results
@@ -333,7 +383,7 @@ def inspect_fleet(peers, block, models, manifest):
             "checkpoint, peer or import generation changed")
     return dict(identity=before, observerCount=len(peers), paidExecution="not_checked",
                 settlement="not_checked", finishedAt=after["observedAt"], point=point, committees=committees,
-                **summarize(readings, committees))
+                **summarize(readings, committees, initial=manifest.get("genesisModels")))
 
 
 def observer_ports(nodes, *, eight=False):
@@ -353,10 +403,10 @@ def observer_ports(nodes, *, eight=False):
 
 
 def inspect_directory(directory, block, models, *, eight=False):
-    ids = expected_ids(models)
     hash64(block)
     local = json.loads((directory / "local-nodes.json").read_bytes())
     manifest = json.loads((directory / "manifest-summary.json").read_bytes())
+    ids = expected_ids(models, initial=manifest.get("genesisModels"))
     network, wire, digest, _ = local["profile"]
     require(network == manifest["network"] == "devnet-1", "expected isolated paid Devnet")
     require(hashlib.sha256(Path(wire).read_bytes()).hexdigest() == digest == manifest["manifestSha256"],

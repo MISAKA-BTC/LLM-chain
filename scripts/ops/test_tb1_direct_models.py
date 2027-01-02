@@ -40,6 +40,33 @@ class ResidentModels(TestCase):
     def verify(self, pin, quick=False):
         return models.verify(self.root, self.native, self.service, pin, check_files=not quick)
 
+    def test_genesis_models_bind_inventory_and_worker_on_restart(self):
+        from tests.w15_fixture import catalog
+        rows = catalog()
+        self.assets = {r["model"]: self.assets[h(i+1)] for i,r in enumerate(rows)}
+        self.roots = {BASE:h(10), **{r["model"]:r["artifact"] for r in rows}}
+        self.service["pin"]["fleetRoots"] = self.roots
+        self.service["models"] = {m:{} for m in self.assets}
+        rows[0]["tirSha256"] = self.assets[rows[0]["model"]]["sha256"]
+        self.native.update(genesisModels=rows)
+        self.service["pin"].update(genesisModels=deepcopy(rows),
+                                   modelDecisions={r["model"]:r["acceptedModel"] for r in rows})
+        for r in rows:
+            self.service["models"][r["model"]]["decision"] = r["acceptedModel"]
+        pin = self.prepare()
+        self.verify(pin, quick=True)
+        other = deepcopy(self.assets)
+        other[rows[0]["model"]]["sha256"] = "88"*32
+        with self.assertRaisesRegex(ValueError, "differ from Genesis"):
+            self.prepare(other)
+        for item, key in ((rows[2],"artifact"), (self.service["models"][rows[0]["model"]],"decision"),
+                          (self.service["pin"]["modelDecisions"], rows[-1]["model"])):
+            original = item[key]
+            item[key] = h(88)
+            with self.assertRaisesRegex(ValueError, "differ from Genesis"):
+                self.verify(pin, quick=True)
+            item[key] = original
+
     def test_exact_wire_restart_and_no_model_copy(self):
         pin = self.prepare()
         rows = [dict(classId=k, inventoryRoot=self.roots[k], **self.assets[k]) for k in sorted(self.assets)]

@@ -28,7 +28,7 @@ pub fn registration_ref(object: &PalwConsensusObjectV2) -> Option<Hash64> {
 }
 
 impl AdmissionProposal {
-    /// Normal registration admission has validated the signature, bond, typed
+    /// Normal registration admission has validated the signature, origin, typed
     /// program, resource limits and initial target before the state fold.
     pub fn matches_registration(&self, object: &PalwConsensusObjectV2, kernel: Hash64) -> bool {
         let PalwConsensusObjectV2::ClassRegisteredTirV1 { class_id, artifact_root, admission, .. } = object else { return false };
@@ -105,8 +105,6 @@ pub fn registered_hex64_active(params: &Params, daa: u64) -> bool {
 pub fn open_registered_hex64(
     proposal: &AdmissionProposal, state: &crate::palw_state_v2::PalwChainStateV2, wire: &[u8], params: &Params, daa: u64,
 ) -> Option<crate::palw_qf1::decoder_spec::RegisteredDecoder> {
-    use crate::palw_native_resource_v1::{NativeWireReaderV1, NativeWireScanV1};
-    use crate::palw_tir_class_v1::{PalwTirClassV1, PalwTirLayoutV1, PALW_TIR_CLASS_VERSION_V1};
     if !hex64_disclosure_active(params, daa)
         || active_kernel(params, daa)? != proposal.kernel_contract
         || wire.len() > crate::palw_qf1::readout_court::MAX_PROGRAM_DISCLOSURE_BYTES
@@ -118,11 +116,32 @@ pub fn open_registered_hex64(
         || proposal.readout.manifest != container || proposal.readout.final_norm != u16::MAX
         || proposal.readout.scales.iter().any(|scale| *scale != Hash64::default())
     { return None; }
+    open_bound_hex64(proposal.model, proposal.artifact_root, proposal.descriptor, state, wire, params, daa)
+}
+
+/// Validate the pinned source again at the caller's selected point.
+pub fn open_initial_hex64(
+    accepted: Hash64, state: &crate::palw_state_v2::PalwChainStateV2, wire: &[u8], params: &Params, daa: u64,
+) -> Option<crate::palw_qf1::decoder_spec::RegisteredDecoder> {
+    let row = params.isolated_model_by_reference(accepted)?;
+    if row.disclosure != wire || state.paid_model_input_at(params, row.model, daa).ok()? != Some((accepted, row.descriptor)) {
+        return None;
+    }
+    open_bound_hex64(row.model, row.artifact, row.descriptor, state, wire, params, daa)
+}
+
+pub(crate) fn open_bound_hex64(
+    model: Hash64, artifact: Hash64, descriptor: Hash64, state: &crate::palw_state_v2::PalwChainStateV2,
+    wire: &[u8], params: &Params, daa: u64,
+) -> Option<crate::palw_qf1::decoder_spec::RegisteredDecoder> {
+    use crate::palw_native_resource_v1::{NativeWireReaderV1, NativeWireScanV1};
+    use crate::palw_tir_class_v1::{PalwTirClassV1, PalwTirLayoutV1, PALW_TIR_CLASS_VERSION_V1};
+    let bound = crate::palw_tir_container_v1::palw_tir_bound_container_v1(state, model)?;
     let (layout, base, frame) = split_hex64_program(wire)?;
     let mut reader = NativeWireReaderV1::new(layout, layout.len() as u64);
     let shape = PalwTirLayoutV1::scan_native_wire_v1(&mut reader).ok()?;
     if reader.remaining() != 0 || shape.heap > params.max_block_mass { return None; }
-    let record = state.tir_class_v1(&proposal.model)?;
+    let record = state.tir_class_v1(&model)?;
     let fence = params.palw_tir_v1_fence().filter(|f| f.activation.is_active(daa))?;
     if record.prim_set_id != fence.prim_set_id || record.check_program_v1().is_err() { return None; }
     let class = PalwTirClassV1 {
@@ -131,7 +150,7 @@ pub fn open_registered_hex64(
     };
     if class.layout_digest() != record.layout_digest { return None; }
     let decoded = crate::palw_qf1::decoder_spec::DecoderSpec::open_registered(
-        &proposal.descriptor.as_bytes(), base, frame, proposal.model, proposal.artifact_root, &class,
+        &descriptor.as_bytes(), base, frame, model, artifact, &class,
     ).ok()?;
     (bound.bound_daa <= daa && bound.inner_leaf_count == u64::from(decoded.spec.inventory_leaves)).then_some(decoded)
 }
@@ -195,7 +214,7 @@ fn compatible_base(
     }
     let bytes = super::carrier(transactions, CANDIDATE_TAG)?;
     let object = decode_candidate(bytes, params)?;
-    if !signed(state, &object) {
+    if (params.bondless_model_registration() && !super::identity::matches(proposal, &object)) || !signed(state, &object) {
         return None;
     }
     let families = state.chain_certified_families(PalwCertifiedLaneV1::Attempt);
@@ -227,6 +246,7 @@ pub fn decode_candidate_bounded(bytes: &[u8], max_mass: u64) -> Option<PalwConse
 /// Check exactly the TIR bond, domain and signed fields used by the node.
 /// The caller supplies the normal ML-DSA verifier to avoid a txscript dependency cycle.
 pub fn verify_candidate_signature(
+    params: &Params,
     state: &crate::palw_state_v2::PalwChainStateV2,
     object: &PalwConsensusObjectV2,
     network: Hash64,
@@ -243,6 +263,15 @@ pub fn verify_candidate_signature(
         pwu_rule,
     } = object
     {
+        if params.bondless_model_registration() {
+            use super::identity;
+            let (terms, key, signature) = identity::decode(object).ok_or("missing W15 registrant identity")?;
+            let msg = identity::message(network, terms, key, object).ok_or("invalid W15 registration")?;
+            if !verify(key, msg.as_byte_slice(), signature, identity::CONTEXT) {
+                return Err("different W15 registrant signature".into());
+            }
+            return Ok(());
+        }
         let registrant = state
             .bond(&admission.registrant_bond)
             .ok_or_else(|| format!("IR class {class_id} is registered under a bond this chain does not have"))?;

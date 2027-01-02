@@ -63,9 +63,13 @@ def extras():
             for name, (cases, outcomes) in GROUPS.items()]
 
 
-def create(session, commit, binary):
+def create(session, commit, binary, *, w15=False):
     require(digest(commit, 40) and digest(binary), "invalid fixed candidate")
-    return dict(matrix.create(session), commit=commit, binarySha256=binary, tb1=extras(), suites=suites.plan(GROUPS))
+    data = dict(matrix.create(session, w15=w15), commit=commit, binarySha256=binary, tb1=extras(),
+                suites=suites.plan(GROUPS, w15=w15))
+    if w15:
+        data["paidModelProfile"] = "W15"
+    return data
 
 
 def paid_final(item):
@@ -80,7 +84,7 @@ def outpoint(value):
             and type(value["index"]) is int and 0 <= value["index"] < 2**32)
 
 
-def measured(case, receipt, *, legacy=False):
+def measured(case, receipt, *, legacy=False, w15=False, expected_models=None):
     if case == "A09":
         previous, seen = None, set()
         chain = receipt["generations"]
@@ -96,12 +100,18 @@ def measured(case, receipt, *, legacy=False):
         require(chain[6]["nextPrepared"] is True, "seventh generation not prepared")
     elif case == "B01":
         models = receipt["paidModels"]
-        require(type(models) is list and len(models) == 6, "six paid models required")
+        count = 5 if w15 else 6
+        require(type(models) is list and len(models) == count, "incomplete paid model set")
+        if w15:
+            from paid_model_admission_fleet import BASE
+            require(isinstance(expected_models, list) and len(expected_models) == count
+                    and BASE not in expected_models and sorted(item["model"] for item in models) == expected_models,
+                    "B01 differs from the W15 launch catalog")
         for item in models:
             paid_final(item)
             require(identity(item["model"]), "missing model ID")
         for field in ("model", "claim", "job"):
-            require(len({item[field] for item in models}) == 6, "reused paid " + field)
+            require(len({item[field] for item in models}) == count, "reused paid " + field)
     elif case == "B06":
         paid_final(receipt)
         require(type(receipt["activeBftSeats"]) is int and receipt["activeBftSeats"] == 0
@@ -176,8 +186,24 @@ def receipt_for(root, data, row):
     if case in GROUPS:
         check_group(row, doc, pins)
     else:
-        measured(case, doc, legacy=data["schema"] == matrix.LEGACY_SCHEMA)
+        measured(case, doc, legacy=data["schema"] == matrix.LEGACY_SCHEMA,
+                 w15=data.get("paidModelProfile") == "W15", expected_models=data.get("courtModels"))
     return doc
+
+
+def reward_lineage(receipts):
+    """Return the affected row and reason without hiding independent results."""
+    award, payment, spend = (receipts.get(k) for k in ("C01","C03","C05"))
+    issues = {}
+    if award and payment and payment["awardBlock"] != award["awardBlock"]:
+        issues["C03"] = ("FAIL", "別の受賞ブロックを決済")
+    if spend:
+        if ((award and spend["job"] != award["job"])
+                or (payment and spend["reinvestedInput"] != payment["settledOutput"])):
+            issues["C05"] = ("FAIL", "再投資の原資が不一致")
+        elif not award or not payment or "C03" in issues:
+            issues["C05"] = ("PARTIAL", "同一Jobの自然受賞から成熟決済までの照合が未成立")
+    return issues
 
 
 def audit(path, *, ready=False, close=False, complete=False):
@@ -185,7 +211,14 @@ def audit(path, *, ready=False, close=False, complete=False):
     original = path.read_bytes()
     report = matrix.audit(path, ready=ready, close=close or complete)
     data = json.loads(original, object_pairs_hook=unique)
-    template = create(data["session"], data["commit"], data["binarySha256"])
+    w15 = data.get("paidModelProfile") == "W15"
+    require("paidModelProfile" not in data or (w15 and data["schema"] == matrix.SCHEMA), "unknown model scope")
+    if "courtModels" in data:
+        from paid_model_admission_fleet import BASE
+        ids = data["courtModels"]
+        require(len(ids) == len(set(ids)) == (5 if w15 else 6) and sorted(ids) == ids
+                and all(identity(m) and m != BASE for m in ids), "different paid model scope")
+    template = create(data["session"], data["commit"], data["binarySha256"], w15=w15)
     root = path.resolve().parent
     if data["schema"] == matrix.SCHEMA:
         require(data.get("suites") == template["suites"], "changed integrated suite plan")
@@ -216,7 +249,9 @@ def audit(path, *, ready=False, close=False, complete=False):
         require(text(data["profile"]) and re.search(r"(?<![0-9a-zA-Z])"+data["commit"]+r"(?![0-9a-zA-Z])",
                                                     data["profile"]), "profile must include the fixed commit")
     receipts = {row["id"]: receipt_for(root, data, row) for row in rows if row["status"] == "PASS"}
-    if {"C01", "C03", "C05"} <= receipts.keys():
+    if "sourceLedgerSha256" in data and data["schema"] == matrix.SCHEMA:
+        require(not reward_lineage(receipts), "missing or different reward lineage")
+    elif {"C01", "C03", "C05"} <= receipts.keys():
         award, payment, reinvest = (receipts[k] for k in ("C01", "C03", "C05"))
         require(award["awardBlock"] == payment["awardBlock"] and award["job"] == reinvest["job"]
                 and payment["settledOutput"] == reinvest["reinvestedInput"], "different reward lineage")
@@ -225,7 +260,7 @@ def audit(path, *, ready=False, close=False, complete=False):
                 "changed opening ledger")
         opening = json.loads((root/data["openingLedger"]).read_bytes(),object_pairs_hook=unique)
         require(all(opening.get(key) == data.get(key) for key in
-                    ("directGenesis","launchSha256","commit","binarySha256","profile","session","courtModels")),
+                    ("directGenesis","launchSha256","commit","binarySha256","profile","session","courtModels","courtReceiptPolicy","paidModelProfile")),
                 "changed launch or service scope")
         if "sharedTrace" in data:
             trace = data["sharedTrace"]
@@ -262,6 +297,8 @@ def ready_for_launch(path, manifest, *, launch_digest):
     if "directGenesis" in data:
         require(data["directGenesis"] == manifest["genesis"], "different direct Genesis")
     import devnet_court_traffic
+    require((data.get("paidModelProfile") == "W15") == ("genesisModels" in manifest), "changed W15 scope")
+    require(data.get("courtReceiptPolicy")==("original-contract-v1" if "courtModels" in data else None), "different Court payment scope")
     require(data.get("courtModels")==devnet_court_traffic.models(manifest)
             and ("courtModels" not in data or "directGenesis" in data), "different Court observation scope")
     require("sourceLedgerSha256" not in data, "closed suite snapshot cannot start a new session")
@@ -274,10 +311,13 @@ def ready_for_launch(path, manifest, *, launch_digest):
 def bind_launch(data, plan, launch_digest, direct_genesis=None):
     """Bind an unstarted suite without replacing its original per-case procedures."""
     require(digest(launch_digest) and not set(data).intersection(
-            ("launchSha256", "directGenesis", "courtModels", "sourceLedgerSha256")),
+            ("launchSha256", "directGenesis", "courtModels", "courtReceiptPolicy", "sourceLedgerSha256")),
             "expected an unbound verification plan")
     require((plan["session"], plan["sourceCommit"], plan["nodeBinary"]["sha256"]) ==
             (data["session"], data["commit"], data["binarySha256"]), "launch candidate differs")
+    require((data.get("paidModelProfile") == "W15") == ("genesisModels" in plan)
+            and ("genesisModels" not in plan or direct_genesis is not None
+                 and len(plan["genesisModels"]) == 5), "wrong W15 launch inventory")
     data["launchSha256"] = launch_digest
     if direct_genesis is not None:
         require(identity(direct_genesis) and direct_genesis == plan["genesis"]
@@ -287,9 +327,10 @@ def bind_launch(data, plan, launch_digest, direct_genesis=None):
         models = devnet_court_traffic.models(plan)
         if models:
             data["courtModels"] = models
+            data["courtReceiptPolicy"] = "original-contract-v1"
             for row in data["cases"]:
                 if row["id"] in devnet_court_traffic.CASES:
-                    row["plan"] += " court/traffic.json で6モデル別に直接取得、公開要求、局所裁定、支払復元を照合。"
+                    row["plan"] += f" court/traffic.json で{len(models)}モデル別に直接取得、公開要求、局所裁定、支払復元を照合。"
 
 
 def main(argv=None):
@@ -308,13 +349,14 @@ def main(argv=None):
         check.add_argument("--" + flag, action="store_true")
     args = parser.parse_args(argv)
     if args.action == "init":
-        data = create(args.session, args.commit, args.binary_sha256)
         if args.launch:
             raw = args.launch.read_bytes()
             plan = json.loads(raw, object_pairs_hook=unique)
+            data = create(args.session, args.commit, args.binary_sha256, w15="genesisModels" in plan)
             bind_launch(data, plan, hashlib.sha256(raw).hexdigest(), args.direct_genesis)
         else:
             require(args.direct_genesis is None, "direct Genesis requires a launch")
+            data = create(args.session, args.commit, args.binary_sha256)
         with args.path.open("x", encoding="utf-8") as stream:
             json.dump(data, stream, ensure_ascii=False, indent=2)
             stream.write("\n")

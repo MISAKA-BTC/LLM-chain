@@ -39,15 +39,32 @@ fn invalid(s: impl ToString) -> io::Error {
 #[derive(Clone, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Options {
-    providers: Vec<SocketAddr>,
+    providers: Vec<Endpoint>,
     timeout_ms: u64,
     max_bytes: u64,
     public_reserve_ms: u64,
 }
 
+/// Bare addresses retain their original PANEL meaning. A route may name a
+/// role, never a caller-supplied signing key or a new payment beneficiary.
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum Endpoint {
+    Panel(SocketAddr),
+    Miner { miner: SocketAddr },
+}
+impl Endpoint {
+    fn address(self) -> SocketAddr {
+        match self {
+            Self::Panel(addr) | Self::Miner { miner: addr } => addr,
+        }
+    }
+}
+
 pub struct Source<W = HistoryWork> {
     pub scope: Scope,
     pub provider: Vec<u8>,
+    miner: Option<Vec<u8>>,
     work: W,
     remaining: u64,
     sampled: Instant,
@@ -65,6 +82,49 @@ impl Source {
 }
 
 impl<W: Borrow<HistoryWork>> Source<W> {
+    fn bind_miner(&mut self, params: &Params, state: &PalwChainStateV2, close: Hash64) -> io::Result<()> {
+        use kaspa_consensus_core::palw_fast_worker_v1::minimal_review::original_locator;
+        let scope = &self.scope;
+        if !params.palw_tb1_carriage.as_ref().is_some_and(|r| r.reserved_control())
+            || original_locator(state, scope.claim)? != Some((scope.original, close))
+        {
+            return Err(invalid("direct Miner requires the selected reserved-control Original"));
+        }
+        let job = state.minimal_review_original_offer(scope.claim)?.ok_or_else(|| invalid("missing selected Miner Job"))?.offer;
+        let terms = job.review.as_ref().ok_or_else(|| invalid("missing Miner terms"))?;
+        let snapshot =
+            state.minimal_review_candidate_snapshot(terms.candidate_snapshot)?.ok_or_else(|| invalid("missing Miner snapshot"))?;
+        let set = state.minimal_review_candidate_set(scope.claim)?.ok_or_else(|| invalid("missing selected Miner work"))?;
+        set.validate()?;
+        let work = &set.source;
+        if work.claim != scope.claim
+            || work.result_commitment != scope.claim
+            || work.original_block != scope.original
+            || work.four_roots != scope.roots
+            || work.profile != scope.profile
+            || work.profile != job.profile
+            || work.network != job.network
+            || snapshot.network != job.network
+            || snapshot.profile != job.profile
+            || snapshot.lease != job.lease
+            || snapshot.parent.block != terms.snapshot_parent
+            || job.source_anchor != terms.snapshot_parent
+            || snapshot.job_scope != job.job.id()
+            || snapshot.miner_owner_key != job.job.owner
+            || snapshot.miner_bond != terms.miner_bond
+            || snapshot.miner_operator != work.miner_operator
+            || snapshot.commitment() != work.review_candidates
+            || snapshot.model != work.model
+            || snapshot.execution_contract != work.execution_contract
+            || state.qf1_original_producer(scope.claim, scope.original) != Some(snapshot.miner_bond)
+            || snapshot.miner_signing_key.as_slice() == self.provider
+        {
+            return Err(invalid("different selected Court Miner or Original"));
+        }
+        self.miner = Some(snapshot.miner_signing_key.to_vec());
+        Ok(())
+    }
+
     fn bound(
         params: &Params,
         state: &PalwChainStateV2,
@@ -113,11 +173,42 @@ impl<W: Borrow<HistoryWork>> Source<W> {
             provider: Scope::provider_id(&provider),
         };
         let remaining = state.fast_material_unreserved_ms(claim)?.ok_or_else(|| invalid("missing active service window"))?;
-        Ok(Self { scope, provider, work, remaining, sampled, interval: clock.service_interval_ms })
+        Ok(Self { scope, provider, miner: None, work, remaining, sampled, interval: clock.service_interval_ms })
     }
 }
 
 impl Source {
+    pub fn selected_for_read(
+        params: &Params,
+        state: &PalwChainStateV2,
+        claim: Hash64,
+        original: &Block,
+        close: &Block,
+        options: &Options,
+    ) -> io::Result<Self> {
+        let mut source = Self::selected(params, state, claim, original, close)?;
+        if options.needs_miner() {
+            source.bind_miner(params, state, close.hash())?;
+        }
+        Ok(source)
+    }
+
+    /// The server must explicitly opt into the original Miner's authority.
+    /// Do not infer a role from the seed or share a PANEL signing key.
+    pub fn selected_miner(
+        params: &Params,
+        state: &PalwChainStateV2,
+        claim: Hash64,
+        original: &Block,
+        close: &Block,
+    ) -> io::Result<Self> {
+        let mut source = Self::selected(params, state, claim, original, close)?;
+        source.bind_miner(params, state, close.hash())?;
+        source.provider = source.miner.take().ok_or_else(|| invalid("missing selected Miner"))?;
+        source.scope.provider = Scope::provider_id(&source.provider);
+        Ok(source)
+    }
+
     pub fn serve(
         &self,
         stream: &mut TcpStream,
@@ -217,13 +308,16 @@ fn wanted(positions: &[PublicOpening]) -> Vec<PublicOpening> {
 }
 
 impl Options {
+    fn needs_miner(&self) -> bool {
+        self.providers.iter().any(|p| matches!(p, Endpoint::Miner { .. }))
+    }
+
     pub fn validate(&self, isolated: bool) -> io::Result<()> {
         if !(1..=8).contains(&self.providers.len())
-            || self
-                .providers
-                .iter()
-                .enumerate()
-                .any(|(i, p)| p.port() == 0 || (isolated && !p.ip().is_loopback()) || self.providers[..i].contains(p))
+            || self.providers.iter().enumerate().any(|(i, route)| {
+                let p = route.address();
+                p.port() == 0 || (isolated && !p.ip().is_loopback()) || self.providers[..i].iter().any(|other| other.address() == p)
+            })
             || self.public_reserve_ms == 0
             || self.timeout_ms == 0
             || self.max_bytes == 0
@@ -283,7 +377,11 @@ pub(super) fn probe(
         }
         // FactsWorkV1::read authenticated the exact Original, four roots,
         // ticket and job on this selected parent, including pruned sources.
-        selected = Some(Route::Direct(Source::bound(params, state, work.claim, original, close, |_| Ok(&work.history))?));
+        let mut source = Source::bound(params, state, work.claim, original, close, |_| Ok(&work.history))?;
+        if options.needs_miner() {
+            source.bind_miner(params, state, close)?;
+        }
+        selected = Some(Route::Direct(source));
         Ok(())
     })?;
     super::check_audit_view(native, work.parent, epoch)?;
@@ -367,7 +465,7 @@ fn read_ranges<W: Borrow<HistoryWork>>(
         all.retain(|&q| q != parent);
     }
     let (reserve, allowance) = budget(options, src.remaining, src.sampled.elapsed(), src.interval, all.len() as u64);
-    exchange(&src.scope, &src.provider, options, all, reserve, allowance, parent_record, |q, parent, raw| {
+    exchange(&src.scope, &src.provider, src.miner.as_deref(), options, all, reserve, allowance, parent_record, |q, parent, raw| {
         authenticate_direct_opening(src.work.borrow(), q, parent, raw).map(|(record, _)| record)
     })
 }
@@ -375,6 +473,7 @@ fn read_ranges<W: Borrow<HistoryWork>>(
 fn exchange(
     scope: &Scope,
     provider: &[u8],
+    miner: Option<&[u8]>,
     options: &Options,
     all: Vec<PublicOpening>,
     reserve: u64,
@@ -383,6 +482,9 @@ fn exchange(
     authenticate: impl Fn(PublicOpening, Option<&[u8]>, &[u8]) -> Option<Vec<u8>>,
 ) -> io::Result<Readings> {
     use kaspa_consensus_core::palw_carriage::PALW_CARRIAGE_MAX_OPENINGS_PER_CALL as MAX;
+    if Scope::provider_id(provider) != scope.provider || options.needs_miner() && miner.is_none() {
+        return Err(invalid("direct Court authority changed"));
+    }
     let mut traffic = Traffic { window: scope.window, reserved_ms: reserve, direct_budget_ms: allowance, ..Default::default() };
     if allowance == 0 {
         return Ok(Readings { cache: HashMap::new(), traffic });
@@ -396,11 +498,16 @@ fn exchange(
             .map(|s| s.as_slice().to_vec())
             .map_err(|_| invalid("Court reader signature failed"))
     };
-    for (i, addr) in options.providers.iter().enumerate() {
+    for (i, endpoint) in options.providers.iter().enumerate() {
         let missing = all.iter().copied().filter(|q| !cache.contains_key(q)).collect::<Vec<_>>();
         if missing.is_empty() || left == 0 || Instant::now() >= end {
             break;
         }
+        let provider = match endpoint {
+            Endpoint::Panel(_) => provider,
+            Endpoint::Miner { .. } => miner.ok_or_else(|| invalid("missing original Miner authority"))?,
+        };
+        let route = Scope { provider: Scope::provider_id(provider), ..scope.clone() };
         let now = Instant::now();
         let until = now + end.saturating_duration_since(now) / (options.providers.len() - i) as u32;
         for (batch_index, part) in missing.chunks(MAX).enumerate() {
@@ -415,7 +522,7 @@ fn exchange(
             if batch_index == 0 {
                 traffic.contacted_routes += 1;
             }
-            let stream = match TcpStream::connect_timeout(addr, wait) {
+            let stream = match TcpStream::connect_timeout(&endpoint.address(), wait) {
                 Ok(stream) => stream,
                 Err(e) => {
                     traffic.failed(e.kind(), false);
@@ -423,7 +530,7 @@ fn exchange(
                 }
             };
             let mut meter = Meter { stream, until: until.min(end), left: &mut left, sent: 0, received: 0 };
-            let (batch, request) = Batch::request(scope, part, randomness()?, reader.verification_key.as_slice(), &sign)?;
+            let (batch, request) = Batch::request(&route, part, randomness()?, reader.verification_key.as_slice(), &sign)?;
             let result = (|| {
                 meter.write_all(TAG)?;
                 request.write_frame(&mut meter)?;
@@ -588,12 +695,12 @@ mod tests {
         let second = query(8, None);
         let listeners = [TcpListener::bind("127.0.0.1:0").unwrap(), TcpListener::bind("127.0.0.1:0").unwrap()];
         let options = Options {
-            providers: listeners.iter().map(|l| l.local_addr().unwrap()).collect(),
+            providers: listeners.iter().map(|l| Endpoint::Panel(l.local_addr().unwrap())).collect(),
             max_bytes: 1 << 20,
             timeout_ms: 10000,
             public_reserve_ms: 30000,
         };
-        let expired = exchange(&scope, pk, &options, vec![first], 30000, 0, None, |_, _, _| panic!()).unwrap();
+        let expired = exchange(&scope, pk, None, &options, vec![first], 30000, 0, None, |_, _, _| panic!()).unwrap();
         assert_eq!((expired.traffic.attempts, expired.traffic.sent_bytes, expired.traffic.received_bytes), (0, 0, 0));
         let replies = std::thread::scope(|threads| {
             let sign = |d: &[u8], c: &[u8]| Ok(ml_dsa_87::sign(&key.signing_key, d, c, [28; 32]).unwrap().as_slice().to_vec());
@@ -628,7 +735,7 @@ mod tests {
                     batch.answer(items, &sign).unwrap().write_frame(&mut stream).unwrap();
                 }
             });
-            let result = exchange(&scope, pk, &options, vec![first, second], 30000, 10000, None, |q, _, bytes| {
+            let result = exchange(&scope, pk, None, &options, vec![first, second], 30000, 10000, None, |q, _, bytes| {
                 (bytes == [q.index as u8]).then(|| bytes.to_vec())
             })
             .unwrap();
@@ -652,9 +759,138 @@ mod tests {
     }
 
     #[test]
+    fn provider_configuration_cannot_replace_a_selected_key_or_repeat_an_endpoint() {
+        let parse = |providers: serde_json::Value| {
+            let options = serde_json::from_value::<Options>(serde_json::json!({
+                "providers": providers, "timeout_ms": 3000, "max_bytes": 65536, "public_reserve_ms": 30000
+            }))
+            .ok()?;
+            options.validate(true).ok()?;
+            Some(options.needs_miner())
+        };
+        use serde_json::json;
+        let local = "127.0.0.1:8110";
+        assert_eq!(parse(json!([local])), Some(false));
+        assert_eq!(parse(json!([local, {"miner":"[::1]:8111"}])), Some(true));
+        for bad in [
+            json!([local, {"miner":local}]),
+            json!([{"miner":"192.0.2.1:8111"}]),
+            json!([{"miner":local,"key":"x"}]),
+            json!([{"owner":local}]),
+            json!([{"miner":"[::1]:0"}]),
+            json!([{"miner":[local]}]),
+        ] {
+            assert_eq!(parse(bad), None);
+        }
+    }
+
+    #[test]
+    fn selected_miner_retries_only_unverified_ranges_across_interrupted_and_wrong_signer_routes() {
+        use std::net::TcpListener;
+        let panel = ml_dsa_87::generate_key_pair([20; 32]);
+        let miner = ml_dsa_87::generate_key_pair([21; 32]);
+        let pk: &[u8] = panel.verification_key.as_slice();
+        let mk: &[u8] = miner.verification_key.as_slice();
+        let h = Hash64::from_u64_word;
+        let scope = Scope {
+            chain: h(1),
+            claim: h(2),
+            original: h(3),
+            roots: [h(4), h(5), h(6), h(7)],
+            profile: h(8),
+            window: h(9),
+            deadline_ms: 21_600_000,
+            provider: Scope::provider_id(pk),
+        };
+        let parent = query(7, None);
+        let tile = query(7, Some(9));
+        let listeners = std::array::from_fn::<_, 4, _>(|_| TcpListener::bind("127.0.0.1:0").unwrap());
+        let options = Options {
+            providers: listeners
+                .iter()
+                .enumerate()
+                .map(|(i, l)| {
+                    let addr = l.local_addr().unwrap();
+                    if i < 2 { Endpoint::Panel(addr) } else { Endpoint::Miner { miner: addr } }
+                })
+                .collect(),
+            timeout_ms: 12000,
+            max_bytes: 65536,
+            public_reserve_ms: 30000,
+        };
+        options.validate(true).unwrap();
+        // No connection before both roles have been resolved on the same selection.
+        for (wrong_panel, absent_miner) in [(mk, Some(mk)), (pk, None)] {
+            assert!(
+                exchange(&scope, wrong_panel, absent_miner, &options, wanted(&[tile]), 30000, 12000, None, |_, _, _| panic!())
+                    .is_err()
+            );
+        }
+        let replies = std::thread::scope(|threads| {
+            let server = threads.spawn(|| {
+                let mut served = 0;
+                let until = Instant::now() + Duration::from_secs(14);
+                for (i, listener) in listeners.iter().enumerate() {
+                    listener.set_nonblocking(true).unwrap();
+                    let mut stream = loop {
+                        match listener.accept() {
+                            Ok((stream, _)) => break stream,
+                            Err(e) if e.kind() == io::ErrorKind::WouldBlock && Instant::now() < until => {
+                                std::thread::sleep(Duration::from_millis(5))
+                            }
+                            Err(e) => panic!("expected route {i}: {e}"),
+                        }
+                    };
+                    stream.set_nonblocking(false).unwrap();
+                    stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                    let mut tag = [0; 8];
+                    stream.read_exact(&mut tag).unwrap();
+                    assert_eq!(&tag, TAG);
+                    let msg = SignedArchiveMessage::read_frame(&mut stream).unwrap();
+                    let route = Scope { provider: Scope::provider_id(if i < 2 { pk } else { mk }), ..scope.clone() };
+                    let batch = Batch::accept(&route, &msg).unwrap();
+                    let items = if i == 0 {
+                        assert_eq!(batch.positions(), [parent, tile]);
+                        vec![Some(vec![7]), None]
+                    } else {
+                        assert_eq!(batch.positions(), [tile]);
+                        if i == 1 {
+                            continue;
+                        }
+                        assert!(Batch::accept(&scope, &msg).is_err());
+                        vec![Some(vec![9])]
+                    };
+                    // Route 2 returns valid content signed by the wrong party.
+                    let key = if i == 3 { &miner.signing_key } else { &panel.signing_key };
+                    let sign = |d: &[u8], c: &[u8]| Ok(ml_dsa_87::sign(key, d, c, [29; 32]).unwrap().as_slice().to_vec());
+                    batch.answer(items, &sign).unwrap().write_frame(&mut stream).unwrap();
+                    served += 1;
+                }
+                served
+            });
+            let read = exchange(&scope, pk, Some(mk), &options, wanted(&[tile]), 30000, 12000, None, |q, record, raw| {
+                if q == parent && raw == [7] || q == tile && record == Some([7].as_slice()) && raw == [9] {
+                    Some(raw.to_vec())
+                } else {
+                    None
+                }
+            })
+            .unwrap();
+            assert_eq!(server.join().unwrap(), 3);
+            read
+        });
+        let t = replies.traffic;
+        assert_eq!((t.attempts, t.contacted_routes, t.verified_items, t.missing_items), (4, 4, 2, 1));
+        assert_eq!((t.bad_signatures, t.bad_openings, t.transport_errors, t.timeouts), (1, 0, 1, 0));
+        assert_eq!(replies.cache[&tile].0, [9]);
+        assert!(t.sent_bytes + t.received_bytes <= options.max_bytes && !t.byte_limit);
+        println!("mixed direct routes sent={} received={} attempts={}", t.sent_bytes, t.received_bytes, t.attempts);
+    }
+
+    #[test]
     fn direct_budget_protects_split_response_deadlines_and_elapsed_review() {
         let options = Options {
-            providers: vec!["127.0.0.1:10001".parse().unwrap()],
+            providers: vec![Endpoint::Panel("127.0.0.1:10001".parse().unwrap())],
             timeout_ms: 5000,
             max_bytes: 65536,
             public_reserve_ms: 300,

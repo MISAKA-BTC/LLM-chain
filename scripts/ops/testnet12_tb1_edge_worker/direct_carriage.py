@@ -262,6 +262,30 @@ def require_lease_resources(native, resources):
             require(n <= limit, f'W12 lease axis {i} exceeds the native ceiling {limit}')
 
 
+def opening_lease_stock(native, resources, listing, first, end):
+    from testnet12_tb1_edge_model_gate import first_listing
+    """Check the W14 first listing against the actual lease before any consent.
+
+    The listing opens at a RateClock offset, with 40 starts 900 s apart.
+    A lane that overlaps several cycles owns one peak, not 40 peaks.
+    The native lease still prices all active lanes, encoded rows and earlier
+    holds against the selected state. No prospective handoff frees stock.
+    """
+    require(native.get('splitGenesis') is True and unsigned(first)<unsigned(end)
+            and hash64(listing['model'])==first_listing(native)['model']
+            and unsigned(listing['settledRounds'])<=40, 'different opening or lease')
+    require_lease_resources(native, resources)
+    start = unsigned(listing['openedMs'])
+    overlapping = [r for r in range(listing['settledRounds'],40)
+                   if first <= unsigned(start + r*900_000)//PERIOD < end]
+    stage = native['tb1CarriageCapacity']['retainedStage']
+    room = listing_pressure(int(bool(overlapping)),stage,resources[5],0)
+    # The first lease and its indexes always add positive encoded bytes.
+    require(room['required'] < room['remaining'],
+            f"W14 first lease needs more than {room['required']} retained bytes before transfer")
+    return dict(rounds=overlapping,stock=room,transferredBytesCredited=0)
+
+
 def _first_capacity_shortage(capacity):
     # Before policy installation there is no concrete JOIN position. Report
     # the impossible split without assuming that all stage mass is available.
@@ -308,15 +332,7 @@ def rules(native):
     return r
 
 
-def _bounds(rule,step,start,name,*,window=None):
-    """Inclusive clock cuts intersect half-open physical slots.
-
-    A slot can certify a stamp in [open+skew, close-skew-latency).
-    For the conservative count the last verification must also fit
-    before the original cut. A stopped seat never donates its own slot.
-    """
-    lo,hi = [unsigned(start+delta) for delta in WINDOWS[name]] if window is None else window
-    require(unsigned(lo) <= unsigned(hi) <= lo+PERIOD, 'invalid physical slot window')
+def _slot_candidates(rule, step, lo, hi):
     origin,limit,skew = rule['originMs'],rule['slotLimit'],rule['skewMs']
     delay = _latency(rule)
     first = max(0,(lo-origin)//step)
@@ -328,8 +344,46 @@ def _bounds(rule,step,start,name,*,window=None):
             stamp = max(lo,begin+skew)
             if stamp<begin+step-skew-delay and stamp<=hi:
                 possible.append(k)
-                if stamp+delay<=hi:
+                if stamp+delay+skew<=hi:
                     complete.append(k)
+    return first,end,possible,complete
+
+
+def pair_slot_floor(rule, windows):
+    """Pack the pair in order, including one retry per phase.
+
+    Check all possible offsets of a single absent seat. The same slot
+    cannot serve two windows even when their clock endpoints intersect.
+    This only checks physical time. The selected native booking still
+    has to protect the market, the control mask and existing authority.
+    """
+    step = rule['intervalMs']
+    next_free = [0]*4
+    result = []
+    for sequence, name, lo, hi, needed in windows:
+        require(unsigned(lo) <= unsigned(hi) <= lo+PERIOD and unsigned(needed)>0,
+                'invalid physical slot window')
+        _, _, _, complete = _slot_candidates(rule, step, lo, hi)
+        for missing in range(4):
+            live = [k for k in complete if k >= next_free[missing] and k % 4 != missing]
+            require(len(live) >= needed+1,
+                    f"W13 {name} physical slots exhausted in cycle {sequence} with one outage and retry")
+            next_free[missing] = live[needed]+1
+        result.append(dict(sequence=sequence, phase=name, positions=needed, retries=1,
+                           lastSlotByOutageOffset=[v-1 for v in next_free]))
+    return result
+
+
+def _bounds(rule,step,start,name,*,window=None):
+    """Inclusive clock cuts intersect half-open physical slots.
+
+    A slot can certify a stamp in [open+skew, close-skew-latency).
+    For the conservative count the last verification must also fit
+    before the original cut. A stopped seat never donates its own slot.
+    """
+    lo,hi = [unsigned(start+delta) for delta in WINDOWS[name]] if window is None else window
+    require(unsigned(lo) <= unsigned(hi) <= lo+PERIOD, 'invalid physical slot window')
+    first,end,possible,complete = _slot_candidates(rule,step,lo,hi)
     # The rotation starts at the first unused authority slot. Rotating
     # the list permutes seats without changing the minimum over outages.
     remaining = [sum(1 for k in complete if k%4!=i) for i in range(4)]
@@ -372,11 +426,14 @@ def diagnostic(native,plan=None,candidate=None,report=None):
                   sufficient=False,qualification=False,launchAuthorized=False,signingAuthorized=False)
     if report and report.get('pair'):
         require(unsigned(candidate['openDaa'])==rule['activationDaa'] and candidate['terms'][0]['seats']==rule['operators'],'carriage operator order differs from Genesis')
-        for job in report['pair']:
+        jobs = list(report['pair'])
+        if 'continuation' in report:
+            jobs.append(report['continuation'])
+        for job in jobs:
             seq = unsigned(job['sequence'])
             start = unsigned(plan['originMs']+seq*PERIOD)
             result['jobs'].append(dict(sequence=seq,startMs=start,comparison=comparison(rule,start),
-                                       originalDeadline={k:plan['pairContracts'][len(result['jobs'])][k]
+                                       originalDeadline={k:plan['pairContracts'][min(1,len(result['jobs']))][k]
                                            for k in ('deadlineDaa','deadlineMs')}))
     return result
 

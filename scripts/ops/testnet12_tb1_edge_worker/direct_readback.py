@@ -5,7 +5,7 @@ Only reads public bytes. No path from a projection to a signature or a grant.
 from hashlib import sha256, sha3_512
 import struct
 
-from paid_direct_genesis import MAX_WIRE, MARKET_VERSIONS, direct_wire
+from paid_direct_genesis import CONTROL_END, MAX_WIRE, MARKET_VERSIONS, direct_wire
 from paid_direct_genesis import RULES, AUTH_RULES, AUTH_DEPTH, STAGE, operator_id
 from protected_claim_observation import hash64, require, unsigned
 
@@ -17,12 +17,20 @@ def readback(native, wire):
             and 'recoveryDaa' not in native and 'predecessorPlan' not in native
             and not any(wire[188:10644]), 'expected the pinned W10 manifest without legacy rights')
     direct = native['tb1DirectService']
-    from paid_direct_genesis import WIRE_SIZE, carriage_id
+    from paid_direct_genesis import WIRE_SIZE, carriage_id, SPLIT_MAGIC
+    import paid_genesis_models as initial
+    split = wire[:8] in (SPLIT_MAGIC, initial.MAGIC)
+    if wire[:8] == initial.MAGIC:
+        require('deferredListing' not in native and native.get('genesisModels') ==
+                initial.decode(wire[CONTROL_END:], wire[85812:99814], native['genesis']), 'different W15 genesis registrations')
+    else:
+        require('genesisModels' not in native, 'legacy genesis cannot acquire W15 authorization')
+    require(native.get("splitGenesis",False) is split, "changed split Genesis configuration")
     config = wire[99814:WIRE_SIZE]
-    if len(wire) == MAX_WIRE:
+    if len(wire) >= CONTROL_END:
         require(config[:2]==b'\x02\x00' and native.get('tb1CarriageRulesId')==
-                carriage_id(wire[WIRE_SIZE:]), 'changed W11 carriage rules')
-        if wire[:8] in (b'MSKPDW12',b'MSKPDW13'):
+                carriage_id(wire[WIRE_SIZE:CONTROL_END]), 'changed W11 carriage rules')
+        if wire[:8] in (b'MSKPDW12',b'MSKPDW13',SPLIT_MAGIC,initial.MAGIC):
             version = struct.unpack_from('<H',wire,WIRE_SIZE)[0]
             require(unsigned(native['tb1CarriageVersion'])==unsigned(native['tb1CarriageCapacity']['version'])==version
                     and ('directSupply' not in native or native['directSupply']['market1'] is (version in MARKET_VERSIONS)),
@@ -53,7 +61,8 @@ def readback(native, wire):
             and config[1850:1914] == STAGE, 'direct configuration differs from native Genesis')
     start, until, evidence, exposure, cap, maximum, faults, managed = struct.unpack_from('<5QIBB',config,1986)
     second, saved = struct.unpack_from('<QQ',config,2416)
-    require(opened == struct.unpack_from('<Q',config,1978)[0] and 14 < full < opened < start < until < evidence
+    require(opened == struct.unpack_from('<Q',config,1978)[0] and ((full,opened)==(9,10) if split else 14 < full < opened)
+            and opened < start < until < evidence
             and until < second < saved and maximum >= 8 and exposure and faults <= 1 and managed <= 1,
             'invalid direct term or exposure')
     seats = []
@@ -64,7 +73,7 @@ def readback(native, wire):
         owner, operator, *keys, payer = fields
         fee, = struct.unpack_from('<Q',config,offset+452)
         bond = 10644 + 2592 + 5184*index
-        require(index < 8 and owner == operator_id(wire[bond:bond+2592]).hex()
+        require(index < 8 and (not split or index==i) and owner == operator_id(wire[bond:bond+2592]).hex()
                 and operator == operator_id(wire[bond+2592:bond+5184]).hex() and fee > 0,
                 'registration does not match the Genesis bond')
         seats.append(dict(owner=owner,operator=operator,keys=keys,payer=payer,feeCapSompi=fee,
@@ -74,7 +83,7 @@ def readback(native, wire):
     return dict(registrationVersion=version,openDaa=opened,startUntilDaa=start,serviceUntilDaa=until,evidenceUntilDaa=evidence,
                 successorUntilDaa=second,successorEvidenceUntilDaa=saved,exposureSompi=exposure,
                 cumulativeCapSompi=cap,registrations=seats,faults=faults,commonManagement=bool(managed),
-                generationDescriptor=config[2352:2416].hex())
+                generationDescriptor=config[2352:2416].hex(), **(dict(splitGenesis=True) if split else {}))
 
 
 def match(native, fixed, plan, candidate):

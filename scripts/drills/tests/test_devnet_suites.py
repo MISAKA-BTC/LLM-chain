@@ -61,6 +61,26 @@ class Integrated(unittest.TestCase):
             file = "paid-session-clock/"+name
             sample["sources"].append(dict(path=file, sha256=suites.matrix.evidence_digest(root, file)))
 
+    def test_next_job_alone_does_not_establish_reinvestment(self):
+        point = dict(transactionId=h(200), index=3)
+        row = self.add("C05", job=h(1), nextJob=h(2), nextJobAccepted=True,
+                       settledOutput=point, reinvestedInput=point)
+        self.add_clock(row)
+        self.assertIn("C05", self.close()["groups"]["PARTIAL"])
+
+    def test_wrong_award_rejects_payment_without_a_next_job(self):
+        self.add("C01", **fixture.final(1), naturalAward=True, awardBlock=h(100))
+        self.add("C03", mature=True, settledOutput=dict(transactionId=h(200),index=3), awardBlock=h(101))
+        self.assertEqual(self.close()["groups"]["FAIL"], ["C03"])
+
+    def test_foreign_award_cannot_back_an_otherwise_matching_spend(self):
+        self.populate()
+        self.fixture.artifacts["C03"]["awardBlock"] = h(101)
+        groups = self.close()["groups"]
+        self.assertIn("C03", groups["FAIL"])
+        self.assertIn("C05", groups["PARTIAL"])
+        self.assertIn("C01", groups["PASS"])
+
     def test_clock_must_follow_original_deadline(self):
         point = dict(transactionId=h(200), index=3)
         row = self.add("C05", job=h(1), nextJob=h(2), nextJobAccepted=True,

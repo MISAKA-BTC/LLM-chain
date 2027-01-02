@@ -1,4 +1,4 @@
-"""Immutable local TIR references for the six W10 paid classes.
+"""Immutable local TIR references for the session’s paid classes.
 
 The selected registration and the native TIR reader still have to match the
 inventory root. This index neither copies the model nor authorizes a Job.
@@ -63,9 +63,19 @@ def _inventory(native, service, assets):
     roots = pin['fleetRoots']
     require(type(roots) is dict and type(service['models']) is dict and type(assets) is dict,
             'expected one paid model inventory')
-    paid = set(expected_ids(roots)) - {BASE}
+    paid = set(expected_ids(roots, initial=native.get("genesisModels"))) - {BASE}
     require(set(service['models']) == set(assets) == paid
-            and len({hash64(root) for root in roots.values()}) == 7, 'different paid classes or duplicate inventory')
+            and len({hash64(root) for root in roots.values()}) == len(paid)+1, 'different paid classes or duplicate inventory')
+    if "genesisModels" in native or "genesisModels" in pin:
+        initial = native.get("genesisModels")
+        require(isinstance(initial, list) and len(initial) == len(paid) and initial == pin.get("genesisModels")
+                and {r["model"] for r in initial} == paid
+                and len({hash64(r["acceptedModel"]) for r in initial}) == len(paid)
+                and pin.get("modelDecisions") == {r["model"]:r["acceptedModel"] for r in initial}
+                and all(roots[r["model"]] == r["artifact"]
+                        and ("tirSha256" not in r or r["tirSha256"] == assets[r["model"]]["sha256"])
+                        and service["models"][r["model"]]["decision"] == r["acceptedModel"] for r in initial),
+                "resident classes, decisions or inventory differ from Genesis")
     rows = []
     for model in sorted(paid):
         asset = assets[model]
@@ -109,8 +119,8 @@ def verify(root, native, service, pin, *, check_files=True):
     raw = _file(pin, index=True)
     require(pin == _pin(root, raw), 'different resident index location or name')
     doc = json.loads(raw.decode('utf-8'))
-    require(type(doc) is dict and type(doc.get('models')) is list and len(doc['models']) == 6,
-            'expected six resident models')
+    require(type(doc) is dict and type(doc.get('models')) is list and len(doc['models']) == (5 if 'genesisModels' in native else 6),
+            'expected all resident models')
     assets = {}
     for row in doc['models']:
         require(type(row) is dict and set(row) == {'classId', 'inventoryRoot', 'path', 'sha256'},

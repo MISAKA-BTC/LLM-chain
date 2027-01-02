@@ -102,8 +102,7 @@ impl PalwChainStateV2 {
         if self.moe3_market(model).is_some() {
             return Ok(());
         }
-        if let Some(class) = self.class(&model)
-            && class.registrant_bond.is_some()
+        if self.has_registration_origin(model)
             && (self.model_market(&model).is_some() || self.moe3_legacy_market_pending(model))
             && !self.moe3_legacy_market_migrated(model) {
             return Ok(());
@@ -294,7 +293,7 @@ pub(super) fn advance(builder: &mut TransitionBuilder<'_>, point: &PalwBlockCont
     builder.write_kernel_row_encoded_v1(TABLE, &key(b'n', &model.as_bytes()), Some(&amounts))?;
     let class = builder.state.class(&model).ok_or(PalwStateV2Error::DeltaMismatch("migration class disappeared"))?;
     if class.artifact_root != p.artifact { return Err(PalwStateV2Error::DeltaMismatch("migration artifact changed")); }
-    if class.registrant_bond.is_none() {
+    if class.registrant_bond.is_none() && !builder.state.has_registration_identity_row(model) {
         builder.write_kernel_row_encoded_v1(TABLE, &key(b'z', &model.as_bytes()), Some(&p.artifact))?;
     }
     // Retain the complete old row (pledge, cumulative fees and buybacks included)

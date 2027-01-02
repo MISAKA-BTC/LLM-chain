@@ -180,6 +180,9 @@ fn retained_terms(root: &Path, authority: Hash64) -> io::Result<Option<OriginalT
     Ok(Some(terms))
 }
 
+mod admission;
+pub use admission::response_stock;
+
 /// Fee selection must not consume explicitly planned supplier response stock.
 pub fn protected_sources(root:&Path)->io::Result<Vec<TransactionOutpoint>> {
     let mut out=Vec::new();

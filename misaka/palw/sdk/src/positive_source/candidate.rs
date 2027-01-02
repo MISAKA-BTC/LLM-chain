@@ -1,6 +1,7 @@
 //! Read-only planning for one earned C payment. Rebuild after a change of
 //! selected parent, archive import or competing spend. No signing authority.
 mod overlap;
+mod payments;
 use super::*;
 use kaspa_consensus_core::{
     block::Block,
@@ -19,6 +20,7 @@ use kaspa_rpc_core::{
     market_action::{ActionCheckpoint, sources::read_verified_source_scope},
     market_position::PositionPublication,
 };
+pub use payments::{CasePaymentLine, selected_source_batch};
 use std::sync::Arc;
 
 fn held() -> io::Error {
@@ -55,6 +57,9 @@ fn history_context(error: io::Error, unconfirmed: fn() -> io::Error) -> io::Erro
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PaymentCandidate {
+    /// Empty for the legacy one-unit candidate. A batch retains the
+    /// complete ordered list, including the first selected unit.
+    lines: Vec<CasePaymentLine>,
     pub carrier: Hash64,
     /// Some only when the GC2 ordered acceptance was reopened. Other
     /// observations are limited to the operator's own node.
@@ -87,12 +92,14 @@ impl PaymentCandidate {
         {
             return Err(held());
         }
-        unsigned_partial(
+        let mut tx = unsigned_partial(
             (self.debit, locked.value, &locked.script_public_key),
             (self.recipient, self.amount, self.continuation),
             &self.payload,
             (fee_input, coin, fee),
-        )
+        )?;
+        self.expand_payments(&mut tx)?;
+        Ok(tx)
     }
 }
 
@@ -502,6 +509,7 @@ pub async fn selected_scoped_source_candidate(
     }
     let Delivery { scope, carrier, ordered_carrier_index, payload, .. } = selected_delivery(client, params, report).await?;
     let candidate = PaymentCandidate {
+        lines: Vec::new(),
         carrier,
         ordered_carrier_index,
         debit,
@@ -618,6 +626,7 @@ mod tests {
         let output = |amount| TransactionOutput::new(amount, owner.clone());
         let current = Transaction::new(TX_VERSION, vec![], vec![output(10), output(100)], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, vec![2]);
         let mut c = PaymentCandidate {
+            lines: Vec::new(),
             carrier: h(3),
             ordered_carrier_index: None,
             debit: TransactionOutpoint::new(current.id(), 1),
@@ -654,10 +663,10 @@ mod relay;
 pub use relay::{
     AssignmentJoinFull, AssignmentJoinObservation, AssignmentRefundDraft, AssignmentRefundFees, AssignmentRefundReceipt,
     AssignmentRefundSpend, AssignmentRegistrationPlan, CasePaymentFees, CaseRelayArchive, CaseRelayPlan, CaseRelayRegistration,
-    CaseRelayWindow, FUNDING_RELAY_REGISTER_CONTEXT_V2, SavedAssignmentRegistration, check_selected_case_payment,
-    check_selected_scoped_case_payment, check_selected_scoped_case_payment_with_fee, check_selected_scoped_case_payment_with_fees,
-    observed_assignment_join, plan_assignment_refund, plan_assignment_registration, resume_assignment_refund,
-    selected_assignment_refund_receipt,
+    CaseRelayWindow, FUNDING_RELAY_REGISTER_CONTEXT_V2, SavedAssignmentRegistration, check_selected_batch_payment,
+    check_selected_case_payment, check_selected_scoped_case_payment, check_selected_scoped_case_payment_with_fee,
+    check_selected_scoped_case_payment_with_fees, observed_assignment_join, plan_assignment_refund, plan_assignment_registration,
+    resume_assignment_refund, selected_assignment_refund_receipt,
 };
 
 #[cfg(test)]

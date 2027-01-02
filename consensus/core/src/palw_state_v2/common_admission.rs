@@ -10,6 +10,31 @@ use crate::palw_tb1::mad2_admission::{retirement, review};
 mod model_history;
 mod market_origin;
 
+// Separate selected-state attribution from the legacy collateral owner.
+// The immutable original decision is retained even across reapprovals.
+const REGISTRANT_ID: &[u8] = b"\xFE/MAD2/registrant/v1/";
+impl PalwChainStateV2 {
+    pub fn model_registration_key(&self, model: Hash64) -> Option<Vec<u8>> {
+        let (block, reference, key): (Hash64, Hash64, Vec<u8>) = self.admission_index(REGISTRANT_ID, model)?;
+        let class = self.class(&model)?;
+        let vote = self.common_admission_decision(block)?;
+        (class.registrant_bond.is_none() && class.registered_daa > 0 && vote.yes && vote.proposal.model == model
+            && vote.proposal.artifact_root == class.artifact_root && vote.proposal.registration_ref == reference
+            && key.len() == 2592 && key.iter().any(|b| *b != 0)).then_some(key)
+    }
+
+    // Missing or corrupt decision history must not turn a signed
+    // registration into a genesis class. Check raw provenance first.
+    pub(crate) fn has_registration_identity_row(&self, model: Hash64) -> bool {
+        self.kernel_route.as_ref().is_some_and(|route|
+            route.aux.contains_key(&(TABLE, [REGISTRANT_ID, model.as_byte_slice()].concat())))
+    }
+
+    pub(crate) fn has_registration_origin(&self, model: Hash64) -> bool {
+        self.class(&model).is_some_and(|row| row.registrant_bond.is_some()) || self.model_registration_key(model).is_some()
+    }
+}
+
 // Bound for the isolated MAD2CM1 profile, in DAA units.
 const PRIVATE_REVIEW_LIMIT: u64 = 64;
 
@@ -219,6 +244,17 @@ impl PalwChainStateV2 {
         if !self.model_mining_authorized_at_cut(model, daa, cut) || self.moe3_market(model).is_none() {
             return Ok(None);
         }
+        if let Some(row) = params.isolated_genesis_model(model) {
+            let valid = daa >= row.from && self.genesis_market_matches(model, row.artifact)
+                && self.effective_admission_receipt_at_cut(model, daa, cut).is_none()
+                && self.common_admission_decision(row.accepted).is_none()
+                && mad2_admission::registration::registered_hex64_active(params, daa)
+                && mad2_admission::registration::active_kernel(params, daa)
+                    .is_some_and(|kernel| self.paid_kernel_matches(params, model, daa, kernel))
+                && crate::palw_tir_container_v1::palw_tir_bound_container_v1(self, model)
+                    .is_some_and(|c| c.bound_daa <= daa && c.container_root == row.container && c.inner_leaf_count == row.leaves);
+            return Ok(valid.then_some((row.accepted, row.descriptor)));
+        }
         if let Some(row) = self.genesis_work(model)? {
             let id = row.id();
             let valid = row.bound_at(self, daa) && params.resident_service_v3_active_at(daa)
@@ -245,6 +281,7 @@ impl PalwChainStateV2 {
         let primary = !params.autonomous_model_governance_at(daa)
             || self.admission_index::<Hash64>(FIRST_DECISION, vote.anchor) == Some(block);
         primary && anchor == Some(vote.anchor)
+            && (!params.bondless_model_registration() || self.model_registration_key(model).is_some())
             && vote.yes && p.model == model && p.generation != 0
             && self.class(&model).is_some_and(|class| class.artifact_root == p.artifact_root)
             && self.common_admission_conflict(vote.anchor).is_none()
@@ -364,6 +401,45 @@ impl PalwChainStateV2 {
         self.model_authorized_at_cut(model, 0, None)
     }
 
+    /// W15 restore validation. Genesis membership comes from the supplied
+    /// network inventory. Every other TIR row must retain its original YES.
+    pub(super) fn check_initial_paid_history(&self, catalog: &[(Hash64, Hash64)]) -> std::io::Result<()> {
+        let invalid = || std::io::Error::other("missing or inconsistent W15 registration history");
+        let route = self.kernel_route.as_ref().ok_or_else(invalid)?;
+        for &(model, root) in catalog {
+            if !self.genesis_market_matches(model, root) || self.tir_class_v1(&model).is_none()
+                || self.has_registration_identity_row(model)
+                || route.aux.contains_key(&(TABLE, key(b'v', model.as_byte_slice())))
+                || (self.moe3_market(model).is_none() && self.bmr1_retirement(model).is_none())
+            {
+                return Err(invalid());
+            }
+        }
+        for (model, class) in self.classes_iter() {
+            if self.tir_class_v1(model).is_some() && !catalog.contains(&(*model, class.artifact_root))
+                && (self.model_registration_key(*model).is_none()
+                    || route.aux.contains_key(&(TABLE, key(b'z', model.as_byte_slice())))
+                    || !route.aux.contains_key(&(TABLE, key(b'v', model.as_byte_slice()))))
+            {
+                return Err(invalid());
+            }
+        }
+        for ((table, k), _) in route.aux.range((TABLE, REGISTRANT_ID.to_vec())..) {
+            if *table != TABLE || !k.starts_with(REGISTRANT_ID) { break; }
+            let id = Hash64::from_bytes(k[REGISTRANT_ID.len()..].try_into().map_err(|_| invalid())?);
+            if self.tir_class_v1(&id).is_none() || self.model_registration_key(id).is_none() {
+                return Err(invalid());
+            }
+        }
+        Ok(())
+    }
+
+    pub fn genesis_market_matches(&self, model: Hash64, artifact: Hash64) -> bool {
+        let genesis: Option<Hash64> = self.kernel_route.as_ref().and_then(|route| route.aux_row(TABLE, &key(b'z', &model.as_bytes())));
+        genesis == Some(artifact) && self.class(&model).is_some_and(|r|
+            r.registered_daa == 0 && r.registrant_bond.is_none() && r.artifact_root == artifact)
+    }
+
     pub fn model_authorized_at_cut(&self, model: Hash64, daa: u64, cut: Option<u64>) -> bool {
         if self.common_model_stopped(model) {
             return false;
@@ -374,7 +450,9 @@ impl PalwChainStateV2 {
             return true;
         }
         let genesis: Option<Hash64> = self.kernel_route.as_ref().and_then(|route| route.aux_row(TABLE, &key(b'z', &model.as_bytes())));
-        if genesis.is_some_and(|root| self.class(&model).is_some_and(|r| r.artifact_root == root)) {
+        if genesis.is_some_and(|root| self.class(&model).is_some_and(|r| r.artifact_root == root))
+            && !self.has_registration_identity_row(model)
+        {
             return true;
         }
         // Replay under an explicitly scheduled historical contract only.
@@ -623,6 +701,9 @@ impl PalwChainStateV2 {
     pub fn preflight_model_addition(
         &self, params: &crate::config::params::Params, model: Hash64, daa: u64,
     ) -> Result<(), &'static str> {
+        if params.bondless_model_registration() && params.isolated_genesis_model(model).is_some() {
+            return Err("fixed W15 genesis models cannot be submitted for an addition vote");
+        }
         let autonomous = params.autonomous_model_governance_at(daa);
         if params.t13_market_1_at(daa) && self.moe3_market(model).is_none() {
             let schedule = params.palw_exec_schedule.as_ref().ok_or("missing listing service schedule")?;
@@ -1090,6 +1171,16 @@ pub(super) fn apply_registration(
     {
         return Err(refused("model stopped at registration"));
     }
+    let identity = if builder.extras.bondless_model_registration {
+        if !mad2_admission::identity::matches(&vote.proposal, object)
+            || builder.state.read_moe3_market(model)?.is_some()
+            || point.daa_score == 0
+        {
+            return Err(refused("changed W15 proposal, identity or existing market"));
+        }
+        let (_, pk, _) = mad2_admission::identity::decode(object).ok_or_else(|| refused("missing identity"))?;
+        Some((block, vote.proposal.registration_ref, pk.to_vec()))
+    } else { None };
     if builder.state.read_moe3_market(model)?.is_none() {
         builder.state.require_unopened_market(model)?;
         if builder.state.model_market(&model).is_some() {
@@ -1109,6 +1200,9 @@ pub(super) fn apply_registration(
     if builder.extras.current_protocol_cut.is_some_and(|cut| point.daa_score >= cut) {
         link_live_approval(builder, model, block)?;
     }
+    if let Some(identity) = identity {
+        builder.write_kernel_row_encoded_v1(TABLE, &[REGISTRANT_ID, model.as_byte_slice()].concat(), Some(&identity))?;
+    }
     builder.write_kernel_row(TABLE, key(b'v', &model.as_bytes()), Some(borsh::to_vec(&block).expect("decision pointer")))?;
     builder.write_kernel_row(TABLE, key(b'o', &model.as_bytes()), None)
 }
@@ -1119,6 +1213,9 @@ pub(super) fn apply_registration(
 pub(super) fn check_fold_addition(
     builder: &TransitionBuilder<'_>, model: Hash64, daa: u64,
 ) -> Result<(), PalwStateV2Error> {
+    if builder.extras.bondless_model_registration && builder.state.class(&model).is_some_and(|r| r.registered_daa == 0) {
+        return Err(PalwStateV2Error::DeltaMismatch("initial model cannot be added a second time"));
+    }
     if builder.extras.autonomous_genesis_models.is_some() || builder.params.first_exec_at(daa).is_some() {
         builder.state.check_registration_wait(model, daa).map_err(PalwStateV2Error::DeltaMismatch)?;
     }

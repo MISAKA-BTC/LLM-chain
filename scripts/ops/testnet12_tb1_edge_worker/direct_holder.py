@@ -42,7 +42,8 @@ def _point(entry):
 
 def _limits(row):
     limits = row['limits']
-    require(set(limits) == LIMITS and set(row) == {'port','payer','inputs','limits'}, 'unknown Holder grant field')
+    require(set(limits) in (LIMITS,LIMITS | {'service_income'}) and set(row) == {'port','payer','inputs','limits'},
+            'unknown Holder grant field')
     for key in LIMITS - {'confirmed_change'}:
         unsigned(limits[key])
     count = limits['maximum_actions']
@@ -68,16 +69,29 @@ def _limits(row):
     require(limits['maximum_total_fees_sompi'] <= sum(c['capSompi'] for c in inputs)
             and limits['maximum_total_fees_sompi'] < amount <= limits['maximum_reserved_input_sompi'],
             'Holder fees exceed stock or its reservation')
+    # Income is never part of the stock used to qualify a new session.
+    # Even if every authorized income output arrives, the original signed
+    # input and action ceilings still apply to the combined portfolio.
+    if 'service_income' in limits:
+        income = limits['service_income']
+        require(type(income) is dict and set(income)=={'from_block','maximum_outputs','maximum_sompi'}
+                and hash64(income['from_block']) != ZERO and 0 < unsigned(income['maximum_outputs']) <= count
+                and 0 < unsigned(income['maximum_sompi']) <= limits['maximum_reserved_input_sompi']-amount,
+                'unbounded or unfunded Holder income authority')
     return limits
 
 
 def _policy(native, profile, row):
     genesis = hash64(native['genesis'])
+    limits = _limits(row).copy()
+    income = limits.pop('service_income',None)
+    require(income is None or (native.get('splitGenesis') is True and income['from_block']==genesis),
+            'income must start at the same W14 Genesis')
     return dict(version=1, network=network_domain('devnet-1', genesis).hex(), genesis=genesis,
                 consensus_params=native['consensusParamsId'], consensus_schedule=native['consensusScheduleId'],
                 gc2_profile=hash64(native['isolatedGc2']['profileId']), fast_final_profile=hash64(profile),
                 payer=hash64(row['payer']), change_recipient=row['payer'], fee_plan=ZERO,
-                authorized_sources=[_point(c) for c in row['inputs']], service_income=None, **_limits(row))
+                authorized_sources=[_point(c) for c in row['inputs']], service_income=income, **limits)
 
 
 def _archive(genesis, limits):
@@ -158,6 +172,8 @@ def _records(root, native, topology, grant, *, staged, publishing=False):
             continue
         row = seats[i]
         require(fixed['registrations'][i]['bond']['index'] == i, 'different seat order')
+        require('service_income' not in row['limits'] or (i==0 and publishing),
+                'only the W14 resident Job payer may use earned income')
         policy = _policy(native, grant['profile'], row)
         for point in policy['authorized_sources']:
             key = canonical(point)
@@ -230,8 +246,14 @@ def _budget(service, resident, grant):
         seen.update(canonical(_point(row[k])) for k in ('join','registration','bond'))
     total = unsigned(seat_plan['cumulativeCapSompi'])
     lease = resident['lease']
-    for seat in grant['seats']:
+    for i,seat in enumerate(grant['seats']):
         limits = _limits(seat)
+        if 'service_income' in limits:
+            require(i==0 and 'longRunLimits' in launch_plan and 'continuationSha256' in resident
+                    and limits['service_income']['from_block']==launch_plan['genesis']
+                    and limits['service_income']['maximum_outputs'] <=
+                        unsigned(launch_plan['longRunLimits']['modelJobCounts'][resident['model']]),
+                    'income requires a finite long resident Job grant')
         require(limits['not_before_daa'] <= unsigned(lease['not_before_daa'])
                 and limits['expires_daa'] >= unsigned(lease['expires_daa'])
                 and limits['drain_until_daa'] >= unsigned(lease['drain_until_daa']),

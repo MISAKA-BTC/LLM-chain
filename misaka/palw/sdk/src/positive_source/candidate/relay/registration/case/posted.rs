@@ -175,6 +175,7 @@ pub(super) async fn confirm(
     report: &Observation,
     carrier: Hash64,
     prior: &Prior,
+    total: u64,
 ) -> io::Result<()> {
     let s = report.status.as_ref().map_err(|_| held())?;
     let Charge::Paid { settlement, debit, .. } = s.charge else { return Err(held()) };
@@ -188,11 +189,15 @@ pub(super) async fn confirm(
     let amounts = s.accounting()?;
     check_marker(marker(&after.state, original.obligation)?, original.obligation, debit, amounts.unit, settlement.accepted_daa)?;
 
-    // Only one single-response payment can advance this C coin in the
+    // Only one op12 can advance this C coin in the
     // block. Its next rotation would need an intervening op14.
     let funding = prior.auth.terms.funding_outpoint;
     let mut expected = prior.funds.clone();
-    expected.fee = spent(expected.fee, amounts.unit, amounts.service_limit)?;
+    // Each marker covers one unit. The lock advances once by the whole sum.
+    if total < amounts.unit {
+        return Err(held());
+    }
+    expected.fee = spent(expected.fee, total, amounts.service_limit)?;
     expected.current_outpoint = Some(funding);
     expected.last_settlement = Some(event);
     let NativeRowBody::Funding(actual) = read(NativeRowKey::Funding(r.case))? else { return Err(held()) };

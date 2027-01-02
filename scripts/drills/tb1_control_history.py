@@ -3,7 +3,7 @@ from hashlib import sha256
 import json
 
 from devnet_verification import unique
-from paid_direct_genesis import CARRIAGE, EDGE_VERSIONS, PAID_VERSIONS, carriage_id, WIRE_SIZE, carriage_wire, direct_wire
+from paid_direct_genesis import CONTROL_END, CARRIAGE, EDGE_VERSIONS, PAID_VERSIONS, carriage_id, WIRE_SIZE, carriage_wire, direct_wire
 from protected_claim_observation import hash64, require, unsigned
 
 VIEW = 'tb1-control-acceptance-v1'
@@ -53,7 +53,7 @@ def contract(wire, pin, profile, activation, seats):
     require(direct_wire(wire) and sha256(wire).hexdigest() == pin, 'different direct Genesis input')
     if len(wire) == WIRE_SIZE:
         return None
-    suffix = wire[WIRE_SIZE:]
+    suffix = wire[WIRE_SIZE:CONTROL_END]
     v, origin, step, limit, *values = CARRIAGE.unpack(suffix)
     order, (faults, quorum, skew, signing, propagation, verification) = values[:4], values[4:]
     rule = dict(version=v, originMs=origin, intervalMs=step, slotLimit=limit, order=order,

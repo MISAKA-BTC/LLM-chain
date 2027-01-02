@@ -1,7 +1,7 @@
 """First owner-funded W10 allocations on the bare, normal-speed predecessor.
 
-Each of four independent owners starts at premine 41+i. Only its selected
-change can fund the next purpose. The supervisor owns exclusive authority,
+Each of four owners starts at 41+i, plus 49+i only under W14. Each
+chain spends only its own selected change. The supervisor owns exclusive authority,
 session deadlines, uncommitted reservations, processes and private stdin.
 No command line, implicit approval, retry of a signed request or new key.
 """
@@ -12,6 +12,7 @@ from types import SimpleNamespace
 
 from protected_claim_observation import hash64, require, unsigned
 from tb1_paid_limits import CEILINGS
+from testnet12_mad2_room import LIMIT as BLOCK_MASS_LIMIT
 from testnet12_mad2_payments import canonical, private_directory, retained, sync_directory
 from testnet12_selected_carrier import receipt
 from testnet12_tb1_edge_float import sponsor_public
@@ -58,7 +59,7 @@ def _addresses(root, wire, seat, i):
     return launch.local.dev_address(owner), direct, ready
 
 
-def _transfer(source, payer, row):
+def _priced_transfer(source, payer, row):
     # Project the ordinary two-output ID before signing. The ID excludes the
     # witness. The signed hash and native receipt are independently required.
     amount = row["allocationTargetSompi"]
@@ -75,19 +76,100 @@ def _transfer(source, payer, row):
     require(0 < fee <= f.CAP and max(compute, transient, storage) <= 480000, "wallet mass or split fee outside limits")
     tx["outputs"][1]["value"] = change
     tid = f.transaction_hash(tx, identifier=True)
-    return dict(transactionId=tid, feeSompi=fee, changeSompi=change)
+    return dict(transactionId=tid, feeSompi=fee, changeSompi=change), (compute, transient, storage)
 
 
-def _lane(i, native, seat, spec, addresses, until, extra=()):
+def _transfer(source, payer, row):
+    return _priced_transfer(source, payer, row)[0]
+
+
+def funding_rounds(lanes):
+    """Replay the planned outpoints and price each concurrent owner batch.
+
+    A round assumes one source followed by its real accepting child. This
+    checks a necessary bound only. Live wallets still check the selected
+    UTXOs, native quotes and receipts on every peer before using change.
+    """
+    require(len(lanes) == 4 and all(lane["seat"] == i for i,lane in enumerate(lanes)),
+            "expected four ordered funding owners")
+    counts = {len(chains(lane)) for lane in lanes}
+    require(len(counts)==1, "mixed owner Genesis versions")
+    return _price_chains([chain for lane in lanes for chain in chains(lane)])
+
+
+def chains(lane):
+    """The plan seals one or two independent journals per owner."""
+    if 'secondRoot' not in lane:
+        return [lane]
+    i = unsigned(lane['seat'])
+    tx = hash64(lane['root']['outpoint']['transactionId'])
+    payer = lane['payer']
+    rows = lane['rows']
+    cut = 4 if len(rows)>3 and rows[3]["stage"] in {kind+"2" for kind in PAIR_FEES} else 3
+    width = (4 if i == 1 else 3) if lane.get("initialModels") is True else 4
+    require(i<4 and len(rows) == cut+width
+            and (cut==3 or rows[3]["stage"] in {kind+"2" for kind in PAIR_FEES})
+            and [r['stage'] for r in rows[:3]]==['join','registration','ready']
+            and lane['root']==f.coin(tx,41+i,OWNER_FLOAT//2,payer,0)
+            and lane['secondRoot']==f.coin(tx,49+i,OWNER_FLOAT//2,payer,0), "invalid W14 owner roots or purposes")
+    return [dict(root=lane['root'],payer=payer,rows=rows[:cut]),
+            dict(root=lane['secondRoot'],payer=payer,rows=rows[cut:])]
+
+
+def _price_chains(chains):
+    spent, created, totals = set(), set(), []
+    for lane in chains:
+        require(lane["rows"], "empty funding chain")
+        source = lane["root"]
+        for depth, row in enumerate(lane["rows"]):
+            point = f.point(source["outpoint"])
+            require(point not in spent and source["outpoint"] == row["source"]
+                    and source["address"] == lane["payer"], "detached or reused owner funding")
+            spent.add(point)
+            price, mass = _priced_transfer(source, lane["payer"], row)
+            tid = price["transactionId"]
+            require(tid not in created and all(row[k] == v for k, v in price.items()),
+                    "different projected owner payment")
+            created.add(tid)
+            require(2*(depth+1) <= unsigned(row["matureDaa"]), "owner funding after deadline")
+            if len(totals) == depth:
+                totals.append(dict(sourceDaa=2*depth+1, childDaa=2*depth+2, transactions=0,
+                                   computeMass=0, transientMass=0, storageMass=0))
+            batch = totals[depth]
+            batch["transactions"] += 1
+            for name, cost in zip(("computeMass", "transientMass", "storageMass"), mass, strict=True):
+                batch[name] += cost
+                require(batch[name] <= BLOCK_MASS_LIMIT,
+                        f'owner funding round {depth+1} {name} requires {batch[name]}, available {BLOCK_MASS_LIMIT}')
+            source = f.coin(tid, 1, price["changeSompi"], lane["payer"], 0)
+    return totals
+
+
+def _lane(i, native, seat, spec, addresses, until, extra=(), *, follow=None):
     owner, direct, ready = addresses
     require(set(spec) == {"join", "registration", "ready"} and type(spec["ready"]) is list
             and 1 <= len(spec["ready"]) <= CEILINGS["splitFees"]//f.CAP, "missing or unbounded Ready funding")
-    origin = f.coin(native["premineTxid"], 41+i, OWNER_FLOAT, owner, 0)
+    split = native.get("splitGenesis") is True
+    origin = f.coin(native["premineTxid"], 41+i, OWNER_FLOAT//2 if split else OWNER_FLOAT, owner, 0)
+    roots = {}
+    if split:
+        if "genesisModels" in native:
+            roots["initialModels"] = True
+        require(len(spec['ready'])==1 and len(extra)==(3 if "genesisModels" in native and i != 1 else 4), "W14 requires a complete two-Job funding inventory")
+        roots['secondRoot'] = f.coin(native['premineTxid'],49+i,OWNER_FLOAT//2,owner,0)
+        # Place the small binding output in the last round, away from Ready.
+        extra = sorted(extra, key=lambda item:item[0]=='modelBinding')
     source, rows, points = origin, [], []
     previous = 0
     stages = [("join", spec["join"], direct), ("registration", spec["registration"], direct),
               *(("ready", r, ready) for r in spec["ready"])]
+    if follow is not None:
+        require(split and follow[0] in {kind+"2" for kind in PAIR_FEES} and follow[2]!=owner,
+                "unexpected continuation fee route")
+        stages.append(follow)
     for j, (kind, item, address) in enumerate([*stages, *extra]):
+        if split and j==len(stages):
+            source, previous = roots['secondRoot'], 0
         require(set(item) == {"availableSompi", "capSompi", "matureDaa"}
                 and previous <= unsigned(item["matureDaa"]) < until, "late or reordered direct funds")
         previous = item["matureDaa"]
@@ -99,8 +181,8 @@ def _lane(i, native, seat, spec, addresses, until, extra=()):
         points.append(dict(item, transactionId=row["transactionId"], index=0))
         source = f.coin(row["transactionId"], 1, row["changeSompi"], owner, 0)
     require(rows[0]["capSompi"] + rows[1]["capSompi"] <= seat["feeCapSompi"], "registration fee authority exceeded")
-    return dict(seat=i, payer=owner, root=origin, rows=rows, readyAddress=ready, ready=points[2:len(stages)],
-                registration=dict(seat, join=points[0], registration=points[1]))
+    return dict(seat=i, payer=owner, root=origin, rows=rows, readyAddress=ready, ready=points[2:2+len(spec["ready"])],
+                registration=dict(seat, join=points[0], registration=points[1]), **roots)
 
 
 PAIR_FEES = ("original", "review", "reply", "reference")
@@ -128,6 +210,19 @@ def _pair_routes(pair, addresses, wire):
             lanes[lane].append((f"{kind}{ordinal}", job[kind], target))
     lanes[3].append(("producer", pair["producer"], addresses[0][0]))
     return lanes
+
+
+def _continuation_routes(native, pair, addresses, wire):
+    """Use the four free final turns only with a separate third Job mandate."""
+    require(native.get("splitGenesis") is True and set(pair["continuation"]) == set(PAIR_FEES)
+            and unsigned(pair["supplier"]) < 8, "expected four W14 continuation payments")
+    start = 13236 + 5184*pair["supplier"]
+    supplier = launch.local.dev_address(wire[start:start+2592])
+    routes = [(kind+"2", pair["continuation"][kind], addresses[0][2] if i<2 else supplier)
+              for i,kind in enumerate(PAIR_FEES)]
+    if supplier in (addresses[2][0],addresses[3][0]):
+        routes = routes[2:] + routes[:2]
+    return routes
 
 
 def _check_admission_custody(root, wire):
@@ -167,7 +262,15 @@ def _first_listing(root, native, admission):
             "different Genesis program disclosure")
     proposal = sha3_512(b"MISAKA/private/isolated/admission/v1" +
                         bytes.fromhex(native["genesis"]+opening["registrationRef"])).hexdigest()
-    return dict(opening=opening, proposalId=proposal, deadlineExclusive=end, allocationFromDaa=start, epochDaa=width,
+    initial = {}
+    if "genesisModels" in native:
+        first = native["genesisModels"][0]
+        require(first["model"] == model.g.SMOL and first["artifact"] == opening["artifactRoot"]
+                and first["container"] == model.g.CONTAINER and first["descriptor"] == opening["descriptor"]
+                and first["registrationRef"] == opening["registrationRef"], "unmatched W15 registration")
+        initial["genesisReference"] = hash64(first["acceptedModel"])
+        proposal = None
+    return dict(**initial,opening=opening, proposalId=proposal, deadlineExclusive=end, allocationFromDaa=start, epochDaa=width,
                 bindingFromDaa=unsigned(window["bindingFromDaa"]), heartbeatIntervalMs=unsigned(window["heartbeatIntervalMs"]))
 
 
@@ -188,6 +291,12 @@ def _admission_routes(root, native, wire, addresses, routes, duty, mature):
                "proposalCarrier2": (0,payer), "quorumCarrier": (1,payer),
                "capitalAssignmentCarrier": (2,payer)}
     require(targets.keys() == model.m.CAPS.keys(), "different MAD2 carrier inventory")
+    if "genesisModels" in native:
+        for role in ("proposalCarrier1","proposalCarrier2","quorumCarrier"):
+            del targets[role]
+        # Keep the small binding output alone on turn four. Moving it
+        # into turn three exceeds the storage mass of that selected block.
+        targets["capitalAssignmentCarrier"] = (1,payer)
     for name,(index,address) in targets.items():
         amount = BINDING_FLOAT if name == "modelBinding" else 416_625_000
         routes[index].append((name, dict(availableSompi=amount, capSompi=model.m.CAPS[name],
@@ -198,7 +307,7 @@ def _admission_routes(root, native, wire, addresses, routes, duty, mature):
     require(term > 0, "expired governance term")
     return dict(planId=manifest["planId"], committeeSha256=f.pin(manifest), authority=terms,
                 serviceBondSompi=unsigned(gov["service_bond_sompi"]), serviceFromDaa=opened,
-                serviceUntilExclusive=unsigned(opened + term), voteSlots=model.m.private_vote_slots(),
+                serviceUntilExclusive=unsigned(opened + term), voteSlots=[] if "genesisModels" in native else model.m.private_vote_slots(),
                 bindingCapSompi=model.m.CAPS["modelBinding"], payerAddress=payer,
                 assignmentSompi=unsigned(duty["bond_policy"]["registrant_principal"]))
 
@@ -235,25 +344,33 @@ def plan(root, native, *, seats, budget_sompi, reserved_sompi, protected, paid_p
                             for start in (13236+5184*i for i in range(4,8)))
     require(len(set(sum(addresses, ()))) == 12 and protected_owners.isdisjoint(sum(addresses, ())),
             "shared owner, direct or Ready authority")
+    follows = [None] * 4
     routes = [()] * 4
     pair = {}
     if paid_pair is not None:
         from paid_direct_genesis import RESERVED_VERSION
         require(native.get("tb1CarriageVersion") == RESERVED_VERSION, "paid pair requires W13")
-        routes = _pair_routes(paid_pair, addresses, wire)
+        routes = _pair_routes({k:v for k,v in paid_pair.items() if k!="continuation"}, addresses, wire)
+        if "continuation" in paid_pair:
+            follows = _continuation_routes(native, paid_pair, addresses, wire)
         protected = [*protected, *(f.out(native["premineTxid"], 41+i) for i in (5, 6, 7))]
         duty = _duty(root)
         admission = _admission_routes(root, native, wire, addresses, routes, duty,
                                       max(r[1]["matureDaa"] for items in routes for r in items))
         admission.update(_first_listing(root, native, admission))
         pair = dict(paidPair=paid_pair, admission=admission)
-    lanes = [_lane(i, native, s, seats[i], addresses[i], fixed["startUntilDaa"], routes[i])
+        if "genesisModels" in native:
+            pair["genesisModels"] = native["genesisModels"]
+            for item in native["genesisModels"][1:]:
+                protected.extend(f.out(native["premineTxid"],row["index"]) for row in item["funding"])
+    lanes = [_lane(i, native, s, seats[i], addresses[i], fixed["startUntilDaa"], routes[i], follow=follows[i])
              for i,s in enumerate(bindings)]
     rows = [r for lane in lanes for r in lane["rows"]]
     blocked = {f.point(p) for p in protected}
-    original = {f.point(lane["root"]["outpoint"]) for lane in lanes}
+    original = {f.point(chain["root"]["outpoint"]) for lane in lanes for chain in chains(lane)}
+    roots = 8 if native.get('splitGenesis') else 4
     new = {(r["transactionId"],j) for r in rows for j in (0,1)}
-    require(len(blocked) == len(protected) and len(new | original) == 2*len(rows)+4
+    require(len(blocked) == len(protected) and len(new | original) == 2*len(rows)+roots
             and blocked.isdisjoint(new | original), "shared or reserved owner payment")
     limits = _budget(budget_sompi, reserved_sompi, fixed, rows, admission=pair.get("admission"))
     if paid_pair is not None:
@@ -447,6 +564,18 @@ def wallet_command(cli, topology, i):
                "--paid-devnet-profile",*topology["profile"][1:],"--output","json"]
 
 
+def check_journal_prefixes(branches, account, observed):
+    # Either root can advance while the other is awaiting selection. A gap
+    # within one chain still means its original signing journal was lost.
+    expected = set()
+    for chain in branches:
+        labels = [f.terms(account,r,dict(outpoint=r["source"]))["journalId"].split("/")[1] for r in chain["rows"]]
+        require(len(set(labels))==len(labels) and expected.isdisjoint(labels), "duplicate owner payment journal")
+        count = len(observed.intersection(labels))
+        expected.update(labels[:count])
+    require(observed == expected, "extra or missing wallet original")
+
+
 def advance(root, native, *, approved_sha256, rpc, guard, invoke, observe=None, **inputs):
     """One pass. Parent guard raises on loss of budget, original time, lock or approvals.
 
@@ -485,46 +614,48 @@ def advance(root, native, *, approved_sha256, rpc, guard, invoke, observe=None, 
         retained(cwd/"allocation.json", canonical(dict(planSha256=approved_sha256, seat=i, root=lane["root"])))
         command = wallet_command(cli,topology,i)
         account = dict(profile, payer=lane["payer"])
-        source = lane["root"]
-        labels = [f.terms(account,r,dict(outpoint=r["source"]))["journalId"].split("/")[1] for r in lane["rows"]]
-        require(pay._names(cwd) == {native["genesis"],"allocation.json"}
-                and pay._names(genesis) == set(labels[:len(pay._names(genesis))]), "extra or missing wallet original")
-        for row in lane["rows"]:
-            require(source["outpoint"] == row["source"], "detached owner change")
-            terms = f.terms(account,row,source)
-            folder = cwd/terms["journalId"]
-            if not os.path.lexists(folder):
-                require(cuts[0][1] < row["matureDaa"]
-                        and not os.path.lexists(home/f"direct-dispatch-{row['label']}.json"),
-                        "original funding deadline passed or native signing record missing")
-                owner = home/"keys"/f"bond-{i}-owner.seed"
+        branches = chains(lane)
+        observed = pay._names(genesis)
+        require(pay._names(cwd) == {native["genesis"],"allocation.json"}, "extra or missing wallet original")
+        check_journal_prefixes(branches, account, observed)
+        for chain in branches:
+            source = chain["root"]
+            for row in chain["rows"]:
+                require(source["outpoint"] == row["source"], "detached owner change")
+                terms = f.terms(account,row,source)
+                folder = cwd/terms["journalId"]
+                if not os.path.lexists(folder):
+                    require(cuts[0][1] < row["matureDaa"]
+                            and not os.path.lexists(home/f"direct-dispatch-{row['label']}.json"),
+                            "original funding deadline passed or native signing record missing")
+                    owner = home/"keys"/f"bond-{i}-owner.seed"
 
-                def check():
-                    _free(peers, cuts, [*coins,source])
-                    require(launch.local.dev_address(sponsor_public(owner)) == lane["payer"]
-                            and launch.executable(cfg["workerBinary"], cfg["sourceCommit"]) == cli
-                            and f.pin(pay._read(root/"direct-allocation.json")) == approved_sha256, "changed signer or plan")
-                    stable()
+                    def check():
+                        _free(peers, cuts, [*coins,source])
+                        require(launch.local.dev_address(sponsor_public(owner)) == lane["payer"]
+                                and launch.executable(cfg["workerBinary"], cfg["sourceCommit"]) == cli
+                                and f.pin(pay._read(root/"direct-allocation.json")) == approved_sha256, "changed signer or plan")
+                        stable()
 
-                check()
-                _issue(cwd, command, owner, terms, account, row, source, approved_sha256, cuts, guard, check, invoke)
-            def header(block):
-                return peers[i].call("getBlock", dict(hash=block, includeTransactions=False))["block"]["header"]
-            start, signed, journal = _original(folder, command, terms, account, row, source, approved_sha256, header)
-            found = same([receipt(p, start, sink, row["transactionId"], signed) for p in peers])
-            if found is None:
-                require(not os.path.lexists(folder/"receipt.json"), "reorg of a sealed owner payment")
-                pending.append(row["label"])
-                break
-            daa = unsigned(found["acceptingDaa"])
-            require(daa <= row["matureDaa"], "selected allocation missed its original deadline")
-            entry = dict(label=row["label"], journalSha256=journal, receipt=found)
-            retained(folder/"receipt.json", canonical(entry))
-            receipts.append(entry)
-            coins.append(f.coin(row["transactionId"], 0, row["allocationTargetSompi"], row["address"], daa))
-            source = f.coin(row["transactionId"], 1, row["changeSompi"], lane["payer"], daa)
-        else:
-            changes.append(source)
+                    check()
+                    _issue(cwd, command, owner, terms, account, row, source, approved_sha256, cuts, guard, check, invoke)
+                def header(block):
+                    return peers[i].call("getBlock", dict(hash=block, includeTransactions=False))["block"]["header"]
+                start, signed, journal = _original(folder, command, terms, account, row, source, approved_sha256, header)
+                found = same([receipt(p, start, sink, row["transactionId"], signed) for p in peers])
+                if found is None:
+                    require(not os.path.lexists(folder/"receipt.json"), "reorg of a sealed owner payment")
+                    pending.append(row["label"])
+                    break
+                daa = unsigned(found["acceptingDaa"])
+                require(daa <= row["matureDaa"], "selected allocation missed its original deadline")
+                entry = dict(label=row["label"], journalSha256=journal, receipt=found)
+                retained(folder/"receipt.json", canonical(entry))
+                receipts.append(entry)
+                coins.append(f.coin(row["transactionId"], 0, row["allocationTargetSompi"], row["address"], daa))
+                source = f.coin(row["transactionId"], 1, row["changeSompi"], lane["payer"], daa)
+            else:
+                changes.append(source)
     stable()
     if pending:
         return dict(kind="await-selection", planSha256=approved_sha256, pending=pending, receipts=receipts)
@@ -545,8 +676,14 @@ def _paired_rows(book):
     rows = [r for lane in book["lanes"] for r in lane["rows"]
             if r["stage"] not in ("join", "registration", "ready")]
     wanted = {f"{name}{i}" for name in PAIR_FEES for i in range(2)} | {"producer"}
+    if "continuation" in book["paidPair"]:
+        require(all(len(lane["rows"])==8 and "secondRoot" in lane for lane in book["lanes"]),
+                "incomplete W14 continuation split")
+        wanted.update(name+"2" for name in PAIR_FEES)
     if "admission" in book:
         from testnet12_tb1_edge_model_packets import CAPS
+        if "genesisReference" in book["admission"]:
+            CAPS = {k:v for k,v in CAPS.items() if k not in ("proposalCarrier1","proposalCarrier2","quorumCarrier")}
         require(len(rows) == len(wanted) + len(CAPS) and {r["stage"] for r in rows} == wanted | CAPS.keys(),
                 "missing or duplicate MAD2 output")
         rows = [r for r in rows if r["stage"] not in CAPS]
@@ -602,14 +739,126 @@ def selected_admission(root, native, book, confirmation, checkpoint):
                 and role not in coins, "different selected MAD2 destination or maximum")
         coins[role] = dict(transactionId=row["transactionId"], index=0, address=address,
                            amountSompi=row["allocationTargetSompi"], accepted=proof["receipt"]["acceptingDaa"])
-    require(coins.keys() == model.m.CAPS.keys() and len({c["transactionId"] for c in coins.values()}) == len(coins)
+    expected = set(model.m.CAPS)
+    if "genesisModels" in native:
+        expected -= {"proposalCarrier1","proposalCarrier2","quorumCarrier"}
+    require(coins.keys() == expected and len({c["transactionId"] for c in coins.values()}) == len(coins)
             and coins["modelBinding"]["amountSompi"] == model.f.treasury.BINDING_FLOAT,
             "incomplete or shared MAD2 payments")
     grants = {k:model.grant(coins,k,plan,root) for k in coins if k != "modelBinding"}
     return dict(manifest=manifest, coins=coins, grants=grants, **plan)
 
 
-def bind_pair(book, service, resident, job, duty):
+def continuation_budget(book, limits):
+    """Reject known unbacked mandates before the first owner transfer.
+
+    The pair already consumes its own two liability lots. Each additional
+    supplier principal needs an independent reservation in this same book.
+    No future award, refund or returned change contributes to this floor.
+    """
+    from .job_plan import SMOL
+    from paid_model_admission_fleet import BASE, expected_ids
+    require(limits is not None and pay._same(book["budgetSompi"],limits["budgetSompi"])
+            and all("secondRoot" in lane for lane in book["lanes"]),
+            "missing W14 long-session allocation")
+    counts = limits["modelJobCounts"]
+    require(SMOL in expected_ids([BASE,*counts], initial=book.get("genesisModels")) and all(unsigned(n)>=2 for n in counts.values())
+            and 3<=counts[SMOL]<=512 and 0<unsigned(limits["sessionMaxRequests"],16),
+            "expected all paid models and a separate resident continuation")
+    fees = limits["followerFeesSompi"]
+    extra = book["otherReservationsSompi"]
+    free = unsigned(extra["allocationsIncludingSplit"])-unsigned(extra["splitFees"])
+    principal = unsigned((counts[SMOL]-2)*unsigned(book["supplierPrincipalSompi"]))
+    require(set(fees)=={"replay","final","award"} and all(unsigned(n)>0 for n in fees.values())
+            and 0<principal<unsigned(limits["fundingLimitSompi"])
+            and principal+sum(fees.values()) < free
+            and limits["fundingLimitSompi"]+sum(fees.values())+book["budgetSompi"]["splitFees"]
+            <=book["budgetSompi"]["allocationsIncludingSplit"],
+            "missing independently reserved supplier principal or follower fees")
+    # The minimum independent Original/review pairs must already be
+    # protected. Do not count an operator, a Genesis bond or any pair input.
+    premine = book["lanes"][0]["root"]["outpoint"]["transactionId"]
+    protected = {f.point(p) for p in book["protected"] if p["transactionId"] != premine}
+    if "genesisModels" in book:
+        rows = book["genesisModels"]
+        require(len(rows) == 5 and rows[0]["model"] == SMOL and set(counts) == {m["model"] for m in rows},
+                "missing W15 fleet registration")
+        first = 53
+        reserved = set()
+        amount = 0
+        for m in rows[1:]:
+            for coin in m["funding"]:
+                require(coin["index"] == first and unsigned(coin["amountSompi"]) > 0, "different W15 funding order")
+                reserved.add((premine,first))
+                first += 1
+                amount = unsigned(amount+coin["amountSompi"])
+        require(reserved <= {f.point(p) for p in book["protected"]}
+                and amount+principal+sum(fees.values()) <= free and amount+principal <= limits["fundingLimitSompi"],
+                "missing or overcommitted W15 fleet funds")
+        protected.update(reserved)
+    funded = 3 if "continuation" in book["paidPair"] else 2
+    require(len(protected) >= 2*(sum(counts.values())-counts[SMOL])+4*(counts[SMOL]-funded),
+            "missing separate fee inputs for the paid fleet")
+
+
+def _long_pair_stock(book, service, resident, rows):
+    """A long grant may include the two W14 ordinals, never inherit their scope.
+
+    Account for every additional coin under the pre-existing reservation.
+    Native owner, maturity and selected-unspent checks remain mandatory.
+    """
+    from .job_plan import SMOL
+    from . import direct_preflight
+    launch = service["launch"]
+    limits = launch["longRunLimits"]
+    require(len(book["lanes"]) == 4 and all("secondRoot" in lane for lane in book["lanes"])
+            and "admission" in book and service["firstModel"] == resident["model"] == SMOL
+            and launch["sourceProducer"] == 0 and "publication" in resident
+            and "continuationSha256" not in resident and pay._same(book["budgetSompi"],limits["budgetSompi"]),
+            "different W14 long-session allocation")
+    continuation_budget(book,limits)
+    direct_preflight._fleet(service,direct_preflight.Timeline(service))
+    stock = service["models"][SMOL]
+    pair = {f.point(f.out(r["transactionId"],0)) for k,r in rows.items() if k != "producer"}
+    protected = {f.point(p) for p in book["protected"]}
+    premine = book["lanes"][0]["root"]["outpoint"]["transactionId"]
+    protected.difference_update((premine,i) for i in range(53))
+    available = 0
+    initial = {m["model"]: m for m in book.get("genesisModels", [])}
+    dedicated = {(premine, coin["index"]): (model, coin["amountSompi"])
+                 for model, item in initial.items() for coin in item["funding"]}
+    for model, grant in service["models"].items():
+        points = {f.point(p) for p in grant["inputs"]}
+        if initial:
+            item = initial[model]
+            require(grant["decision"] == item["acceptedModel"], "model authorization differs from Genesis")
+            # An optional Genesis output belongs to exactly one model. Other
+            # confirmed inputs may come from this session's protected inventory.
+            reserved = points.intersection(dedicated)
+            amount = sum(dedicated[k][1] for k in reserved)
+            require(all(dedicated[k][0] == model for k in reserved)
+                    and (grant["availableSompi"] == amount if points == reserved else grant["availableSompi"] > amount),
+                    "cross-model or unconfirmed W15 funds")
+        if model == SMOL:
+            require(pair <= points and ("continuation" in book["paidPair"] or pair < points),
+                    "initial pair cannot fund a continuation")
+            points -= pair
+        require((points or model == SMOL) and points <= protected, "unreserved additional model input")
+        available = unsigned(available + unsigned(grant["availableSompi"]))
+    split = sum(r["allocationTargetSompi"] for k,r in rows.items() if k != "producer")
+    extra = book["otherReservationsSompi"]
+    require(split <= unsigned(stock["availableSompi"]) and available-split+sum(limits["followerFeesSompi"].values())
+            <= unsigned(extra["allocationsIncludingSplit"])-unsigned(extra["splitFees"]),
+            "additional funds exceed the pre-reserved allocation")
+    orders = resident["originalProduction"]["jobs"]
+    count = len(orders)
+    require(3 <= count == unsigned(limits["modelJobCounts"][SMOL])
+            and all(len(resident["job"][kind+"_fee_inputs"]) == count for kind in ("original","review")),
+            "missing continuation ordinals")
+    return count
+
+
+def bind_pair(book, service, resident, job, duty, *, long_session=False):
     """Fill only deterministic payment fields, rejecting substitutions even before funding."""
     from copy import deepcopy
     from .direct_operators import SEATS
@@ -618,11 +867,12 @@ def bind_pair(book, service, resident, job, duty):
     pair = book["paidPair"]
     rows = _paired_rows(book)
     premine = book["lanes"][0]["root"]["outpoint"]["transactionId"]
-    require("longRunLimits" not in service["launch"] and service["launch"]["sourceProducer"] == 0
+    count = _long_pair_stock(book,service,resident,rows) if long_session else 2
+    require(long_session or ("longRunLimits" not in service["launch"] and service["launch"]["sourceProducer"] == 0
             and service["firstModel"] == resident["model"] == SMOL and set(service["models"]) == {SMOL}
             and pay._same(service["pin"]["modelJobCounts"], {SMOL: 2})
             and pay._same(book["budgetSompi"], service["budgetSompi"])
-            and "publication" in resident and "continuationSha256" not in resident,
+            and "publication" in resident and "continuationSha256" not in resident),
             "expected the original two-Job session")
     def bind(target, key, value):
         require(key not in target or pay._same(target[key], value), "different authorized " + key)
@@ -633,11 +883,20 @@ def bind_pair(book, service, resident, job, duty):
 
     model = service["models"][SMOL]
     bind(model, "twoClaimReserveSompi", book["heldSompi"]["twoClaims"])
-    bind(model, "inputs", [point(kind, i) for i in range(2) for kind in PAIR_FEES])
-    bind(model, "availableSompi", sum(row["allocationTargetSompi"] for name,row in rows.items() if name != "producer"))
+    allocated = [*pair["jobs"]]
+    if "continuation" in pair:
+        require(long_session, "continuation requires a long session")
+        allocated.append(pair["continuation"])
+    if not long_session:
+        bind(model, "inputs", [point(kind, i) for i in range(2) for kind in PAIR_FEES])
+        bind(model, "availableSompi", sum(row["allocationTargetSompi"] for name,row in rows.items() if name != "producer"))
     require(0 < unsigned(model["limitSompi"]) <= model["availableSompi"], "insufficient allocated Job funds")
     for kind in ("original", "review"):
-        bind(resident["job"], kind+"_fee_inputs", [point(kind, i) for i in range(2)])
+        first = [point(kind, i) for i in range(len(allocated))]
+        if long_session:
+            require(pay._same(resident["job"][kind+"_fee_inputs"][:len(allocated)],first), "different initial Job stock")
+        else:
+            bind(resident["job"], kind+"_fee_inputs", first)
     for operator, i, cap in zip(resident["operators"], SEATS, pair["operatorCapsSompi"], strict=True):
         outpoint = f.out(premine, 41+i)
         require(unsigned(operator["seat"]) == i and outpoint in book["protected"], "unreserved operator")
@@ -650,9 +909,9 @@ def bind_pair(book, service, resident, job, duty):
             and miner != supplier
             and turns > 0, "different miner and supplier required")
     production = resident["originalProduction"]
-    require(unsigned(production["maximum_total_supplier_principal_sompi"]) == 2 * book["supplierPrincipalSompi"],
+    require(unsigned(production["maximum_total_supplier_principal_sompi"]) == count * book["supplierPrincipalSompi"],
             "supplier grant differs from the two reserved liabilities")
-    for i, (order, approved) in enumerate(zip(production["jobs"], pair["jobs"], strict=True)):
+    for i, (order, approved) in enumerate(zip(production["jobs"][:len(allocated)] if long_session else production["jobs"], allocated, strict=True)):
         spec = order["supplier"]
         bind(spec, "principal", book["supplierPrincipalSompi"])
         bind(spec, "bond", supplier)
@@ -666,6 +925,14 @@ def bind_pair(book, service, resident, job, duty):
                 and 0 < unsigned(job["original"]["maximum_fee"]) <= approved["original"]["capSompi"]
                 and 0 < unsigned(job["review"]["fee_maximum_sompi"]) <= approved["review"]["capSompi"],
                 "insufficient original, review or full response stock")
+    if long_session:
+        for i,order in enumerate(production["jobs"][len(allocated):],len(allocated)):
+            spec = order["supplier"]
+            require(unsigned(order["ordinal"])==i and spec["bond"] == supplier
+                    and unsigned(spec["principal"]) == book["supplierPrincipalSompi"]
+                    and spec["reuseResponseChange"] is True and len(spec["responseFees"])==2
+                    and 0 < sum(map(unsigned,spec["responseFees"]))*turns <= unsigned(spec["maximumTotalFee"]),
+                    "insufficient continuation response stock")
     from .direct_original import CAPS
     fees = [unsigned(production[name]) for name in CAPS[1:]]
     grant = resident["job"]
@@ -674,8 +941,8 @@ def bind_pair(book, service, resident, job, duty):
     suppliers = [order["supplier"] for order in production["jobs"]]
     require(0 < sum(s["maximumTotalFee"] for s in suppliers) <= fees[0]
             and 0 < sum(sum(s["responseFees"]) for s in suppliers) <= fees[1]
-            and 0 < costs[0] and 2*job["original"]["maximum_fee"] <= costs[1]
-            and 2*job["review"]["fee_maximum_sompi"] <= costs[2]
-            and sum(costs) + sum(fees) <= model["limitSompi"],
+            and 0 < costs[0] and count*job["original"]["maximum_fee"] <= costs[1]
+            and count*job["review"]["fee_maximum_sompi"] <= costs[2]
+            and sum(costs) + sum(fees) + (count-2)*book["supplierPrincipalSompi"] <= model["limitSompi"],
             "insufficient total supplier or Job authority")
     return service, resident

@@ -9,8 +9,8 @@ pub use poster::{
 mod registration;
 mod sponsor;
 pub use execution::{
-    CasePaymentFees, check_selected_case_payment, check_selected_scoped_case_payment, check_selected_scoped_case_payment_with_fee,
-    check_selected_scoped_case_payment_with_fees,
+    CasePaymentFees, check_selected_batch_payment, check_selected_case_payment, check_selected_scoped_case_payment,
+    check_selected_scoped_case_payment_with_fee, check_selected_scoped_case_payment_with_fees,
 };
 pub use misaka_palw_positive_contract::assignment::funding_relay::FUNDING_RELAY_REGISTER_CONTEXT_V2;
 pub use registration::{
@@ -136,12 +136,23 @@ fn continuation(
     original_contract: misaka_palw_positive_contract::identity::Digest,
     amount: u64,
 ) -> io::Result<(NativeOutpoint, RelayTargetV2)> {
-    let next = point(spend, 1);
+    continuation_at(spend, original_funding, predecessor, original_contract, amount, 1)
+}
+
+fn continuation_at(
+    spend: &Transaction,
+    original_funding: NativeOutpoint,
+    predecessor: NativeOutpoint,
+    original_contract: misaka_palw_positive_contract::identity::Digest,
+    amount: u64,
+    index: u32,
+) -> io::Result<(NativeOutpoint, RelayTargetV2)> {
+    let next = point(spend, index);
     if amount == 0
         || !spend.id_is_current()
         || spend.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE
         || spend.inputs.first().map(|i| i.previous_outpoint) != Some(native_assignment_outpoint_v2(predecessor))
-        || spend.outputs.get(1).map(|o| o.value) != Some(amount)
+        || spend.outputs.get(index as usize).map(|o| o.value) != Some(amount)
         || [original_funding.transaction, predecessor.transaction].contains(&next.transaction)
         || (original_funding.transaction == predecessor.transaction && original_funding != predecessor)
     {
@@ -429,13 +440,19 @@ impl PaymentCandidate {
             a.source_consent.budget.retention_until,
             relay.refund_before_daa(),
         )?;
-        let (next, target) =
-            continuation(&spend, f.original_outpoint, f.current_outpoint.ok_or_else(held)?, f.consent.id().0, self.continuation)?;
+        let (next, target) = continuation_at(
+            &spend,
+            f.original_outpoint,
+            f.current_outpoint.ok_or_else(held)?,
+            f.consent.id().0,
+            self.continuation,
+            self.continuation_index(),
+        )?;
         let terms = successor_terms(params, previous, window, RelayFundingPurposeV2::CaseC, next, target, self.continuation)?;
         check_predecessor_package_v2(&terms, previous, custody, &f.payer_key, created, self.input_amount).map_err(|_| held())?;
         check_case_relay_minimum_replay_v2(&terms, &fence.physical, archive.open_frame.header.payload_bytes).map_err(|_| held())?;
         let quote = fence.fees.registration_quote(&fence.policy, &fence.physical, &terms, at).map_err(|_| held())?;
-        if selected_source_candidate(client, params, report).await?.as_ref() != Some(self) {
+        if self.rebuild(client, params, report).await?.as_ref() != Some(self) {
             return Err(held());
         }
         let locked = current.outputs.get(self.debit.index as usize).ok_or_else(held)?;
@@ -666,6 +683,7 @@ mod tests {
         let original = point(&deposit, 0);
         let consent = Digest(h(7).as_bytes());
         let candidate = |debit, amount| PaymentCandidate {
+            lines: Vec::new(),
             carrier: h(3),
             ordered_carrier_index: Some(1),
             debit: native_assignment_outpoint_v2(debit),

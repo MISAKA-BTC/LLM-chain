@@ -518,10 +518,17 @@ def pair_admission(peers, native, parent, check):
             and cp['daa'] == parent['anchor']['daa_score'], 'different P2 admission anchor')
     point = dict(block=block, daa=cp['daa'], virtualDaa=virtual, nowDaa=max(virtual, min(cp['daa']+1, (1<<64)-1)))
     seed = read_admission(peers[0], SMOL, point)
-    require(seed['status'] == 'observed' and seed['model']['effectiveAdmissionYes'] is True,
-            'missing selected SmolLM2 admission at the P2 anchor')
-    decision = hash64(seed['model']['effectiveAdmissionBlock'])
-    pin = dict(native, modelDecisions={SMOL:decision}, requireSelectedEconomics=True)
+    from paid_model_admission_fleet import bind_initial, selected_reference
+    require(seed['status'] == 'observed', 'missing selected SmolLM2 admission at the P2 anchor')
+    bind_initial(native, SMOL, seed['model'])
+    decision = selected_reference(seed['model'])
+    decisions = {SMOL: decision}
+    if "genesisModels" in native:
+        from paid_genesis_models import job_catalog
+        decisions = job_catalog(native["genesisModels"], fleet=False)
+        require(decisions.get(SMOL) == decision,
+                "missing or ambiguous Genesis market at the P2 anchor")
+    pin = dict(native, modelDecisions=decisions, requireSelectedEconomics=True)
     halves = []
     for group in (peers[:4], peers[4:]):
         check()

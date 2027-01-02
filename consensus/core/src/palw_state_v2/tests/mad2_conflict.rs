@@ -996,7 +996,11 @@ fn exercise_first_exec_opening(fresh: bool) {
         assert_eq!(released["planned"], serde_json::json!([]));
         assert_eq!(released["deductedSompi"], 0);
         assert_eq!(released["refundedSompi"], 5);
-        assert_eq!(released["ordinaryAccruedSompi"], 5);
+        // The full EXEC refund returns to gross. Without the T12 fence
+        // the fixture's Lead allocation still reserves 5 out of 100.
+        let gross = state.bond_budget().unwrap().header.allocation.unwrap().accrued_sompi;
+        assert_eq!(gross, 5);
+        assert_eq!(released["ordinaryAccruedSompi"], if fresh { gross * 95 / 100 } else { gross });
         assert_eq!(released["count"], 0);
         assert!(state.moe3_market(model).is_none());
         assert_eq!(pool(&fold(state, ctx(block, end + 1, 7), None)), released);

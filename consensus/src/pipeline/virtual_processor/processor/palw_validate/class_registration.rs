@@ -526,7 +526,15 @@ impl VirtualStateProcessor {
                 }
                 // Audit C-01: an Active registrant has priority and must sign; with none (sentinel, or a registrant no longer
                 // Active) the binding is open and carries an empty signature — the fold's identity check is what makes it true.
-                let Some((_, bond)) = container::palw_tir_container_binding_signer_v1(state, binding)? else {
+                let independent = state.model_registration_key(binding.class_id);
+                let legacy = container::palw_tir_container_binding_signer_v1(state, binding)?;
+                if self.native_redemption_params_v33.bondless_model_registration() && independent.is_none()
+                    && self.native_redemption_params_v33.isolated_genesis_model(binding.class_id)
+                        .is_none_or(|row| row.container != binding.container_root)
+                {
+                    return Err("missing signed registration or different Genesis container".into());
+                }
+                let Some(public_key) = independent.as_deref().or_else(|| legacy.map(|(_, bond)| bond.pubkey.as_slice())) else {
                     if !signature.is_empty() {
                         return Err("an open TIR container binding (no Active registrant) carries no signature".into());
                     }
@@ -534,7 +542,7 @@ impl VirtualStateProcessor {
                 };
                 let message = container::palw_tir_container_binding_message_v1(self.palw_network_domain_v2(), binding);
                 if !Self::verify_mldsa87_with_context_bool(
-                    &bond.pubkey,
+                    public_key,
                     message.as_byte_slice(),
                     signature,
                     container::PALW_TIR_CONTAINER_BINDING_SIGNATURE_CONTEXT_V1,

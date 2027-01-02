@@ -50,6 +50,23 @@ class DirectFleet(TestCase):
         return dict(genesisHash=h(400),consensusParamsId='b'*64,consensusScheduleId='c'*64,
                     p2pId=f'peer-{i}',sink=self.rows[i]['block'],isSynced=True)
 
+    def test_w14_market_needs_eight_matching_selected_listings(self):
+        listing = dict(root=h(5),model=h(6),daa=20,elapsedMs=240001,openedMs=1500,settledRounds=2)
+        records = [(dict(peer=str(i)),dict(tip=h(7),listing=deepcopy(listing),virtualDaa=21)) for i in self.nodes]
+        peers = list(map(str,self.nodes))
+        def read():
+            return fleet.market_opening(records,peers,dict(minimalGc2Activation=dict(activationDaa=20)),h(6),h(7))
+        self.assertEqual(read()['cycle'],2)
+        for key,value in [('tip',h(10)),('virtualDaa',22),('listing',dict(listing,root=h(8)))]:
+            with patch.dict(records[-1][1],{key:value}),self.assertRaises(fleet.Pending):
+                read()
+        with patch.dict(records[-1][0],peer='0'),self.assertRaises(ValueError):
+            read()
+        for _,row in records:
+            row['listing']['daa'] = 19
+        with self.assertRaises(fleet.Pending):
+            read()
+
     def snapshot(self):
         return fleet.snapshot(lambda i,*args:self.rows[i],self.native,h(301))
 

@@ -102,6 +102,57 @@ fn autonomous_genesis_market_without_committee_survives_reorg_and_snapshot() {
 }
 
 #[test]
+fn genesis_w15_five_markets_precede_committee_and_job_funding() {
+    use crate::palw_tir_attempt_v1::{palw_tir_attempt_canonical_v1, palw_tir_canonical_context_v1};
+    let p = params().with_tir_from_daa(Some(0));
+    let parent = PalwChainStateV2::genesis();
+    let mut objects = register_class_and_bond();
+    let mut catalog = Vec::new();
+    for i in 90..95 {
+        let (_, class, _): (Hash64, crate::palw_tir_class_v1::PalwTirClassV1, crate::palw_v2::PalwJobContextV2) =
+            borsh::from_slice(include_bytes!("../../config/tfo3-smollm2-genesis-class.borsh")).unwrap();
+        let root = h64(i);
+        let id = class.class_id(&root);
+        let job = palw_tir_attempt_canonical_v1(&class)
+            .and_then(|job| palw_tir_canonical_context_v1(&class, id, job)).unwrap();
+        objects.push(crate::palw_tir_admission_v1::palw_tir_post_genesis_registration_v1(
+            class, job, root, 0, u128::MAX / 2, 5, 0, palw_genesis_registrant_bond_v1(), vec![], u64::MAX,
+        ).unwrap());
+        catalog.push((id, root));
+    }
+    let extras = PalwTransitionExtrasV1 {
+        bondless_model_registration: true,
+        initial_paid_catalog: Some(catalog.clone().into()),
+        initial_market_route: Some(Box::new(crate::palw_kernel_route_v1::PalwKernelRouteExtrasV1 {
+            network_domain: h64(1), ruleset_digest: h64(2), ..Default::default()
+        })),
+        ..Default::default()
+    };
+    let fold = |items: &[PalwConsensusObjectV2], config: &PalwTransitionExtrasV1| {
+        apply_palw_transition_v2_with_extras(
+            &parent, &p, &ctx(1, 0, 0), items, None, false, false, false, false, config,
+        )
+    };
+    let (selected, delta) = fold(&objects, &extras).unwrap();
+    assert!(selected.mad2_admission_authority().is_none());
+    selected.check_initial_paid_history(&catalog).unwrap();
+    assert!(selected.check_initial_paid_history(&catalog[..4]).is_err());
+    for &(model, artifact) in &catalog {
+        assert!(selected.genesis_market_matches(model, artifact));
+        assert!(selected.moe3_market(model).is_some());
+        assert!(selected.model_mining_authorized_at_cut(model, 0, Some(0)));
+        assert!(selected.model_registration_key(model).is_none());
+        assert!(selected.class(&model).unwrap().registrant_bond.is_none());
+    }
+    assert_eq!(revert_delta_v2(&selected, &delta, &p).unwrap(), parent);
+    assert_eq!(apply_delta_v2(&parent, &delta, &p).unwrap(), selected);
+    assert!(fold(&objects[..objects.len()-1], &extras).is_err());
+    assert!(fold(&objects, &PalwTransitionExtrasV1::default()).is_err());
+    objects.swap(2, 3);
+    assert!(fold(&objects, &extras).is_err());
+}
+
+#[test]
 fn genesis_zero_cut_opens_once_without_an_enrollment_or_addition_vote() {
     use crate::palw_bond_budget_v1::{first_exec::GenesisExec, first_lead::Policy};
     let mut p = params();

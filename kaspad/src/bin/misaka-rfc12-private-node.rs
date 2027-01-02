@@ -691,7 +691,10 @@ fn run(raw: Vec<String>) -> Result<(), String> {
                 match (network.as_str(), flag.as_str()) {
                     ("devnet-1", "--tb1-edge-preview") => summary["tb1EdgePreview"] = edge_preview::preview(&params, preimages)?,
                     ("devnet-1", "--tb1-first-listing") => {
-                        let (opening, window) = first_listing::preview(&params, &summary["deferredListing"], preimages)?;
+                        let listing = if let Some(first) = summary["genesisModels"].get(0) {
+                            serde_json::json!({"model": first["model"], "artifact": first["artifact"]})
+                        } else { summary["deferredListing"].clone() };
+                        let (opening, window) = first_listing::preview(&params, &listing, preimages)?;
                         summary["firstListing"] = opening;
                         if let Some(window) = window {
                             summary["firstListingWindow"] = window;

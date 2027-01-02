@@ -151,6 +151,7 @@ fn complete(root: &Path, params: &Params, mut declaration: Declaration, endpoint
             && review.terms.purposes == [0, 1]
             && plan.genesis == terms.genesis
             && plan.maximum_fee_sompi == terms.maximum_fee_per_action_sompi
+            && (terms.service_income.is_none() || (collector.is_some() && publication.is_some()))
             && fee_scope_matches(&plan, worker_id, lease_id, collector, publication)
             && ready == terms.fee_plan.as_byte_slice()
             && borsh::to_vec(&operation.terms)? == borsh::to_vec(terms)?,
@@ -216,7 +217,13 @@ pub(super) fn waiting(root: &Path, params: &Params) -> io::Result<Option<Waiting
             && params.palw_fast_final600.is_some()
             && policy.gc2_profile.is_some()
             && policy.fee_plan == Hash64::default()
-            && policy.service_income.is_none()
+            && policy.service_income.is_none_or(|income| {
+                decl.seat == 0
+                    && params.is_paid_split_genesis()
+                    && income.from_block == params.genesis.hash
+                    && income.maximum_outputs <= policy.maximum_actions
+                    && income.maximum_sompi < policy.maximum_reserved_input_sompi
+            })
             && !policy.authorized_sources.is_empty()
             && policy.payer != Hash64::default()
             && managed_gc::Controller::preflight(root, params)?

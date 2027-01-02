@@ -2,7 +2,7 @@
 pub(super) mod eligible;
 use super::{error, write_new_json};
 use crate::{CliError, CliResult};
-use kaspa_consensus_core::{Hash64, palw_state_v2::PalwChainStateV2};
+use kaspa_consensus_core::{Hash64, config::params::Params, palw_state_v2::PalwChainStateV2};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::File,
@@ -176,8 +176,9 @@ impl Assignment {
     // A PANEL authority is an existing input, never a new output packet.
     // Check the requested assignment before committing its distinct sidecar.
     pub(super) fn panel_matches(
-        self, state: &PalwChainStateV2, genesis: Hash64, input: &Path, requested: Hash64,
+        self, state: &PalwChainStateV2, params: &Params, input: &Path, requested: Hash64,
     ) -> Result<bool, CliError> {
+        let genesis = params.genesis.hash;
         if let Self::Exact(id) = self { return Ok(id == requested); }
         if let Some(saved) = self.retained_successor(state, genesis, input)? {
             return Ok(saved.selected && saved.assignment == requested);
@@ -185,7 +186,7 @@ impl Assignment {
         let Some((predecessor, accepted, max_hops)) = self.scope()? else { return Ok(false) };
         let pair = match self {
             Self::Eligible { eligible_after, accepted, max_hops } =>
-                eligible::current(state, eligible_after, accepted, max_hops)?,
+                eligible::current(state, params, eligible_after, accepted, max_hops)?,
             Self::Successor { .. } => state.tb1_cohort_successor(predecessor).map_err(error)?
                 .map(|[assignment, authority, _]| (assignment, authority)),
             Self::Exact(_) => unreachable!(),
@@ -231,30 +232,32 @@ impl Assignment {
     /// A detached worker waits in its existing deadline loop. It never
     /// passes a different assignment to the old signing journal.
     pub(super) fn resolve_retained(
-        self, state: &PalwChainStateV2, genesis: Hash64, output: &Path,
+        self, state: &PalwChainStateV2, params: &Params, output: &Path,
     ) -> Result<Option<Hash64>, CliError> {
+        let genesis = params.genesis.hash;
         if let Self::Exact(id) = self { return Ok(Some(id)); }
         if let Some(saved) = self.retained_successor(state, genesis, output)? {
             return Ok(saved.selected.then_some(saved.assignment));
         }
         super::check_new_miner_output(output)?;
-        self.resolve(state, genesis, output)
+        self.resolve(state, params, output)
     }
 
-    pub(super) fn quote_eligible(self, state: &PalwChainStateV2) -> Result<Option<Hash64>, CliError> {
+    pub(super) fn quote_eligible(self, state: &PalwChainStateV2, params: &Params) -> Result<Option<Hash64>, CliError> {
         let Self::Eligible { eligible_after, accepted, max_hops } = self else {
             return Err(error("not an allocation-dependent selector"));
         };
-        Ok(eligible::current(state, eligible_after, accepted, max_hops)?.map(|pair| pair.0))
+        Ok(eligible::current(state, params, eligible_after, accepted, max_hops)?.map(|pair| pair.0))
     }
 
-    pub(super) fn resolve(self, state: &PalwChainStateV2, genesis: Hash64, output: &Path) -> Result<Option<Hash64>, CliError> {
+    pub(super) fn resolve(self, state: &PalwChainStateV2, params: &Params, output: &Path) -> Result<Option<Hash64>, CliError> {
+        let genesis = params.genesis.hash;
         if let Self::Eligible { eligible_after, accepted, max_hops } = self {
             if let Some(saved) = self.retained_successor(state, genesis, output)? {
                 return Ok(saved.selected.then_some(saved.assignment));
             }
             super::check_new_miner_output(output)?;
-            let Some((assignment, authority)) = eligible::current(state, eligible_after, accepted, max_hops)? else {
+            let Some((assignment, authority)) = eligible::current(state, params, eligible_after, accepted, max_hops)? else {
                 return Ok(None);
             };
             pin(&binding_path(output)?, &Binding { genesis, predecessor: eligible_after, assignment, authority,
@@ -276,6 +279,13 @@ impl Assignment {
 }
 
 #[cfg(test)]
+pub(super) fn test_params(genesis: Hash64) -> Params {
+    let mut params = kaspa_consensus_core::config::params::DEVNET_PARAMS;
+    params.genesis.hash = genesis;
+    params
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -291,8 +301,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let output = dir.path().join("unused");
         let state = PalwChainStateV2::genesis();
-        assert_eq!(successor.resolve(&state, id, &output).unwrap(), None);
-        assert_eq!(exact.resolve(&state, id, &output).unwrap(), Some(id));
+        assert_eq!(successor.resolve(&state, &test_params(id), &output).unwrap(), None);
+        assert_eq!(exact.resolve(&state, &test_params(id), &output).unwrap(), Some(id));
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 
@@ -311,13 +321,13 @@ mod tests {
         let output = root.path().join("registration.json");
         let path = binding_path(&output).unwrap();
         let state = PalwChainStateV2::genesis();
-        assert_eq!(selector.resolve_retained(&state,h(1),&output).unwrap(), None);
+        assert_eq!(selector.resolve_retained(&state,&test_params(h(1)),&output).unwrap(), None);
         assert!(!path.exists());
         let binding = Binding { genesis:h(1), predecessor:h(2), assignment:h(3), authority:h(4),
             accepted:Some(h(5)),max_hops:Some(6) };
         pin(&path, &binding).unwrap();
         let raw = std::fs::read(&path).unwrap();
-        assert_eq!(selector.resolve_retained(&state,h(1),&output).unwrap(), None);
+        assert_eq!(selector.resolve_retained(&state,&test_params(h(1)),&output).unwrap(), None);
         assert_eq!(selector.recorded_identity(h(1),&output).unwrap(),Some((h(3),h(4))));
         for changed in [
             Assignment::Successor { successor_of:h(2) },
@@ -373,7 +383,7 @@ mod tests {
         for selector in [Assignment::Exact(h(4)), Assignment::Successor { successor_of: h(2) },
             Assignment::Eligible { eligible_after: h(2), accepted: h(5), max_hops: 6 }]
         {
-            assert!(!selector.panel_matches(&state, h(1), &input, h(3)).unwrap());
+            assert!(!selector.panel_matches(&state, &test_params(h(1)), &input, h(3)).unwrap());
         }
         assert!(!binding_path(&input).unwrap().exists());
         assert_eq!(std::fs::read(&input).unwrap(), b"existing");
@@ -419,12 +429,12 @@ mod tests {
         let state = PalwChainStateV2::genesis();
         let selector = Assignment::Successor {successor_of:h(2)};
         std::fs::write(&registration,b"retained").unwrap();
-        assert!(selector.resolve_retained(&state,h(1),&registration).is_err());
+        assert!(selector.resolve_retained(&state,&test_params(h(1)),&registration).is_err());
         assert!(!path.exists());
         pin(&path,&Binding {accepted:None,max_hops:None,genesis:h(1),predecessor:h(2),assignment:h(3),authority:h(4)}).unwrap();
         let bytes = std::fs::read(&path).unwrap();
-        assert_eq!(selector.resolve_retained(&state,h(1),&registration).unwrap(), None);
-        assert!(selector.resolve_retained(&state,h(5),&registration).is_err());
+        assert_eq!(selector.resolve_retained(&state,&test_params(h(1)),&registration).unwrap(), None);
+        assert!(selector.resolve_retained(&state,&test_params(h(5)),&registration).is_err());
         assert_eq!(selector.recorded_successor(h(1),&registration).unwrap(),Some(h(3)));
         assert_eq!(std::fs::read(&path).unwrap(),bytes);
         assert_eq!(std::fs::read(&registration).unwrap(),b"retained");

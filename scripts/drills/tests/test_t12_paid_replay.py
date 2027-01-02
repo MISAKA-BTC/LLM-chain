@@ -140,7 +140,7 @@ class Records(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "signing ID"):
             self.run_check()
 
-    def fleet(self, directory):
+    def fleet(self, directory, initial=None):
         from paid_model_admission_fleet import BASE
         from t12_paid_profiles import fleet_pin
 
@@ -156,8 +156,12 @@ class Records(unittest.TestCase):
         rows = [dict(classId=BASE, artifactRoot=h(600))]
         workers = []
         admission = dict(point=dict(block=h(500), daa=100), models={})
-        for i in range(6):
-            model, root, accepted = h(100+i), h(200+i), h(300+i)
+        for i in range(6 if initial is None else len(initial)):
+            if initial is None:
+                model, root, accepted = h(100+i), h(200+i), h(300+i)
+            else:
+                chosen = initial[i]
+                model, root, accepted = chosen["model"], chosen["artifact"], chosen["acceptedModel"]
             rows.append(dict(classId=model, artifactRoot=root))
             tokenizer = bytes([i,1,2,3])
             tid = blake2b(struct.pack("<Q", len(tokenizer))+tokenizer, key=b"MISAKA/PALW/BASE0/TOKENIZER/V1\0\0").digest()
@@ -180,8 +184,42 @@ class Records(unittest.TestCase):
             admission["models"][model] = (reg, dict(status="observed",model=vote))
         plan = dict(genesis=h(44), workers=workers, fleetRegistry=pin("registry",dict(classes=rows)),
                     consensusParamsId="12"*32,consensusScheduleId="34"*32)
+        if initial is not None:
+            plan.update(genesisModels=initial, directService={})
+            plan["workers"].pop(0)
+            for i, row in enumerate(initial):
+                reg, view = admission["models"][row["model"]]
+                reg["registeredDaa"] = 0
+                vote = view["model"]
+                opening = vote["effectiveAdmissionOpening"]
+                if i == 0:
+                    opening["descriptor"] = json.loads(audit.CANDIDATE.read_bytes())["descriptor"]
+                row["descriptor"] = opening["descriptor"]
+                vote.update(genesisMarket=True, marketExists=True, genesisReference=row["acceptedModel"],
+                            genesisOpening=opening, effectiveAdmissionOpening=None,
+                            effectiveAdmissionYes=None, effectiveAdmissionBlock=None)
+                vote["containerBinding"]["containerRoot"] = row["container"]
+                opening["registrationRef"] = row["registrationRef"]
         self.assertEqual(set(fleet_pin(plan)["modelDecisions"]), set(admission["models"]))
         return plan, admission
+
+    def test_w15_resident_plus_four_requires_distinct_genesis_decoders(self):
+        from w15_fixture import catalog
+        from t12_paid_profiles import fleet_pin
+        with TemporaryDirectory() as directory:
+            rows = catalog()
+            plan, admission = self.fleet(Path(directory), rows)
+            fleet = audit.isolated_fleet(plan, admission)
+            self.assertEqual(len(fleet), 5)
+            self.assertEqual(fleet[rows[0]["model"]]["slots"], [])
+            self.assertEqual(fleet_pin(plan)["genesisModels"], rows)
+            for field in ("descriptor", "acceptedModel", "artifact", "sourceModel"):
+                other = deepcopy(plan)
+                other["genesisModels"][2][field] = rows[1][field]
+                with self.subTest(field=field), self.assertRaises(ValueError):
+                    fleet_pin(other)
+            with self.assertRaises(ValueError):
+                fleet_pin(dict(plan, workers=plan["workers"][:-1]))
 
     def test_six_ordinary_models_reopen_decoders_and_recompute_every_ticket(self):
         with TemporaryDirectory() as d:
@@ -215,6 +253,27 @@ class Records(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError,"admitted decoder"):
                         audit.check_records(self.r,self.p,self.g,network=b"devnet-1",fleet=fleet,**self.args)
                     self.p[0][field] = self.g[0][field] = old
+
+    def test_genesis_profile_requires_selected_initial_class_and_no_mixed_vote(self):
+        with TemporaryDirectory() as d:
+            plan, admission = self.fleet(Path(d))
+            model = h(105)
+            reg, view = admission["models"][model]
+            row = view["model"]
+            reg["registeredDaa"] = 0
+            row.update(genesisMarket=True, marketExists=True, genesisReference=row["effectiveAdmissionBlock"],
+                       genesisOpening=row["effectiveAdmissionOpening"], effectiveAdmissionOpening=None,
+                       effectiveAdmissionBlock=None, effectiveAdmissionYes=None)
+            self.assertEqual(audit.isolated_fleet(plan, admission)[model]["accepted"], row["genesisReference"])
+            for changes in (dict(effectiveAdmissionYes=True), dict(genesisReference=h(40)), dict(marketExists=False),
+                            dict(genesisOpening=None), dict(effectiveAdmissionOpening=row["genesisOpening"])):
+                other = deepcopy(admission)
+                other["models"][model][1]["model"].update(changes)
+                with self.assertRaises(ValueError):
+                    audit.isolated_fleet(plan, other)
+            reg["registeredDaa"] = 1
+            with self.assertRaises(ValueError):
+                audit.isolated_fleet(plan, admission)
 
     def test_fleet_rejects_partial_admission_wrong_registration_or_changed_preimages(self):
         from paid_model_admission_fleet import BASE

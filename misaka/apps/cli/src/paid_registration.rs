@@ -192,13 +192,19 @@ impl<P> RegistrationRequest<P> {
     fn open_selected_model(&self, params: &Params, state: &PalwChainStateV2, daa: u64)
         -> Result<Option<(misaka_palw_tir_exec::node::TirArtifactV1, Hash64, Hash64)>, Box<dyn std::error::Error>>
     {
-        let Some(decision) = state.common_admission_decision(self.accepted) else { return Ok(None) };
-        let class = decision.proposal.model;
-        let inventory = decision.proposal.artifact_root;
         let cut = params.palw_current_protocol_cut();
-        if daa >= self.deadline_exclusive || !decision.yes
+        let (class, inventory) = if let Some(m) = params.isolated_model_by_reference(self.accepted) {
+            if state.paid_model_input_at(params, m.model, daa)? != Some((self.accepted, m.descriptor)) { return Ok(None); }
+            (m.model, m.artifact)
+        } else {
+            let Some(d) = state.common_admission_decision(self.accepted) else { return Ok(None) };
+            if !d.yes || state.effective_admission_receipt_at_cut(d.proposal.model, daa, cut) != Some((self.accepted, d)) {
+                return Ok(None);
+            }
+            (d.proposal.model, d.proposal.artifact_root)
+        };
+        if daa >= self.deadline_exclusive
             || !kaspa_consensus_core::palw_tb1::mad2_admission::registration::registered_hex64_active(params, daa)
-            || state.effective_admission_receipt_at_cut(class, daa, cut) != Some((self.accepted, decision))
             || !state.model_mining_authorized_at_cut(class, daa, cut)
             || !selected_registration_inventory(state, class, inventory)
         {
@@ -717,7 +723,11 @@ fn prepare_reserved<P: Into<Option<Hash64>>>(
     }
     let parent = request.parent.into().or_else(|| snapshot.as_ref().map(|_| close_parent))
         .ok_or("missing authorized close parent")?;
-    let decision = state.common_admission_decision(request.accepted).ok_or("missing requested common decision")?;
+    let initial = params.isolated_model_by_reference(request.accepted);
+    let decision = state.common_admission_decision(request.accepted);
+    if initial.is_some() == decision.is_some() || initial.is_some() && request.hex64.is_none() {
+        return Err("missing or ambiguous model authorization".into());
+    }
     let point = state.last_point().ok_or("missing selected parent")?;
     let kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode
         else { return Err("missing paid EXEC Court parameters".into()) };
@@ -744,9 +754,13 @@ fn prepare_reserved<P: Into<Option<Hash64>>>(
         {
             return Err("registered HEX64 requires active admission on the selected network and the pinned close parent".into());
         }
-        let class = decision.proposal.model;
+        let (class, root, descriptor) = match (initial, decision) {
+            (Some(m), None) => (m.model, m.artifact, m.descriptor),
+            (None, Some(d)) => (d.proposal.model, d.proposal.artifact_root, d.proposal.descriptor),
+            _ => return Err("ambiguous model authorization".into()),
+        };
         let registered = state.tir_class_v1(&class).ok_or("missing registered TIR class")?;
-        (class, decision.proposal.artifact_root, decision.proposal.descriptor, registered.tokenizer_id,
+        (class, root, descriptor, registered.tokenizer_id,
             state.effective_admission_receipt_at_cut(class, close_daa, params.palw_current_protocol_cut())
                 .filter(|(block, _)| *block == request.accepted).map(|(_, vote)| vote))
     } else {
@@ -771,10 +785,11 @@ fn prepare_reserved<P: Into<Option<Hash64>>>(
             quote_anchor: quote_anchor.or_else(|| snapshot.as_ref()?.0.last_point().map(|p| p.block)).ok_or("missing preparation quote anchor")?, valid_from, deadline, limits, price_limits, plan: Moe2WorkerPlan::Moe3Atoms,
         },
     };
-    if !decision.yes
-        || current.as_ref() != Some(&decision)
-        || decision.proposal.descriptor != descriptor
-        || decision.proposal.artifact_root != inventory
+    let authorized = match decision {
+        Some(d) => d.yes && current == Some(d) && d.proposal.descriptor == descriptor && d.proposal.artifact_root == inventory,
+        None => current.is_none() && state.paid_model_input_at(params, class, close_daa)? == Some((request.accepted, descriptor)),
+    };
+    if !authorized
         || !state.model_mining_authorized_at_cut(class, close_daa, params.palw_current_protocol_cut())
         || (quote.model, quote.artifact_root, quote.plan) != (class, inventory, Moe2WorkerPlan::Moe3Atoms)
         || quote.limits.max_reward == 0
@@ -939,7 +954,11 @@ fn prepare_reserved<P: Into<Option<Hash64>>>(
         kaspa_consensus_core::palw_tb1::moe2_exec_close::check_quote_window(&quote, prep_parent, prep_daa)?;
         kaspa_consensus_core::palw_tb1::moe2_exec_close::check_registered_quote(&quote, prepared_class.artifact_root, prepared_class.registered_daa)?;
         let cut = params.palw_current_protocol_cut();
-        if prepared.effective_admission_receipt_at_cut(class, prep_daa, cut) != Some((request.accepted, decision))
+        let same_source = match decision {
+            Some(d) => prepared.effective_admission_receipt_at_cut(class, prep_daa, cut) == Some((request.accepted, d)),
+            None => prepared.paid_model_input_at(params, class, prep_daa)? == Some((request.accepted, descriptor)),
+        };
+        if !same_source
             || !prepared.model_mining_authorized_at_cut(class, prep_daa, cut) || prepared.moe3_market(class).is_none()
             || prepared.bond(&quote.funding_bond).is_none_or(|b| b.pubkey != bond.pubkey)
         {
@@ -987,9 +1006,13 @@ fn prepare_reserved<P: Into<Option<Hash64>>>(
         let base = read(&opening.base, 1 << 16)?;
         frame = read(&opening.frame, qf1::readout_court::MAX_PROGRAM_DISCLOSURE_BYTES)?;
         let wire = hex64_program_disclosure(&artifact.header().layout, &base, &frame)?;
-        open_registered_hex64(&decision.proposal, &prepared, &wire, params, prep_daa)
-            .ok_or("checker disclosure differs from the preparation ledger")?;
-        decoder = open_registered_hex64(&decision.proposal, state, &wire, params, close_daa)
+        let open = |selected: &PalwChainStateV2, at| match decision {
+            Some(d) => open_registered_hex64(&d.proposal, selected, &wire, params, at),
+            None => kaspa_consensus_core::palw_tb1::mad2_admission::registration::open_initial_hex64(
+                request.accepted, selected, &wire, params, at),
+        };
+        open(&prepared, prep_daa).ok_or("checker disclosure differs from the preparation ledger")?;
+        decoder = open(state, close_daa)
             .ok_or("checker disclosure differs from the adopted model decision")?;
         if gc2_profile.is_some() {
             decoder.frame_tokens = kaspa_consensus_core::palw_gc2::runtime::SEED_TOKENS;

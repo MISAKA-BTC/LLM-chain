@@ -46,16 +46,21 @@ impl Previous {
         &self, params: &kaspa_consensus_core::config::params::Params, state: &PalwChainStateV2,
         accepted: Hash64, daa: u64, reward: u64,
     ) -> bool {
-        let Some(decision) = state.common_admission_decision(accepted) else { return false };
-        let model = decision.proposal.model;
         let cut = params.palw_current_protocol_cut();
+        let model = if let Some(m) = params.isolated_model_by_reference(accepted) {
+            if state.paid_model_input_at(params, m.model, daa).ok().flatten() != Some((accepted,m.descriptor)) { return false; }
+            m.model
+        } else {
+            let Some(d) = state.common_admission_decision(accepted) else { return false };
+            if !d.yes || state.effective_admission_receipt_at_cut(d.proposal.model, daa, cut) != Some((accepted, d)) { return false; }
+            d.proposal.model
+        };
         let kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else {
             return false;
         };
         let Some(policy) = bundle.state.bond_budget() else { return false };
         let Some(budget) = state.bond_budget() else { return false };
-        decision.yes && state.effective_admission_receipt_at_cut(model, daa, cut) == Some((accepted, decision))
-            && state.model_mining_authorized_at_cut(model, daa, cut)
+        state.model_mining_authorized_at_cut(model, daa, cut)
             && super::super::assignment::eligible::ordinary_room(budget, policy, &model, daa, reward)
     }
 

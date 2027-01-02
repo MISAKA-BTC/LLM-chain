@@ -93,8 +93,8 @@ pub(crate) fn parse_fresh_candidate(bytes: &[u8]) -> Result<Option<FreshCandidat
     Ok(Some(candidate))
 }
 
-fn signed(state: &PalwChainStateV2, object: &PalwConsensusObjectV2, network: Hash64) -> Result<(), String> {
-    registration::verify_candidate_signature(state, object, network, |key, msg, sig, context| {
+fn signed(params: &Params, state: &PalwChainStateV2, object: &PalwConsensusObjectV2, network: Hash64) -> Result<(), String> {
+    registration::verify_candidate_signature(params, state, object, network, |key, msg, sig, context| {
         kaspa_txscript::verify_mldsa87_with_context(key, msg, sig, context).unwrap_or(false)
     })
 }
@@ -132,7 +132,10 @@ pub(crate) fn check_fresh_candidate_disclosure(
         return Err("TIR tokenizer or current base target differs".into());
     }
     let network = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
-    signed(state, &object, network)?;
+    if params.bondless_model_registration()
+        && !kaspa_consensus_core::palw_tb1::mad2_admission::identity::matches(proposal, &object)
+    { return Err("different W15 proposal identity".into()); }
+    signed(params, state, &object, network)?;
     let families = state.chain_certified_families(PalwCertifiedLaneV1::Attempt);
     palw_tir_registration_preflight_selected_at_v1(params, bundle, &object, daa, &families)
         .map_err(|e| format!("selected TIR admission failed: {e:?}"))?;
@@ -180,7 +183,7 @@ pub(super) fn prepare(
     let marker = proposal.commitment(authority);
     let validate = |txs: &[Transaction]| -> Result<(), Error> {
         let (found, opening) = state
-            .common_admission_update(txs, network.as_bytes(), daa, params, |s, obj| signed(s, obj, network).is_ok())
+            .common_admission_update(txs, network.as_bytes(), daa, params, |s, obj| signed(params, s, obj, network).is_ok())
             .ok_or("selected parent refused fresh proposal")?;
         if found != marker
             || !matches!(opening, Qf1TerminalUpdate::CommonOpening(p, registration::RegistrationOpening::NewRegistration) if *p == proposal)
@@ -215,6 +218,50 @@ pub(super) fn prepare(
 mod tests {
     use super::*;
     use kaspa_consensus_core::palw_qf1::ROLES;
+    #[test]
+    fn registration_identity_signs_exact_network_proposal_and_tir_without_a_bond() {
+        use kaspa_consensus_core::palw_tb1::mad2_admission::identity;
+        use kaspa_pq_validator_core::ValidatorKey;
+        let h = |n| Hash64::from_bytes([n;64]);
+        let (artifact, class, canonical): (Hash64, kaspa_consensus_core::palw_tir_class_v1::PalwTirClassV1,
+            kaspa_consensus_core::palw_v2::PalwJobContextV2) = borsh::from_slice(include_bytes!(
+                "../../../../../consensus/core/src/config/tfo3-smollm2-genesis-class.borsh")).unwrap();
+        let mut proposal = AdmissionProposal {
+            model:class.class_id(&artifact), artifact_root:artifact, proposal_id:h(1), registration_ref:h(0),
+            readout:ReadoutMetadata { manifest:h(2), final_norm:3, scales:[h(4);ROLES] },
+            descriptor:h(5), kernel_contract:h(6), measurement_ref:None, policy:h(7), policy_version:1,
+            generation:1, deadline_exclusive:99,
+        };
+        let mut object = kaspa_consensus_core::palw_tir_admission_v1::palw_tir_post_genesis_registration_v1(
+            class, canonical, artifact, 0, 1, 1, 0, identity::discriminator(), Vec::new(), u64::MAX,
+        ).unwrap();
+        assert!(identity::decode(&object).is_none());
+        let signer = ValidatorKey::from_seed([41;32]);
+        let terms = identity::commitment(&proposal);
+        let msg = identity::message(h(8), terms, signer.public_key(), &object).unwrap();
+        let sig = signer.sign_with_context(msg.as_byte_slice(), identity::CONTEXT);
+        let PalwConsensusObjectV2::ClassRegisteredTirV1 { admission, .. } = &mut object else { unreachable!() };
+        admission.signature = identity::encode(terms, signer.public_key(), &sig).unwrap();
+        proposal.registration_ref = registration::registration_ref(&object).unwrap();
+        assert!(identity::matches(&proposal, &object));
+        assert!(!identity::matches(&AdmissionProposal { generation:2, ..proposal }, &object));
+        assert!(!identity::matches(&AdmissionProposal { deadline_exclusive:100, ..proposal }, &object));
+        let verify = |object:&PalwConsensusObjectV2, network| {
+            let (scope, key, signature) = identity::decode(object).unwrap();
+            let msg = identity::message(network, scope, key, object).unwrap();
+            kaspa_txscript::verify_mldsa87_with_context(key, msg.as_byte_slice(), signature, identity::CONTEXT).unwrap_or(false)
+        };
+        assert!(verify(&object,h(8)));
+        assert!(!verify(&object,h(9)));
+        let mut other = object.clone();
+        let PalwConsensusObjectV2::ClassRegisteredTirV1 { admission, .. } = &mut other else { unreachable!() };
+        admission.signature[72] ^= 1;
+        assert!(!verify(&other,h(8)));
+        let PalwConsensusObjectV2::ClassRegisteredTirV1 { initial_target, .. } = &mut object else { unreachable!() };
+        *initial_target += 1;
+        assert!(!verify(&object,h(8)));
+    }
+
     #[test]
     fn fresh_readout_and_native_frame_are_bounded() {
         #[derive(Deserialize)]

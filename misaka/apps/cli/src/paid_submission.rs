@@ -2296,14 +2296,14 @@ async fn mine_authorized_assignment(
             }
             let Some((first, slot)) = previous else { return Err(error("missing previous Job")) };
             if !first.ordinary_budget(&node.params, &view.state, accepted, head.daa_score, intent.quoted_reward().map_err(error)?)
-                || selector.quote_eligible(&view.state)?.is_none()
+                || selector.quote_eligible(&view.state, &node.params)?.is_none()
                 || !first.selected(&node, &view.state, *slot).await?
                 || worker_sink(&node).await? != tip
             {
                 continue;
             }
         }
-        let Some(assignment) = selector.resolve_retained(&view.state, node.params.genesis.hash, registration_output)? else {
+        let Some(assignment) = selector.resolve_retained(&view.state, &node.params, registration_output)? else {
             if let Some(saved) = selector.recorded_successor(node.params.genesis.hash, registration_output)? {
                 let path = registration_resume::journal_path(registration_output, node.params.genesis.hash, saved,
                     mine_request, &registration_bytes, &miner_bytes, signer_bytes.as_deref(), shared_exec)?;
@@ -4261,7 +4261,7 @@ async fn submit_connected(
         let (_, intake_daa) = lifecycle_inclusion_clock(&node, &header, tx).await?;
         if let Some(terms) = stage.model_admission { terms.check_group(&node.params, &native, intake_daa).map_err(error)?; }
         let (marker, update) = live.state.common_admission_update(&native, network.as_bytes(), intake_daa, &node.params, |state, object| {
-            stage.fresh_commitment.is_some() && mad2_admission::registration::verify_candidate_signature(state, object, network,
+            stage.fresh_commitment.is_some() && mad2_admission::registration::verify_candidate_signature(&node.params, state, object, network,
                 |pk, msg, sig, ctx| kaspa_txscript::verify_mldsa87_with_context(pk, msg, sig, ctx).unwrap_or(false)).is_ok()
         }).ok_or_else(|| error("MAD2 packet no longer admissible"))?;
         if let Some(expected) = stage.fresh_commitment {

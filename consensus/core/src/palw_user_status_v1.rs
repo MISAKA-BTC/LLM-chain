@@ -1221,6 +1221,7 @@ fn palw_status_view_unchecked_with_cut_v1(
                     "marketMigrationPending": state.moe3_legacy_market_pending(m),
                     "marketMigrationWaitingClaim": state.moe3_migration_waiting_claim(m),
                     "registeredTirInventoryRoot": crate::palw_artifact_identity_v1::palw_registered_inventory_root_v1(state, &m).map(|root| root.hash()),
+                    "registrationIdentity":state.model_registration_key(m).map(|pk| kaspa_hashes::blake2b_512_address_payload(&pk)),
                     "activeContainerRegistrantBond": crate::palw_tir_container_v1::palw_tir_container_registrant_v1(state, &m)
                         .ok().flatten().map(|(bond, _)| palw_bond_key_text_v1(bond)),
                     "containerBinding": crate::palw_tir_container_v1::palw_tir_bound_container_v1(state, m)
@@ -1235,6 +1236,7 @@ fn palw_status_view_unchecked_with_cut_v1(
                     "effectiveAdmissionYes": decision.map(|d| d.yes),
                     "effectiveAdmissionAnchor": decision.map(|d| d.anchor),
                     "effectiveAdmissionBlock": receipt.map(|(block, _)| block),
+                    "genesisMarket": state.class(&m).is_some_and(|class| state.genesis_market_matches(m, class.artifact_root)),
                     "effectiveAdmissionMarker": decision.map(|d| Hash64::from_bytes(d.marker)),
                     "effectiveAdmissionAuthority": decision.and_then(|d| state.frozen_admission_authority(d.anchor)).map(authority_json),
                     "pendingAdmissionAuthority": latest.as_ref().and_then(|status| state.frozen_admission_authority(status.anchor)).filter(|_| pending.is_some()).map(authority_json),

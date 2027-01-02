@@ -130,14 +130,14 @@ fn pending(
     before: &PalwStateCarriageVerifiedV1,
     report: &Observation,
     settlement: &Position,
-    (spend, locked): (&Transaction, &UtxoEntry),
+    (spend, locked, index): (&Transaction, &UtxoEntry, u32),
     terms_id: Hash64,
     delivery: &Delivery,
 ) -> io::Result<Box<Prior>> {
     let s = report.status.as_ref().map_err(|_| held())?;
     let rows = PositiveRowsV2::new(&before.state);
     let read = |key| rows.read(key).map_err(|_| held())?.map(|row| row.body).ok_or_else(held);
-    let funding = point(spend, 1);
+    let funding = point(spend, index);
     before.state.check_assignment_debit_points_v2(spend, Some(funding)).map_err(|_| held())?;
     let purpose = RelayFundingPurposeV2::CaseC;
     let NativeRowBody::FundingRelayAuthorization(auth) = read(NativeRowKey::FundingRelayAuthorization { funding, purpose })? else {
@@ -186,7 +186,7 @@ pub(in crate::positive_source::candidate::relay) async fn reopen(
     report: &Observation,
     (delivery, payment_carrier): (&Delivery, Hash64),
     settlement: &Position,
-    (spend, entries): (&Transaction, &[UtxoEntry]),
+    (spend, entries, index, total): (&Transaction, &[UtxoEntry], u32, u64),
     saved: &Transaction,
     terms_id: Hash64,
 ) -> io::Result<(FundingRelayTermsV2, Fees, bool)> {
@@ -199,9 +199,9 @@ pub(in crate::positive_source::candidate::relay) async fn reopen(
         }
         let [locked, _] = entries else { return Err(held()) };
         sponsor::wallet_debit(params, &before, settlement.accepted_daa, spend, entries)?;
-        pending(params, &before, report, settlement, (spend, locked), terms_id, delivery)?
+        pending(params, &before, report, settlement, (spend, locked, index), terms_id, delivery)?
     };
-    Box::pin(posted::confirm(client, params, report, payment_carrier, &pair)).await?;
+    Box::pin(posted::confirm(client, params, report, payment_carrier, &pair, total)).await?;
     let Prior { auth, custody, .. } = &*pair;
     let at = auth.origin;
     let position = Position {

@@ -183,6 +183,7 @@ impl Round {
 #[derive(Default)]
 struct Batch {
     rounds: BTreeMap<u64, Round>,
+    control: BTreeSet<u64>,
     independent: BTreeSet<Hash64>,
     inputs: HashSet<TransactionOutpoint>,
     cycles: BTreeSet<(Hash64, u64)>,
@@ -193,6 +194,14 @@ struct Batch {
 }
 
 impl Batch {
+    fn reserve_control(&mut self, offer:Hash64, slots:&[u64])->io::Result<()> {
+        if slots.windows(2).any(|p|p[0]>=p[1]) || slots.iter().any(|s|self.control.contains(s)) {
+            return Err(JobResourceHoldV1::Conflict {offer}.wait());
+        }
+        self.control.extend(slots.iter().copied());
+        Ok(())
+    }
+
     fn reserve_slot(
         &mut self,
         state: &PalwChainStateV2,
@@ -537,6 +546,15 @@ impl PalwChainStateV2 {
                     }
                     return Err(unsigned_hold(e));
                 }
+            }
+            // Retained local owners that are still admissible after a
+            // branch change consume their selected turns before the new Job.
+            // Never carry an old parent's extra control mask into this view.
+            if current && params.is_paid_split_genesis() {
+                batch.reserve_control(id, &control_slots)?;
+            } else if !current && params.is_paid_split_genesis()
+                && let Some(booking) = super::control_slots::quote(params,native,self,body,candidate_daa)? {
+                batch.reserve_control(id, &booking.slots()?)?;
             }
             batch.reserve_slot(self, &duty, body)?;
             batch.proposed.push(id);

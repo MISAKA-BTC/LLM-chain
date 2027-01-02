@@ -26,6 +26,16 @@ pub(super) fn inspect(
     descriptor: Hash64,
     evaluated: u64,
 ) -> io::Result<Option<(Value, bool)>> {
+    if let Some(m) = params.isolated_genesis_model(registration.class_id) {
+        if m.accepted != accepted || m.tokenizer != registration.tokenizer || m.artifact != registration.model_root
+            || m.descriptor != descriptor || state.common_admission_decision(accepted).is_some() {
+            return Err(invalid("ContractBindingMismatch: wrong W15 model source"));
+        }
+        let active = state.paid_model_input_at(params, m.model, evaluated)? == Some((accepted, descriptor));
+        return Ok(Some((json!({"kind":"isolated-genesis-v1","id":accepted,"model":m.model,
+            "artifact":m.artifact,"descriptor":descriptor,"tokenizer":m.tokenizer,
+            "registrationRef":m.registration,"activationDaa":m.from.to_string(),"eligible":active}), active)));
+    }
     if registration.fast_final.is_none() {
         return Ok(None);
     }

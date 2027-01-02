@@ -198,9 +198,10 @@ impl Selector {
         }
     }
 
-    pub(crate) fn resolve(&self, state: &PalwChainStateV2, genesis: Hash64, output: &Path) -> Result<Option<Hash64>, CliError> {
+    pub(crate) fn resolve(&self, state: &PalwChainStateV2, params: &kaspa_consensus_core::config::params::Params, output: &Path) -> Result<Option<Hash64>, CliError> {
+        let genesis = params.genesis.hash;
         let Some(series) = &self.series else {
-            return self.assignment.resolve(0, &[])?.resolve_retained(state, genesis, output);
+            return self.assignment.resolve(0, &[])?.resolve_retained(state, params, output);
         };
         if genesis != series.genesis { return Err(error("relative follower genesis differs from selected network")); }
         let Some(selector) = series.predecessor(state)? else { return Ok(None) };
@@ -213,7 +214,7 @@ impl Selector {
         let (original, selected) = award_receipts::retained_assignment(state, genesis, selector,
             &series.directory.join("registration.json"), Some(&pin))?;
         if !selected { return Ok(None); }
-        let follower = selector.resolve_retained(state, genesis, output)?;
+        let follower = selector.resolve_retained(state, params, output)?;
         if follower.is_some_and(|id| id != original) {
             return Err(error("follower successor differs from the retained miner assignment"));
         }

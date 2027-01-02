@@ -21,13 +21,17 @@ def window(meta, activation, annex):
     start = max(unsigned(activation), unsigned(meta['serviceFromDaa'])) - 2
     require(start >= unsigned(meta['bindingFromDaa']) >= unsigned(meta['allocationFromDaa'])
             and meta['bindingFromDaa']+2 == meta['serviceFromDaa'], 'inactive Genesis binding')
-    last = start + 2*len(g.GROUPS)
+    last = start + 2*(3 if "genesisReference" in meta else len(g.GROUPS))
     require(last + 1 < min(unsigned(annex), unsigned(meta['deadlineExclusive']),
                           unsigned(meta['serviceUntilExclusive'])), 'insufficient pre-annex MAD2 positions')
     return start, last
 
 
 def preparation(book, proposal, remaining):
+    return _preparation(book, proposal, remaining)[0]
+
+
+def _preparation(book, proposal, remaining):
     """Lower bound for this single-Heartbeat prefix, with no pre-mined selected blocks."""
     meta = book['admission']
     activation = unsigned(proposal['activation_daa'])
@@ -35,16 +39,15 @@ def preparation(book, proposal, remaining):
     # Genesis never enters the DAA window. The first HB is at DAA zero.
     # Each lane spends only confirmed change, never a mempool ancestor.
     lanes = book['lanes']
-    longest = max(len(lane['rows']) for lane in lanes)
-    require(len(lanes)==4 and 0 < 2*longest <= start
-            and 2*longest < min(activation,unsigned(proposal['maturity']['from_daa']))
-            and all(2*(j+1) <= unsigned(row['matureDaa']) for lane in lanes
-                    for j,row in enumerate(lane['rows'])), 'owner funding cannot precede Genesis binding')
+    rounds = funds.funding_rounds(lanes)
+    funding = rounds[-1]["childDaa"]
+    require(0 < funding <= start
+            and funding < min(activation,unsigned(proposal['maturity']['from_daa'])), 'owner funding cannot precede Genesis binding')
     interval = unsigned(meta['heartbeatIntervalMs'])
     require(interval == 120_000 and last*interval < remaining*1000,
             'insufficient preparation time for ordinary Heartbeats')
-    return dict(earliestFundingDaa=2*longest,bindingParentDaa=start,enrollmentParentDaa=start+2,
-                capitalChildDaa=last,heartbeatIntervalMs=interval,minimumElapsedMs=last*interval)
+    return dict(earliestFundingDaa=funding,bindingParentDaa=start,enrollmentParentDaa=start+2,
+                capitalChildDaa=last,heartbeatIntervalMs=interval,minimumElapsedMs=last*interval), rounds
 
 
 def market_opening(calendar, activation, remaining):
@@ -65,6 +68,36 @@ def market_opening(calendar, activation, remaining):
             f'W13 selected market DAA {cut} requires at least {earliest} ms before operation'
             f' (capital child DAA {capital}, remaining {int(remaining*1000)} ms)')
     return earliest
+
+
+def initial_calendar(book, proposal, role, fixed, remaining):
+    """Necessary wall time with a single recovery producer and no earned work.
+
+    No control edge advances DAA. Even if all four registrations fit at
+    the opening DAA, one more DAA is required before Start. Do not credit
+    either Blue progress or a Ready receipt from this lower bound.
+    """
+    from paid_direct_genesis import AUTH_DEPTH
+    prefix, rounds = _preparation(book, proposal, remaining)
+    market = unsigned(proposal['exec_annex']['activation_daa'])
+    market_ms = market_opening(prefix, market, remaining)
+    opening = unsigned(role['activation_daa'])
+    start_parent = unsigned(opening + AUTH_DEPTH['daa'])
+    require(fixed['registrationVersion'] == AUTH_DEPTH['version']
+            and market < opening and start_parent < unsigned(fixed['startUntilDaa']),
+            'no stable registration parent before initial Start expiry')
+    floor = unsigned(start_parent * prefix['heartbeatIntervalMs'])
+    split = fixed.get('splitGenesis') is True
+    require(all(('secondRoot' in lane) == split for lane in book['lanes']),
+            'funding differs from selected Genesis version')
+    require(split or floor < remaining * 1000,
+            f'initial Start parent DAA {start_parent} requires at least {floor} ms before operation')
+    return dict(prefix=prefix, marketDaa=market, marketMinimumMs=market_ms, roleDaa=opening,
+                earliestStartParentDaa=start_parent, minimumElapsedMs=market_ms if split else floor,
+                earliestStartParentMs=floor, registrationInOperation=split,
+                registrationDepth={k:AUTH_DEPTH[k] for k in ('selectedEdges','blue','daa')},
+                fundingRounds=rounds,
+                jointReadyObserved=False, launchAuthorized=False)
 
 
 def _ordered_ids(stage, originals):
@@ -176,7 +209,12 @@ class _Admission:
         self.identity = dict(identity={k:native[k] for k in ('network','genesis','consensusParamsId','consensusScheduleId')},
                              peers=ids)
         model.save(self.model_dir/'plan.json',f.encoded(self.plan))
-        install_ballots(root,wire,self.plan,check)
+        if "genesisModels" in native:
+            require(meta.get("genesisReference") == native["genesisModels"][0]["acceptedModel"]
+                    and not meta["voteSlots"] and meta["proposalId"] is None, "unexpected W15 ballot authority")
+        else:
+            require("genesisReference" not in meta, "legacy model needs a decision")
+            install_ballots(root,wire,self.plan,check)
 
     def guard(self,stage,point):
         self.check()
@@ -245,7 +283,8 @@ class _Admission:
     def follow(self, block):
         point = _point(self.peers,self.native,self.ids,block,self.epochs)
         require(point['daa'] == self.start, 'missed first MAD2 position')
-        for stage in g.GROUPS:
+        stages = ("binding", "enroll", "capital") if "genesisModels" in self.native else g.GROUPS
+        for stage in stages:
             require(point['virtual'] == point['daa']+1 and point['daa']+2 <= self.last,
                     'no consecutive MAD2 positions')
             terms = self.carry(stage,point)
@@ -276,6 +315,12 @@ class _Admission:
     def confirm(self, admission):
         s = self.session
         row = admission['models'][g.SMOL][1]['model']
+        if "genesisModels" in self.native:
+            from paid_model_admission_fleet import selected_reference
+            require(admission["point"]["block"] == s.records["capital"]["child"]
+                    and set(s.records) == {"binding","enroll","capital"}
+                    and selected_reference(row) == self.meta["genesisReference"], "different selected W15 model")
+            return
         require(admission['point']['block'] == s.records['capital']['child']
                 and row['effectiveAdmissionYes'] is True
                 and row['effectiveAdmissionBlock'] == s.records['vote']['block']

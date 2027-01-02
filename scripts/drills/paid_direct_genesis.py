@@ -85,12 +85,15 @@ def rounds(rows, opened, until):
 
 
 def terms(plan):
+    plan = dict(plan)
+    split = plan.pop("splitGenesis", False)
+    require(type(split) is bool, "invalid split Genesis selector")
     fields(plan, """fullDaa openDaa startUntilExclusive serviceUntilExclusive evidenceUntilExclusive
         exposureSompi cumulativeCap feeCaps maxCandidates faultBound commonManagement suite rounds
         successorUntilExclusive successorEvidenceUntilExclusive""")
     full, opened, start, until, evidence = (uint(plan[k]) for k in (
         "fullDaa", "openDaa", "startUntilExclusive", "serviceUntilExclusive", "evidenceUntilExclusive"))
-    require(14 < full < opened < start < until < evidence < MAX, "invalid activation or first-term bounds")
+    require(((full, opened)==(9,10) if split else 14 < full < opened) and opened < start < until < evidence < MAX, "invalid activation or first-term bounds")
     successor, retained = uint(plan["successorUntilExclusive"]), uint(plan["successorEvidenceUntilExclusive"])
     require(until < successor < retained < MAX, "invalid successor duty or evidence bounds")
     exposure, total = uint(plan["exposureSompi"]), uint(plan["cumulativeCap"])
@@ -161,7 +164,9 @@ def seat_bytes(index, owner, operator, duty, payer, cap):
 # or a launch option as new rights. Keep the original session filename.
 CARRIAGE = struct.Struct("<HQQQ4B2BQQQQ")
 WIRE_SIZE = 102246
-MAX_WIRE = WIRE_SIZE + CARRIAGE.size
+import paid_genesis_models as initial
+CONTROL_END = WIRE_SIZE + CARRIAGE.size
+MAX_WIRE = CONTROL_END + initial.LIMIT
 CARRIAGE_DOMAIN = b"MISAKA/TB1/carriage/rules/v1"
 
 
@@ -174,6 +179,7 @@ EDGE_VERSIONS = (2,3,4,5,6)
 MARKET_VERSIONS = (3,5,6)
 PAID_VERSIONS = (4,5,6)
 RESERVED_VERSION = 6
+SPLIT_MAGIC = b"MSKPDW14"
 
 
 def carriage_id(raw):
@@ -185,9 +191,19 @@ def carriage_id(raw):
 def direct_wire(raw):
     if len(raw)==WIRE_SIZE:
         return raw[:8]==b"MSKPDW10"
-    if len(raw)!=MAX_WIRE:
+    if raw[:8] == initial.MAGIC:
+        if not CONTROL_END < len(raw) <= MAX_WIRE:
+            return False
+        try:
+            base.check_smollm2_opening(raw[85812:99814])
+            initial.decode(raw[CONTROL_END:], raw[85812:99814])
+        except (ValueError, struct.error):
+            return False
+    elif len(raw)!=CONTROL_END:
         return False
     version, = struct.unpack_from("<H",raw,WIRE_SIZE)
+    if raw[:8] in (SPLIT_MAGIC, initial.MAGIC):
+        return version == RESERVED_VERSION and struct.unpack_from("<IQQ", raw, 8) == (1,9,10)
     return raw[:8] == CARRIAGE_MAGIC.get(version)
 
 
@@ -206,11 +222,9 @@ def carriage_wire(r):
     return CARRIAGE.pack(*(r[k] for k in fields[:4]), *r['order'], *(r[k] for k in fields[5:]))
 
 
-def prepare_w10(state, plan_path):
-    with Path(plan_path).open("rb") as source:
-        raw = source.read(16_385)
-    require(len(raw) <= 16_384, "oversized direct plan")
-    plan = json.loads(raw, object_pairs_hook=unique)
+def checked_plan(plan):
+    """Check the complete unsigned plan identically at ROLE binding and before key creation."""
+    plan = dict(plan)
     # Only fresh creation reaches here. Restore always reads the exact
     # signed wire version. An explicit v1 is kept for compatibility fixtures.
     version = plan.pop("registrationVersion", 2)
@@ -220,9 +234,26 @@ def prepare_w10(state, plan_path):
     if "carriage" in plan:
         require(version == 2 and plan["faultBound"] == 1, "carriage requires authenticated four-seat registration")
         extension = carriage_wire(plan.pop("carriage"))
+    if "genesisModels" in plan:
+        require(type(plan["genesisModels"]) is list, "expected explicit W15 catalog")
+    catalog = plan.pop("genesisModels", None)
     suffix = terms(plan)
+    split = plan.get("splitGenesis", False)
+    require(not split or extension and struct.unpack_from("<H", extension)[0]==RESERVED_VERSION,
+            "split Genesis requires reserved control")
     opening = base.smollm2_opening()
     base.check_smollm2_opening(opening)
+    require(catalog is None or split, "W15 requires split Genesis")
+    inventory = initial.encode(catalog, opening) if catalog is not None else b""
+    return version, rules, extension, suffix, split, opening, inventory
+
+
+def prepare_w10(state, plan_path):
+    with Path(plan_path).open("rb") as source:
+        raw = source.read(16_385)
+    require(len(raw) <= 16_384, "oversized direct plan")
+    plan = json.loads(raw, object_pairs_hook=unique)
+    version, rules, extension, suffix, split, opening, inventory = checked_plan(plan)
     executable = base.check_genesis_openssl()
     custody, nonce = fresh(state)
     seen, public = set(), set()
@@ -262,11 +293,13 @@ def prepare_w10(state, plan_path):
     configuration = hashlib.sha3_512(b"MISAKA/TB1/direct/genesis/v1" + rules + config).hexdigest()
     # The original fixed manifest prefix retains only the independent MAD2 assignment.
     magic = CARRIAGE_MAGIC[struct.unpack_from("<H",extension)[0]] if extension else b"MSKPDW10"
+    if split:
+        magic = initial.MAGIC if inventory else SPLIT_MAGIC
     prefix = (struct.pack("<8sIQQ", magic, 1, plan["fullDaa"], plan["openDaa"])
               + bytes.fromhex(base.RELEASE_PROFILE_SHA256) + nonce + base.mad2_assignment(ballots, stops)
               + bytes(4*2592 + 11*8) + treasury + b"".join(bonds + ballots + stops + resumes))
     require(len(prefix) == 85812 and len(config) == 2432, "unexpected W10 wire extent")
-    manifest = prefix + opening + config + extension
+    manifest = prefix + opening + config + extension + inventory
     pin = hashlib.sha256(manifest).hexdigest()
     metadata = dict(network="devnet-1", manifestSha256=pin, planSha256=hashlib.sha256(raw).hexdigest(),
                     tb1DirectService=dict(configuration=configuration, rulesId=rules.hex(), openDaa=plan["openDaa"]))

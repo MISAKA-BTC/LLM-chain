@@ -62,6 +62,12 @@ pub(super) fn preview(params: &Params, listing: &Value, input: &str) -> Result<(
         // Original V09/W09 vote interval. Never sample a replacement kernel.
         (12, 732)
     };
+    if let Some(initial) = params.isolated_genesis_model(class_id) {
+        if initial.descriptor != descriptor || initial.container != container || initial.artifact != inventory_root
+            || initial.disclosure != wire.as_slice() {
+            return Err("different W15 genesis execution terms".into());
+        }
+    }
     let kernel = active_kernel(params, from).ok_or("missing first listing kernel")?;
     if (from + 1..until).any(|daa| active_kernel(params, daa) != Some(kernel)) {
         return Err("first listing kernel changes during vote".into());

@@ -31,7 +31,7 @@ amount = orders.amount
 
 def subjects(plan, stage):
     models = plan["models"]
-    expected_ids([BASE, *models])
+    expected_ids([BASE, *models], initial=plan.get("genesisModels"))
     hash64(plan["genesis"])
     hash64(plan["minimalActivation"])
     fields = ["buyer", "seller"]
@@ -274,10 +274,11 @@ def pin(peers, tip, manifest):
 
 def collect(peers, manifest, digest, plan, stage, previous, prior_digest):
     models = subjects(plan, stage)
-    require(plan["genesis"] == manifest["genesis"] and manifest["network"] == "devnet-1", "wrong Devnet")
+    require(plan["genesis"] == manifest["genesis"] and manifest["network"] == "devnet-1"
+            and plan.get("genesisModels") == manifest.get("genesisModels"), "wrong Devnet")
     tip = hash64(peers[0].call("getBlockDagInfo")["sink"])
     fleet = inspect_fleet(peers, tip, [BASE, *models], manifest)
-    require(fleet["complete"], "BASE registration or six paid admissions missing")
+    require(fleet["complete"], "BASE registration or paid admissions missing")
     before = fleet["identity"]
     cp = before["checkpoint"]
     nodes = [{k: row[k] for k in ("peer", "importEpoch")} for row in before["nodes"]]

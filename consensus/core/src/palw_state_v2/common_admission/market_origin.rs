@@ -13,7 +13,7 @@ impl PalwChainStateV2 {
         let refused = PalwStateV2Error::TirRegistrationRefused("model already has a market or retained opening history");
         let Some(route) = &self.kernel_route else { return Ok(()) };
         // Test raw presence: an undecodable row is not an empty market.
-        for prefix in [b"n".as_slice(), b"v", b"z", ACTIVE, PENDING, HISTORICAL, OPENING_PREFIX, retired_index::MODEL] {
+        for prefix in [b"n".as_slice(), b"v", b"z", ACTIVE, PENDING, HISTORICAL, OPENING_PREFIX, retired_index::MODEL, REGISTRANT_ID] {
             if route.aux.contains_key(&(TABLE, [prefix, model.as_byte_slice()].concat())) {
                 return Err(refused);
             }
@@ -48,7 +48,7 @@ impl PalwChainStateV2 {
                 }
                 if prefix == PENDING || prefix == b"v" {
                     let class = self.class(&model).ok_or_else(invalid)?;
-                    if class.registrant_bond.is_some() != contains(b"v", model)
+                    if self.has_registration_origin(model) != contains(b"v", model)
                         || !self.genesis_migration_matches(model, class.artifact_root, !pending)
                         || pending == (live || retired)
                     {
@@ -63,7 +63,7 @@ impl PalwChainStateV2 {
                     continue;
                 }
                 let class = self.class(&model).ok_or_else(invalid)?;
-                let registered = class.registrant_bond.is_some();
+                let registered = self.has_registration_origin(model);
                 // BMR1 removes the live pool. Its original opening survives in
                 // the selected branch and cannot be treated as a new market.
                 let market = if retired {
@@ -295,6 +295,19 @@ mod tests {
         }
         state.check_genesis_market_history(&[], true).unwrap();
         assert!(state.require_unopened_market(model).is_err());
+        let mut identity = state.clone();
+        identity.classes.get_mut(&model).unwrap().registrant_bond = None;
+        let id_row = (TABLE, retirement_key(REGISTRANT_ID, model));
+        let signer = vec![17u8; 2592];
+        identity.kernel_route.as_mut().unwrap().aux.insert(id_row.clone(),
+            borsh::to_vec(&(h(6), proposal.registration_ref, signer.clone())).unwrap());
+        assert_eq!(identity.model_registration_key(model), Some(signer.clone()));
+        identity.check_genesis_market_history(&[], true).unwrap();
+        assert!(!identity.genesis_market_matches(model, proposal.artifact_root));
+        identity.kernel_route.as_mut().unwrap().aux.insert(id_row,
+            borsh::to_vec(&(h(6), h(99), signer)).unwrap());
+        assert!(identity.model_registration_key(model).is_none());
+        assert!(identity.check_genesis_market_history(&[], true).is_err());
         for (k, _) in rows {
             let mut missing = state.clone();
             missing.kernel_route.as_mut().unwrap().aux.remove(&(TABLE, k)).unwrap();

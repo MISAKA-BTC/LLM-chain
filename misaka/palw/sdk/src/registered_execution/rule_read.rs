@@ -151,7 +151,10 @@ pub(super) fn selection(
     let kernel = kaspa_consensus_core::palw_tb1::mad2_admission::registration::active_kernel(params, evaluated);
     let input = state.paid_model_input_at(params, model, evaluated);
     let (next, confirmed) = next_job(params, state, model, evaluated, input.as_ref().ok().copied().flatten(), numerical);
-    let paid = paid_model(kernel, input, |reference| state.common_admission_decision(reference).map(|row| row.proposal.proposal_id));
+    let mut paid = paid_model(kernel, input, |reference| state.common_admission_decision(reference).map(|row| row.proposal.proposal_id));
+    if params.isolated_genesis_model(model).is_some() && paid["status"] == "matched" {
+        paid["input"]["source"] = json!("isolated-genesis-v1");
+    }
     let evidence = json!({
         "parent":parent.block,"model":model,"evaluatedDaa":evaluated.to_string(),
         "classRegisteredDaa":class.map(|row|row.registered_daa.to_string()),

@@ -36,9 +36,12 @@ pub(crate) async fn sign(
     let inventory = state.class(&class).ok_or_else(|| error("unknown model class"))?.artifact_root;
     let record = state.tir_class_v1(&class).ok_or_else(|| error("missing registered TIR program"))?;
     let checked = container::check_tir_container_binding_v1(&binding, &class, &inventory, record, head.daa_score).map_err(error)?;
-    let (bond, registrant) = container::palw_tir_container_binding_signer_v1(state, &binding)
-        .map_err(error)?
+    let legacy = container::palw_tir_container_binding_signer_v1(state, &binding).map_err(error)?;
+    let identity = state.model_registration_key(class);
+    let public_key = identity.as_deref().or_else(|| legacy.map(|(_, bond)| bond.pubkey.as_slice()))
         .ok_or_else(|| error("missing active registrant for this opening"))?;
+    let bond = legacy.map(|(key, _)| kaspa_consensus_core::palw_user_views_v1::palw_bond_key_text_v1(key));
+    let identity_id = identity.as_ref().map(|pk| kaspa_hashes::blake2b_512_address_payload(pk));
     let selected = node
         .client
         .get_palw_fence_schedule(kaspa_rpc_core::GetPalwFenceScheduleRequest { view: "mad2-admission".into(), key: class.to_string() })
@@ -51,13 +54,14 @@ pub(crate) async fn sign(
         || status["selectedBlock"] != pinned.to_string()
         || model["model"] != class.to_string()
         || model["registeredTirInventoryRoot"] != inventory.to_string()
-        || model["activeContainerRegistrantBond"] != kaspa_consensus_core::palw_user_views_v1::palw_bond_key_text_v1(bond)
+        || model["activeContainerRegistrantBond"] != serde_json::json!(bond)
+        || model["registrationIdentity"] != serde_json::json!(identity_id)
         || !model.get("containerBinding").is_some_and(serde_json::Value::is_null)
     {
         return Err(error("selected model, active registrant or binding differs from the reviewed parent"));
     }
     let key = keys.load_key()?;
-    if key.public_key() != registrant.pubkey.as_slice() {
+    if key.public_key() != public_key {
         return Err(error("signing key differs from the active registrant"));
     }
     let message = container::palw_tir_container_binding_message_v1(crate::bond::network_domain(&node), &binding);
@@ -73,7 +77,7 @@ pub(crate) async fn sign(
     println!(
         "{}",
         serde_json::json!({"class":class,"container":root,"inventory":inventory,"tokenizer":record.tokenizer_id,
-        "innerLeafCount":checked.inner_leaf_count,"registrantBond":kaspa_consensus_core::palw_user_views_v1::palw_bond_key_text_v1(bond),
+        "innerLeafCount":checked.inner_leaf_count,"registrantBond":bond,"registrationIdentity":identity_id,
         "message":message,"pinnedBlock":pinned,"object":output})
     );
     Ok(())

@@ -98,6 +98,11 @@ class Rules(TestCase):
                 with patch.object(direct_launch,'readback'),patch.object(direct_fees,'check'):
                     with self.assertRaisesRegex(ValueError,'physical slots'):
                         direct_wallet._funding_calendar(self.native,wire(32))
+                    # 48 turns and 14 retries, missing one seat.
+                    with self.assertRaisesRegex(ValueError,'physical slots'):
+                        direct_wallet._funding_calendar(self.native,wire(82))
+                    self.assertEqual(direct_wallet._funding_calendar(self.native,wire(83)),
+                                     direct_wallet.last_proposal(wire(83)))
                     self.assertEqual(direct_wallet._funding_calendar(self.native,wire(50000)),
                                      direct_wallet.last_proposal(wire(50000)))
                     with patch.dict(self.native,tb1Generation={}):
@@ -235,6 +240,69 @@ class Rules(TestCase):
         self.native['finalityDepth'] = 1
         self.native['build']['privateIntegrationConfig'] = True
 
+    def test_w14_first_lease_charges_untransferred_rounds_once(self):
+        self.reserved_pair()
+        self.native.update(splitGenesis=True,deferredListing=dict(model=h(6)))
+        cap = self.native['tb1CarriageCapacity']
+        # Synthetic lease with one market lane and no pre-existing holds.
+        # First verify the original smaller grant is still enforced.
+        resources = cap['schedule'].copy()
+        def check(stock,settled=0,begin=4,end=7):
+            listing = dict(model=h(6),openedMs=0,settledRounds=settled)
+            return c.opening_lease_stock(self.native,[*resources[:5],stock],listing,begin,end)
+        with self.assertRaisesRegex(ValueError,'native ceiling'):
+            check(7930177)
+        cap['schedule'][5] = cap['stage'][5]
+        for stock in (6291456,7930176):
+            with self.assertRaisesRegex(ValueError,'before transfer'):
+                check(stock)
+        selected = check(7930177)
+        self.assertEqual(selected['rounds'],[3,4])
+        self.assertEqual(selected['stock']['required'],7930176)
+        self.assertEqual(check(6291456,settled=5)['rounds'],[])
+        self.assertEqual(check(6291456,end=4,begin=2,settled=3)['rounds'],[])
+        with self.assertRaises(ValueError):
+            check(7930177,settled=41)
+
+    def test_reserved_market_operation_can_include_ready_only_on_split_genesis(self):
+        self.reserved_pair()
+        self.plan.update(operationEdge=0,marketReadyEdge=0)
+        def screen(split):
+            report = {}
+            preflight._candidate(preflight.Timeline(self.plan),self.plan,self.plan['candidates'][0],
+                                 dict(jobs=2,concurrentResources=[1]*6),report,commissioned=True,
+                                 per_edge=True,phases=c.profile_bounds(self.native)['controlPhases'],
+                                 market_operation=split)
+            return report
+        with self.assertRaises(ValueError):
+            screen(False)
+        with self.assertRaisesRegex(ValueError,'continuation authority'):
+            screen(True)
+        model = self.plan['firstModel']
+        self.plan['pin']['modelJobCounts'][model] = 3
+        self.plan['launch']['longRunLimits']['modelJobCounts'][model] = 3
+        self.plan['models'][model]['inputs'].extend(dict(transactionId=h(700),index=i) for i in range(8,12))
+        with self.assertRaisesRegex(ValueError,'no further initial-term'):
+            screen(True)
+        from test_tb1_direct_preflight import scenario
+        candidate = self.plan['candidates'][0]
+        candidate['terms'] = scenario(90)['terms']
+        candidate['terms'][0]['startEdge'] = 25
+        report = screen(True)
+        self.assertGreater(report['operationToReadyMs'],0)
+        for job in report['pair']:
+            review = job['phaseLowerBounds']['review']
+            self.assertEqual(review['lastEdge']-review['firstEdge'],2)
+            self.assertGreaterEqual(self.plan['opportunities'][review['firstEdge']]['clockMs'],review['throughMs']-30_000)
+            self.assertGreaterEqual(job['positions']['g14']['realMs']-job['positions']['panelCertificate']['realMs'],
+                                    self.plan['pairContracts'][0]['replay']['realMs'])
+            self.assertLessEqual(job['acceptingChildren']['g14']['clockMs'],review['throughMs'])
+            self.assertLess(job['acceptingChildren']['g14']['edge'],job['positions']['final']['edge'])
+        self.assertEqual(len(report['pair']),2)
+        for change in [dict(operationEdge=1),dict(marketReadyEdge=1)]:
+            with patch.dict(self.plan,change),self.assertRaises(ValueError):
+                screen(True)
+
     def selected_job(self):
         from types import SimpleNamespace
         from testnet12_tb1_edge_worker.direct_resident import _point
@@ -274,16 +342,20 @@ class Rules(TestCase):
             return deepcopy(answers[i])
         from hashlib import blake2b
         payer = blake2b(bytes(2592),key=b'kaspa-pq-v2/address/mldsa87').hexdigest()
+        supplier = h(701)
+        stock = [(h(702)+':'+str(k), 12, supplier) for k in range(4)]
         def rpc(i,method,options):
             if method == 'getMempoolEntries':
                 return dict(mempoolEntries=[])
             self.assertEqual(method,'getPalwAcceptanceReads')
-            self.assertEqual(options['outpoints'],[h(700)+':'+str(i) for i in (0,2,1,3)])
+            self.assertEqual(options['outpoints'],[h(700)+':'+str(i) for i in (0,2,1,3)]+[s[0] for s in stock])
             coins = [dict(present=True,outpoint=k,scriptVersion=0,scriptHex='76c440'+payer+'88a6',
                           amount=20,isCoinbase=True,blockDaaScore=7) for k in options['outpoints']]
+            for coin in coins[4:]:
+                coin['scriptHex'] = '76c440'+supplier+'88a6'
             return dict(sink=tip,virtualDaa=14,available=True,reserveBalances=[],outpoints=coins)
         cli = SimpleNamespace(nodes=list(range(8)),observe=observe,rpc=rpc)
-        return dict(cli=cli,rows=rows,view=view,root=root,offer=bytes(raw),plan=plan,terms=terms),answers
+        return dict(cli=cli,rows=rows,view=view,root=root,offer=bytes(raw),plan=plan,terms=terms,supplier_stock=stock),answers
 
     def test_w13_selected_job_supply_is_scoped_to_one_offer_and_eight_readers(self):
         live,answers = self.selected_job()
@@ -307,7 +379,7 @@ class Rules(TestCase):
         def changed(i,method,options):
             value = rpc(i,method,options)
             if i == 7 and method == 'getPalwAcceptanceReads':
-                value['outpoints'][-1].update(change)
+                value['outpoints'][3].update(change)
             if i == 7 and method == 'getMempoolEntries' and not change:
                 pending = live['terms']['review_fee_inputs'][1]
                 value['mempoolEntries'] = [dict(transaction=dict(inputs=[dict(previousOutpoint=pending)]))]
@@ -317,6 +389,30 @@ class Rules(TestCase):
                              ({'scriptHex':''},ValueError),({'blockDaaScore':10},Pending),({'amount':21},ValueError)]:
             with self.subTest(record=record),patch.dict(change,record),self.assertRaises(error):
                 preflight.require_supply(self.native,self.plan,live_job=live)
+
+    def test_w13_checks_supplier_second_job_on_every_reader(self):
+        from testnet12_tb1_edge_worker.direct_fleet import Pending
+        live,_ = self.selected_job()
+        rpc = live['cli'].rpc
+        def read():
+            preflight.require_supply(self.native,self.plan,live_job=live)
+        change = {}
+        def changed(i,method,options):
+            value = rpc(i,method,options)
+            if i == 6 and method == 'getPalwAcceptanceReads':
+                value['outpoints'][-1].update(change)
+            if i == 6 and method == 'getMempoolEntries' and not change:
+                coin = dict(transactionId=h(702),index=3)
+                value['mempoolEntries'] = [dict(transaction=dict(inputs=[dict(previousOutpoint=coin)]))]
+            return value
+        live['cli'].rpc = changed
+        for record,error in [({},Pending),({'present':False},ValueError),({'amount':12},ValueError),
+                             ({'scriptHex':''},ValueError),({'blockDaaScore':10},Pending),({'amount':21},ValueError)]:
+            with self.subTest(record=record),patch.dict(change,record),self.assertRaises(error):
+                read()
+        live['supplier_stock'][-1] = (h(700)+':3',12,h(701))
+        with self.assertRaisesRegex(ValueError,'repeated or incomplete'):
+            read()
 
     def test_w13_rejects_stale_and_different_selected_job_quotes(self):
         from testnet12_tb1_edge_worker.direct_fleet import Pending
@@ -353,6 +449,32 @@ class Rules(TestCase):
             with self.assertRaisesRegex(ValueError,'pre-Start position'):
                 direct_resident._projection(plan,service,self.native,fixed,preparing=True)
 
+    def test_w14_operator_confirmations_are_due_before_start_during_operation(self):
+        from test_tb1_direct_continuation import grant
+        from testnet12_tb1_edge_worker import direct_continuation
+        self.reserved_pair()
+        _,service,candidate,plan,_ = grant()
+        candidate['terms'][0]['startEdge'] = 25
+        service.update(operationEdge=10,marketReadyEdge=9)
+        candidate['seatRegistrationEdges'] = [11,12,13,14]
+        for row in service['models'].values():
+            row['matureEdge'] = 5
+            row['effectiveEdge'] = 8
+        with self.assertRaises(ValueError):
+            direct_continuation._screen(plan,service,candidate,native=self.native)
+        native = dict(self.native,splitGenesis=True)
+        direct_continuation._screen(plan,service,candidate,native=native)
+        report = {}
+        t = preflight.Timeline(service)
+        preflight._candidate(t,service,candidate,preflight._fleet(service,t),report,commissioned=True,
+                             per_edge=True,phases=c.profile_bounds(native)['controlPhases'],market_operation=True)
+        third = report['continuation']
+        self.assertGreater(third['positions']['job']['edge'],report['pair'][1]['acceptingChildren']['final']['edge'])
+        self.assertGreater(third['acceptingChildren']['final']['edge'],third['positions']['final']['edge'])
+        with patch.dict(service['pairContracts'][1],deadlineMs=third['acceptingChildren']['final']['clockMs']):
+            with self.assertRaises(ValueError):
+                direct_continuation._screen(plan,service,candidate,native=native)
+
     def test_unsigned_pair_is_never_a_live_projection(self):
         from testnet12_tb1_edge_worker import direct_resident
         self.reserved_pair()
@@ -372,6 +494,30 @@ class Rules(TestCase):
             with self.assertRaisesRegex(ValueError,'changed manifest'):
                 preflight.unsigned_preparation(self.native,self.plan,fixed,0)
 
+    def test_pair_windows_cannot_both_spend_the_boundary_slot(self):
+        self.reserved_pair()
+        rule = dict(self.r, propagationMs=80)
+        base = rule['originMs']
+        end = base + 3_500
+        # Only the fourth slot overlaps. Each of the four-slot windows
+        # alone has three live turns under every one-seat outage.
+        first = (4, "original", base, end, 2)
+        second = (4, "panel", end, base+6_999, 2)
+        for phase in (first, second):
+            self.assertEqual(len(c.pair_slot_floor(rule,[phase])),1)
+        with self.assertRaisesRegex(ValueError, "panel physical slots exhausted"):
+            c.pair_slot_floor(rule,[first,second])
+        rows = c.pair_slot_floor(rule,[first,(*second[:3],base+7_999,2)])
+        self.assertTrue(all(a < b for a,b in zip(*(r["lastSlotByOutageOffset"] for r in rows))))
+
+    def test_slot_verification_includes_final_clock_margin(self):
+        self.reserved_pair()
+        rule = self.r
+        base = rule['originMs']
+        hi = base + 2*rule['skewMs'] + c._latency(rule)
+        self.assertEqual(c._slot_candidates(rule,1000,base,hi)[-1],[0])
+        self.assertFalse(c._slot_candidates(rule,1000,base,hi-1)[-1])
+
     def test_unsigned_pair_checks_last_physical_slot_after_outage_and_retry(self):
         self.reserved_pair()
         def check(slots):
@@ -383,7 +529,19 @@ class Rules(TestCase):
                 patch('testnet12_tb1_edge_worker.direct_fees.check'):
             # S=3000s. Four remaining turns cover two positions plus one
             # retry after any single outage. Three do not.
-            self.assertFalse(check(3484)['projected'])
+            result = check(3484)
+            self.assertFalse(result['projected'])
+            from testnet12_tb1_edge_worker import direct_wallet
+            from paid_direct_genesis import WIRE_SIZE
+            def before_funding(count):
+                r = self.r
+                raw = b'MSKPDW13'+bytes(WIRE_SIZE-8)+c.CARRIAGE.pack(
+                    6,r['originMs'],r['intervalMs'],count,*r['order'],1,3,*(r[k] for k in c.DELAYS))
+                return preflight.pair_calendar(direct_wallet.predecessor_rule(raw),c.profile_bounds(self.native),
+                    self.plan['originMs'],self.plan['candidates'][0]['terms'][0]['coverageUntilMs'],result['pair'])
+            self.assertEqual(before_funding(3484), result['physicalSlotFloor'])
+            with self.assertRaisesRegex(ValueError,'final physical slots exhausted in cycle 5'):
+                before_funding(3483)
             with self.assertRaisesRegex(ValueError,'final physical slots exhausted in cycle 5'):
                 check(3483)
 

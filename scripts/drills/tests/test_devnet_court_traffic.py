@@ -111,6 +111,53 @@ class CourtTraffic(unittest.TestCase):
         with self.assertRaises(ValueError):
             t.settlement(view)
 
+    def test_private_transport_has_no_payable_amount(self):
+        row=dict(self.row,directChargeSompi=0)
+        t.measurement(row,'normal',self.peers,native=True)
+        for n in (None,False,1):
+            with self.assertRaises(ValueError):
+                t.measurement(dict(row,directChargeSompi=n),'normal',self.peers,native=True)
+
+    def test_original_case_batch_has_one_output_per_unit_and_one_debit(self):
+        def native(batch):
+            doc=payments(False)
+            doc['contract']='CaseC/op12'
+            for i,item in enumerate(doc['units']):
+                item.update(request=h(10),result=h(11),terms=h(51),unit=i*2)
+                if item['status']!='fulfilled':
+                    continue
+                point=dict(transactionId=h(50 if batch else i+1),index=i if batch else 0)
+                item['payment']=point
+                doc['outputs'][i].update(point)
+            doc['outputs'][2]['transactionId']=doc['units'][3]['return']['transactionId']=h(4)
+            return doc
+        payments_a=native(False)
+        payments_b=native(True)
+        row=dict(self.row,directChargeSompi=0,individual=payments_a,batched=payments_b,restored=payments_b,
+                 pruned=payments_b,archival=payments_b,duplicateDebits=0,heldDisputes=True,
+                 individualState=h(18),batchState=h(18))
+        t.measurement(row,'reorg',self.peers,native=True)
+        for change in [dict(unit=0),dict(terms=h(53)),dict(receipt=h(41)),dict(request=h(20)),
+                       dict(payment=payments_b['units'][0]['payment']),dict(result=h(22))]:
+            with patch.dict(payments_b['units'][1],change), self.assertRaises(ValueError):
+                t.measurement(row,'restart',self.peers,native=True)
+        with patch.dict(payments_b['units'][2],unit=0), self.assertRaises(ValueError):
+            t.measurement(row,'restart',self.peers,native=True)
+        with patch.dict(payments_b['outputs'][2],transactionId=h(50),index=2), \
+                patch.dict(payments_b['units'][3]['return'],transactionId=h(50),index=2), self.assertRaises(ValueError):
+            t.measurement(row,'restart',self.peers,native=True)
+        with self.assertRaises(ValueError):
+            t.measurement(dict(row,batched=payments_a),'restart',self.peers,native=True)
+        with self.assertRaises(ValueError):
+            t.measurement(dict(row,archival=payments(True)),'reorg',self.peers,native=True)
+
+    def test_matching_amounts_cannot_replace_the_original_receipt(self):
+        row=dict(self.row,individual=payments(False),batched=payments(True),restored=payments(True),
+                 duplicateDebits=0,heldDisputes=True,individualState=h(18),batchState=h(18))
+        row['individual']['units'][0]['receipt']=h(99)
+        with self.assertRaisesRegex(ValueError,'different fulfilment'):
+            t.measurement(row,'restart',self.peers)
+
     def test_recovery_checks_receipts_and_both_ibd_views(self):
         row=dict(self.row,individual=payments(False),batched=payments(True),restored=payments(True),
                  pruned=payments(True),archival=payments(True),duplicateDebits=0,heldDisputes=True,

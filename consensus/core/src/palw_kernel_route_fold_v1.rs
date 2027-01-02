@@ -613,7 +613,7 @@ fn route_policies(
     builder: &TransitionBuilder<'_>,
 ) -> Result<(misaka_palw_kernel::ledger::LedgerPolicyV1, Option<misaka_palw_kernel::opv::OpvPolicyV1>, Option<u64>), PalwStateV2Error>
 {
-    let Some(extras) = builder.extras.kernel_route.as_ref() else {
+    let Some(extras) = builder.extras.kernel_route.as_ref().or(builder.extras.initial_market_route.as_deref()) else {
         return Err(refused("palw_probabilistic_constraints_v1 is not in force at this block"));
     };
     let mut policy = palw_kernel_route_policy_v1(extras.network_domain, extras.ruleset_digest);

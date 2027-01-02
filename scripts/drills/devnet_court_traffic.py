@@ -18,7 +18,9 @@ def models(plan):
         return None
     from paid_model_admission_fleet import BASE
     result = sorted(plan['longRunLimits']['modelJobCounts'])
-    require(len(result)==6 and BASE not in result and all(map(identity,result)), 'different Court model set')
+    from paid_model_admission_fleet import expected_ids
+    expected_ids([BASE, *result], initial=plan.get("genesisModels"))
+    require(BASE not in result and all(map(identity,result)), 'different Court model set')
     return result
 
 
@@ -126,20 +128,24 @@ def check_resident(root, data, pins, checked, used, sample):
 def settlement(view):
     """Compare principal attributed to original service units, not carrier fees.
 
-    A single selected ordinary output may cover multiple fulfilments. Its
-    contributions must partition the entire amount. Never count one amount per
-    receipt. Transaction identifiers may differ between equivalent packings.
+    CaseC op12 spends one C coin with a distinct output per first receipt.
+    Older diagnostic data using 32-byte transaction IDs and shared outputs
+    can be read separately. Never combine the two formats.
     """
     require(type(view) is dict, 'missing Court settlement observation')
     units = view.get('units')
     outputs = view.get('outputs')
     require(type(units) is list and units and type(outputs) is list, 'missing service or selected outputs')
     remaining = {}
+    native = view.get('contract') == 'CaseC/op12'
+    require(native or 'contract' not in view, 'unknown settlement contract')
+    receipts = set()
     for out in outputs:
         tx = out['transactionId']
         index = count(out['index'])
         amount = count(out['sompi'])
-        require(type(tx) is str and re.fullmatch('[0-9a-f]{64}',tx) and int(tx,16) and index < 2**32
+        valid = identity(tx) if native else type(tx) is str and re.fullmatch('[0-9a-f]{64}',tx) and int(tx,16)
+        require(valid and index < 2**32
                 and identity(out['recipient']) and amount and (tx,index) not in remaining,
                 'repeated or invalid selected payment output')
         remaining[tx,index] = (out['recipient'],amount)
@@ -158,7 +164,9 @@ def settlement(view):
         elif item['status']=='refunded':
             require(refund==reserved, 'incomplete returned principal')
         else:
-            require(identity(item['receipt']) and paid>0 and held==0, 'missing earned service receipt')
+            require(identity(item['receipt']) and paid>0 and held==0
+                    and (not native or item['receipt'] not in receipts), 'missing or repeated earned service receipt')
+            receipts.add(item['receipt'])
         for field,amount,owner in (('payment',paid,item['recipient']),('return',refund,item['payer'])):
             point=item.get(field)
             if not amount:
@@ -168,12 +176,16 @@ def settlement(view):
             key=point['transactionId'],count(point['index'])
             require(key in remaining, 'unknown or already consumed payment')
             recipient,left=remaining[key]
-            require(owner==recipient and amount<=left, 'wrong payee or overdrawn payment')
+            require(owner==recipient and amount<=left and (not native or field!='payment' or amount==left),
+                    'wrong payee, shared op12 output or overdrawn payment')
             if amount==left:
                 del remaining[key]
             else:
                 remaining[key]=(recipient,left-amount)
+        # Packing can change the selected outpoints, never the underlying
+        # fulfilled unit or the receipt used to recognize its payment.
         by_unit[unit]=dict(terms=item['terms'],payer=item['payer'],recipient=item['recipient'],
+                           receipt=item.get('receipt') if item['status']=='fulfilled' else None,
                            status=item['status'],reserved=reserved,paid=paid,refund=refund,held=held)
         selected[unit]=(item.get('receipt'),item.get('payment'),item.get('return'))
         totals=[count(a+b) for a,b in zip(totals,amounts,strict=True)]
@@ -182,7 +194,35 @@ def settlement(view):
     return by_unit,selected
 
 
-def measurement(row, scenario, peers):
+def case_payments(view, *, batch):
+    """Verify selected op12 receipt ordering, consent group and gross amount."""
+    require(view.get('contract')=='CaseC/op12', 'missing original CaseC contract')
+    ledger = settlement(view)
+    groups = {}
+    seen = set()
+    returned = set()
+    for row in view['units']:
+        if row['refund']:
+            returned.add(row['return']['transactionId'])
+        scope = (row['request'],row['result'],row['terms'],row['payer'],row['recipient'])
+        key = (row['request'],row['result'],count(row['unit']))
+        require(all(map(identity,scope)) and key not in seen, 'missing or duplicate CaseC unit')
+        seen.add(key)
+        ledger[0][row['obligation']].update(request=key[0],result=key[1],unit=key[2])
+        if row['status']!='fulfilled':
+            continue
+        groups.setdefault(row['payment']['transactionId'],[]).append((scope,row))
+    require(returned.isdisjoint(groups), 'op12 cannot issue a separate refund')
+    require(groups and any(len(g)>1 for g in groups.values()) == batch,
+            'missing individual or batched payments')
+    for group in groups.values():
+        ordered = sorted(group,key=lambda e:e[1]['unit'])
+        require(all(scope==ordered[0][0] and row['payment']['index']==index
+                    for index,(scope,row) in enumerate(ordered)), 'mixed CaseC obligations or reordered op12 outputs')
+    return ledger
+
+
+def measurement(row, scenario, peers, *, native=False):
     require(scenario in SCENARIOS and row['kind']=='measured' and identity(row['claim']) and identity(row['window']),
             'missing selected Court receipt or substituted estimates')
     traffic = row['traffic']
@@ -199,6 +239,8 @@ def measurement(row, scenario, peers):
             and row['totalReceivedBytes']>=row['publicWireBytes'], 'missing signed or framed traffic')
     require(count(row['privateBodiesBroadcast'])==0 and count(row['privateFaultSlashes'])==0,
             'private transfer disclosed or used as culpability')
+    if native:
+        require(count(row.get('directChargeSompi'))==0, 'ordinary private acquisition cannot create a charge')
     if scenario=='normal':
         providers=row.get('contactedProviders')
         require(type(providers) is list and all(text(p) for p in providers)
@@ -228,17 +270,19 @@ def measurement(row, scenario, peers):
                 and identity(row['individualState']) and row['individualState']==row['batchState'],
                 'different payment, refund or balance after recovery')
         # State hashes alone cannot distinguish two absent measurements.
-        individual,_ = settlement(row.get('individual',{}))
-        batched = settlement(row.get('batched',{}))
+        def read_settlement(view, batch=True):
+            return case_payments(view,batch=batch) if native else settlement(view)
+        individual,_ = read_settlement(row.get('individual',{}),False)
+        batched = read_settlement(row.get('batched',{}))
         require(individual==batched[0] and any(item['paid'] for item in individual.values()),
                 'different fulfilment, unobserved service payment or substituted terms')
         if scenario in ('restart','reorg'):
-            require(settlement(row.get('restored',{}))==batched,
+            require(read_settlement(row.get('restored',{}))==batched,
                     'changed or missing restored payment outputs')
         if scenario=='reorg':
             for mode in ('pruned','archival'):
                 restored=row.get(mode,{})
-                require(settlement(restored)==batched,
+                require(read_settlement(restored)==batched,
                         'different IBD service receipts')
 
 
@@ -248,7 +292,7 @@ def verify(root,data,bundle,doc):
         return
     evidence = read(root,data,doc,PATH)
     require(all(evidence[k]==data[k] for k in ('session','commit','binarySha256'))
-            and len(data['courtModels'])==6 and sorted(evidence['models'])==data['courtModels'],
+            and len(data['courtModels']) == (5 if data.get('paidModelProfile') == 'W15' else 6) and sorted(evidence['models'])==data['courtModels'],
             'different Court candidate, session or model')
     pins = {src['path']:src['sha256'] for src in doc['sources']}
     seen,checked,used = set(),set(),set()
@@ -260,7 +304,7 @@ def verify(root,data,bundle,doc):
             seen.add(path)
             sample=read(root,data,doc,path)
             require(sample['model']==model and sample['scenario']==scenario, 'wrong Court trace')
-            measurement(sample,scenario,bundle['peers'])
+            measurement(sample,scenario,bundle['peers'],native=data.get('courtReceiptPolicy')=='original-contract-v1')
             require(claims.setdefault(sample['claim'],model)==model, 'Claim reused across models')
             if scenario=='normal' or 'residentFrames' in sample:
                 check_resident(root,data,pins,checked,used,sample)

@@ -87,9 +87,10 @@ impl SeriesAssignment {
     }
 
     pub(super) fn quote_assignment(
-        self, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2, genesis: Hash64,
+        self, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2, params: &kaspa_consensus_core::config::params::Params,
         index: usize, prior: &[Option<AssignmentPin>], directory: &Path, pin: Option<&AssignmentPin>,
     ) -> Result<QuotedAssignment, crate::CliError> {
+        let genesis = params.genesis.hash;
         let selector = match self.resolve(index, prior) {
             Ok(selector) => selector,
             Err(_) if matches!(self, Self::Prior { successor_of_job } if successor_of_job < index) => {
@@ -111,7 +112,7 @@ impl SeriesAssignment {
                 if registration.try_exists().map_err(error)? {
                     return Err(error("saved registration lacks its eligible successor binding"));
                 }
-                selector.quote_eligible(state)?
+                selector.quote_eligible(state, params)?
             }
             Assignment::Successor { successor_of } => {
                 if registration.try_exists().map_err(error)? {
@@ -831,7 +832,7 @@ pub(crate) async fn run(
             let directory=root.join(selector.directory_name());
             let retained=JobGuard::recorded_assignment(&directory,series.genesis)?;
             let (resolved, detached) = match selector.quote_assignment(
-                &view.state, series.genesis, index, &prior, &directory, retained.as_ref(),
+                &view.state, &node.params, index, &prior, &directory, retained.as_ref(),
             )? {
                 QuotedAssignment::Current(id) => (id, None),
                 QuotedAssignment::Detached(id) => (None, Some(id)),
@@ -1187,7 +1188,7 @@ mod tests {
         let state = kaspa_consensus_core::palw_state_v2::PalwChainStateV2::genesis();
         let h = Hash64::from_u64_word;
         let selector = SeriesAssignment::Selected(Assignment::Successor { successor_of:h(2) });
-        let quote = || selector.quote_assignment(&state, h(1), 0, &[], directory, None);
+        let quote = || selector.quote_assignment(&state, &crate::paid_submission::assignment::test_params(h(1)), 0, &[], directory, None);
         assert!(matches!(quote().unwrap(), QuotedAssignment::Current(None)));
         assert_eq!(std::fs::read_dir(directory).unwrap().count(), 0);
         std::fs::write(directory.join("registration.json"), b"signed").unwrap();
@@ -1198,7 +1199,7 @@ mod tests {
         std::fs::write(&binding, &bytes).unwrap();
         assert!(matches!(quote().unwrap(), QuotedAssignment::Detached(id) if id == h(3)));
         let next = SeriesAssignment::Prior { successor_of_job:0 };
-        assert!(matches!(next.quote_assignment(&state, h(1), 1, &[None], directory, None).unwrap(),
+        assert!(matches!(next.quote_assignment(&state, &crate::paid_submission::assignment::test_params(h(1)), 1, &[None], directory, None).unwrap(),
             QuotedAssignment::Current(None)));
         assert_eq!(std::fs::read_to_string(&binding).unwrap(), bytes);
     }

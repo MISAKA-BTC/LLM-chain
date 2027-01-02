@@ -168,7 +168,8 @@ impl Series {
     fn check_member(&self, o: &Observation, cursor: Point, g: &Grant) -> CliResult {
         let item = self.item(o)?;
         g.check(o)?;
-        if g.scope != item.scope
+        if !g.batch.is_empty()
+            || g.scope != item.scope
             || g.debit != cursor
             || g.fee_input != item.fee_input
             || g.registration_input != item.registration_input
@@ -242,6 +243,7 @@ impl Series {
         }
         let terms = plan.terms();
         let g = Grant {
+            batch: Vec::new(),
             genesis: self.genesis,
             assignment: self.assignment,
             request: item.request,
@@ -781,6 +783,7 @@ mod tests {
             event_ordinal: 0,
         };
         let mut g = Grant {
+            batch: Vec::new(),
             genesis: s.genesis,
             assignment: s.assignment,
             request: h(9),
@@ -826,6 +829,25 @@ mod tests {
         }
         assert!(g.match_scoped_receipt((SourceScopeV2 { source: h(34), ..scope }, fees)).is_err());
         let first = g.operation().unwrap();
+        {
+            let line = |unit, response| CasePaymentLine { unit, response, amount: 10, carrier: h(44), ordered_carrier_index: None };
+            let before = digest(&g).unwrap();
+            assert!(serde_json::to_value(&g).unwrap().get("batch").is_none());
+            g.batch = vec![line(g.unit, g.response), line(g.unit + 1, receipt(5))];
+            let directory = tempfile::tempdir().unwrap();
+            let journal = directory.path().join("journal");
+            std::fs::create_dir(&journal).unwrap();
+            let batch = g.hold(&journal, digest(&g).unwrap()).unwrap();
+            assert_eq!(batch.keys.len(), 5);
+            let root = directory.path().join("book");
+            batch.prepare(&root, Mode::Fresh).unwrap().commit().unwrap();
+            let (_, op) = g.operations().unwrap()[1];
+            assert!(scope::preflight(&root, g.genesis, op, op).is_err());
+            g.batch.swap(0, 1);
+            assert!(g.operations().is_err());
+            g.batch.clear();
+            assert_eq!(digest(&g).unwrap(), before);
+        }
         assert_ne!(first, legacy);
         g.request = h(10);
         assert_eq!(g.operation().unwrap(), first);

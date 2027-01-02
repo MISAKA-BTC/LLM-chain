@@ -50,6 +50,25 @@ class Original(TestCase):
         with patch.dict(self.jobs[0],prompt=[2,1]),self.assertRaises(ValueError):
             self.check()
 
+    def test_response_stock_uses_the_supplier_and_the_whole_pair_mandate(self):
+        from testnet12_tb1_edge_worker import direct_allocation
+        public = [bytes([i])*2592 for i in (1,2,3)]
+        expected = blake2b(public[2],key=b'kaspa-pq-v2/address/mldsa87').hexdigest()
+        duty = dict(local_evidence=dict(concurrent_cases=2,openings_per_case=859))
+        def read():
+            return o.response_stock(None,self.native,self.plan,self.service)
+        with patch.object(o,'validate',return_value=([],public)),patch.object(direct_allocation,'_duty',return_value=duty):
+            self.assertEqual(read(),[(h(20)+':'+str(i),1,expected) for i in range(12,16)])
+            self.service['models'][h(1)]['twoClaimReserveSompi'] = 10
+            with self.assertRaisesRegex(ValueError,'confirmed change'):
+                read()
+            for row in self.jobs:
+                row['supplier'].update(reuseResponseChange=True,maximumTotalFee=3436)
+            self.assertEqual(read(),[(h(20)+':'+str(i),1718,expected) for i in range(12,16)])
+            self.jobs[1]['supplier']['responseFees'][1] = 2**64-1
+            with self.assertRaises(ValueError):
+                read()
+
     def test_template_only_after_joint_ready_and_all_consents(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()

@@ -53,13 +53,19 @@ REGRESSION = {"A08": "deadlines", "A11": "lateRejection", "B09": "deadlines", "C
               "D10": "display", "D11": "legacyContracts"}
 
 
-def plan(groups):
+def signals(case, w15):
+    if w15 and case == "B01":
+        return ["admission", "fiveConcurrentModels", "marketOverlap"]
+    return SIGNALS[case].split()
+
+
+def plan(groups, *, w15=False):
     ids = [k for _, cases in SUITES.values() for k in cases.split()]
     require(len(ids) == len(set(ids)) and set(ids) == set(matrix.IDS) | set(groups)
             and set(SIGNALS) == set(matrix.IDS), "incorrect five-suite catalog")
     return {name: dict(title=title, cases=cases.split(), shared=ALSO.get(name, []),
                        file=f"suites/{name}.json",
-                       signals={k: SIGNALS[k].split() for k in cases.split() if k in SIGNALS},
+                       signals={k: signals(k, w15) for k in cases.split() if k in SIGNALS},
                        regression={k: REGRESSION[k] for k in cases.split() if k in REGRESSION})
             for name, (title, cases) in SUITES.items()}
 
@@ -100,7 +106,7 @@ def verify_live(case, doc):
         intervals = [item["activeMs"] for item in doc["paidModels"]] + [doc["marketActiveMs"]]
         require(all(type(x) is list and len(x) == 2 and all(type(t) is int and t >= 0 for t in x)
                     for x in intervals) and max(x[0] for x in intervals) < min(x[1] for x in intervals),
-                "market and six paid workers did not overlap")
+                "market and all paid workers did not overlap")
 
 
 def extract(bundle, data, case, *, root):
@@ -116,7 +122,7 @@ def extract(bundle, data, case, *, root):
     pins = {s["path"] for s in doc["sources"]}
     if case in SIGNALS:
         events = doc["signals"]
-        require(set(events) == set(SIGNALS[case].split()), "missing or unexpected measurements")
+        require(set(events) == set(signals(case, data.get("paidModelProfile") == "W15")), "missing or unexpected measurements")
         for key, sample in events.items():
             require(sample["source"] in pins and sample["ok"] is True, "unverified measurement "+key)
             require(sample["mode"] == "live" or (sample["mode"] == "regression" and key == REGRESSION.get(case)),
@@ -163,7 +169,7 @@ def overlap(root, data):
             models = doc["observations"]["B01"]
     for left, right in [item["activeMs"] for item in models["paidModels"]] + [models["marketActiveMs"]]:
         begin, end = max(begin, left), min(end, right)
-    require(begin < end, "five observers, six models and market did not overlap")
+    require(begin < end, "five observers, all paid models and market did not overlap")
     return [begin, end]
 
 
@@ -267,7 +273,7 @@ def collect(path, output, *, interrupted=False, trace=None):
             "need an unused opening ledger")
     data["openingLedger"] = path.name
     data["sourceLedgerSha256"] = sha256(raw).hexdigest()
-    catalog = plan(session.GROUPS)
+    catalog = plan(session.GROUPS, w15=data.get("paidModelProfile") == "W15")
     by_id = {x["id"]: x for x in rows}
 
     def read_suite(name):
@@ -355,12 +361,11 @@ def collect(path, output, *, interrupted=False, trace=None):
                                 next="同じ8台で運転枠内の連続360周期と合意時計を照合")
     # Preserve independent results when a cross-suite lineage or the final
     # three-network comparison is inconsistent.
-    if all(by_id[k]["status"] == "PASS" for k in ("C01", "C03", "C05")):
-        award, payment, spend = (session.receipt_for(root, data, by_id[k]) for k in ("C01", "C03", "C05"))
-        if payment["awardBlock"] != award["awardBlock"]:
-            by_id["C03"].update(status="FAIL", result="別の受賞ブロックを決済")
-        if spend["job"] != award["job"] or spend["reinvestedInput"] != payment["settledOutput"]:
-            by_id["C05"].update(status="FAIL", result="再投資の原資が不一致")
+    receipts = {k:session.receipt_for(root, data, by_id[k]) for k in ("C01","C03","C05")
+                if by_id[k]["status"] == "PASS"}
+    for case, (status, reason) in session.reward_lineage(receipts).items():
+        by_id[case].update(status=status, result=reason,
+                           next="同一会期の受賞ブロック、成熟決済出力と後続Jobの支出入力を再照合")
     if by_id["B01"]["status"] == "PASS" and any(not os.path.lexists(root/v["file"]) for v in catalog.values()):
         by_id["B01"].update(status="PARTIAL", result="5試験の同時稼働を確認する原本が不足")
     elif by_id["B01"]["status"] == "PASS":

@@ -44,7 +44,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let parsed = GenesisManifest::load_pinned(network, manifest.as_ref(), pin)?;
     let summary = parsed.summary()?;
-    let listing = summary.get("deferredListing").ok_or("expected a deferred model listing")?;
+    let listing = summary.get("deferredListing").or_else(||summary["genesisModels"].get(0)).ok_or("expected a pinned first listing")?;
     let params = parsed.assemble(economics.as_ref())?;
     let model: Value = serde_json::from_slice(&fs::read(s.join("smol-devnet-candidate.json"))?)?;
     let class_id: Hash64 = model["classId"].as_str().ok_or("class")?.parse()?;

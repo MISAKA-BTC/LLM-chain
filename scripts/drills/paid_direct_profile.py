@@ -49,6 +49,14 @@ class Profile:
         p2 = native['isolatedGc2']
         policy = native['minimalGc2Activation']
         initial = native['tb1DirectService']
+        if 'genesisModels' in native or 'genesisModels' in self.service.get('pin', {}):
+            rows = native.get('genesisModels')
+            plans = self.service['pin']
+            from paid_genesis_models import job_catalog
+            decisions = job_catalog(rows, fleet="longRunLimits" in self.service["launch"])
+            require(rows == plans.get('genesisModels') == self.service["launch"].get("genesisModels")
+                    and plans.get('modelDecisions') == decisions,
+                    'different Genesis models or decision references in the resident launch')
         require('recoveryDaa' not in native and 'predecessorPlan' not in native
                 and initial['configuration'] == self.service['configuration']
                 and initial['rulesId'] == self.service['rulesId']
@@ -67,7 +75,7 @@ class Profile:
 def direct_profile(launch, topology):
     network, wire, digest, economics = topology['profile']
     with Path(wire).open('rb') as stream:
-        direct = stream.read(8) in (b'MSKPDW10', b'MSKPDW11', b'MSKPDW12', b'MSKPDW13')
+        direct = stream.read(8) in (b'MSKPDW10', b'MSKPDW11', b'MSKPDW12', b'MSKPDW13', b'MSKPDW14', b'MSKPDW15')
     requested = 'directService' in launch or any(k in obj for k, _, _ in SELECTORS for obj in (launch, topology))
     if not direct:
         require(not requested, 'direct paid selectors require W10 Genesis')

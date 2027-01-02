@@ -81,6 +81,8 @@ pub struct GenesisManifest {
     rolling_court: Option<crate::palw_tb1::common_role::handover::CourtSchedule>,
     #[borsh(skip)]
     pub(super) model: Option<GenesisTirModel>,
+    #[borsh(skip)]
+    pub(super) initial: Vec<initial_models::Initial>,
     magic: [u8; 8],
     suffix: u32,
     full_daa: u64,
@@ -193,7 +195,25 @@ impl std::fmt::Debug for GenesisManifest {
     }
 }
 
+mod initial_models;
+const INITIAL_MODELS: [u8; 8] = *b"MSKPDW15";
+const SPLIT_GENESIS: [u8; 8] = *b"MSKPDW14";
+
 impl GenesisManifest {
+    pub(super) fn split_genesis(&self) -> bool {
+        self.magic == SPLIT_GENESIS || self.magic == INITIAL_MODELS
+    }
+
+    fn valid_opening(&self) -> bool {
+        if self.split_genesis() {
+            (self.full_daa, self.recovery_daa) == (9, 10)
+                && self.carriage.is_some_and(|rules| rules.reserved_control())
+                && self.direct.as_ref().is_some_and(|direct| direct.seats.iter().enumerate().all(|(i, s)| s.index as usize == i))
+        } else {
+            self.full_daa > 14
+        }
+    }
+
     fn deferred_duty(&self) -> bool {
         self.calendar_magic() == *b"MSKPDV03"
             || self.direct.as_ref().is_some_and(|c| c.version == crate::palw_tb1::direct::AUTHENTICATED)
@@ -232,6 +252,21 @@ impl GenesisManifest {
                 Some((class_id, artifact_root, admission)),
             _ => None,
         });
+        if self.magic == INITIAL_MODELS {
+            let mut bindings = bundle.genesis_objects.iter().filter_map(|object| match object {
+                PalwConsensusObjectV2::TirClassContainerBoundV1 { binding, signature } => Some((binding, signature)),
+                _ => None,
+            });
+            return matches!(self.initial.len(), 1 | initial_models::FLEET_SIZE) && self.initial.iter().enumerate().all(|(index, m)| {
+                if index > 0 && bindings.next().is_none_or(|(b, sig)| !sig.is_empty() || Some(b) != m.binding.as_ref()) {
+                    return false;
+                }
+                rows.next().is_some_and(|(id, root, admission)| {
+                    *id == m.model && *root == m.opening.0 && admission.class == m.opening.1
+                        && admission.registrant_bond == palw_genesis_registrant_bond_v1() && admission.signature.is_empty()
+                })
+            }) && rows.next().is_none() && bindings.next().is_none()
+        }
         rows.next().is_some_and(|(id, root, admission)| {
             root == inventory && *id == class.class_id(inventory) && admission.class == *class
                 && admission.registrant_bond == palw_genesis_registrant_bond_v1() && admission.signature.is_empty()
@@ -240,12 +275,13 @@ impl GenesisManifest {
 
     /// A genesis TIR class has no registrant. Its dedicated treasury funds committee enrollment.
     pub fn model_enrollment_payer(&self, class_id: Hash64) -> Option<&[u8]> {
+        if self.initial.iter().any(|m| m.model == class_id) { return Some(self.treasury.as_slice()); }
         let (inventory, class) = self.model.as_ref()?;
         (class.class_id(inventory) == class_id).then_some(self.treasury.as_slice())
     }
 
     pub(super) fn deferred_listing(&self) -> Option<(Hash64, Hash64)> {
-        if self.direct.is_none() && self.calendar_magic() != FIRST_LISTING_MAGIC {
+        if self.magic == INITIAL_MODELS || self.direct.is_none() && self.calendar_magic() != FIRST_LISTING_MAGIC {
             return None;
         }
         let (inventory, class) = self.model.as_ref()?;
@@ -286,7 +322,14 @@ impl GenesisManifest {
             PALW_T12_INT11_RHO1000_FENCES_V1,
             PALW_T12_INT13_FENCES_V1,
         ].into_iter().enumerate() {
-            palw_t12_arm_fence_list_at_v1(params, fences, before_full(14 - i as u64));
+            // W14 alone groups the early flags. Keep each capacity step
+            // distinct, then retain the original panel/common/full sequence.
+            let activation = if self.split_genesis() {
+                Some([1, 1, 1, 1, 1, 2, 3, 4, 5, 5][i])
+            } else {
+                before_full(14 - i as u64)
+            };
+            palw_t12_arm_fence_list_at_v1(params, fences, activation);
         }
         palw_t12_arm_after_int13_at_v1(params, PALW_T12_G14_17000_FENCES_V1, Some(self.g14_activation_daa()));
         if self.equal_allocation() {
@@ -296,6 +339,10 @@ impl GenesisManifest {
         }
         if self.model.is_some() {
             (crate::palw_tir_v1::PALW_T12_TIR_V1_ENTRY.set)(params, Some(ForkActivation::always()));
+        }
+        if self.magic == INITIAL_MODELS && self.initial.len() == initial_models::FLEET_SIZE {
+            // The pre-bound models use the normal identity fold at DAA 0.
+            params.palw_tir_container_identity_v1 = Some(ForkActivation::always());
         }
         params.palw_model_panel_one_v1 = before_full(3).map(ForkActivation::new);
         params.palw_model_panel_one_retention_v1 = before_full(2).map(ForkActivation::new);
@@ -401,7 +448,7 @@ impl GenesisManifest {
         }
         let mut raw = Vec::with_capacity(MANIFEST_SIZE);
         use crate::palw_tb1::common_role::handover::CourtSchedule;
-        let max = MANIFEST_SIZE + MODEL_OPENING_SIZE + (CourtSchedule::BYTES + GC2_DEALER_DESCRIPTOR_SIZE).max(4096);
+        let max = MANIFEST_SIZE + MODEL_OPENING_SIZE + (CourtSchedule::BYTES + GC2_DEALER_DESCRIPTOR_SIZE).max(4096 + initial_models::LIMIT);
         File::open(path)?.take(max as u64 + 1).read_to_end(&mut raw)?;
         if !(MANIFEST_SIZE..=max).contains(&raw.len()) || <[u8; 32]>::from(Sha256::digest(&raw)) != pin {
             return Err(io::Error::other("paid Devnet manifest length or pin mismatch"));
@@ -412,9 +459,14 @@ impl GenesisManifest {
             b"MSKPDV01" if opening.is_empty() => {}
             // W10 retains the fixed MAD2 roster slot. All former predecessor
             // key and calendar bytes are reserved zero, not a fallback plan.
-            b"MSKPDV10" | b"MSKPDV11" | b"MSKPDV12" | b"MSKPDV13"
-                if matches!(&manifest.magic, b"MSKPDW10" | b"MSKPDW11" | b"MSKPDW12" | b"MSKPDW13") && opening.len() > MODEL_OPENING_SIZE => {
+            b"MSKPDV10" | b"MSKPDV11" | b"MSKPDV12" | b"MSKPDV13" | b"MSKPDV14" | b"MSKPDV15"
+                if matches!(&manifest.magic, b"MSKPDW10" | b"MSKPDW11" | b"MSKPDW12" | b"MSKPDW13" | b"MSKPDW14" | b"MSKPDW15") && opening.len() > MODEL_OPENING_SIZE => {
                 let (model, config) = opening.split_at(MODEL_OPENING_SIZE);
+                let config = if manifest.magic == INITIAL_MODELS {
+                    let (base, tail) = config.split_at_checked(2432 + 64).ok_or_else(|| io::Error::other("short W15 configuration"))?;
+                    manifest.initial = initial_models::parse(tail, model)?;
+                    base
+                } else { config };
                 let (direct, carriage) = crate::palw_tb1::carriage_genesis::decode(&manifest.magic, config)?;
                 manifest.carriage = carriage;
                 if faster_hex::hex_string(&Sha256::digest(model)) != MODEL_OPENING_SHA256
@@ -470,7 +522,7 @@ impl GenesisManifest {
         if Some(manifest.suffix) != NETWORK.suffix
             || faster_hex::hex_string(&manifest.release_profile) != RELEASE_PROFILE
             || manifest.nonce == [0; 64]
-            || manifest.full_daa <= 14
+            || !manifest.valid_opening()
             || manifest.full_daa >= manifest.recovery_daa
             || manifest.recovery_daa == u64::MAX
             || manifest.predecessor.rounds[1][2] > manifest.recovery_daa
@@ -522,13 +574,37 @@ impl GenesisManifest {
     pub fn utxos(&self) -> UtxoCollection {
         let rows: Vec<_> =
             self.bonds.iter().enumerate().map(|(i, keys)| (i as u32, blake2b_512_address_payload(&keys.owner).as_bytes())).collect();
-        bonded_genesis_utxos_on(
+        let mut entries = bonded_genesis_utxos_on(
             self.premine_txid(),
             &blake2b_512_address_payload(&self.treasury).as_bytes(),
             PALW_T12_GENESIS_BOND_COLLATERAL_SOMPI,
             &rows,
             std::iter::empty(),
-        )
+        );
+        if self.split_genesis() {
+            // Only the first four existing owner floats. Preserve the exact
+            // script, maturity and value of each owner's combined balance.
+            let txid = self.premine_txid();
+            let first = super::premine::MAIN_PREMINE_INDEX + 1;
+            for i in 0..4 {
+                let fee = entries.get_mut(&TransactionOutpoint::new(txid, first + i)).expect("fixed owner float");
+                assert_eq!(fee.amount, super::premine::PALW_RC_BOND_FEE_FLOAT_SOMPI);
+                fee.amount /= 2;
+                let second = fee.clone();
+                assert!(entries.insert(TransactionOutpoint::new(txid, first + 8 + i), second).is_none());
+            }
+        }
+        // The existing treasury remains the sole owner. No collateral,
+        // operator float, future reward or other session contributes.
+        let txid = self.premine_txid();
+        for &(index, amount) in self.initial.iter().flat_map(|row| &row.funds) {
+            let main = entries.get_mut(&TransactionOutpoint::new(txid, super::premine::MAIN_PREMINE_INDEX)).expect("fixed treasury");
+            main.amount = main.amount.checked_sub(amount).expect("bounded W15 split");
+            let mut output = main.clone();
+            output.amount = amount;
+            assert!(entries.insert(TransactionOutpoint::new(txid,index), output).is_none());
+        }
+        entries
     }
 
     pub fn registry(&self) -> Vec<PalwGenesisBondSpecV1> {
@@ -598,8 +674,14 @@ impl GenesisManifest {
                 "configuration": config.id(), "rulesId": config.registration_rules(), "openDaa": config.open_daa
             });
         }
+        if self.split_genesis() {
+            summary["splitGenesis"] = serde_json::json!(true);
+        }
         if self.equal_allocation() {
             summary["modelAllocationVersion"] = serde_json::json!(4);
+        }
+        if self.magic == INITIAL_MODELS {
+            summary["genesisModels"] = serde_json::Value::Array(self.initial.iter().map(|m| m.summary(self.genesis_hash)).collect());
         }
         if let Some((model, artifact)) = self.deferred_listing() {
             summary["deferredListing"] = serde_json::json!({"model": model, "artifact": artifact});

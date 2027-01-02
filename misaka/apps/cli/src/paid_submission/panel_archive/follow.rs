@@ -378,8 +378,9 @@ enum Priority {
 // funded packet cannot create a new successor pin after a restart.
 fn provider_assignment(
     selector: Assignment, bound: Option<&Binding>, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
-    genesis: Hash64, packet: &Path,
+    params: &kaspa_consensus_core::config::params::Params, packet: &Path,
 ) -> Result<Option<Hash64>, CliError> {
+    let genesis = params.genesis.hash;
     if let Some(binding) = bound {
         let selected = match selector {
             Assignment::Exact(id) => Some(id),
@@ -395,7 +396,7 @@ fn provider_assignment(
         }
         return Ok(selected);
     }
-    selector.resolve_retained(state, genesis, packet)
+    selector.resolve_retained(state, params, packet)
 }
 
 fn priority(assignment: Option<Hash64>, binding: Option<&Binding>, tip: Hash64, timing: Option<Window>) -> Priority {
@@ -506,7 +507,7 @@ impl Worker {
                 let mut resolved = Vec::with_capacity(self.rows.len());
                 for row in &self.rows {
                     let assignment = provider_assignment(row.selector, row.binding.as_ref(), &view.state,
-                        self.genesis, &row.directory.join("packet.json"))?;
+                        &node.params, &row.directory.join("packet.json"))?;
                     if assignment.is_some_and(|id| !seen.insert(id)) {
                         return Err(error("two PANEL provider grants resolve to the same assignment"));
                     }
@@ -1021,13 +1022,14 @@ mod tests {
         let packet = dir.path().join("packet.json");
         let state = kaspa_consensus_core::palw_state_v2::PalwChainStateV2::genesis();
         let binding = binding();
+        let params = crate::paid_submission::assignment::test_params(binding.genesis);
         let next = Assignment::Successor { successor_of: Hash64::from_u64_word(9) };
-        assert_eq!(provider_assignment(next, None, &state, binding.genesis, &packet).unwrap(), None);
-        assert!(provider_assignment(next, Some(&binding), &state, binding.genesis, &packet).is_err());
+        assert_eq!(provider_assignment(next, None, &state, &params, &packet).unwrap(), None);
+        assert!(provider_assignment(next, Some(&binding), &state, &params, &packet).is_err());
         let exact = Assignment::Exact(binding.assignment);
-        assert_eq!(provider_assignment(exact, Some(&binding), &state, binding.genesis, &packet).unwrap(), Some(binding.assignment));
+        assert_eq!(provider_assignment(exact, Some(&binding), &state, &params, &packet).unwrap(), Some(binding.assignment));
         assert!(provider_assignment(Assignment::Exact(Hash64::default()), Some(&binding), &state,
-            binding.genesis, &packet).is_err());
+            &params, &packet).is_err());
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 

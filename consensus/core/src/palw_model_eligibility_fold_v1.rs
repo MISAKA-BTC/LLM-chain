@@ -86,7 +86,7 @@ pub(super) fn eligibility_class_view_v1(
     let registry_admits = palw_eligibility_registry_admits_v1(state.model_lifecycles.get(class_id).map(|row| row.state));
     Some(PalwEligibilityClassViewV1 {
         facts: PalwEligibilityClassFactsV1 {
-            genesis: class.registrant_bond.is_none(),
+            genesis: class.registrant_bond.is_none() && !state.has_registration_identity_row(*class_id),
             registered_daa: class.registered_daa,
             registry_admits,
             // U-6 (user decision 2026-10-15): the BASE-0 floor alone is exempt.

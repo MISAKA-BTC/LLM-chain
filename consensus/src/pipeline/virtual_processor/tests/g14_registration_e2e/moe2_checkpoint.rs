@@ -329,6 +329,7 @@ pub(super) async fn check_exec_settlement_rewind(
         winner_marker_calendars: Default::default(),
         gc2_panel_reservations: Default::default(),
         winner_slots: Default::default(),
+        initial_winners: Default::default(),
         preceding_stock: None,
         shared_court_slots: Default::default(),
     };

@@ -559,7 +559,7 @@ async fn run_grant(
             cached = Some((tip, view, header));
         }
         let (_, view, header) = cached.as_ref().ok_or_else(|| error("missing selected EXEC view"))?;
-        let selected = grant.assignment.resolve(&view.state, node.params.genesis.hash, &packet)?;
+        let selected = grant.assignment.resolve(&view.state, &node.params, &packet)?;
         let mut live_schedule = false;
         if let Some(assignment) = selected {
             if schedule.as_ref().is_some_and(|schedule| schedule.assignment != assignment) {

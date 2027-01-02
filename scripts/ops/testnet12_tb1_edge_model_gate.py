@@ -28,9 +28,18 @@ def check(ok, why):
         raise ValueError(why)
 
 
+def first_listing(native):
+    if "genesisModels" not in native:
+        return native.get("deferredListing")
+    items = native["genesisModels"]
+    check(native.get("splitGenesis") is True and "deferredListing" not in native and len(items) in (1,5)
+          and items[0]["container"] == CONTAINER and digest(items[0]["acceptedModel"]), "invalid W15 listing")
+    return {k:items[0][k] for k in ("model","artifact")}
+
+
 def check_deferred_listing(native):
     check(native['network'] == 'devnet-1' and native['shortCourtProfile'] is False
-          and same(native.get('deferredListing'), dict(model=SMOL, artifact=INVENTORY)),
+          and same(first_listing(native), dict(model=SMOL, artifact=INVENTORY)),
           'first listing requires an unopened MSKPDW09 or legacy MSKPDV09 market')
 
 
@@ -108,7 +117,24 @@ def observe_views(fleet, point, bond):
     return dict(zip(ids, rows, strict=True))
 
 
-def check_packet(stage, payloads, premine, amount, anchor, deadline):
+def initial_capital(native, amount):
+    """The first execution grant is independent of the Genesis catalog size."""
+    total = number(amount, 1)
+    ids = [SMOL]
+    if "genesisModels" in native:
+        first_listing(native)
+        ids = [digest(r["model"]) for r in native["genesisModels"]]
+        check(ids[0] == SMOL and len(set(ids)) == len(ids) and ids[1:] == sorted(ids[1:]),
+              "wrong Genesis capital recipients")
+    return [[SMOL, total]]
+
+
+def continuity_targets(native, amount):
+    return [dict(model=model, splitSompi=0 if model == SMOL else value, rewardSompi=0,
+                 blockUnits=1000000, userEscrow=False) for model, value in initial_capital(native, amount)]
+
+
+def check_packet(stage, payloads, premine, amount, anchor, deadline, *, native=None):
     """Public carrier framing only. The native selected-chain checks remain mandatory."""
     check(payloads.keys() == GROUPS[stage].keys() and all(payloads[k].startswith(tag)
           for k, tag in GROUPS[stage].items()), 'wrong or missing model carrier')
@@ -130,8 +156,10 @@ def check_packet(stage, payloads, premine, amount, anchor, deadline):
               and len(ballot) == 65+row*len(slots) and 3 <= len(slots) <= 4
               and slots == sorted(set(slots)) and slots[-1] < 4, 'wrong YES anchor or quorum')
     elif stage == 'capital':
-        first = (bytes([1, 0, 140])+bytes.fromhex(premine)+struct.pack('<II', 0, 1)
-                 +bytes.fromhex(SMOL)+struct.pack('<QQI', amount, 1, 4627))
+        vector = initial_capital(native if native is not None else {}, amount)
+        first = (bytes([1, 0, 140])+bytes.fromhex(premine)+struct.pack('<II', 0, len(vector))
+                 + b''.join(bytes.fromhex(model)+struct.pack('<Q', value) for model, value in vector)
+                 + struct.pack('<QI', 1, 4627))
         data = payloads['capitalAssignmentCarrier']
         check(data.startswith(first) and len(data) == len(first)+4627, 'different first assignment')
 
@@ -216,7 +244,17 @@ class EarlyModel:
             check(a['authorityEnrolled'] is False and a['authority'] is None, 'unexpected prior authority')
         else:
             check(a['authorityEnrolled'] is True and same(a['authority'], self.authority), 'wrong enrollment')
-        if count < 4:
+        initial = "genesisModels" in self.native
+        if initial:
+            check(row["effectiveAdmissionYes"] is row["effectiveAdmissionBlock"] is row["latestProposal"] is None,
+                  "unexpected model ballot for W15")
+            if len(self.native["genesisModels"]) == 5 or count >= 2:
+                check(row["genesisMarket"] is row["authorized"] is row["miningAuthorized"] is row["marketExists"] is True
+                      and m["authorized"] is True and m["market"] is not None
+                      and row["marketMigrationPending"] is m["wholeMarketMigrationPending"] is False, "missing W15 market")
+            else:
+                check(row["marketExists"] is False and m["market"] is None, "premature W15 market")
+        elif count < 4:
             check(row['effectiveAdmissionYes'] is None, 'unexpected previous decision')
             first_pool = 'firstExecV4Daa' in self.native.get('tb1Generation', {})
             if first_pool or self.native.get('tb1CarriageVersion') == 6:
@@ -227,14 +265,14 @@ class EarlyModel:
                     from testnet12_tb1_first_exec import observe_proposal
                     observe_proposal(self.native, point, [views[p]['allocation'] for p in self.peers],
                                      model=SMOL, anchor=self.records['proposal']['block'], deadline=self.deadline)
-        if count == 3:
+        if not initial and count == 3:
             prop = row['latestProposal']
             check(prop['state'] == 'VOTING' and prop['deadlineExclusive'] == self.deadline > now
                   and prop['anchor'] == self.records['proposal']['block']
                   and prop['generation'] == self.opening['generation']
                   and same(row['pendingAdmissionOpening'], self.opening)
                   and same(row['pendingAdmissionAuthority'], self.authority), 'wrong or expired proposal')
-        if count >= 4:
+        if not initial and count >= 4:
             check(row['effectiveAdmissionYes'] is row['miningAuthorized'] is row['authorized'] is True
                   and row['effectiveAdmissionAnchor'] == self.records['proposal']['block']
                   and row['effectiveAdmissionBlock'] == self.records['vote']['block']
@@ -244,14 +282,14 @@ class EarlyModel:
                   and row['marketExists'] is m['authorized'] is True and m['market'] is not None
                   and row['marketMigrationPending'] is m['wholeMarketMigrationPending'] is False,
                   'no matching selected YES, authorized mining or active market')
-        if count < 5:
+        if count < (3 if initial else 5):
             check(c['assigned'] is False and c['pending'] is c['effective'] is c['sequence'] is None,
                   'bond already assigned')
         else:
-            target = [dict(model=SMOL, amountSompi=self.amount)]
+            target = [dict(model=model, amountSompi=value) for model,value in initial_capital(self.native, self.amount)]
             check(c['assigned'] is True and number(c['sequence']) == 1 and number(c['pendingSinceEpoch']) == 0,
                   'wrong capital sequence or epoch')
-            if count == 5:
+            if count == (3 if initial else 5):
                 check(same(c['pending'], target) and c['effective'] == [] and c['pendingPromotionEpoch'] == 2
                       and c['pendingPromotionDaa'] == promote, 'wrong pending capital')
             else:
@@ -329,7 +367,7 @@ class EarlyModel:
                   and same(tx['inputs'][0]['previousOutpoint'], self.sources[role])
                   and tx['verboseData']['hash'] == row['signedHash'], 'different original, fee purpose or acceptance')
             payloads[role] = payload
-        check_packet(stage, payloads, self.premine, self.amount, self.records.get('proposal', {}).get('block'), self.deadline)
+        check_packet(stage, payloads, self.premine, self.amount, self.records.get('proposal', {}).get('block'), self.deadline, native=self.native)
         if stage in ('proposal', 'vote'):
             check(chain.daa(block) < self.deadline, 'original vote deadline reached')
         if stage == 'enroll':

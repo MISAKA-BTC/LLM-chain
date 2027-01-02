@@ -263,3 +263,66 @@ fn paid_calendar_keeps_legacy_allocation_and_arms_equal_weight_for_new_genesis()
         a.policy.validate().unwrap();
     }
 }
+
+#[test]
+fn split_genesis_preserves_premine_and_arms_the_grouped_calendar_only_on_w14() {
+    let mut legacy = GenesisManifest::try_from_slice(&vec![0; MANIFEST_SIZE]).unwrap();
+    legacy.magic = *b"MSKPDW13";
+    legacy.full_daa = 9;
+    legacy.recovery_daa = 10;
+    assert!(!legacy.valid_opening());
+    legacy.full_daa = 15;
+    legacy.recovery_daa = 16;
+    assert!(legacy.valid_opening());
+    let before = legacy.utxos();
+    legacy.magic = SPLIT_GENESIS;
+    assert!(!legacy.valid_opening());
+    legacy.full_daa = 9;
+    legacy.recovery_daa = 10;
+    assert!(!legacy.valid_opening()); // neither direct seats nor reserved carriage
+    let after = legacy.utxos();
+    assert_eq!(after.len(), before.len() + 4);
+    assert_eq!(before.values().map(|v| v.amount).sum::<u64>(), after.values().map(|v| v.amount).sum::<u64>());
+    for (point, mut entry) in before {
+        if (41..=44).contains(&point.index) {
+            entry.amount /= 2;
+            assert_eq!(after[&TransactionOutpoint::new(point.transaction_id, point.index + 8)], entry);
+        }
+        assert_eq!(after[&point], entry);
+    }
+    let mut p = crate::config::params::palw_t12_shipped_params();
+    legacy.set_activation_heights(&mut p);
+    p.validate_palw_model_bond_allocation_v1().unwrap();
+    assert_eq!(p.palw_model_bond_allocation_v1.as_ref().unwrap().activation.daa_score(), 5);
+    assert_eq!(p.palw_full_protocol_v1.unwrap().daa_score(), 9);
+}
+
+// Exercise the same key, manifest and economics checks as a node. Only
+// public bytes from a newly generated, pinned, offline devnet-1 are read.
+#[test]
+#[ignore = "requires an independently generated W14 public manifest and its SHA256"]
+fn assemble_split_genesis_from_pinned_manifest() {
+    let path = std::env::var("W14_PUBLIC_MANIFEST").unwrap();
+    let digest = std::env::var("W14_PUBLIC_SHA256").unwrap();
+    let manifest = GenesisManifest::load_pinned("devnet-1", Path::new(&path), &digest).unwrap();
+    assert!(manifest.split_genesis());
+    let initial = manifest.magic == INITIAL_MODELS;
+    assert_eq!(manifest.utxos().len(), 21 + manifest.initial.iter().map(|item| item.funds.len()).sum::<usize>());
+    assert_eq!(manifest.deferred_listing().is_none(), initial);
+    let first = manifest.initial.first().map(|item| item.model);
+    assert_eq!(manifest.summary().unwrap()["splitGenesis"], true);
+    let profile = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../misaka/apps/dnsseeder/tests/t12-24618.json");
+    let params = manifest.assemble(&profile).unwrap();
+    assert_eq!(params.net, NETWORK);
+    assert_eq!(params.palw_model_bond_allocation_v1.as_ref().unwrap().activation.daa_score(), 5);
+    assert_eq!(params.palw_full_protocol_v1.unwrap().daa_score(), 9);
+    assert_eq!(DirectConfig::selected(&params).unwrap().open_daa, 10);
+    assert_eq!(params.uses_initial_paid_models(), initial);
+    if let Some(id) = first {
+        let terms = params.isolated_genesis_model(id).unwrap();
+        assert_eq!(params.isolated_model_by_reference(terms.accepted).unwrap().model, id);
+        assert!(params.isolated_model_by_reference(terms.registration).is_none());
+        assert!(params.isolated_genesis_model(Hash64::default()).is_none());
+        assert!(params.paid_devnet_deferred_listing().is_none());
+    }
+}

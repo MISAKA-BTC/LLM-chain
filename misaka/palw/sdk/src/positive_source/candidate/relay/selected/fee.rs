@@ -346,6 +346,7 @@ mod tests {
             vec![1],
         );
         let candidate = PaymentCandidate {
+            lines: Vec::new(),
             carrier: h(3),
             ordered_carrier_index: None,
             debit: TransactionOutpoint::new(current.id(), 0),

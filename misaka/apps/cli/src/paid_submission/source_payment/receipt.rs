@@ -9,6 +9,8 @@ pub(super) struct Confirmed {
     pub(super) settlement: Receipt,
     recipient: Hash64,
     amount: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    batch: Vec<CasePaymentLine>,
 }
 
 const SEEN: &str = "observed-payment.json";
@@ -64,7 +66,10 @@ pub(super) async fn paid_carrier(
     let out = pass.record(Outbox::open(g, dir, false))?;
     let saved = pass.record(Saved::read(&out, g))?;
     let tx = pass.record(saved.payment.ok_or_else(held))?;
-    let result = if g.scope.is_some() {
+    let result = if !g.batch.is_empty() {
+        let registration = pass.record(saved.reg.as_ref().ok_or_else(held))?;
+        Box::pin(check_selected_batch_payment(&node.client, &node.params, o, &tx, registration, g.terms_id, &g.batch)).await.map(Some)
+    } else if g.scope.is_some() {
         let registration = pass.record(saved.reg.as_ref().ok_or_else(held))?;
         Box::pin(check_selected_scoped_case_payment_with_fees(&node.client, &node.params, o, &tx, registration, g.terms_id))
             .await
@@ -88,7 +93,13 @@ pub(super) async fn paid_carrier(
         selected_block: o.query.selected_parent,
         settlement,
         recipient: s.recipient,
-        amount: s.unit_amount.to_string(),
+        amount: if g.batch.is_empty() {
+            s.unit_amount
+        } else {
+            g.batch.iter().try_fold(0u64, |n, line| n.checked_add(line.amount)).ok_or_else(held)?
+        }
+        .to_string(),
+        batch: g.batch.clone(),
     });
     Ok(Some(tx))
 }

@@ -381,6 +381,33 @@ class FleetTests(unittest.TestCase):
                 self.assertEqual(result["hex64Compatibility"], "not_checked")
                 self.assertFalse(result["complete"])
 
+    def test_fleet_resolves_only_the_pinned_genesis_opening_on_every_peer(self):
+        from w15_fixture import catalog
+        peers = [Peer(i) for i in range(8)]
+        initial = catalog()
+        for peer in peers:
+            for i,r in enumerate(initial):
+                row = peer.responses[IDS[i]]["model"]
+                peer.classes[i].update(classId=r["model"],artifactRoot=r["artifact"],registeredDaa=0)
+                peer.responses[r["model"]] = peer.responses.pop(IDS[i])
+                row.update(model=r["model"], registeredTirInventoryRoot=r["artifact"],
+                           containerBinding=dict(containerRoot=r["container"], boundDaa=0),
+                           genesisMarket=True, effectiveAdmissionYes=None, effectiveAdmissionAnchor=None,
+                           effectiveAdmissionBlock=None, effectiveAdmissionOpening=None, effectiveAdmissionMarker=None,
+                           effectiveAdmissionAuthority=None, latestProposal=None)
+        manifest = dict(MANIFEST, genesisModels=initial)
+        ids = [r["model"] for r in initial]+[BASE]
+        with self.assertRaises(ValueError):
+            inspect_fleet(peers, h(2), ids, MANIFEST)
+        report = inspect_fleet(peers, h(2), ids, manifest)
+        self.assertTrue(report["complete"] and report["allFivePaidAdmissions"])
+        self.assertFalse(report["allSixPaidAdmissions"])
+        model = ids[0]
+        self.assertEqual(report["models"][model]["admission"]["model"]["genesisReference"], initial[0]["acceptedModel"])
+        peers[-1].responses[model]["model"]["containerBinding"]["containerRoot"] = h(121)
+        with self.assertRaisesRegex(ValueError, "wrong selected genesis model"):
+            inspect_fleet(peers, h(2), ids, manifest)
+
     def test_eight_all_read_and_inference_separate(self):
         peers = [Peer(i) for i in range(8)]
         peers[-1].epoch += 1

@@ -366,7 +366,7 @@ impl Policy {
         // journal. Only actual delivery may reserve funds or sign the carrier.
         let generation = native.palw_producer_read_generation_v1();
         let Some((point, entry, class)) =
-            self.select_ordinary(root, native, config, tip, epoch, action, PacketCost::selected_job(&payload, cap), unavailable)?
+            self.select_ordinary(root, native, config, tip, epoch, action, PacketCost::resident_job(&payload, cap), unavailable)?
         else {
             return Ok(None);
         };

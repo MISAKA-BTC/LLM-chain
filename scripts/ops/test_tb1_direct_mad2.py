@@ -111,6 +111,30 @@ class DirectAdmission(TestCase):
         with self.assertRaisesRegex(ValueError,'owner funding'):
             preparation(book,proposal,3000)
 
+    def test_five_genesis_models_need_only_the_first_worker_grant(self):
+        import struct
+        g = model.g
+        rows = [dict(model=g.SMOL, artifact=g.INVENTORY, container=g.CONTAINER, acceptedModel=h(10))]
+        rows += [dict(model=m) for m in sorted(h(n) for n in range(11,15))]
+        native = dict(splitGenesis=True, genesisModels=rows)
+        amount = 20_165_333_013
+        self.assertEqual(g.initial_capital({}, amount), [[g.SMOL, amount]])
+        vector = g.initial_capital(native, amount)
+        self.assertEqual(sum(v for _,v in vector), amount)
+        self.assertEqual(vector, [[g.SMOL,amount]])
+        self.assertEqual(sum(t["splitSompi"] for t in g.continuity_targets(native, amount)), 0)
+        def check(v):
+            packet = (bytes([1,0,140])+bytes.fromhex(h(19))+struct.pack("<II",0,len(v))
+                      + b"".join(bytes.fromhex(m)+struct.pack("<Q",a) for m,a in v)+struct.pack("<QI",1,4627)+bytes(4627))
+            g.check_packet("capital",dict(capitalAssignmentCarrier=packet),h(19),amount,None,None,native=native)
+        check(vector)
+        for bad in (vector[:-1], [[g.SMOL, amount-1]], [[rows[1]["model"],amount]], vector[:1]*5):
+            with self.assertRaises(ValueError):
+                check(bad)
+        self.assertEqual(g.initial_capital(native, 4), [[g.SMOL,4]])
+        with self.assertRaises(ValueError):
+            g.initial_capital(dict(native,genesisModels=rows[:4]+rows[1:2]),amount)
+
     def test_capital_child_is_not_an_active_market(self):
         from testnet12_tb1_edge_worker.direct_admission import preparation, market_opening
         proposal = dict(activation_daa=16,exec_annex=dict(activation_daa=26),maturity=dict(from_daa=16))
@@ -123,6 +147,150 @@ class DirectAdmission(TestCase):
                 market_opening(bad,26,3000)
         with self.assertRaisesRegex(ValueError,'different single-leader'):
             market_opening(calendar,25,3000)
+
+    def test_third_job_only_uses_spare_w14_turns(self):
+        book = self.book()
+        with self.assertRaisesRegex(ValueError,'round 4 storageMass'):
+            self._third_job(deepcopy(book),100_000_000)
+        self._third_job(book,300_000_000)
+
+    def _third_job(self,book,amount):
+        native = dict(self.native,splitGenesis=True)
+        pair = book['paidPair']
+        pair['continuation'] = {kind:dict(purpose(15),availableSompi=amount) for kind in a.PAIR_FEES}
+        with self.assertRaises(ValueError):
+            a._continuation_routes(self.native,pair,self.addresses,self.wire)
+        follows = a._continuation_routes(native,pair,self.addresses,self.wire)
+        spec = dict(join=purpose(6),registration=purpose(8),ready=[purpose(9)])
+        for i,lane in enumerate(book['lanes']):
+            extra = [(r['stage'],dict(availableSompi=r['allocationTargetSompi'],capSompi=r['capSompi'],matureDaa=9),
+                      r['address']) for r in lane['rows'][3:]]
+            lane = a._lane(i,native,dict(feeCapSompi=4000000),spec,self.addresses[i],36,extra,follow=follows[i])
+            self.assertEqual(len(lane['ready']),1)
+            self.assertEqual([len(b['rows']) for b in a.chains(lane)],[4,4])
+            book['lanes'][i] = lane
+        self.assertEqual([r['transactions'] for r in a.funding_rounds(book['lanes'])],[8]*4)
+        rows = a._paired_rows(book)
+        self.assertEqual(len({r['transactionId'] for r in rows.values()}),13)
+        for k in a.PAIR_FEES:
+            self.assertEqual(rows[k+'2']['address'],rows[k+'0']['address'])
+        from testnet12_tb1_edge_worker.job_plan import SMOL
+        counts = {SMOL:3,**{h(i):2 for i in range(81,86)}}
+        limits = dict(modelJobCounts=counts,sessionMaxRequests=13,budgetSompi=a.CEILINGS,
+                      fundingLimitSompi=25_000_000_000,followerFeesSompi=dict(final=4,replay=5,award=6))
+        book.update(budgetSompi=a.CEILINGS,supplierPrincipalSompi=20_165_333_013,
+                    protected=[a.f.out(h(600),i) for i in range(20)],
+                    otherReservationsSompi=dict(allocationsIncludingSplit=23_000_000_000,splitFees=0))
+        a.continuation_budget(book,limits)
+        with self.assertRaises(ValueError):
+            a.continuation_budget(book,None)
+        with patch.dict(book['otherReservationsSompi'],allocationsIncludingSplit=20_165_333_013), \
+                self.assertRaisesRegex(ValueError,'supplier principal'):
+            a.continuation_budget(book,limits)
+        book['protected'].pop()
+        with self.assertRaisesRegex(ValueError,'separate fee inputs'):
+            a.continuation_budget(book,limits)
+        del pair['continuation']
+        with self.assertRaises(ValueError):
+            a._paired_rows(book)
+
+    def test_initial_genesis_drops_only_model_proposal_and_vote(self):
+        from testnet12_tb1_edge_worker.direct_admission import initial_calendar
+        book = self.book()
+        book["admission"].update(bindingFromDaa=8,allocationFromDaa=5,serviceFromDaa=10,genesisReference=h(39))
+        spec = dict(join=purpose(6),registration=purpose(8),ready=[purpose(9)])
+        moved = next(r for r in book['lanes'][2]['rows'] if r['stage']=='capitalAssignmentCarrier')
+        book['lanes'][2]['rows'].remove(moved)
+        book['lanes'][1]['rows'].append(moved)
+        for i,lane in enumerate(book['lanes']):
+            extra = [(r['stage'],dict(availableSompi=r['allocationTargetSompi'],capSompi=r['capSompi'],matureDaa=9),
+                      r['address']) for r in lane['rows'][3:] if r["stage"] not in ("proposalCarrier1","proposalCarrier2","quorumCarrier")]
+            book['lanes'][i] = a._lane(i,dict(self.native,splitGenesis=True,genesisModels=[]),dict(feeCapSompi=4000000),
+                                       spec,self.addresses[i],36,extra)
+        proposal = dict(activation_daa=10,exec_annex=dict(activation_daa=20),maturity=dict(from_daa=10))
+        fixed = dict(splitGenesis=True,registrationVersion=2,startUntilDaa=36)
+        result = initial_calendar(book,proposal,dict(activation_daa=21),fixed,2401)
+        self.assertEqual([r["transactions"] for r in result["fundingRounds"]],[8,8,8,1])
+        self.assertEqual(result["prefix"]["capitalChildDaa"],14)
+        self.assertEqual(result["minimumElapsedMs"],2400000)
+        self.assertFalse(result["launchAuthorized"])
+
+    def test_split_selected_owner_change_and_market_boundary(self):
+        from testnet12_tb1_edge_worker.direct_admission import initial_calendar
+        book = self.book()
+        book['admission'].update(bindingFromDaa=8,allocationFromDaa=5,serviceFromDaa=10)
+        spec = dict(join=purpose(6),registration=purpose(8),ready=[purpose(9)])
+        for i,lane in enumerate(book['lanes']):
+            extra = [(r['stage'],dict(availableSompi=r['allocationTargetSompi'],capSompi=r['capSompi'],matureDaa=9),
+                      r['address']) for r in lane['rows'][3:]]
+            book['lanes'][i] = a._lane(i,dict(self.native,splitGenesis=True),dict(feeCapSompi=4000000),
+                                       spec,self.addresses[i],36,extra)
+        proposal = dict(activation_daa=10,exec_annex=dict(activation_daa=20),maturity=dict(from_daa=10))
+        fixed = dict(splitGenesis=True,registrationVersion=2,startUntilDaa=36)
+        args = book, proposal, dict(activation_daa=21)
+        result = initial_calendar(*args,fixed,2401)
+        self.assertEqual([r['transactions'] for r in result['fundingRounds']],[8,8,8,4])
+        self.assertEqual(result['prefix']['capitalChildDaa'],18)
+        self.assertEqual(result['minimumElapsedMs'],2400000)
+        self.assertEqual(result['earliestStartParentMs'],2640000)
+        from types import SimpleNamespace
+        from testnet12_tb1_edge_worker.direct_activation import check_opening
+        timeline = SimpleNamespace(begin=20,end=30,rows=[dict(daa=i,realMs=120000*i) for i in range(30)])
+        service = dict(marketReadyEdge=20,candidates=[dict(seatRegistrationEdges=[21,22,23,24],terms=[dict(startEdge=26)])])
+        check_opening(timeline,service,result)
+        for edge,change in [(20,dict(daa=19)),(20,dict(realMs=2399999)),(21,dict(daa=20)),(25,dict(daa=21))]:
+            with patch.dict(timeline.rows[edge],change),self.assertRaises(ValueError):
+                check_opening(timeline,service,result)
+        self.assertFalse(result['launchAuthorized'])
+        for change,seconds in [({},2400), (dict(startUntilDaa=22),3000), (dict(splitGenesis=False),3000)]:
+            with self.assertRaises(ValueError):
+                initial_calendar(*args,dict(fixed,**change),seconds)
+        lane = book['lanes'][0]
+        branches = a.chains(lane)
+        account = dict(identity=book['identity'],payer=lane['payer'])
+        ids = [a.f.terms(account,r,dict(outpoint=r['source']))['journalId'].split('/')[1] for r in lane['rows']]
+        for indices in [(3,), (0,3), (0,3,4), range(7)]:
+            a.check_journal_prefixes(branches,account,{ids[i] for i in indices})
+        for indices in [(1,3),(0,4)]:
+            with self.assertRaises(ValueError):
+                a.check_journal_prefixes(branches,account,{ids[i] for i in indices})
+        lane['secondRoot'] = lane['root']
+        with self.assertRaises(ValueError):
+            initial_calendar(*args,fixed,3000)
+
+    def test_registration_stability_requires_another_daa_before_start(self):
+        from testnet12_tb1_edge_worker.direct_admission import initial_calendar
+        # Arithmetic only. Give the old calendar more time to isolate
+        # the later Role and registration cuts. No session is created.
+        proposal = dict(activation_daa=16,exec_annex=dict(activation_daa=26),maturity=dict(from_daa=16))
+        fixed = dict(registrationVersion=2,startUntilDaa=29)
+        args = self.book(), proposal, dict(activation_daa=27)
+        for seconds,reason in [(3000,"selected market"), (3360,"initial Start parent")]:
+            with self.assertRaisesRegex(ValueError, reason):
+                initial_calendar(*args,fixed,seconds)
+        with self.assertRaisesRegex(ValueError,"no stable registration"):
+            initial_calendar(*args,dict(fixed,startUntilDaa=28),3361)
+        result = initial_calendar(*args,fixed,3361)
+        self.assertEqual(result['registrationDepth'],dict(selectedEdges=3,blue=3,daa=1))
+        self.assertEqual(result['minimumElapsedMs'],3360000)
+        self.assertFalse(result['launchAuthorized'] or result['jointReadyObserved'])
+
+    def test_independent_owner_paths_and_ready_clock_are_not_activation(self):
+        from t13_prefix_comparison import compare, ready_floor
+        book = self.book()
+        report = compare(book)
+        self.assertEqual([r['transactions'] for r in report['splitRounds']],[8,8,8,4])
+        self.assertEqual([r['marketDaa'] for r in report['scenarios']],[26,26,20])
+        self.assertEqual([r['stableParentMinimumMs'] for r in report['scenarios']],[3360000,3360000,2640000])
+        self.assertEqual(report['readyDelayConsensusMs'],[1500002,2100001])
+        self.assertFalse(report['signingAuthorized'] or report['launchAuthorized'] or report['measured'])
+        self.assertEqual(ready_floor(100,600100,8)['jointReadyFromMs'],4500101)
+        for args in [(10,9,0),(0,0,2**64-1)]:
+            with self.assertRaises(ValueError):
+                ready_floor(*args)
+        book['lanes'][0]['rows'][1]['source']['index'] = 0
+        with self.assertRaises(ValueError):
+            compare(book)
 
     def test_market_floor_uses_actual_cut_and_remaining_time(self):
         from testnet12_tb1_edge_worker.direct_admission import market_opening
@@ -254,6 +422,7 @@ class DirectSelection(TestCase):
     def test_selected_vote_must_be_ours_at_capital_handoff(self):
         from types import SimpleNamespace
         worker = self.w._Admission.__new__(self.w._Admission)
+        worker.native = {}
         worker.session = SimpleNamespace(records=dict(proposal=dict(block=h(11)),vote=dict(block=h(13)),
             capital=dict(child=h(16))),marker=h(25),authority=dict(block=h(9)),opening=dict(descriptor=h(22)))
         row = dict(effectiveAdmissionBlock=h(13),effectiveAdmissionAnchor=h(11),effectiveAdmissionMarker=h(25),

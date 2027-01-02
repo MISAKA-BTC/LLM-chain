@@ -182,6 +182,87 @@ class DirectGenesis(unittest.TestCase):
                 for old in (1,2,3):
                     self.assertFalse(direct.direct_wire(raw[:direct.WIRE_SIZE]+direct.carriage_wire(dict(rules,version=old))))
 
+    def test_w14_requires_explicit_split_and_reserved_control(self):
+        terms = dict(plan(),fullDaa=9,openDaa=10,splitGenesis=True,carriage=dict(self.carriage(),version=6))
+        for change in [dict(splitGenesis=False),dict(splitGenesis=1),dict(fullDaa=15,openDaa=16),
+                       dict(carriage=self.carriage()),dict(openDaa=11)]:
+            self.input.write_text(json.dumps(dict(terms,**change)))
+            with self.assertRaises(ValueError):
+                self.generate()
+            self.assertFalse(list(self.root.iterdir()))
+        self.input.write_text(json.dumps(terms))
+        self.generate()
+        raw = (self.root/direct.MANIFEST).read_bytes()
+        self.assertEqual(raw[:8],b'MSKPDW14')
+        self.assertTrue(direct.direct_wire(raw))
+        self.assertFalse(direct.direct_wire(raw[:12]+struct.pack('<Q',15)+raw[20:]))
+        self.assertFalse(direct.direct_wire(raw[:direct.WIRE_SIZE]+direct.carriage_wire(self.carriage())))
+
+    def test_genesis_catalog_replaces_2k_with_one_verified_8k(self):
+        rows = [m for m in direct.initial._sources().values() if m["convert"]]
+        self.assertEqual(sorted(m["context"] for m in rows), [8192, 2097152])
+        eight, = [m for m in rows if m["context"] == 8192]
+        self.assertTrue(eight["model"].startswith("ebf44d0aa09ff7d1"))
+        self.assertTrue(eight["digest"].startswith("f4af38d91cb4d012"))
+        self.assertTrue(eight["tokenizer"].startswith("fa9a43521e324f84"))
+
+    def test_legacy_conversion_requires_the_original_version_and_context(self):
+        m=direct.initial
+        for src in m._sources().values():
+            if not src["convert"]:
+                continue
+            model,root,tokenizer = ("11"*64,"22"*64,src["tokenizer"])
+            registration=dict(class_id=src["model"],artifact_root=src["artifact"],tir_file_checked=True,
+                              tokenizer_file_checked=True,tokenizer_commitment=tokenizer,artifact_digest=src.get("digest","44"*64))
+            receipt=dict(a16_registration=registration,tirSha256="ab"*32,network="testnet-12",row=f'Qwen/Qwen2.5-1.5B/graph-v7@{src["context"]}',
+                         class_id=src["model"],artifact_root=src["artifact"],verdict="EQUAL",positions=1,first_mismatches=[],
+                         node_rows=4,node_rows_equal=4,logit_rows=1,logit_rows_equal=1,
+                         genesisOpening=dict(model=model,artifact=root,tokenizer=tokenizer,maxContext=src["context"]))
+            # A conversion cannot supply its own reference digest.
+            with self.assertRaisesRegex(ValueError, "original A16"):
+                m._migration({k:v for k,v in src.items() if k != "digest"},receipt,model,root,tokenizer)
+            if "digest" not in src:
+                continue
+            self.assertEqual(m._migration(src,receipt,model,root,tokenizer),registration["artifact_digest"])
+            for edit in [dict(row="Qwen/Qwen2.5-1.5B/graph-v7@1"),dict(class_id=model),dict(artifact_root=root),
+                         dict(node_rows_equal=3),dict(tirSha256="0"*64),dict(genesisOpening=dict(receipt["genesisOpening"],maxContext=1)),
+                         dict(a16_registration=dict(registration,tokenizer_file_checked=False)),
+                         dict(a16_registration=dict(registration,tir_file_checked=False))]:
+                with self.assertRaises(ValueError):
+                    m._migration(src,dict(receipt,**edit),model,root,tokenizer)
+
+    def test_w15_one_ready_worker_does_not_require_the_other_four_grants(self):
+        from w15_fixture import catalog
+        rows = [dict(row, funding=[]) for row in catalog()]
+        self.assertEqual(direct.initial.job_catalog(rows, fleet=False), {rows[0]["model"]: rows[0]["acceptedModel"]})
+        self.assertEqual(len(direct.initial.job_catalog(rows, fleet=True)), 5)
+        for changed in (rows[:1], rows[:-1], rows[:-1]+[rows[0]]):
+            with self.assertRaises(ValueError):
+                direct.initial.job_catalog(changed, fleet=False)
+
+    def test_w15_requires_exact_initial_opening_no_ballot(self):
+        terms = dict(plan(),fullDaa=9,openDaa=10,splitGenesis=True,carriage=dict(self.carriage(),version=6))
+        for extras in ([{}], [None]*4, [None]*5, "auto"):
+            self.input.write_text(json.dumps(dict(terms, genesisModels=extras)))
+            with self.assertRaises(ValueError):
+                self.generate()
+            self.assertFalse(list(self.root.iterdir()))
+        self.input.write_text(json.dumps(dict(terms,genesisModels=[])))
+        self.generate()
+        raw = (self.root/direct.MANIFEST).read_bytes()
+        self.assertEqual(raw[:8], b"MSKPDW15")
+        self.assertTrue(direct.direct_wire(raw))
+        tail = raw[direct.CONTROL_END:]
+        first = raw[85812:99814]
+        a, = direct.initial.decode(tail, first, '01'*64)
+        b, = direct.initial.decode(tail, first, '02'*64)
+        self.assertNotEqual(a['acceptedModel'], b['acceptedModel'])
+        self.assertEqual(a['registrationRef'], b['registrationRef'])
+        for invalid in (raw[:-1],raw+b"x",b"MSKPDW14"+raw[8:],raw[:direct.CONTROL_END],
+                        raw[:direct.CONTROL_END]+bytes([6])+tail[1:],
+                        raw[:-1]+bytes([raw[-1]^1])):
+            self.assertFalse(direct.direct_wire(invalid))
+
     def test_invalid_carriage_rejected_before_creating_keys(self):
         for change in (dict(version=True),dict(version=7),dict(faults=0),dict(quorum=2),dict(intervalMs=1500),
                        dict(slotLimit=2**64-1),dict(order=[2,2,0,1]),dict(skewMs=400),dict(unbounded=True)):

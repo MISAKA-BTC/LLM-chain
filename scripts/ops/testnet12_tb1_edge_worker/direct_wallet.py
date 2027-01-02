@@ -89,15 +89,27 @@ def _invoke(root, prepared, book, guard):
 
 def last_proposal(wire):
     """Exclusive wall-clock safety stop only. Native selected time still governs acceptance."""
-    from paid_direct_genesis import CARRIAGE, WIRE_SIZE, EDGE_VERSIONS, direct_wire
-    version, origin, interval, count, *_, skew, sign, propagate, verify = CARRIAGE.unpack(wire[WIRE_SIZE:])
+    from paid_direct_genesis import CONTROL_END, CARRIAGE, WIRE_SIZE, EDGE_VERSIONS, direct_wire
+    version, origin, interval, count, *_, skew, sign, propagate, verify = CARRIAGE.unpack(wire[WIRE_SIZE:CONTROL_END])
     require(version in EDGE_VERSIONS and direct_wire(wire), 'expected W12 wallet calendar')
     return origin + count*interval - skew - 2*sign - 3*propagate - 2*verify
 
 
+def predecessor_rule(wire):
+    """Only time bounds from the manifest authenticated by direct_launch.readback."""
+    from paid_direct_genesis import CONTROL_END, CARRIAGE, RESERVED_VERSION, WIRE_SIZE, carriage_wire, direct_wire
+    require(direct_wire(wire) and wire[:8] in (b'MSKPDW13', b'MSKPDW14', b'MSKPDW15'), 'different W13 manifest')
+    version,origin,interval,count,*tail = CARRIAGE.unpack(wire[WIRE_SIZE:CONTROL_END])
+    rule = dict(version=version,originMs=origin,intervalMs=interval,
+                slotLimit=count,order=tail[:4],faults=tail[4],quorum=tail[5],skewMs=tail[6],
+                signatureMs=tail[7],propagationMs=tail[8],verificationMs=tail[9])
+    require(version==RESERVED_VERSION and carriage_wire(rule)==wire[WIRE_SIZE:CONTROL_END], 'different W13 calendar')
+    return rule
+
+
 def _funding_calendar(native, wire):
     """A pre-P2 source split is not an installed paid service or a slot grant."""
-    from paid_direct_genesis import AUTH_DEPTH, CARRIAGE, RESERVED_VERSION, WIRE_SIZE, carriage_wire
+    from paid_direct_genesis import AUTH_DEPTH, RESERVED_VERSION
     from . import direct_preflight, direct_launch, direct_fees
     if native.get('tb1CarriageVersion') != RESERVED_VERSION:
         direct_preflight.require_supply(native)
@@ -108,16 +120,12 @@ def _funding_calendar(native, wire):
             and not set(native).intersection(('isolatedGc2','minimalGc2Activation','tb1Generation','directSupply')),
             'expected bare W13 predecessor before owner splits')
     direct_fees.check(native,fixed)
-    version,origin,interval,count,*tail = CARRIAGE.unpack(wire[WIRE_SIZE:])
-    require(version==RESERVED_VERSION and carriage_wire(dict(version=version,originMs=origin,intervalMs=interval,
-            slotLimit=count,order=tail[:4],faults=tail[4],quorum=tail[5],skewMs=tail[6],
-            signatureMs=tail[7],propagationMs=tail[8],verificationMs=tail[9]))==wire[WIRE_SIZE:],
-            'different W13 calendar')
+    count = predecessor_rule(wire)['slotLimit']
     # Necessary floor only. Never use this count as selected authority.
     end = last_proposal(wire)
     phases = native['tb1CarriageCapacity']['controlPhases']
-    turns = 2*sum(row[2] for row in phases)
-    require(count-(count+3)//4 >= turns+1, 'insufficient W13 physical slots for two Jobs')
+    turns = 2*sum(row[2]+1 for row in phases)
+    require(count-(count+3)//4 >= turns, 'insufficient W13 physical slots for two Jobs')
     return end
 
 
@@ -145,7 +153,15 @@ def open_preparation(root, native, *, verification, approved_sha256, first_paid_
     book = _review(root, native, verification, approved_sha256, cfg, inputs)
     require(book['launchSha256']==f.pin(prepared) and cfg['genesis']==native['genesis'],
             'different preparation owner plan')
+    if 'genesisModels' in native:
+        rows = native['genesisModels']
+        from paid_genesis_models import job_catalog
+        job_catalog(rows, fleet=long_run_limits is not None)
+        require(book.get('genesisModels') == rows and 'paidPair' in book,
+                'W15 must fund the exact Genesis catalog for this session')
     scope = dict(cfg,firstPaidFinal=first_paid_final)
+    if 'paidPair' in book and ('continuation' in book['paidPair'] or long_run_limits is not None):
+        allocation.continuation_budget(book,long_run_limits)
     if long_run_limits is not None:
         require(pay._same(book['budgetSompi'],long_run_limits['budgetSompi']), 'changed owner ceilings')
         scope['longRunLimits'] = long_run_limits

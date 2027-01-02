@@ -120,6 +120,33 @@ class Session(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "fresh ledger"):
             ready()
 
+    def test_w15_uses_exactly_the_five_pinned_models_for_court_and_final(self):
+        from w15_fixture import catalog
+        initial = catalog()
+        models = sorted(m["model"] for m in initial)
+        self.data = session.create("unit","9"*40,"4"*64,w15=True)
+        self.data["profile"] = "synthetic W15 " + self.data["commit"]
+        for row in self.data["cases"] + self.data["tb1"]:
+            row["plan"] = "synthetic"
+        plan = dict(session="unit", sourceCommit="9"*40, nodeBinary=dict(sha256="4"*64), genesis=h(19),
+                    clock=dict(mode="wall"), directService={}, genesisModels=initial,
+                    longRunLimits=dict(modelJobCounts=dict.fromkeys(models, 2)))
+        session.bind_launch(self.data, plan, "b"*64, h(19))
+        self.assertEqual(self.data["courtModels"], models)
+        self.assertIn("fiveConcurrentModels", self.data["suites"]["combined"]["signals"]["B01"])
+        self.assertEqual(len(self.audit(ready=True)["groups"]["NOT_RUN"]),46)
+        session.ready_for_launch(self.path,plan,launch_digest="b"*64)
+        receipt = dict(paidModels=[dict(final(i),model=m) for i,m in enumerate(models,1)])
+        session.measured("B01", receipt, w15=True, expected_models=models)
+        with self.assertRaises(ValueError):
+            session.measured("B01", receipt)
+        receipt["paidModels"][0]["model"] = h(990)
+        with self.assertRaises(ValueError):
+            session.measured("B01", receipt, w15=True, expected_models=models)
+        self.data["courtModels"].pop()
+        with self.assertRaises(ValueError):
+            self.audit(ready=True)
+
     def test_direct_observation_is_bound_to_wall_launch(self):
         manifest = dict(session="unit",sourceCommit="9"*40,nodeBinary=dict(sha256="4"*64),
                         clock=dict(mode="wall"),genesis=h(19))

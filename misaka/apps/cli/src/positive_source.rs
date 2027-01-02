@@ -10,7 +10,7 @@ use kaspa_rpc_core::api::rpc::RpcApi;
 use misaka_palw_sdk::{
     positive_source::{
         Charge, Hold, NextQuery, Observation, PaymentCandidate, Query, SourceScopeV2, selected_next_source_payment,
-        selected_scoped_source_candidate, selected_source_accounting, selected_source_payment,
+        selected_source_batch, selected_source_accounting, selected_source_payment,
     },
     resident_job::checked_import,
 };
@@ -18,6 +18,10 @@ use serde_json::{Value, json};
 
 #[derive(Clone, Debug, clap::Args)]
 pub(crate) struct RelayOptions {
+    /// More fulfilled units of this request, in ascending order. Repeat per unit.
+    /// Quote one op12. Never issue a single-unit spending grant for a batch.
+    #[arg(long, requires_all = ["payment_candidate", "unit", "json"], conflicts_with = "next_unpaid")]
+    batch_unit: Vec<u64>,
     /// Exact external fee in sompi, from another ordinary UTXO of the Case payer.
     #[arg(long, requires="payment_candidate",value_parser=clap::value_parser!(u64).range(1..))]
     external_fee: Option<u64>,
@@ -69,20 +73,27 @@ impl Relay {
             let s = o.status.as_ref().map_err(|_| std::io::ErrorKind::WouldBlock)?;
             let Charge::Unpaid { duty, response } = s.charge else { return Err(std::io::ErrorKind::WouldBlock.into()) };
             #[cfg(unix)]
-            let series = if params.is_paid_devnet() {
+            let series = if params.is_paid_devnet() && c.payments().is_empty() {
                 crate::paid_submission::source_payment::series_template(o, c, scope, &plan, funding, *cap)
             } else {
                 None
             };
             #[cfg(not(unix))]
             let series = Option::<Value>::None;
-            Some(json!({"grossFee":gross.to_string(),"unsignedSeries":series,"unsignedGrant":{
+            let mut grant=json!({
                 "genesis":o.genesis,"assignment":s.assignment,"request":o.query.request,"result":o.query.result,"unit":o.query.unit,
                 "scope":scope,"duty":duty,"response":response,"debit":c.debit,"feeInput":point,"registrationInput":funding,
                 "externalFee":fee,"maxRegistrationFee":cap,"maxMetadataFee":terms.max_metadata_fee,
                 "registerBeforeDaa":terms.register_before_daa,"fundingAdmissionBeforeDaa":terms.funding_admission_before_daa,
                 "custodyUntilDaa":terms.custody_until_daa,"spendId":plan.spend().id(),"termsId":plan.signing_hashes()?.0
-            }}))
+            });
+            if c.payments().len()>61 {
+                return Err(std::io::ErrorKind::InvalidInput.into());
+            }
+            if !c.payments().is_empty() {
+                grant["batch"]=json!(c.payments());
+            }
+            Some(json!({"grossFee":gross.to_string(),"unsignedSeries":series,"unsignedGrant":grant}))
         } else {
             None
         };
@@ -164,6 +175,23 @@ fn document(network: &str, report: Observation, amounts_only: bool, service_cost
 
 fn candidate_document(candidate: std::io::Result<Option<(PaymentCandidate, SourceScopeV2)>>) -> Value {
     match candidate {
+        Ok(Some((c, scope))) if !c.payments().is_empty() => {
+            let payments: Vec<_> = c.payments().iter().enumerate().map(|(index, line)| json!({
+                "index":index.to_string(),"unit":line.unit.to_string(),"recipient":c.recipient,
+                "amount":line.amount.to_string(),"response":line.response,"carrierBlock":line.carrier,
+                "orderedCarrierIndex":line.ordered_carrier_index.map(|i| i.to_string())
+            })).collect();
+            json!({
+                "scope":scope,"status":"prepared","payments":payments,"amount":c.amount.to_string(),
+                "acceptanceOrder":if c.payments().iter().all(|r|r.ordered_carrier_index.is_some()) {
+                    "gc2Committed"
+                } else { "ownNodeObservation" },
+                "payloadHex":faster_hex::hex_string(&c.payload),
+                "input":{"transactionId":c.debit.transaction_id,"index":c.debit.index.to_string(),"amount":c.input_amount.to_string()},
+                "continuation":{"index":c.continuation_index().to_string(),"reuseInputScript":true,"amount":c.continuation.to_string()},
+                "externalFeeRequired":true,"relayChecked":false,"admissionChecked":false,"selectedSpendRecheckRequired":true
+            })
+        }
         Ok(Some((c, scope))) => json!({
             "scope":scope,
             "acceptanceOrder": if c.ordered_carrier_index.is_some() { "gc2Committed" } else { "ownNodeObservation" },
@@ -284,6 +312,7 @@ pub(crate) async fn read(
     payment_candidate: bool,
     relay: RelayOptions,
 ) -> CliResult {
+    let units = relay.batch_unit.clone();
     let relay = relay.resolve()?;
     if exact.is_some_and(|(id, _)| id == Hash64::default()) || result == Hash64::default() || (exact.is_none() && amounts_only) {
         return Err(CliError::generic("enter the accepted source RequestId and ResultId"));
@@ -311,7 +340,7 @@ pub(crate) async fn read(
         };
         let observation = status.as_ref().ok().and_then(Option::as_ref);
         let candidate = match observation {
-            Some(o) if payment_candidate => Some(selected_scoped_source_candidate(client, &reader.params, o).await),
+            Some(o) if payment_candidate => Some(Box::pin(selected_source_batch(client, &reader.params, o, &units)).await),
             _ => None,
         };
         let preview = match (&relay, observation, candidate.as_ref()) {
@@ -356,6 +385,17 @@ mod tests {
     use clap::Parser;
 
     #[test]
+    fn source_batch_requires_explicit_units_and_json_for_exact_grant() {
+        let id = Hash64::from_bytes([2; 64]).to_string();
+        let args = ["misaka","palw","positive-source-payment","--request",&id,"--result",&id,"--unit","0",
+                    "--payment-candidate","--batch-unit","1","--batch-unit","2","--json"];
+        assert!(crate::Cli::try_parse_from(args).is_ok());
+        assert!(crate::Cli::try_parse_from(args.into_iter().chain(
+            ["--external-fee","1","--max-metadata-fee","2","--max-registration-fee","3"])).is_ok());
+        assert!(crate::Cli::try_parse_from(&args[..args.len()-1]).is_err());
+    }
+
+    #[test]
     fn source_fee_preview_requires_a_finite_cap_or_the_original_coin_and_never_both() {
         let id = Hash64::from_bytes([1; 64]).to_string();
         let input = format!("{id}:2");
@@ -381,7 +421,7 @@ mod tests {
             crate::Cli::try_parse_from(args.into_iter().chain(["--max-metadata-fee", "80", "--max-registration-fee", "90"])).is_ok()
         );
         let mut flags =
-            RelayOptions { external_fee: Some(500), max_metadata_fee: None, max_registration_fee: None, resume_fee_input: None };
+            RelayOptions { batch_unit: Vec::new(), external_fee: Some(500), max_metadata_fee: None, max_registration_fee: None, resume_fee_input: None };
         assert!(flags.clone().resolve().is_err());
         flags.max_metadata_fee = Some(u64::MAX);
         assert!(flags.clone().resolve().is_err());

@@ -60,8 +60,10 @@ def bind_genesis(directory, plan, role, *, node_binary, source_commit, deadline)
     genesis.carriage_wire(plan['carriage'])
     descriptor = _descriptor(directory, node, source_commit, role, deadline)
     _extend(plan['rounds']['ROLE'], freezePolicy=descriptor)
-    genesis.terms({k: v for k, v in plan.items() if k not in ('carriage', 'registrationVersion')})
-    return bootstrap._save(directory/'direct-genesis-plan.json', canonical(plan))
+    genesis.checked_plan(plan)
+    raw = canonical(plan)
+    require(len(raw) <= 16_384, 'oversized direct plan')
+    return bootstrap._save(directory/'direct-genesis-plan.json', raw)
 
 
 def _descriptor(directory, node, source_commit, role, deadline):
@@ -258,13 +260,13 @@ def prepare_paid(root, native, *, activation, started, guard, approved_sha256, *
     _extend(proposal, exec_annex=annex)
     _check(cfg, fixed, proposal, policy, role)
     if owner.get('paid_pair') is not None:
-        from .direct_admission import preparation, market_opening
+        from .direct_admission import initial_calendar
         book = direct_wallet.allocation.plan(root,native,**{k:owner[k] for k in
             ('seats','budget_sompi','reserved_sompi','protected','paid_pair')})
         require(f.pin(book)==approved_sha256,'changed MAD2 funding')
         remaining = started + duration - time.monotonic()
-        calendar = preparation(book,proposal,remaining)
-        market_opening(calendar,policy['market']['activation_daa'],remaining)
+        calendar = initial_calendar(book, proposal, role, fixed, remaining)
+        bootstrap._save(root/'direct-initial-calendar.json', canonical(calendar))
     predecessor = f.pin(prepared)
     bootstrap._save(root/'direct-activation-pin.json', canonical(dict(activation=activation,
             predecessorSha256=predecessor, allocationSha256=approved_sha256, descriptor=descriptor)))
@@ -299,10 +301,11 @@ def prepare_paid(root, native, *, activation, started, guard, approved_sha256, *
         raise
 
 
-def _ledger(session, commit, binary):
+def _ledger(session, commit, binary, *, w15=False):
     from tb1_session import create
-    doc = create(session, commit, binary)
-    doc['profile'] = f'W13 v6 / devnet-1 / 8台・通常時計・新規Genesis / {commit}'
+    doc = create(session, commit, binary, w15=w15)
+    version = "W15" if w15 else "W13"
+    doc['profile'] = f'{version} v6 / devnet-1 / 8台・通常時計・新規Genesis / {commit}'
     entries = dict(mining='direct_resident, paid_autonomous_four, tb1_selected_series',
                    market='moe3_order, court6h, settlement', combined='direct_models, tb1_control_history',
                    rewards='moe3_award, paid_submission, direct_continuation',
@@ -313,10 +316,10 @@ def _ledger(session, commit, binary):
         name, suite = owners[key]
         signals = ' '.join(suite['signals'].get(key, row.get('expected', {})))
         require(signals, 'missing observation plan')
-        row['plan'] = (f"W13 v6の受付契約を {entries[name]} で確認。8台の選択親と原本から {signals} を"
+        row['plan'] = (f"{version} v6の受付契約を {entries[name]} で確認。8台の選択親と原本から {signals} を"
                        f"照合し {suite['file']} の {key} に記録する。")
         if key in ('A05', 'B04', 'B08', 'B09', 'B10', 'B11', 'B13', 'B14', 'D11'):
-            row['plan'] += ' RFC-0020 court-p2pの6モデル×7条件、直接・公開通信、全台の受信量、署名と精算を分離する。'
+            row['plan'] += f' RFC-0020 court-p2pの{5 if w15 else 6}モデル×7条件、直接・公開通信、全台の受信量、署名と精算を分離する。'
         row['result'] = '会期開始前。役務・資金・選択位置の実測なし。'
         row['next'] = '同一候補の原期限と予約を確認し、受理原本・署名・台帳を記録する。'
     return doc
@@ -348,7 +351,7 @@ def fresh(directory, *, session, plan, activation, funding, node_binary, cli_bin
     require(launch.executable(cli_binary, source_commit) != launch.executable(node_binary, source_commit),
             'expected distinct Node and CLI')
     ledger = directory/'verification.json'
-    bootstrap._save(ledger, canonical(_ledger(session, source_commit, node_binary['sha256'])))
+    bootstrap._save(ledger, canonical(_ledger(session, source_commit, node_binary['sha256'], w15='genesisModels' in plan)))
     launch.audit(ledger, ready=True)
     plan_pin = bind_genesis(directory, plan, activation['role'], node_binary=node_binary,
                             source_commit=source_commit, deadline=deadline)
@@ -409,6 +412,21 @@ def fresh(directory, *, session, plan, activation, funding, node_binary, cli_bin
         startedMonotonicNs=int(started*1_000_000_000), launchAuthorized=False, signingAuthorized=False)))
 
 
+def check_opening(timeline, service, calendar):
+    """A control opportunity cannot stand in for a DAA-producing parent."""
+    edge = unsigned(service['marketReadyEdge'])
+    require(edge <= timeline.begin and timeline.rows[edge]['daa'] >= calendar['marketDaa']
+            and timeline.rows[edge]['realMs'] >= calendar['marketMinimumMs'],
+            'premature W14 market or operation anchor')
+    for candidate in service['candidates']:
+        first = min(map(unsigned,candidate['seatRegistrationEdges']))
+        start = unsigned(candidate['terms'][0]['startEdge'])
+        require(timeline.begin < first < start < timeline.end
+                and timeline.rows[first]['daa'] >= calendar['roleDaa']
+                and timeline.rows[start-1]['daa'] >= calendar['earliestStartParentDaa'],
+                'premature W14 registration or unstable Start parent')
+
+
 def _pair_plan(root, native, cfg, book, content, draft):
     """Bind the two-Job schedule before any owner dispatch. No simulated decision or profile."""
     from . import direct_carriage, direct_job, direct_holder, direct_preflight, direct_publication
@@ -418,6 +436,7 @@ def _pair_plan(root, native, cfg, book, content, draft):
     fixed = launch.readback(native, wire)
     proposal = content['proposal']
     require(set(draft) == {'service','resident','job','holder'} and 'paidPair' in book
+            and 'continuation' not in book['paidPair']
             and max(r['matureDaa'] for lane in book['lanes'] for r in lane['rows'])
                 < min(proposal['activation_daa'], proposal['maturity']['from_daa']),
             'missing paired funding or late predecessor')
@@ -458,9 +477,13 @@ def _pair_plan(root, native, cfg, book, content, draft):
     capacity = direct_carriage.profile_bounds(native)
     report = {}
     direct_preflight._candidate(timeline,service,candidate,dict(jobs=2,concurrentResources=load),report,
-                                commissioned=True,per_edge=True,phases=capacity['controlPhases'])
+                                commissioned=True,per_edge=True,phases=capacity['controlPhases'],
+                                market_operation=native.get('splitGenesis') is True)
+    direct_preflight.pair_calendar(direct_wallet.predecessor_rule(wire), capacity,
+                                   service['originMs'], term['coverageUntilMs'], report['pair'])
     direct_carriage.require_lease_resources(native,resident['lease']['resources'])
     for lane,port,limits in zip(book['lanes'],holder['ports'],holder['limits'],strict=True):
+        require('service_income' not in limits, 'initial short pair requires independent funds')
         direct_holder._limits(dict(port=port,payer=allocation.f.script(lane['readyAddress'])[10:-4],
                                    limits=limits,inputs=lane['ready']))
     direct_publication._settings(resident)
@@ -484,9 +507,13 @@ def _attach_selection(root, prepared, inspected, clock):
             and pay._same(nodes,prefix['nodes']) and len(nodes) == len({r['peer'] for r in nodes}) == 8
             and all(n['sink'] == admission['point']['block'] and n['genesis'] == installed['genesis'] for n in nodes),
             'different selected model or preparation')
-    decision = hash64(admission['models'][SMOL][1]['model']['effectiveAdmissionBlock'])
+    from paid_model_admission_fleet import selected_reference
+    decision = selected_reference(admission['models'][SMOL][1]['model'])
     service, resident, job = (prepared[k] for k in ('service','resident','job'))
     _extend(service, peers=[n['peer'] for n in nodes])
+    if "genesisModels" in installed:
+        require(installed["genesisModels"][0]["acceptedModel"] == decision, "changed genesis activation")
+        _extend(service["pin"], genesisModels=installed["genesisModels"])
     _extend(service['pin'], modelDecisions={SMOL:decision})
     _extend(service['models'][SMOL], decision=decision)
     _extend(resident, profile=hash64(activation['minimalProfileId']), decision=decision)
@@ -528,7 +555,7 @@ def prepare_and_seal_pair(directory, *, setup, funding, draft, assets, guard):
             'changed unsigned allocation or wallet plan')
     # Reject an impossible market opening before model inspection or owner
     # dispatch. Recompute against the native policy in prepare_paid as well.
-    from .direct_admission import preparation, market_opening
+    from .direct_admission import initial_calendar
     readback = pay._read(root/'direct-market-readback.json')
     require(readback['sourceCommit'] == cfg['sourceCommit'] and readback['genesis'] == cfg['genesis']
             and readback['inputSha256'] == f.pin(content['market'])
@@ -537,7 +564,15 @@ def prepare_and_seal_pair(directory, *, setup, funding, draft, assets, guard):
     proposal = dict(content['proposal'])
     _extend(proposal, exec_annex=readback['execAnnex'])
     remaining = until - time.monotonic()
-    market_opening(preparation(book,proposal,remaining),content['market']['market']['activation_daa'],remaining)
+    require(proposal['exec_annex']['activation_daa'] == content['market']['market']['activation_daa'],
+            'different unsigned market and annex activation')
+    fixed = launch.readback(native, launch.profile(root)[1])
+    calendar = initial_calendar(book, proposal, content['role'], fixed, remaining)
+    if calendar['registrationInOperation']:
+        from .direct_preflight import Timeline
+        service = draft['service']
+        timeline = Timeline(dict(service,activationDaa=calendar['roleDaa']))
+        check_opening(timeline, service, calendar)
     from . import direct_job
     material = direct_job.inspect_pair(root,native,guard=active,deadline=until,
         model=draft['resident']['gateways']['model'],**assets)

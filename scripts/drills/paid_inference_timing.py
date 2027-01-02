@@ -505,14 +505,14 @@ def measure_model_isolation(rows, control, candidate, fault_names):
 
 
 def measure_fleet_cadence(rows, plan):
-    """Measure six paid models in one host-clock window. This does not prove
+    """Measure all paid models in one host-clock window. This does not prove
     a fault happened, a Job was selected, or an award was settled. The caller
     supplies the independently checked EXEC inventory, including Ticket misses.
     """
     from paid_model_admission_fleet import BASE, expected_ids
     from protected_claim_observation import hash64
 
-    paid = set(expected_ids(plan['registered'])) - {BASE}
+    paid = set(expected_ids(plan['registered'], initial=plan.get('genesisModels'))) - {BASE}
     require(isinstance(plan['bootId'], str) and plan['bootId'].strip().lower() not in ('', 'unavailable', 'unknown'),
             'missing boot identity')
     reviews = plan['reviews']

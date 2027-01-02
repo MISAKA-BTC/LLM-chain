@@ -177,7 +177,7 @@ impl Policy {
             }
             source.checked(native, action, &unavailable)?
         } else {
-            let cost = if selected_job { PacketCost::selected_job(payload, cap) } else { PacketCost::single(payload, cap) };
+            let cost = if selected_job { PacketCost::resident_job(payload, cap) } else { PacketCost::single(payload, cap) };
             let Some(selected) =
                 self.select_ordinary(root, native, config, tip, epoch, action, cost, &unavailable)?
             else { return Ok(None) };

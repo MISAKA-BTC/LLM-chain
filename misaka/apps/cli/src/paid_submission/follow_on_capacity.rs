@@ -389,7 +389,7 @@ impl SeriesCapacity {
         for (index,job) in self.jobs.iter().enumerate() {
             let retained=JobGuard::recorded_assignment(&job.directory,self.genesis)?;
             let resolved = match job.selector.quote_assignment(
-                &view.state, self.genesis, index, &prior, &job.directory, retained.as_ref(),
+                &view.state, &node.params, index, &prior, &job.directory, retained.as_ref(),
             )? {
                 QuotedAssignment::Current(id) => id,
                 QuotedAssignment::Detached(id) => {

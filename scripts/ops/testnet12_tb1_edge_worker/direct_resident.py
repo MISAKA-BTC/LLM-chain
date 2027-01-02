@@ -498,7 +498,7 @@ def _selected(row, lease_id, lease):
             'selected lease differs from the native authorization')
 
 
-def drive(network: Path, native, view, plan_sha256, cli, guard, *, observers=None):
+def drive(network: Path, native, view, plan_sha256, cli, guard, *, observers=None, opening=None):
     guard()
     decision = direct_setup.action(native,view)
     require(decision['kind'] == 'resident','direct service not selected')
@@ -521,6 +521,13 @@ def drive(network: Path, native, view, plan_sha256, cli, guard, *, observers=Non
     previews,context,first,end = _terms(plan,service,candidate,fixed,selected,decision,view)
     materials,resources = _approved(network,native,service,plan,selected)
     origin = dict(planSha256=plan_sha256,**decision)
+    if native.get('splitGenesis') is True:
+        from .direct_carriage import opening_lease_stock
+        require(opening is not None and selected['state']['profile']['origin_ms']==service['originMs'],
+                'missing W14 opening or different RateClock origin')
+        origin['openingStock'] = opening_lease_stock(native,plan['lease']['resources'],opening,first,end)
+    else:
+        require(opening is None,'unexpected W14 listing on earlier contract')
     live = observe(cli,guard,view,STATE)
     body = live['state']
     require(live['nativePostStateRoot'] == selected['nativePostStateRoot']
@@ -600,8 +607,10 @@ def drive(network: Path, native, view, plan_sha256, cli, guard, *, observers=Non
             retained(offer_record,canonical(dict(tip=view['block'],sha256=sha256(live['offer']).hexdigest(),
                                                  resourcesSha256=digest)))
         if not resume:
+            from . import direct_original
+            stock = direct_original.response_stock(network,native,plan,service)
             live = dict(cli=cli,rows=observers,view=view,root=selected['nativePostStateRoot'],
-                        offer=_read(offer,16384),plan=plan,terms=job)
+                        offer=_read(offer,16384),plan=plan,terms=job,supplier_stock=stock)
             guard()
             observed = direct_preflight.require_supply(native,service,live_job=live)
             guard()

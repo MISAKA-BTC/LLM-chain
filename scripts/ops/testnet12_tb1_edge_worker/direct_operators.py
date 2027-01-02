@@ -53,6 +53,8 @@ def _funding(root,native,plan,service):
     taken.update(_point(coin) for seat in holders['seats'] for coin in seat['inputs'])
     for lane in allocation['lanes']:
         taken.add(_point(lane['root']['outpoint']))
+        if 'secondRoot' in lane:
+            taken.add(_point(lane['secondRoot']['outpoint']))
         taken.update((row['transactionId'],i) for row in lane['rows'] for i in (0,1))
     premine = hash64(native['premineTxid'])
     fees = [row['fee'] for row in plan['operators']]
@@ -83,13 +85,13 @@ def _abilities(plan,service,job,rule):
     gateway = plan.get('gateways',{})
     require(type(gateway) is dict, 'invalid gateway approval')
     if 'longRunLimits' not in service['launch']:
-        require(unsigned(gateway.get('version',1))==1, 'six-model gateways require a long session')
+        require(unsigned(gateway.get('version',1))==1, 'full-fleet gateways require a long session')
         return [{first:dict(executionRule=rule.hex(),abilityCommitment=hash64(seat['abilityCommitment']))}
                 for seat in plan['operators']]
     roots = service.get('pin',{}).get('fleetRoots')
     require(type(roots) is dict and all(hash64(v) for v in roots.values())
-            and unsigned(gateway.get('version'))==2, 'expected the six-model gateway inventory')
-    paid = set(expected_ids(roots))-{BASE}
+            and unsigned(gateway.get('version'))==2, 'expected the full-fleet gateway inventory')
+    paid = set(expected_ids(roots, initial=service["pin"].get("genesisModels")))-{BASE}
     require(type(service['models']) is dict and paid==set(service['models']) and first in paid and roots[first]==job[256:320].hex(),
             'different model set or initial TIR inventory')
     grants = []
@@ -98,7 +100,7 @@ def _abilities(plan,service,job,rule):
         require(type(rows) is dict and set(rows)==paid
                 and all(type(v) is dict and set(v)=={'executionRule','abilityCommitment'}
                         and hash64(v['executionRule']) and hash64(v['abilityCommitment']) for v in rows.values()),
-                'each Panel operator needs explicit rules and abilities for all six paid models')
+                'each Panel operator needs explicit rules and abilities for all paid models')
         require(rows[first]['executionRule']==rule.hex()
                 and (not grants or all(rows[m]['executionRule']==grants[0][m]['executionRule'] for m in paid)),
                 'operator execution rule differs from the first Job or another seat')

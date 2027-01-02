@@ -37,7 +37,7 @@ genesis由来・後日登録・旧fork由来は認証された来歴として保
 
 ### 2.3 登録者の有無
 
-元genesisの `creator_entitlement=None` と、BFT承認を受けたモデルの登録者情報は登録・移行stateから読み、責任と旧契約の精算に使う。新契約の売買では登録者の有無を問わずowner・contributorへの手数料を発生させない。売買のための登録者受取先は不要とし、BFT、管理者、zero addressにも振り替えない。モデルの採択、稼働権限、担保の検査は維持する。
+[モデル登録担保の廃止](0007-bft-model-admission.md#model-registration)後も、登録者情報の有無と市場開設を担保残高から推定しない。元genesisの `creator_entitlement=None` と、BFT承認を受けたモデルの登録者情報は登録・移行stateから読み、責任と旧契約の精算に使う。新契約の売買では登録者の有無を問わずowner・contributorへの手数料を発生させない。売買のための登録者受取先は不要とし、BFT、管理者、zero addressにも振り替えない。モデルの採択、稼働権限、担保の検査は維持する。
 
 ### 2.4 モデルの可逆停止
 

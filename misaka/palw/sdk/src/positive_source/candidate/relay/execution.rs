@@ -27,7 +27,7 @@ impl PaymentCandidate {
     /// True only for a positive vacancy response to this exact lookup.
     pub async fn vacant_registration(&self, client: &(impl RpcApi + ?Sized), report: &Observation, spend: Hash64) -> io::Result<bool> {
         let s = report.status.as_ref().map_err(|_| held())?;
-        let next = TransactionOutpoint::new(spend, 1);
+        let next = TransactionOutpoint::new(spend, self.continuation_index());
         let vacant = {
             // Drop the large row projection before the publication recheck.
             let input = selected_relay_inputs(client, report, Some(next)).await?;
@@ -65,7 +65,7 @@ impl CaseRelayPlan {
         if !matches!(s.charge, Charge::Unpaid { .. })
             || s.current != Some(self.candidate.debit)
             || s.assignment.as_bytes() != self.terms.assignment.0.0
-            || self.terms.funding_outpoint != point(&self.spend, 1)
+            || self.terms.funding_outpoint != point(&self.spend, self.candidate.continuation_index())
             || s.close.now_daa >= self.terms.register_before_daa
         {
             return Err(held());
@@ -184,13 +184,25 @@ fn payment_position(params: &Params, report: &Observation, s: &Selected, saved: 
 // Rebuild the scoped op12 from its spent entries, even if the continuation
 // and the change have both moved. Never apply today's relay pricing here.
 fn scoped_fee(params: &Params, accepted_daa: u64, signed: &Transaction, entries: &[UtxoEntry]) -> io::Result<u64> {
+    scoped_fee_for(params, accepted_daa, signed, entries, None)
+}
+
+fn scoped_fee_for(
+    params: &Params,
+    accepted_daa: u64,
+    signed: &Transaction,
+    entries: &[UtxoEntry],
+    batch: Option<&PaymentCandidate>,
+) -> io::Result<u64> {
     use kaspa_consensus_core::{
         constants::MAX_SOMPI,
         mass::{UtxoCell, calc_storage_mass},
     };
     let [locked, coin] = entries else { return Err(held()) };
     let [debit, external] = signed.inputs.as_slice() else { return Err(held()) };
-    let [worker, next, rest @ ..] = signed.outputs.as_slice() else { return Err(held()) };
+    let index = batch.map_or(1, PaymentCandidate::continuation_index) as usize;
+    let worker = signed.outputs.first().ok_or_else(held)?;
+    let [next, rest @ ..] = signed.outputs.get(index..).ok_or_else(held)? else { return Err(held()) };
     let (payer, _) = registration::all_unlock(&debit.signature_script)?;
     let (sponsor, _) = registration::all_unlock(&external.signature_script)?;
     if locked.is_coinbase
@@ -214,12 +226,15 @@ fn scoped_fee(params: &Params, accepted_daa: u64, signed: &Transaction, entries:
     };
     // The first output is independently bound to the selected unit and
     // worker by payment_position, the payload to the actual first response.
-    let unsigned = unsigned_partial(
+    let mut unsigned = unsigned_partial(
         (debit.previous_outpoint, locked.amount, &locked.script_public_key),
-        (p2pkh_mldsa87_payload(&worker.script_public_key).ok_or_else(held)?, worker.value, next.value),
+        (p2pkh_mldsa87_payload(&worker.script_public_key).ok_or_else(held)?, batch.map_or(worker.value, |c| c.amount), next.value),
         &signed.payload,
         (external.previous_outpoint, coin, fee),
     )?;
+    if let Some(c) = batch {
+        c.expand_payments(&mut unsigned)?;
+    }
     let mass = calc_storage_mass(
         false,
         entries.iter().map(UtxoCell::from),
@@ -242,11 +257,23 @@ fn check_paid_continuation(
     current_locked: u64,
     terms: &FundingRelayTermsV2,
 ) -> io::Result<()> {
+    check_continuation_at(spend, payload, original, current, current_locked, terms, 1)
+}
+
+fn check_continuation_at(
+    spend: &Transaction,
+    payload: &[u8],
+    original: TransactionOutpoint,
+    current: TransactionOutpoint,
+    current_locked: u64,
+    terms: &FundingRelayTermsV2,
+    index: u32,
+) -> io::Result<()> {
     let RelayTargetV2::Continuation { original_funding, predecessor, original_contract, .. } = terms.target else {
         return Err(held());
     };
-    let (next, target) = continuation(spend, original_funding, predecessor, original_contract, terms.expected_amount)?;
-    let output = spend.outputs.get(1).ok_or_else(held)?;
+    let (next, target) = continuation_at(spend, original_funding, predecessor, original_contract, terms.expected_amount, index)?;
+    let output = spend.outputs.get(index as usize).ok_or_else(held)?;
     if spend.payload.as_slice() != payload
         || terms.funding_purpose != RelayFundingPurposeV2::CaseC
         || terms.funding_outpoint != next
@@ -258,6 +285,127 @@ fn check_paid_continuation(
         return Err(held());
     }
     Ok(())
+}
+
+/// Reconcile one exact historical op12 without relying on the current
+/// funding cursor still pointing at this spend. Reopen each original op4,
+/// paid marker and R2 pair. Count both carrier fees once.
+pub async fn check_selected_batch_payment(
+    client: &(impl RpcApi + ?Sized),
+    params: &Params,
+    first: &Observation,
+    signed: &Transaction,
+    registration: &Transaction,
+    terms_id: Hash64,
+    lines: &[CasePaymentLine],
+) -> io::Result<(SourceScopeV2, CasePaymentFees)> {
+    use kaspa_consensus_core::palw_positive_court_v2::coordinator::assignment_body::PositiveAssignmentNativeBodyV2;
+    let s = first.status.as_ref().map_err(|_| held())?;
+    let Charge::Paid { duty, settlement, debit, .. } = s.charge else { return Err(held()) };
+    let pos = Position::source(settlement)?;
+    let index = u32::try_from(lines.len()).map_err(|_| held())?;
+    if index < 2
+        || first.genesis != params.genesis.hash
+        || lines[0].unit != first.query.unit
+        || settlement.transaction != signed.id()
+        || signed.inputs.first().is_none_or(|i| i.previous_outpoint != debit)
+        || signed.outputs.len() > params.max_tx_outputs
+        || lines.len() >= signed.outputs.len()
+    {
+        return Err(held());
+    }
+    let amount = lines.iter().try_fold(0u64, |sum, line| sum.checked_add(line.amount)).ok_or_else(held)?;
+    let continuation = signed.outputs[lines.len()].value;
+    let c = PaymentCandidate {
+        lines: lines.to_vec(),
+        carrier: lines[0].carrier,
+        ordered_carrier_index: lines[0].ordered_carrier_index,
+        debit,
+        input_amount: amount.checked_add(continuation).ok_or_else(held)?,
+        recipient: s.recipient,
+        amount,
+        continuation,
+        payload: signed.payload.clone(),
+    };
+    let pin = (first.query.selected_parent, s.import_epoch, s.generation);
+    let (carrier, _, (fee, entries)) = accepted_with_inputs(client, params, pin, &pos, Some(2), |_, tx, entries| {
+        exact(signed, tx)?;
+        let fee = scoped_fee_for(params, pos.accepted_daa, tx, &entries, Some(&c))?;
+        Ok((fee, entries))
+    })
+    .await?;
+    let [payer, external] = signed.inputs.as_slice() else { return Err(held()) };
+    let external_by_payer =
+        registration::all_unlock(&payer.signature_script)?.0 == registration::all_unlock(&external.signature_script)?.0;
+    let mut result = None;
+    let mut receipts = Vec::new();
+    let mut header = None;
+    for (i, line) in lines.iter().enumerate() {
+        let report = selected_source_accounting(client, first.genesis, Query { unit: line.unit, ..first.query }).await?;
+        let row = report.status.as_ref().map_err(|_| held())?;
+        payments::same_account(s, row)?;
+        let expected =
+            Charge::Paid { duty, response: line.response, settlement, debit, output: TransactionOutpoint::new(signed.id(), i as u32) };
+        if row.charge != expected || row.accounting()?.unit != line.amount {
+            return Err(held());
+        }
+        let delivery = selected_delivery(client, params, &report).await?;
+        if delivery.carrier != line.carrier || delivery.ordered_carrier_index != line.ordered_carrier_index {
+            return Err(held());
+        }
+        // Only decode the SDK's internally reconstructed single-receipt body.
+        let body: PositiveAssignmentNativeBodyV2 =
+            borsh::from_slice(delivery.payload.get(3..).ok_or_else(held)?).map_err(|_| held())?;
+        let PositiveAssignmentNativeOperationV2::SettleAssignment { assignment, case: Some(case), receipts: mut items } =
+            body.operation
+        else {
+            return Err(held());
+        };
+        let identity = (body.version, body.revision, assignment, case);
+        if header.replace(identity).is_some_and(|prior| prior != identity) || items.len() != 1 {
+            return Err(held());
+        }
+        receipts.push(items.pop().ok_or_else(held)?);
+        let (terms, reg, by_payer) = Box::pin(registration::case::reopen(
+            client,
+            params,
+            &report,
+            (&delivery, carrier),
+            &pos,
+            (signed, &entries, index, amount),
+            registration,
+            terms_id,
+        ))
+        .await?;
+        check_continuation_at(
+            signed,
+            &c.payload,
+            s.original,
+            s.current.ok_or_else(held)?,
+            s.basis.ok_or_else(held)?.current_locked,
+            &terms,
+            index,
+        )?;
+        let fees = CasePaymentFees {
+            external: fee,
+            registration: reg.gross_fee(),
+            metadata: reg.relay_charge(),
+            registration_by_payer: by_payer,
+            external_by_payer,
+        };
+        let current = (delivery.scope, fees);
+        if result.replace(current).is_some_and(|prior| prior != current) {
+            return Err(held());
+        }
+    }
+    let (version, revision, assignment, case) = header.ok_or_else(held)?;
+    let operation = PositiveAssignmentNativeOperationV2::SettleAssignment { assignment, case: Some(case), receipts };
+    let mut payload = vec![1, 0, 176];
+    borsh::to_writer(&mut payload, &PositiveAssignmentNativeBodyV2 { version, revision, operation })?;
+    if payload != signed.payload || selected_source_accounting(client, first.genesis, first.query).await? != *first {
+        return Err(held());
+    }
+    result.ok_or_else(held)
 }
 
 /// Confirmed charges. Metadata is part of registration, not an extra debit.
@@ -336,7 +484,7 @@ pub async fn check_selected_scoped_case_payment_with_fees(
         report,
         (&delivery, payment_carrier),
         &settlement,
-        (saved, &spent_entries),
+        (saved, &spent_entries, 1, s.accounting()?.unit),
         registration,
         terms_id,
     ))

@@ -100,7 +100,7 @@ pub(super) async fn recover(
         "claim {} not reconciled at watch limit ({reason}); preserve the original and restore its selected history", job.claim
     ));
     if selector.waiting_for_miner(genesis)? { return Err(detached("miner-pin-pending")); }
-    let assignment = selector.resolve(state, genesis, output)?.ok_or_else(|| detached("assignment-detached"))?;
+    let assignment = selector.resolve(state, &node.params, output)?.ok_or_else(|| detached("assignment-detached"))?;
     if exec_close(node, state, assignment, Some(job.close)).await? != Some(job.close) {
         return Err(detached("exec-close-detached"));
     }

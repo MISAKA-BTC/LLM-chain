@@ -41,6 +41,19 @@ class W10Allocation(unittest.TestCase):
             with self.assertRaises(ValueError):
                 lane(**changes)
 
+    def test_funding_round_competes_for_the_same_physical_block(self):
+        seats = [lane(i) for i in range(4)]
+        batches = a.funding_rounds(seats)
+        self.assertEqual([(b['transactions'], b['childDaa']) for b in batches], [(4,2),(4,4),(4,6)])
+        small = dict(purpose(12), availableSompi=20_000_000)
+        with self.assertRaisesRegex(ValueError, "round 1 storageMass"):
+            a.funding_rounds([lane(i, join=small) for i in range(4)])
+        for field in ("feeSompi", "changeSompi"):
+            with patch.dict(seats[0]["rows"][1], {field:1}), self.assertRaisesRegex(ValueError, "projected"):
+                a.funding_rounds(seats)
+        with patch.dict(seats[1],root=seats[0]["root"]), self.assertRaisesRegex(ValueError,"reused"):
+            a.funding_rounds(seats)
+
     def test_budget_excludes_the_legacy_49_transfers_and_preserves_shared_ceiling(self):
         rows = [r for i in range(4) for r in lane(i)["rows"]]
         fixed = dict(cumulativeCapSompi=16_000_000, exposureSompi=1_000_000)

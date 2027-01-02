@@ -72,8 +72,20 @@ fn check_tip(
     pinned: Hash64,
     terms: &Terms,
     descriptor: Hash64,
+    initial: Option<(Hash64, Hash64, Hash64)>,
 ) -> CliResult {
     let model = &admission["model"];
+    let authorized = match initial {
+        Some((pinned_descriptor, artifact, container)) =>
+            descriptor == pinned_descriptor && model["genesisMarket"] == true
+                && model["authorized"] == true && model["stopped"] == false
+                && model["registeredTirInventoryRoot"] == artifact.to_string()
+                && model["containerBinding"]["containerRoot"] == container.to_string()
+                && ["effectiveAdmissionYes", "effectiveAdmissionBlock", "effectiveAdmissionOpening"]
+                    .iter().all(|field| model.get(*field).is_some_and(serde_json::Value::is_null)),
+        None => model["effectiveAdmissionYes"] == true
+            && model["effectiveAdmissionOpening"]["descriptor"] == descriptor.to_string(),
+    };
     if model["burnPaused"] == true {
         return Err(error("the selected model has an active burn-pause"));
     }
@@ -88,8 +100,7 @@ fn check_tip(
         || model["model"] != terms.model_class.to_string()
         || model["miningAuthorized"] != true
         || model["marketExists"] != true
-        || model["effectiveAdmissionYes"] != true
-        || model["effectiveAdmissionOpening"]["descriptor"] != descriptor.to_string()
+        || !authorized
     {
         return Err(error("selected tip no longer authorizes the reviewed first assignment"));
     }
@@ -128,12 +139,15 @@ pub(crate) async fn prepare(
         row.registrant_bond
     });
     if !node.params.palw_current_protocol_active_at(daa)
-        || !state.effective_admission_at_cut(model, daa, cut).is_some_and(|d| d.yes && d.proposal.descriptor == descriptor)
+        || !match node.params.isolated_genesis_model(model) {
+            Some(m) => state.paid_model_input_at(&node.params, model, daa).map_err(error)? == Some((m.accepted, descriptor)),
+            None => state.effective_admission_at_cut(model, daa, cut).is_some_and(|d| d.yes && d.proposal.descriptor == descriptor),
+        }
         || !state.model_mining_authorized_at_cut(model, daa, cut)
         || state.moe3_market(model).is_none()
         || capital_owner != Some(bond)
     {
-        return Err(error("assignment requires the selected registrant, active voted descriptor and MOE3 market"));
+        return Err(error("assignment requires the selected registrant, active authorized descriptor and MOE3 market"));
     }
     let PalwConsensusMode::ConsensusV2(bundle) = &node.params.palw_consensus_mode else {
         return Err(error("missing PALW V2"));
@@ -152,7 +166,8 @@ pub(crate) async fn prepare(
     // for a newer assignment, stop, superseding vote or market transition.
     let assignment = selected_view(&node, "capital-assignment", terms.registrant_bond.clone()).await?;
     let admission = selected_view(&node, "mad2-admission", model.to_string()).await?;
-    check_tip(&assignment, &admission, pinned, &terms, descriptor)?;
+    let initial = node.params.isolated_genesis_model(model).map(|m| (m.descriptor, m.artifact, m.container));
+    check_tip(&assignment, &admission, pinned, &terms, descriptor, initial)?;
     let bytes = paid_hex64::read(object, 64 << 10).map_err(error)?;
     if bytes.first() != Some(&140) {
         return Err(error("expected capital assignment object"));
@@ -232,16 +247,29 @@ mod tests {
             "model":terms.model_class,"miningAuthorized":true,"burnPaused":false,"marketExists":true,"effectiveAdmissionYes":true,
             "effectiveAdmissionOpening":{"descriptor":id(2)}
         }});
-        assert!(check_tip(&row, &admission, id(1), &terms, id(2)).is_ok());
+        assert!(check_tip(&row, &admission, id(1), &terms, id(2), None).is_ok());
+        let mut genesis = admission.clone();
+        genesis["model"] = serde_json::json!({
+            "model":terms.model_class,"miningAuthorized":true,"burnPaused":false,"marketExists":true,
+            "genesisMarket":true,"authorized":true,"stopped":false,"registeredTirInventoryRoot":id(3),
+            "containerBinding":{"containerRoot":id(4)}, "effectiveAdmissionBlock":null,
+            "effectiveAdmissionYes":null,"effectiveAdmissionOpening":null
+        });
+        let pin = Some((id(2), id(3), id(4)));
+        assert!(check_tip(&row, &genesis, id(1), &terms, id(2), pin).is_ok());
+        assert!(check_tip(&row, &genesis, id(1), &terms, id(2), None).is_err());
+        assert!(check_tip(&row, &genesis, id(1), &terms, id(3), pin).is_err());
+        genesis["model"]["effectiveAdmissionYes"] = true.into();
+        assert!(check_tip(&row, &genesis, id(1), &terms, id(2), pin).is_err());
         admission["model"]["burnPaused"] = true.into();
-        assert!(check_tip(&row, &admission, id(1), &terms, id(2)).is_err());
+        assert!(check_tip(&row, &admission, id(1), &terms, id(2), None).is_err());
         admission["model"]["burnPaused"] = false.into();
-        assert!(check_tip(&row, &admission, id(2), &terms, id(2)).is_err());
+        assert!(check_tip(&row, &admission, id(2), &terms, id(2), None).is_err());
         row["assigned"] = true.into();
-        assert!(check_tip(&row, &admission, id(1), &terms, id(2)).is_err());
+        assert!(check_tip(&row, &admission, id(1), &terms, id(2), None).is_err());
         row["assigned"] = false.into();
         admission["model"]["miningAuthorized"] = false.into();
-        assert!(check_tip(&row, &admission, id(1), &terms, id(2)).is_err());
+        assert!(check_tip(&row, &admission, id(1), &terms, id(2), None).is_err());
     }
 
     #[test]

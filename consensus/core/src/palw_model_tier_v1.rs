@@ -272,7 +272,7 @@ pub fn palw_model_tier_at_v1(state: &PalwChainStateV2, params: &PalwStateParamsV
     match state.class(class_id) {
         Some(class) => {
             let mirror = params.model_tier_v1();
-            let tier = palw_model_tier_of_v1(mirror, class_id, &class.artifact_root, class.registrant_bond.is_none(), daa);
+            let tier = palw_model_tier_of_v1(mirror, class_id, &class.artifact_root, class.registrant_bond.is_none() && !state.has_registration_identity_row(*class_id), daa);
             if tier.is_approved() {
                 return tier;
             }

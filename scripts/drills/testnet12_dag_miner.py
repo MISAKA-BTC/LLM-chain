@@ -299,7 +299,7 @@ def stopped_miners(directory, cycle=None, *, fleet_plan=None):
                                          reviewedAwardsAccepted=0, reportSha256=inputs['award-report.json'])
         elif 'reviews' in summary:
             from paid_fleet_slots import fleet_reviews
-            pairs = fleet_reviews(summary, report)
+            pairs = fleet_reviews(summary, report, initial=manifest.get('genesisModels'))
             replayed = {}
             for model, pair in pairs.items():
                 require(load('award-report.json.' + model + '.json') == pair, 'individual award report differs')

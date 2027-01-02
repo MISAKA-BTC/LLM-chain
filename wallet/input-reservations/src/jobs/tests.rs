@@ -276,3 +276,22 @@ fn funding_preview_counts_tentative_and_committed_claims_without_owner_exemption
     assert_eq!(Ledger::open(&home,h(3))?.claimed_inputs(&points)?,[false;3]);
     Ok(())
 }
+
+#[test]
+fn supplier_pair_is_exclusive_and_required_after_restart() -> io::Result<()> {
+    let tmp=tempfile::tempdir()?;
+    let home=tmp.path().join("stock");
+    let mut ledger=Ledger::open(&home,h(1))?;
+    let points=[1,2,3,4,5].map(|n|(p(n),Hash64::default()));
+    ledger.reserve(h(2),b"job",&points)?;
+    assert!(ledger.check_committed(h(2),b"job",&points).is_err());
+    ledger.commit(h(2))?;
+    drop(ledger);
+    let mut ledger=Ledger::open(&home,h(1))?;
+    ledger.check_committed(h(2),b"job",&points)?;
+    assert!(ledger.check_committed(h(2),b"job",&points[..3]).is_err());
+    assert!(ledger.check_committed(h(2),b"other",&points).is_err());
+    assert!(ledger.reserve(h(3),b"next",&points[3..]).is_err());
+    ledger.reserve(h(3),b"next",&[(p(6),Hash64::default())])?;
+    Ok(())
+}

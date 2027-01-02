@@ -20,7 +20,7 @@
 
 | 対象 | BFTモデル恒久廃止 | Courtの個別不正認定 |
 | --- | --- | --- |
-| 対象モデルの登録者責任bond | 全残額burn | 既存の個別責任も適用 |
+| 旧契約で実際に拘束された対象モデルの登録者責任bond | 全残額burn | 既存の個別責任も適用 |
 | 対象モデルに拘束された採掘bond | 全残額burn | 既存の個別責任も適用 |
 | Panel検証bond | 一律に一括burn対象外 | 虚偽承認等が成立すればslash可能 |
 | 旧契約のGate C検証bond | 一括burn対象外 | 元の責任期間・違反規則で個別裁定 |
@@ -91,11 +91,13 @@ RETIREDは同じmodel ID/rootについて恒久終端。新規採掘、AMM再開
 
 pool内POSITIONは閉鎖市場の凍結在庫として保持する。既確定holder POSITIONも数量を没収しないが、同poolのswapと換金はできなくなる。虚構のvirtual reserveから売却額を払わず、他モデル資産で補填しない。未確定採掘POSITIONだけは次の区分でretireする。
 
+<a id="model-registration"></a>
+
 ### 5.2 登録者・採掘bond
 
 当該モデルへ責任が残るMODEL_REGISTRANTとMODEL_MINING lotの**現存残額を100%burn**。Court等により既に消費した同じatomsを再度burnしない。資金源とlotを重複なく列挙し、他model、未割当、PANEL_VERIFY、GATE_C_VERIFYを除外する。
 
-登録者不在ならその登録者bondは0であり、BFT又は管理者へ架空のbondを請求しない。新規登録で必要な登録者bond額・責任期間は別の事前認証policyに固定し、今回の100%は没収率を示すもので、新しいbond額を捏造しない。
+[T13新規Genesisと後発追加](0007-bft-model-admission.md#model-registration)には登録者bondが存在しない。登録者の有無にかかわらず登録分の回収額は0とし、別用途の残高から補填しない。登録者lotの凍結・回収は適用される旧契約の実残額に限る。採掘lot、未確定報酬、市場資産、個別のCourt責任は各契約に従う。
 
 ### 5.3 未確定採掘報酬
 

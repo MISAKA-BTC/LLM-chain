@@ -306,7 +306,8 @@ pub(crate) async fn tir_registration_object_gated(
     key: &crate::keys::KeySource,
     artifact: &Path,
     parent: Option<&Path>,
-    bond: &str,
+    bond: Option<&str>,
+    identity_proposal: Option<&Path>,
     out: &Path,
     model_id: Option<&str>,
     pack_gate: &crate::pack_gate::PackGateFlags,
@@ -345,7 +346,7 @@ pub(crate) async fn tir_registration_object_gated(
             eprintln!("warning: {note}");
         }
     }
-    tir_registration_object(ctx, key, artifact, parent, bond, out, model_id, pack_gate).await
+    tir_registration_object(ctx, key, artifact, parent, bond, identity_proposal, out, model_id, pack_gate).await
 }
 
 pub(crate) async fn tir_registration_object(
@@ -353,7 +354,8 @@ pub(crate) async fn tir_registration_object(
     key: &crate::keys::KeySource,
     artifact: &Path,
     parent: Option<&Path>,
-    bond: &str,
+    bond: Option<&str>,
+    identity_proposal: Option<&Path>,
     out: &Path,
     model_id: Option<&str>,
     pack_gate: &crate::pack_gate::PackGateFlags,
@@ -388,12 +390,34 @@ pub(crate) async fn tir_registration_object(
             format!("{} declares {}, not the --model-id given", artifact.display(), entry.model_id),
         ));
     }
-    let (txid, index) =
-        bond.split_once(':').ok_or_else(|| CliError::new(exit::CONFIG, format!("--bond {bond}: not <txid>:<index>")))?;
-    let registrant = PalwBondKeyV2(kaspa_consensus_core::tx::TransactionOutpoint::new(
-        txid.parse().map_err(|_| CliError::new(exit::CONFIG, format!("--bond {bond}: not a transaction id")))?,
-        index.parse().map_err(|_| CliError::new(exit::CONFIG, format!("--bond {bond}: not an index")))?,
-    ));
+    use kaspa_consensus_core::palw_tb1::mad2_admission::{identity, registration, AdmissionProposal};
+    let invalid = |reason: &str| CliError::new(exit::CONFIG, reason.to_owned());
+    let proposal = match (params.bondless_model_registration(), identity_proposal, bond) {
+        (true, Some(path), None) => {
+            use std::io::Read;
+            let mut bytes = Vec::new();
+            std::fs::File::open(path).and_then(|file| file.take(4097).read_to_end(&mut bytes))
+                .map_err(|_| invalid("cannot read the W15 proposal"))?;
+            if bytes.len() > 4096 { return Err(invalid("oversize W15 proposal")); }
+            let proposal: AdmissionProposal = borsh::from_slice(&bytes).map_err(|_| invalid("malformed W15 proposal"))?;
+            if proposal.registration_ref != Default::default() || proposal.generation == 0
+                || proposal.proposal_id == Default::default() || proposal.deadline_exclusive == 0
+                || proposal.model != entry.class_id() || proposal.artifact_root != entry.artifact_root
+                || params.isolated_genesis_model(proposal.model).is_some()
+            { return Err(invalid("different or already initial model, proposal or generation")); }
+            Some(proposal)
+        }
+        (false, None, Some(_)) => None,
+        _ => return Err(invalid("expected identity proposal for W15, bond for legacy registration")),
+    };
+    let registrant = if let Some(bond) = bond {
+        let (txid, index) =
+            bond.split_once(':').ok_or_else(|| CliError::new(exit::CONFIG, format!("--bond {bond}: not <txid>:<index>")))?;
+        PalwBondKeyV2(kaspa_consensus_core::tx::TransactionOutpoint::new(
+            txid.parse().map_err(|_| CliError::new(exit::CONFIG, format!("--bond {bond}: not a transaction id")))?,
+            index.parse().map_err(|_| CliError::new(exit::CONFIG, format!("--bond {bond}: not an index")))?,
+        ))
+    } else { identity::discriminator() };
     let terms_resp = nv
         .client
         .get_palw_registration_terms()
@@ -420,15 +444,26 @@ pub(crate) async fn tir_registration_object(
         params.net.to_string().as_bytes(),
         Some(params.genesis.hash),
     );
-    let message = misaka_palw_sdk::tir_registration::tir_registration_message_v1(domain, &unsigned)
-        .ok_or_else(|| CliError::new(exit::GENERIC, "the builder returned another object than an IR registration"))?;
     let key = key.load_key()?;
     let _writer = nv.writer()?;
-    let signature = key.sign_with_context(
-        message.as_byte_slice(),
-        kaspa_consensus_core::palw_tir_class_v1::PALW_TIR_CLASS_REGISTRATION_MLDSA87_CONTEXT_V1,
-    );
-    let object = build(signature.to_vec())?;
+    let object = if let Some(mut proposal) = proposal {
+        proposal.registration_ref = registration::registration_ref(&unsigned).ok_or_else(|| invalid("missing TIR reference"))?;
+        if !proposal.matches_registration(&unsigned, proposal.kernel_contract) {
+            return Err(invalid("proposal readout does not match the selected artifact"));
+        }
+        let terms = identity::commitment(&proposal);
+        let message = identity::message(domain, terms, key.public_key(), &unsigned)
+            .ok_or_else(|| invalid("invalid W15 identity"))?;
+        let signature = key.sign_with_context(message.as_byte_slice(), identity::CONTEXT);
+        build(identity::encode(terms, key.public_key(), signature.as_ref())
+            .ok_or_else(|| invalid("invalid W15 signature length"))?)?
+    } else {
+        let message = misaka_palw_sdk::tir_registration::tir_registration_message_v1(domain, &unsigned)
+            .ok_or_else(|| invalid("missing TIR message"))?;
+        let signature = key.sign_with_context(message.as_byte_slice(),
+            kaspa_consensus_core::palw_tir_class_v1::PALW_TIR_CLASS_REGISTRATION_MLDSA87_CONTEXT_V1);
+        build(signature.to_vec())?
+    };
     let bytes = borsh::to_vec(&object).map_err(|e| CliError::new(exit::GENERIC, e.to_string()))?;
     std::fs::write(out, &bytes).map_err(|e| CliError::new(exit::HOST, format!("{}: {e}", out.display())))?;
     if ctx.output == OutputFormat::Json {
@@ -442,15 +477,16 @@ pub(crate) async fn tir_registration_object(
                 "artifact_root": entry.artifact_root.to_string(),
                 "model_id": entry.model_id,
                 "registrant_bond": bond,
+                "registration_ref": registration::registration_ref(&object),
                 "pack": gate.word(),
             })
         );
     } else {
         println!(
-            "wrote {} ({} bytes): ClassRegisteredTirV1 for {} — signed by bond {bond}",
+            "wrote {} ({} bytes): ClassRegisteredTirV1 for {} — signed under {}",
             out.display(),
             bytes.len(),
-            entry.model_id
+            entry.model_id, bond.unwrap_or("W15 registrant identity")
         );
         println!("class_id       {}", entry.class_id());
         println!("artifact_root  {}", entry.artifact_root);

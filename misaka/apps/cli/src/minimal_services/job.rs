@@ -13,11 +13,16 @@ pub(crate) struct JobArgs {
     #[command(flatten)] delivery:delivery::Consent,
     #[arg(long)] pub owner_key_file:PathBuf,
     #[arg(long)] pub reward_key_file:PathBuf,
-    /// Signs both the complete fee consent and the ordinary carrier.
+    /// Signs the fee consent and, unless separately authorized, the carrier.
     #[arg(long)] pub payer_key_file:PathBuf,
     #[arg(long,value_name="TXID:INDEX")] pub fee_input:String,
     /// Require --fee-input to be a verified service payment for this Claim and the prepared Job's model.
     #[arg(long)] pub reinvest_claim:Option<Hash64>,
+    /// Isolated service payment recipient. Signs this single carrier only.
+    #[arg(long,requires_all=["income_carrier_grant","income_carrier_sha256","reinvest_claim"])]
+    pub income_carrier_key_file:Option<PathBuf>,
+    #[arg(long,requires="income_carrier_key_file")] pub income_carrier_grant:Option<PathBuf>,
+    #[arg(long,requires="income_carrier_key_file")] pub income_carrier_sha256:Option<String>,
     #[arg(long)] pub max_fee:u64,
     #[arg(long)] pub out:PathBuf,
     #[arg(long)] pub submit:bool,
@@ -46,6 +51,8 @@ pub(super) async fn reward_owner(nv:&NodeView,offer:&JobOfferV1)->Result<[u8;259
 #[cfg(unix)]
 mod ordered;
 #[cfg(unix)]
+mod sponsor;
+#[cfg(unix)]
 pub(super) mod witness;
 
 // Keep the old journal encoding for ordinary Job offers. A service
@@ -55,6 +62,7 @@ pub(super) mod witness;
 #[serde(untagged)]
 enum FundingTerms<T> {
     Ordinary(T),
+    Sponsored { terms: T, grant: sponsor::Grant, after_selected: Option<ordered::Previous> },
     Reinvestment { terms: T, claim: Hash64, income: Hash64 },
     Ordered { terms: T, after_selected: ordered::Previous, reinvestment: Option<(Hash64,Hash64)> },
 }
@@ -105,12 +113,19 @@ pub(crate) async fn run(ctx:&Ctx,a:JobArgs)->CliResult{
     if owner.public_key()!=offer.job.owner||reward.public_key()!=reward_public||payer.public_key()!=offer.original_fee.payer_key{
         return Err(fail("explicit owner, native reward or payer key differs from the prepared Job"))
     }
-    let (point,entry)=funding(&nv,&payer,&a.fee_input,
+    #[cfg(unix)]
+    let grant = sponsor::read(&a)?;
+    if a.income_carrier_key_file.is_some() && !nv.params.is_paid_split_genesis() {
+        return Err(fail("recipient sponsorship requires an isolated split Genesis"));
+    }
+    let sponsor_key = a.income_carrier_key_file.as_deref().map(key).transpose()?;
+    let carrier = sponsor_key.as_ref().unwrap_or(&payer);
+    let (point,entry)=funding(&nv,carrier,&a.fee_input,
         &[offer.original_fee.input,review.fee_input,offer.job.quote.funding_bond.0,review.miner_bond.0]).await?;
     let unsigned_payload=offer.payload([&[0;4627];3]).map_err(fail)?;
     let fee=price(&nv,point,&entry,&unsigned_payload,a.max_fee)?;
     let investment = if let Some(claim) = a.reinvest_claim {
-        let recipient = Hash64::from_bytes(payer.reward_spk_payload());
+        let recipient = Hash64::from_bytes(carrier.reward_spk_payload());
         let (income, wallet) = crate::palw_position::review_service(&nv, a.pinned_block, claim, recipient, None).await?;
         income.check_reinvestment_intake(&observation["residentIntake"]).map_err(fail)?;
         let id = check_selection(&income.document()["state"], &wallet, claim, offer.job.class_id, offer.job.gc2.protocol_profile, recipient)?;
@@ -135,16 +150,23 @@ pub(crate) async fn run(ctx:&Ctx,a:JobArgs)->CliResult{
         let _writer = nv.writer()?;
         let consent=[owner.sign_with_context(&message,domains[0]),reward.sign_with_context(&message,domains[1]),
             payer.sign_with_context(&message,domains[2])];
-        payer.build_minimal_review_job_tx(&offer,[&consent[0],&consent[1],&consent[2]],&reward_public,point,&entry,fee).map_err(fail)
+        carrier.build_minimal_review_job_tx(&offer,[&consent[0],&consent[1],&consent[2]],&reward_public,point,&entry,fee).map_err(fail)
     };
     #[cfg(unix)]
     let original = witness::Inputs {
         point, entry: entry.clone(), fee, maximum: a.max_fee, reward: reward_public.to_vec(),
         reinvestment: investment.as_ref().map(|(claim,id,_)| (*claim,*id)),
-        after_selected,
+        after_selected, grant: grant.clone(),
     };
+    #[cfg(unix)]
+    if let Some(approved) = &grant {
+        let daa = observation["candidateDaa"].as_u64().ok_or_else(||fail("missing sponsored Job DAA"))?;
+        approved.check(&nv.params,&offer,&original,daa,carrier.public_key())?;
+    }
     let delivery_offer=offer.id().to_string();
     let recheck=|| {
+        #[cfg(unix)]
+        if sponsor::read(&a)? != grant { return Err(fail("recipient authorization changed")); }
         let guard=a.delivery.recheck(&delivery_offer)?;
         if !nv.client.same_read_session(&session) {
             return Err(fail("connection changed while checking delivery inventory"));
@@ -199,7 +221,7 @@ pub(crate) async fn run(ctx:&Ctx,a:JobArgs)->CliResult{
     kaspa_pq_validator_core::palw_carrier::verify_retained_funded_transaction(
         unsigned, vec![entry.clone()], &tx,
     ).map_err(fail)?;
-    if a.submit && funding(&nv,&payer,&a.fee_input,&[]).await? != (point,entry.clone()) {
+    if a.submit && funding(&nv,carrier,&a.fee_input,&[]).await? != (point,entry.clone()) {
         return Err(fail("service fee input changed since the original review"));
     }
     #[cfg(unix)]
@@ -229,7 +251,7 @@ pub(crate) async fn run(ctx:&Ctx,a:JobArgs)->CliResult{
         "savedTransaction":a.out.display().to_string(),"submitted":a.submit,"acceptanceConfirmed":false});
     if let Some((claim, id, income)) = &investment {
         report["reinvestment"] = serde_json::json!({"claim":claim, "incomeId":id,
-            "recipient":Hash64::from_bytes(payer.reward_spk_payload()),"successor":offer.id(),
+            "recipient":Hash64::from_bytes(carrier.reward_spk_payload()),"successor":offer.id(),
             "paymentSompi":income.source().amount.to_string(),"changeSompi":tx.outputs[0].value.to_string(),
             "paymentTransaction":income.source().point.transaction_id,"paymentIndex":income.source().point.index,
             "paymentAcceptingBlock":income.progress()["paymentAcceptingBlock"],
@@ -238,6 +260,10 @@ pub(crate) async fn run(ctx:&Ctx,a:JobArgs)->CliResult{
             "successorTerms":kaspa_rpc_core::service_income::progress::successor_terms(&offer).map_err(fail)?,
             "waitReason":if a.submit {"awaiting-selected-spend"} else {"signed-not-submitted"},
             "acceptanceConfirmed":false,"resumeCondition":if a.submit {"verify-service-income-with-successor"} else {"review-retained-job-before-first-dispatch"}});
+    }
+    #[cfg(unix)]
+    if grant.is_some() {
+        report["reinvestment"]["carrierGrantSha256"] = serde_json::json!(a.income_carrier_sha256);
     }
     if let Some(intake)=observation.get("residentIntake"){report["residentIntake"]=intake.clone();}
     #[cfg(unix)]

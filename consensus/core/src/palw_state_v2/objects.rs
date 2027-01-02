@@ -2058,12 +2058,18 @@ fn apply_object_batch_04_v1(
             activation_daa,
             admission,
         } => {
-            // One a block: the acceptance walk drops a second by name first; the second lock.
-            if builder.tir_registrations >= PALW_TIR_REGISTRATION_MAX_PER_BLOCK_V1 {
-                return Err(PalwStateV2Error::TirRegistrationsPerBlockExceeded {
-                    class: *class_id,
-                    max: PALW_TIR_REGISTRATION_MAX_PER_BLOCK_V1,
-                });
+            // A fixed initial catalog is part of Genesis, never a paid block.
+            let limit = if let Some(rows) = &builder.extras.initial_paid_catalog {
+                if ctx.daa_score != 0 || ctx.blue_score != 0 || rows.len() != 5
+                    || rows.get(builder.tir_registrations) != Some(&(*class_id, *artifact_root))
+                    || admission.registrant_bond != palw_genesis_registrant_bond_v1() || !admission.signature.is_empty()
+                {
+                    return Err(PalwStateV2Error::TirRegistrationRefused("different Genesis TIR catalog"));
+                }
+                rows.len()
+            } else { PALW_TIR_REGISTRATION_MAX_PER_BLOCK_V1 };
+            if builder.tir_registrations >= limit {
+                return Err(PalwStateV2Error::TirRegistrationsPerBlockExceeded { class: *class_id, max: limit });
             }
             builder.tir_registrations += 1;
             let (record, program) = match builder.params.tir_wide_registration_fence_at(ctx.daa_score) {

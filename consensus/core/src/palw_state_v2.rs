@@ -16341,9 +16341,8 @@ fn apply_palw_transition_v7_inner(
         review,
         retirement,
     )?;
-    // Classes from the authenticated genesis object list now exist. Install
-    // their markets exactly once, including when the first active DAA is skipped.
-    if let Some(models) = &extras.autonomous_genesis_models {
+    // A later cut opens already-selected classes before processing new objects.
+    if parent.last_point().is_some() && let Some(models) = &extras.autonomous_genesis_models {
         common_admission::activate_genesis_models(&mut builder, parent, ctx, models)?;
     }
     canonical_ccu::activate_genesis_work(&mut builder, parent, ctx)?;
@@ -16378,6 +16377,29 @@ fn apply_palw_transition_v7_inner(
         other => other,
     };
     ordered_prefix::apply_ordered_prefix_v1(&mut builder, parent, ctx, accepted_objects)?;
+    if let Some(models) = &extras.initial_paid_catalog {
+        if parent.last_point().is_some() || ctx.daa_score != 0 || ctx.blue_score != 0 || models.len() != 5
+            || builder.tir_registrations != models.len() || extras.autonomous_genesis_models.is_some()
+        {
+            return Err(PalwStateV2Error::DeltaMismatch("incomplete or repeated initial paid catalog"));
+        }
+        // The share-table dry run has no ledger. The actual W15 genesis
+        // initializes all five markets in this same reversible transition.
+        if extras.bondless_model_registration {
+            palw_kernel_route_fold_v1::ensure_route_header(&mut builder, ctx)?;
+            for &(model, artifact) in models.iter() {
+                moe3_migration::begin_genesis_market(&mut builder, ctx, model, artifact)?;
+                if !builder.state.genesis_market_matches(model, artifact) || builder.state.moe3_market(model).is_none() {
+                    return Err(PalwStateV2Error::DeltaMismatch("missing initial paid market"));
+                }
+                common_admission::note_opening(&mut builder, ctx, model)?;
+            }
+        }
+    }
+    // At a zero cut the classes are supplied by this very block.
+    if parent.last_point().is_none() && let Some(models) = &extras.autonomous_genesis_models {
+        common_admission::activate_genesis_models(&mut builder, parent, ctx, models)?;
+    }
     gc2_dealer_lifecycle::settle_unactivated(&mut builder, ctx)?;
     for enrollment in &extras.gc2_panel_enrollments {
         gc2_panel_v2::fold_panel_enrollment_v2(&mut builder, ctx, enrollment)?;
@@ -19324,7 +19346,7 @@ fn apply_class_reclamation(
 /// in for it (`probes_passed`) resets on every state change. Exempting on it would need a new rooted
 /// flag for a case the lifecycle already covers.
 pub fn palw_class_reclamation_exempt_v1(state: &PalwChainStateV2, class_id: &Hash64) -> bool {
-    let genesis_row = state.classes.get(class_id).is_some_and(|record| record.registrant_bond.is_none());
+    let genesis_row = state.classes.get(class_id).is_some_and(|record| record.registrant_bond.is_none() && !state.has_registration_identity_row(*class_id));
     let cannot_produce = state.model_lifecycles.get(class_id).is_some_and(|row| !row.state.admits_claims());
     genesis_row || cannot_produce
 }
@@ -20584,6 +20606,15 @@ fn apply_class_registration_v1(
         held,
         work,
     } = registration;
+    let independent = builder.extras.bondless_model_registration && builder.extras.initial_paid_catalog.is_none();
+    let registrant = if independent {
+        if !builder.extras.private_common_admission || builder.state.class(class_id).is_some()
+            || *share_permille != 0 || crate::palw_tb1::mad2_admission::identity::decode(object).is_none()
+        {
+            return Err(PalwStateV2Error::TirRegistrationRefused("expected a fresh signed W15 addition"));
+        }
+        None
+    } else { registrant };
     let immutable_previous = builder.extras.model_immutable_active.then(|| builder.state.classes.get(class_id).cloned()).flatten();
     if let Some(previous) = &immutable_previous {
         // Dormancy recovery may change eligibility/collateral, never the registered definition
@@ -20614,8 +20645,8 @@ fn apply_class_registration_v1(
     // — the acceptance walk drops the fifth first, with the block standing — see
     // `PALW_CLASS_REGISTRATION_MAX_PER_BLOCK_V1`. The burn is checked below with the
     // exposure it sits on top of, and taken where the reservation is.
-    let bought_by = if builder.extras.audit_2026_09_23_active { palw_class_registration_buyer_v1(object) } else { None };
-    if bought_by.is_some() {
+    let bought_by = if builder.extras.audit_2026_09_23_active && !independent { palw_class_registration_buyer_v1(object) } else { None };
+    if independent || bought_by.is_some() {
         if builder.class_registrations >= PALW_CLASS_REGISTRATION_MAX_PER_BLOCK_V1 {
             return Err(PalwStateV2Error::ClassRegistrationsPerBlockExceeded {
                 class: *class_id,
@@ -21012,7 +21043,7 @@ fn apply_class_registration_v1(
     // a zero balance — the waiting bonus's ramp starts at the registration, so a listing that
     // has waited offers its preparers more. A re-registration of a Dormant class keeps the pool
     // it had (the design's B5: the id is the listing).
-    if builder.extras.activation_pool.is_some()
+    if !independent && builder.extras.activation_pool.is_some()
         && palw_class_registration_buyer_v1(object).is_some()
         && !builder.state.activation_pools.contains_key(class_id)
     {
@@ -22159,6 +22190,12 @@ pub enum PaidDevnetTransitionRulesV1 {
 /// transition before the struct existed.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PalwTransitionExtrasV1 {
+    /// Only the native W15 manifest selects this rule. The catalog is
+    /// populated at Genesis and in its isolated share-table rehearsal.
+    pub bondless_model_registration: bool,
+    pub initial_paid_catalog: Option<std::sync::Arc<Vec<(Hash64, Hash64)>>>,
+    /// Genesis storage policy only. It does not activate a kernel worker or a clock.
+    pub initial_market_route: Option<Box<crate::palw_kernel_route_v1::PalwKernelRouteExtrasV1>>,
     pub winner_material_stock: Option<u64>,
     pub winner_service_capacity: Option<crate::palw_tb1::winner_capacity::ServiceVector>,
     pub winner_tb1_mass_partition: Option<[u64; 2]>,

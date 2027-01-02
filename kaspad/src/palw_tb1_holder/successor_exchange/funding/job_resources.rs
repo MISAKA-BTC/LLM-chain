@@ -73,6 +73,13 @@ impl Bundle {
         if let Some(review) = offer.review {
             inputs.push((review.fee_input, Hash64::default()));
         }
+        if self.income.is_some_and(|id| id == Hash64::default())
+            || self.income.is_some() != self.carrier.as_ref().is_some_and(|(_, cost, _)| {
+                cost.source_class == SourceClass::EarnedServiceIncome
+            })
+        {
+            return Err(uncertain());
+        }
         if let Some((policy, cost, _)) = &self.carrier {
             let [point] = cost.sources.as_slice() else { return Err(uncertain()) };
             if *policy == Hash64::default()
@@ -199,6 +206,7 @@ pub(in crate::palw_tb1_holder::successor_exchange) struct Attempt {
     ledger: Ledger,
     bundle: Bundle,
     pending: Vec<JobOfferV1>,
+    inputs: Vec<(TransactionOutpoint,Hash64)>,
     snapshot: Snapshot,
 
     _payer_writer: Option<std::fs::File>,
@@ -228,6 +236,18 @@ fn inspect(book: &Ledger, genesis: Hash64, worker: Hash64, trial: &Trial) -> io:
     Ok((own, pending))
 }
 
+fn selected_inputs(root:&Path, params:&Params, native:&dyn ConsensusApi, snapshot:&Snapshot, bundle:&Bundle)
+    -> io::Result<Vec<(TransactionOutpoint,Hash64)>> {
+    let mut inputs = bundle.inputs()?;
+    if params.is_paid_split_genesis() && bundle.trial.offer.review.is_some() {
+        let pair = misaka_palw_remote::tb1_exposure::minimal_producer::template::response_stock(
+            root,params,native,snapshot.parent,snapshot.daa,&bundle.trial)?;
+        inputs.extend(pair.map(|point|(point,Hash64::default())));
+        check_publication(native,(snapshot.parent,snapshot.epoch,snapshot.generation))?;
+    }
+    Ok(inputs)
+}
+
 pub(in crate::palw_tb1_holder::successor_exchange) fn acquire(
     root: &Path,
     params: &Params,
@@ -244,6 +264,11 @@ pub(in crate::palw_tb1_holder::successor_exchange) fn acquire(
         Some(policy) if trial.offer.review.is_some() => policy.quote_room(params, native, tip, epoch, daa, &trial.offer),
         _ => Ok(None),
     };
+    let enforce = params.is_paid_split_genesis() && trial.offer.review.is_some();
+    if enforce && payer.and_then(|p| p.fees.minimal_payments.as_ref()).is_none_or(|policy|
+        trial.offer.review.is_none_or(|terms| terms.fee_transaction_maximum_sompi > policy.cap())) {
+        return Err(io::ErrorKind::WouldBlock.into());
+    }
     let payer_writer = payer.map(|p| p.job_writer(root)).transpose()?.flatten();
     let mut ledger = ledger(root, genesis)?;
     let (old, pending) = inspect(&ledger, genesis, worker, trial)?;
@@ -255,6 +280,11 @@ pub(in crate::palw_tb1_holder::successor_exchange) fn acquire(
     let (snapshot, inventory) = live(native, params, tip, epoch, &trial.offer, &pending, payer.is_some())?;
     if snapshot.daa != daa {
         return Err(io::ErrorKind::WouldBlock.into());
+    }
+    if enforce {
+        let room = payments.as_ref().ok().and_then(Option::as_ref).ok_or(io::ErrorKind::WouldBlock)?;
+        let prior = inventory.retained.as_ref().map_err(|_| io::ErrorKind::WouldBlock)?;
+        prior.require_room(native, params, &trial.offer, room)?;
     }
     // The unsigned lane may yield to another funded Job on a local
     // capacity hold. Do not first write a signing intent or charge a fee.
@@ -282,9 +312,9 @@ pub(in crate::palw_tb1_holder::successor_exchange) fn acquire(
         carrier,
         income,
     };
-    let inputs = bundle.inputs()?;
+    let inputs = selected_inputs(root,params,native,&snapshot,&bundle)?;
     ledger.reserve(trial.offer.id(), &borsh::to_vec(&bundle)?, &inputs)?;
-    Ok(Attempt { inventory, payments, ledger, bundle, pending, snapshot, _payer_writer: payer_writer })
+    Ok(Attempt { inventory, payments, ledger, bundle, pending, inputs, snapshot, _payer_writer: payer_writer })
 }
 
 impl Snapshot {
@@ -334,7 +364,7 @@ impl Attempt {
             p.stage_job_source(root, native, offer, self.bundle.income)?;
         }
         s.require_same_view(&live(native, params, s.parent, s.epoch, offer, &self.pending, false)?.0)?;
-        if custody(root)? != self.bundle.custody {
+        if selected_inputs(root,params,native,s,&self.bundle)? != self.inputs || custody(root)? != self.bundle.custody {
             return Err(uncertain());
         }
         self.ledger.commit(offer.id())?;
@@ -369,7 +399,11 @@ pub(in crate::palw_tb1_holder::successor_exchange) fn recheck(
     let (item, pending) = inspect(&book, params.genesis.hash, worker, trial)?;
     let item = item.ok_or_else(uncertain)?;
     attest(root, &item)?;
-    live(native, params, tip, epoch, &trial.offer, &pending, false)?;
+    let (snapshot, _) = live(native, params, tip, epoch, &trial.offer, &pending, false)?;
+    if params.is_paid_split_genesis() && trial.offer.review.is_some() {
+        let inputs = selected_inputs(root,params,native,&snapshot,&item)?;
+        book.check_committed(trial.offer.id(),&borsh::to_vec(&item)?,&inputs)?;
+    }
     book.check()
 }
 

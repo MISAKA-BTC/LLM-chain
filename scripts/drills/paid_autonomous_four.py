@@ -502,6 +502,15 @@ def _resident_imports():
             'resident worker package is outside the pinned checkout')
 
 
+def _resident_startup(root, manifest, pin):
+    # Until the selected Lease and Ready exist this is only the unsigned
+    # preparation screen, including the second read after CLI inspection.
+    from paid_direct_genesis import RESERVED_VERSION
+    from testnet12_tb1_edge_worker import direct_resident
+    return direct_resident.verify_inputs(root, manifest['directService']['residentSha256'],
+                                         preparing=pin.get('tb1CarriageVersion') == RESERVED_VERSION)
+
+
 def resident_pair_inventory(manifest, service, resident):
     """Short W10 only. The pinned native workers own both Jobs and their single award lane."""
     from testnet12_tb1_edge_worker.job_plan import SMOL
@@ -527,6 +536,51 @@ def resident_pair_inventory(manifest, service, resident):
                                                         for n in source['maxRequests']),
             'resident award publication differs from the two approved requests')
     return dict(modelJobCounts={model:2}, modelDecisions={model:decision}, awardSource=source)
+
+
+def _combine_resident(pin, service, resident):
+    # The ordered series belongs to the native Holder. It is absent from
+    # the independent CLI pipelines and must never be counted twice.
+    from testnet12_tb1_edge_worker.job_plan import SMOL
+    expected = service['pin']
+    model = hash64(resident['model'])
+    decision = hash64(resident['decision'])
+    funding = service['models'][model]
+    job = resident['job']
+    count = len(job['original_fee_inputs'])
+    require(model == SMOL == service['firstModel'] and model not in pin['modelDecisions']
+            and decision == funding['decision'] and decision not in pin['modelDecisions'].values()
+            and hash64(resident['fundingAuthority']) == funding['authority']
+            and re.fullmatch('[a-f0-9]{64}', resident.get('continuationSha256',''))
+            and 3 <= count == len(job['review_fee_inputs'])
+            and {**pin['modelJobCounts'],model:count} == expected['modelJobCounts']
+            and {**pin['modelDecisions'],model:decision} == expected['modelDecisions'],
+            'missing, duplicate or different resident continuation')
+    source = pin['awardSource']
+    approved = expected['awardSource']
+    awards = [v['award'] for v in resident['publication']['publisher']['purposes'] if isinstance(v,dict)]
+    require(len(awards) == 1 and source['node'] == 0 and source['peer']
+            and all(source[k] == approved[k] for k in ('node','peer','sessionMaxRequests'))
+            and unsigned(awards[0]['session_max_requests']) == source['sessionMaxRequests'],
+            'resident and external award authorities disagree')
+    caps = source['maxRequests'] + [unsigned(awards[0]['max_requests'])]*count
+    require(len(caps) == len(approved['maxRequests'])
+            and all(0 < n <= unsigned(cap) for n,cap in zip(caps,approved['maxRequests'])),
+            'different combined award limits')
+    source['maxRequests'] = caps
+    pin['modelDecisions'][model] = decision
+    pin['modelJobCounts'][model] = count
+
+
+def _resident_points(service, resident, holders):
+    from testnet12_tb1_edge_worker.direct_preflight import _point
+    candidate = service['candidates'][resident['candidateIndex']]
+    points = [_point(p) for p in service['models'][resident['model']]['inputs']]
+    points.extend(_point(s[k]) for s in candidate['registrations'] for k in ('bond','join','registration'))
+    points.extend(_point(s['fee']) for s in resident['operators'])
+    points.extend(_point(p) for s in holders for p in s['inputs'])
+    require(len(set(points)) == len(points), 'overlapping resident inputs')
+    return set(points)
 
 
 def _prepare(manifest, authority_inspections, preparation_deadline, inspection_workers, *, single, parent=False):
@@ -598,8 +652,7 @@ def _prepare(manifest, authority_inspections, preparation_deadline, inspection_w
             if pin.get('tb1CarriageVersion') == RESERVED_VERSION:
                 # Setup only. Every initial payment has a native position
                 # check, and no Job template is installed at this stage.
-                from testnet12_tb1_edge_worker import direct_resident
-                direct_resident.verify_inputs(Path(wire).parent,manifest['directService']['residentSha256'],preparing=True)
+                _resident_startup(Path(wire).parent,manifest,pin)
             else:
                 require_supply(pin,direct.service)
             from testnet12_tb1_edge_worker import direct_launch, direct_publication
@@ -678,14 +731,15 @@ def _prepare(manifest, authority_inspections, preparation_deadline, inspection_w
               '--paid-devnet-profile', *profile[1:], *gc2_client, *falcon_args, *role_args, *generation_args, 'mining', 'review-continuous-awards', '--peers',
               *(f"127.0.0.1:{nodes[index]['ports']['borsh']}" for index in observers[1:])]
     if direct is not None and 'directRegistration' in pin and not long_run:
-        from testnet12_tb1_edge_worker import direct_resident
         require(not single and ordered and len(nodes) == 8 and pin['directRegistration']['version'] == 2
                 and authority_inspections is None, 'expected the W10 resident two-Job supervisor')
         inventory = resident_pair_inventory(manifest, direct.service, resident)
-        direct_resident.verify_inputs(root, manifest['directService']['residentSha256'])
+        _resident_startup(root,manifest,pin)
         pin.update(inventory, observationNodes=observers, chainClockMode=clock['mode'], residentPair=True)
         _remaining(preparation_deadline)
         return pin, nodes, specs, [], set(), review
+    resident_long = (long_run and direct is not None and pin.get('splitGenesis') is True
+                     and 'directRegistration' in pin)
     workers = []
     award_jobs = {}
     award_sources = []
@@ -714,7 +768,7 @@ def _prepare(manifest, authority_inspections, preparation_deadline, inspection_w
                     and len(nodes) == 8 and pin['network'] == 'devnet-1',
                     'expected one independently identified paid Job')
         selectors = series_selectors(series, jobs, output)
-        require(ordered or not any(s.startswith('eligible-after:') for s in selectors),
+        require((ordered and not resident_long) or not any(s.startswith('eligible-after:') for s in selectors),
                 'eligible assignment needs a selected Final observer')
         expected = []
         model_ids = worker.get('modelIds')
@@ -757,7 +811,7 @@ def _prepare(manifest, authority_inspections, preparation_deadline, inspection_w
             command += ['mine-paid-series', '--manifest', series, '--outbox', output]
             if long_run or ordered:
                 command += ['--manifest-sha256', worker['manifest']['sha256']]
-            if ordered:
+            if ordered and not resident_long:
                 command += ['--after-selected-final']
         else:
             require(worker['command'] == 'follow-paid-claim', 'expected a normal paid worker')
@@ -881,6 +935,10 @@ def _prepare(manifest, authority_inspections, preparation_deadline, inspection_w
         if arg.startswith('--palw-fee-outpoint='):
             tx, index = arg.split('=', 1)[1].split(':')
             reserved.add((hash64(tx), int(index)))
+    if resident_long:
+        own = _resident_points(direct.service, resident, direct_holder._allocation(root,pin))
+        require(reserved.isdisjoint(own), 'producer fee overlaps a resident reservation')
+        reserved.update(own)
     if single:
         require(peer and total == 3 and award_sources[0][2] == 3,
                 'wrong private producer or shared request limit')
@@ -899,11 +957,16 @@ def _prepare(manifest, authority_inspections, preparation_deadline, inspection_w
         require(all(models.values()), 'cannot mix identified and unidentified award jobs')
         pin['modelDecisions'] = decisions
         pin['modelJobCounts'] = {m: list(models.values()).count(m) for m in decisions}
+    if resident_long:
+        require(ordered and decisions and 'awardSource' in pin, 'missing independent paid workers')
+        _resident_startup(root,manifest,pin)
+        _combine_resident(pin,direct.service,resident)
     if 'fleetRegistry' in manifest:
         from paid_model_admission_fleet import BASE, expected_ids
         registry = read(checked_file(manifest['fleetRegistry']))['classes']
-        registered = expected_ids([r['classId'] for r in registry])
-        require(set(decisions) == set(registered) - {BASE}, 'fleet requires exactly the six registered paid models')
+        registered = expected_ids([r['classId'] for r in registry], initial=pin.get('genesisModels'))
+        require(set(decisions) == set(registered) - {BASE}, 'fleet requires exactly the five registered paid models'
+                if 'genesisModels' in pin else 'fleet requires exactly the six registered paid models')
         pin['fleetRoots'] = {r['classId']: hash64(r['artifactRoot']) for r in registry}
         pin['minerIndices'] = sorted(series_workers)
         pin['workerModels'] = [sorted({models[job] for _, job in group}) for group in worker_jobs]
@@ -912,7 +975,11 @@ def _prepare(manifest, authority_inspections, preparation_deadline, inspection_w
     pin['chainClockMode'] = clock['mode']
     if long_run:
         from tb1_paid_limits import inventory
-        inventory(manifest, pin, len(nodes), inspected_authorities, reserved)
+        if resident_long:
+            require(pin['fleetRoots'] == direct.service['pin']['fleetRoots'], 'different paid fleet roots')
+            inventory(manifest, pin, len(nodes), inspected_authorities, reserved, direct_models=direct.service['models'])
+        else:
+            inventory(manifest, pin, len(nodes), inspected_authorities, reserved)
     _remaining(preparation_deadline)
     if authority_inspections is not None:
         authority_inspections.extend(inspected_authorities)
@@ -1231,7 +1298,8 @@ def required_pairs(pin):
 
 
 def confirm_decisions(peers, baseline, pin):
-    """Check each accepted *decision block* at the common selected parent."""
+    """Verify the selected Genesis opening or the accepted decision block."""
+    from paid_model_admission_fleet import bind_initial, selected_reference
     from paid_model_admission_fleet import TipMoved, pin as check_pin, read_admission, read_classes, registration, selected_economics, verdict
     before = check_pin(peers, baseline, pin)
     daa = before['checkpoint']['daa']
@@ -1248,10 +1316,12 @@ def confirm_decisions(peers, baseline, pin):
             if (table['status'] == 'clock_mismatch' or committee['status'] == 'point_mismatch'
                     or result['status'] == 'point_mismatch'):
                 raise TipMoved('admission point moved')
+            if result["status"] == "observed":
+                bind_initial(pin, model, result["model"])
             require(verdict(reg, result, committee) == 'authorized' and reg['classStatus'] == 'Active',
                     'model not active and authorized at worker start')
             row = result['model']
-            require(row['effectiveAdmissionBlock'] == accepted and row['containerBinding'] is not None
+            require(selected_reference(row) == accepted and row['containerBinding'] is not None
                     and row['registeredTirInventoryRoot'] == reg['artifactRoot']
                     and (not roots or roots[model] == reg['artifactRoot']), 'wrong model decision, binding or root')
             if roots or pin.get('requireSelectedEconomics'):
@@ -1462,7 +1532,18 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
             require(time.monotonic() < deadline, 'nodes did not synchronize before worker startup')
             time.sleep(.5)
         if direct is not None:
-            direct.prepare(healthy)
+            if pin.get('splitGenesis') is True:
+                from devnet_shared_trace import Trace
+                first_final.live_peers = sorted(ids)
+                direct.begin_market(pin,workers,healthy)
+                trace = Trace(first_final,pin,nodes)
+                def observe_setup():
+                    healthy()
+                    trace.tick()
+                observe_setup()
+                direct.prepare(observe_setup)
+            else:
+                direct.prepare(healthy)
         baseline = None
         if fresh or pin.get('modelDecisions'):
             from paid_model_admission_fleet import TipMoved
@@ -1504,7 +1585,7 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
             selected_series = getattr(first_final, 'series', None)
             first_final.live_peers = sorted(ids)
             final_process = first_final.start(workers, admission['point']) if long_clock or selected_series else first_final.start()
-            if long_clock or selected_series:
+            if (long_clock or selected_series) and trace is None:
                 from devnet_shared_trace import Trace
                 trace = Trace(first_final, pin, nodes)
                 if long_clock:

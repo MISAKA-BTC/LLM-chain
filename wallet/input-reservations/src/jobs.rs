@@ -100,6 +100,21 @@ impl Ledger {
         Ok(flags)
     }
 
+    /// Require the exact original local lock set, including unbound
+    /// supplier outputs. A missing committed entry is never reconstructed.
+    pub fn check_committed(&self, owner:Hash64, bytes:&[u8], points:&[(TransactionOutpoint,Hash64)]) -> io::Result<()> {
+        self.check()?;
+        let expected = self.entry(owner,bytes,points)?;
+        store::inspect(&self.path, |s| {
+            if s.entries.get(&(self.genesis,false,owner)) != Some(&expected)
+                || s.retained.contains_key(&(self.genesis,owner)) {
+                return Err(invalid());
+            }
+            Ok(())
+        })?;
+        self.check()
+    }
+
     pub fn check(&self) -> io::Result<()> {
         shared::check_directory(&self.local, &self.home)?;
         if let Some(t) = &self.volume {

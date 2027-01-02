@@ -247,6 +247,9 @@ impl PalwChainStateV2 {
     /// A post-cut import cannot omit an entry or append an unsigned one.
     pub fn check_genesis_work_history(&self, params: &Params) -> io::Result<()> {
         self.check_market_fee_history(params)?;
+        if let Some(catalog) = params.initial_paid_catalog() {
+            self.check_initial_paid_history(&catalog)?;
+        }
         if let Some(models) = params.autonomous_genesis_models() {
             let point = self.last_point().ok_or_else(|| invalid("missing Genesis registry checkpoint"))?;
             let active = params.autonomous_model_governance_at(point.daa_score);

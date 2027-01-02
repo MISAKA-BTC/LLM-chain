@@ -100,6 +100,13 @@ class FirstFinal:
         require(0 < limit <= 3 and all(0 < unsigned(n) <= limit for n in source["maxRequests"]),
                 "outside award request limit")
 
+    def begin_market(self, snapshot):
+        self.check_inputs()
+        require(self.direct and self.series and self.child is None and self.clock.sealed
+                and len(set(self.live_peers)) == 8, 'missing sealed W14 fleet')
+        self.tick()
+        self.stop = self.clock.begin(market=snapshot)
+
     def start(self, commands=None, checkpoint=None):
         from paid_autonomous_four import checked_file
         self.check_inputs()
@@ -119,7 +126,7 @@ class FirstFinal:
         self.tick()
         if self.clock:
             if self.clock.long:
-                verify_quotes(self.plan, commands, self.prepare_until, self.clock.resumed, checkpoint)
+                verify_quotes(self.plan, commands, self.clock.until, self.clock.resumed, checkpoint)
             self.check_inputs()
             self.stop = self.clock.begin()
         remaining = int(self.stop - time.monotonic())
@@ -148,7 +155,8 @@ class FirstFinal:
         if self.clock:
             self.clock.check()
         if self.child is None:
-            require(time.monotonic() < self.prepare_until, "paid preparation expired")
+            if not self.clock or self.clock.operation is None:
+                require(time.monotonic() < self.prepare_until, "paid preparation expired")
         else:
             require(time.monotonic() < self.stop, "paid session expired")
             if self.series and self.first_sha256 is None:

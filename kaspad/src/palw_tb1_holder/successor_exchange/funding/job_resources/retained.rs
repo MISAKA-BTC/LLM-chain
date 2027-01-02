@@ -24,6 +24,7 @@ pub(in crate::palw_tb1_holder::successor_exchange) struct Holds {
     selected_unpaid_input_bound_sompi: u128,
     unselected_unspent: Allowances,
     unselected_prices_unavailable: usize,
+    unselected_input_bound_sompi: u128,
 }
 
 #[derive(Default, Debug, PartialEq, Eq)]
@@ -94,6 +95,59 @@ impl Holds {
     }
 }
 
+fn input_bound(native: &dyn ConsensusApi, offer: &JobOfferV1, actions: u64) -> io::Result<u128> {
+    let terms = offer.review.as_ref().ok_or_else(uncertain)?;
+    let payer = kaspa_hashes::blake2b_512_address_payload(&offer.original_fee.payer_key);
+    let coin = native.get_checked_selected_utxo_entry_v1(terms.fee_input)?.ok_or(io::ErrorKind::WouldBlock)?;
+    if coin.amount <= terms.fee_maximum_sompi
+        || p2pkh_mldsa87_payload(&coin.script_public_key) != Some(payer)
+        || native.get_checked_virtual_utxo_entry_v1(terms.fee_input)?.as_ref() != Some(&coin)
+    {
+        return Err(io::ErrorKind::WouldBlock.into());
+    }
+    Ok(u128::from(coin.amount) * u128::from(actions))
+}
+
+impl Holds {
+    // The payment journal already subtracts actual debits. Add only the
+    // outstanding envelope of selected contracts and retained private offers.
+    pub(super) fn require_room(
+        &self,
+        native: &dyn ConsensusApi,
+        params: &Params,
+        offer: &JobOfferV1,
+        room: &super::super::minimal_payment::PaymentRoom,
+    ) -> io::Result<()> {
+        let terms = offer.review.as_ref().ok_or_else(uncertain)?;
+        let policy = params.palw_fast_final600.and_then(|p| p.review).ok_or_else(uncertain)?;
+        let fresh = terms.payment_envelope(&policy)?;
+        let bound = input_bound(native, offer, fresh.actions)?;
+        let sum = |n: u64, a: u128, b: u128| u128::from(n).checked_add(a).and_then(|v| v.checked_add(b)).ok_or_else(uncertain);
+        let prior = &self.selected_unpaid;
+        let other = &self.unselected_unspent;
+        let inputs = bound
+            .checked_add(self.selected_unpaid_input_bound_sompi)
+            .and_then(|v| v.checked_add(self.unselected_input_bound_sompi))
+            .ok_or_else(uncertain)?;
+        let payer = kaspa_hashes::blake2b_512_address_payload(&offer.original_fee.payer_key);
+        if self.unselected_prices_unavailable != 0
+            || !room
+                .review_gaps(
+                    sum(fresh.actions, prior.actions, other.actions)?,
+                    sum(fresh.service_sompi, prior.service_sompi, other.service_sompi)?,
+                    sum(fresh.transaction_sompi, prior.transaction_sompi, other.transaction_sompi)?,
+                    Some(inputs),
+                    terms.fee_input,
+                    payer,
+                )?
+                .covered()
+        {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        Ok(())
+    }
+}
+
 pub(super) fn read(
     state: &PalwChainStateV2,
     native: &dyn ConsensusApi,
@@ -116,7 +170,14 @@ pub(super) fn read(
             // lease cannot be priced with the current worker's replacement terms.
             let prices = state.fast_cycle_lease(prior.lease)?.and_then(|duty| duty.profile.review);
             if let Some(policy) = prices.filter(|policy| policy.id() == review.policy) {
-                totals.unselected_unspent.include(review.payment_envelope(&policy)?);
+                let envelope = review.payment_envelope(&policy)?;
+                if let Ok(bound) = input_bound(native, prior, envelope.actions) {
+                    totals.unselected_input_bound_sompi =
+                        totals.unselected_input_bound_sompi.checked_add(bound).ok_or_else(uncertain)?;
+                } else {
+                    totals.unselected_prices_unavailable += 1;
+                }
+                totals.unselected_unspent.include(envelope);
             } else {
                 totals.unselected_prices_unavailable += 1;
             }

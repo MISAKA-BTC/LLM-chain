@@ -285,6 +285,7 @@ pub fn verify_exec_close_with_rules(
     let mut slots = Vec::new();
     let mut shared_court_slots=std::collections::BTreeSet::new();
     let mut winner_slots = BTreeMap::new();
+    let mut initial_winners = BTreeMap::new();
     let mut preceding_stock: Option<(u64, u64)> = None;
     let mut gc2_panel_reservations = BTreeMap::new();
     let mut winner_service_windows = BTreeMap::new();
@@ -516,26 +517,38 @@ pub fn verify_exec_close_with_rules(
                     let program = programs.get(&descriptor).ok_or_else(|| invalid("missing paid QF1 checker disclosure"))?;
                     let model = ReadoutRegistration::from_exec(&row).map_err(invalid)?;
                     for (state, daa) in [(preparation_state, preparation.daa_score), (parent, point.daa_score)] {
-                        let (decision_block, decision) = state.effective_admission_receipt_at_cut(row.class_id, daa, cut)
-                            .ok_or_else(|| invalid("missing effective signed common vote"))?;
-                        // Earlier schedules retain their original checker contract.
-                        let compatible = if config.palw_current_protocol_active_at(daa) {
-                            state.paid_decision_matches(config, row.class_id, daa, decision_block, &decision)
+                        let initial = config.isolated_genesis_model(row.class_id);
+                        let proposal = if let Some(m) = initial {
+                            if !hex64 || m.artifact != row.model_root || m.disclosure != *program
+                                || state.paid_model_input_at(config, row.class_id, daa)? != Some((accepted, descriptor))
+                                || crate::palw_model_pause_v1::blocks_new_effect(state, &bundle.state, row.class_id, daa)
+                            {
+                                return Err(invalid("paid EXEC differs from its Genesis opening"));
+                            }
+                            None
                         } else {
-                            super::mad2_admission::registration::active_kernel(config, daa) == Some(decision.proposal.kernel_contract)
+                            let (decision_block, decision) = state.effective_admission_receipt_at_cut(row.class_id, daa, cut)
+                                .ok_or_else(|| invalid("missing effective signed common vote"))?;
+                            // Earlier schedules retain their original checker contract.
+                            let compatible = if config.palw_current_protocol_active_at(daa) {
+                                state.paid_decision_matches(config, row.class_id, daa, decision_block, &decision)
+                            } else {
+                                super::mad2_admission::registration::active_kernel(config, daa) == Some(decision.proposal.kernel_contract)
+                            };
+                            if crate::palw_model_pause_v1::blocks_new_effect(state, &bundle.state, row.class_id, daa)
+                                || !decision.yes || decision_block != accepted
+                                || !state.model_mining_authorized_at_cut(row.class_id, daa, config.palw_current_protocol_cut())
+                                || state.moe3_market(row.class_id).is_none()
+                                || decision.proposal.model != row.class_id || decision.proposal.descriptor != descriptor || decision.proposal.artifact_root != row.model_root
+                                || !compatible
+                            {
+                                return Err(invalid("paid QF1 requires the active registered common YES and its checker"));
+                            }
+                            if recovered_schedule && (decision.proposal.readout.final_norm == u16::MAX) != hex64 {
+                                return Err(invalid("paid EXEC context codec differs from the registered checker"));
+                            }
+                            Some(decision.proposal)
                         };
-                        if crate::palw_model_pause_v1::blocks_new_effect(state, &bundle.state, row.class_id, daa)
-                            || !decision.yes || decision_block != accepted
-                            || !state.model_mining_authorized_at_cut(row.class_id, daa, config.palw_current_protocol_cut())
-                            || state.moe3_market(row.class_id).is_none()
-                            || decision.proposal.model != row.class_id || decision.proposal.descriptor != descriptor || decision.proposal.artifact_root != row.model_root
-                            || !compatible
-                        {
-                            return Err(invalid("paid QF1 requires the active registered common YES and its checker"));
-                        }
-                        if recovered_schedule && (decision.proposal.readout.final_norm == u16::MAX) != hex64 {
-                            return Err(invalid("paid EXEC context codec differs from the registered checker"));
-                        }
                         if hex64 {
                             let class = state.tir_class_v1(&model.class).ok_or_else(|| invalid("missing HEX64 class"))?;
                             // GC2 recomputes signed runtime terms from the real program and
@@ -548,9 +561,13 @@ pub fn verify_exec_close_with_rules(
                                 crate::palw_gc2::runtime::reserve_input_workspace(&class.program, layout, row.job_tokens)
                                     .map_err(|why| io::Error::new(io::ErrorKind::WouldBlock, why.to_string()))?
                             } else { None };
-                            let registered = crate::palw_tb1::mad2_admission::registration::open_registered_hex64(
-                                &decision.proposal, state, program, config, daa,
-                            ).ok_or_else(|| invalid("missing paid HEX64 disclosure"))?;
+                            let registered = if let Some(proposal) = proposal {
+                                crate::palw_tb1::mad2_admission::registration::open_registered_hex64(&proposal, state, program, config, daa)
+                            } else {
+                                crate::palw_tb1::mad2_admission::registration::open_bound_hex64(
+                                    row.class_id, row.model_root, descriptor, state, program, config, daa,
+                                )
+                            }.ok_or_else(|| invalid("missing paid HEX64 disclosure"))?;
                             let runtime = if let Some((layout, base, frame)) = gc2_disclosure {
                                 use crate::palw_tir_class_v1::{PalwTirClassV1, PALW_TIR_CLASS_VERSION_V1};
                                 let profile = config.isolated_gc2_profile()
@@ -666,6 +683,9 @@ pub fn verify_exec_close_with_rules(
                         preceding_stock = Some((subtotal.checked_add(bytes).ok_or_else(|| invalid("pre-fence Court stock overflows"))?,
                             clock.network_stock_bytes));
                     }
+                    if let Some(m) = config.isolated_genesis_model(row.class_id) {
+                        initial_winners.insert(slot, (row.class_id, m.artifact));
+                    }
                     winner_slots.insert(slot, bytes);
                 }
                 Ok(())
@@ -704,6 +724,7 @@ pub fn verify_exec_close_with_rules(
             winner_periodic_stages,
             planned_court_close_bound,
             winner_slots,
+            initial_winners,
             preceding_stock,
             slots,
         },

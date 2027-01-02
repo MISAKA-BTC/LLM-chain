@@ -238,7 +238,7 @@ impl PaymentCandidate {
         saved: &Transaction,
         cap: u64,
     ) -> io::Result<CaseRelayPlan> {
-        let request = Request::Exact(TransactionOutpoint::new(spend, 1), saved, cap);
+        let request = Request::Exact(TransactionOutpoint::new(spend, self.continuation_index()), saved, cap);
         self.selected_relay(client, params, report, request, FeeSource::CasePayer(Some(point), fee)).await
     }
 
@@ -319,7 +319,9 @@ impl PaymentCandidate {
         if report.genesis != params.genesis.hash
             || !matches!(s.charge, Charge::Unpaid { .. })
             || Some(self.debit) != s.current
-            || self.amount != s.accounting()?.unit
+            || self.first_amount() != s.accounting()?.unit
+            || self.amount > s.unpaid
+            || self.amount > s.fee_remaining
             || self.input_amount != basis.current_locked
             || self.recipient != s.recipient
             || self.amount.checked_add(self.continuation) != Some(self.input_amount)
@@ -374,7 +376,10 @@ impl PaymentCandidate {
         let limits = AssignmentBodyLimitsV2::from_policy(a).map_err(|_| held())?;
         let body = self.payload.strip_prefix(&[1, 0, 176]).ok_or_else(held)?;
         let candidate = scan_assignment_body_v2(body, limits).map_err(|_| held())?;
-        if candidate.kind != 12 || candidate.receipt_entries != 1 {
+        if candidate.kind != 12
+            || candidate.receipt_entries != u64::from(self.continuation_index())
+            || candidate.receipt_entries > open.material.native_preimages.source_policy.max_responses
+        {
             return Err(held());
         }
         let schedule = open.material.native_preimages.source_policy.work;
@@ -531,7 +536,7 @@ impl PaymentCandidate {
                     pending
                 } else {
                     let spend = self.unsigned(current, external_fee.0, external_fee.1, external_fee.2)?;
-                    let outpoint = TransactionOutpoint::new(spend.id(), 1);
+                    let outpoint = TransactionOutpoint::new(spend.id(), self.continuation_index());
                     selected = Box::new(selected_relay_inputs(client, report, Some(outpoint)).await?);
                     if input.assignment != selected.assignment
                         || input.case != selected.case
@@ -587,7 +592,7 @@ impl CaseRelayPlan {
         saved: Option<&Transaction>,
     ) -> io::Result<()> {
         let external = self.spend.inputs.get(1).ok_or_else(held)?.previous_outpoint;
-        let point = TransactionOutpoint::new(self.spend.id(), 1);
+        let point = TransactionOutpoint::new(self.spend.id(), self.candidate.continuation_index());
         let request =
             saved.map_or(Request::Reopen(Some(point)), |tx| Request::Exact(point, tx, kaspa_consensus_core::constants::MAX_SOMPI));
         let refreshed = self

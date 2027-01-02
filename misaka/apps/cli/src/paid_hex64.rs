@@ -1691,8 +1691,12 @@ async fn prepare_with_tip(
         }
         if !(registration.open_daa..registration.deadline_exclusive_daa).contains(&intake_daa)
             || !state.model_mining_authorized_at_cut(registration.class_id, intake_daa, params.palw_current_protocol_cut())
-            || !state.effective_admission_receipt_at_cut(registration.class_id, intake_daa, params.palw_current_protocol_cut())
-                .is_some_and(|(block, decision)| block == accepted && decision.yes && decision.proposal.descriptor == descriptor)
+            || if params.isolated_genesis_model(registration.class_id).is_some() {
+                state.paid_model_input_at(params, registration.class_id, intake_daa)? != Some((accepted, descriptor))
+            } else {
+                !state.effective_admission_receipt_at_cut(registration.class_id, intake_daa, params.palw_current_protocol_cut())
+                    .is_some_and(|(block, decision)| block == accepted && decision.yes && decision.proposal.descriptor == descriptor)
+            }
         {
             if let Operation::Mine { producer_bond, .. } = &request.operation
                 && online.is_some()
@@ -1753,7 +1757,7 @@ async fn prepare_with_tip(
         let mut private = None;
         if let Some(options) = direct {
             if public_dispute { return Err("direct acquisition and an existing public dispute are separate operations".into()); }
-            let src = court_direct::Source::selected(params,state,claim,&original,&close)?;
+            let src = court_direct::Source::selected_for_read(params,state,claim,&original,&close,&options)?;
             if let Some([packet,reference])=&public {
                 // Deleting a missing coordinate may turn a compact range into
                 // an explicit list. Price the longer shape before any I/O.

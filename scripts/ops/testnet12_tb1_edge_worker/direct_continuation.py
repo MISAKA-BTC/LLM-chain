@@ -98,6 +98,13 @@ def _stock(plan,service,candidate,points,count):
         totals = [unsigned(a+b) for a,b in zip(totals,costs)]
     caps = [unsigned(production[k]) for k in direct_original.CAPS]
     require(all(total<=cap for total,cap in zip(totals,caps)), 'supplier stock exceeds original caps')
+    # Only the first two lots can be backed by the separately locked
+    # two-Claim balance. direct_original._terms reopens the native policy.
+    if 'twoClaimReserveSompi' in service['models'][plan['model']]:
+        first = sum(unsigned(row['supplier']['principal']) for row in jobs[:2])
+        require(first < unsigned(service['models'][plan['model']]['twoClaimReserveSompi'])
+                and 0 < first < caps[0], 'missing separate continuation collateral')
+        return sum(caps)-first
     return sum(caps)
 
 
@@ -188,7 +195,9 @@ def projected(plan, service, candidate, *, materials=None, timeline=None, policy
     generation = candidate['generations'][0]
     initial = generation['firstSequence']
     require(candidate['projected'] is True and len(candidate.get('operatorRegistrations',()))==3
-            and candidate['operatorsConfirmed']['edge']<=timeline.begin
+            and candidate['operatorsConfirmed']['edge']<=candidate.get('operatorConfirmationCut',timeline.begin)
+            and ('operatorConfirmationCut' not in candidate or
+                 timeline.begin < candidate['operatorConfirmationCut'] == initial_duty['startEdge'])
             and all(unsigned(row['fee']['matureDaa'])<=generation['lease']['daa'] for row in plan['operators']),
             'operator registration or fee maturity missing at commissioning')
     end = min(initial+lease['cycles_per_lease'],lease['end_sequence_exclusive'])
@@ -233,6 +242,18 @@ def projected(plan, service, candidate, *, materials=None, timeline=None, policy
                     and job_row['positions']['final']['daa']<deadline,
                     'projected pair exceeds original Claim or Job deadline')
     after = second.get('acceptingChildren',second['positions'])['final']['edge']+1
+    if 'continuation' in candidate:
+        third = candidate['continuation']
+        cycle = preflight._round(timeline,generation['lease']['edge'],third['sequence'],initial_duty)
+        edge = third['positions']['job']['edge']
+        require(second['sequence'] < third['sequence'] < min(end,initial+len(job['original_fee_inputs']))
+                and edge >= after and available(cycle,edge), 'ineligible third intake after selected pair')
+        if materials is not None:
+            require(third['acceptingChildren']['claim']['daa'] < review_daa
+                    and third['acceptingChildren']['g14']['clockMs'] < review_ms
+                    and third['acceptingChildren']['final']['daa'] < deadline,
+                    'third acceptance outside original review or Job deadline')
+        return third['sequence']
     until = min(end,initial+len(job['original_fee_inputs']))
     for sequence in generation['intakeSequences']:
         if not second['sequence'] < sequence < until:
@@ -255,7 +276,8 @@ def _screen(plan,service,candidate,materials=None,policy=None,*,native=None):
         from .direct_carriage import profile_bounds
         phases = profile_bounds(native).get('controlPhases')
     preflight._candidate(timeline,service,candidate,preflight._fleet(service,timeline),report,
-                         commissioned=True,per_edge=per_edge,phases=phases)
+                         commissioned=True,per_edge=per_edge,phases=phases,
+                         market_operation=per_edge and native.get('splitGenesis') is True)
     projected(plan,service,report,materials=materials,timeline=timeline,policy=policy)
 
 

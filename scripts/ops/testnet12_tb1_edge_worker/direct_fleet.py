@@ -179,19 +179,19 @@ def _position_wait(error, tip):
             and detail.get('sources',[]) in ([],[detail['message']]))
 
 
-def _job_inputs(cli, i, view, payer, debits):
+def _job_inputs(cli, i, view, debits):
     # Each template ordinal has its own inputs. Even a skipped ordinal
     # cannot recycle the input committed to a different job.
     reads = []
     for start in range(0,len(debits),64):
         group = debits[start:start+64]
-        points = [key for key,_ in group]
+        points = [key for key,_,_ in group]
         data = cli.rpc(cli.nodes[i],'getPalwAcceptanceReads',dict(reserveBlocks=[],outpoints=points))
         if data['sink'] != view['block'] or unsigned(data['virtualDaa']) != view['virtualDaa']:
             raise Pending('W13 Job payment selection moved')
         require(data['available'] is True and data['reserveBalances'] == []
                 and [coin['outpoint'] for coin in data['outpoints']] == points, 'missing Job inputs')
-        for (_,fee),coin in zip(group,data['outpoints'],strict=True):
+        for (_,fee,payer),coin in zip(group,data['outpoints'],strict=True):
             require(coin['present'] is True and unsigned(coin['scriptVersion'],16) == 0
                     and coin['scriptHex'] == '76c440'+payer+'88a6' and unsigned(coin['amount']) > fee
                     and type(coin['isCoinbase']) is bool, 'spent, underfunded or different Job payer')
@@ -199,7 +199,7 @@ def _job_inputs(cli, i, view, payer, debits):
             if maturity > view['daa']:
                 raise Pending('W13 Job fee input not yet mature')
         reads.extend(data['outpoints'])
-    reserved = {key for key,_ in debits}
+    reserved = {key for key,_,_ in debits}
     pool = cli.rpc(cli.nodes[i],'getMempoolEntries',dict(includeOrphanPool=True,filterTransactionPool=False))
     for entry in pool['mempoolEntries']:
         for txin in entry['transaction']['inputs']:
@@ -209,7 +209,7 @@ def _job_inputs(cli, i, view, payer, debits):
     return sha256(canonical(reads)).hexdigest()
 
 
-def job_position(native, service, *, cli, rows, view, root, offer, plan, terms):
+def job_position(native, service, *, cli, rows, view, root, offer, plan, terms, supplier_stock):
     """Price one prepared offer on eight independent selected readers.
 
     A template is permission to try. The Holder still serializes local
@@ -241,13 +241,18 @@ def job_position(native, service, *, cli, rows, view, root, offer, plan, terms):
                     reviewCap=int.from_bytes(offer[-104:-96],'little'),
                     signed=False,admissionProven=False,fundsReserved=False,pendingIncluded=False)
     payer = blake2b(offer[-3198:-606],key=b'kaspa-pq-v2/address/mldsa87').hexdigest()
-    debits = [(f"{hash64(p['transactionId'])}:{unsigned(p['index'],32)}",expected[cap])
+    debits = [(f"{hash64(p['transactionId'])}:{unsigned(p['index'],32)}",expected[cap],payer)
               for field,cap in (('original_fee_inputs','originalCap'),('review_fee_inputs','reviewCap'))
               for p in terms[field]]
-    require(2 <= len(terms['original_fee_inputs']) == len(terms['review_fee_inputs']) <= 1120
-            and len({key for key,_ in debits}) == len(debits), 'repeated or incomplete W13 Job inputs')
+    count = len(terms['original_fee_inputs'])
+    require(2 <= count == len(terms['review_fee_inputs']) <= 1120
+            and len(supplier_stock) == 2*count
+            and all(unsigned(fee) > 0 and hash64(owner) != payer for _,fee,owner in supplier_stock),
+            'incomplete or shared W13 supplier funding')
+    debits.extend(supplier_stock)
+    require(len({key for key,_,_ in debits}) == len(debits), 'repeated or incomplete W13 Job inputs')
     def read(i):
-        inputs_digest = _job_inputs(cli,i,view,payer,debits)
+        inputs_digest = _job_inputs(cli,i,view,debits)
         try:
             v = cli.observe(i,_JOB_VIEW,key)
         except WsRpcError as error:
@@ -463,6 +468,25 @@ def check_preparation(root, observer):
     pinned_document(root/'direct-allocation.json',clock.prep['allocationSha256'])
 
 
+def market_opening(records, peers, pin, model, tip):
+    """One selected listing, with a separate DAA, Blue and market clock."""
+    from devnet_shared_trace import common
+    if any(row['tip'] != tip for _,row in records):
+        raise Pending('market tip moved')
+    sample = common(records, peers)
+    values = sample['values']
+    if 'listing' not in values or 'virtualDaa' not in values:
+        raise Pending('market not selected on eight nodes')
+    listing = values['listing']
+    daa = unsigned(listing['daa'])
+    require(listing['model'] == model and hash64(listing['root']) and daa <= unsigned(values['virtualDaa']),
+            'different market at operation opening')
+    if daa < unsigned(pin['minimalGc2Activation']['activationDaa']):
+        raise Pending('market not active')
+    return dict(block=tip, daa=daa, virtualDaa=values['virtualDaa'], listing=listing,
+                observers=sample['observers'], cycle=unsigned(listing['elapsedMs'])//120000)
+
+
 class Fleet:
     """The supervisor owns process lifetime, session lock and the original cutoff."""
     def __init__(self, observer, pin, nodes, rpc):
@@ -572,6 +596,12 @@ class Fleet:
                 raise Pending('selected snapshot changed')
         if self.last == (peers,tip):
             return False
+        if self.native.get('splitGenesis'):
+            # No ROLE command before the actual selected activation cut.
+            block = self.rpc(self.nodes[0],'getBlock',dict(hash=tip,includeTransactions=False))['block']
+            require(block['header']['hash']==tip, 'different W14 selected header')
+            if unsigned(block['header']['daaScore']) < unsigned(self.native['tb1Generation']['rules']['activation_daa']):
+                return False
         rows, view = snapshot(cli,self.native,tip)
         check()
         decision = direct_setup.action(self.native,view)
@@ -639,6 +669,8 @@ class Fleet:
                 peers=dict(zip(self.plan['peers'],records,strict=True)))))
             require(view['daa'] < self.fixed['serviceUntilDaa'], 'first service already expired')
             options = dict(observers=rows) if version == RESERVED_VERSION else {}
+            if self.native.get('splitGenesis') is True:
+                options['opening'] = self.obs.clock.operation['marketOpening']['listing']
             result = direct_resident.drive(self.network,self.native,view,self.auth['residentSha256'],cli,check,**options)
             check()
             require(result['kind'] in ('await-lease','await-operators','await-ready','resident-ready'), 'unexpected resident preparation status')
@@ -648,9 +680,70 @@ class Fleet:
         self.last = peers,tip
         return False
 
+    def begin_market(self, pin, workers, healthy):
+        from testnet12_tb1_edge_model_gate import first_listing
+        """Only W14 enters operation before automatic registration."""
+        from contextlib import ExitStack, closing
+        from misaka_wrpc_json import WsRpc
+        from devnet_shared_trace import read_local
+        from palw_fleet_pin import identity, selected
+        from paid_autonomous_four import confirm_decisions
+        from paid_model_admission_fleet import TipMoved
+        from tb1_paid_limits import verify_quotes
+        self.healthy = healthy
+        obs = self.obs
+        model = hash64(first_listing(self.native)['model'])
+        ports = [n['ports']['json'] for n in self.nodes]
+        require(self.fixed.get('splitGenesis') is True and model in pin['modelDecisions']
+                and len(set(ports)) == 8 and obs.clock.sealed, 'unbound W14 market')
+        while True:
+            self.guard()
+            try:
+                peers, tip = common_tip(self.nodes,self.native,self.rpc)
+                require(sorted(peers) == obs.live_peers, 'changed W14 observer fleet')
+                def read(port):
+                    return read_local(port,pin,model,None,listing_only=True)
+                with ThreadPoolExecutor(max_workers=8) as pool:
+                    records = list(pool.map(read,ports))
+                opening = market_opening(records, peers, pin, model, tip)
+                with ExitStack() as stack:
+                    readers = [stack.enter_context(closing(WsRpc(port=p,timeout=10))) for p in ports]
+                    halves = [confirm_decisions(readers[i:i+4],tip,pin) for i in (0,4)]
+                    point = halves[0]['point']
+                    require(point == halves[1]['point'] and halves[0]['models'] == halves[1]['models']
+                            and all(point[k]==opening[k] for k in ('block','daa','virtualDaa')),
+                            'market and model admissions disagree')
+                    opening['blue'] = unsigned(point['blue'])
+                    if obs.clock.long:
+                        verify_quotes(obs.plan,workers,obs.clock.until,obs.clock.resumed,point)
+                    if ([identity(r) for r in readers] != opening['observers']
+                            or common_tip(self.nodes,self.native,self.rpc) != (peers,tip)):
+                        raise Pending('opening moved during authorization')
+                    if obs.clock.resumed:
+                        # The original market clock never follows the new tip.
+                        original = obs.clock.operation['marketOpening']
+                        require(original['listing']['model']==model
+                                and original['listing']['openedMs']==opening['listing']['openedMs']
+                                and original['listing']['elapsedMs']<=opening['listing']['elapsedMs']
+                                and sorted(r['peer'] for r in original['observers'])==obs.live_peers
+                                and all(all(header[k]==original[k] for k in ('daa','blue'))
+                                        for header in (selected(r,original['block']) for r in readers)),
+                                'lost W14 market opening')
+                        opening = original
+                self.guard()
+                obs.begin_market(opening)
+                return
+            except (Pending, TipMoved):
+                time.sleep(.5)
+
     def prepare(self, healthy):
         self.healthy = healthy
-        cli = LocalCli(self.nodes,self.command,self.rpc,self.guard,self.obs.prepare_until,
+        deadline = self.obs.prepare_until
+        if self.native.get('splitGenesis') is True:
+            require(self.obs.clock.operation and self.obs.clock.operation.get('marketOpening'),
+                    'W14 setup requires a selected market')
+            deadline = self.obs.clock.until
+        cli = LocalCli(self.nodes,self.command,self.rpc,self.guard,deadline,
                        per_edge=direct_setup.per_edge(self.native))
         while True:
             try:

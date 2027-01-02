@@ -68,13 +68,20 @@ def _terms(native,plan,service,job,review):
     if 'twoClaimReserveSompi' in funding:
         from tb1_paid_limits import CEILINGS
         post = native['v5Registration']['postFinalPolicy']
-        ceiling = unsigned(service['budgetSompi']['twoClaims'])
+        long = 'longRunLimits' in service['launch']
+        ceiling = unsigned(service['launch'].get('longRunLimits',service)['budgetSompi']['twoClaims'])
         liability = 2 * (unsigned(post['miner_liability_sompi']) + unsigned(post['panel_liability_sompi']))
-        require(native.get('tb1CarriageVersion') == RESERVED_VERSION and 'longRunLimits' not in service['launch']
-                and count == 2 and liability + caps[0] == unsigned(funding['twoClaimReserveSompi'])
+        covered = caps[0]
+        if long:
+            require(native.get('splitGenesis') is True and count >= 3 and 'continuationSha256' in plan,
+                    'pair cannot authorize a long session')
+            covered = sum(unsigned(row['supplier']['principal']) for row in jobs[:2])
+            require(0 < covered < caps[0], 'continuation requires separate supplier collateral')
+        require(native.get('tb1CarriageVersion') == RESERVED_VERSION and (long or count == 2)
+                and liability + covered == unsigned(funding['twoClaimReserveSompi'])
                 and funding['twoClaimReserveSompi'] <= ceiling <= CEILINGS['twoClaims'],
                 'supplier, Miner and Panel exceed the two-Claim liability ceiling')
-        costs += sum(caps[1:])
+        costs += sum(caps)-covered
     else:
         costs += sum(caps)
     require(all(v<=cap for v,cap in zip(total,caps)) and costs<=unsigned(funding['limitSompi']),
@@ -97,6 +104,27 @@ def validate(network,native,plan,service):
         if (keys/name).exists():
             require(r._read(keys/name)==r._read(keys/'direct-resident'/kind), 'changed Original signing record')
     return paths,public
+
+
+def response_stock(network, native, plan, service):
+    """Bind each pending response to its registered owner before Job signing."""
+    from . import direct_allocation
+    _, public = validate(network, native, plan, service)
+    payer = blake2b(public[2],key=b'kaspa-pq-v2/address/mldsa87').hexdigest()
+    turns = 1
+    if 'twoClaimReserveSompi' in service['models'][plan['model']]:
+        evidence = direct_allocation._duty(network)['local_evidence']
+        turns = unsigned(evidence['concurrent_cases']) * unsigned(evidence['openings_per_case'])
+        require(turns > 0, 'missing W13 response count')
+    stock = []
+    for order in plan['originalProduction']['jobs']:
+        grant = order['supplier']
+        multiplier = turns if grant['reuseResponseChange'] else 1
+        require(multiplier == turns, 'paired responses require confirmed change')
+        for coin, fee in zip(grant['responseInputs'], grant['responseFees'], strict=True):
+            token = f"{hash64(coin['transactionId'])}:{unsigned(coin['index'],32)}"
+            stock.append((token, unsigned(unsigned(fee)*multiplier), payer))
+    return stock
 
 
 def install(network,native,plan,service,template,cli,guard):

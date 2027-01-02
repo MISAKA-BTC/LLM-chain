@@ -61,6 +61,9 @@ enum Action {
         material_dir: PathBuf,
         #[arg(long)]
         provider_seed: PathBuf,
+        /// Serve as the selected Original Miner's registered Bond signer.
+        #[arg(long)]
+        miner: bool,
         /// Locally authenticated artifact for regenerating unretained tiles.
         #[arg(long)]
         model: Option<PathBuf>,
@@ -498,6 +501,7 @@ async fn selected_direct(
     node: &NodeView,
     genesis: Hash64,
     claim: Hash64,
+    miner: bool,
 ) -> Result<misaka_cli::paid_hex64::court_direct::Source, CliError> {
     if node.params.genesis.hash != genesis {
         return Err(error("different direct Court genesis"));
@@ -510,17 +514,19 @@ async fn selected_direct(
         return Err(error("wrong direct Court Claim"));
     }
     let exec = qf1_source_body(node, &view.state, source.reference.close).await?;
-    misaka_cli::paid_hex64::court_direct::Source::selected(&node.params, &view.state, claim, &block, &exec).map_err(error)
+    use misaka_cli::paid_hex64::court_direct::Source;
+    let selected = if miner { Source::selected_miner } else { Source::selected };
+    selected(&node.params, &view.state, claim, &block, &exec).map_err(error)
 }
 
 pub async fn run(ctx: &Ctx, args: Args) -> CliResult {
     let node = wallet::connect(ctx).await?;
     super::check_paid_profile(&node).await?;
-    if let Action::ServeOpenings { listen, material_dir, provider_seed, model } = args.action {
+    if let Action::ServeOpenings { listen, material_dir, provider_seed, model, miner } = args.action {
         if listen.port() == 0 || (ctx.paid_devnet.is_some() && !listen.ip().is_loopback()) {
             return Err(error("isolated Court provider requires loopback and a nonzero port"));
         }
-        let source = selected_direct(&node, args.genesis, args.claim).await?;
+        let source = selected_direct(&node, args.genesis, args.claim, miner).await?;
         let secret = seed(&provider_seed).map_err(error)?;
         let runtime = tokio::runtime::Handle::current();
         return tokio::task::spawn_blocking(move || -> io::Result<()> {
@@ -535,7 +541,7 @@ pub async fn run(ctx: &Ctx, args: Args) -> CliResult {
                     .map_err(|_| invalid("Court provider signature failed"))
             };
             let current = || {
-                let now = runtime.block_on(selected_direct(&node, args.genesis, args.claim)).map_err(|e| invalid(e.msg))?;
+                let now = runtime.block_on(selected_direct(&node, args.genesis, args.claim, miner)).map_err(|e| invalid(e.msg))?;
                 if now.scope != source.scope {
                     return Err(invalid("selected Court supply changed"));
                 }
@@ -721,6 +727,19 @@ mod tests {
         assert!(!Action::has_subcommand("fetch"));
         for name in ["verify", "serve", "serve-openings", "collect"] {
             assert!(Action::has_subcommand(name));
+        }
+    }
+
+    #[test]
+    fn serve_openings_requires_explicit_miner_selection() {
+        use clap::{FromArgMatches, Subcommand};
+        let mut args = vec!["test", "serve-openings", "--listen", "127.0.0.1:23801", "--material-dir", "journal", "--provider-seed", "seed"];
+        for expected in [false, true] {
+            if expected {
+                args.push("--miner");
+            }
+            let matches = Action::augment_subcommands(clap::Command::new("test")).try_get_matches_from(args.iter().copied()).unwrap();
+            assert!(matches!(Action::from_arg_matches(&matches).unwrap(), Action::ServeOpenings { miner, .. } if miner == expected));
         }
     }
 

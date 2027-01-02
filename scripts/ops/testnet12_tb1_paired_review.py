@@ -68,11 +68,14 @@ class Review:
         group='palw' if step=='binding' else 'bond' if step in ('assign','capital') else 'mining'
         need(local_command(tail,self.original.root) and tail[0]==group,'wrong command or nonlocal arguments')
         if step in ('assign','capital'):
-            expected=[dict(model=g.SMOL,splitSompi=0,rewardSompi=0,blockUnits=1000000,userEscrow=False)]
+            session = self.original.session
+            expected = g.continuity_targets(session.native, session.amount)
             path=self.directory/'continuity.json'
             need(m.same(m.decode(orig.read(path)),expected),'wrong private continuity target')
             if step=='assign':
-                need(tail.count('--continuity')==1 and tail[tail.index('--continuity')+1]==str(path),
+                need(all(tail.count(flag)==1 and tail[tail.index(flag)+1] == value
+                         for flag,value in (('--class-id',g.SMOL),('--amount-sompi',str(session.amount)),('--bond',session.bond)))
+                     and tail.count('--continuity')==1 and tail[tail.index('--continuity')+1]==str(path),
                      'unreviewed continuity path')
             else:
                 need(m.same(m.decode(orig.read(self.directory/'terms.json'))['continuity'],expected),

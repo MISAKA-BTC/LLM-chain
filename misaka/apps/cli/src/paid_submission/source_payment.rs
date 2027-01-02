@@ -1,4 +1,4 @@
-//! A private grant covers one selected response, its op14 and one partial
+//! A private grant covers selected first responses, one op14 and one partial
 //! op12. The ordinary wallet's shared book survives an outbox rollback.
 pub(crate) mod assignment;
 mod receipt;
@@ -64,6 +64,8 @@ struct Grant {
     request: Hash64,
     result: Hash64,
     unit: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    batch: Vec<CasePaymentLine>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     scope: Option<SourceScopeV2>,
     duty: Receipt,
@@ -89,7 +91,40 @@ impl Grant {
     fn inputs(&self) -> [Point; 3] {
         [self.debit, self.fee_input, self.registration_input]
     }
+    fn operations(&self) -> Result<Vec<(Hash64, Hash64)>, CliError> {
+        if self.batch.is_empty() {
+            return Ok(vec![(self.legacy_operation()?, self.operation()?)]);
+        }
+        if self.scope.is_none()
+            || !(2..=61).contains(&self.batch.len())
+            || self.batch[0].unit != self.unit
+            || self.batch[0].response != self.response
+            || !self.batch.windows(2).all(|p| p[0].unit < p[1].unit)
+        {
+            return Err(held());
+        }
+        self.batch
+            .iter()
+            .map(|line| {
+                let legacy = digest(&("case-payment-v2", self.genesis, self.assignment, self.result, line.unit))?;
+                Ok((legacy, scope::operation(legacy, self.scope)?))
+            })
+            .collect()
+    }
+
+    fn hold(&self, directory: &Path, binding: Hash64) -> Result<RequiredHold, CliError> {
+        let mut hold = inventory::client_hold(self.genesis, directory, "case-payment-v2", self.operation()?, binding, self.inputs())?;
+        // Reserve every scoped unit under the same writer as the three
+        // inputs, so overlapping batches cannot each begin signing.
+        for (_, op) in self.operations()?.into_iter().skip(1) {
+            hold.keys.push(inventory::client_slot(self.genesis, "case-payment-v2", op)?);
+        }
+        hold.keys.sort_unstable_by_key(|key| key.as_bytes());
+        Ok(hold)
+    }
+
     fn check(&self, o: &Observation) -> CliResult {
+        self.operations()?;
         let s = o.status.as_ref().map_err(|_| held())?;
         let (duty, response) = match s.charge {
             Charge::Unpaid { duty, response } if s.current == Some(self.debit) => (duty, response),
@@ -126,7 +161,11 @@ impl Grant {
         scope::operation(self.legacy_operation()?, self.scope)
     }
     fn preflight_unit(&self) -> CliResult {
-        scope::preflight(&inventory::root()?, self.genesis, self.legacy_operation()?, self.operation()?)
+        let root = inventory::root()?;
+        for (legacy, operation) in self.operations()? {
+            scope::preflight(&root, self.genesis, legacy, operation)?;
+        }
+        Ok(())
     }
     fn match_scope(&self, actual: SourceScopeV2) -> CliResult {
         if self.scope.is_some_and(|expected| expected != actual) {
@@ -207,9 +246,11 @@ impl<'a> Outbox<'a> {
         lock.try_lock().map_err(|_| error("Case grant already in use"))?;
         if !existing {
             if g.scope.is_some() {
-                scope::reserve(&inventory::root()?, g.genesis, g.legacy_operation()?)?;
+                for (legacy, _) in g.operations()? {
+                    scope::reserve(&inventory::root()?, g.genesis, legacy)?;
+                }
             }
-            inventory::client_grant(g.genesis, directory, "case-payment-v2", operation, binding, g.inputs(), false)?;
+            g.hold(directory, binding)?.prepare(&inventory::root()?, Mode::Fresh).and_then(|guard| guard.commit()).map_err(error)?;
         }
         let this = Self { journal, operation, binding, directory, _lock: lock };
         this.check(g)?;
@@ -217,9 +258,11 @@ impl<'a> Outbox<'a> {
     }
     fn check(&self, g: &Grant) -> CliResult {
         if g.scope.is_some() {
-            scope::guard(g.genesis, g.legacy_operation()?)?.verify(&inventory::root()?).map_err(error)?;
+            for (legacy, _) in g.operations()? {
+                scope::guard(g.genesis, legacy)?.verify(&inventory::root()?).map_err(error)?;
+            }
         }
-        inventory::client_held(g.genesis, self.directory, "case-payment-v2", self.operation, self.binding, g.inputs())
+        g.hold(self.directory, self.binding)?.verify(&inventory::root()?).map_err(error)
     }
     fn saved(&self, name: &str) -> Result<Option<String>, CliError> {
         let value = self.journal.inspect::<String>(name, &self.binding, LIMIT)?;
@@ -304,6 +347,19 @@ impl Read<'_> {
             }
         } else {
             plan.check_unregistered(client, &self.report).await.map_err(error)?;
+            if !g.batch.is_empty() {
+                let more: Vec<_> = g.batch.iter().skip(1).map(|line| line.unit).collect();
+                let current = Box::pin(selected_source_batch(client, &node.params, &self.report, &more)).await;
+                let Some(selected) = receipt::history(current)? else {
+                    self.current().await?;
+                    return Ok(None);
+                };
+                let (candidate, scope) = selected.ok_or_else(held)?;
+                g.match_scope(scope)?;
+                if candidate.payments() != g.batch.as_slice() {
+                    return Err(held());
+                }
+            }
             let priced = plan
                 .check_payer_registration_cost(client, &node.params, &self.report, g.max_registration_fee, Some(g.registration_input))
                 .await;
@@ -498,11 +554,15 @@ async fn selected_step(
     } else {
         None
     };
-    let Some(candidate) = receipt::history(selected_scoped_source_candidate(client, params, o).await)? else {
+    let more: Vec<_> = g.batch.iter().skip(1).map(|v| v.unit).collect();
+    let Some(candidate) = receipt::history(Box::pin(selected_source_batch(client, params, o, &more)).await)? else {
         read.current().await?;
         return Ok("paymentHistoryUnavailable");
     };
     let (candidate, scope) = candidate.ok_or_else(held)?;
+    if candidate.payments() != g.batch.as_slice() {
+        return Err(held());
+    }
     pass.record(g.match_scope(scope))?;
     let vacant = candidate.vacant_registration(client, o, g.spend_id).await.map_err(error)?;
     let now = s.close.now_daa;
@@ -656,7 +716,7 @@ pub(crate) async fn run(ctx: &Ctx, args: Args) -> CliResult {
     if args.series {
         return Box::pin(standing::run(ctx, args)).await;
     }
-    let g: Grant = signing_journal::read(Path::new(&args.grant), 32 << 10)?.ok_or_else(held)?;
+    let g: Grant = signing_journal::read(Path::new(&args.grant), 128 << 10)?.ok_or_else(held)?;
     let node = wallet::connect(ctx).await?;
     let start = tokio::time::Instant::now();
     let limit = Duration::from_secs(u64::from(args.follow_seconds));

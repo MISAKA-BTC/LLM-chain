@@ -15,6 +15,8 @@ pub(super) struct Inputs {
     pub reinvestment: Option<(Hash64, Hash64)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after_selected: Option<ordered::Previous>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant: Option<sponsor::Grant>,
 }
 
 type Terms<'a> = (Hash64, Hash64, Hash64, TransactionOutpoint, &'a UtxoEntry, u64, u64, &'a [u8]);
@@ -23,6 +25,9 @@ impl Inputs {
     pub(super) fn terms(&self, offer: &JobOfferV1) -> FundingTerms<Terms<'_>> {
         let terms =
             (offer.id(), offer.source_anchor, offer.lease, self.point, &self.entry, self.fee, self.maximum, self.reward.as_slice());
+        if let Some(grant) = &self.grant {
+            return FundingTerms::Sponsored { terms, grant: grant.clone(), after_selected: self.after_selected };
+        }
         if let Some(after_selected) = self.after_selected {
             return FundingTerms::Ordered { terms, after_selected, reinvestment: self.reinvestment };
         }
@@ -45,13 +50,17 @@ pub(in crate::minimal_services) fn verify(
     let tx = manual_job::reviewed_packet(path, params.genesis.hash, offer, original.point, consent.bind(original.terms(offer)))?;
     if tx.inputs.len() != 1
         || tx.inputs[0].previous_outpoint != original.point
-        || !tx.inputs[0].signature_script.ends_with(&offer.original_fee.payer_key)
+        || original.grant.is_none() && !tx.inputs[0].signature_script.ends_with(&offer.original_fee.payer_key)
         || original.fee > original.maximum
         || tx.outputs.len() != 1
         || tx.outputs[0].value.checked_add(original.fee) != Some(original.entry.amount)
         || tx.outputs[0].script_public_key != original.entry.script_public_key
     {
         return Err(fail("retained delivery payer, payment or original change differs"));
+    }
+    if let Some(grant) = &original.grant {
+        let script = &tx.inputs[0].signature_script;
+        grant.check(params,offer,&original,daa,&script[script.len().saturating_sub(2592)..])?;
     }
     let profile = params.palw_fast_final600_at(daa).ok_or_else(|| fail("missing Job profile at acceptance"))?;
     let decoded = kaspa_consensus_core::palw_fast_final600::offer::decode_and_verify(&tx.payload, &profile, |bond| {

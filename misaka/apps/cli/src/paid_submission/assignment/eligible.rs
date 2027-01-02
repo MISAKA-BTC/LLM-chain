@@ -72,13 +72,24 @@ pub(in crate::paid_submission) fn ordinary_room(
 }
 
 pub(super) fn current(
-    state: &PalwChainStateV2, start: Hash64, accepted: Hash64, limit: u8,
+    state: &PalwChainStateV2, params: &super::Params, start: Hash64, accepted: Hash64, limit: u8,
 ) -> Result<Option<(Hash64, Hash64)>, CliError> {
     validate(start, accepted, limit)?;
-    let Some(decision) = state.common_admission_decision(accepted) else { return Ok(None) };
-    let model = decision.proposal.model;
+    let model = if let Some(initial) = params.isolated_model_by_reference(accepted) {
+        let Some(point) = state.last_point() else { return Ok(None) };
+        if state.paid_model_input_at(params, initial.model, point.daa_score).map_err(error)?
+            != Some((accepted, initial.descriptor))
+        {
+            return Ok(None);
+        }
+        initial.model
+    } else {
+        let Some(decision) = state.common_admission_decision(accepted) else { return Ok(None) };
+        if !decision.yes || params.isolated_genesis_model(decision.proposal.model).is_some() { return Ok(None); }
+        decision.proposal.model
+    };
     let Some(budget) = state.bond_budget() else { return Ok(None) };
-    if !decision.yes || !model_room(budget, &model, 1) { return Ok(None); }
+    if !model_room(budget, &model, 1) { return Ok(None); }
     let Some(cohort) = CommonVssEpoch::from_state(state).map_err(error)? else { return Ok(None) };
     let Some(authority) = cohort.authority_id else { return Ok(None) };
     let target = (cohort.assignment, authority);

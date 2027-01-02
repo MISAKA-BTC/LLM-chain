@@ -1,5 +1,7 @@
 # ADR — 設計を選んだ理由
 
+**T13新規Genesisのモデル登録担保廃止（2027-01-02 正式採択・未発効）**　[初期収録・BFT追加](0007-bft-only-model-admission.md#model-registration)・[Job原資・予約](0012-role-bonds-budgets-and-slashing.md#model-registration)・[初回Finalの判定](0020-devnet-activation-and-document-governance.md#model-registration)
+
 **T13新規GenesisのCourt通信（2027-01-01 正式採択・未発効）**　[P2P取得と公開要求](0010-public-materials-and-funded-service.md#court-p2p)・[局所反証](0009-bounded-court-and-verification-gated-final.md#court-p2p)・[一括署名・一括精算](0012-role-bonds-budgets-and-slashing.md#court-p2p)・[帯域計上](0014-exec-capacity-and-consensus-clock.md#court-p2p)・[受入条件](0020-devnet-activation-and-document-governance.md#court-p2p)
 
 **T13新規Genesisの最小GC2・6時間公開反証（2027-01-01 正式採択・未発効）**　[HFと供給](0010-public-materials-and-funded-service.md#gc2-cache)・[モデル停止](0007-bft-only-model-admission.md#gc2-cache)・[証拠の回収](0018-bounded-storage-pruning-and-ibd.md#gc2-cache)・[帯域](0014-exec-capacity-and-consensus-clock.md#gc2-cache)・[原資](0012-role-bonds-budgets-and-slashing.md#gc2-cache)・[補填](0016-position-economics-and-permanent-liquidity.md#gc2-cache)・[停止後の義務](0017-model-control-and-retirement.md#gc2-cache)・[受入条件](0020-devnet-activation-and-document-governance.md#gc2-cache)

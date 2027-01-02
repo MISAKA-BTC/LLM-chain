@@ -264,10 +264,14 @@ fn carriage_is_a_distinct_genesis_contract_and_never_a_w10_extension() {
         assert_eq!(paid.market_custody(), version == 5);
         assert_eq!(paid.id().to_string(), expected);
         assert_eq!(decode(b"MSKPDW13", &bytes).unwrap().1, Some(paid));
-        for legacy in [b"MSKPDW10", b"MSKPDW11", b"MSKPDW12", b"MSKPDV13"] {
+        for legacy in [b"MSKPDW10", b"MSKPDW11", b"MSKPDW12", b"MSKPDV13", b"MSKPDW14"] {
             assert!(decode(legacy, &bytes).is_err());
         }
     }
+    let reserved = Rules { version: 6, interval_ms: 1000, ..r };
+    let reserved_bytes = borsh::to_vec(&(&c, reserved)).unwrap();
+    assert_eq!(decode(b"MSKPDW14", &reserved_bytes).unwrap().1, Some(reserved));
+    assert!(decode(b"MSKPDV14", &reserved_bytes).is_err());
     for version in 1..=3 {
         let prior = Rules { version, ..r };
         assert!(!prior.paid_transport());

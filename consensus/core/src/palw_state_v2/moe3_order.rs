@@ -413,8 +413,8 @@ impl PalwChainStateV2 {
         let route = self.kernel_route.as_ref()?;
         let genesis = route.aux.get(&(TABLE, key(b'z', model.as_byte_slice())));
         match (genesis, class.registrant_bond) {
-            (Some(root), None) if root.as_slice() == class.artifact_root.as_byte_slice() => Some(Creator::Genesis),
-            (None, Some(_)) if self.effective_admission_at_cut(model, daa, cut).is_some_and(|vote| {
+            (Some(root), None) if !self.has_registration_identity_row(model) && root.as_slice() == class.artifact_root.as_byte_slice() => Some(Creator::Genesis),
+            (None, _) if self.has_registration_origin(model) && self.effective_admission_at_cut(model, daa, cut).is_some_and(|vote| {
                 vote.yes && vote.proposal.model == model && vote.proposal.artifact_root == class.artifact_root
             }) => Some(Creator::Registered),
             _ => None,

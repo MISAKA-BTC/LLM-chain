@@ -119,6 +119,9 @@ pub(super) struct PacketCost<'a> {
     pub pending_storage: u64,
     /// V3 Job admission must not depend on an unconfirmed merge output.
     pub(super) selected_job: bool,
+    // Other carriers also read selected-only coins. Only the Job packet
+    // may draw on the W14 resident's earned-income authorization.
+    pub(super) resident_job: bool,
     pub(super) bounded_role: bool,
     /// Only for isolated-role-split-v4. True selects output zero's lineage.
     pub seat_source: Option<bool>,
@@ -126,11 +129,15 @@ pub(super) struct PacketCost<'a> {
 
 impl<'a> PacketCost<'a> {
     pub(super) fn single(payload: &'a [u8], fee_cap: u64) -> Self {
-        Self { payload, fee_cap, pending_sources: None, pending_input: 0, pending_storage: 0, seat_source: None, selected_job: false, bounded_role: false }
+        Self { payload, fee_cap, pending_sources: None, pending_input: 0, pending_storage: 0, seat_source: None, selected_job: false, resident_job: false, bounded_role: false }
     }
 
     pub(super) fn selected_job(payload: &'a [u8], fee_cap: u64) -> Self {
         Self { selected_job: true, ..Self::single(payload, fee_cap) }
+    }
+
+    pub(super) fn resident_job(payload: &'a [u8], fee_cap: u64) -> Self {
+        Self { resident_job: true, ..Self::selected_job(payload, fee_cap) }
     }
 
     fn affordable(
@@ -792,7 +799,10 @@ impl Policy {
         let bound_income = prior.as_ref().is_some_and(|r| r.source_class == SourceClass::EarnedServiceIncome)
             || held.is_some_and(|(_,class)|class==SourceClass::EarnedServiceIncome);
         if fresh || bound_income {
-            if self.permits_income() && !self.journal.key_pool.is_key_action(action)
+            // W14 reserves a settled payout for the selected Job carrier.
+            // A background ROLE action must not consume it ahead of intake.
+            if self.permits_income() && (cost.resident_job || !config.params.is_paid_split_genesis())
+                && !self.journal.key_pool.is_key_action(action)
                 && held.is_none_or(|(_,class)|class==SourceClass::EarnedServiceIncome) {
                 let income = self.select_income(root, native, config, tip, action, cost, &unavailable);
                 if let Some(point) = view.probe(income)?

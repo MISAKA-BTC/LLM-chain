@@ -111,7 +111,8 @@ impl PalwChainStateV2 {
                     if registered {
                         return Err(corrupt());
                     }
-                    self.class(&model).ok_or_else(corrupt)?.registrant_bond.is_some()
+                    self.class(&model).ok_or_else(corrupt)?;
+                    self.has_registration_origin(model)
                 } else {
                     registered
                 };

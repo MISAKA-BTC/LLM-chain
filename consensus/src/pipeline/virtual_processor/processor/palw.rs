@@ -7636,6 +7636,7 @@ impl VirtualStateProcessor {
         // neither form's signature can be lifted onto the other.
         if matches!(object, kaspa_consensus_core::palw_state_v2::PalwConsensusObjectV2::ClassRegisteredTirV1 { .. }) {
             return kaspa_consensus_core::palw_tb1::mad2_admission::registration::verify_candidate_signature(
+                &self.native_redemption_params_v33,
                 state,
                 object,
                 kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(self.network_id_bytes.as_slice(), Some(self.genesis.hash)),

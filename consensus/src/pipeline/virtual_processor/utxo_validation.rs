@@ -3519,7 +3519,9 @@ impl VirtualStateProcessor {
                     | Object::ClassRegisteredTirV1 { class_id, artifact_root, .. }
                     | Object::ClassRegisteredGenV1 { class_id, artifact_root, .. } => Some((*class_id, *artifact_root)),
                     _ => None,
-                }).filter(|pair| Some(*pair) != deferred).collect() };
+                }).filter(|pair| Some(*pair) != deferred
+                    && !(self.native_redemption_params_v33.bondless_model_registration()
+                        && self.native_redemption_params_v33.isolated_genesis_model(pair.0).is_some())).collect() };
                 let Ok(profile) = kaspa_consensus_core::palw_tb1::mad2_first::enrollment_profile(
                     &self.native_redemption_params_v33, state, header.daa_score,
                 ) else { return Ok(None) };

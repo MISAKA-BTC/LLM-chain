@@ -146,10 +146,20 @@ pub(super) fn review_verified(
         }
         let before = prepared.effective_admission_receipt_at_cut(quote.model, preparation_daa, cut);
         let after = selected.effective_admission_receipt_at_cut(quote.model, close_daa, cut);
-        if current && !same_admission(accepted, before, after) {
+        let initial = params.isolated_genesis_model(quote.model);
+        if initial.is_none() && current && !same_admission(accepted, before, after) {
             return Err(error("paid EXEC admission receipt changed since preparation"));
         }
         for (state, daa, receipt) in [(prepared, preparation_daa, before), (selected, close_daa, after)] {
+            if let Some(model) = initial.as_ref() {
+                // Both selected points must resolve the same native Genesis opening.
+                if receipt.is_some() || model.artifact != quote.artifact_root
+                    || state.paid_model_input_at(params, quote.model, daa).map_err(error)? != Some((accepted, descriptor))
+                {
+                    return Err(error("paid EXEC Genesis authorization differs at preparation or close"));
+                }
+                continue;
+            }
             if (current && !state.common_model_authorized(quote.model))
                 || !state.model_mining_authorized_at_cut(quote.model, daa, cut)
                 || state.moe3_market(quote.model).is_none()

@@ -4518,6 +4518,13 @@ impl VirtualStateProcessor {
             bmr1_finder: None,
             common_admission_from_daa: self.common_admission_from_daa_v1(),
             t12_model_authority_cut: self.native_redemption_params_v33.palw_t12_model_authority.map(|f| f.activation_daa),
+            bondless_model_registration: self.native_redemption_params_v33.bondless_model_registration(),
+            initial_market_route: if point.block == self.genesis.hash && self.native_redemption_params_v33.bondless_model_registration() {
+                self.native_redemption_params_v33.palw_current_protocol_cut()
+                    .and_then(|cut| self.palw_kernel_route_extras_at(cut)).map(Box::new)
+            } else { None },
+            initial_paid_catalog: (point.block == self.genesis.hash)
+                .then(|| self.native_redemption_params_v33.initial_paid_catalog()).flatten().map(std::sync::Arc::new),
             autonomous_genesis_models: if common_admission { self.autonomous_genesis_models.clone() } else { None },
             genesis_work_v1: self.native_redemption_params_v33.palw_genesis_work_v1.clone(),
             model_review_limit_daa: governance.map(|p| p.max_retirement_review_daa),

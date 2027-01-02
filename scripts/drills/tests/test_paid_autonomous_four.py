@@ -588,6 +588,45 @@ class PaidFourFixture(unittest.TestCase):
         subprocess.run([sys.executable, '-I', '-B', '-c', code, str(Path(launch.__file__).parent)],
                        cwd=self.root, check=True, timeout=20)
 
+    def test_reserved_resident_startup_cannot_require_an_already_selected_job(self):
+        from unittest.mock import patch
+        launch._resident_imports()
+        from testnet12_tb1_edge_worker import direct_resident
+        manifest = dict(directService=dict(residentSha256='f'*64))
+        for pin,preparing in [({},False),(dict(tb1CarriageVersion=5),False),
+                              (dict(tb1CarriageVersion=6),True),(dict(tb1CarriageVersion=6,splitGenesis=True),True)]:
+            with patch.object(direct_resident,'verify_inputs') as verify:
+                launch._resident_startup(self.root,manifest,pin)
+                verify.assert_called_once_with(self.root,'f'*64,preparing=preparing)
+
+    def test_combine_resident_once_under_shared_award_limit(self):
+        launch._resident_imports()
+        from testnet12_tb1_edge_worker.job_plan import SMOL
+        from copy import deepcopy
+        source = dict(node=0,peer='producer',sessionMaxRequests=13,maxRequests=[1]*10)
+        decisions = {str(i)*128:str(i+1)*128 for i in range(5)}
+        pin = dict(modelDecisions=decisions,modelJobCounts=dict.fromkeys(decisions,2),awardSource=source)
+        decision,authority = '7'*128,'6'*128
+        expected = dict(modelDecisions={**decisions, SMOL:decision},modelJobCounts={**pin['modelJobCounts'], SMOL:3},
+                        awardSource=dict(source,maxRequests=[1]*13))
+        service = dict(pin=expected,firstModel=SMOL,models={SMOL:dict(decision=decision,authority=authority)})
+        award = dict(max_requests=1,session_max_requests=13)
+        plan = dict(model=SMOL,decision=decision,fundingAuthority=authority,continuationSha256='a'*64,
+                    job=dict(original_fee_inputs=[1]*3,review_fee_inputs=[1]*3),
+                    publication=dict(publisher=dict(purposes=[dict(award=award)])))
+        combined = deepcopy(pin)
+        launch._combine_resident(combined,service,plan)
+        self.assertEqual(combined,expected)
+        with self.assertRaises(ValueError):
+            launch._combine_resident(combined,service,plan)
+        source['peer'] = 'other'
+        with self.assertRaises(ValueError):
+            launch._combine_resident(pin,service,plan)
+        source['peer'] = 'producer'
+        award['max_requests'] += 1
+        with self.assertRaises(ValueError):
+            launch._combine_resident(pin,service,plan)
+
     def test_resident_pair_refuses_duplicate_external_workers_or_extra_authority(self):
         launch._resident_imports()
         from testnet12_tb1_edge_worker.job_plan import SMOL

@@ -45,12 +45,17 @@ struct Order {
 impl Order {
     // The independent Genesis binding must already be accepted at the
     // governance opening. Only the four funded steps remain after that cut.
+    #[cfg(test)]
     fn stop_at(&self, activation: u64, open: Option<u64>, end: u64) -> Result<u64, String> {
+        self.stop_for(activation, open, end, false)
+    }
+
+    fn stop_for(&self, activation: u64, open: Option<u64>, end: u64, initial: bool) -> Result<u64, String> {
         if !self.first_listing {
             return Ok(activation);
         }
         let start = activation.max(open.ok_or("missing W13 service opening")?);
-        start.checked_add(8).filter(|last| last.saturating_add(1) < end).ok_or_else(|| "insufficient pre-annex listing positions".into())
+        start.checked_add(if initial { 4 } else { 8 }).filter(|last| last.saturating_add(1) < end).ok_or_else(|| "insufficient pre-annex listing positions".into())
     }
 
     fn check(&self, listen: SocketAddr, own: PeerId, now: u64) -> Result<Duration, String> {
@@ -111,9 +116,10 @@ pub(super) async fn advance(core: &Core, flow: &Arc<FlowContext>, listen: Socket
     let params = &flow.config.params;
     let end = super::require_audited_prefix(params)?;
     let profile = params.isolated_gc2_profile().ok_or("missing P2")?;
-    let stop = order.stop_at(profile.manifest().activation_daa, params.palw_tb1_direct.as_ref().map(|p| p.open_daa), end)?;
+    let initial = params.uses_initial_paid_models();
+    let stop = order.stop_for(profile.manifest().activation_daa, params.palw_tb1_direct.as_ref().map(|p| p.open_daa), end, initial)?;
     if order.first_listing {
-        let binding = stop.checked_sub(10).ok_or("missing binding position")?;
+        let binding = stop.checked_sub(if initial { 6 } else { 10 }).ok_or("missing binding position")?;
         if profile.manifest().bootstrap.daa_score > binding
             || !params.palw_tir_container_identity_v1_fence().is_some_and(|f| f.is_active(binding))
             || !params.palw_common_admission_active_at(binding + 1)
@@ -221,6 +227,8 @@ mod tests {
         assert!(order.stop_at(16, None, 40).is_err());
         assert!(order.stop_at(16, Some(17), 26).is_err());
         assert_eq!(order.stop_at(16, Some(17), 27).unwrap(), 25);
+        assert_eq!(order.stop_for(10, Some(10), 16, true).unwrap(), 14);
+        assert!(order.stop_for(10, Some(10), 15, true).is_err());
         assert_eq!(order.stop_at(17, Some(16), 27).unwrap(), 25);
         assert!(order.stop_at(u64::MAX, Some(16), u64::MAX).is_err());
         let own = order.peers[0];

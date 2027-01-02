@@ -131,10 +131,11 @@ pub use assignment::{AssignmentRefundCoin, AssignmentStatusV2, committed_assignm
 mod candidate;
 pub use candidate::{
     AssignmentJoinFull, AssignmentJoinObservation, AssignmentRefundDraft, AssignmentRefundFees, AssignmentRefundReceipt,
-    AssignmentRefundSpend, AssignmentRegistrationPlan, CasePaymentFees, CaseRelayArchive, CaseRelayPlan, CaseRelayRegistration,
-    CaseRelayWindow, FUNDING_RELAY_REGISTER_CONTEXT_V2, PaymentCandidate, SavedAssignmentRegistration, check_selected_case_payment,
-    check_selected_scoped_case_payment, check_selected_scoped_case_payment_with_fee, check_selected_scoped_case_payment_with_fees,
-    observed_assignment_join, plan_assignment_refund, plan_assignment_registration, resume_assignment_refund,
-    selected_assignment_refund_receipt, selected_scoped_source_candidate, selected_source_candidate, selected_source_scope,
+    AssignmentRefundSpend, AssignmentRegistrationPlan, CasePaymentFees, CasePaymentLine, CaseRelayArchive, CaseRelayPlan,
+    CaseRelayRegistration, CaseRelayWindow, FUNDING_RELAY_REGISTER_CONTEXT_V2, PaymentCandidate, SavedAssignmentRegistration,
+    check_selected_batch_payment, check_selected_case_payment, check_selected_scoped_case_payment,
+    check_selected_scoped_case_payment_with_fee, check_selected_scoped_case_payment_with_fees, observed_assignment_join,
+    plan_assignment_refund, plan_assignment_registration, resume_assignment_refund, selected_assignment_refund_receipt,
+    selected_scoped_source_candidate, selected_source_batch, selected_source_candidate, selected_source_scope,
     source_history_unavailable,
 };

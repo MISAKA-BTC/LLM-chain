@@ -55,6 +55,17 @@ class Publication(TestCase):
     def valid(self):
         return pub.validate(self.plan,self.service,self.grant)
 
+    def test_original_miner_route_is_local_and_cannot_inject_an_authority(self):
+        spec = self.plan['publication']
+        panel = '127.0.0.1:23800'
+        miner = '[::1]:23801'
+        spec['direct'] = dict(providers=[panel,dict(miner=miner)],timeout_ms=250,max_bytes=65536,public_reserve_ms=30000)
+        pub._settings(self.plan)
+        for bad in [dict(miner=panel),dict(miner='192.0.2.1:23800'),dict(miner=miner,key=h(1)),
+                    dict(owner=miner),dict(miner=1),dict(miner=miner,payer=h(2)),dict(miner=[miner])]:
+            with self.subTest(bad=bad), patch.dict(spec['direct'],providers=[panel,bad]), self.assertRaises(ValueError):
+                pub._settings(self.plan)
+
     def test_direct_reader_requires_a_bounded_local_work_fault_lane(self):
         spec=self.plan['publication']
         spec['direct']=dict(providers=['127.0.0.1:23800','[::1]:23801'],timeout_ms=250,
@@ -146,7 +157,7 @@ class Publication(TestCase):
         args = inspect,0,self.keys,self.plan,self.policy,h(20)
         with patch.object(pub,'validate_materials',return_value=h(10)), \
              patch.object(pub.resident,'_grant',return_value=(h(24),b'verified')) as signer:
-            self.plan['publication']['direct']=dict(providers=['127.0.0.1:30340'],timeout_ms=300,
+            self.plan['publication']['direct']=dict(providers=['127.0.0.1:30340',{'miner':'[::1]:30341'}],timeout_ms=300,
                                                    max_bytes=65536,public_reserve_ms=90000)
             entries = pub.entries(*args,guard)
             read=json.loads((self.keys/pub.DIRECT).read_bytes())

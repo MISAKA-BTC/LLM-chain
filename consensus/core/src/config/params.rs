@@ -4680,6 +4680,65 @@ mod mirror;
 mod validation;
 pub use full_activation_v1::*;
 
+/// Authenticated W15 registration. This reference is neither a vote nor
+/// authority to spend. It can be used only against the selected ledger.
+#[derive(Clone, Copy)]
+pub struct IsolatedModel<'a> {
+    pub model: crate::Hash64,
+    pub tokenizer: crate::Hash64,
+    pub accepted: crate::Hash64,
+    pub descriptor: crate::Hash64,
+    pub registration: crate::Hash64,
+    pub artifact: crate::Hash64,
+    pub container: crate::Hash64,
+    pub leaves: u64,
+    pub disclosure: &'a [u8],
+    pub from: u64,
+}
+
+impl Params {
+    /// Policy f20b293fcf is isolated to complete new T13 manifests.
+    /// Earlier offline one-model fixtures keep their original interpretation.
+    pub fn initial_paid_catalog(&self) -> Option<Vec<(crate::Hash64, crate::Hash64)>> {
+        #[cfg(feature = "private-integration-config")]
+        {
+            let m = self.paid_devnet_manifest()?;
+            if m.initial.len() == 5 {
+                return Some(m.initial.iter().map(|r| (r.opening.1.class_id(&r.opening.0), r.opening.0)).collect());
+            }
+        }
+        None
+    }
+
+    pub fn bondless_model_registration(&self) -> bool {
+        #[cfg(feature = "private-integration-config")]
+        { self.paid_devnet_manifest().is_some_and(|m| m.initial.len() == 5) }
+        #[cfg(not(feature = "private-integration-config"))]
+        { false }
+    }
+
+    pub fn uses_initial_paid_models(&self) -> bool {
+        #[cfg(feature = "private-integration-config")]
+        { self.paid_devnet_manifest().is_some_and(|m| !m.initial.is_empty()) }
+        #[cfg(not(feature = "private-integration-config"))]
+        { false }
+    }
+
+    pub fn isolated_model_by_reference(&self, accepted: crate::Hash64) -> Option<IsolatedModel<'_>> {
+        #[cfg(feature = "private-integration-config")]
+        { self.paid_devnet_manifest()?.initial_by_reference(accepted) }
+        #[cfg(not(feature = "private-integration-config"))]
+        { let _ = accepted; None }
+    }
+
+    pub fn isolated_genesis_model(&self, model: crate::Hash64) -> Option<IsolatedModel<'_>> {
+        #[cfg(feature = "private-integration-config")]
+        { self.paid_devnet_manifest()?.initial_terms(model) }
+        #[cfg(not(feature = "private-integration-config"))]
+        { let _ = model; None }
+    }
+}
+
 impl Params {
     /// Everything about this network's PALW fence that must be true before a node runs it.
     ///
@@ -5819,6 +5878,15 @@ impl Params {
     pub fn paid_devnet_manifest(&self) -> Option<&super::paid_devnet::GenesisManifest> {
         self.paid_devnet.as_deref().filter(|manifest| self.net == super::paid_devnet::NETWORK
             && self.genesis.hash == manifest.genesis_hash())
+    }
+
+    /// Local-only opt-in for a bounded earned-income Job carrier.
+    /// A common carriage version alone never selects the W14 contract.
+    pub fn is_paid_split_genesis(&self) -> bool {
+        #[cfg(feature = "private-integration-config")]
+        { self.paid_devnet_manifest().is_some_and(|manifest| manifest.split_genesis()) }
+        #[cfg(not(feature = "private-integration-config"))]
+        { false }
     }
 
     /// Local holder authority scope for the original isolated v7 rolling-Court contract.
@@ -10538,10 +10606,16 @@ pub fn palw_v2_params_with_class_rows_v1(
     let funded_tfo3 = params.has_tfo3_funded_genesis();
     let tfo3_model = params.has_tfo3_model_genesis();
     #[cfg(feature = "private-integration-config")]
-    let paid_model = params.paid_devnet_manifest().and_then(|m| m.model.clone());
+    let paid_models: Vec<_> = params.paid_devnet_manifest().into_iter().flat_map(|m|
+        m.model.iter().chain(m.initial.iter().skip(1).map(|row| &row.opening)).cloned()
+    ).collect();
     #[cfg(not(feature = "private-integration-config"))]
-    let paid_model: Option<(crate::Hash64, crate::palw_tir_class_v1::PalwTirClassV1)> = None;
-    let tir_rules = if tfo3_model || paid_model.is_some() {
+    let paid_models: Vec<(crate::Hash64, crate::palw_tir_class_v1::PalwTirClassV1)> = vec![];
+    #[cfg(feature = "private-integration-config")]
+    let paid_bindings: Vec<_> = params.paid_devnet_manifest().into_iter()
+        .flat_map(|m| m.initial.iter().filter_map(|row| row.binding.clone())).collect();
+    let initial_paid_catalog = params.initial_paid_catalog();
+    let tir_rules = if tfo3_model || !paid_models.is_empty() {
         if tfo3_model { params.palw_class_semantics_v1 = Some(ForkActivation::always()); }
         (crate::palw_tir_v1::PALW_T12_TIR_V1_ENTRY.set)(&mut params, Some(ForkActivation::always()));
         Some(crate::palw_tir_admission_v1::PalwTirAdmissionRulesV1::at(&params, 0).ok_or(invalid("missing genesis TIR rules"))?)
@@ -10897,41 +10971,44 @@ pub fn palw_v2_params_with_class_rows_v1(
     entries.extend(tiers.iter().map(|tier| tier.entry.clone()));
     if let Some(rules) = tir_rules {
         use crate::palw_state_v2::{PalwConsensusObjectV2, palw_genesis_registrant_bond_v1};
-        let (artifact, class, canonical): (crate::Hash64, crate::palw_tir_class_v1::PalwTirClassV1, crate::palw_v2::PalwJobContextV2) =
-            if let Some((inventory, class)) = paid_model {
-                use crate::palw_tir_attempt_v1::{palw_tir_attempt_canonical_v1, palw_tir_canonical_context_v1};
-                let canonical = palw_tir_attempt_canonical_v1(&class)
-                    .and_then(|job| palw_tir_canonical_context_v1(&class, class.class_id(&inventory), job))
-                    .ok_or(invalid("invalid canonical job in paid Devnet model opening"))?;
-                (inventory, class, canonical)
-            } else {
-                borsh::from_slice(include_bytes!("tfo3-smollm2-genesis-class.borsh")).map_err(|_| invalid("invalid TFO3 genesis card"))?
-            };
-        let class_id = class.class_id(&artifact);
-        let registration = crate::palw_tir_admission_v1::palw_tir_post_genesis_registration_v1(
-            class,
-            canonical,
-            artifact,
-            0,
-            target,
-            slash,
-            0,
-            palw_genesis_registrant_bond_v1(),
-            vec![],
-            bundle.court.max_step_leaf_count(),
-        )
-        .map_err(|_| invalid("invalid TFO3 genesis canonical job"))?;
-        let (entry, _) =
-            crate::palw_tir_admission_v1::verify_class_admission_v10(bundle, &rules, &registration, &[], &[]).map_err(|e| {
-                crate::palw_mode_v2::PalwModeV2Error::InvalidOwned(format!("TFO3 genesis class {class_id}: {}: {e}", e.code()))
-            })?;
-        entries.push(entry);
-        for object in &mut bundle.genesis_objects {
-            if let PalwConsensusObjectV2::BondRegistered { capable_classes, .. } = object {
-                capable_classes.insert(class_id);
+        let fallback = paid_models.is_empty().then_some(None);
+        for paid_model in paid_models.into_iter().map(Some).chain(fallback) {
+            let (artifact, class, canonical): (crate::Hash64, crate::palw_tir_class_v1::PalwTirClassV1, crate::palw_v2::PalwJobContextV2) =
+                if let Some((inventory, class)) = paid_model {
+                    use crate::palw_tir_attempt_v1::{palw_tir_attempt_canonical_v1, palw_tir_canonical_context_v1};
+                    let canonical = palw_tir_attempt_canonical_v1(&class)
+                        .and_then(|job| palw_tir_canonical_context_v1(&class, class.class_id(&inventory), job))
+                        .ok_or(invalid("invalid canonical job in paid Devnet model opening"))?;
+                    (inventory, class, canonical)
+                } else {
+                    borsh::from_slice(include_bytes!("tfo3-smollm2-genesis-class.borsh")).map_err(|_| invalid("invalid TFO3 genesis card"))?
+                };
+            let class_id = class.class_id(&artifact);
+            let registration = crate::palw_tir_admission_v1::palw_tir_post_genesis_registration_v1(
+                class,
+                canonical,
+                artifact,
+                0,
+                target,
+                slash,
+                0,
+                palw_genesis_registrant_bond_v1(),
+                vec![],
+                bundle.court.max_step_leaf_count(),
+            )
+            .map_err(|_| invalid("invalid TFO3 genesis canonical job"))?;
+            let (entry, _) =
+                crate::palw_tir_admission_v1::verify_class_admission_v10(bundle, &rules, &registration, &[], &[]).map_err(|e| {
+                    crate::palw_mode_v2::PalwModeV2Error::InvalidOwned(format!("TFO3 genesis class {class_id}: {}: {e}", e.code()))
+                })?;
+            entries.push(entry);
+            for object in &mut bundle.genesis_objects {
+                if let PalwConsensusObjectV2::BondRegistered { capable_classes, .. } = object {
+                    capable_classes.insert(class_id);
+                }
             }
+            bundle.genesis_objects.push(registration);
         }
-        bundle.genesis_objects.push(registration);
     }
     entries.sort_by(|a, b| a.class_id.cmp(&b.class_id));
     let catalog =
@@ -10953,7 +11030,13 @@ pub fn palw_v2_params_with_class_rows_v1(
     // in the chain could repair it, because `retarget_over_span_v1` skips a class that produced
     // nothing and `converge_idle_target_v1` moves an idle class only toward a price it is already
     // paying. A shared seed is therefore not a slow start; it is a permanent one.
-    palw_seed_attempt_targets_v1(bundle)?;
+    palw_seed_attempt_targets_with_catalog(bundle, initial_paid_catalog)?;
+    #[cfg(feature = "private-integration-config")]
+    for binding in paid_bindings {
+        bundle.genesis_objects.push(crate::palw_state_v2::PalwConsensusObjectV2::TirClassContainerBoundV1 {
+            binding, signature: Vec::new(),
+        });
+    }
     if tfo3_model {
         let declaration = borsh::from_slice(include_bytes!("../../../../scripts/drills/profiles/tfo3/class-semantics.borsh"))
             .map_err(|_| invalid("invalid TFO3 genesis tokenizer declaration"))?;
@@ -11040,8 +11123,15 @@ pub fn palw_v2_params_with_class_rows_v1(
 fn palw_seed_attempt_targets_v1(
     bundle: &mut crate::palw_mode_v2::PalwConsensusParamsV2,
 ) -> Result<(), crate::palw_mode_v2::PalwModeV2Error> {
+    palw_seed_attempt_targets_with_catalog(bundle, None)
+}
+
+fn palw_seed_attempt_targets_with_catalog(
+    bundle: &mut crate::palw_mode_v2::PalwConsensusParamsV2,
+    catalog: Option<Vec<(crate::Hash64, crate::Hash64)>>,
+) -> Result<(), crate::palw_mode_v2::PalwModeV2Error> {
     use crate::palw_state_v2::{
-        PalwBlockContextV2, PalwChainStateV2, PalwConsensusObjectV2, apply_palw_transition_retained_v2,
+        PalwBlockContextV2, PalwChainStateV2, PalwConsensusObjectV2, PalwTransitionExtrasV1, apply_palw_transition_retained_v2_with_extras,
         palw_max_exposure_pwu_of_rule_v1,
     };
     let invalid = crate::palw_mode_v2::PalwModeV2Error::Invalid;
@@ -11049,8 +11139,13 @@ fn palw_seed_attempt_targets_v1(
     // grant's arithmetic depends on the block, its DAA or its subsidy — so these are the genesis
     // values rather than a placeholder that would have to be explained.
     let ctx = PalwBlockContextV2 { block: Default::default(), daa_score: 0, blue_score: 0, subsidy: 0 };
+    let extras = PalwTransitionExtrasV1 {
+        initial_paid_catalog: catalog.map(std::sync::Arc::new),
+        ..Default::default()
+    };
     let (state, _delta) =
-        apply_palw_transition_retained_v2(&PalwChainStateV2::genesis(), &bundle.state, &ctx, &bundle.genesis_objects, None).map_err(
+        apply_palw_transition_retained_v2_with_extras(&PalwChainStateV2::genesis(), &bundle.state, &ctx,
+            &bundle.genesis_objects, None, false, false, false, false, &extras).map_err(
             |error| match error {
                 capacity @ crate::palw_state_v2::PalwStateV2Error::NativeResource(_) => {
                     crate::palw_mode_v2::PalwModeV2Error::State(capacity)

@@ -115,3 +115,13 @@ fn carrier_and_cumulative_retention_do_not_borrow_other_axes() {
     assert!(stock.add(1, u64::MAX).is_err());
     assert_eq!((stock.bytes, stock.review, stock.jobs), (180, 50, 2));
 }
+
+#[test]
+fn pending_control_cannot_lend_turns_to_another_job() {
+    let mut batch=Batch::default();
+    batch.reserve_control(h(1), &[572,580,844]).unwrap();
+    assert!(batch.reserve_control(h(2), &[588,844]).is_err());
+    assert!(batch.reserve_control(h(2), &[588,588]).is_err());
+    batch.reserve_control(h(2), &[588,852]).unwrap();
+    Batch::default().reserve_control(h(3), &[572,580,844]).unwrap();
+}

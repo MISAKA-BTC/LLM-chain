@@ -130,7 +130,7 @@ def proposal_wire(opening, authority, terms, disclosure):
 def check_terms(session, stage, terms, receipt, payloads, ids, fees, point, commitment):
     prior = session.records.get('proposal',{}).get('block')
     gate.check_packet(stage, payloads, session.premine, session.amount, prior,
-                      terms.get('deadlineExclusive',session.deadline))
+                      terms.get('deadlineExclusive',session.deadline), native=session.native)
     if stage in ('enroll','capital'):
         check(receipt['pinnedBlock'] == point['sink'] and receipt['transactionId'] == ids[0]
               and receipt['feeSompi'] == fees[0], 'different fee receipt')

@@ -83,6 +83,26 @@ class DirectHolder(TestCase):
     def validate(self):
         return h.validate(self.root,self.launch,self.topology,self.native)
 
+    def test_income_grant_never_substitutes_for_independent_holder_funds(self):
+        row = seat(0)
+        profile = self.grant['profile']
+        native = dict(self.native,splitGenesis=True)
+        income = dict(from_block=native['genesis'],maximum_outputs=2,maximum_sompi=10000)
+        row['limits']['service_income'] = income
+        self.assertEqual(h._policy(native,profile,row)['service_income'],income)
+        with self.assertRaises(ValueError):
+            h._policy(self.native,profile,row)
+        for change in [dict(from_block=digest(11)),dict(maximum_outputs=11),dict(maximum_sompi=4995001),
+                       dict(maximum_outputs=0),dict(maximum_sompi=True)]:
+            with patch.dict(income,change),self.assertRaises(ValueError):
+                h._policy(native,profile,row)
+        with patch.dict(row,inputs=[]),self.assertRaises(ValueError):
+            h._policy(native,profile,row)
+        self.grant['seats'][0] = row
+        self.native.update(splitGenesis=True)
+        with self.assertRaises(ValueError):
+            self.stage()
+
     def test_four_keys_eight_archives_no_initial_authority(self):
         self.stage()
         self.assertEqual(self.validate(),self.grant)
