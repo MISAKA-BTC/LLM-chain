@@ -72,14 +72,21 @@ def smollm2_opening():
     candidate = json.loads((evidence / "testnet12-smollm2-1.7b-hex64-candidate.json").read_text())
     binding = (evidence / "testnet12-smollm2-initial-binding.borsh").read_bytes()
     disclosure = bytes.fromhex(candidate["programDisclosureHex"])
+    return class_opening(binding, disclosure, bytes.fromhex(candidate["inventoryRoot"]), bytes.fromhex(candidate["tokenizerId"]))
+
+
+def class_opening(binding, disclosure, inventory, tokenizer):
+    """Reconstruct the public Borsh (inventory, class) pair. The native reader verifies it."""
     layout_len, _ = struct.unpack_from("<II", disclosure)
     layout = disclosure[8:8 + layout_len]
     # Binding version, class, container, opening version, manifest digest and program kind.
     program_length_offset = struct.calcsize("<H64s64sH64sH")
     program_size, = struct.unpack_from("<I", binding, program_length_offset)
     encoded_program = binding[program_length_offset:program_length_offset + 4 + program_size]
-    return (bytes.fromhex(candidate["inventoryRoot"]) + struct.pack("<H", 1) + encoded_program
-            + layout + bytes.fromhex(candidate["tokenizerId"]))
+    if not (len(layout) == layout_len > 0 and program_size > 0 and len(encoded_program) == program_size + 4
+            and len(inventory) == len(tokenizer) == 64):
+        raise ValueError("incomplete TIR class opening")
+    return inventory + struct.pack("<H", 1) + encoded_program + layout + tokenizer
 
 
 def check_smollm2_opening(opening):

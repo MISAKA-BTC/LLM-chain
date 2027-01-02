@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import struct
 
+from devnet_verification import unique
 from protected_claim_observation import require, hash64
 
 MAGIC = b"MSKPDW15"
@@ -79,7 +80,7 @@ def encode(extras, opening):
         require(cursor+4+int.from_bytes(raw[cursor:cursor+4],"little")==len(raw), "different opening extent")
         digest = source["artifact"]
         if source["convert"]:
-            receipt = json.loads(_pinned(pin["verification"]))
+            receipt = json.loads(_pinned(pin["verification"]), object_pairs_hook=unique)
             digest = _migration(source,receipt,raw[:64].hex(),
                                 raw[cursor+4:cursor+68].hex(),raw[-64:].hex())
         raw += bytes.fromhex(source["model"]+digest) + _field(_pinned(pin["binding"]))
