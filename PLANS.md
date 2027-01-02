@@ -6,6 +6,9 @@
 実モデル単体再実行は14.195秒（inventory含む）、archive 343,216,384 bytes。通常Nodeの
 容量や8台のFinalの測定には含めない。試験用実行ファイルは埋込commitが残らず配布物に使わない。
 証跡は統合ルートの evidence/t12-devnet-succession/verified50b.json とnode50bの各ログ。
+50c `ec7bf828b1` はPython 808件成功。verified50c.jsonで試験名の重複なしと各ログのSHA256を確認。
+子プロセスの標準出力から6組の合成フレームを抽出し、42行の検査で照合。別の窓・位置・選択親、
+送受信量の過少報告、行の再使用、ログ改変は拒否。保管の静的検査は20組、7,296ファイル、エラー0件。
 50cは[長時間試験の標準出力と検査](docs/maintenance/t13-court-direct.md)のみ。
 同一会期の通常取得とNode原本を紐付け、6モデル間のClaimの使い回しを拒否する。
 Rust変更なし。GPT APIは共通予算不足で未送信。市場起動の準備上限、初回と連続Final、
